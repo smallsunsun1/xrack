@@ -701,6 +701,14 @@ impl<T> VecModel<T> {
         (self.0.id, self.0.edit_revision.get())
     }
 
+    pub(crate) fn weak_storage(&self) -> Weak<dyn std::any::Any>
+    where
+        T: 'static,
+    {
+        let storage: Rc<dyn std::any::Any> = self.0.clone();
+        Rc::downgrade(&storage)
+    }
+
     pub(crate) fn row_cache_identity(&self) -> (u64, Option<u64>) {
         // Read-only projections share the source model's row keys but each
         // snapshot has its own immutable contents and observer list.

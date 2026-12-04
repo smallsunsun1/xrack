@@ -601,6 +601,7 @@ enum Expression {
     GeometryFunction(xrack_syntax::builtins::GeometryFunction, Vec<Expr>),
     PhysicsFunction(xrack_syntax::builtins::PhysicsFunction, Vec<Expr>),
     StringFunction(xrack_syntax::builtins::StringFunction, Vec<Expr>),
+    SceneMeasurePath(Expr, Expr),
     ModelProjection {
         model: Expr,
         field: Vec<String>,

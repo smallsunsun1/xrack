@@ -2812,6 +2812,371 @@ fn canvas_retained_viewport_reuses_gradient_pixels_after_resizing()
 }
 
 #[test]
+fn canvas_retained_viewport_ignores_fully_transparent_frames()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, ItemKind, Length};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for transparent_ancestor in [false, true] {
+        let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+        let dynamic = program.create("CanvasRetainedGradientProbe")?;
+        assert!(renderer.prepare_canvas_frame(&aot.render()));
+        assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+        let before = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+
+        aot.set_replaced(true);
+        dynamic.set("replaced", HostValue::Bool(true))?;
+        for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
+            let index = scene
+                .children
+                .iter()
+                .position(|child| child.element_id() == Some("drawing"))
+                .ok_or("missing Canvas drawing")?;
+            if transparent_ancestor {
+                let mut parent = Node::new(ItemKind::Rectangle, None);
+                parent.properties.insert("width", Length(64.0).into());
+                parent.properties.insert("height", Length(32.0).into());
+                parent.properties.insert("opacity", 0.0.into());
+                parent.children.push(scene.children.remove(index));
+                scene.children.insert(index, parent);
+            } else {
+                scene.children[index]
+                    .properties
+                    .insert("opacity", 0.0.into());
+            }
+            let clear = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
+            assert_eq!(clear.pixel(16, 10), clear.pixel(60, 25));
+        }
+
+        aot.set_viewport_x(Length(200.0));
+        dynamic.set("viewport-x", HostValue::Length(Length(200.0)))?;
+        for scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
+            let retained = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
+            assert_eq!(
+                retained.pixel(16, 10),
+                before.pixel(16, 10),
+                "transparent ancestor: {transparent_ancestor}"
+            );
+            let pixels = renderer.snapshot_canvas(&scene, "drawing", [0, 0], [24, 16], 1.0)?;
+            assert_eq!(pixels.pixel(16, 10).map(|rgba| rgba[3]), Some(64));
+        }
+        aot.set_viewport_x(Length(9.0));
+        dynamic.set("viewport-x", HostValue::Length(Length(9.0)))?;
+        let current =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+        assert_eq!(
+            current.pixel(16, 10),
+            Some(Color(0x00ff00ff).0.to_be_bytes())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_retained_viewport_skips_the_new_rounded_clip_only_for_the_drawing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, ItemKind, Length};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for budget in [0, 1024 * 1024] {
+        renderer.set_layer_budget(budget);
+        let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+        let dynamic = program.create("CanvasRetainedGradientProbe")?;
+        aot.set_viewport_radius(Length(0.0));
+        aot.set_textured(true);
+        dynamic.set("viewport-radius", HostValue::Length(Length(0.0)))?;
+        dynamic.set("textured", HostValue::Bool(true))?;
+        assert!(renderer.prepare_canvas_frame(&aot.render()));
+        assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+        let first = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+        let corner = first.pixel(0, 0).ok_or("missing viewport corner")?;
+        assert_ne!(Some(corner), first.pixel(60, 25));
+        if budget > 0 {
+            assert_eq!(first.pixel(10, 5), Some([51, 102, 255, 255]));
+        }
+
+        aot.set_viewport_x(Length(200.0));
+        aot.set_viewport_radius(Length(8.0));
+        aot.set_replaced(true);
+        aot.set_show_live_child(true);
+        dynamic.set("viewport-x", HostValue::Length(Length(200.0)))?;
+        dynamic.set("viewport-radius", HostValue::Length(Length(8.0)))?;
+        dynamic.set("replaced", HostValue::Bool(true))?;
+        dynamic.set("show-live-child", HostValue::Bool(true))?;
+        for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
+            let canvas = scene
+                .children
+                .iter_mut()
+                .find(|child| child.element_id() == Some("drawing"))
+                .ok_or("missing Canvas drawing")?;
+            let child = canvas
+                .children
+                .iter_mut()
+                .find(|child| child.kind == ItemKind::Image)
+                .ok_or("missing live Canvas child")?;
+            // Use solid ink to check the child clip independently of texture capture.
+            let mut marker = Node::new(ItemKind::Rectangle, None);
+            marker.properties.insert("width", Length(8.0).into());
+            marker.properties.insert("height", Length(8.0).into());
+            marker
+                .properties
+                .insert("background", Color(0xff0000ff).into());
+            marker.properties.insert("z", 1.0.into());
+            *child = marker;
+            let retained = renderer.snapshot(&scene, 64, 32, 1.0, &Interaction::default())?;
+            let pixel = retained.pixel(0, 0).ok_or("missing replayed corner")?;
+            assert!(
+                pixel
+                    .iter()
+                    .zip(corner)
+                    .all(|(actual, saved)| actual.abs_diff(saved) <= 1),
+                "budget {budget}: replayed corner {pixel:?}, saved corner {corner:?}"
+            );
+            assert_eq!(retained.pixel(5, 5), Some([255, 0, 0, 255]));
+            let pixels = renderer.snapshot_canvas(&scene, "drawing", [0, 0], [8, 8], 1.0)?;
+            assert_eq!(pixels.pixel(0, 0).map(|rgba| rgba[3]), Some(64));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_viewport_intersection_uses_the_measured_width() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    for budget in [0, 1024 * 1024] {
+        renderer.set_layer_budget(budget);
+        let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+        let dynamic = program.create("CanvasRetainedGradientProbe")?;
+        aot.set_viewport_height(Length(16.0));
+        aot.set_viewport_radius(Length(0.0));
+        dynamic.set("viewport-height", HostValue::Length(Length(16.0)))?;
+        dynamic.set("viewport-radius", HostValue::Length(Length(0.0)))?;
+        assert!(renderer.prepare_canvas_frame(&aot.render()));
+        assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+        for (requested, measured, offset, replaced, probe, completed, drawing_size) in [
+            (16.0, 16.0, 9.0, false, None, 1, [160.0, 40.0]),
+            (16.0, 48.0, -24.0, true, Some(32), 2, [160.0, 40.0]),
+            (48.0, 16.0, -24.0, true, Some(12), 2, [160.0, 40.0]),
+            (33.7, 33.7, 200.0, true, Some(4), 3, [33.7, 16.0]),
+        ] {
+            aot.set_viewport_width(Length(requested));
+            aot.set_viewport_x(Length(offset));
+            aot.set_replaced(replaced);
+            aot.set_drawing_width(Length(drawing_size[0]));
+            aot.set_drawing_height(Length(drawing_size[1]));
+            dynamic.set("viewport-width", HostValue::Length(Length(requested)))?;
+            dynamic.set("viewport-x", HostValue::Length(Length(offset)))?;
+            dynamic.set("replaced", HostValue::Bool(replaced))?;
+            dynamic.set("drawing-width", HostValue::Length(Length(drawing_size[0])))?;
+            dynamic.set("drawing-height", HostValue::Length(Length(drawing_size[1])))?;
+            for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
+                let index = scene
+                    .children
+                    .iter()
+                    .position(|child| child.element_id() == Some("drawing"))
+                    .ok_or("missing Canvas drawing")?;
+                let drawing = &mut scene.children[index];
+                assert_eq!(drawing.length("canvas-viewport-w"), Some(requested as f32));
+                drawing.properties.insert("width", Length(measured).into());
+                let frame = renderer.snapshot(&scene, 64, 32, 1.0, &input)?;
+                assert_eq!(frame.layout.children[index].bounds.width, measured as f32);
+                if let Some(x) = probe {
+                    assert_eq!(
+                        frame.pixel(x, 8),
+                        Some([0, 255, 0, 255]),
+                        "requested {requested}, measured {measured}, budget {budget}"
+                    );
+                    if drawing_size != [requested, 16.0] {
+                        assert_eq!(frame.pixel(2, 8), frame.pixel(62, 24));
+                    }
+                }
+                renderer.finish_canvas_frame(&scene, &frame.layout);
+            }
+            assert_eq!(aot.get_completions(), completed);
+            assert_eq!(dynamic.get("completions")?, HostValue::Int(completed));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_retained_viewport_preserves_the_original_border_inset()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, Length};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    for (textured, budget) in [(false, 0), (true, 1024 * 1024)] {
+        renderer.set_layer_budget(budget);
+        for radius in [0.0, 6.0] {
+            let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+            let dynamic = program.create("CanvasRetainedGradientProbe")?;
+            aot.set_textured(textured);
+            aot.set_replaced(!textured);
+            aot.set_viewport_radius(Length(radius));
+            dynamic.set("textured", HostValue::Bool(textured))?;
+            dynamic.set("replaced", HostValue::Bool(!textured))?;
+            dynamic.set("viewport-radius", HostValue::Length(Length(radius)))?;
+            assert!(renderer.prepare_canvas_frame(&aot.render()));
+            assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+
+            let mut old = Vec::new();
+            for mut scene in [aot.render(), dynamic.try_render()?.as_ref().clone()] {
+                let drawing = scene
+                    .children
+                    .iter_mut()
+                    .find(|child| child.element_id() == Some("drawing"))
+                    .ok_or("missing Canvas drawing")?;
+                drawing
+                    .properties
+                    .insert("border-width", Length(4.0).into());
+                drawing.properties.insert("border-color", Color(0).into());
+                let frame = renderer.snapshot(&scene, 64, 32, 1.0, &input)?;
+                assert_eq!(frame.pixel(1, 8), frame.pixel(62, 24));
+                assert_ne!(frame.pixel(12, 8), frame.pixel(62, 24));
+                old.push(frame);
+            }
+
+            aot.set_viewport_x(Length(200.0));
+            aot.set_replaced(textured);
+            dynamic.set("viewport-x", HostValue::Length(Length(200.0)))?;
+            dynamic.set("replaced", HostValue::Bool(textured))?;
+            for (scene, original) in [&aot.render(), dynamic.try_render()?.as_ref()]
+                .into_iter()
+                .zip(&old)
+            {
+                let frame = renderer.snapshot(scene, 64, 32, 1.0, &input)?;
+                assert_eq!(
+                    frame.pixel(1, 8),
+                    original.pixel(1, 8),
+                    "retained inset, textured {textured}, radius {radius}"
+                );
+                let actual = frame.pixel(12, 8).ok_or("missing replayed Canvas pixel")?;
+                let saved = original
+                    .pixel(12, 8)
+                    .ok_or("missing original Canvas pixel")?;
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(saved)
+                        .all(|(a, b)| a.abs_diff(b) <= 1)
+                );
+                let pixels = renderer.snapshot_canvas(scene, "drawing", [0, 0], [20, 12], 1.0)?;
+                assert_eq!(pixels.pixel(1, 8), Some([0; 4]));
+                assert!(pixels.pixel(12, 8).is_some_and(|rgba| rgba[3] > 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_keeps_the_last_ordinary_frame_when_the_virtual_viewport_moves_outside()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for (textured, budget, original) in [
+        (false, 0, [0, 255, 0, 255]),
+        (true, 1024 * 1024, [51, 102, 255, 255]),
+    ] {
+        renderer.set_layer_budget(budget);
+        let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+        let dynamic = program.create("CanvasRetainedGradientProbe")?;
+        aot.set_textured(textured);
+        dynamic.set("textured", HostValue::Bool(textured))?;
+        aot.set_viewport_width(Length(24.0));
+        aot.set_viewport_height(Length(16.0));
+        dynamic.set("viewport-width", HostValue::Length(Length(24.0)))?;
+        dynamic.set("viewport-height", HostValue::Length(Length(16.0)))?;
+        assert!(renderer.prepare_canvas_frame(&aot.render()));
+        assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+
+        for (outside, cleared, replaced, expected) in [
+            (false, false, !textured, Some(original)),
+            (true, false, textured, Some(original)),
+            (false, true, textured, None),
+            (true, false, !textured, None),
+        ] {
+            let [width, height, offset] = if outside {
+                [160.0, 40.0, 200.0]
+            } else {
+                [24.0, 16.0, 0.0]
+            };
+            aot.set_drawing_width(Length(width));
+            aot.set_drawing_height(Length(height));
+            aot.set_viewport_x(Length(offset));
+            aot.set_cleared(cleared);
+            aot.set_replaced(replaced);
+            for (name, value) in [
+                ("drawing-width", width),
+                ("drawing-height", height),
+                ("viewport-x", offset),
+            ] {
+                dynamic.set(name, HostValue::Length(Length(value)))?;
+            }
+            dynamic.set("cleared", HostValue::Bool(cleared))?;
+            dynamic.set("replaced", HostValue::Bool(replaced))?;
+
+            let frame =
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+            assert_eq!(
+                frame.pixel(19, 5),
+                expected.or_else(|| frame.pixel(62, 24)),
+                "outside {outside}, cleared {cleared}, textured {textured}"
+            );
+            if outside {
+                for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+                    let pixels =
+                        renderer.snapshot_canvas(scene, "drawing", [0, 0], [24, 16], 1.0)?;
+                    assert_eq!(pixels.pixel(19, 5), Some(expected.unwrap_or([0; 4])));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_retained_viewport_keeps_texture_versions_without_raster_budget()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::Cell, rc::Rc};

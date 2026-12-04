@@ -68,7 +68,7 @@ impl RepeatProjectionCache {
         mut project: impl for<'a> FnMut(&'a T) -> FragmentPlacementRow<'a>,
     ) -> Arc<SceneModel> {
         let (_, revision) = rows.contents_stamp();
-        if fragment.fragment.is_none() || fragment.source_rows == 0 {
+        if fragment.source_rows == 0 || !fragment.has_authored_placement() {
             return Arc::default();
         }
         let source = rows.row_cache_identity();
@@ -136,14 +136,15 @@ impl RepeatProjectionCache {
                 Some(mount) => mount,
                 None => {
                     let namespace;
-                    let name = match &key {
-                        PlacementKey::Named(name) => name.as_str(),
+                    let (name, authored) = match &key {
+                        PlacementKey::Named(name) => (name.as_str(), true),
                         PlacementKey::Row(key) => {
                             namespace = format!("@row/{:016x}/{:016x}", key.model, key.row);
-                            &namespace
+                            (namespace.as_str(), false)
                         }
                     };
-                    let Some(model) = fragment.place_fragment(name, pose.0, pose.1, &mut meshes)
+                    let Some(model) =
+                        fragment.place_fragment(name, authored, pose.0, pose.1, &mut meshes)
                     else {
                         continue;
                     };

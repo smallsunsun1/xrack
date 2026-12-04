@@ -2588,13 +2588,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     .unwrap_or(0.0)
             };
             let canvas = Rect::new(0.0, 0.0, size("width"), size("height"));
+            let capture = canvas_viewport_bounds(node, canvas).unwrap_or(canvas);
             let outside = self.space.take();
             let previous_direction = self.layout_direction;
             self.layout_direction = node.layout_direction().or(previous_direction);
             let mut layout = self.place_without_ancestor_clip(
                 node,
                 canvas,
-                canvas,
+                capture,
                 parent_visible,
                 parent_enabled,
             );
@@ -3640,6 +3641,13 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             None
         };
+        let canvas_replay_child = node
+            .int("__canvas-replay-child")
+            .and_then(|slot| usize::try_from(slot).ok());
+        let canvas_replay_overflows = canvas_replay_child.is_some()
+            && canvas_viewport_bounds(node, bounds).is_some_and(|viewport| {
+                viewport.width > bounds.width || viewport.height > bounds.height
+            });
         let place_child = |context: &mut Self, index, child: &Node, placement: grid::Placement| {
             context.path.push(index);
             if cached_scroll_projection
@@ -3661,9 +3669,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             }
             let is_handle = child.kind == ItemKind::SplitHandle;
             let closable = xrack_runtime::tab_is_closable(node, child);
-            let clip = page.as_ref().map_or(child_clip, |page| {
-                child_clip.intersect(page.band(child).unwrap_or(page.body))
-            });
+            let saved_canvas_clip = canvas_replay_child == Some(index);
+            let clip = if canvas_replay_overflows && saved_canvas_clip {
+                clip
+            } else {
+                page.as_ref().map_or(child_clip, |page| {
+                    child_clip.intersect(page.band(child).unwrap_or(page.body))
+                })
+            };
             let clip = if child.boolean("__canvas-content", false)
                 && let Some(viewport) = canvas_viewport_bounds(node, bounds)
             {
@@ -3705,10 +3718,12 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 && (!scroll_part || custom_scroll.is_some())
                 && child.kind != ItemKind::ComboPopup
                 && !(child.kind == ItemKind::ComboContent && xrack_runtime::combo_editable(node));
-            let outer_shapes = placement
-                .clip
-                .as_ref()
-                .map(|_| context.ancestor_shapes.clone());
+            let outer_shapes = (saved_canvas_clip || placement.clip.is_some())
+                .then(|| context.ancestor_shapes.clone());
+            if saved_canvas_clip {
+                // The replay layer already owns the clip recorded with its drawing.
+                context.ancestor_shapes.clone_from(&ancestor_shapes);
+            }
             let pane = placement.clip.as_ref().map(|pane| {
                 let table_world = pane
                     .space
@@ -3843,7 +3858,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     let placement = if let Some(rects) = &anchor_rects {
                         grid::Placement::plain(rects[slot])
                     } else if let Some(content) = absolute_content {
-                        if self.is_absolute_leaf(child) {
+                        if canvas_replay_child != Some(index) && self.is_absolute_leaf(child) {
                             return Some(self.place_absolute_leaf(
                                 child,
                                 content,
@@ -3973,7 +3988,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 None
             },
             font_size,
-            overflow,
+            overflow: overflow || canvas_replay_overflows,
             ancestor_shapes,
             space,
             table_column_window: node.table_column_window.clone(),

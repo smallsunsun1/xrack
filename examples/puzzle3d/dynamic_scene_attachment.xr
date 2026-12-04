@@ -110,3 +110,127 @@ export component DynamicSceneAttachmentDemo inherits Window {
         clicked => { root.mark(); }
     }
 }
+
+struct RackPlacement {
+    key: string, position: point3d, active: bool,
+}
+
+component MountableKit inherits Rectangle {
+    in property <scenemodel3d> model;
+    out property <scenemodel3d> scene <- root.model;
+}
+
+export component ComposedPlacementDemo inherits Window {
+    title: "XRack · Place a composed scene";
+    width: 480px; height: 408px;
+    background: #18253a;
+
+    in-out property <int> mode: 0;
+    in-out property <bool> turned: false;
+    in-out property <bool> reversed: false;
+    in-out property <bool> active: true;
+    out property <string> selected: "";
+    out property <scenemodel3d> scene <- !root.active ? root.empty
+        : root.mode == 1 ? Scene3D.repeat(root.kit, ["upper", "lower"], Scene3D.instance-table(root.placements))
+        : root.mode == 2 ? Scene3D.repeat-rows(root.kit, root.placements)
+        : root.mode == 3 ? loader.scene-model
+        : root.mode == 4 ? Scene3D.attach(root.carrier, "carrier", root.kit, "display", true)
+        : Scene3D.mount(root.kit, "display", Point3D.new(0.3, 0, 0), true,
+            root.turned ? Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 90) : Quaternion3D.identity(),
+            Vector3D.new(0.8, 0.8, 0.8));
+
+    private property <scenemodel3d> empty;
+    private property <AnchorRow> defaults: AnchorRow {
+        id: "", parent: "", mesh: "", color: #ffffff, visible: true,
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+    };
+    private property <[AnchorRow]> models: [AnchorRow {
+        id: "tile", mesh: "primitive:box", color: #67c6a7, x: 0.25,
+        scale-x: 0.55, scale-y: 0.56, scale-z: 0.50, ..root.defaults
+    }];
+    private property <scenemodel3d> tile <- Scene3D.fragment(root.models);
+    private property <scenemodel3d> stand <- Scene3D.prepare([
+        AnchorRow { id: "socket", x: -1, ..root.defaults },
+        AnchorRow {
+            id: "rail", mesh: "primitive:box", color: #6489b0, x: 0.25, y: -0.38,
+            scale-x: 2.70, scale-y: 0.12, scale-z: 0.60, ..root.defaults
+        },
+    ]);
+    private property <scenemodel3d> left <- Scene3D.attach(root.stand, "socket", root.tile, "left", true);
+    private property <scenemodel3d> right <- Scene3D.mount(root.tile, "right", Point3D.new(1, 0, 0));
+    private property <scenemodel3d> carrier <- Scene3D.prepare([
+        AnchorRow { id: "carrier", x: 0.3, ..root.defaults },
+    ]);
+    private property <scenemodel3d> kit <- root.reversed ? Scene3D.combine(root.right, root.left)
+        : Scene3D.combine(root.left, root.right);
+    private property <[RackPlacement]> placements: [
+        RackPlacement { key: "upper", position: Point3D.new(0, 1, 0), active: true },
+        RackPlacement { key: "lower", position: Point3D.new(0, -1, 0), active: true },
+    ];
+
+    callback reverse-racks() => { Model.move(root.placements, 0, 1); }
+    callback pick-at(point: point2d) -> hit3d => { view.hit(point) }
+    callback select-at(point: point2d) => { root.selected = view.pick-node(point); }
+
+    loader := Loader3D {
+        active <- root.mode == 3;
+        position: Point3D.new(0.3, 0, 0);
+        MountableKit { model <- root.kit; }
+    }
+    view := SceneView3D {
+        x: 12px; y: 12px; width: 456px; height: 228px;
+        model <- root.scene;
+        selected-nodes <- [root.selected];
+        camera: "eye"; scene-background: #20354e; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 7); orthographic-height: 4.8; }
+    }
+    select-tile := TouchArea {
+        x: 12px; y: 12px; width: 456px; height: 228px;
+        clicked => { root.select-at(Point2D.new(self.mouse-x, self.mouse-y)); }
+    }
+    mount := Button {
+        x: 12px; y: 250px; width: 144px; height: 42px;
+        text: "Mount"; checkable: true; checked <- root.mode == 0;
+        clicked => { root.mode = 0; }
+    }
+    repeat := Button {
+        x: 168px; y: 250px; width: 144px; height: 42px;
+        text: "Repeat"; checkable: true; checked <- root.mode == 1;
+        clicked => { root.mode = 1; }
+    }
+    repeat-rows := Button {
+        x: 324px; y: 250px; width: 144px; height: 42px;
+        text: "Repeat rows"; checkable: true; checked <- root.mode == 2;
+        clicked => { root.mode = 2; }
+    }
+    turn := Button {
+        x: 12px; y: 302px; width: 104px; height: 42px;
+        text: "Rotate"; enabled <- root.mode == 0;
+        clicked => { root.turned = !root.turned; }
+    }
+    reverse := Button {
+        x: 124px; y: 302px; width: 120px; height: 42px;
+        text: "Reverse parts";
+        clicked => { root.reversed = !root.reversed; }
+    }
+    reorder := Button {
+        x: 252px; y: 302px; width: 108px; height: 42px;
+        text: "Swap rows"; enabled <- root.mode == 2;
+        clicked => { root.reverse-racks(); }
+    }
+    visible := Button {
+        x: 368px; y: 302px; width: 100px; height: 42px;
+        text <- root.active ? "Hide" : "Show";
+        clicked => { root.active = !root.active; }
+    }
+    load-kit := Button {
+        x: 12px; y: 354px; width: 144px; height: 42px;
+        text: "Loader3D"; checkable: true; checked <- root.mode == 3;
+        clicked => { root.mode = 3; }
+    }
+    attach-kit := Button {
+        x: 168px; y: 354px; width: 144px; height: 42px;
+        text: "Attach"; checkable: true; checked <- root.mode == 4;
+        clicked => { root.mode = 4; }
+    }
+}

@@ -1,6 +1,7 @@
-import { AxisDrag3D, RotationDrag3D, ScaleDrag3D, ScaleDragMode3D } from "drag3d.xr";
+import { PlaneDrag3D, RotationDrag3D, ScaleDrag3D, ScaleDragMode3D } from "drag3d.xr";
 
 export enum TransformGizmoMode3D { Translate, Rotate, Scale }
+enum GizmoPlane3D { None, XY, XZ, YZ }
 
 export struct GizmoPose3D {
     position: point3d,
@@ -21,6 +22,7 @@ struct GizmoPart {
     color: color,
     material: GizmoMaterial,
     casts-shadow: bool,
+    visible: bool,
 }
 
 export component TransformGizmo3D inherits TouchArea {
@@ -28,6 +30,7 @@ export component TransformGizmo3D inherits TouchArea {
     in property <string> id-prefix: "gizmo";
     in property <TransformGizmoMode3D> mode: TransformGizmoMode3D::Translate;
     in property <bool> local-axes: false;
+    in property <bool> plane-handles: true;
     in property <float> size: 1.4;
     in property <length> screen-size: 0px;
     in property <float> units-per-pixel: 0;
@@ -65,7 +68,10 @@ export component TransformGizmo3D inherits TouchArea {
     private property <string> captured-id: "";
     private property <TransformGizmoMode3D> captured-mode;
     private property <bool> captured-uniform: false;
+    private property <bool> captured-planes: false;
+    private property <bool> show-planes <- root.dragging ? root.captured-planes : root.plane-handles;
     private property <ScaleDragMode3D> captured-axis;
+    private property <GizmoPlane3D> captured-plane;
     private property <quaternion3d> captured-basis;
     private property <vector3d> world-axis <- Quaternion3D.rotate(root.captured-basis, root.axis_vector(root.captured-axis));
     private property <quaternion3d> basis <- root.local-axes || root.mode == TransformGizmoMode3D::Scale
@@ -83,6 +89,9 @@ export component TransformGizmo3D inherits TouchArea {
         root.handle(ScaleDragMode3D::X, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
         root.handle(ScaleDragMode3D::Y, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
         root.handle(ScaleDragMode3D::Z, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
+        root.pad(GizmoPlane3D::XY, ScaleDragMode3D::Z),
+        root.pad(GizmoPlane3D::XZ, ScaleDragMode3D::Y),
+        root.pad(GizmoPlane3D::YZ, ScaleDragMode3D::X),
     ]);
     private property <scenemodel3d> rotation-model <- Scene3D.fragment([
         root.ring(ScaleDragMode3D::X), root.ring(ScaleDragMode3D::Y), root.ring(ScaleDragMode3D::Z),
@@ -108,6 +117,7 @@ export component TransformGizmo3D inherits TouchArea {
         GizmoPart {
             id: root.id-prefix + "/uniform", mesh: "primitive:box", x: 0.61, y: 0.61, z: 0.61,
             scale-x: 0.17, scale-y: 0.17, scale-z: 0.17, color: #f9df9e, material: GizmoMaterial { unlit: true },
+            visible: true,
             ..root.part-default
         }
     }
@@ -129,6 +139,45 @@ export component TransformGizmo3D inherits TouchArea {
         match axis { Uniform => #f9df9e, X => #ff747c, Y => #73dcaa, Z => #80a7ff }
     }
 
+    pure function plane_name(plane: GizmoPlane3D) -> string {
+        match plane { None => "", XY => "xy", XZ => "xz", YZ => "yz" }
+    }
+
+    pure function plane_normal(plane: GizmoPlane3D) -> vector3d {
+        match plane {
+            None => Vector3D.new(0, 0, 0),
+            XY => Vector3D.new(0, 0, 1),
+            XZ => Vector3D.new(0, 1, 0),
+            YZ => Vector3D.new(1, 0, 0),
+        }
+    }
+
+    pure function pad(plane: GizmoPlane3D, axis: ScaleDragMode3D) -> GizmoPart {
+        let normal = root.plane_normal(plane);
+        GizmoPart {
+            id: root.id-prefix + "/" + root.plane_name(plane), mesh: "primitive:box",
+            x: (1 - normal.x) * 0.48, y: (1 - normal.y) * 0.48, z: (1 - normal.z) * 0.48,
+            scale-x: normal.x > 0 ? 0.022 : 0.22,
+            scale-y: normal.y > 0 ? 0.022 : 0.22,
+            scale-z: normal.z > 0 ? 0.022 : 0.22,
+            color: root.axis_color(axis), material: GizmoMaterial { unlit: true },
+            visible: root.show-planes,
+            ..root.part-default
+        }
+    }
+
+    pure function selected_plane(id: string) -> GizmoPlane3D {
+        id == root.id-prefix + "/xy" ? GizmoPlane3D::XY
+            : id == root.id-prefix + "/xz" ? GizmoPlane3D::XZ
+            : id == root.id-prefix + "/yz" ? GizmoPlane3D::YZ : GizmoPlane3D::None
+    }
+
+    pure function hits_plane(hit: hit3d) -> bool {
+        let plane = root.selected_plane(hit.object-id);
+        let normal = Quaternion3D.rotate(root.basis, root.plane_normal(plane));
+        Math.abs(Vector3D.dot(hit.normal, normal)) > 0.5
+    }
+
     pure function axis_point(axis: ScaleDragMode3D, distance: float) -> point3d {
         let v = root.axis_vector(axis);
         Point3D.new(v.x * distance, v.y * distance, v.z * distance)
@@ -146,6 +195,7 @@ export component TransformGizmo3D inherits TouchArea {
             id: root.id-prefix + "/" + root.axis_name(axis), mesh: mesh, x: point.x, y: point.y, z: point.z,
             orientation: root.along_axis(axis), scale-x: size.x, scale-y: size.y, scale-z: size.z, color: root.axis_color(axis),
             material: GizmoMaterial { unlit: true },
+            visible: true,
             ..root.part-default
         }
     }
@@ -166,6 +216,7 @@ export component TransformGizmo3D inherits TouchArea {
                 : axis == ScaleDragMode3D::Y ? Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), -90)
                 : Quaternion3D.identity(),
             scale-x: 1, scale-y: 1, scale-z: 1, color: root.axis_color(axis), material: GizmoMaterial { unlit: true },
+            visible: true,
             ..root.part-default
         }
     }
@@ -184,7 +235,9 @@ export component TransformGizmo3D inherits TouchArea {
 
     pure function hits_handle(hit: hit3d) -> bool {
         let scaling = root.mode == TransformGizmoMode3D::Scale;
+        let planar = root.mode == TransformGizmoMode3D::Translate && root.plane-handles;
         hit.valid && ((scaling && hit.object-id == root.id-prefix + "/uniform")
+            || (planar && root.hits_plane(hit))
             || ((!scaling || !root.uniform-scale-only) && root.selected_axis(hit.object-id) != ScaleDragMode3D::Uniform))
     }
 
@@ -193,11 +246,16 @@ export component TransformGizmo3D inherits TouchArea {
         triggered(delta, elapsed, frame) => { root.screen-extent = root.pending-extent; }
     }
 
-    translation := AxisDrag3D {
+    translation := PlaneDrag3D {
         visible: false;
         active <- root.active;
         target-position <- root.original.position;
+        axis-mode <- root.captured-plane == GizmoPlane3D::None;
         axis <- root.world-axis;
+        plane-point <- root.original.position;
+        plane-normal <- Quaternion3D.rotate(root.captured-basis, root.plane_normal(root.captured-plane));
+        grid-axis <- Quaternion3D.rotate(root.captured-basis, root.captured-plane == GizmoPlane3D::YZ
+            ? Vector3D.new(0, 1, 0) : Vector3D.new(1, 0, 0));
         grid-step <- root.translation-step;
         ray-at(point) => { root.ray-at(point) }
         drag-started(position) => { root.drag-started(root.original, root.captured-id); }
@@ -260,7 +318,9 @@ export component TransformGizmo3D inherits TouchArea {
                 root.captured-id = hit.object-id;
                 root.captured-mode = root.mode;
                 root.captured-uniform = root.uniform-scale-only;
+                root.captured-planes = root.plane-handles;
                 root.captured-axis = root.selected_axis(hit.object-id);
+                root.captured-plane = root.selected_plane(hit.object-id);
                 root.captured-basis = root.basis;
                 root.original = root.target;
             }
@@ -293,6 +353,7 @@ export component GroupTransformGizmo3D inherits Rectangle {
     in property <string> id-prefix: "group-gizmo";
     in property <TransformGizmoMode3D> mode: TransformGizmoMode3D::Translate;
     in property <bool> local-axes: false;
+    in property <bool> plane-handles: true;
     in property <float> size: 1.4;
     in property <length> screen-size: 0px;
     in property <float> units-per-pixel: 0;
@@ -346,6 +407,7 @@ export component GroupTransformGizmo3D inherits Rectangle {
         id-prefix <- root.id-prefix;
         mode <- root.mode;
         local-axes <- root.local-axes;
+        plane-handles <- root.plane-handles;
         size <- root.size;
         screen-size <- root.screen-size;
         units-per-pixel <- root.units-per-pixel;

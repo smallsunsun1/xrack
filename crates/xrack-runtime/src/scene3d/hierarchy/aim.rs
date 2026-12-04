@@ -378,7 +378,7 @@ mod tests {
                 .ok_or("invalid transform")?;
         let placed = scene
             .place_loaded_scene(
-                ("first", &Arc::from("first")),
+                ("first", &Arc::from("first"), None),
                 transform,
                 rotation,
                 &mut SceneMeshCache::default(),

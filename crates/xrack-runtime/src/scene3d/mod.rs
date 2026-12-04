@@ -46,14 +46,15 @@ pub use section::{MAX_SECTION_PLANES, SectionPlanes};
 pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
-    CAMERA_MATRIX_FIELDS, PREVIEW_CAMERA_FIT, PREVIEW_CAMERA_ORBIT, PREVIEW_CAMERA_PAN, Point3D,
-    PreviewCameraNavigation, ProjectedPoint3D, SceneCamera, SceneCameraSettings, SceneInputView,
-    SceneInstanceInspection, SceneSectionGizmo, SceneSectionSnapshot, SceneSelectionBounds,
-    SceneTranslationAxis, SceneTranslationGizmo, ViewRay3D, hit_all_camera, hit_all_objects,
-    hit_camera, hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera,
-    hit_subset, hit_subset_camera, inspect_scene_instances, inspect_scene_section,
-    inspect_scene_surface_anchor, inspect_scene_transform, inspect_scene_view, pick_camera,
-    pick_in_rect, pick_in_rect_camera, pick_model, pick_objects, project, project_camera,
+    CAMERA_MATRIX_FIELDS, MeasurePoint3D, MeasuredPoint3D, PREVIEW_CAMERA_FIT,
+    PREVIEW_CAMERA_ORBIT, PREVIEW_CAMERA_PAN, Point3D, PreviewCameraNavigation, ProjectedPoint3D,
+    SceneCamera, SceneCameraSettings, SceneInputView, SceneInstanceInspection, SceneSectionGizmo,
+    SceneSectionSnapshot, SceneSelectionBounds, SceneTranslationAxis, SceneTranslationGizmo,
+    ViewRay3D, hit_all_camera, hit_all_objects, hit_camera, hit_instance, hit_instance_camera,
+    hit_model, hit_objects, hit_row, hit_row_camera, hit_subset, hit_subset_camera,
+    inspect_scene_instances, inspect_scene_section, inspect_scene_surface_anchor,
+    inspect_scene_transform, inspect_scene_view, measure_path, pick_camera, pick_in_rect,
+    pick_in_rect_camera, pick_model, pick_objects, project, project_camera,
     resolve_scene_surface_anchors, resolve_surface_anchor, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
@@ -984,6 +985,34 @@ impl SceneSurfaceAnchor {
 
     fn position(&self, object: &SceneObject) -> Option<Point3D> {
         object.anchored_triangle_position(self.vertex, self.triangle, self.weights)
+    }
+
+    /// Find this surface's source node in the current scene snapshot.
+    pub fn owner_row(&self, model: &SceneModel) -> Option<u32> {
+        let SurfaceOwner::Source(key, namespace) = &self.identity.owner else {
+            return None;
+        };
+        model.resolve_node_key(*key, namespace)
+    }
+
+    /// Update the source identity after the editor safely rematches the node.
+    pub fn rebind_owner(&mut self, model: &SceneModel, row: u32) -> bool {
+        if self.identity.instance.is_none()
+            && self
+                .identity
+                .placement
+                .is_some_and(|(_, index)| index.is_some())
+        {
+            return false;
+        }
+        let Some((key, namespace)) = model.node_key(row) else {
+            return false;
+        };
+        if model.resolve_node_key(key, namespace) != Some(row) {
+            return false;
+        }
+        self.identity.owner = SurfaceOwner::Source(key, namespace.clone());
+        true
     }
 }
 

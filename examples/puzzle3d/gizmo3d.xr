@@ -6,6 +6,7 @@ export component GizmoDemo inherits Window {
 
     in-out property <int> tool: 0;
     in-out property <bool> local-axes: false;
+    in-out property <bool> plane-handles: true;
     in-out property <bool> snap: true;
     in-out property <bool> front: false;
     in-out property <bool> screen-sized: false;
@@ -75,6 +76,7 @@ export component GizmoDemo inherits Window {
         mode <- root.tool == 1 ? TransformGizmoMode3D::Rotate
             : root.tool == 2 ? TransformGizmoMode3D::Scale : TransformGizmoMode3D::Translate;
         local-axes <- root.local-axes;
+        plane-handles <- root.plane-handles;
         screen-size <- root.screen-sized ? 64px : 0px;
         units-per-pixel <- root.units-per-pixel;
         translation-step <- root.snap ? 0.25 : 0;
@@ -119,18 +121,24 @@ export component GizmoDemo inherits Window {
         clicked => { root.front = !root.front; }
     }
     size-button := Button {
-        x: 16px; y: 348px; width: 144px; height: 42px;
+        x: 16px; y: 348px; width: 132px; height: 42px;
         text <- root.screen-sized ? "Fixed 64 px" : "World size";
         clicked => { root.screen-sized = !root.screen-sized; }
     }
     distance-button := Button {
-        x: 168px; y: 348px; width: 106px; height: 42px;
+        x: 156px; y: 348px; width: 102px; height: 42px;
         text <- root.far-camera ? "Far camera" : "Near camera";
         clicked => { root.far-camera = !root.far-camera; }
     }
+    plane-button := Button {
+        x: 266px; y: 348px; width: 128px; height: 42px;
+        text: "Plane handles";
+        checkable: true; checked <- root.plane-handles;
+        clicked => { root.plane-handles = !root.plane-handles; }
+    }
     Text {
-        x: 286px; y: 348px; width: 198px; height: 42px;
-        text <- root.selected == "" ? "" : "Selected " + root.selected;
+        x: 402px; y: 348px; width: 82px; height: 42px;
+        text <- root.selected;
         color: #bacbd8; vertical-alignment: center;
     }
 }

@@ -58,7 +58,7 @@ bool isExpression(Operation &op) {
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
              Vector3DFieldOp, Vector2DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
              StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
-             GetFieldOp, LoopParamOp, MatchEnumOp, EnumConstructOp, EnumMatchOp, EnumParameterOp, ModelFilterOp, ModelLookupOp, ModelSortByOp, KeyFieldOp, WheelFieldOp, PointerFieldOp, TouchPointFieldOp, MakeDateOp, DateFieldOp,
+             GetFieldOp, LoopParamOp, MatchEnumOp, EnumConstructOp, EnumMatchOp, EnumParameterOp, ModelFilterOp, ModelLookupOp, ModelSortByOp, SceneMeasurePathOp, KeyFieldOp, WheelFieldOp, PointerFieldOp, TouchPointFieldOp, MakeDateOp, DateFieldOp,
              DateIsValidOp, DateAddDaysOp, DateAddMonthsOp, DateWeekdayOp, DateMonthsOp, DateMonthIndexOp, DateParseIsoOp, DateIsSelectableOp,
              MakeTimeOp, TimeFieldOp, TimeParseIsoOp, TimeIsValidIsoOp, TimeFormatIsoOp, TimeInRangeOp, MakeFontOp, FontFieldOp>(op);
 }
@@ -356,9 +356,11 @@ LogicalResult SceneViewQueryOp::verify() {
     if (method == "closest-point-row")
       inputs.push_back(integer);
     output = hit;
-  } else if (method == "pick-in-rect" || method == "pick-nodes-in-rect") {
+  } else if (method == "pick-in-rect" || method == "pick-nodes-in-rect" ||
+             method == "pick-visible-in-rect" || method == "pick-visible-nodes-in-rect") {
     inputs = {point, point};
-    output = method == "pick-in-rect" ? Type(integers) : Type(StringListType::get(context));
+    output = method == "pick-in-rect" || method == "pick-visible-in-rect"
+                 ? Type(integers) : Type(StringListType::get(context));
   } else {
     return emitOpError("unknown SceneView3D query");
   }
@@ -4954,9 +4956,11 @@ void GeometryFunctionOp::getEffects(
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
-      getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff")
+      getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
+      getValue() == "canvas-pin-source")
     effects.emplace_back(MemoryEffects::Read::get());
-  if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle")
+  if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
+      getValue() == "canvas-pin-source")
     effects.emplace_back(MemoryEffects::Write::get());
   if (getValue() == "canvas-image-data" || getValue() == "texture-transparent" ||
       getValue() == "canvas-put-image-region")
@@ -5431,12 +5435,19 @@ LogicalResult GeometryFunctionOp::verify() {
     inputs = {integer, integer};
     output = TextureData2DType::get(getContext());
   } else if (operation == "canvas-frame-handle" || operation == "canvas-frame-timestamp" ||
-             operation == "canvas-frame-cutoff") {
+             operation == "canvas-frame-cutoff" || operation == "canvas-pin-source") {
     auto callback = (*this)->getParentOfType<CallbackOp>();
     if ((callback && callback.getPure().value_or("false") == "true") ||
         (!callback && !(*this)->getParentOfType<HandlerOp>()))
       return emitOpError("Canvas frame operations require an effectful callback");
-    output = IntType::get(getContext());
+    if (operation == "canvas-pin-source") {
+      if (getInputs().size() != 1 || !isa<RecordType>(getInputs()[0].getType()))
+        return emitOpError("Canvas source pinning requires a snapshot source");
+      inputs = {getInputs()[0].getType()};
+      output = BoolType::get(getContext());
+    } else {
+      output = IntType::get(getContext());
+    }
   } else if (operation == "canvas-image-url") {
     auto string = StringType::get(getContext());
     inputs = {string, string};
@@ -5467,8 +5478,8 @@ LogicalResult GeometryFunctionOp::verify() {
       return emitOpError("invalid Canvas pixel operation signature");
     auto record = dyn_cast<RecordType>(getInputs()[0].getType());
     auto sources = dyn_cast<RecordListType>(getInputs()[1].getType());
-    if (!record || !sources || record.getName() != sources.getName())
-      return emitOpError("Canvas pixel operation sources must use the same record type");
+    if (!record || !sources)
+      return emitOpError("Canvas pixel operations require a snapshot source and a source model");
     auto integer = IntType::get(getContext());
     auto string = StringType::get(getContext());
     if (read) {
@@ -9807,6 +9818,38 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
       if (!valid) {
         op->emitOpError("invalid model query field: ") << path;
         return WalkResult::interrupt();
+      }
+    } else if (auto geometry = dyn_cast<GeometryFunctionOp>(op);
+               geometry && (geometry.getValue() == "canvas-read-pixels" ||
+                            geometry.getValue() == "canvas-read-viewport-pixels" ||
+                            geometry.getValue() == "canvas-data-url" ||
+                            geometry.getValue() == "canvas-save")) {
+      if (op->getNumOperands() < 2) {
+        op->emitOpError("Canvas pixel operations require a snapshot source and a source model");
+        return WalkResult::interrupt();
+      }
+      auto drawing = dyn_cast<RecordType>(op->getOperand(0).getType());
+      auto sources = dyn_cast<RecordListType>(op->getOperand(1).getType());
+      if (!drawing || !sources) {
+        op->emitOpError("Canvas pixel operations require a snapshot source and a source model");
+        return WalkResult::interrupt();
+      }
+      auto commands = recordFieldType(records, enums, drawing.getName(), "commands");
+      if (!commands || !commands->starts_with("[") ||
+          commands != recordFieldType(records, enums, sources.getName(), "commands")) {
+        op->emitOpError("Canvas pixel operation sources require the same command model type");
+        return WalkResult::interrupt();
+      }
+    } else if (auto measure = dyn_cast<SceneMeasurePathOp>(op)) {
+      auto name = cast<RecordListType>(measure.getPoints().getType()).getName();
+      constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> fields[] = {
+          {"position", "point3d"}, {"follow", "bool"}, {"anchor", "surfaceanchor3d"},
+          {"valid", "bool"}, {"segment", "float"}, {"distance", "float"}};
+      for (auto [field, expected] : fields) {
+        if (recordFieldType(records, enums, name, field) != llvm::StringRef(expected)) {
+          op->emitOpError("invalid measurement record field: ") << field;
+          return WalkResult::interrupt();
+        }
       }
     } else if (isa<ModelFilterOp, ModelLookupOp, ModelSortByOp>(op)) {
       auto name = cast<RecordListType>(op->getResult(0).getType()).getName();

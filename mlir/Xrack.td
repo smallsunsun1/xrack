@@ -763,6 +763,9 @@ def XR_ModelLookupOp : XR_ExpressionOp<"model_lookup", (ins XR_RecordList:$model
     XR_RecordList, [Pure, AllTypesMatch<["model", "result"]>]>;
 def XR_ModelSortByOp : XR_ExpressionOp<"model_sort_by", (ins XR_RecordList:$model, XR_Bool:$descending),
     XR_RecordList, [Pure, AllTypesMatch<["model", "result"]>]>;
+def XR_SceneMeasurePathOp : XR_ExpressionOp<"scene_measure_path",
+    (ins XR_SceneModel3D:$scene, XR_RecordList:$points),
+    XR_RecordList, [MemoryEffects<[MemRead]>, AllTypesMatch<["points", "result"]>]>;
 def XR_Model : AnyTypeOf<[XR_IntList, XR_DateList, XR_StringList, XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList]>;
 def XR_ModelEditOp : XR_Op<"model_edit", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
   let arguments = (ins XR_Model:$model, Variadic<XR_Value>:$args, StrAttr:$method);

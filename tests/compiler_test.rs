@@ -1579,6 +1579,31 @@ fn canvas_pixel_reads_validate_scope_and_source_schema() {
 }
 
 #[test]
+fn canvas_source_pinning_validates_scope_and_source_schema() {
+    let source = r#"
+        struct Incomplete { name: string }
+        export component Demo inherits Window {
+            private property <Incomplete> source;
+            callback pin() => { let pinned = CanvasFrames.pin-source(root.source); }
+        }
+    "#;
+    let error = compile(source, "canvas-pin-source.xr").err().unwrap();
+    assert!(
+        error.contains("Canvas snapshot source requires a length field named `width`"),
+        "{error}"
+    );
+    let binding = source.replace(
+        "callback pin() => { let pinned = CanvasFrames.pin-source(root.source); }",
+        "out property <bool> pinned <- CanvasFrames.pin-source(root.source);",
+    );
+    let error = compile(&binding, "canvas-pin-source.xr").err().unwrap();
+    assert!(
+        error.contains("Canvas frame operations require an effectful callback"),
+        "{error}"
+    );
+}
+
+#[test]
 fn canvas_text_queries_require_an_effectful_callback() {
     let source = r#"
         export component CanvasTextDemo inherits Window {

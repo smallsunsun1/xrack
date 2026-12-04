@@ -286,28 +286,40 @@ impl SceneComposition {
 
     pub(super) fn place_loaded_parts(
         &self,
-        (key, probe_namespace): (&str, &Arc<str>),
+        (part_path, namespace, authored_key): (&str, &Arc<str>, Option<&Arc<str>>),
         transform: super::SceneTransform,
         rotation: nalgebra::Rotation3<f32>,
         cache: &mut super::SceneMeshCache,
         mut owners: Option<&mut BTreeMap<super::LoadedPhysicsKey, MountedItemId>>,
     ) -> Option<Arc<SceneModel>> {
-        let parts = self
-            .parts
+        self.place_parts(|index, model| {
+            model.place_loaded_scene(
+                (&format!("{part_path}/{index}"), namespace, authored_key),
+                transform,
+                rotation,
+                cache,
+                owners.as_deref_mut(),
+            )
+        })
+    }
+
+    pub(super) fn place_fragments(
+        &self,
+        namespace: &Arc<str>,
+        authored: bool,
+        transform: SceneTransform,
+        rotation: Rotation3<f32>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<SceneModel>> {
+        self.place_parts(|_, model| {
+            model.place_fragment_in(namespace, authored, transform, rotation, cache)
+        })
+    }
+
+    pub(super) fn has_authored_placement(&self) -> bool {
+        self.parts
             .iter()
-            .enumerate()
-            .map(|(index, part)| {
-                let model = part.model.place_loaded_scene(
-                    (&format!("{key}/{index}"), probe_namespace),
-                    transform,
-                    rotation,
-                    cache,
-                    owners.as_deref_mut(),
-                )?;
-                Some((model, part.inspection_parent))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(SceneModel::from_parts_with_parents(parts))
+            .all(|part| part.model.has_authored_placement())
     }
 
     pub(super) fn relocate_attachments(
@@ -316,13 +328,18 @@ impl SceneComposition {
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<SceneModel>> {
+        self.place_parts(|_, model| model.relocate_attachment(transform, rotation, cache))
+    }
+
+    fn place_parts(
+        &self,
+        mut place: impl FnMut(usize, &Arc<SceneModel>) -> Option<Arc<SceneModel>>,
+    ) -> Option<Arc<SceneModel>> {
         let parts = self
             .parts
             .iter()
-            .map(|part| {
-                let model = part.model.relocate_attachment(transform, rotation, cache)?;
-                Some((model, part.inspection_parent))
-            })
+            .enumerate()
+            .map(|(index, part)| Some((place(index, &part.model)?, part.inspection_parent)))
             .collect::<Option<Vec<_>>>()?;
         Some(SceneModel::from_parts_with_parents(parts))
     }

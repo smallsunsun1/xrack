@@ -29,9 +29,11 @@ export struct CanvasLineDash { factor: float }
 struct CanvasDrawing {
     commands: [CanvasCommand], width: length, height: length, background: brush, border-radius: length, no-antialias: bool,
 }
+export struct CanvasSnapshotItemBounds { valid: bool, width: length, height: length, clip: bool }
 export struct CanvasSnapshotSource {
     name: string, resource-directory: string, viewport-id: string, width: length, height: length, content-width: length, content-height: length,
     view-x: length, view-y: length, background: brush, border-radius: length, no-antialias: bool, commands: [CanvasCommand],
+    item-bounds: CanvasSnapshotItemBounds,
 }
 struct CanvasJob {
     id: int, tag: int, kind: int, region: CanvasImageRegion, text: string, font: font, small-caps: bool, oblique: bool, scale: float,
@@ -526,6 +528,8 @@ export component Canvas inherits Rectangle {
         ? root.view-height : -1px;
     private property <length> viewport-width <- root.explicit-view-width >= 0px ? root.explicit-view-width : root.item-width;
     private property <length> viewport-height <- root.explicit-view-height >= 0px ? root.explicit-view-height : root.item-height;
+    private property <bool> clip-to-item <- (root.explicit-view-width < 0px && root.explicit-view-height < 0px)
+        || root.canvas-border-radius > 0px;
     private property <length> logical-width <- root.content-width > 0px ? root.content-width : root.item-width;
     private property <length> logical-height <- root.content-height > 0px ? root.content-height : root.item-height;
     private property <length> origin-x <- Math.is-finite(root.view-x / 1px) ? root.view-x : 0px;
@@ -542,6 +546,9 @@ export component Canvas inherits Rectangle {
         content-width: root.logical-width, content-height: root.logical-height,
         view-x: root.origin-x, view-y: root.origin-y, background: root.canvas-background,
         border-radius: root.canvas-border-radius, no-antialias: !root.antialiasing, commands: root.active-commands,
+        item-bounds: CanvasSnapshotItemBounds {
+            valid: true, width: root.item-width, height: root.item-height, clip: root.clip-to-item,
+        },
     };
     private property <CanvasClip> no-clip;
     private property <CanvasStyle> unstyled;
@@ -1177,9 +1184,11 @@ export component Canvas inherits Rectangle {
         };
         if first-viewport-write >= 0 { root.compaction-prefix = []; }
         for source in root.snapshot-sources {
-            Model.append(root.sources-build, CanvasSnapshotSource {
+            let frozen = CanvasSnapshotSource {
                 commands: root.copy-drawing(source.commands), ..source
-            });
+            };
+            let pinned = CanvasFrames.pin-source(frozen);
+            Model.append(root.sources-build, frozen);
         }
         let sources = root.sources-build;
         root.sources-build = [];
@@ -1485,8 +1494,7 @@ export component Canvas inherits Rectangle {
     border-radius <- Math.max(0px, root.canvas-border-radius);
     texture-source <- root.context-idle ? "" : root.output-texture;
     texture-only <- root.output-texture-only;
-    clip <- (root.explicit-view-width < 0px && root.explicit-view-height < 0px)
-        || root.canvas-border-radius > 0px;
+    clip <- root.clip-to-item;
 
     private property <bool> paint-requested <- root.paint-scheduled
         || (root.paint-area-positive && (root.paint-viewport-changed || root.paint-item-size-changed
@@ -1679,6 +1687,8 @@ export component Canvas inherits Rectangle {
     canvas-context-idle <- root.context-idle;
     canvas-viewport-w <- root.viewport-width;
     canvas-viewport-h <- root.viewport-height;
+    canvas-item-w <- root.layout-ready ? root.item-width : -1px;
+    canvas-item-h <- root.layout-ready ? root.item-height : -1px;
     canvas-view-w <- root.explicit-view-width;
     canvas-view-h <- root.explicit-view-height;
     canvas-content-w <- root.logical-width;

@@ -931,7 +931,8 @@ sceneInstanceForm.onsubmit = event => {
     if (!Number.isSafeInteger(meshNode) || meshNode < -1 || !Number.isSafeInteger(index) || index < 0) return;
     vscode.postMessage({
         type: 'select_scene_instance', frame,
-        viewport_path: sceneSelection.viewportPath, row: sceneSelection.row, mesh_node: meshNode, index,
+        viewport_path: sceneSelection.viewportPath, row: sceneSelection.row,
+        node_reference: sceneSelection.nodeReference, mesh_node: meshNode, index,
     });
 };
 transformForm.onsubmit = event => {
@@ -1398,7 +1399,7 @@ image.addEventListener('click', event => {
     if (skipClick || navigatingCamera || frame === undefined || event.button !== 0) return;
     const point = imagePoint(event);
     if (!point) return;
-    if (editingScene) {
+    if (editingScene && (!event.shiftKey || measuringScene)) {
         vscode.postMessage(measuringScene ? { type: 'measure_scene_point', frame, ...point, follow_surface: measureFollow.checked }
             : { type: 'pick_scene_object', frame, ...point, parent: event.altKey });
         return;
@@ -1521,7 +1522,10 @@ window.addEventListener('message', ({data}) => {
                 sceneSelection.outline = { corners: data.sceneOutline.corners, frame };
                 sceneSelection.frameable = data.sceneOutline.frameable;
                 sceneSelection.cameraAvailable = data.sceneOutline.cameraAvailable;
+                sceneSelection.row = data.sceneOutline.row;
+                sceneSelection.treeKey = data.sceneOutline.treeKey;
                 sceneSelection.frame = frame;
+                sceneInstanceForm.hidden = !sceneSelection.instances || !Number.isSafeInteger(sceneSelection.row);
             }
             resetSceneCamera.disabled = !data.cameraOverridden;
             updateCameraNavigation(data.cameraNavigation);
@@ -1623,6 +1627,7 @@ function registerPreview(context, sceneObjectSource) {
         let editingSceneView = false;
         let sceneSelection;
         let outlineTarget;
+        let reloadTarget;
         let nextSelection = 0;
         let nextCameraNavigation = 0;
         const sceneEditMessage = (message, selection) =>
@@ -1633,6 +1638,7 @@ function registerPreview(context, sceneObjectSource) {
         async function pickSceneObject(active, message, hit) {
             sceneSelection = undefined;
             outlineTarget = undefined;
+            reloadTarget = undefined;
             if (!hit) {
                 await sceneEditMessage('No 3D object at this point.');
                 return;
@@ -1678,13 +1684,28 @@ function registerPreview(context, sceneObjectSource) {
                 : [];
             if (disposed || session !== active || message.frame !== frame) return;
             const token = ++nextSelection;
-            if ((hit.outline || hit.frameable || hit.camera_available) && Number.isSafeInteger(hit.row)) {
-                const target = { viewport_path: hit.viewport_path, row: hit.row };
+            if (!section && !hit.instance && active.window === null) {
+                reloadTarget = {
+                    active,
+                    locator: {
+                        viewport_path: hit.viewport_path,
+                        row: hit.row,
+                        id: hit.tree_id ?? hit.id,
+                        node_reference: hit.node_reference,
+                    },
+                };
+            }
+            if ((hit.node_reference || hit.outline || hit.frameable || hit.camera_available)
+                && Number.isSafeInteger(hit.row)) {
+                const target = { viewport_path: hit.viewport_path, row: hit.row, node_reference: hit.node_reference };
                 const instance = hit.instance && hit.instance_options;
                 const request = instance
                     ? { type: 'select_scene_instance', ...target, mesh_node: instance.mesh_node, index: instance.index }
                     : { type: 'select_scene_node', ...target, id: hit.tree_id ?? hit.id };
-                outlineTarget = { token, active, frame, request, cameraAvailable: Boolean(hit.camera_available) };
+                outlineTarget = {
+                    token, active, frame, request,
+                    frameable: Boolean(hit.frameable), cameraAvailable: Boolean(hit.camera_available),
+                };
             }
             if ((source || navigation) && version === document.version) {
                 const current = source && !target.isClosed && target.version === targetVersion;
@@ -1728,6 +1749,7 @@ function registerPreview(context, sceneObjectSource) {
                 ],
                 viewportPath: hit.viewport_path,
                 row: hit.row,
+                nodeReference: hit.node_reference,
                 instances: section ? undefined : hit.instance_options,
                 treeKey: JSON.stringify([hit.viewport_path, hit.tree_id ?? hit.id, hit.row ?? null]),
                 asset: editable?.asset && {
@@ -1843,8 +1865,7 @@ function registerPreview(context, sceneObjectSource) {
             sceneSelection = undefined;
             const applied = await vscode.workspace.applyEdit(edit);
             await sceneEditMessage(applied
-                ? selected.section ? 'Applied to the editor. Pick the section cap to keep editing.'
-                    : 'Applied to the editor. Pick an object to keep editing.'
+                ? 'Applied to the editor. Refreshing the preview.'
                 : 'VS Code could not apply the scene edit.');
         }
         const showFrame = (image, metadata = {}) => {
@@ -1865,11 +1886,18 @@ function registerPreview(context, sceneObjectSource) {
                 const reply = await active.renderer.request(target.request);
                 if (disposed || session !== active || outlineTarget !== target || !editingSceneView) return;
                 const selection = reply.scene_object;
-                if (!selection?.outline && !selection?.frameable && !selection?.camera_available) return;
                 target.frame = frame + 1;
-                target.cameraAvailable = Boolean(selection.camera_available);
-                return { token: target.token, corners: selection.outline, frameable: Boolean(selection.frameable),
-                    cameraAvailable: target.cameraAvailable };
+                target.frameable = Boolean(selection?.frameable);
+                target.cameraAvailable = Boolean(selection?.camera_available);
+                if (selection) target.request = { ...target.request, row: selection.row };
+                if (selection && reloadTarget?.active === active) reloadTarget.locator.row = selection.row;
+                return {
+                    token: target.token, corners: selection?.outline, row: selection?.row,
+                    treeKey: selection && JSON.stringify([
+                        selection.viewport_path, selection.tree_id ?? selection.id, selection.row ?? null,
+                    ]),
+                    frameable: target.frameable, cameraAvailable: target.cameraAvailable,
+                };
             } catch (error) {
                 appendLog('3D outline refresh: ' + error.message + '\n');
             }
@@ -1910,20 +1938,29 @@ function registerPreview(context, sceneObjectSource) {
                         if (debug) await debug.loaded(renderer, reply.debug_locations);
                         const activate = interactions.then(async () => {
                             if (!isCurrent()) return;
-                            const activated = await renderer.request({ type: 'activate' });
+                            const selected = reply.component;
+                            const restore = editingSceneView && reloadTarget?.active === session
+                                && session?.renderer === renderer && session.component === selected
+                                && session.window === null ? reloadTarget.locator : undefined;
+                            const activated = await renderer.request({
+                                type: 'activate', scene_selection: restore,
+                            });
                             if (disposed) return;
                             if (activated.error) throw new Error(activated.error);
                             // This frame is now active in the host, even if another edit is queued.
-                            const selected = reply.component;
+                            const hadSelection = Boolean(reloadTarget || outlineTarget || sceneSelection);
                             if (session?.renderer !== renderer) void session?.renderer.stop();
                             if (isCurrent()) component = selected;
                             dependencies = new Set(reply.inputs.map(canonical));
                             pointerSessions.clear();
                             sceneSelection = undefined;
+                            outlineTarget = undefined;
+                            reloadTarget = undefined;
                             const active = session = {
                                 renderer, image: reply.image, component: selected, dynamic: true, cwd, window: reply.window ?? null,
                                 size: reply.size, scale: requestedScale, windowMinimized: reply.window_minimized,
                                 viewportStatistics: reply.viewport_statistics,
+                                sceneMeasurement: activated.scene_measurement,
                                 sourceVersion, sourceVersions, sceneEditing: Boolean(reply.scene_editing),
                             };
                             showFrame(reply.image, {
@@ -1935,6 +1972,11 @@ function registerPreview(context, sceneObjectSource) {
                             });
                             if (activated.window_closed) closePreviewWindow(active);
                             else {
+                                if (editingSceneView && restore && activated.scene_object) {
+                                    await pickSceneObject(active, { type: 'select_scene_node', frame }, activated.scene_object);
+                                } else if (editingSceneView && hadSelection) {
+                                    await sceneEditMessage('Select a node in the new preview.');
+                                }
                                 scheduleNativeDialog(active, activated.native_dialog);
                                 scheduleAnimation(active, reply.next_frame_ms);
                             }
@@ -2172,7 +2214,7 @@ function registerPreview(context, sceneObjectSource) {
                 }
                 const cameraTarget = cameraEdit && outlineTarget?.frame === frame ? outlineTarget : undefined;
                 if (message.type === 'frame_scene_selection') {
-                    if (!cameraTarget || cameraTarget.active !== active || cameraTarget.token !== message.selection) return;
+                    if (!cameraTarget?.frameable || cameraTarget.active !== active || cameraTarget.token !== message.selection) return;
                     const { viewport_path, row, mesh_node, index } = cameraTarget.request;
                     message = {
                         type: 'frame_scene_selection', viewport_path, row,
@@ -2351,7 +2393,10 @@ function registerPreview(context, sceneObjectSource) {
                     queue.refresh(0);
                 } else if (!debug && message.type === 'scene_edit_mode') {
                     editingSceneView = Boolean(message.enabled) && Boolean(session?.sceneEditing);
-                    if (!editingSceneView) outlineTarget = undefined;
+                    if (!editingSceneView) {
+                        outlineTarget = undefined;
+                        reloadTarget = undefined;
+                    }
                     if (session) {
                         session.cameraNavigation = editingSceneView && session.cameraFramed ? ++nextCameraNavigation : undefined;
                         void panel.webview.postMessage({ cameraNavigationChanged: true, cameraNavigation: session.cameraNavigation });

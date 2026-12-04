@@ -745,6 +745,22 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         Type::StringList,
         "Returns stable node references for the same rectangle hits as pick-in-rect. Rows without stable references are omitted.",
     ),
+    scene_view_method(
+        "pick-visible-in-rect",
+        &["start: point2d", "end: point2d"],
+        &[Type::Point2D, Type::Point2D],
+        "[int]",
+        Type::IntList,
+        "Samples the frontmost selectable surfaces inside a rectangle in local logical pixels. Uses the displayed input camera and respects opaque occluders. The sampling grid is bounded for large rectangles.",
+    ),
+    scene_view_method(
+        "pick-visible-nodes-in-rect",
+        &["start: point2d", "end: point2d"],
+        &[Type::Point2D, Type::Point2D],
+        "[string]",
+        Type::StringList,
+        "Returns stable node references for the visible rectangle hits from pick-visible-in-rect.",
+    ),
 ];
 
 pub const SCENE_TEXTURE_SIZE_PROPERTIES: [&str; 2] =
@@ -1457,6 +1473,7 @@ pub enum FunctionKind {
     ModelFilter,
     ModelLookup,
     ModelSortBy,
+    SceneMeasurePath,
     ModelEdit(ModelEditKind),
     Color(ColorFunction),
     DateIsValid,
@@ -1537,6 +1554,7 @@ operations!(GeometryFunction {
     CanvasFrameHandle => "canvas-frame-handle",
     CanvasFrameTimestamp => "canvas-frame-timestamp",
     CanvasFrameCutoff => "canvas-frame-cutoff",
+    CanvasPinSource => "canvas-pin-source",
     TextureTransparent => "texture-transparent",
     CanvasTextWidth => "canvas-text-width",
     CanvasTextOutline => "canvas-text-outline",
@@ -1645,7 +1663,8 @@ impl GeometryFunction {
             Self::PathContains
             | Self::IsInvertible2D
             | Self::IsNonsingular2D
-            | Self::CanvasSave => Type::Bool,
+            | Self::CanvasSave
+            | Self::CanvasPinSource => Type::Bool,
             Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
             Self::CanvasTextWidth => Type::Length,
             Self::PathTransform
@@ -4821,6 +4840,7 @@ const fn geometry(
         GeometryFunction::CanvasFrameHandle => ("CanvasFrames", "next-handle", "int"),
         GeometryFunction::CanvasFrameTimestamp => ("CanvasFrames", "timestamp-millis", "int"),
         GeometryFunction::CanvasFrameCutoff => ("CanvasFrames", "delivery-cutoff", "int"),
+        GeometryFunction::CanvasPinSource => ("CanvasFrames", "pin-source", "bool"),
         GeometryFunction::TextureTransparent => ("TextureData2D", "transparent", "texturedata2d"),
         GeometryFunction::CanvasTextWidth => ("CanvasText", "width", "length"),
         GeometryFunction::CanvasTextOutline => ("CanvasText", "outline", "string"),
@@ -6282,6 +6302,17 @@ pub const FUNCTIONS: &[Function] = &[
         ],
         "Resolves a surface attachment in the prepared model's primary geometry without reading viewport layout.",
     ),
+    Function {
+        namespace: "Scene3D",
+        member: "measure-path",
+        kind: FunctionKind::SceneMeasurePath,
+        parameters: &[
+            Parameter::with_type("model: scenemodel3d", &Type::SceneModel3D),
+            Parameter::new("samples: [Record]"),
+        ],
+        result: Some("[Record]"),
+        documentation: "Resolve fixed or surface-attached measurement points in one scene snapshot. Samples require position: point3d, follow: bool, anchor: surfaceanchor3d, valid: bool, segment: float and distance: float. An unavailable point breaks the adjacent segments and the cumulative distance.",
+    },
     geometry(
         GeometryFunction::Fragment3D,
         &[Parameter::new("objects: [record]")],
@@ -6297,7 +6328,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::optional("orientation?: quaternion3d", &Type::Quaternion3D),
             Parameter::optional("scale?: vector3d", &Type::Vector3D),
         ],
-        "Mounts a named instance of the fragment in world space. The instance is empty when inactive.",
+        "Mounts a reusable scene in world space, including composed authored scenes. Existing subscene transforms, attachment parents, and node identities are preserved under the new instance key. The instance is empty when inactive.",
     ),
     geometry(
         GeometryFunction::Attach3D,
@@ -6308,7 +6339,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("key: string", &Type::String),
             Parameter::optional("active?: bool", &Type::Bool),
         ],
-        "Places a fragment or a live Loader3D or Repeater3D scene in a visible parent node's local frame and combines it with the base scene. Use distinct keys for copies of the same child scene in one output.",
+        "Places a fragment or a live Loader3D or Repeater3D scene in a visible parent node's local frame. Reordering composed parts preserves stable node references. Use distinct keys for copies of the same child scene in one output.",
     ),
     geometry(
         GeometryFunction::Repeat3D,
@@ -6317,7 +6348,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("keys: [string]", &Type::StringList),
             Parameter::with_type("placements: instancetable3d", &Type::InstanceTable3D),
         ],
-        "Creates one fragment per placement and nonempty unique key, keeping each subtree in its own identity namespace.",
+        "Creates one copy of a reusable scene per placement and nonempty unique key. A composed scene keeps its subscenes and their hierarchies in each copy.",
     ),
     geometry(
         GeometryFunction::RepeatRows3D,
@@ -6325,7 +6356,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("fragment: scenemodel3d", &Type::SceneModel3D),
             Parameter::new("rows: [record]"),
         ],
-        "Places a copy of the fragment for each active model row. Requires position (point3d). Optional fields are scale and rotation (vector3d), orientation (quaternion3d), active (bool), and key (string). Without a key field, each row's stable identity names its copy.",
+        "Places a copy of a reusable scene, including a composed scene, for each active model row. Requires position (point3d). Optional fields are scale and rotation (vector3d), orientation (quaternion3d), active (bool), and key (string). Without a key field, each row's stable identity names its copy.",
     ),
     geometry(
         GeometryFunction::VolumeRgba8,
@@ -6368,6 +6399,11 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::CanvasFrameCutoff,
         &[],
         "Returns the exclusive upper handle bound for Canvas animation delivery in the current host frame.",
+    ),
+    geometry(
+        GeometryFunction::CanvasPinSource,
+        &[Parameter::new("source: CanvasSnapshotSource")],
+        "Keeps the last visible viewport with a queued offscreen Canvas source during a window callback.",
     ),
     geometry(
         GeometryFunction::CanvasImageUrl,

@@ -2433,6 +2433,22 @@ fn scene_measure_editor_supports_aliased_imports_and_distance_readouts() {
             "hit-at",
         ),
         (
+            "component App inherits Window { Ruler { anchor-a| } }",
+            "anchor-at",
+        ),
+        (
+            "component App inherits Window { Ruler { source-m| } }",
+            "source-model",
+        ),
+        (
+            "component App inherits Window { Ruler { follow-s| } }",
+            "follow-surfaces",
+        ),
+        (
+            "component App inherits Window { ruler := Ruler {} out property <bool> available <- ruler.distance-v|; }",
+            "distance-valid",
+        ),
+        (
             "component App inherits Window { ruler := Ruler {} out property <float> length <- ruler.total-dis|; }",
             "total-distance",
         ),
@@ -2443,6 +2459,10 @@ fn scene_measure_editor_supports_aliased_imports_and_distance_readouts() {
         (
             "component App inherits Window { ruler := Ruler {} btn := Button { clicked => { ruler.add-p| } } }",
             "add-point",
+        ),
+        (
+            "component App inherits Window { ruler := Ruler {} btn := Button { clicked => { ruler.add-a| } } }",
+            "add-anchor",
         ),
     ] {
         let (before, after) = line.split_once('|').unwrap();
@@ -2468,15 +2488,29 @@ fn scene_measure_editor_supports_aliased_imports_and_distance_readouts() {
     );
     let source = format!(
         "{import}component App inherits Window {{
-        view := SceneView3D {{ model <- ruler.scene-model; }}
-        ruler := Ruler {{ hit-at(point) => {{ view.hit(point) }} }}
+        private property <scenemodel3d> world;
+        view := SceneView3D {{ model <- Scene3D.combine(root.world, ruler.scene-model); }}
+        ruler := Ruler {{
+            follow-surfaces: true;
+            source-model <- root.world;
+            hit-at(point) => {{ view.hit(point) }}
+            anchor-at(point) => {{ view.surface-anchor(point) }}
+        }}
         out property <float> distance <- ruler.total-distance;
         out property <float> angle <- ruler.last-angle;
+        out property <bool> available <- ruler.last-point-valid;
         start := Button {{ clicked => {{ ruler.add-point(Point3D.new(1, 2, 3)); }} }}
     }}"
     );
     let diagnostics = analysis::analyze(&uri, &source, Some(&workspace)).diagnostics;
     assert!(diagnostics.values().all(Vec::is_empty), "{diagnostics:?}");
+    let builtin = complete_at(
+        "component App inherits Window { SceneView3D { model <- Scene3D.measure-p|; } }",
+    );
+    assert!(
+        builtin.iter().any(|item| item["label"] == "measure-path"),
+        "{builtin:?}"
+    );
     let builtin = complete_at(
         "component App inherits Window { out property <float> angle <- Vector3D.angle-b|; }",
     );
@@ -2841,6 +2875,10 @@ fn transform_gizmo_editor_resolves_nested_sdk_imports_and_pose_fields() {
             "screen-size",
         ),
         (
+            "component App inherits Window { Handles { plane-ha| } }",
+            "plane-handles",
+        ),
+        (
             "component App inherits Window { Handles { units-per| } }",
             "units-per-pixel",
         ),
@@ -2883,7 +2921,8 @@ fn transform_gizmo_editor_resolves_nested_sdk_imports_and_pose_fields() {
             in-out property <GizmoPose3D> saved;
             view := SceneView3D {{ model <- tool.scene; }}
             tool := Handles {{
-                mode: TransformGizmoMode3D::Scale;
+                mode: TransformGizmoMode3D::Translate;
+                plane-handles: true;
                 target <- root.saved;
                 screen-size: 64px;
                 units-per-pixel <- view.input-world-units-per-pixel(tool.pose.position);
@@ -2987,6 +3026,10 @@ fn group_transform_gizmo_completes_pose_lists_and_commit_handler() {
         (
             "component App inherits Window { Group { memb| } }",
             "members",
+        ),
+        (
+            "component App inherits Window { Group { plane-ha| } }",
+            "plane-handles",
         ),
         (
             "component App inherits Window { Group { drag-end| } }",
@@ -4175,6 +4218,40 @@ fn node_scene_model_bindings_offer_typed_completions() {
 }
 
 #[test]
+fn composed_scene_placement_signatures_describe_reusable_scenes() {
+    let prefix = "component App inherits Window { property <scenemodel3d> scene: Scene3D.";
+    for function in ["mount", "repeat", "repeat-rows"] {
+        let call = format!("{prefix}{function}(");
+        let help = completion::signature_help(&call, (0, call.len()), None);
+        let signature = &help["signatures"][0];
+        assert!(
+            signature["documentation"]["value"]
+                .as_str()
+                .is_some_and(|doc| doc.contains("composed")),
+            "{help:?}"
+        );
+        assert!(
+            signature["label"]
+                .as_str()
+                .is_some_and(|label| label
+                    .starts_with(&format!("Scene3D.{function}(fragment: scenemodel3d"))),
+            "{help:?}"
+        );
+    }
+    let source = r#"
+        export component App inherits Window {
+            private property <scenemodel3d> first;
+            private property <scenemodel3d> second;
+            private property <scenemodel3d> kit <- Scene3D.combine(root.first, root.second);
+            out property <scenemodel3d> placed <- Scene3D.mount(root.kit, "rack", Point3D.new(0, 0, 0));
+            SceneView3D { model <- root.placed; }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.values().all(Vec::is_empty), "{diagnostics:?}");
+}
+
+#[test]
 fn scene_attach_signatures_accept_live_child_scenes() {
     let prefix = "component App inherits Window { property <scenemodel3d> scene: Scene3D.";
     assert!(
@@ -4187,6 +4264,12 @@ fn scene_attach_signatures_accept_live_child_scenes() {
     assert_eq!(
         help["signatures"][0]["label"],
         "Scene3D.attach(scene: scenemodel3d, parent: string, child: scenemodel3d, key: string, active?: bool) -> scenemodel3d"
+    );
+    assert!(
+        help["signatures"][0]["documentation"]["value"]
+            .as_str()
+            .is_some_and(|doc| doc.contains("stable node references")),
+        "{help:?}"
     );
 
     let source = r#"
@@ -16051,6 +16134,8 @@ fn scene_view_queries_complete_and_report_argument_types() {
         "closest-point-row",
         "pick-in-rect",
         "pick-nodes-in-rect",
+        "pick-visible-in-rect",
+        "pick-visible-nodes-in-rect",
     ] {
         assert!(
             items.iter().any(|item| item["label"] == method),
@@ -16099,6 +16184,19 @@ fn scene_view_queries_complete_and_report_argument_types() {
                 .as_str()
                 .is_some_and(|text| text.contains("section plane")),
             "{signature:?}"
+        );
+    }
+    for (method, result) in [
+        ("pick-visible-in-rect", "[int]"),
+        ("pick-visible-nodes-in-rect", "[string]"),
+    ] {
+        let partial = format!(
+            "component App inherits Window {{ view := SceneView3D {{}} out property <{result}> selected: view.{method}("
+        );
+        let signature = completion::signature_help(&partial, (0, partial.len()), None);
+        assert_eq!(
+            signature["signatures"][0]["label"],
+            format!("{method}(start: point2d, end: point2d) -> {result}")
         );
     }
     let wrong = source.replace("Point2D.new(0px, 0px)", r#""bad""#);

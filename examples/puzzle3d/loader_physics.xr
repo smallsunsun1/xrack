@@ -23,13 +23,19 @@ export component Mechanism3D inherits SceneView3D {
     }
 }
 
+component MechanismGroup inherits Rectangle {
+    in property <scenemodel3d> model;
+    out property <scenemodel3d> scene <- root.model;
+}
+
 export component LoaderPhysicsDemo inherits Window {
     title: "XRack · Mounted 3D physics";
-    width: 400px; height: 286px;
+    width: 400px; height: 330px;
     in-out property <float> left-x: -1.6;
     in-out property <float> left-yaw: 0;
     in-out property <float> right-x: 1.6;
     in-out property <bool> left-active: true;
+    in-out property <bool> reversed: false;
     out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
     out property <int> loads: 0;
 
@@ -45,10 +51,16 @@ export component LoaderPhysicsDemo inherits Window {
         loaded => { root.loads += 1; }
         Mechanism3D {}
     }
+    group := Loader3D {
+        MechanismGroup {
+            model <- root.reversed ? Scene3D.combine(right.scene-model, left.scene-model)
+                : Scene3D.combine(left.scene-model, right.scene-model);
+        }
+    }
     view := SceneView3D {
         width: 400px; height: 240px;
         physics-world <- root.world;
-        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        model <- group.scene-model;
         camera-yaw: 12; camera-pitch: 18; camera-distance: 7;
         ambient-intensity: 0.8;
         scene-background: #182634;
@@ -76,5 +88,9 @@ export component LoaderPhysicsDemo inherits Window {
         x: 301px; y: 246px; width: 88px; height: 32px;
         text: "Toggle left";
         clicked => { root.left-active = !root.left-active; }
+    }
+    reorder := Button {
+        x: 10px; y: 288px; width: 130px; height: 32px; text: "Reverse parts";
+        clicked => { root.reversed = !root.reversed; }
     }
 }

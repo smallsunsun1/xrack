@@ -533,6 +533,216 @@ fn exercise_snapshot_sources(
     Ok(())
 }
 
+#[test]
+fn canvas_texture_snapshots_keep_the_source_items_clip() -> Result<(), Box<dyn std::error::Error>> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let input = Interaction::default();
+    for (width, radius, consumer_width, [x, y], expected) in [
+        (40.0, 4.0, 40, [30, 6], [0; 4]),
+        (40.0, 4.0, 40, [19, 0], [0; 4]),
+        (16.0, 4.0, 40, [15, 0], [255, 0, 0, 255]),
+        (40.0, 0.0, 40, [30, 6], [0, 0, 255, 255]),
+        (40.0, 0.0, 12, [9, 6], [0, 0, 255, 255]),
+    ] {
+        let mut aot = canvas_effects_ui::CanvasSnapshotSourceClipProbe::new();
+        let interpreted = program.create("CanvasSnapshotSourceClipProbe")?;
+        aot.set_viewport_width(Length(width));
+        aot.set_consumer_width(Length(f64::from(consumer_width)));
+        aot.set_radius(Length(radius));
+        interpreted.set("viewport-width", HostValue::Length(Length(width)))?;
+        interpreted.set(
+            "consumer-width",
+            HostValue::Length(Length(f64::from(consumer_width))),
+        )?;
+        interpreted.set("radius", HostValue::Length(Length(radius)))?;
+        for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+            let frame = renderer.snapshot(scene, 64, 48, 1.0, &input)?;
+            let shown = if expected[3] == 0 { [255; 4] } else { expected };
+            assert_eq!(frame.pixel(5, 30), Some([255, 0, 0, 255]));
+            assert_eq!(frame.pixel(x, y + 24), Some(shown));
+        }
+        for prepared in [false, true] {
+            if prepared {
+                for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                    let layout = renderer.layout_with_input(scene, Size::new(64.0, 48.0), &input);
+                    LayoutObservers::default().sync(scene, &layout);
+                    renderer.prepare_canvas_frame(scene);
+                }
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(aot.render_shared());
+                aot.invoke_capture();
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                interpreted.invoke("capture", &[])?;
+            }
+            let HostValue::TextureData2D(other) = interpreted.get("pixels")? else {
+                return Err("missing interpreted Canvas pixels".into());
+            };
+            let HostValue::String(other_png) = interpreted.get("png")? else {
+                return Err("missing interpreted Canvas PNG".into());
+            };
+            for (pixels, png) in [
+                (aot.get_pixels(), aot.get_png().to_string()),
+                (other, other_png),
+            ] {
+                assert_eq!(
+                    [pixels.width(), pixels.height()],
+                    [i64::from(consumer_width), 20]
+                );
+                assert_eq!(
+                    pixels.pixel(i64::from(x), i64::from(y)).0.to_be_bytes(),
+                    expected,
+                    "prepared {prepared}, view {width}, radius {radius} at ({x}, {y})"
+                );
+                let encoded = png
+                    .strip_prefix("data:image/png;base64,")
+                    .ok_or("missing PNG data")?;
+                let png = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+                let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info()?;
+                let mut bytes = vec![0; reader.output_buffer_size().ok_or("invalid PNG extent")?];
+                let info = reader.next_frame(&mut bytes)?;
+                assert_eq!([info.width, info.height], [consumer_width, 20]);
+                assert_eq!(info.color_type, png::ColorType::Rgba);
+                let offset = ((y * info.width + x) * 4) as usize;
+                assert_eq!(&bytes[offset..offset + 4], &expected);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_canvas_readbacks_freeze_texture_source_geometry() -> Result<(), Box<dyn std::error::Error>>
+{
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let mut aot = canvas_effects_ui::CanvasQueuedSourceClipProbe::new();
+    let interpreted = program.create("CanvasQueuedSourceClipProbe")?;
+    aot.invoke_queue();
+    interpreted.invoke("queue", &[])?;
+    wait_for_file(|| {
+        for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+            let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+            assert_eq!(frame.pixel(30, 30), Some([0, 0, 255, 255]));
+            renderer.finish_canvas_frame(scene, &frame.layout);
+        }
+        assert_eq!(aot.get_failure(), "");
+        assert_eq!(
+            interpreted.get("failure")?,
+            HostValue::String(String::new())
+        );
+        Ok(aot.get_completed() == 5 && interpreted.get("completed")? == HostValue::Int(5))
+    })?;
+    let blue = Color(0x0000ffff);
+    assert_eq!(
+        [
+            aot.get_narrow(),
+            aot.get_wide(),
+            aot.get_square(),
+            aot.get_legacy_pixel(),
+            aot.get_default_pixel()
+        ],
+        [Color(0), blue, blue, Color(0xff0000ff), Color(0x00ff00ff)]
+    );
+    for (property, expected) in [
+        ("narrow", Color(0)),
+        ("wide", blue),
+        ("square", blue),
+        ("legacy-pixel", Color(0xff0000ff)),
+        ("default-pixel", Color(0x00ff00ff)),
+    ] {
+        assert_eq!(interpreted.get(property)?, HostValue::Color(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_canvas_source_reads_keep_the_submitted_viewport_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let red = Color(0xff0000ff);
+    let blue = Color(0x0000ffff);
+    let green = Color(0x00ff00ff);
+    for (initially_presented, textured) in [(true, false), (false, false), (true, true)] {
+        let mut aot = canvas_effects_ui::CanvasQueuedViewportHistoryProbe::new();
+        let interpreted = program.create("CanvasQueuedViewportHistoryProbe")?;
+        aot.set_textured(textured);
+        interpreted.set("textured", HostValue::Bool(textured))?;
+        for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+            assert!(renderer.prepare_canvas_frame(scene));
+            if initially_presented {
+                let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+                assert_eq!(
+                    frame.pixel(27, 3),
+                    Some(red.0.to_be_bytes()),
+                    "textured {textured}"
+                );
+            }
+        }
+        for (tag, next_ink) in [(1, blue), (2, green)] {
+            {
+                let _scope = renderer.canvas_callback_scope(aot.render_shared());
+                aot.invoke_queue(tag, next_ink);
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                interpreted.invoke("queue", &[HostValue::Int(tag), HostValue::Color(next_ink)])?;
+            }
+            for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                // Let the window update before starting either queued read.
+                let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+                assert_eq!(frame.pixel(27, 3), Some(next_ink.0.to_be_bytes()));
+            }
+        }
+        wait_for_file(|| {
+            for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+                renderer.finish_canvas_frame(scene, &frame.layout);
+            }
+            assert_eq!(aot.get_failure(), "");
+            assert_eq!(
+                interpreted.get("failure")?,
+                HostValue::String(String::new())
+            );
+            Ok(aot.get_completed() == 2 && interpreted.get("completed")? == HostValue::Int(2))
+        })?;
+        let first = if initially_presented { red } else { Color(0) };
+        assert_eq!(
+            [aot.get_first(), aot.get_second()],
+            [first, blue],
+            "presented {initially_presented}, textured {textured}"
+        );
+        assert_eq!(interpreted.get("first")?, HostValue::Color(first));
+        assert_eq!(interpreted.get("second")?, HostValue::Color(blue));
+    }
+    Ok(())
+}
+
 fn exercise_staged_readback(
     renderer: &mut Renderer,
     program: &Program,
@@ -1180,6 +1390,260 @@ fn exercise_canvas_availability(
     assert_eq!(interpreted.get("paints")?, HostValue::Int(1));
     assert!(compiled.get_paint_saw_ready());
     assert_eq!(interpreted.get("paint-saw-ready")?, HostValue::Bool(true));
+    Ok(())
+}
+
+#[test]
+fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::error::Error>> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let size = Size::new(64.0, 48.0);
+    let wait_for_gpu = |renderer: &Renderer| {
+        renderer.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
+        })
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum Offscreen {
+        TransparentCanvas,
+        TransparentAncestor,
+        ClippedAncestor,
+        ResizedCanvas { explicit_viewport: bool },
+    }
+    let offscreen = |mut scene: Node, placement| {
+        let parent = &mut scene.children[0];
+        match placement {
+            Offscreen::TransparentCanvas => {
+                parent.children[0].properties.insert("opacity", 0.0.into());
+            }
+            Offscreen::TransparentAncestor => {
+                parent.properties.insert("opacity", 0.0.into());
+            }
+            Offscreen::ClippedAncestor => {
+                parent.properties.insert("x", Length(100.0).into());
+            }
+            Offscreen::ResizedCanvas { explicit_viewport } => {
+                for axis in ["width", "height"] {
+                    let fill = xrack_runtime::Percent(1.0).into();
+                    parent.properties.insert(axis, fill);
+                    parent.children[0]
+                        .properties
+                        .insert(axis, xrack_runtime::Percent(1.0).into());
+                }
+                let canvas = &mut parent.children[0];
+                canvas.properties.insert("opacity", 0.0.into());
+                if explicit_viewport {
+                    for (name, value) in [
+                        ("canvas-view-w", 50.0),
+                        ("canvas-view-h", 40.0),
+                        ("border-radius", 4.0),
+                    ] {
+                        canvas.properties.insert(name, Length(value).into());
+                    }
+                }
+            }
+        }
+        scene
+    };
+    for placement in [
+        Offscreen::TransparentCanvas,
+        Offscreen::TransparentAncestor,
+        Offscreen::ClippedAncestor,
+        Offscreen::ResizedCanvas {
+            explicit_viewport: false,
+        },
+        Offscreen::ResizedCanvas {
+            explicit_viewport: true,
+        },
+    ] {
+        let mut aot = canvas_effects_ui::CanvasOffscreenPaintProbe::new();
+        let interpreted = program.create("CanvasOffscreenPaintProbe")?;
+        aot.set_show_drawing(true);
+        interpreted.set("show-drawing", HostValue::Bool(true))?;
+        for scene in [aot.render(), interpreted.try_render()?.as_ref().clone()] {
+            let scene = std::rc::Rc::new(offscreen(scene, placement));
+            assert!(renderer.prepare_canvas_frame(&scene));
+            let layout = renderer.layout(&scene, size);
+            let effects = WindowEffects::collect(&scene, &layout);
+            let now = std::time::Instant::now();
+            let mut timers = TimerQueue::default();
+            timers.sync(now, effects.timers());
+            let _scope = renderer.canvas_callback_scope(scene);
+            assert_eq!(
+                timers
+                    .frame_deliveries(now)
+                    .into_iter()
+                    .map(|delivery| usize::from(delivery.fire()))
+                    .sum::<usize>(),
+                1
+            );
+        }
+        assert_eq!(aot.get_paints(), 1);
+        assert_eq!(interpreted.get("paints")?, HostValue::Int(1));
+        assert_eq!(aot.get_sampled(), Color(0xff0000ff));
+        assert_eq!(
+            interpreted.get("sampled")?,
+            HostValue::Color(Color(0xff0000ff))
+        );
+
+        let scenes = [
+            offscreen(aot.render(), placement),
+            offscreen(interpreted.try_render()?.as_ref().clone(), placement),
+        ];
+        let mut frames = [
+            renderer.snapshot(&scenes[0], 64, 48, 1.0, &Interaction::default())?,
+            renderer.snapshot(&scenes[1], 64, 48, 1.0, &Interaction::default())?,
+        ];
+        for (scene, frame) in scenes.iter().zip(&frames) {
+            if matches!(placement, Offscreen::ResizedCanvas { .. }) {
+                let bounds = frame.layout.children[0].children[0].bounds;
+                assert_eq!([bounds.width, bounds.height], [64.0, 48.0]);
+            }
+            assert_eq!(frame.pixel(1, 1), frame.pixel(60, 40));
+            assert!(
+                renderer.finish_canvas_frame(scene, &frame.layout),
+                "{placement:?}"
+            );
+        }
+        assert_eq!(aot.get_paint_completions(), 0, "{placement:?}");
+        assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(0));
+        wait_for_gpu(&renderer)?;
+        if matches!(placement, Offscreen::ResizedCanvas { .. }) {
+            for (scene, frame) in scenes.iter().zip(&mut frames) {
+                *frame = renderer.snapshot(scene, 40, 36, 1.0, &Interaction::default())?;
+                let bounds = frame.layout.children[0].children[0].bounds;
+                assert_eq!([bounds.width, bounds.height], [40.0, 36.0]);
+                assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+            }
+            assert_eq!(
+                aot.get_paint_completions(),
+                0,
+                "resized viewport is still drawing"
+            );
+            assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(0));
+            wait_for_gpu(&renderer)?;
+        }
+        for (scene, frame) in scenes.iter().zip(&frames) {
+            renderer.finish_canvas_frame(scene, &frame.layout);
+            renderer.finish_canvas_frame(scene, &frame.layout);
+        }
+        assert_eq!(aot.get_paint_completions(), 1);
+        assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn offscreen_canvas_painted_waits_for_the_current_texture_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    use xrack_renderer_wgpu::{
+        SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+        register_scene_texture,
+    };
+
+    struct Feed(Rc<Cell<wgpu::Color>>);
+    impl SceneTextureProvider for Feed {
+        fn descriptor(&self) -> SceneTextureDescriptor {
+            SceneTextureDescriptor {
+                size: [8, 8],
+                format: SceneTextureFormat::Srgb8,
+                mipmaps: false,
+                storage: false,
+            }
+        }
+
+        fn record(&self, ctx: SceneTextureContext<'_>) -> Result<(), String> {
+            drop(ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: ctx.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(self.0.get()),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+            Ok(())
+        }
+    }
+
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let aot = canvas_effects_ui::CanvasOffscreenTexturePaintProbe::new();
+    let interpreted = program.create("CanvasOffscreenTexturePaintProbe")?;
+    let color = Rc::new(Cell::new(wgpu::Color::RED));
+    let registration = register_scene_texture("offscreen-paint-revision", Feed(color.clone()))?;
+    for scene in [aot.render_shared(), interpreted.try_render()?] {
+        assert!(renderer.prepare_canvas_frame(&scene));
+        let layout = renderer.layout(&scene, Size::new(64.0, 48.0));
+        let effects = WindowEffects::collect(&scene, &layout);
+        let now = std::time::Instant::now();
+        let mut timers = TimerQueue::default();
+        timers.sync(now, effects.timers());
+        for delivery in timers.frame_deliveries(now) {
+            delivery.fire();
+        }
+    }
+    let scenes = [aot.render_shared(), interpreted.try_render()?];
+    for scene in &scenes {
+        assert!(
+            scene
+                .find("drawing")
+                .and_then(Node::window_registrations)
+                .is_some_and(|registrations| {
+                    registrations
+                        .canvas
+                        .as_ref()
+                        .is_some_and(|canvas| canvas.pending_paint())
+                })
+        );
+        let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+        assert_eq!(frame.pixel(3, 3), Some([255, 0, 0, 255]));
+        assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+    }
+    let wait_for_gpu = |renderer: &Renderer| {
+        renderer.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
+        })
+    };
+    wait_for_gpu(&renderer)?;
+    color.set(wgpu::Color::BLUE);
+    registration.invalidate();
+    let mut layouts = Vec::new();
+    for scene in &scenes {
+        let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+        assert_eq!(frame.pixel(3, 3), Some([0, 0, 255, 255]));
+        assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+        layouts.push(frame.layout);
+    }
+    assert_eq!(aot.get_completed(), 0);
+    assert_eq!(interpreted.get("completed")?, HostValue::Int(0));
+    wait_for_gpu(&renderer)?;
+    for (scene, layout) in scenes.iter().zip(&layouts) {
+        renderer.finish_canvas_frame(scene, layout);
+        renderer.finish_canvas_frame(scene, layout);
+    }
+    assert_eq!(aot.get_completed(), 1);
+    assert_eq!(interpreted.get("completed")?, HostValue::Int(1));
     Ok(())
 }
 
@@ -2599,6 +3063,155 @@ fn exercise_canvas_overflow_history(
         }
         assert_eq!(compiled.get_completed(), 1);
         assert_eq!(interpreted.get("completed")?, HostValue::Int(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_retains_the_item_clip_inside_an_explicit_larger_viewport()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let input = Interaction::default();
+    let blue = [0, 0, 255, 255];
+    let white = [255; 4];
+    for budget in [0, 1024 * 1024] {
+        renderer.set_layer_budget(budget);
+        for initially_rounded in [true, false] {
+            let mut aot = canvas_effects_ui::CanvasOverflowHistoryProbe::new();
+            let interpreted = program.create("CanvasOverflowHistoryProbe")?;
+            let radius = if initially_rounded { 4.0 } else { 0.0 };
+            aot.set_radius(Length(radius));
+            interpreted.set("radius", HostValue::Length(Length(radius)))?;
+            let expected = if initially_rounded { white } else { blue };
+            let original_readback = if initially_rounded { [0; 4] } else { blue };
+            for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                let frame = renderer.snapshot(scene, 64, 48, 1.0, &input)?;
+                assert_eq!(frame.pixel(30, 6), Some(expected), "original window");
+            }
+
+            let new_radius = if initially_rounded { 0.0 } else { 4.0 };
+            aot.set_offset(Length(100.0));
+            aot.set_radius(Length(new_radius));
+            interpreted.set("offset", HostValue::Length(Length(100.0)))?;
+            interpreted.set("radius", HostValue::Length(Length(new_radius)))?;
+            for width in [40.0, 50.0] {
+                aot.set_viewport_width(Length(width));
+                interpreted.set("viewport-width", HostValue::Length(Length(width)))?;
+                for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                    let frame = renderer.snapshot(scene, 64, 48, 1.0, &input)?;
+                    assert_eq!(frame.pixel(5, 6), Some([255, 0, 0, 255]));
+                    assert_eq!(
+                        frame.pixel(30, 6),
+                        Some(expected),
+                        "window replay at budget {budget} and width {width}"
+                    );
+                    let readback =
+                        renderer.snapshot_canvas(scene, "drawing", [0, 0], [40, 20], 1.0)?;
+                    assert_eq!(readback.pixel(30, 6), Some(original_readback));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn live_canvas_readbacks_use_the_item_clip_with_an_explicit_viewport()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CANVAS_EFFECTS_SOURCE")?)
+        .ok_or("missing Canvas effects test source")?;
+    let program = load_canvas_program(&path)?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    let transparent = [0; 4];
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (width, radius, [x, y], expected) in [
+        (40, 4.0, [30, 6], transparent),
+        (40, 4.0, [19, 0], transparent),
+        (16, 4.0, [15, 0], red),
+        (40, 0.0, [30, 6], blue),
+    ] {
+        let mut aot = canvas_effects_ui::CanvasOverflowHistoryProbe::new();
+        let interpreted = program.create("CanvasOverflowHistoryProbe")?;
+        aot.set_viewport_width(Length(f64::from(width)));
+        aot.set_radius(Length(radius));
+        interpreted.set(
+            "viewport-width",
+            HostValue::Length(Length(f64::from(width))),
+        )?;
+        interpreted.set("radius", HostValue::Length(Length(radius)))?;
+
+        for prepared in [false, true] {
+            if prepared {
+                let input = Interaction::default();
+                let viewport = Size::new(64.0, 48.0);
+                for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                    let layout = renderer.layout_with_input(scene, viewport, &input);
+                    LayoutObservers::default().sync(scene, &layout);
+                    renderer.prepare_canvas_frame(scene);
+                }
+            }
+
+            let native_aot =
+                renderer.snapshot_canvas(&aot.render(), "drawing", [0, 0], [width, 20], 1.0)?;
+            let native_interpreted = renderer.snapshot_canvas(
+                interpreted.try_render()?.as_ref(),
+                "drawing",
+                [0, 0],
+                [width, 20],
+                1.0,
+            )?;
+            {
+                let _scope = renderer.canvas_callback_scope(aot.render_shared());
+                aot.invoke_sample_live();
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                interpreted.invoke("sample-live", &[])?;
+            }
+            let aot_pixels = aot.get_viewport_pixels();
+            let HostValue::TextureData2D(interpreted_pixels) =
+                interpreted.get("viewport-pixels")?
+            else {
+                return Err("missing interpreter Canvas pixels".into());
+            };
+            for pixels in [&aot_pixels, &interpreted_pixels] {
+                assert_eq!([pixels.width(), pixels.height()], [i64::from(width), 20]);
+            }
+            assert_eq!(
+                [
+                    native_aot.pixel(x, y),
+                    native_interpreted.pixel(x, y),
+                    Some(aot_pixels.pixel(i64::from(x), i64::from(y)).0.to_be_bytes()),
+                    Some(
+                        interpreted_pixels
+                            .pixel(i64::from(x), i64::from(y))
+                            .0
+                            .to_be_bytes()
+                    ),
+                ],
+                [Some(expected); 4],
+                "prepared {prepared}, viewport {width}, radius {radius} at ({x}, {y})"
+            );
+            assert_eq!(aot.get_content_pixel(), Color(0x0000ffff));
+            assert_eq!(
+                interpreted.get("content-pixel")?,
+                HostValue::Color(Color(0x0000ffff))
+            );
+        }
     }
     Ok(())
 }

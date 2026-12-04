@@ -4735,6 +4735,16 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+rust_binary(
+    name = "play_dynamic_scene_attachment",
+    srcs = ["play_dynamic_scene_attachment.rs"],
+    edition = "2024",
+    deps = [
+        ":dynamic_scene_attachment_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 xr_ui_library(
     name = "spatial_camera_lenses_ui",
     src = "spatial_camera_lenses.xr",

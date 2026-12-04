@@ -2099,9 +2099,10 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "canvas-request-sources" if kind == ItemKind::Rectangle => {
             Type::RecordList("CanvasSnapshotSource".into())
         }
-        "canvas-viewport-w" | "canvas-viewport-h" | "canvas-content-w" | "canvas-content-h"
-        | "canvas-view-w" | "canvas-view-h" | "canvas-offset-x" | "canvas-offset-y"
-        | "canvas-tile-size" | "canvas-tile-width" | "canvas-tile-height"
+        "canvas-viewport-w" | "canvas-viewport-h" | "canvas-item-w" | "canvas-item-h"
+        | "canvas-content-w" | "canvas-content-h" | "canvas-view-w" | "canvas-view-h"
+        | "canvas-offset-x" | "canvas-offset-y" | "canvas-tile-size" | "canvas-tile-width"
+        | "canvas-tile-height"
             if kind == ItemKind::Rectangle =>
         {
             Type::Length
@@ -14299,11 +14300,31 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     ..ir::Expr::operation("update_record", ty, args, span)
                 });
             }
+            let is_canvas_type = |name: &str, source_name: &str| {
+                name == source_name
+                    || name
+                        .strip_prefix("XrImport")
+                        .and_then(|name| name.split_once('-'))
+                        .is_some_and(|(index, name)| {
+                            index.parse::<usize>().is_ok() && name == source_name
+                        })
+            };
+            let canvas_source = is_canvas_type(name, "CanvasSnapshotSource");
             let args = schema
                 .into_iter()
                 .map(|(field, ty)| {
                     if name == "Time" && !values.contains_key(field) {
                         return Ok(ir::Expr::literal(Type::Int, "0", span));
+                    }
+                    if canvas_source
+                        && field == "item-bounds"
+                        && matches!(
+                            &ty,
+                            Type::Record(bounds) if is_canvas_type(bounds, "CanvasSnapshotItemBounds")
+                        )
+                        && !values.contains_key(field)
+                    {
+                        return Ok(ir::Expr::operation("default_record", ty, vec![], span));
                     }
                     let value = values.remove(field).ok_or_else(|| Diagnostic {
                         span,
@@ -14459,12 +14480,22 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                             builtins::GeometryFunction::CanvasFrameHandle
                                 | builtins::GeometryFunction::CanvasFrameTimestamp
                                 | builtins::GeometryFunction::CanvasFrameCutoff
+                                | builtins::GeometryFunction::CanvasPinSource
                         ) && !scope.effects_allowed
                         {
                             return fail(
                                 span,
                                 "Canvas frame operations require an effectful callback",
                             );
+                        }
+                        if kind == builtins::GeometryFunction::CanvasPinSource {
+                            let Type::Record(source) = &args[0].ty else {
+                                return fail(
+                                    span,
+                                    "Canvas source pinning requires a snapshot source",
+                                );
+                            };
+                            validate_canvas_snapshot_source(scope, source, span)?;
                         }
                         let canvas_read = matches!(
                             kind,
@@ -14499,15 +14530,20 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                     ),
                                 );
                             };
+                            validate_canvas_snapshot_source(scope, drawing, span)?;
                             if drawing != sources {
+                                validate_canvas_snapshot_source(scope, sources, span)?;
+                            }
+                            if record_field_type(&scope.records, drawing, "commands")
+                                != record_field_type(&scope.records, sources, "commands")
+                            {
                                 return fail(
                                     span,
                                     format!(
-                                        "{action} must use the same record type for drawing and sources"
+                                        "{action} must use the same command model type for drawing and sources"
                                     ),
                                 );
                             }
-                            validate_canvas_snapshot_source(scope, drawing, span)?;
                         }
                         if kind.uses_mesh_asset()
                             && let Some(asset) = args.first()
@@ -14610,6 +14646,41 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                             value: kind.name().into(),
                             ..ir::Expr::operation("string_function", kind.result(), args, span)
                         })
+                    }
+                    FunctionKind::SceneMeasurePath => {
+                        let args = builtin_arguments(call, scope, owner, function)?;
+                        let Type::RecordList(record) = &args[1].ty else {
+                            return fail(
+                                args[1].span,
+                                "Scene3D.measure-path requires a list of measurement records",
+                            );
+                        };
+                        for (field, ty) in [
+                            ("position", Type::Point3D),
+                            ("follow", Type::Bool),
+                            ("anchor", Type::SurfaceAnchor3D),
+                            ("valid", Type::Bool),
+                            ("segment", Type::Float),
+                            ("distance", Type::Float),
+                        ] {
+                            if record_field_type(&scope.records, record, field).as_ref()
+                                != Some(&ty)
+                            {
+                                return fail(
+                                    args[1].span,
+                                    format!(
+                                        "Scene3D.measure-path field `{field}` requires type {}",
+                                        ty.name(),
+                                    ),
+                                );
+                            }
+                        }
+                        Ok(ir::Expr::operation(
+                            "scene_measure_path",
+                            args[1].ty.clone(),
+                            args,
+                            span,
+                        ))
                     }
                     FunctionKind::ModelCount
                     | FunctionKind::ModelIsEmpty
@@ -16016,6 +16087,8 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
             | "canvas-commands"
             | "canvas-viewport-w"
             | "canvas-viewport-h"
+            | "canvas-item-w"
+            | "canvas-item-h"
             | "canvas-view-w"
             | "canvas-view-h"
             | "canvas-content-w"

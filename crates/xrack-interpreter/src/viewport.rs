@@ -326,6 +326,12 @@ impl Instance {
             ("pick-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
                 Value::StringModel(view.pick_nodes_in_rect(*start, *end))
             }
+            ("pick-visible-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
+                Value::IntModel(view.pick_visible_in_rect(*start, *end))
+            }
+            ("pick-visible-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
+                Value::StringModel(view.pick_visible_nodes_in_rect(*start, *end))
+            }
             _ => {
                 return Err(Error::Invalid(format!(
                     "incorrect SceneView3D query {method}"

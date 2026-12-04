@@ -52,6 +52,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             onDidCloseTextDocument: disposable,
         },
     };
+    const nodeReference = '@xrack-node/0000000000000001/0000000000000002/mesh';
+    let instanceRow = 2;
     class PreviewProcess {
         alive = true;
 
@@ -62,14 +64,15 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     return { image: 'image', size: [120, 80], component: 'Probe', components: ['Probe'],
                         inputs: [], scene_editing: true };
                 case 'activate':
-                    return new Promise(resolve => events.emit('activating', resolve));
+                    return new Promise(resolve => events.emit('activating', resolve, message.scene_selection));
                 case 'click':
                     return { window_closed: true };
                 case 'scale':
+                    instanceRow = 6;
                     return { image: 'scaled', size: [120, 80], scene_editing: true };
                 case 'frame_scene_selection':
                     assert.deepEqual(message.viewport_path, [0]);
-                    assert.equal(message.row, 2);
+                    assert.equal(message.row, 6);
                     assert.deepEqual(message.instance, [-1, 1]);
                     return { image: 'framed', size: [120, 80], scene_editing: true,
                         camera_framed: true, camera_overridden: true };
@@ -109,13 +112,14 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     } };
                 case 'select_scene_instance':
                     assert.deepEqual(message.viewport_path, [0]);
-                    assert.equal(message.row, 2);
+                    if (message.node_reference === undefined) assert.equal(message.row, 2);
+                    else assert.equal(message.node_reference, nodeReference);
                     assert.equal(message.mesh_node, -1);
                     if (message.index === 8) return {};
                     assert.equal(message.index, 1);
                     return { scene_object: {
                         id: 'mesh/body', tree_id: 'mesh', kind: 'Model3D',
-                        row: 2, viewport_path: [0], instance: true,
+                        row: instanceRow, node_reference: nodeReference, viewport_path: [0], instance: true,
                         instance_options: { count: 2, mesh_node: -1, index: 1 },
                         instance_anchor: [31, 24],
                         outline: [[20, 12], [42, 12], [42, 36], [20, 36]],
@@ -160,6 +164,9 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             toggleAttribute(name, force) { this[name] = force; },
         };
         const bounds = { left: 34, top: 55, width: 240, height: 160 };
+        const imageListeners = new Map();
+        const imageCommands = [];
+        let recordImageCommands = false;
         const measureAttributes = new Map();
         const measureSvg = {
             style: {},
@@ -177,11 +184,20 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             'scene-measure-status': {},
             'scene-measure-undo': {},
             'scene-measure-clear': {},
-            snapshot: { addEventListener() {}, getBoundingClientRect: () => bounds },
+            snapshot: {
+                addEventListener: (type, listener) => imageListeners.set(type, listener),
+                getBoundingClientRect: () => bounds,
+            },
+            editor: { addEventListener() {}, focus() {} },
             canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
         };
         const webview = {
-            acquireVsCodeApi: () => ({ postMessage: message => events.emit('incoming', message) }),
+            acquireVsCodeApi: () => ({
+                postMessage(message) {
+                    if (recordImageCommands) imageCommands.push(message);
+                    else events.emit('incoming', message);
+                },
+            }),
             document: { getElementById: id => elements[id] ?? { addEventListener() {} } },
             navigator: { platform: 'MacIntel' },
             ResizeObserver: class { observe() {} },
@@ -224,6 +240,13 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             corners: [[20, 12], [42, 12], [42, 36], [20, 36]], frame: frame.frame,
         });
         webview.setOutline(selection, frame.frame);
+        recordImageCommands = true;
+        const clickImage = imageListeners.get('click');
+        assert.ok(clickImage);
+        clickImage({ button: 0, clientX: 90, clientY: 90 });
+        clickImage({ button: 0, clientX: 90, clientY: 90, shiftKey: true });
+        recordImageCommands = false;
+        assert.deepEqual(imageCommands.map(message => message.type), ['pick_scene_object', 'click']);
         assert.equal(svg.hidden, false);
         assert.deepEqual(svg.style, { left: '24px', top: '35px', width: '240px', height: '160px' });
         assert.equal(svgAttributes.get('viewBox'), '0 0 120 80');
@@ -237,13 +260,14 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         webview.setOutline(selection, frame.frame, false);
         assert.equal(svg.hidden, true);
         assert.equal(selection.treeKey, JSON.stringify([[0], 'mesh', 2]));
+        assert.equal(selection.nodeReference, nodeReference);
         assert.equal(selection.instances.index, 1);
         assert.equal(selection.fields, undefined);
         const zoomed = once(events, 'previewFrame');
         events.emit('incoming', { type: 'scale', scale: 2 });
         const [scaled] = await zoomed;
         assert.deepEqual(scaled.sceneOutline, { token: selection.token, corners: selection.outline.corners,
-            frameable: true, cameraAvailable: false });
+            row: 6, treeKey: JSON.stringify([[0], 'mesh', 6]), frameable: true, cameraAvailable: false });
         assert.ok(scaled.frame > selection.outline.frame);
         const reframed = once(events, 'previewFrame');
         const reselected = once(events, 'sceneEdit');
@@ -325,9 +349,31 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         assert.equal(measureSvg.hidden, true);
         assert.equal(elements['scene-measure-undo'].disabled, true);
 
+        const reloading = once(events, 'activating');
+        const reloadedFrame = once(events, 'previewFrame');
+        const reloadedSelection = once(events, 'sceneEdit');
+        text = 'valid-again';
+        events.emit('edit', { document, contentChanges: [{}] });
+        const [activateReload, locator] = await reloading;
+        assert.deepEqual(locator, { viewport_path: [0], row: 4, id: 'side-eye', node_reference: undefined });
+        activateReload({
+            scene_measurement: reading.sceneMeasurement,
+            scene_object: {
+                id: 'side-eye', kind: 'Camera3D', viewport_path: [1], row: 7, camera_available: true,
+            },
+        });
+        const [reloaded] = await reloadedFrame;
+        assert.deepEqual(reloaded.sceneMeasurement, reading.sceneMeasurement);
+        const [{ selection: restoredLens }] = await reloadedSelection;
+        assert.equal(restoredLens.frame, reloaded.frame);
+        assert.equal(restoredLens.row, 7);
+        assert.equal(restoredLens.treeKey, JSON.stringify([[1], 'side-eye', 7]));
+        assert.equal(restoredLens.cameraAvailable, true);
+
+        await new Promise(resolve => setImmediate(resolve));
         events.emit('incoming', { type: 'scene_edit_mode', enabled: false });
         const closed = once(events, 'Preview window closed');
-        events.emit('incoming', { type: 'click', frame: throughLens.frame, x: 12, y: 16 });
+        events.emit('incoming', { type: 'click', frame: reloaded.frame, x: 12, y: 16 });
         assert.equal((await closed)[0].windowClosed, true);
     } finally {
         events.emit('dispose');

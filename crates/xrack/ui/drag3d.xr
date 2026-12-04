@@ -101,10 +101,6 @@ component WorldDrag3D inherits DragGesture3D {
         root.axis-mode ? root.axis_plane_normal(ray, axis) : root.plane-normal
     }
 
-    pure function stable_ray(ray: viewray3d, normal: vector3d) -> bool {
-        !root.axis-mode || root.stable_plane_angle(ray, normal)
-    }
-
     pure function drag_delta(hit: point3d) -> vector3d {
         let delta = Vector3D.new(hit.x - root.grabbed.x, hit.y - root.grabbed.y, hit.z - root.grabbed.z);
         root.axis-mode ? root.axis_delta(delta) : root.active-step > 0 ? root.snapped_delta(delta) : delta
@@ -129,7 +125,7 @@ component WorldDrag3D inherits DragGesture3D {
     update-gesture(point) => {
         let ray = root.ray-at(point);
         let hit = Scene3D.plane-hit(ray, root.active-plane-point, root.active-normal);
-        if root.dragging && root.active && hit.valid && root.stable_ray(ray, root.active-normal) {
+        if root.dragging && root.active && hit.valid && root.stable_plane_angle(ray, root.active-normal) {
             let delta = root.drag_delta(hit.position);
             let position = Point3D.new(root.original.x + delta.x,
                 root.original.y + delta.y, root.original.z + delta.z);
@@ -149,7 +145,7 @@ component WorldDrag3D inherits DragGesture3D {
         let plane = root.axis-mode ? root.target-position : root.plane-point;
         let normal = root.drag_normal(ray, axis);
         let hit = Scene3D.plane-hit(ray, plane, normal);
-        if root.active && hit.valid && root.stable_ray(ray, normal) && root.finite(root.target-position) {
+        if root.active && hit.valid && root.stable_plane_angle(ray, hit.normal) && root.finite(root.target-position) {
             root.original = root.target-position;
             root.current = root.original;
             root.grabbed = hit.position;

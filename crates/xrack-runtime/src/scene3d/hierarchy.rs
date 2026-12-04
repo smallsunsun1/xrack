@@ -61,6 +61,14 @@ use crate::{
 pub(super) const MAX_NODES: usize = 4096;
 const NODE_REFERENCE_PREFIX: &str = "@xrack-node/";
 
+fn scene_placement_namespace(key: &str) -> Arc<str> {
+    if key.contains(['%', '/']) {
+        key.replace('%', "%25").replace('/', "%2F").into()
+    } else {
+        Arc::from(key)
+    }
+}
+
 fn parse_node_reference(reference: &str) -> Option<(crate::RowKey, &str)> {
     let reference = reference.strip_prefix(NODE_REFERENCE_PREFIX)?;
     let (model, rest) = reference.split_once('/')?;
@@ -2518,6 +2526,7 @@ struct PlacementSource {
     physics: Option<Arc<PhysicsDeclarations>>,
     transform: SceneTransform,
     rotation: Rotation3<f32>,
+    authored_keys: Vec<Arc<str>>,
 }
 
 impl PlacementSource {
@@ -2527,6 +2536,7 @@ impl PlacementSource {
             physics: None,
             transform: SceneTransform::identity(),
             rotation: Rotation3::identity(),
+            authored_keys: Vec::new(),
         }
     }
 }
@@ -2590,7 +2600,7 @@ impl SceneLoaderCache {
             )?;
             let namespace: Arc<str> = format!("loader-{mount:x}").into();
             scene.place_loaded_scene(
-                (&namespace, &namespace),
+                (&namespace, &namespace, None),
                 transform,
                 rotation,
                 &mut self.meshes,
@@ -2613,6 +2623,7 @@ impl SceneLoaderCache {
 
 struct SceneAttachment {
     key: Arc<str>,
+    authored: bool,
     parent: String,
     row: u32,
     base: Weak<SceneModel>,
@@ -2653,7 +2664,7 @@ impl SceneAttachmentCache {
         else {
             return base.clone();
         };
-        self.attach_at_row(base, row, child, key)
+        self.attach_at_row(base, row, child, key, true)
     }
 
     pub(super) fn attach_at_row(
@@ -2662,6 +2673,7 @@ impl SceneAttachmentCache {
         row: u32,
         child: &Arc<SceneModel>,
         key: &str,
+        authored: bool,
     ) -> Arc<SceneModel> {
         if key.is_empty() || key.len() > 256 || child.source_rows == 0 {
             return base.clone();
@@ -2673,6 +2685,7 @@ impl SceneAttachmentCache {
         let parent = base.node_reference(i64::from(row));
         let index = self.entries.iter().position(|entry| {
             entry.key.as_ref() == key
+                && entry.authored == authored
                 && entry.parent == parent
                 && (!parent.is_empty()
                     || (entry.row == row && entry.base.as_ptr() == Arc::as_ptr(base)))
@@ -2681,6 +2694,7 @@ impl SceneAttachmentCache {
             .and_then(|index| self.entries.remove(index))
             .unwrap_or_else(|| SceneAttachment {
                 key: key.into(),
+                authored,
                 parent,
                 row,
                 base: Weak::new(),
@@ -2705,8 +2719,9 @@ impl SceneAttachmentCache {
                 entry.meshes = SceneMeshCache::default();
             }
             entry.pose = Some(pose);
+            let namespace = scene_placement_namespace(&entry.key);
             entry.placed = child.place_loaded_scene(
-                (&entry.key, &entry.key),
+                (&namespace, &namespace, authored.then_some(&namespace)),
                 pose.0,
                 pose.1,
                 &mut entry.meshes,
@@ -3486,7 +3501,9 @@ impl SceneModel {
             if source.physics.is_some() {
                 return source.clone();
             }
-            Box::new(PlacementSource::authored(nodes.clone().into()))
+            let mut updated = PlacementSource::authored(nodes.clone().into());
+            updated.authored_keys.clone_from(&source.authored_keys);
+            Box::new(updated)
         });
         let mut model = prepare_nodes(nodes, self.source_rows, true, &mut cache.meshes);
         model.placement_source = placement_source;
@@ -4115,9 +4132,7 @@ impl SceneModel {
             .unwrap_or_else(|| &self.source_geometry()[group.range.clone()])
     }
 
-    /// Read a primary instance by its source row, mesh node, and table index.
-    /// Instantiate a prepared fragment in world space. Disabling the mount
-    /// releases its scene while the application can keep the fragment itself.
+    /// Instantiate a reusable scene in world space. An inactive mount is empty.
     pub fn mount_fragment(
         &self,
         key: &str,
@@ -4136,14 +4151,20 @@ impl SceneModel {
                 [0.0; 3],
                 orientation.rotation_f32(),
             )?;
-            self.place_fragment(key, transform, rotation, &mut SceneMeshCache::default())
+            self.place_fragment(
+                key,
+                true,
+                transform,
+                rotation,
+                &mut SceneMeshCache::default(),
+            )
         })();
         result.unwrap_or_default()
     }
 
     fn place_loaded_scene(
         self: &Arc<Self>,
-        (key, probe_namespace): (&str, &Arc<str>),
+        (part_path, namespace, authored_key): (&str, &Arc<str>, Option<&Arc<str>>),
         transform: SceneTransform,
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
@@ -4151,19 +4172,16 @@ impl SceneModel {
     ) -> Option<Arc<Self>> {
         if let Some(composition) = self.composition() {
             return composition.place_loaded_parts(
-                (key, probe_namespace),
+                (part_path, namespace, authored_key),
                 transform,
                 rotation,
                 cache,
                 owners,
             );
         }
-        let source = self
-            .fragment
-            .as_ref()
-            .map(|nodes| PlacementSource::authored(nodes.clone()))
-            .or_else(|| self.placement_source.as_deref().cloned());
-        if let Some(source) = source {
+        if let Some(mut source) = self.authored_placement() {
+            source.authored_keys.extend(authored_key.cloned());
+            let placed_namespace = self.nested_namespace(namespace);
             let owner = source
                 .physics
                 .as_ref()
@@ -4174,15 +4192,18 @@ impl SceneModel {
                         .as_ref()
                         .map(|loaded| loaded.owner)
                         .or(physics.source_item());
-                    let scope = origin.map_or_else(
-                        || LoadedPhysicsKey::ScenePart(key.to_owned()),
-                        LoadedPhysicsKey::Item,
-                    );
+                    let scope = if let Some(origin) = origin {
+                        LoadedPhysicsKey::Item(placed_namespace.clone(), origin)
+                    } else if let Some(key) = self.row_keys.iter().flatten().copied().min() {
+                        LoadedPhysicsKey::SourceRow(placed_namespace.clone(), key)
+                    } else {
+                        LoadedPhysicsKey::ScenePart(part_path.to_owned())
+                    };
                     *owners.entry(scope).or_insert_with(MountedItemId::allocate)
                 });
             self.place_authored(
                 source,
-                (key, Some(probe_namespace)),
+                (&placed_namespace, Some(namespace)),
                 transform,
                 rotation,
                 cache,
@@ -4232,6 +4253,7 @@ impl SceneModel {
             && frame.visible
             && let Some(mounted) = fragment.place_fragment(
                 key,
+                true,
                 frame.transform(),
                 scene
                     .node_rotation(frame)
@@ -4253,7 +4275,10 @@ impl SceneModel {
         keys: &[String],
         placements: &crate::InstanceTable3D,
     ) -> Arc<Self> {
-        let limit = MAX_NODES / (self.source_rows as usize).max(1);
+        if self.source_rows == 0 || !self.has_authored_placement() {
+            return Arc::default();
+        }
+        let limit = MAX_NODES / self.source_rows as usize;
         let mut counts = HashMap::new();
         for key in keys.iter().take(placements.len()).take(MAX_NODES) {
             *counts.entry(key.as_str()).or_insert(0usize) += 1;
@@ -4275,7 +4300,7 @@ impl SceneModel {
                     24,
                     Rotation3::identity(),
                 );
-                self.place_fragment(key, transform, rotation, &mut cache)
+                self.place_fragment(key, true, transform, rotation, &mut cache)
             })
             .take(limit);
         Self::from_parts(models)
@@ -4284,26 +4309,78 @@ impl SceneModel {
     fn place_fragment(
         &self,
         key: &str,
+        authored: bool,
         transform: SceneTransform,
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
-        let source = PlacementSource::authored(self.fragment.as_ref()?.clone());
-        self.place_authored(source, (key, None), transform, rotation, cache, None)
+        if key.is_empty() || key.len() > 256 {
+            return None;
+        }
+        // A slash separates an outer placement key from a prior instance's
+        // namespace. Escape public keys so literal slashes do not alias either.
+        let namespace = scene_placement_namespace(key);
+        self.place_fragment_in(&namespace, authored, transform, rotation, cache)
+    }
+
+    fn authored_placement(&self) -> Option<PlacementSource> {
+        self.fragment
+            .as_ref()
+            .map(|nodes| PlacementSource::authored(nodes.clone()))
+            .or_else(|| self.placement_source.as_deref().cloned())
+    }
+
+    fn has_authored_placement(&self) -> bool {
+        self.fragment.is_some()
+            || self.placement_source.is_some()
+            || self
+                .composition()
+                .is_some_and(|scene| scene.has_authored_placement())
+    }
+
+    fn place_fragment_in(
+        &self,
+        namespace: &Arc<str>,
+        authored: bool,
+        transform: SceneTransform,
+        rotation: Rotation3<f32>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<Self>> {
+        if let Some(composition) = self.composition() {
+            return composition.place_fragments(namespace, authored, transform, rotation, cache);
+        }
+        let mut source = self.authored_placement()?;
+        if authored {
+            source.authored_keys.push(namespace.clone());
+        }
+        let key = self.nested_namespace(namespace);
+        self.place_authored(
+            source,
+            (&key, Some(namespace)),
+            transform,
+            rotation,
+            cache,
+            None,
+        )
+    }
+
+    fn nested_namespace(&self, namespace: &Arc<str>) -> Arc<str> {
+        if self.node_namespace.is_empty() {
+            namespace.clone()
+        } else {
+            format!("{namespace}/{}", self.node_namespace).into()
+        }
     }
 
     fn place_authored(
         &self,
         mut source: PlacementSource,
-        (key, probe_namespace): (&str, Option<&Arc<str>>),
+        (namespace, probe_namespace): (&Arc<str>, Option<&Arc<str>>),
         transform: SceneTransform,
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
         owner: Option<MountedItemId>,
     ) -> Option<Arc<Self>> {
-        if key.is_empty() || key.len() > 256 {
-            return None;
-        }
         let transform = transform.child(source.transform)?;
         let rotation = rotation * source.rotation;
         source.transform = transform;
@@ -4348,7 +4425,7 @@ impl SceneModel {
         result.spatial_fog.clone_from(&self.spatial_fog);
         result.spatial_sections.clone_from(&self.spatial_sections);
         result.row_keys = self.row_keys.clone();
-        result.node_namespace = key.into();
+        result.node_namespace = namespace.clone();
         result.spatial_reflections = self.spatial_reflections.as_ref().map(|probes| {
             probes
                 .iter()
@@ -4388,12 +4465,14 @@ impl SceneModel {
         let Some((key, namespace)) = parse_node_reference(reference) else {
             return -1;
         };
+        self.resolve_node_key(key, namespace).map_or(-1, i64::from)
+    }
+
+    pub(super) fn resolve_node_key(&self, key: crate::RowKey, namespace: &str) -> Option<u32> {
         let mut result = None;
-        if self.match_node_key(key, namespace, 0, &mut result) {
-            result.map_or(-1, i64::from)
-        } else {
-            -1
-        }
+        self.match_node_key(key, namespace, 0, &mut result)
+            .then_some(result)
+            .flatten()
     }
 
     /// Resolve a set of opaque references in one pass over this scene snapshot.
@@ -4696,6 +4775,17 @@ impl SceneModel {
     pub fn inspection_source(&self, row: u32) -> Option<SceneInspectionSource> {
         let (_, frame, _) = self.frame_at_row(row)?;
         frame.inspection.as_ref()?.source.clone()
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_placement_keys(&self, row: u32) -> Option<&[Arc<str>]> {
+        let (model, _, _) = self.frame_at_row(row)?;
+        Some(
+            model
+                .placement_source
+                .as_ref()
+                .map_or(&[], |source| source.authored_keys.as_slice()),
+        )
     }
 
     fn frame_at_row(&self, row: u32) -> Option<LocatedFrame<'_>> {

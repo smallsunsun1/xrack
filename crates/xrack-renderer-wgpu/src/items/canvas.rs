@@ -10,7 +10,12 @@ use crate::{
 };
 use base64::Engine;
 use projected_paint::ProjectedGradient;
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::{
+    any::Any,
+    borrow::Cow,
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -21,6 +26,7 @@ use std::{
     task::Poll,
 };
 use xrack_assets::{parse_canvas_path, parse_path, vector_segments};
+use xrack_layout::item::ItemRef;
 use xrack_layout::{ImagePresentation, ImageRegion, Interaction, LayoutNode, Rect};
 use xrack_painter::{
     Align, Baseline, BlendFactor, BlendMode, CompositeOperation, FillRule, ImageFilter, ImageFlags,
@@ -155,6 +161,15 @@ pub(crate) fn canvas_drawing_only(node: &Node) -> Cow<'_, Node> {
     }
 }
 
+fn canvas_drawing_box(size: [f32; 2], clip: bool) -> Node {
+    let mut node = Node::new(ItemKind::Rectangle, None);
+    for (name, side) in ["width", "height"].into_iter().zip(size) {
+        node.properties.insert(name, Length(f64::from(side)).into());
+    }
+    node.properties.insert("clip", clip.into());
+    node
+}
+
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub(crate) type CanvasPixelRenderer = Rc<RefCell<Option<CachedCanvasRenderer>>>;
 
@@ -169,12 +184,26 @@ pub(crate) struct CachedCanvasRenderer {
 /// Last submitted Canvas drawing for a mounted viewport. Synchronous reads
 /// share the history with the window renderer.
 #[derive(Clone, Default)]
-pub(crate) struct CanvasViewportHistory(Rc<RefCell<BTreeMap<u64, CanvasViewport>>>);
+pub(crate) struct CanvasViewportHistory(Rc<RefCell<CanvasViewports>>);
+
+#[derive(Default)]
+struct CanvasViewports {
+    visible: BTreeMap<u64, CanvasViewport>,
+    queued: BTreeMap<u64, QueuedCanvasViewport>,
+}
+
+struct QueuedCanvasViewport {
+    // The copied command model belongs to the job, including while it waits in the queue.
+    drawing: Weak<dyn Any>,
+    viewport: Option<CanvasViewport>,
+}
 
 #[derive(Clone)]
 struct CanvasViewport {
     owner: MountedItem,
+    queued_model: Option<u64>,
     drawing: Node,
+    separate_item_bounds: bool,
     scale: f32,
     typography: Option<Rc<CanvasViewportText>>,
     textures: Vec<Option<(u64, u64)>>,
@@ -233,6 +262,13 @@ impl CanvasViewport {
         self.typography.as_ref().map(|text| &text.fonts)
     }
 
+    fn replay_key(&self) -> String {
+        self.queued_model.map_or_else(
+            || self.owner.id().raw().to_string(),
+            |model| format!("queued:{model}"),
+        )
+    }
+
     fn image_node(&self, width: f32, height: f32, rendering: ImageRendering) -> Node {
         let mut image = Node::new(ItemKind::Rectangle, None);
         image
@@ -244,10 +280,9 @@ impl CanvasViewport {
         image.properties.insert("image-rendering", rendering.into());
         image.properties.insert("__canvas-effect", true.into());
         image.properties.insert("__canvas-content", true.into());
-        image.properties.insert(
-            "__canvas-history-image",
-            self.owner.id().raw().to_string().into(),
-        );
+        image
+            .properties
+            .insert("__canvas-history-image", self.replay_key().into());
         image
     }
 }
@@ -261,26 +296,41 @@ fn canvas_drawing_has_text(node: &Node) -> bool {
         .is_some_and(|start| node.children[start..].iter().any(canvas_contains_text))
 }
 
-fn canvas_viewport_outside(node: &Node) -> bool {
-    let [w, h] = xrack_runtime::canvas_logical_viewport_size(node);
+fn canvas_layout_viewport_size(node: &Node, viewport: Rect) -> [f64; 2] {
+    let logical = xrack_runtime::canvas_logical_viewport_size(node);
+    let measured = [viewport.width, viewport.height];
+    std::array::from_fn(|axis| {
+        // Keep the logical precision when layout only narrowed the value to f32.
+        if logical[axis] as f32 == measured[axis] {
+            logical[axis]
+        } else {
+            f64::from(measured[axis])
+        }
+    })
+}
+
+fn canvas_viewport_outside(node: &Node, viewport: [f64; 2]) -> bool {
     let Some(width) = xrack_runtime::canvas_logical_length(node, "canvas-content-w") else {
         return false;
     };
     let Some(height) = xrack_runtime::canvas_logical_length(node, "canvas-content-h") else {
         return false;
     };
-    if w <= 0.0 || h <= 0.0 || (w == width && h == height) {
-        return false;
-    }
-    let [x, y] = ["canvas-offset-x", "canvas-offset-y"]
+    let origin = ["canvas-offset-x", "canvas-offset-y"]
         .map(|name| xrack_runtime::canvas_logical_length(node, name).unwrap_or_default());
-    x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0
+    xrack_runtime::canvas_viewport_is_outside(viewport, [width, height], origin)
 }
 
 impl CanvasViewportHistory {
-    fn get(&self, node: &Node) -> Option<CanvasViewport> {
-        if !canvas_viewport_outside(node) {
+    fn get(&self, node: &Node, viewport: [f64; 2]) -> Option<CanvasViewport> {
+        if !canvas_viewport_outside(node, viewport) {
             return None;
+        }
+        if node.boolean("__canvas-queued-source", false)
+            && let Some(model) = node.int("__canvas-model")
+            && let Some(viewport) = self.queued(model as u64)
+        {
+            return viewport;
         }
         let id = node
             .mounted_item()
@@ -292,13 +342,45 @@ impl CanvasViewportHistory {
     fn by_id(&self, id: u64) -> Option<CanvasViewport> {
         self.0
             .borrow()
+            .visible
             .get(&id)
             .filter(|entry| entry.owner.is_live())
             .cloned()
     }
 
+    fn queued(&self, model: u64) -> Option<Option<CanvasViewport>> {
+        self.0
+            .borrow()
+            .queued
+            .get(&model)
+            .filter(|entry| entry.drawing.strong_count() != 0)
+            .map(|entry| entry.viewport.clone())
+    }
+
+    fn pin(&self, owner: u64, model: u64, drawing: Weak<dyn Any>) {
+        let viewport = self.by_id(owner).map(|mut viewport| {
+            viewport.queued_model = Some(model);
+            viewport
+        });
+        self.0
+            .borrow_mut()
+            .queued
+            .entry(model)
+            .or_insert(QueuedCanvasViewport { drawing, viewport });
+    }
+
+    fn replay(&self, key: &str) -> Option<CanvasViewport> {
+        if let Some(model) = key.strip_prefix("queued:") {
+            return self.queued(model.parse().ok()?)?;
+        }
+        self.by_id(key.parse().ok()?)
+    }
+
     fn device_size(&self, drawing: &Node, scale: f32) -> [u32; 2] {
-        let retained = self.get(drawing);
+        let retained = self.get(
+            drawing,
+            xrack_runtime::canvas_logical_viewport_size(drawing),
+        );
         let (drawing, scale) = retained
             .as_ref()
             .map_or((drawing, scale), |entry| (&entry.drawing, entry.scale));
@@ -316,10 +398,17 @@ pub(crate) struct CanvasReadback {
 pub(crate) struct HiddenCanvasPaint {
     owner: xrack_runtime::MountedItem,
     drawing: SharedNodeIdentity,
+    geometry: CanvasOffscreenGeometry,
     scale: f32,
     typography: Option<(CanvasFonts, LayoutDirection)>,
     textures: Vec<Option<(u64, u64)>>,
     finished: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CanvasOffscreenGeometry {
+    item: [f32; 2],
+    viewport: [f32; 2],
 }
 
 enum CanvasTransfer {
@@ -806,53 +895,101 @@ impl CanvasSnapshotRegion {
     }
 }
 
-fn canvas_capture_direction(scene: &Node, drawing: &Node) -> LayoutDirection {
-    fn find(
+fn canvas_item_size(node: &Node) -> Option<[f32; 2]> {
+    let side = |resolved, requested| {
+        node.length(resolved)
+            .filter(|side| *side >= 0.0)
+            .or_else(|| node.length(requested))
+            .map(|side| side.max(0.0))
+    };
+    Some([
+        side("canvas-item-w", "width")?,
+        side("canvas-item-h", "height")?,
+    ])
+}
+
+fn find_canvas_capture_value<T: PartialEq>(
+    scene: &Node,
+    drawing: &Node,
+    value: impl Fn(&Node, LayoutDirection) -> Option<T>,
+) -> Option<T> {
+    fn find<T>(
         node: &Node,
         inherited: LayoutDirection,
-        matches: &impl Fn(&Node, LayoutDirection) -> bool,
-    ) -> Option<LayoutDirection> {
+        value: &impl Fn(&Node, LayoutDirection) -> Option<T>,
+    ) -> Option<T> {
         let direction = node.layout_direction().unwrap_or(inherited);
-        if matches(node, direction) {
-            Some(direction)
-        } else {
+        value(node, direction).or_else(|| {
             node.children
                 .iter()
-                .find_map(|child| find(child, direction, matches))
-        }
+                .find_map(|child| find(child, direction, value))
+        })
     }
 
-    if let Some(direction) = drawing.layout_direction() {
-        return direction;
-    }
     let fallback = scene.layout_direction().unwrap_or_default();
     let owner = drawing
         .mounted_item()
         .map(|owner| owner.id().raw())
         .or_else(|| drawing.text("__canvas-viewport-id")?.parse().ok());
-    let exact = |node: &Node, _| {
+    let exact = |node: &Node| {
         node.shares_storage_with(drawing)
             || owner.is_some() && node.mounted_item().map(|owner| owner.id().raw()) == owner
     };
-    if let Some(direction) = find(scene, fallback, &exact) {
-        return direction;
+    if let Some(value) = find(scene, fallback, &|node, direction| {
+        exact(node).then(|| value(node, direction)).flatten()
+    }) {
+        return Some(value);
     }
     // Before availability is delivered a detached source has no mount ID.
     // Match its command model only when all matching canvases agree.
     if owner.is_none()
         && let Some(model) = drawing.int("__canvas-model")
     {
-        let from_model = |node: &Node| node.int("__canvas-model") == Some(model);
-        if let Some(direction) = find(scene, fallback, &|node, _| from_model(node))
-            && find(scene, fallback, &|node, other| {
-                from_model(node) && other != direction
-            })
-            .is_none()
-        {
-            return direction;
-        }
+        let from_model = |node: &Node, direction| {
+            (node.int("__canvas-model") == Some(model))
+                .then(|| value(node, direction))
+                .flatten()
+        };
+        let matched = find(scene, fallback, &from_model)?;
+        return find(scene, fallback, &|node, direction| {
+            from_model(node, direction).filter(|other| *other != matched)
+        })
+        .is_none()
+        .then_some(matched);
     }
-    fallback
+    None
+}
+
+fn canvas_capture_direction(scene: &Node, drawing: &Node) -> LayoutDirection {
+    drawing
+        .layout_direction()
+        .or_else(|| find_canvas_capture_value(scene, drawing, |_, direction| Some(direction)))
+        .unwrap_or_else(|| scene.layout_direction().unwrap_or_default())
+}
+
+fn canvas_snapshot_item_geometry(scene: &Node, source: &Node) -> Option<([f32; 2], bool)> {
+    let viewport = xrack_runtime::canvas_viewport_size(source);
+    let rounded = source
+        .length("border-radius")
+        .is_some_and(|radius| radius > 0.0);
+    find_canvas_capture_value(scene, source, |node, _| {
+        let size = canvas_item_size(node)?;
+        let explicit = xrack_runtime::canvas_viewport_override(node)
+            .iter()
+            .any(Option::is_some);
+        let default_clip = !explicit
+            || node
+                .length("border-radius")
+                .is_some_and(|radius| radius > 0.0);
+        let clip = node.boolean("clip", true);
+        // Preserve authored clipping and use the source's current radius for the default.
+        let clip = if clip == default_clip {
+            rounded || (!explicit && size == viewport)
+        } else {
+            clip
+        };
+        Some((size, clip))
+    })
 }
 
 fn inherit_canvas_fonts(scene: &Node, window: &mut Node) {
@@ -1026,7 +1163,11 @@ impl Renderer {
     #[doc(hidden)]
     pub fn canvas_callback_scope(&mut self, scene: Rc<Node>) -> CanvasCallbackScope {
         let text = self.text.canvas_text_scope(&scene);
-        let pixels = xrack_runtime::CanvasPixelScope::enter(decode_canvas_image);
+        let viewports = self.canvas_viewports.clone();
+        let pixels = xrack_runtime::CanvasPixelScope::enter(decode_canvas_image)
+            .with_viewport_pinner(move |owner, model, drawing| {
+                viewports.pin(owner, model, drawing)
+            });
         #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
         let pixels = {
             let window_scale = self.canvas_frame_scale;
@@ -1320,7 +1461,10 @@ impl Renderer {
             CanvasCaptureSources::Frozen(frozen) => (&[][..], false, Some(frozen), None),
         };
         let previous = (!content_coordinates)
-            .then(|| self.canvas_viewports.get(canvas))
+            .then(|| {
+                self.canvas_viewports
+                    .get(canvas, xrack_runtime::canvas_logical_viewport_size(canvas))
+            })
             .flatten();
         let source_scale = previous
             .as_ref()
@@ -1372,6 +1516,29 @@ impl Renderer {
                     "layout-direction",
                     canvas_capture_direction(scene, source).into(),
                 );
+                if isolate_sources
+                    && previous.is_none()
+                    && let Some(([width, height], clip)) =
+                        canvas_snapshot_item_geometry(scene, source)
+                {
+                    let [viewport_width, viewport_height] =
+                        xrack_runtime::canvas_viewport_size(source);
+                    if [width, height] != [viewport_width, viewport_height] {
+                        for (name, side) in [
+                            ("width", width),
+                            ("height", height),
+                            ("canvas-view-w", viewport_width),
+                            ("canvas-view-h", viewport_height),
+                            ("canvas-viewport-w", viewport_width),
+                            ("canvas-viewport-h", viewport_height),
+                        ] {
+                            resolved
+                                .properties
+                                .insert(name, Length(f64::from(side)).into());
+                        }
+                    }
+                    resolved.properties.insert("clip", clip.into());
+                }
                 resolved
             })
             .collect::<Vec<_>>();
@@ -1429,7 +1596,24 @@ impl Renderer {
         };
         // An isolated viewport has its own coordinate system and dimensions.
         // Its window anchors and transforms belong to the presentation.
-        let [width, height] = xrack_runtime::canvas_viewport_size(&canvas);
+        let viewport_size = xrack_runtime::canvas_viewport_size(&canvas);
+        let item_size = if previous.is_some() || content_coordinates {
+            viewport_size
+        } else if canvas.boolean("__canvas-snapshot-source", false) {
+            if let Some((size, clip)) = canvas_snapshot_item_geometry(scene, &canvas) {
+                canvas.properties.insert("clip", clip.into());
+                size
+            } else {
+                viewport_size
+            }
+        } else if xrack_runtime::canvas_viewport_override(&canvas)
+            .iter()
+            .any(Option::is_some)
+        {
+            canvas_item_size(&canvas).unwrap_or(viewport_size)
+        } else {
+            viewport_size
+        };
         canvas
             .properties
             .retain(|name, _| !name.starts_with("anchor-"));
@@ -1437,15 +1621,23 @@ impl Renderer {
         canvas
             .properties
             .insert("layout-direction", direction.into());
-        for (name, size) in [("width", width), ("height", height)] {
+        for (name, size) in ["width", "height"].into_iter().zip(item_size) {
             canvas
                 .properties
                 .insert(name, Length(f64::from(size)).into());
         }
-        canvas.properties.remove("canvas-viewport-w");
-        canvas.properties.remove("canvas-viewport-h");
         canvas.properties.insert("visible", true.into());
         canvas.properties.insert("texture-only", false.into());
+        if item_size != viewport_size {
+            // The isolated viewport crops the item without resizing its background or rounded clip.
+            canvas.properties.insert("x", Length(0.0).into());
+            canvas.properties.insert("y", Length(0.0).into());
+            let mut viewport = canvas_drawing_box(viewport_size, true);
+            viewport.children.push(canvas);
+            canvas = viewport;
+        }
+        canvas.properties.remove("canvas-viewport-w");
+        canvas.properties.remove("canvas-viewport-h");
         let full = region.output_size();
         let scale = match resolution {
             CanvasResolution::Scale(scale) | CanvasResolution::DevicePixels(scale) => scale,
@@ -1736,8 +1928,16 @@ impl Renderer {
                 .err()
                 .map(|error| error.to_string())
         };
+        let viewports = self.canvas_viewports.clone();
+        let _scope = scene
+            .contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame)
+            .then(|| {
+                xrack_runtime::CanvasPixelScope::for_viewport_pinning(
+                    move |owner, model, drawing| viewports.pin(owner, model, drawing),
+                )
+            });
         let notified =
-            self.finish_canvas_subtree(scene, scene, layout, &waiting, poll_error.as_deref());
+            self.finish_canvas_subtree(scene, scene, layout, &waiting, poll_error.as_deref(), true);
         self.canvas_tiles.clear_strategies();
         self.canvas_images.end_frame();
         self.canvas_tiles.restore_waiting(waiting);
@@ -1752,10 +1952,12 @@ impl Renderer {
         layout: &LayoutNode,
         waiting: &[SharedNodeIdentity],
         poll_error: Option<&str>,
+        ancestor_shown: bool,
     ) -> bool {
         if !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame) {
             return false;
         }
+        let shown = ancestor_shown && layout.visible && node.opacity() != 0.0;
         let mut notified = false;
         if let Some(registrations) = node.window_registrations()
             && let Some(canvas) = &registrations.canvas
@@ -1819,7 +2021,7 @@ impl Renderer {
                     self.hidden_canvas_paints.remove(&owner.id());
                 }
             }
-            let on_screen = layout.visible && !empty && {
+            let on_screen = shown && !empty && {
                 let bounds = if layout.allows_overflow() {
                     viewport
                 } else {
@@ -1828,26 +2030,44 @@ impl Renderer {
                 let clip = layout.clip_rect(bounds);
                 clip.width > 0.0 && clip.height > 0.0
             };
-            let painted = if idle || empty || canvas_viewport_outside(node) {
+            let logical_viewport = if layout.visible {
+                canvas_layout_viewport_size(node, viewport)
+            } else {
+                xrack_runtime::canvas_logical_viewport_size(node)
+            };
+            let painted = if idle || empty || canvas_viewport_outside(node, logical_viewport) {
                 false
-            } else if layout.visible {
+            } else if on_screen {
                 if !self.hidden_canvas_paints.is_empty()
                     && let Some(owner) = node.mounted_item()
                 {
                     self.hidden_canvas_paints.remove(&owner.id());
                 }
-                on_screen
-                    && !node
-                        .children
-                        .iter()
-                        .any(|child| waiting.iter().any(|pending| pending.matches(child)))
+                !node
+                    .children
+                    .iter()
+                    .any(|child| waiting.iter().any(|pending| pending.matches(child)))
                     && canvas.take_painted(
                         node,
                         self.canvas_texture_stamps(node),
                         Some(self.canvas_presentation(node, layout)),
                     )
             } else {
-                match self.poll_hidden_canvas_paint(scene, node, canvas, poll_error) {
+                let item = if layout.visible {
+                    [layout.bounds.width, layout.bounds.height]
+                } else if xrack_runtime::canvas_viewport_override(node)
+                    .iter()
+                    .any(Option::is_some)
+                {
+                    canvas_item_size(node).unwrap_or(size)
+                } else {
+                    size
+                };
+                let geometry = CanvasOffscreenGeometry {
+                    item,
+                    viewport: size,
+                };
+                match self.poll_hidden_canvas_paint(scene, node, canvas, geometry, poll_error) {
                     Ok(Poll::Ready(painted)) => painted,
                     Ok(Poll::Pending) => {
                         notified = true;
@@ -1860,11 +2080,10 @@ impl Renderer {
                 }
             };
             let strategy = self.canvas_tiles.take_strategy(node).or_else(|| {
-                if !layout.visible {
+                if !on_screen {
                     return painted.then_some(CanvasRenderStrategy::Immediate);
                 }
-                (on_screen
-                    && !node.boolean("canvas-threaded", false)
+                (!node.boolean("canvas-threaded", false)
                     && !node.boolean("canvas-cooperative", false))
                 .then_some(CanvasRenderStrategy::Immediate)
             });
@@ -1879,7 +2098,7 @@ impl Renderer {
             }
         }
         for (_, child, item) in layout.children_in_paint_order(node) {
-            notified |= self.finish_canvas_subtree(scene, child, item, waiting, poll_error);
+            notified |= self.finish_canvas_subtree(scene, child, item, waiting, poll_error, shown);
         }
         notified
     }
@@ -1890,13 +2109,15 @@ impl Renderer {
         layout: &LayoutNode,
         frame: PaintFrame<'_>,
     ) -> Result<(), String> {
-        if self.canvas_viewports.0.borrow().is_empty() {
+        if self.canvas_viewports.0.borrow().visible.is_empty() {
             return Ok(());
         }
         self.visit_canvas_viewports(scene, layout, &mut |renderer, node, layout| {
             let viewport =
                 xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
-            if let Some(previous) = renderer.canvas_viewports.get(node)
+            if let Some(previous) = renderer
+                .canvas_viewports
+                .get(node, canvas_layout_viewport_size(node, viewport))
                 && (previous.size() != [viewport.width, viewport.height]
                     || previous.scale != frame.scale
                     || previous.typography_changed(renderer))
@@ -1914,47 +2135,71 @@ impl Renderer {
         layout: &LayoutNode,
         frame: PaintFrame<'_>,
     ) -> Result<(), String> {
-        self.canvas_viewports
-            .0
-            .borrow_mut()
-            .retain(|_, entry| entry.owner.is_live());
+        {
+            let mut history = self.canvas_viewports.0.borrow_mut();
+            history.visible.retain(|_, entry| entry.owner.is_live());
+            history
+                .queued
+                .retain(|_, entry| entry.drawing.strong_count() != 0);
+        }
         self.visit_canvas_viewports(scene, layout, &mut |renderer, node, layout| {
             let Some(owner) = node.mounted_item().filter(|owner| owner.is_live()) else {
                 return Ok(());
             };
             let viewport =
                 xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
-            let clip = layout.clip_rect(viewport);
-            let Some(content) = node
-                .children
-                .iter()
-                .find(|child| child.boolean("__canvas-content", false))
-                .filter(|content| {
-                    !renderer
-                        .canvas_tiles
-                        .waiting_for_viewports()
-                        .iter()
-                        .any(|pending| pending.matches(content))
-                })
-            else {
-                return Ok(());
+            let visible_viewport = if layout.allows_overflow() {
+                viewport
+            } else {
+                viewport.intersect(layout.bounds)
             };
+            let clip = layout.clip_rect(visible_viewport);
             if node.boolean("canvas-context-idle", false)
-                || canvas_viewport_outside(node)
+                || canvas_viewport_outside(node, canvas_layout_viewport_size(node, viewport))
                 || clip.width <= 0.0
                 || clip.height <= 0.0
             {
                 return Ok(());
             }
-            // Keep the rendered commands without retaining the component
-            // or any ordinary child items of the Canvas.
-            let mut drawing = Node::new(ItemKind::Rectangle, None);
-            drawing
-                .properties
-                .insert("width", Length(f64::from(viewport.width)).into());
-            drawing
-                .properties
-                .insert("height", Length(f64::from(viewport.height)).into());
+            let commands = if let Some(start) = xrack_runtime::canvas_drawing_start(node) {
+                &node.children[start..]
+            } else if let Some(content) = node
+                .children
+                .iter()
+                .find(|child| child.boolean("__canvas-content", false))
+            {
+                std::slice::from_ref(content)
+            } else {
+                return Ok(());
+            };
+            let waiting = renderer.canvas_tiles.waiting_for_viewports();
+            if !waiting.is_empty()
+                && commands
+                    .iter()
+                    .any(|command| waiting.iter().any(|pending| pending.matches(command)))
+            {
+                return Ok(());
+            }
+            let (content, layered) = match commands {
+                [layer] if layer.boolean("__canvas-content", false) => (layer.clone(), true),
+                _ => {
+                    // Ordinary Canvas commands are direct children. Only the saved drawing
+                    // needs a layer so it can later replace a virtual viewport's content.
+                    let mut layer = canvas_drawing_box([viewport.width, viewport.height], false);
+                    layer.properties.insert("__canvas-content", true.into());
+                    layer.children.extend_from_slice(commands);
+                    (layer, false)
+                }
+            };
+            let textures = renderer.canvas_texture_stamps(&content);
+            let fonts = canvas_contains_text(&content).then(|| renderer.text.canvas_fonts());
+            let separate_item_bounds =
+                [viewport.width, viewport.height] != [layout.bounds.width, layout.bounds.height];
+            // Keep the drawn commands and their item's clip inside the saved viewport.
+            let mut drawing = canvas_drawing_box(
+                [layout.bounds.width, layout.bounds.height],
+                !separate_item_bounds || !layout.allows_overflow(),
+            );
             for key in [
                 "canvas-content-w",
                 "canvas-content-h",
@@ -1972,7 +2217,22 @@ impl Renderer {
                     drawing.properties.insert(key, value.clone());
                 }
             }
-            drawing.properties.insert("clip", true.into());
+            if node.boolean("clip", false)
+                && let Some(width) = node.length("border-width").filter(|width| *width > 0.0)
+            {
+                drawing
+                    .properties
+                    .insert("border-width", Length(f64::from(width)).into());
+                drawing
+                    .properties
+                    .insert("border-color", xrack_runtime::Color(0).into());
+            }
+            drawing.children.push(content);
+            if separate_item_bounds {
+                let mut frame = canvas_drawing_box([viewport.width, viewport.height], true);
+                frame.children.push(drawing);
+                drawing = frame;
+            }
             drawing.properties.insert(
                 "layout-direction",
                 layout
@@ -1980,25 +2240,19 @@ impl Renderer {
                     .unwrap_or_default()
                     .into(),
             );
-            let textures = renderer.canvas_texture_stamps(content);
-            let fonts = canvas_contains_text(content).then(|| renderer.text.canvas_fonts());
             let id = owner.id().raw();
             if let Some(previous) = renderer.canvas_viewports.by_id(id)
                 && previous.scale == frame.scale
-                && previous.drawing.properties == drawing.properties
-                && previous
-                    .drawing
-                    .children
-                    .first()
-                    .is_some_and(|child| child == content)
+                && previous.drawing == drawing
                 && previous.textures == textures
                 && previous.fonts() == fonts.as_ref()
             {
                 return Ok(());
             }
-            drawing.children.push(content.clone());
             let viewport = CanvasViewport {
                 owner: owner.clone(),
+                queued_model: None,
+                separate_item_bounds,
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                 portable_sources: (!textures.is_empty())
                     .then(|| renderer.canvas_viewport_sources(&drawing).map(Rc::from))
@@ -2019,7 +2273,13 @@ impl Renderer {
             let rasterized = if viewport.textures.is_empty() {
                 Ok(())
             } else {
-                let result = renderer.rasterize_canvas_viewport(&viewport, frame);
+                // Flat drawings can pin their sampled inputs and rasterize later if replay
+                // needs it. Their regular frame already painted directly into the window.
+                let result = if layered {
+                    renderer.rasterize_canvas_viewport(&viewport, frame)
+                } else {
+                    Ok(())
+                };
                 if viewport.raster_on(&renderer.device).is_none() {
                     *viewport.image.borrow_mut() = Some(CanvasViewportImage::Sources {
                         device: renderer.device.clone(),
@@ -2032,6 +2292,7 @@ impl Renderer {
                 .canvas_viewports
                 .0
                 .borrow_mut()
+                .visible
                 .insert(id, viewport);
             rasterized
         })
@@ -2043,7 +2304,10 @@ impl Renderer {
         layout: &LayoutNode,
         visit: &mut impl FnMut(&mut Self, &Node, &LayoutNode) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !layout.visible || !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame)
+        // A transparent subtree still participates in layout but is not painted.
+        if !layout.visible
+            || node.opacity() == 0.0
+            || !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame)
         {
             return Ok(());
         }
@@ -2146,15 +2410,22 @@ impl Renderer {
         frame: PaintFrame<'_>,
         in_layout: bool,
     ) -> Option<Result<(), String>> {
-        let previous = self.canvas_viewports.get(node)?;
-        let viewport =
-            xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
+        if !node.properties.contains_key("canvas-content-w") {
+            return None;
+        }
+        let bounds = layout.bounds;
+        let viewport = xrack_layout::canvas_viewport_bounds(node, bounds).unwrap_or(bounds);
+        let previous = self
+            .canvas_viewports
+            .get(node, canvas_layout_viewport_size(node, viewport))?;
+        let viewport_overflows = viewport.width > bounds.width || viewport.height > bounds.height;
         let mut replay = node.clone();
-        let layer = replay
+        let slot = replay
             .children
-            .iter_mut()
-            .find(|child| child.boolean("__canvas-content", false))?;
-        if previous.raster_on(&self.device).is_some() {
+            .iter()
+            .position(|child| child.boolean("__canvas-content", false))?;
+        let layer = &mut replay.children[slot];
+        let has_saved_clip = if previous.raster_on(&self.device).is_some() {
             let rendering = if node.boolean("canvas-smooth", true) {
                 ImageRendering::Smooth
             } else {
@@ -2162,19 +2433,26 @@ impl Renderer {
             };
             *layer = previous.image_node(viewport.width, viewport.height, rendering);
             replay.properties.remove("background");
+            true
         } else {
             let [old_width, old_height] = previous.size();
             let resized = [old_width, old_height] != [viewport.width, viewport.height];
-            let saved_radii = xrack_layout::corner_radii(
+            let saved_clip = xrack_layout::RoundedClip::content_box(
                 &previous.drawing,
-                Rect::new(0.0, 0.0, old_width, old_height),
+                Rect::new(viewport.x, viewport.y, old_width, old_height),
             );
-            let same_clip = layout
-                .child_clip_shape()
-                .map_or(saved_radii == [0.0; 4], |clip| {
-                    clip.bounds == viewport && clip.radii == saved_radii
-                });
-            let use_saved_frame = resized || !same_clip;
+            let current_clip = if node.boolean("clip", false) {
+                xrack_layout::RoundedClip::content_box(node, bounds)
+            } else {
+                xrack_layout::RoundedClip {
+                    bounds: viewport,
+                    radii: [0.0; 4],
+                }
+            };
+            let use_saved_frame = resized
+                || previous.separate_item_bounds
+                || [bounds.width, bounds.height] != [viewport.width, viewport.height]
+                || saved_clip != current_clip;
             if use_saved_frame {
                 // Keep the drawing and its background inside the original clip.
                 let mut saved = previous.drawing.clone();
@@ -2196,10 +2474,9 @@ impl Renderer {
                 *layer = previous.drawing.children.first()?.clone();
             }
             if previous.sources_on(&self.device).is_some() || previous.typography_changed(self) {
-                layer.properties.insert(
-                    "__canvas-history-replay",
-                    previous.owner.id().raw().to_string().into(),
-                );
+                layer
+                    .properties
+                    .insert("__canvas-history-replay", previous.replay_key().into());
             }
             if let Some(direction) = previous.drawing.layout_direction() {
                 layer
@@ -2211,13 +2488,21 @@ impl Renderer {
             } else if let Some(background) = previous.drawing.properties.get("background") {
                 replay.properties.insert("background", background.clone());
             }
+            use_saved_frame
+        };
+        if has_saved_clip
+            && (layout.child_clip_shape().is_some()
+                || (viewport_overflows && !layout.allows_overflow()))
+        {
+            replay
+                .properties
+                .insert("__canvas-replay-child", (slot as i64).into());
         }
         replay.properties.remove("canvas-content-w");
         replay.properties.remove("canvas-content-h");
         replay.properties.insert("x", Length(0.0).into());
         replay.properties.insert("y", Length(0.0).into());
-        let bounds = layout.bounds;
-        let extent = if layout.allows_overflow() {
+        let extent = if layout.allows_overflow() || (has_saved_clip && viewport_overflows) {
             Rect::new(
                 bounds.x,
                 bounds.y,
@@ -2263,12 +2548,42 @@ impl Renderer {
         }))
     }
 
+    pub(crate) fn paint_canvas_replay_children(
+        &mut self,
+        item: ItemRef<'_, '_>,
+        path: &mut Vec<usize>,
+        frame: PaintFrame<'_>,
+        child_limit: usize,
+        clip: xrack_layout::RoundedClip,
+        slot: usize,
+    ) -> Result<(), String> {
+        let ItemRef { node, layout } = item;
+        let Some(position) = layout
+            .paint_entries(node)
+            .take(child_limit)
+            .position(|(path, _, _)| path.direct_index() == Some(slot))
+        else {
+            return self.with_rounded_clip(clip, |renderer| {
+                renderer.paint_children(node, layout, path, frame, 0..child_limit)
+            });
+        };
+        if position > 0 {
+            self.with_rounded_clip(clip, |renderer| {
+                renderer.paint_children(node, layout, path, frame, 0..position)
+            })?;
+        }
+        self.paint_children(node, layout, path, frame, position..position + 1)?;
+        self.with_rounded_clip(clip, |renderer| {
+            renderer.paint_children(node, layout, path, frame, position + 1..child_limit)
+        })
+    }
+
     pub(crate) fn with_canvas_viewport_replay<T>(
         &mut self,
-        id: u64,
+        key: &str,
         draw: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
-        let Some(viewport) = self.canvas_viewports.by_id(id) else {
+        let Some(viewport) = self.canvas_viewports.replay(key) else {
             return draw(self);
         };
         let sources = viewport.sources_on(&self.device);
@@ -2333,6 +2648,7 @@ impl Renderer {
         scene: &Node,
         node: &Node,
         canvas: &CanvasFrameRegistration,
+        geometry: CanvasOffscreenGeometry,
         poll_error: Option<&str>,
     ) -> Result<Poll<bool>, String> {
         let Some(owner) = node.mounted_item().filter(|owner| owner.is_live()) else {
@@ -2360,8 +2676,10 @@ impl Renderer {
         });
         if let Some(pending) = self.hidden_canvas_paints.remove(&id)
             && pending.drawing.matches(node)
+            && pending.geometry == geometry
             && pending.scale == scale
             && pending.typography == typography
+            && pending.textures == self.canvas_texture_stamps(node)
         {
             return Ok(Poll::Ready(canvas.take_painted(
                 node,
@@ -2379,7 +2697,7 @@ impl Renderer {
         {
             return Ok(Poll::Pending);
         }
-        let size = xrack_runtime::canvas_viewport_size(node).map(|side| side.ceil() as u32);
+        let size = geometry.viewport.map(|side| side.ceil() as u32);
         if size.contains(&0) {
             return Ok(Poll::Ready(false));
         }
@@ -2391,9 +2709,23 @@ impl Renderer {
             dither_origin: CanvasDitherOrigin::Target,
             tile: None,
         };
+        let mut drawing = node.clone();
+        if node.opacity() == 0.0 {
+            drawing.properties.remove("opacity");
+        }
+        for (name, side) in [
+            ("canvas-item-w", geometry.item[0]),
+            ("canvas-item-h", geometry.item[1]),
+            ("canvas-viewport-w", geometry.viewport[0]),
+            ("canvas-viewport-h", geometry.viewport[1]),
+        ] {
+            drawing
+                .properties
+                .insert(name, Length(f64::from(side)).into());
+        }
         let rendered = self.with_canvas_snapshot_frame(
             scene,
-            node,
+            &drawing,
             region,
             CanvasCaptureSources::Live {
                 overrides: &[],
@@ -2432,6 +2764,7 @@ impl Renderer {
             HiddenCanvasPaint {
                 owner: owner.clone(),
                 drawing: node.snapshot_identity(),
+                geometry,
                 scale,
                 typography,
                 textures: self.canvas_texture_stamps(node),
@@ -2710,13 +3043,10 @@ impl Renderer {
             self.paint_canvas_effects(&fill, layout, path, frame, in_layout)?;
             return self.paint_canvas_effects(&stroke, layout, path, frame, in_layout);
         }
-        if let Some(id) = node
-            .text("__canvas-history-image")
-            .and_then(|id| id.parse().ok())
-        {
+        if let Some(key) = node.text("__canvas-history-image") {
             if let Some(texture) = self
                 .canvas_viewports
-                .by_id(id)
+                .replay(key)
                 .and_then(|viewport| viewport.raster_on(&self.device))
             {
                 let bounds = layout.bounds;

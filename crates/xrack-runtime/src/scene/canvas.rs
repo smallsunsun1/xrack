@@ -189,17 +189,19 @@ pub enum CanvasExportTarget<'a> {
 
 type CanvasExporter = dyn Fn(&Node, &[Node], CanvasExportTarget<'_>) -> Result<String, String>;
 type CanvasImageDecoder = fn(&crate::ImageAsset) -> Result<crate::TextureData2D, String>;
+type CanvasViewportPinner = dyn Fn(u64, u64, Weak<dyn Any>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CanvasPixelContext {
     read: Option<Rc<CanvasPixelReader>>,
     export: Option<Rc<CanvasExporter>>,
     decode: Option<CanvasImageDecoder>,
+    pin_viewport: Option<Rc<CanvasViewportPinner>>,
 }
 
 thread_local! {
     static CANVAS_PIXELS: RefCell<CanvasPixelContext> = const {
-        RefCell::new(CanvasPixelContext { read: None, export: None, decode: None })
+        RefCell::new(CanvasPixelContext { read: None, export: None, decode: None, pin_viewport: None })
     };
 }
 
@@ -213,6 +215,7 @@ impl CanvasPixelScope {
             read: None,
             export: None,
             decode: Some(decode),
+            pin_viewport: None,
         }))
     }
 
@@ -237,6 +240,19 @@ impl CanvasPixelScope {
     ) -> Self {
         CANVAS_PIXELS.with_borrow_mut(|context| context.export = Some(Rc::new(export)));
         self
+    }
+
+    pub fn with_viewport_pinner(self, pin: impl Fn(u64, u64, Weak<dyn Any>) + 'static) -> Self {
+        CANVAS_PIXELS.with_borrow_mut(|context| context.pin_viewport = Some(Rc::new(pin)));
+        self
+    }
+
+    pub fn for_viewport_pinning(pin: impl Fn(u64, u64, Weak<dyn Any>) + 'static) -> Self {
+        Self(CANVAS_PIXELS.with_borrow_mut(|context| {
+            let previous = context.clone();
+            context.pin_viewport = Some(Rc::new(pin));
+            previous
+        }))
     }
 }
 
@@ -782,7 +798,7 @@ impl CanvasFrameRegistration {
         source: CanvasSnapshotSource<T>,
         read: impl Fn(&T) -> Option<CanvasCommandData>,
     ) {
-        self.sources.push(source.into_node(true, read));
+        self.sources.push(source.into_frozen_texture(read));
     }
 
     pub fn sources(&self) -> &[Node] {
@@ -817,6 +833,7 @@ pub struct CanvasSnapshotSource<T> {
     pub viewport_id: String,
     pub width: Length,
     pub height: Length,
+    pub item_bounds: Option<([Length; 2], bool)>,
     pub content_width: Length,
     pub content_height: Length,
     pub view_x: Length,
@@ -827,7 +844,67 @@ pub struct CanvasSnapshotSource<T> {
     pub commands: VecModel<T>,
 }
 
+#[doc(hidden)]
+pub fn canvas_viewport_is_outside(viewport: [f64; 2], content: [f64; 2], origin: [f64; 2]) -> bool {
+    let [w, h] = viewport;
+    let [width, height] = content;
+    let [x, y] = origin;
+    w > 0.0
+        && h > 0.0
+        && viewport != content
+        && (x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0)
+}
+
+#[doc(hidden)]
+pub fn canvas_pin_source_viewport<T: 'static>(source: CanvasSnapshotSource<T>) -> bool {
+    let Ok(owner) = source.viewport_id.parse() else {
+        return false;
+    };
+    if !canvas_viewport_is_outside(
+        [source.width.0, source.height.0],
+        [source.content_width.0, source.content_height.0],
+        [source.view_x.0, source.view_y.0],
+    ) {
+        return false;
+    }
+    let Some(pin) = CANVAS_PIXELS.with_borrow(|context| context.pin_viewport.clone()) else {
+        return false;
+    };
+    pin(
+        owner,
+        source.commands.edit_stamp().0,
+        source.commands.weak_storage(),
+    );
+    true
+}
+
 impl<T: Clone + 'static> CanvasSnapshotSource<T> {
+    fn into_frozen_texture(self, read: impl Fn(&T) -> Option<CanvasCommandData>) -> Node {
+        let item = self
+            .item_bounds
+            .filter(|(size, _)| size.iter().all(|side| side.0.is_finite() && side.0 >= 0.0));
+        let viewport = [self.width, self.height];
+        let mut node = self.into_node(true, read);
+        node.properties
+            .insert("__canvas-queued-source", true.into());
+        if let Some(([width, height], clip)) = item {
+            if [width, height] != viewport {
+                for (name, value) in [
+                    ("width", width),
+                    ("height", height),
+                    ("canvas-view-w", viewport[0]),
+                    ("canvas-view-h", viewport[1]),
+                    ("canvas-viewport-w", viewport[0]),
+                    ("canvas-viewport-h", viewport[1]),
+                ] {
+                    node.properties.insert(name, value.into());
+                }
+            }
+            node.properties.insert("clip", clip.into());
+        }
+        node
+    }
+
     fn into_node(self, as_texture: bool, read: impl Fn(&T) -> Option<CanvasCommandData>) -> Node {
         let mut node = Node::new(ItemKind::Rectangle, None);
         size(&mut node, 0.0, 0.0, self.width.0, self.height.0);
@@ -840,6 +917,9 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
         if as_texture {
             node.properties.insert("texture-source", self.name.into());
             node.properties.insert("texture-only", true.into());
+        } else {
+            node.properties
+                .insert("__canvas-snapshot-source", true.into());
         }
         node.properties.insert("background", self.background.into());
         node.properties

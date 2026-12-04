@@ -27,7 +27,8 @@ impl RoundedClip {
             })
     }
 
-    pub(crate) fn content_box(node: &Node, bounds: Rect) -> Self {
+    #[doc(hidden)]
+    pub fn content_box(node: &Node, bounds: Rect) -> Self {
         let border = node
             .length("border-width")
             .unwrap_or(if node.kind == ItemKind::ControlFrame {

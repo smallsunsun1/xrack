@@ -1,4 +1,4 @@
-import { Canvas, Canvas2D, CanvasCommand, CanvasPaint, CanvasClip, CanvasBlend, CanvasFillRule, CanvasLineDash, CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline, CanvasFillMode, CanvasHatch, CanvasRenderStrategy } from "../../crates/xrack/ui/canvas.xr";
+import { Canvas, Canvas2D, CanvasCommand, CanvasPaint, CanvasClip, CanvasBlend, CanvasFillRule, CanvasLineDash, CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline, CanvasFillMode, CanvasHatch, CanvasRenderStrategy, CanvasSnapshotSource } from "../../crates/xrack/ui/canvas.xr";
 
 export component CanvasEffects inherits Window {
     width: 64px; height: 48px;
@@ -349,6 +349,151 @@ export component CanvasSnapshotSources inherits Window {
             if error != "" { root.failure = error; }
             if tag == 1 { root.before = TextureData2D.pixel(pixels, 0, 0); }
             if tag == 2 { root.after = TextureData2D.pixel(pixels, 0, 0); }
+        }
+    }
+}
+
+export component CanvasSnapshotSourceClipProbe inherits Window {
+    width: 64px; height: 48px; background: #ffffff;
+    in property <length> viewport-width: 40px;
+    in property <length> consumer-width: 40px;
+    in property <length> radius: 4px;
+    out property <texturedata2d> pixels;
+    out property <string> png;
+    callback capture() => {
+        root.pixels = consumer.snapshot-image();
+        root.png = consumer.to-data-url("image/png");
+    }
+
+    source := Canvas {
+        x: 3px; y: 2px; canvas-width: 20px; canvas-height: 10px;
+        view-width <- root.viewport-width;
+        view-height: 20px;
+        canvas-border-radius <- root.radius;
+        content-width: 40px; content-height: 20px;
+        output-texture: "clipped-snapshot-source";
+        output-texture-only: true;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 20px, 20px, #ff0000),
+            Canvas2D.rectangle(20px, 0px, 20px, 20px, #0000ff),
+        ];
+    }
+    consumer := Canvas {
+        y: 24px; canvas-width <- root.consumer-width; canvas-height: 20px;
+        snapshot-sources <- [source.snapshot-source];
+        commands <- [Canvas2D.texture("clipped-snapshot-source", 0px, 0px,
+            Math.min(root.viewport-width, root.consumer-width), 20px)];
+    }
+}
+
+export component CanvasQueuedSourceClipProbe inherits Window {
+    width: 64px; height: 48px;
+    private property <length> source-width: 20px;
+    private property <length> radius: 4px;
+    out property <color> narrow;
+    out property <color> wide;
+    out property <color> square;
+    out property <color> legacy-pixel;
+    out property <color> default-pixel;
+    out property <int> completed;
+    out property <string> failure;
+    private property <CanvasSnapshotSource> legacy-source: CanvasSnapshotSource {
+        name: "queued-legacy-source", resource-directory: "", viewport-id: "",
+        width: 8px, height: 8px, content-width: 8px, content-height: 8px,
+        view-x: 0px, view-y: 0px, background: #00000000, border-radius: 0px, no-antialias: false,
+        commands: [Canvas2D.rectangle(0px, 0px, 8px, 8px, #ff0000)],
+    };
+    private property <CanvasSnapshotSource> empty-source;
+    private property <CanvasSnapshotSource> default-source: CanvasSnapshotSource {
+        name: "queued-default-source", width: 8px, height: 8px,
+        content-width: 8px, content-height: 8px, background: #00ff00, ..root.empty-source
+    };
+    callback queue() => {
+        consumer.request-image-data(1, 30, 6, 1, 1);
+        root.source-width = 36px;
+        consumer.request-image-data(2, 30, 6, 1, 1);
+        root.source-width = 20px;
+        root.radius = 0px;
+        consumer.request-image-data(3, 30, 6, 1, 1);
+        root.source-width = 36px;
+        root.radius = 4px;
+        consumer.request-image-data(4, 2, 2, 1, 1);
+        consumer.request-image-data(5, 2, 14, 1, 1);
+    }
+
+    source := Canvas {
+        canvas-width <- root.source-width; canvas-height: 10px;
+        view-width: 40px; view-height: 20px;
+        canvas-border-radius <- root.radius;
+        content-width: 40px; content-height: 20px;
+        output-texture: "queued-clipped-source";
+        output-texture-only: true;
+        commands: [Canvas2D.rectangle(0px, 0px, 40px, 20px, #0000ff)];
+    }
+    consumer := Canvas {
+        y: 24px; canvas-width: 40px; canvas-height: 20px;
+        snapshot-sources <- [source.snapshot-source, root.legacy-source, root.default-source];
+        commands: [
+            Canvas2D.texture("queued-clipped-source", 0px, 0px, 40px, 20px),
+            Canvas2D.texture("queued-legacy-source", 0px, 0px, 8px, 8px),
+            Canvas2D.texture("queued-default-source", 0px, 12px, 8px, 8px),
+        ];
+        image-data-ready(tag, pixels, error) => {
+            if error != "" { root.failure = error; }
+            let pixel = TextureData2D.pixel(pixels, 0, 0);
+            if tag == 1 { root.narrow = pixel; }
+            if tag == 2 { root.wide = pixel; }
+            if tag == 3 { root.square = pixel; }
+            if tag == 4 { root.legacy-pixel = pixel; }
+            if tag == 5 { root.default-pixel = pixel; }
+            root.completed += 1;
+        }
+    }
+}
+
+export component CanvasQueuedViewportHistoryProbe inherits Window {
+    width: 48px; height: 16px;
+    in property <bool> textured;
+    private property <length> offset: 0px;
+    private property <color> ink: #ff0000;
+    out property <color> first;
+    out property <color> second;
+    out property <int> completed;
+    out property <string> failure;
+
+    callback queue(tag: int, next-ink: color) => {
+        root.offset = 100px;
+        consumer.request-image-data(tag, 3, 3, 1, 1);
+        root.offset = 0px;
+        root.ink = next-ink;
+    }
+
+    if root.textured : Rectangle {
+        width: 32px; height: 16px;
+        background <- root.ink;
+        texture-source: "queued-viewport-ink";
+        texture-only: true;
+    }
+    source := Canvas {
+        canvas-width: 16px; canvas-height: 16px;
+        content-width: 32px; view-x <- root.offset;
+        output-texture: "queued-viewport-history";
+        output-texture-only: true;
+        commands <- root.textured
+            ? [Canvas2D.texture("queued-viewport-ink", 0px, 0px, 32px, 16px)]
+            : [Canvas2D.rectangle(0px, 0px, 32px, 16px, root.ink)];
+    }
+    consumer := Canvas {
+        x: 24px;
+        canvas-width: 16px; canvas-height: 16px;
+        snapshot-sources <- [source.snapshot-source];
+        commands: [Canvas2D.texture("queued-viewport-history", 0px, 0px, 16px, 16px)];
+        image-data-ready(tag, pixels, error) => {
+            if error != "" { root.failure = error; }
+            let pixel = TextureData2D.pixel(pixels, 0, 0);
+            if tag == 1 { root.first = pixel; }
+            if tag == 2 { root.second = pixel; }
+            root.completed += 1;
         }
     }
 }
@@ -1724,6 +1869,23 @@ export component CanvasOffscreenPaintProbe inherits Window {
     }
 }
 
+export component CanvasOffscreenTexturePaintProbe inherits Window {
+    width: 64px; height: 48px;
+    out property <int> completed;
+    Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        commands: [Canvas2D.texture("native:offscreen-paint-revision", 0px, 0px, 8px, 8px)];
+    }
+    drawing := Canvas {
+        visible: false;
+        canvas-width: 8px; canvas-height: 8px;
+        paint(elapsed, delta) => {
+            drawing.replace([Canvas2D.texture("native:offscreen-paint-revision", 0px, 0px, 8px, 8px)]);
+        }
+        painted => { root.completed += 1; }
+    }
+}
+
 export component CanvasSyncExportProbe inherits Window {
     width: 64px; height: 48px;
     out property <string> data-url: "";
@@ -2407,13 +2569,21 @@ export component CanvasOverflowHistoryProbe inherits Window {
     width: 64px; height: 48px; background: #ffffff;
     in property <length> offset: 0px;
     in property <length> viewport-width: 40px;
+    in property <length> radius;
     out property <int> completed: 0;
+    out property <texturedata2d> viewport-pixels;
+    out property <color> content-pixel;
+    callback sample-live() => {
+        root.viewport-pixels = drawing.snapshot-image();
+        root.content-pixel = TextureData2D.pixel(drawing.get-content-image-data(30, 6, 1, 1), 0, 0);
+    }
     drawing := Canvas {
         width: 20px; height: 10px;
         content-width: 64px; content-height: 32px;
         view-width <- root.viewport-width;
         view-height: 20px;
         view-x <- root.offset;
+        canvas-border-radius <- root.radius;
         tile-size: 8px;
         commands: [
             Canvas2D.rectangle(0px, 0px, 20px, 20px, #ff0000),

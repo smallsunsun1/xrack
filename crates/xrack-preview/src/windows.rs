@@ -101,6 +101,13 @@ impl Windows {
         Some(measurement.readout(self.selected().prepared_frame()))
     }
 
+    pub(crate) fn restore_root_measurement(&mut self, previous: &Self) {
+        if let Some(measurement) = previous.measurements.get(&None) {
+            self.measurements
+                .insert(None, measurement.reloaded(self.root.prepared_frame()));
+        }
+    }
+
     pub(crate) fn render(
         &mut self,
         renderer: &mut Renderer,

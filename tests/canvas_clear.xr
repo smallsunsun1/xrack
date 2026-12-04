@@ -26,14 +26,19 @@ export component CanvasRetainedGradientProbe inherits Window {
     width: 64px; height: 32px;
     in property <bool> textured;
     in property <bool> replaced;
+    in property <bool> cleared;
     in property <length> viewport-x: 9px;
     in property <length> viewport-width: 33.25px;
     in property <length> viewport-height: 17.25px;
+    in property <length> drawing-width: 160px;
+    in property <length> drawing-height: 40px;
     in property <length> viewport-radius: 3.5px;
     in property <string> texture-name: "retained-gradient-sample";
     in property <bool> show-live-child;
     out property <texturedata2d> pixels;
     out property <color> content-pixel;
+    out property <int> completions;
+    private property <[CanvasCommand]> empty-drawing: [];
     private property <CanvasCommand> gradient: Canvas2D.with-fill-paint(
         Canvas2D.rectangle(0px, 0px, 160px, 40px, #fff),
         Canvas2D.linear-paint(0px, 0px, 150px, 0px,
@@ -54,11 +59,13 @@ export component CanvasRetainedGradientProbe inherits Window {
     drawing := Canvas {
         canvas-width <- root.viewport-width; canvas-height <- root.viewport-height;
         canvas-border-radius <- root.viewport-radius;
-        content-width: 160px; content-height: 40px;
+        content-width <- root.drawing-width; content-height <- root.drawing-height;
         view-x <- root.viewport-x;
-        commands <- root.replaced ? [Canvas2D.rectangle(0px, 0px, 160px, 40px, #00ff00)]
+        commands <- root.cleared ? root.empty-drawing
+            : root.replaced ? [Canvas2D.rectangle(0px, 0px, 160px, 40px, #00ff00)]
             : root.textured ? [root.gradient, Canvas2D.texture(root.texture-name, 18px, 4px, 2px, 2px)]
             : [root.gradient];
+        painted => { root.completions += 1; }
         Image {
             visible <- root.show-live-child;
             x: 4px; y: 4px; width: 3px; height: 3px; z: 1;

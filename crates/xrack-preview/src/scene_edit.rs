@@ -1,8 +1,8 @@
 //! Inspect the prepared spatial scene used to render the current preview frame.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xrack_layout::{LayoutNode, Point, Rect, input_panels};
 use xrack_runtime::{
     ItemKind, Length, Node, Point2D, SceneFeature, Value,
@@ -39,6 +39,8 @@ pub(super) struct InspectedSceneObject {
     viewport: Option<String>,
     viewport_path: Vec<usize>,
     row: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_reference: Option<String>,
     kind: Option<&'static str>,
     hit_position: Option<[f64; 3]>,
     instance: bool,
@@ -120,6 +122,20 @@ struct ViewportTree {
     path: Vec<usize>,
     id: Option<String>,
     nodes: Vec<TreeRow>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct ViewportIdentity {
+    names: Vec<String>,
+    source: Option<Arc<str>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReloadSelection {
+    viewport_path: Vec<usize>,
+    row: Option<u32>,
+    id: String,
+    node_reference: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -283,6 +299,202 @@ pub(super) fn tree(node: &Node, layout: &LayoutNode) -> SceneTree {
     result
 }
 
+pub(super) fn restore_selection(
+    previous: (&Node, &LayoutNode),
+    next: (&Node, &LayoutNode),
+    selection: &ReloadSelection,
+) -> Option<InspectedSceneObject> {
+    let (old_root, old_layout) = previous;
+    let (new_root, new_layout) = next;
+    let viewport = unique_viewport_identity(old_root, old_layout, &selection.viewport_path)?;
+    let target = find_viewport(new_root, new_layout, &viewport)?;
+
+    let old_view = old_root.at_path(&selection.viewport_path)?;
+    let old_rows = viewport_rows(
+        old_view,
+        old_layout.at_path(&selection.viewport_path)?,
+        &authored_scene(old_view),
+    );
+    let row = match selection.node_reference.as_deref() {
+        Some(reference) => Some(resolve_node_row(
+            old_root,
+            &selection.viewport_path,
+            reference,
+        )?),
+        None => selection.row,
+    };
+    let index = old_rows
+        .iter()
+        .position(|entry| entry.row == row && entry.id == selection.id)?;
+    let identity = SceneNodeIdentity::capture(old_view, &old_rows, index)?;
+    let new_view = new_root.at_path(&target)?;
+    let new_rows = viewport_rows(
+        new_view,
+        new_layout.at_path(&target)?,
+        &authored_scene(new_view),
+    );
+    let matched = identity.find(new_view, &new_rows)?;
+    select(new_root, new_layout, &target, matched.row, &matched.id)
+}
+
+fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(first)
+}
+
+fn viewport_identity(root: &Node, path: &[usize]) -> Option<ViewportIdentity> {
+    let mut node = root;
+    let mut names = Vec::new();
+    for &index in path {
+        node = node.child_at(index)?;
+        if let Some(id) = node.element_id() {
+            names.push(id.to_owned());
+        }
+    }
+    (node.kind == ItemKind::SceneView3D).then(|| ViewportIdentity {
+        names,
+        source: SceneInspectionSource::from_node(node).map(|source| source.file),
+    })
+}
+
+pub(super) fn unique_viewport_identity(
+    root: &Node,
+    layout: &LayoutNode,
+    path: &[usize],
+) -> Option<ViewportIdentity> {
+    let identity = viewport_identity(root, path)?;
+    (find_viewport(root, layout, &identity)? == path).then_some(identity)
+}
+
+pub(super) fn find_viewport(
+    root: &Node,
+    layout: &LayoutNode,
+    wanted: &ViewportIdentity,
+) -> Option<Vec<usize>> {
+    fn visit(
+        node: &Node,
+        layout: &LayoutNode,
+        path: &mut Vec<usize>,
+        matches: &mut Vec<Vec<usize>>,
+    ) {
+        if !layout.visible || !node.contains_scene_feature(SceneFeature::SceneViewport) {
+            return;
+        }
+        if node.kind == ItemKind::SceneView3D {
+            matches.push(path.clone());
+        }
+        for (index, child, item) in layout.children_in_paint_order(node) {
+            path.push(index);
+            visit(child, item, path, matches);
+            path.pop();
+        }
+    }
+    let mut viewports = Vec::new();
+    visit(root, layout, &mut Vec::new(), &mut viewports);
+    unique(
+        viewports
+            .into_iter()
+            .filter(|path| viewport_identity(root, path).as_ref() == Some(wanted)),
+    )
+}
+
+#[derive(Clone)]
+struct ScenePathPart {
+    id: String,
+    kind: &'static str,
+    source: Option<Arc<str>>,
+}
+
+impl ScenePathPart {
+    fn matches(&self, row: &TreeRow) -> bool {
+        self.id == row.id
+            && self.kind == row.kind
+            && self.source.as_ref() == row.source.as_ref().map(|source| &source.file)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SceneNodeIdentity {
+    path: Vec<ScenePathPart>,
+    placement: Vec<Arc<str>>,
+}
+
+impl SceneNodeIdentity {
+    fn capture(view: &Node, rows: &[TreeRow], mut index: usize) -> Option<Self> {
+        let placement = inspection_placement_keys(view, rows.get(index)?.row).to_vec();
+        let mut path = Vec::new();
+        for _ in rows {
+            let row = rows.get(index)?;
+            path.push(ScenePathPart {
+                id: row.id.clone(),
+                kind: row.kind,
+                source: row.source.as_ref().map(|source| source.file.clone()),
+            });
+            let Some(parent) = row.parent else {
+                let identity = Self { path, placement };
+                identity.find(view, rows)?;
+                return Some(identity);
+            };
+            index = parent;
+        }
+        None
+    }
+
+    fn find<'a>(&self, view: &Node, rows: &'a [TreeRow]) -> Option<&'a TreeRow> {
+        unique(rows.iter().filter(|row| {
+            self.path.first().is_some_and(|part| part.matches(row))
+                && inspection_placement_keys(view, row.row) == self.placement
+                && self.matches_path(rows, row)
+        }))
+    }
+
+    fn matches_path(&self, rows: &[TreeRow], row: &TreeRow) -> bool {
+        let mut current = Some(row);
+        for part in &self.path {
+            let Some(row) = current.filter(|row| part.matches(row)) else {
+                return false;
+            };
+            current = row.parent.and_then(|parent| rows.get(parent));
+        }
+        current.is_none()
+    }
+}
+
+pub(super) fn identify_surface_node(
+    view: &Node,
+    layout: &LayoutNode,
+    row: u32,
+) -> Option<SceneNodeIdentity> {
+    let rows = viewport_rows(view, layout, &authored_scene(view));
+    let index = rows
+        .iter()
+        .position(|entry| entry.row == Some(row) && entry.collider.is_none())?;
+    SceneNodeIdentity::capture(view, &rows, index)
+}
+
+pub(super) fn find_surface_rows<'a>(
+    view: &Node,
+    layout: &LayoutNode,
+    identities: impl Iterator<Item = Option<&'a SceneNodeIdentity>>,
+) -> Vec<Option<u32>> {
+    let mut identities = identities.peekable();
+    if identities.peek().is_none() {
+        return Vec::new();
+    }
+    let rows = viewport_rows(view, layout, &authored_scene(view));
+    identities
+        .map(|identity| identity?.find(view, &rows)?.row)
+        .collect()
+}
+
+fn inspection_placement_keys(view: &Node, row: Option<u32>) -> &[Arc<str>] {
+    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+        return &[];
+    };
+    row.and_then(|row| model.inspection_placement_keys(row))
+        .unwrap_or_default()
+}
+
 pub(super) fn select(
     root: &Node,
     layout: &LayoutNode,
@@ -331,6 +543,7 @@ pub(super) fn select(
         viewport: view.element_id().map(str::to_owned),
         viewport_path: path.to_vec(),
         row,
+        node_reference: stable_node_reference(view, row),
         kind: Some(selected.kind),
         hit_position: selected.world_position.map(|point| point.map(f64::from)),
         instance: false,
@@ -377,6 +590,22 @@ pub(super) fn select_instance(
         [origin.x, origin.y, origin.z],
     );
     Some(with_instance(view, layout, selected, &inspection))
+}
+
+pub(super) fn resolve_node_row(root: &Node, path: &[usize], reference: &str) -> Option<u32> {
+    let Value::SceneObjects(model) = root.at_path(path)?.properties.get("model")? else {
+        return None;
+    };
+    u32::try_from(model.resolve_node(reference)).ok()
+}
+
+fn stable_node_reference(view: &Node, row: Option<u32>) -> Option<String> {
+    let row = i64::from(row?);
+    let Value::SceneObjects(model) = view.properties.get("model")? else {
+        return None;
+    };
+    let reference = model.node_reference(row);
+    (!reference.is_empty() && model.resolve_node(&reference) == row).then_some(reference)
 }
 
 fn mounted_panel(view: &Node, row: Option<u32>) -> Option<&Node> {
@@ -623,6 +852,7 @@ fn mesh_selection(
         viewport: view.element_id().map(str::to_owned),
         viewport_path: path.to_vec(),
         row,
+        node_reference: stable_node_reference(view, row),
         kind: details.map(|node| node.kind.name()),
         hit_position: Some(hit_position),
         instance: false,
@@ -863,6 +1093,191 @@ mod tests {
         fn measure(&mut self, text: &str, size: f32, max_width: f32) -> Size {
             Size::new((text.len() as f32 * size * 0.5).min(max_width), size)
         }
+    }
+
+    fn reload_frame(
+        source: &str,
+    ) -> Result<(std::rc::Rc<Node>, LayoutNode), Box<dyn std::error::Error>> {
+        let filename = std::env::current_dir()?.join("xrack-scene-reload-test.xr");
+        let prepared = xrack_compiler::prepare_preview(
+            source,
+            filename.to_str().ok_or("invalid filename")?,
+            Default::default(),
+        )?;
+        let app = xrack_interpreter::Program::from_module(&prepared.module)?.create("Probe")?;
+        let root = app.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(320.0, 220.0), &mut Text);
+        Ok((root, layout))
+    }
+
+    #[test]
+    fn reload_rematches_named_viewports_and_nodes_after_source_moves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+            export component Probe inherits Window {
+                view := SceneView3D {
+                    width: 320px; height: 220px;
+                    rig := Node3D {
+                        tile := Model3D {
+                            mesh: "primitive:box"; position: Point3D.new(0, 0, 0);
+                        }
+                    }
+                    other := Model3D { mesh: "primitive:sphere"; }
+                }
+            }
+        "#;
+        let updated = source
+            .replace(
+                "view := SceneView3D",
+                "spacer := Rectangle {}\n\n                view := SceneView3D",
+            )
+            .replace(
+                "rig := Node3D",
+                "added := Node3D {}\n                    rig := Node3D",
+            )
+            .replace("Point3D.new(0, 0, 0)", "Point3D.new(1.2, 0, 0)");
+        let (old, old_layout) = reload_frame(source)?;
+        let old_tree = tree(&old, &old_layout);
+        let viewport = old_tree.viewports.first().ok_or("missing viewport")?;
+        let entry = viewport
+            .nodes
+            .iter()
+            .find(|node| node.id == "rig/tile")
+            .ok_or("missing model")?;
+        let selected = select(&old, &old_layout, &viewport.path, entry.row, &entry.id)
+            .ok_or("unable to select model")?;
+        let selection = ReloadSelection {
+            viewport_path: viewport.path.clone(),
+            row: entry.row,
+            id: entry.id.clone(),
+            node_reference: selected.node_reference.clone(),
+        };
+        assert!(selection.node_reference.is_some());
+
+        let (new, new_layout) = reload_frame(&updated)?;
+        let restored = restore_selection((&old, &old_layout), (&new, &new_layout), &selection)
+            .ok_or("no selection after reload")?;
+        assert_ne!(restored.viewport_path, selection.viewport_path);
+        assert_ne!(restored.row, selection.row);
+        assert_ne!(restored.node_reference, selection.node_reference);
+        assert_ne!(
+            restored
+                .source
+                .as_ref()
+                .ok_or("missing new source location")?
+                .line,
+            selected
+                .source
+                .as_ref()
+                .ok_or("missing old source location")?
+                .line
+        );
+        assert!((restored.hit_position.ok_or("missing 3D position")?[0] - 1.2).abs() < 1e-6);
+        assert!(restored.outline.is_some());
+
+        let (removed, removed_layout) = reload_frame(&updated.replace("tile :=", "renamed :="))?;
+        assert!(
+            restore_selection((&old, &old_layout), (&removed, &removed_layout), &selection)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reload_keeps_keyed_copies_distinct_and_rejects_ambiguous_replacements()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+            struct Part {
+                id: string, mesh: string, x: float, y: float, z: float, color: color,
+                yaw: float, pitch: float, roll: float, scale-x: float, scale-y: float, scale-z: float,
+            }
+            component Rack inherits Rectangle {
+                in property <scenemodel3d> model;
+                out property <scenemodel3d> scene <- root.model;
+            }
+            export component Probe inherits Window {
+                private property <[Part]> rows: [Part {
+                    id: "tile", mesh: "primitive:box", x: 0, y: 0, z: 0, color: #83c4ed, yaw: 0, pitch: 0, roll: 0,
+                    scale-x: 1, scale-y: 1, scale-z: 1,
+                }];
+                private property <scenemodel3d> kit <- Scene3D.fragment(root.rows);
+                private property <scenemodel3d> left <- Scene3D.mount(root.kit, "left", Point3D.new(-1.3, 0, 0));
+                private property <scenemodel3d> right <- Scene3D.mount(root.kit, "right", Point3D.new(1.3, 0, 0));
+                loader := Loader3D {
+                    Rack { model <- Scene3D.combine(root.left, root.right); }
+                }
+                view := SceneView3D {
+                    width: 320px; height: 220px;
+                    model <- loader.scene-model;
+                }
+            }
+        "#;
+        let (old, old_layout) = reload_frame(source)?;
+        let old_tree = tree(&old, &old_layout);
+        let viewport = old_tree.viewports.first().ok_or("missing viewport")?;
+        let entry = viewport
+            .nodes
+            .iter()
+            .find(|node| {
+                node.id == "tile"
+                    && node
+                        .world_position
+                        .is_some_and(|position| position[0] < 0.0)
+            })
+            .ok_or("missing left copy")?;
+        let selection = ReloadSelection {
+            viewport_path: viewport.path.clone(),
+            row: entry.row,
+            id: entry.id.clone(),
+            node_reference: select(&old, &old_layout, &viewport.path, entry.row, &entry.id)
+                .and_then(|node| node.node_reference),
+        };
+        let reordered = source.replace(
+            "Scene3D.combine(root.left, root.right)",
+            "Scene3D.combine(root.right, root.left)",
+        );
+        let (new, new_layout) = reload_frame(&reordered)?;
+        let restored = restore_selection((&old, &old_layout), (&new, &new_layout), &selection)
+            .ok_or("missing left copy after reload")?;
+        assert_ne!(restored.row, selection.row);
+        assert!(restored.hit_position.ok_or("missing 3D position")?[0] < 0.0);
+
+        for replacement in ["root.right", "Scene3D.combine(root.left, root.left)"] {
+            let updated = source.replace("Scene3D.combine(root.left, root.right)", replacement);
+            let (new, new_layout) = reload_frame(&updated)?;
+            assert!(
+                restore_selection((&old, &old_layout), (&new, &new_layout), &selection).is_none()
+            );
+        }
+        let (single, single_layout) =
+            reload_frame(&source.replace("Scene3D.combine(root.left, root.right)", "root.left"))?;
+        let single_nodes = tree(&single, &single_layout);
+        let view = single_nodes
+            .viewports
+            .first()
+            .ok_or("missing single viewport")?;
+        let tile = view
+            .nodes
+            .iter()
+            .find(|node| node.id == "tile")
+            .ok_or("missing only tile")?;
+        let selection = ReloadSelection {
+            viewport_path: view.path.clone(),
+            row: tile.row,
+            id: tile.id.clone(),
+            node_reference: None,
+        };
+        let (replacement, layout) =
+            reload_frame(&source.replace("Scene3D.combine(root.left, root.right)", "root.right"))?;
+        assert!(
+            restore_selection(
+                (&single, &single_layout),
+                (&replacement, &layout),
+                &selection
+            )
+            .is_none()
+        );
+        Ok(())
     }
 
     #[test]

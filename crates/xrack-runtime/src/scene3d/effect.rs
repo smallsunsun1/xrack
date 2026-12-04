@@ -1296,6 +1296,10 @@ impl CaptureRect {
 pub struct SceneScissor([f64; 4]);
 
 impl SceneScissor {
+    pub(super) fn from_corners(min: crate::Point2D, max: crate::Point2D) -> Self {
+        Self([min.x.0, min.y.0, max.x.0, max.y.0])
+    }
+
     pub(super) fn for_capture(
         node: &Node,
         [x, y, width, height]: [f64; 4],

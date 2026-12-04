@@ -8,14 +8,11 @@ use std::{
     },
 };
 
-use crate::{
-    ChangeSignal, Point3D, Quaternion3D, RowKey, Vector3D,
-    component::dynamic_children::new_component_handle,
-};
+use crate::{ChangeSignal, RowKey, component::dynamic_children::new_component_handle};
 
 use nalgebra::Rotation3;
 
-use super::{SceneMeshCache, SceneModel};
+use super::{SceneMeshCache, SceneModel, SceneTransform};
 use crate::scene3d::SceneInstancePlacement;
 
 #[derive(Default)]
@@ -118,7 +115,7 @@ impl DelegateScenes {
                         let namespace: Arc<str> = name().into();
                         source
                             .place_loaded_scene(
-                                (&namespace, &namespace),
+                                (&namespace, &namespace, None),
                                 transform,
                                 rotation,
                                 &mut meshes,
@@ -126,13 +123,15 @@ impl DelegateScenes {
                             )
                             .unwrap_or_default()
                     } else if source.fragment.is_some() {
-                        source.mount_fragment(
-                            &name(),
-                            Point3D::default(),
-                            Quaternion3D::default(),
-                            Vector3D::new(1.0, 1.0, 1.0),
-                            true,
-                        )
+                        source
+                            .place_fragment(
+                                &name(),
+                                false,
+                                SceneTransform::identity(),
+                                Rotation3::identity(),
+                                &mut meshes,
+                            )
+                            .unwrap_or_default()
                     } else {
                         source.clone()
                     };

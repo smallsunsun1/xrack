@@ -19,6 +19,8 @@ export component CaptureInputDemo inherits Window {
     out property <hit3d> display-hit <- view.hit-item(Point2D.new(159px, 80px));
     out property <hit3d> card-hit <- view.hit-item(Point2D.new(57px, 80px));
     out property <hit3d> clipped-hit <- view.hit-item(Point2D.new(38px, 80px));
+    out property <[int]> visible-rows <- view.pick-visible-in-rect(Point2D.new(155px, 75px), Point2D.new(164px, 86px));
+    out property <[int]> clipped-rows <- view.pick-visible-in-rect(Point2D.new(35px, 76px), Point2D.new(39px, 84px));
 
     display-source := Rectangle {
         width: 76px; height: 48px;

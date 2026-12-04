@@ -8,16 +8,22 @@ struct SelectableActor {
 
 export component SceneSelectionDemo inherits Window {
     title: "XRack · 3D scene selection";
-    width: 500px; height: 324px; background: #142332;
+    width: 500px; height: 374px; background: #142332;
 
     in-out property <int> mode-index: 0;
     in-out property <[string]> selected: [];
     in-out property <string> legacy-selected: "";
+    in-out property <bool> visible-only: false;
+    in-out property <bool> show-occluder: false;
     out property <[string]> preview-selected <- selector.preview-selection;
     out property <bool> marquee-active <- selector.marquee-active;
     out property <int> first-row <- Scene3D.resolve-node(view.prepared-model(), Model.at(root.selected, 0, ""));
     out property <int> commits: 0;
     out property <int> cancels: 0;
+
+    callback visible-rows(start: point2d, end: point2d) -> [int] => {
+        view.pick-visible-in-rect(start, end)
+    }
 
     private property <SelectableActor> base: SelectableActor {
         id: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
@@ -44,6 +50,13 @@ export component SceneSelectionDemo inherits Window {
             position: Point3D.new(0, 0, 7);
             orthographic-height: 4.2;
         }
+        occluder := Model3D {
+            visible <- root.show-occluder;
+            mesh: "primitive:box"; pickable: false;
+            position: Point3D.new(0, 0, 1.2);
+            scale: Vector3D.new(0.8, 0.9, 0.16);
+            color: #ce9874;
+        }
     }
     selector := SceneSelection3D {
         x: 16px; y: 16px; width: 468px; height: 232px;
@@ -52,7 +65,9 @@ export component SceneSelectionDemo inherits Window {
             : root.mode-index == 2 ? SelectionOperation3D::Toggle
             : root.mode-index == 3 ? SelectionOperation3D::Subtract : SelectionOperation3D::Replace;
         pick-at(point) => { view.pick-node(point) }
-        pick-in(start, end) => { view.pick-nodes-in-rect(start, end) }
+        pick-in(start, end) => {
+            root.visible-only ? view.pick-visible-nodes-in-rect(start, end) : view.pick-nodes-in-rect(start, end)
+        }
         selection-committed(nodes) => { root.selected = nodes; root.commits += 1; }
         selection-canceled => { root.cancels += 1; }
     }
@@ -76,5 +91,15 @@ export component SceneSelectionDemo inherits Window {
         x: 360px; y: 266px; width: 124px; height: 42px;
         text <- root.first-row >= 0 ? "First row " + root.first-row : "";
         vertical-alignment: center; color: #bacbd8;
+    }
+    visibility-mode := Button {
+        x: 16px; y: 322px; width: 132px; height: 38px;
+        text: "Visible only"; checkable: true; checked <- root.visible-only;
+        clicked => { root.visible-only = !root.visible-only; }
+    }
+    occluder-toggle := Button {
+        x: 160px; y: 322px; width: 132px; height: 38px;
+        text: "Occluder"; checkable: true; checked <- root.show-occluder;
+        clicked => { root.show-occluder = !root.show-occluder; }
     }
 }

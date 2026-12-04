@@ -1,7 +1,11 @@
+use crate::scene_edit::{
+    SceneNodeIdentity, ViewportIdentity, find_surface_rows, find_viewport, identify_surface_node,
+    unique_viewport_identity,
+};
 use serde::Serialize;
 use xrack_layout::{LayoutNode, Point, PreparedFrame, Target};
 use xrack_runtime::{
-    Length, Node, Point2D, Point3D, Vector3D,
+    Length, Node, Point2D, Point3D, Value, Vector3D,
     scene3d::{
         SceneInputView, SceneSurfaceAnchor, inspect_scene_surface_anchor, inspect_scene_view,
         resolve_scene_surface_anchors,
@@ -15,15 +19,21 @@ pub(crate) enum MeasureAction {
     Clear,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SceneMeasurement {
     viewport: Option<Target>,
+    viewport_identity: Option<ViewportIdentity>,
     points: Vec<MeasurementPoint>,
 }
 
+#[derive(Clone)]
 enum MeasurementPoint {
     Fixed(Point3D),
-    Tracked(SceneSurfaceAnchor),
+    Tracked {
+        anchor: SceneSurfaceAnchor,
+        node: Option<SceneNodeIdentity>,
+        bound: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +122,7 @@ impl SceneMeasurement {
                 self.points.pop();
                 if self.points.is_empty() {
                     self.viewport = None;
+                    self.viewport_identity = None;
                 }
                 None
             }
@@ -136,9 +147,11 @@ impl SceneMeasurement {
         let (view, placed, local, path) =
             xrack_layout::inspection_scene_view(scene, layout, point, &mut Vec::new())
                 .ok_or("Click a surface inside a 3D viewport.")?;
-        if let Some(target) = &self.viewport
-            && frame
-                .resolve_target(target)
+        if !self.points.is_empty()
+            && self
+                .viewport
+                .as_ref()
+                .and_then(|target| frame.resolve_target(target))
                 .is_none_or(|item| item.path.as_ref() != path.as_slice())
         {
             return Err("Clear these points to measure in another viewport.");
@@ -152,7 +165,20 @@ impl SceneMeasurement {
         let (position, measured) = if follow {
             let (anchor, position) = inspect_scene_surface_anchor(view, extent, pixel)
                 .ok_or("Choose a mesh triangle with a stable surface to follow.")?;
-            (position, MeasurementPoint::Tracked(anchor))
+            let node = match view.properties.get("model") {
+                Some(Value::SceneObjects(model)) => anchor
+                    .owner_row(model)
+                    .and_then(|row| identify_surface_node(view, placed, row)),
+                _ => None,
+            };
+            (
+                position,
+                MeasurementPoint::Tracked {
+                    anchor,
+                    node,
+                    bound: true,
+                },
+            )
         } else {
             let hit = inspect_scene_view(view, extent, pixel, false).0;
             if !hit.valid
@@ -166,21 +192,63 @@ impl SceneMeasurement {
         };
         let previous = match self.points.last() {
             Some(MeasurementPoint::Fixed(point)) => Some(*point),
-            Some(MeasurementPoint::Tracked(anchor)) => {
-                resolve_scene_surface_anchors(view, extent, &[anchor])
-                    .into_iter()
-                    .next()
-                    .flatten()
-            }
-            None => None,
+            Some(MeasurementPoint::Tracked {
+                anchor,
+                bound: true,
+                ..
+            }) => resolve_scene_surface_anchors(view, extent, &[anchor])
+                .into_iter()
+                .next()
+                .flatten(),
+            _ => None,
         };
         if previous == Some(position) {
             return Err("Choose a different point to extend the measurement.");
         }
         let row = scene.row_key_at(&path);
+        if self.points.is_empty() {
+            self.viewport_identity = unique_viewport_identity(scene, layout, &path);
+        }
         self.viewport = Some(Target::from_node(path, view, false, row));
         self.points.push(measured);
         Ok(())
+    }
+
+    pub(crate) fn reloaded(&self, frame: Option<&PreparedFrame>) -> Self {
+        let mut restored = self.clone();
+        restored.viewport = None;
+        for point in &mut restored.points {
+            if let MeasurementPoint::Tracked { bound, .. } = point {
+                *bound = false;
+            }
+        }
+        let Some((frame, identity)) = frame.zip(self.viewport_identity.as_ref()) else {
+            return restored;
+        };
+        let (scene, layout) = frame.parts();
+        let Some(path) = find_viewport(scene, layout, identity) else {
+            return restored;
+        };
+        let Some((view, viewport_layout)) = scene.at_path(&path).zip(layout.at_path(&path)) else {
+            return restored;
+        };
+        let row = scene.row_key_at(&path);
+        restored.viewport = Some(Target::from_node(path, view, false, row));
+        if let Some(Value::SceneObjects(model)) = view.properties.get("model") {
+            let identities = self.points.iter().filter_map(|point| match point {
+                MeasurementPoint::Tracked { node, .. } => Some(node.as_ref()),
+                MeasurementPoint::Fixed(_) => None,
+            });
+            let rows = find_surface_rows(view, viewport_layout, identities);
+            let targets = restored.points.iter_mut().filter_map(|point| match point {
+                MeasurementPoint::Tracked { anchor, bound, .. } => Some((anchor, bound)),
+                MeasurementPoint::Fixed(_) => None,
+            });
+            for ((anchor, bound), row) in targets.zip(rows) {
+                *bound = row.is_some_and(|row| anchor.rebind_owner(model, row));
+            }
+        }
+        restored
     }
 
     pub(crate) fn readout(&self, frame: Option<&PreparedFrame>) -> MeasurementReadout {
@@ -192,8 +260,12 @@ impl SceneMeasurement {
             .points
             .iter()
             .filter_map(|point| match point {
-                MeasurementPoint::Tracked(anchor) => Some(anchor),
-                MeasurementPoint::Fixed(_) => None,
+                MeasurementPoint::Tracked {
+                    anchor,
+                    bound: true,
+                    ..
+                } => Some(anchor),
+                _ => None,
             })
             .collect();
         let mut tracked = view
@@ -213,7 +285,8 @@ impl SceneMeasurement {
             .iter()
             .map(|point| match point {
                 MeasurementPoint::Fixed(position) => Some(*position),
-                MeasurementPoint::Tracked(_) => tracked.next().flatten(),
+                MeasurementPoint::Tracked { bound: true, .. } => tracked.next().flatten(),
+                MeasurementPoint::Tracked { bound: false, .. } => None,
             })
             .collect();
         let unavailable_count = positions.iter().filter(|point| point.is_none()).count();
@@ -234,7 +307,11 @@ impl SceneMeasurement {
         };
         MeasurementReadout {
             point_count: self.points.len(),
-            tracked_count: anchors.len(),
+            tracked_count: self
+                .points
+                .iter()
+                .filter(|point| matches!(point, MeasurementPoint::Tracked { .. }))
+                .count(),
             unavailable_count,
             total_distance,
             segment_length,
@@ -331,6 +408,120 @@ mod tests {
     }
 
     #[test]
+    fn reload_keeps_world_points_and_recovers_matching_triangles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+export component Probe inherits Window {
+    width: 240px; height: 160px;
+    view := SceneView3D {
+        width: 240px; height: 160px; camera: "eye";
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        left := Model3D { mesh: "primitive:box"; position: Point3D.new(-1, 0, 0); }
+        right := Model3D { mesh: "primitive:box"; position: Point3D.new(1, 0, 0); }
+    }
+}
+"#;
+        let render = |source: &str| -> Result<_, Box<dyn std::error::Error>> {
+            let preview = xrack_compiler::prepare_preview(
+                source,
+                "reload-measure-test.xr",
+                Default::default(),
+            )?;
+            let app = xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
+            let size = Size::new(240.0, 160.0);
+            let frame = FrameCache::default().prepare(
+                app.try_render()?,
+                size,
+                &Default::default(),
+                |scene| {
+                    let layout = xrack_layout::layout(&scene, size, &mut Text);
+                    (scene, layout)
+                },
+            );
+            Ok((app, frame))
+        };
+        let (_old_app, original) = render(source)?;
+        let mut measure = SceneMeasurement::default();
+        let first = measure.edit(
+            MeasureAction::Follow(Point { x: 80.0, y: 80.0 }),
+            Some(&original),
+        );
+        assert_eq!(first.tracked_count, 1, "{first:?}");
+        let initial = measure.edit(
+            MeasureAction::Add(Point { x: 160.0, y: 80.0 }),
+            Some(&original),
+        );
+        assert_eq!(
+            (initial.point_count, initial.unavailable_count),
+            (2, 0),
+            "{initial:?}"
+        );
+        assert!(
+            (initial
+                .total_distance
+                .ok_or("missing initial measurement")?
+                - 2.0)
+                .abs()
+                < 1e-6
+        );
+
+        let updated = source
+            .replace("view :=", "new-sibling := Rectangle {}\n    view :=")
+            .replace("Point3D.new(-1, 0, 0)", "Point3D.new(-0.5, 0.5, 0.4)")
+            .replace("Point3D.new(1, 0, 0)", "Point3D.new(1.7, 0, 0)");
+        let (_new_app, next) = render(&updated)?;
+        let rematched = measure.reloaded(Some(&next));
+        let moved = rematched.readout(Some(&next));
+        let expected = 1.5_f64.hypot(0.5_f64.hypot(0.4));
+        assert!((moved.total_distance.ok_or("lost tracked measurement")? - expected).abs() < 1e-6);
+        assert_eq!(
+            moved.overlay.ok_or("missing reloaded overlay")?.markers,
+            [[100.0, 60.0], [160.0, 80.0]]
+        );
+        assert_eq!(
+            measure.readout(Some(&original)).total_distance,
+            initial.total_distance
+        );
+
+        let (_changed_mesh_app, different_mesh) =
+            render(&updated.replacen("primitive:box", "primitive:sphere", 1))?;
+        let unavailable = rematched.reloaded(Some(&different_mesh));
+        let missing = unavailable.readout(Some(&different_mesh));
+        assert_eq!(
+            (
+                missing.point_count,
+                missing.tracked_count,
+                missing.unavailable_count
+            ),
+            (2, 1, 1)
+        );
+        assert!(missing.total_distance.is_none());
+        let remaining = missing.overlay.ok_or("lost fixed point")?;
+        assert_eq!(remaining.markers, [[160.0, 80.0]]);
+        assert!(remaining.segments.is_empty());
+
+        let (_renamed_app, renamed) = render(&updated.replace("view :=", "other-view :="))?;
+        let mut without_view = unavailable.reloaded(Some(&renamed));
+        let missing = without_view.readout(Some(&renamed));
+        assert!(missing.overlay.is_none());
+        assert_eq!(missing.point_count, 2);
+        let blocked = without_view.edit(
+            MeasureAction::Add(Point { x: 100.0, y: 60.0 }),
+            Some(&renamed),
+        );
+        assert!(blocked.message.is_some());
+        assert_eq!(blocked.point_count, 2);
+
+        let (_recovered_app, recovered) = render(&updated)?;
+        let reading = without_view
+            .reloaded(Some(&recovered))
+            .readout(Some(&recovered));
+        assert_eq!(reading.total_distance, moved.total_distance);
+        assert_eq!(reading.unavailable_count, 0);
+        Ok(())
+    }
+
+    #[test]
     fn tracked_measurement_survives_plain_instance_reorders_and_temporary_removal()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = r#"
@@ -338,7 +529,7 @@ struct Placement { position: point3d }
 export component Probe inherits Window {
     width: 240px; height: 160px;
     in-out property <bool> shown: true;
-    private property <[Placement]> rows: [
+    in-out property <[Placement]> rows: [
         Placement { position: Point3D.new(-1, 0, 0) },
         Placement { position: Point3D.new(1, 0, 0) },
     ];
@@ -412,6 +603,33 @@ export component Probe inherits Window {
         app.set("shown", xrack_runtime::Value::Bool(true))?;
         let returned = measure.readout(Some(&render()?));
         assert_eq!(returned.total_distance, moved.total_distance);
+        let recreated =
+            xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
+        let mut recreated_cache = FrameCache::default();
+        let mut render_recreated = || -> Result<_, Box<dyn std::error::Error>> {
+            Ok(recreated_cache.prepare(
+                recreated.try_render()?,
+                size,
+                &Default::default(),
+                |scene| {
+                    let layout = xrack_layout::layout(&scene, size, &mut Text);
+                    (scene, layout)
+                },
+            ))
+        };
+        let frame = render_recreated()?;
+        let fresh = measure.reloaded(Some(&frame)).readout(Some(&frame));
+        assert_eq!(
+            fresh.unavailable_count, 1,
+            "a new table has different instance keys"
+        );
+
+        recreated.set("rows", app.get("rows")?)?;
+        let frame = render_recreated()?;
+        let shared = measure.reloaded(Some(&frame)).readout(Some(&frame));
+        assert_eq!(shared.unavailable_count, 0);
+        assert_eq!(shared.total_distance, moved.total_distance);
+
         app.invoke("replace-picked", &[])?;
         let replaced = measure.readout(Some(&render()?));
         assert_eq!(replaced.unavailable_count, 1);

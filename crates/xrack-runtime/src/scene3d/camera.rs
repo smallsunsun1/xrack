@@ -1,7 +1,7 @@
 //! Camera projections shared by rendering, shadow cascades and viewport picking.
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -2841,11 +2841,80 @@ impl SceneViewQuery {
     }
 
     pub fn pick_nodes_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<String> {
+        self.rect_node_references(self.pick_in_rect(start, end))
+    }
+
+    /// Find rows represented by the frontmost selectable surfaces under the input rectangle.
+    pub fn pick_visible_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<i64> {
+        let Some((input, model)) = self.input.as_ref().zip(self.model.as_deref()) else {
+            return VecModel::default();
+        };
+        let camera = &input.camera;
+        let Some([min, max]) = projection_clip_rect(camera, input.scissor) else {
+            return VecModel::default();
+        };
+        let clip = SceneScissor::from_corners(min, max);
+        let Some([min, max]) = clip.intersect_selection([start, end]) else {
+            return VecModel::default();
+        };
+        let Some(([left, top], [columns, rows], step)) =
+            rectangle_probe_grid([min.x.0, min.y.0], [max.x.0, max.y.0])
+        else {
+            return VecModel::default();
+        };
+        let geometry = input.geometry(model);
+        if geometry.is_empty() || camera.layer_mask() == 0 {
+            return VecModel::default();
+        }
+        let selection = input
+            .models
+            .as_ref()
+            .and_then(|models| geometry.model_visibility(model, models));
+        let scale = if input.capture.is_some() {
+            input.raster_scale(self.raster)
+        } else {
+            self.raster_scale()
+        };
+        let mut selected = BTreeSet::new();
+        for y in 0..rows {
+            for x in 0..columns {
+                let point = Point2D::new(
+                    Length(left + x as f64 * step),
+                    Length(top + y as f64 * step),
+                );
+                let Some(ray) = camera.scene_ray_with_scale(point, scale) else {
+                    continue;
+                };
+                let ray = ray
+                    .with_visibility(selection.as_deref())
+                    .with_renderables(input.renderables);
+                let Some((index, hit)) = ray.nearest(&geometry, &RayRows::All) else {
+                    continue;
+                };
+                if let Some(row) = geometry[index].scene_row()
+                    && !selected.contains(&row)
+                    && !ray.occluded_before(&geometry, hit.distance)
+                {
+                    selected.insert(row);
+                }
+            }
+        }
+        selected
+            .into_iter()
+            .map(i64::from)
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    pub fn pick_visible_nodes_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<String> {
+        self.rect_node_references(self.pick_visible_in_rect(start, end))
+    }
+
+    fn rect_node_references(&self, rows: VecModel<i64>) -> VecModel<String> {
         let Some(model) = &self.model else {
             return VecModel::default();
         };
-        self.pick_in_rect(start, end)
-            .snapshot()
+        rows.snapshot()
             .into_iter()
             .map(|row| model.node_reference(row))
             .filter(|reference| !reference.is_empty())
@@ -2903,6 +2972,33 @@ impl SceneViewQuery {
     fn all(&self, point: Point2D, rows: &RayRows) -> VecModel<Hit3D> {
         self.trace(point, |ray, geometry| ray.all(geometry, rows))
             .unwrap_or_default()
+    }
+}
+
+fn rectangle_probe_grid(min: [f64; 2], max: [f64; 2]) -> Option<([f64; 2], [usize; 2], f64)> {
+    const MAX_PROBES: f64 = 16_384.0;
+    let size = std::array::from_fn::<_, 2, _>(|axis| max[axis] - min[axis]);
+    if !size.iter().all(|side| side.is_finite() && *side > 0.0) {
+        return None;
+    }
+    let mut step = 1.0;
+    loop {
+        let grid = std::array::from_fn::<_, 2, _>(|axis| {
+            let first = ((min[axis] / step - 0.5).ceil() + 0.5) * step;
+            if first < max[axis] {
+                (first, ((max[axis] - first) / step).ceil())
+            } else {
+                (min[axis] + size[axis] * 0.5, 1.0)
+            }
+        });
+        if grid[0].1 * grid[1].1 <= MAX_PROBES {
+            return Some((
+                grid.map(|axis| axis.0),
+                grid.map(|axis| axis.1 as usize),
+                step,
+            ));
+        }
+        step *= 2.0;
     }
 }
 
@@ -3182,6 +3278,86 @@ pub fn resolve_surface_anchor(model: &SceneModel, anchor: SurfaceAnchor3D) -> Su
             .flatten()
     });
     anchor.resolved(position)
+}
+
+/// A fixed world point or a point attached to a surface in a prepared scene.
+#[doc(hidden)]
+pub enum MeasurePoint3D {
+    Fixed(Point3D),
+    Surface(SurfaceAnchor3D),
+}
+
+#[doc(hidden)]
+pub struct MeasuredPoint3D {
+    pub position: Point3D,
+    pub valid: bool,
+    pub segment: f64,
+    pub distance: f64,
+}
+
+/// Update a measurement path against one scene snapshot, keeping gaps in the path.
+#[doc(hidden)]
+pub fn measure_path<T: Clone + 'static>(
+    model: &SceneModel,
+    rows: &crate::VecModel<T>,
+    point: impl Fn(&T) -> MeasurePoint3D,
+    update: impl Fn(T, MeasuredPoint3D) -> T,
+) -> crate::VecModel<T> {
+    let rows = rows.snapshot();
+    let points: Vec<_> = rows.iter().map(point).collect();
+    let anchors: Vec<_> = points
+        .iter()
+        .filter_map(|point| match point {
+            MeasurePoint3D::Surface(anchor) => anchor.anchor.as_deref(),
+            MeasurePoint3D::Fixed(_) => None,
+        })
+        .collect();
+    let mut resolved = if anchors.is_empty() {
+        Vec::new()
+    } else {
+        resolve_anchors_in_geometry(model, model.primary_geometry(), &anchors, |_, _| true)
+    }
+    .into_iter();
+    let mut previous: Option<Point3D> = None;
+    let mut distance = 0.0;
+    rows.into_iter()
+        .zip(&points)
+        .enumerate()
+        .map(|(index, (row, point))| {
+            let position = match point {
+                MeasurePoint3D::Fixed(position) => Some(*position),
+                MeasurePoint3D::Surface(anchor) => anchor
+                    .anchor
+                    .as_ref()
+                    .and_then(|_| resolved.next().flatten()),
+            }
+            .filter(|point| [point.x, point.y, point.z].into_iter().all(f64::is_finite));
+            let segment = match (previous, position) {
+                (Some(from), Some(to)) => {
+                    (to.x - from.x).hypot((to.y - from.y).hypot(to.z - from.z))
+                }
+                (None, Some(_)) if index == 0 => 0.0,
+                _ => -1.0,
+            };
+            let segment = if segment.is_finite() { segment } else { -1.0 };
+            distance = if distance >= 0.0 && segment >= 0.0 && (distance + segment).is_finite() {
+                distance + segment
+            } else {
+                -1.0
+            };
+            previous = position;
+            update(
+                row,
+                MeasuredPoint3D {
+                    position: position.unwrap_or_default(),
+                    valid: position.is_some(),
+                    segment,
+                    distance,
+                },
+            )
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn inspect_view_query(node: &Node, viewport: [f64; 2]) -> SceneViewQuery {

@@ -2489,6 +2489,9 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, "unknown string function"))?;
                 Expression::StringFunction(kind, arguments(self)?)
             }
+            "xr.scene_measure_path" => {
+                Expression::SceneMeasurePath(argument(self, 0)?, argument(self, 1)?)
+            }
             "xr.model_filter" | "xr.model_lookup" | "xr.model_sort_by" => {
                 Expression::ModelProjection {
                     model: argument(self, 0)?,
@@ -2942,6 +2945,8 @@ const PROPERTIES: &[&str] = &[
     "canvas-commands",
     "canvas-viewport-w",
     "canvas-viewport-h",
+    "canvas-item-w",
+    "canvas-item-h",
     "canvas-view-w",
     "canvas-view-h",
     "canvas-content-w",

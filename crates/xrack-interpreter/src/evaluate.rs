@@ -30,10 +30,28 @@ fn read_canvas_source(
     ) else {
         return None;
     };
+    let item_bounds = match row.field("item-bounds") {
+        Some(Value::Record(bounds)) => match (
+            bounds.field("valid"),
+            bounds.field("width"),
+            bounds.field("height"),
+            bounds.field("clip"),
+        ) {
+            (
+                Some(Value::Bool(true)),
+                Some(Value::Length(width)),
+                Some(Value::Length(height)),
+                Some(Value::Bool(clip)),
+            ) => Some(([*width, *height], *clip)),
+            _ => None,
+        },
+        _ => None,
+    };
     Some(xrack_runtime::CanvasSnapshotSource {
         name: name.clone(),
         width: length("width")?,
         height: length("height")?,
+        item_bounds,
         resource_directory: match row.field("resource-directory") {
             Some(Value::String(value)) => value.clone(),
             _ => String::new(),
@@ -3198,6 +3216,43 @@ impl Instance {
                         .unwrap_or(&Value::Bool(false));
                 }
                 string_function(*kind, &refs[..inputs.len()])
+            }
+            SceneMeasurePath(scene, points) => {
+                use xrack_runtime::scene3d::{MeasurePoint3D, measure_path};
+                let (Value::SceneObjects(scene), Value::RecordList(rows)) =
+                    (self.evaluate(scene, args)?, self.evaluate(points, args)?)
+                else {
+                    return Err(evaluation("invalid scene measurement path"));
+                };
+                let measured = measure_path(
+                    &scene,
+                    rows.model(),
+                    |row| match (
+                        row.field("follow"),
+                        row.field("position"),
+                        row.field("anchor"),
+                    ) {
+                        (Some(Value::Bool(true)), _, Some(Value::SurfaceAnchor3D(anchor))) => {
+                            MeasurePoint3D::Surface(anchor.clone())
+                        }
+                        (Some(Value::Bool(false)), Some(Value::Point3D(point)), _) => {
+                            MeasurePoint3D::Fixed(*point)
+                        }
+                        _ => MeasurePoint3D::Surface(Default::default()),
+                    },
+                    |row, measured| {
+                        row.with_overrides(vec![
+                            ("position", Value::Point3D(measured.position)),
+                            ("valid", Value::Bool(measured.valid)),
+                            ("segment", Value::Float(measured.segment)),
+                            ("distance", Value::Float(measured.distance)),
+                        ])
+                    },
+                );
+                Ok(Value::RecordList(xrack_runtime::RecordList::from_model(
+                    rows.name(),
+                    measured,
+                )))
             }
             ModelProjection {
                 model,
@@ -9557,6 +9612,9 @@ fn geometry_function(
         (CanvasFrameHandle, []) => xrack_runtime::canvas_next_frame_handle().into(),
         (CanvasFrameTimestamp, []) => xrack_runtime::canvas_frame_timestamp_millis().into(),
         (CanvasFrameCutoff, []) => xrack_runtime::canvas_frame_delivery_cutoff().into(),
+        (CanvasPinSource, [Value::Record(source)]) => read_canvas_source(source)
+            .is_some_and(xrack_runtime::canvas_pin_source_viewport)
+            .into(),
         (CanvasImageData, [Value::Image(image)]) => {
             xrack_runtime::canvas_image_data(image.clone().into()).into()
         }

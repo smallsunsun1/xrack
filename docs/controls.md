@@ -919,7 +919,7 @@ Canvas 可以直接包含普通子组件，例如接收点击的 `TouchArea`。�
 
 `Canvas2D.image(source, x, y, width, height)` 把 `image` 值绘制到目标区域，`image-region` 按源像素裁剪，`image-sampling` 选择图像采样。用 `transformed`、`with-opacity` 和 `clipped` 为命令设置仿射变换、透明度和画布局部矩形裁剪。边框圆角和背景可通过 `canvas-border-radius`、`canvas-background` 设置。
 
-在一个 Canvas 上声明 `output-texture: "preview"`，在另一个 Canvas 用 `Canvas2D.texture("preview", x, y, width, height)` 可以实时绘制它的 GPU 纹理。读回与导出会采样该纹理。依赖实时纹理的瓦片在窗口的共享渲染阶段更新，其他瓦片可继续在后台绘制和复用。`Canvas2D.image-data(pixels, x, y, width, height)` 使用 `request-image-data` 返回的快照作为图片，可进行裁剪、缩放、变换和混合。
+在一个 Canvas 上声明 `output-texture: "preview"`，在另一个 Canvas 用 `Canvas2D.texture("preview", x, y, width, height)` 可以实时绘制它的 GPU 纹理。纹理按源 Canvas 的视口大小生成，源组件的裁剪范围外为透明。同步读回和导出使用 `snapshot-sources` 时，也会应用场景中对应源组件的裁剪。依赖实时纹理的瓦片在窗口的共享渲染阶段更新，其他瓦片可继续在后台绘制和复用。`Canvas2D.image-data(pixels, x, y, width, height)` 使用 `request-image-data` 返回的快照作为图片，可进行裁剪、缩放、变换和混合。
 
 在回调里，可用 `save()`、`restore()` 管理当前状态。平移、旋转、缩放、透明度和裁剪会应用到后续的 `draw()`，并随该命令存入列表。`clip-rect` 和 `clip-path` 使用固定的画布坐标。`clip-local-rect` 和 `clip-local-path` 在设置裁剪时应用当前变换，之后的变换只影响后续绘图。旋转矩形保留四条边。多次裁剪取交集。声明式列表和 `replace(commands)` 使用命令自身的样式。用 `reset-state()` 重置状态栈。
 
@@ -943,7 +943,7 @@ Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺�
 
 `request-animation-frame(tag)` 返回进程内唯一的句柄，动画回调通过 `animation-frame(handle, tag, elapsed-seconds, delta-seconds)` 交付。隐藏期间保留待执行的请求。`cancel-animation-frame(handle)` 可以取消当前 Canvas 队列中的回调。已经进入当前批次的回调按原顺序执行。只读的 `animation-timestamp-millis` 是当前批次开始时距 Unix 纪元的毫秒数。同批次的回调读到相同时间戳，首次交付前值为 0。
 
-动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。绘制或动画回调中新登记的动画回调在后续帧执行，跨 Canvas 登记也遵循这一规则。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。视口因缩放倍率、圆角或继承的字体设置重新绘制时，也会在提交后触发通知。 隐藏 Canvas 的绘制回调提交的内容在离屏 GPU 栅格化完成后也会触发 `painted()`，不参与窗口合成。等待期间如果设备缩放倍率或文字设置变化，通知会等到按当前设置完成离屏绘制后再交付。
+动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。绘制或动画回调中新登记的动画回调在后续帧执行，跨 Canvas 登记也遵循这一规则。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。视口因缩放倍率、圆角或继承的字体设置重新绘制时，也会在提交后触发通知。Canvas 隐藏、完全透明或完全被裁出窗口时，绘制回调提交的内容会在离屏 GPU 栅格化完成后触发 `painted()`。等待期间如果组件尺寸、视口尺寸、设备缩放倍率、文字设置或采样的实时纹理版本变化，通知会等到按当前输入完成离屏绘制后再交付。
 
 #### 持续绘图样式
 
@@ -994,8 +994,8 @@ drawing.fill-path(#ff0000, false);
 - `Canvas2D.with-blend(command, CanvasBlend::Multiply)` 为单条命令设置混合模式。`set-blend()` 设置后续 `draw()` 的默认模式，由 `save()` 和 `restore()` 一起保存和恢复。混合发生在 Canvas 自己的透明图层。`Copy`、`SourceIn`、`SourceOut`、`DestinationIn` 和 `DestinationAtop` 按图形覆盖区域合成，阴影在自己的绘制区域合成。抗锯齿边缘按覆盖率保留底色。常见纯色绘制直接使用 GPU 混合。复杂画刷使用局部纹理分别保存图形覆盖率和源颜色，并在需要时采样绘制前的目标。`clear-rect()` 把指定区域擦成透明，受当前变换和裁剪影响。矩形的负宽高从给定起点向左或向上延伸，可直接用于反向拖拽。
 - `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。 模糊阴影先与画布合成，前景再使用更新后的底色。裁剪约束模糊后的阴影范围。
 - `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。 如果在 `CanvasCommand` 记录里直接引用虚线列表或裁剪路径列表，编辑该列表会更新对应画面和瓦片。`Canvas2D.dashed(...)` 和 `Canvas2D.dashed-lengths(...)` 使用调用时的列表内容。
-- 渲染缓存放不下整张视口位图时，Canvas 会保留上次绘制采样的源纹理版本和当时的文字排版。重放沿用原视口的裁剪范围，并按当前视口的宽高缩放。
-- `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出也使用这个尺寸。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
+- 渲染缓存放不下整张视口位图时，Canvas 会保留上次绘制采样的源纹理版本和当时的文字排版。保留的画面沿用原视口的裁剪范围，并按当前视口的宽高缩放。显式视口大于组件时，保留画面中的组件裁剪边界也随画面一起缩放。Canvas 的普通子控件使用当前的圆角裁剪。
+- `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出使用这个尺寸，落在 Canvas 自身裁剪范围外的像素为透明。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
 - 空视口暂停 `painted()` 通知，恢复非空尺寸并完成绘制后重新交付通知。按内容坐标进行的读回仍可以读取当前命令。
 - `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
 - `Canvas2D.text-style` 为文字命令设置字族、字重、斜体、对齐和基线。`CanvasTextBaseline::Hanging` 沿用 Qt Quick 的顶部定位。`outlined-text` 添加描边。Rust 宿主可通过 `Renderer::measure_canvas_text` 使用窗口字体测量文字宽度。`set-opacity()` 接受 0 到 1，越界值保留当前绘图状态。
@@ -1020,7 +1020,8 @@ drawing.fill-path(#ff0000, false);
 - 同一次同步读回或同步导出跨越多个瓦片时，所有瓦片都使用第一块采样到的源纹理版本。
 - 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
 - `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本、布局方向、字体缩放和系统粗体设置。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
-- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
+- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。异步请求也会保存这些源当时的组件尺寸和圆角裁剪。源的视口完全越界时，异步请求保留提交时可用的上一次绘制。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
+- `source.snapshot-source` 会填入 `item-bounds`。手写 `CanvasSnapshotSource` 时可以省略这个字段，此时以记录的视口尺寸作为组件边界。
 - `compact(tag)` 把当前绘图历史合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。虚拟画布只压缩第一条由视口管理的临时绘制之前的连续历史，后续命令保留原有顺序，临时绘制随视口滚动清理。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
 - `export-png(tag, x, y, width, height)` 通过 `png-ready(tag, data-url, error)` 返回 PNG 数据 URL。`save-png(tag, path, x, y, width, height)` 写入指定文件，并通过 `png-saved(tag, error)` 返回结果。
 - 在窗口的绘制或交互回调里，`text-width(text)` 立即返回当前字体的文字宽度，四舍五入到整逻辑像素。需要小数宽度时，可在回调里调用 `CanvasText.width(text, font)`。`text(text, x, y)` 将字形轮廓追加到当前路径，位置以左侧字母基线为原点。追加后可立即填充、描边、裁剪或命中测试。这两项使用窗口内嵌字体、系统字体和文字缩放，由 CPU 完成。
@@ -1897,7 +1898,7 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 | 模式 | 点选方式 |
 | --- | --- |
-| `Translate` | 拖动箭头或轴线沿该轴平移 |
+| `Translate` | 拖动箭头或轴线沿该轴平移，或拖动 XY、XZ、YZ 方片沿所在平面平移 |
 | `Rotate` | 拖动圆环绕该轴旋转 |
 | `Scale` | 拖动一个轴端方块缩放该局部轴，拖动斜向的浅色方块等比缩放 |
 
@@ -1905,11 +1906,15 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 需要固定显示尺度时，设置 `screen-size: 64px`，并绑定 `units-per-pixel <- view.input-world-units-per-pixel(gizmo.pose.position)`。手柄几何会根据当前镜头将 64 个逻辑像素换算成世界尺度，轴仍按视角自然缩短。换算值变化后，组件在后续帧更新模型，拾取使用同一份缩放后的几何。换算值无效时会隐藏手柄。`screen-size` 默认是 `0px`，使用原有的世界单位 `size`。示例中的 **World size** 和 **Near camera** 可切换两种尺寸策略并对比远近镜头。
 
+默认显示三个平面手柄，可用 `plane-handles: false` 关闭。XY 是蓝色，XZ 是绿色，YZ 是红色。平移时保留垂直于所选平面的坐标，`translation-step` 分别沿平面内的两条轴吸附。`drag-started(pose, handle)` 的手柄 ID 后缀分别为 `/xy`、`/xz` 和 `/yz`。在示例中选择 **Move**，拖动彩色方片，再切换 **Plane handles** 对比。
+
 ### GroupTransformGizmo3D
 
 从 `transform_gizmo3d.xr` 导入 `GroupTransformGizmo3D` 和 `GizmoGroupMember3D`。将选中对象的稳定节点引用和世界位姿放进 `members`，并用 `pivot: point3d` 指定共同枢轴。手柄与 `TransformGizmo3D` 一样使用 `scene`、`hit-at` 和 `ray-at` 接入视口。组级缩放使用等比手柄，保留每个对象原有的尺寸比例和镜像方向。
 
 按下时组件会快照成员和组位姿。拖动时可读取 `preview-members` 和 `preview-pivot`，或在 `drag-moved(members, pivot)` 中更新应用的场景。通过 `drag-ended(members, pivot, orientation)` 保存结果，用 `drag-canceled(original)` 恢复原始成员。将每个结果的 `reference` 解析到当前模型后再更新行，模型重排后仍会更新原来的对象。示例将该组件与 `SceneSelection3D` 组合，并以所选对象枢轴的平均位置作为组枢轴。 [组变换示例](../examples/puzzle3d/group_gizmo3d.xr)
+
+组级平移也支持 `plane-handles: bool`，默认开启。拖动方片时，所有成员和共同枢轴按同一平面位移更新。
 
 ### TransformHistory3D
 
@@ -1924,6 +1929,8 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 从 `drag3d.xr` 导入 `SceneSelection3D` 和 `SelectionOperation3D`。将它覆盖在视口区域，分别把 `pick-at(point)` 和 `pick-in(start, end)` 接到 `view.pick-node(point)` 和 `view.pick-nodes-in-rect(start, end)`。前者选中最近的节点，后者选中所有与框相交的可拾取节点，包括被其他几何挡住的节点。两者返回稳定节点引用，模型重排后可以用 `Scene3D.resolve-node` 查询它们的当前行号。
 
 将应用保存的 `[string]` 列表绑定到 `selection`，可通过 `preview-selection` 预览框中的命中结果。松手后在 `selection-committed(nodes)` 中保存列表，取消时会恢复应用原有的选择。拖动超过 `drag-threshold` 后显示选框，默认阈值为 5 个逻辑像素。`marquee-fill` 和 `marquee-border` 可自定义选框样式。
+
+若要框选前方可见表面，可把 `pick-in` 接到 `view.pick-visible-nodes-in-rect(start, end)`。示例中的 **Visible only** 切换两种模式，**Occluder** 显示一块不可拾取的遮挡板。 [3D 选择示例](../examples/puzzle3d/scene_selection.xr)
 
 `accept-node(reference) -> bool` 可以过滤本次拾取的结果，例如只接收应用数据模型中的节点。默认接受所有有效引用。与 3D 手柄同用时，可以用这个回调排除手柄自身的几何。
 
@@ -1953,6 +1960,10 @@ ruler := SceneMeasure3D {
 - `last-angle: float` 取最近三个点在中间点形成的空间夹角，单位是度。有效范围是 0 到 180，点数少于三个或方向无效时返回 `-1`。开启 `show-label` 时，角度标签随中间点显示。
 - `add-point(position: point3d) -> bool` 接收程序提供的世界坐标。`measure-at(point: point2d) -> bool` 以视口像素查询表面。无命中、连续重复点和达到 `minimum-segment` 以下的短段会被忽略。`undo()` 撤销最后一个点，`clear()` 清空路径，实际变化后发出 `changed(point-count: int, total-distance: float)`。
 - `active: false` 暂停接收视口测量输入，已有路径仍保留。用 `marker-size`、`line-width`、`measurement-color`、`show-label` 和 `unit` 调整外观。`unit` 只设置标签后缀。一个视口合并多个测量工具时，用不同的 `id-prefix` 区分场景树分组。
+
+若要让新测量点跟随模型，在 `ruler` 中设置 `follow-surfaces: true`，绑定 `source-model <- root.world`，并实现 `anchor-at(point) => { view.surface-anchor(point) }`。这里的 `root.world` 是合并测量标记前的原始场景。`add-anchor(anchor: surfaceanchor3d) -> bool` 也可直接加入能在该场景中解析的锚点。路径可混用固定点与表面锚点。切换模式只影响接下来的拾取。
+
+模型移动时，距离、角度和标记随锚点更新。`changed` 在添加、撤销或清空时触发。锚点暂时丢失时，标记隐藏，路径在该点断开。`distance-valid` 为 `false`，`total-distance` 返回 `-1`。末段只有在相邻两点无法组成有效线段时返回 `-1`。用 `last-point-valid` 判断末点是否可用。原表面恢复后，测量恢复。
 
 运行 `bazel run //examples/puzzle3d:play_measure_scene`，或在 VS Code 打开同名 `.xr` 预览。Bazel 工程可把 `//crates/xrack:ui/measure3d.xr` 加入 UI 库的 `sources`。Python wheel 在 `xrack/ui/measure3d.xr` 提供组件源码。
 
@@ -2708,6 +2719,8 @@ root.pin = view.surface-anchor(point);
 
 `view.pick-nodes-in-rect(start: point2d, end: point2d) -> [string]` 将矩形命中的行从同一视口快照转换为稳定节点引用。结果沿用 `view.pick-in-rect` 的顺序，无稳定引用的行会被跳过。
 
+`view.pick-visible-in-rect(start: point2d, end: point2d) -> [int]` 使用当前输入相机，含具名捕获的相机、模型筛选和裁剪。在矩形内逐点测试最近可拾取表面，并检查前方的不透明遮挡。结果按场景行号排序并去重。`view.pick-visible-nodes-in-rect(start, end) -> [string]` 返回对应的稳定节点引用。小框按约一个逻辑像素采样，大框最多采样 16,384 点，稀疏网格可能略过细小的可见区域。
+
 ```xr
 property <scenemodel3d> door <- Scene3D.fragment(root.door-rows);
 property <scenemodel3d> placed <- Scene3D.mount(root.door, "entrance",
@@ -2715,6 +2728,8 @@ property <scenemodel3d> placed <- Scene3D.mount(root.door, "entrance",
 ```
 
 `Scene3D.fragment(rows)` 保存模型定义和父子关系，挂载时才创建可渲染的子树。记录里的尺寸、材质和状态可以绑定到组件属性。`Scene3D.mount(fragment, key, position, active?, orientation?, scale?)` 放置整棵子树。把 `active` 设为假会卸载实例。同一份源模型与实例键可以在重新挂载后恢复引用。`Scene3D.attach(scene, parent, child, key, active?)` 将片段、`Loader3D.scene-model` 或 `Repeater3D.scene-model` 挂到基础场景中的可见节点。子场景现有的位姿作为局部坐标，与父节点的仿射变换合成。可以传具名路径或稳定引用，同一输出场景中重复挂载同一子场景时使用不同的键。停用挂接或隐藏父节点会移除该子场景，加载器可以继续保留组件状态。具名捕获的递归包含和排除都会沿挂接关系扩展到子场景。预览场景树在父节点下显示挂接的根，拾取和碰撞使用转换后的位姿。 [动态挂接示例](../examples/puzzle3d/dynamic_scene_attachment.xr)
+
+`mount`、`repeat` 和 `repeat-rows` 都可摆放由 `Scene3D.combine` 合并的可挂载场景，也支持包含 `Scene3D.attach` 挂接的子场景。每份实例保留内部变换、父子关系和挂点。源行和各级实例键相同时，重排组合部件或摆放行后仍可用原来的节点引用。需要为每份实例单独创建带状态的组件或物理世界时，使用 `Loader3D` 或 `Repeater3D`。在 VS Code 打开示例并选择 **ComposedPlacementDemo**，可切换三种摆放方式。 [组合摆放示例](../examples/puzzle3d/dynamic_scene_attachment.xr)
 
 `Scene3D.repeat(fragment, keys, placements)` 使用一个实例表重复整个子树，键与实例表的行一一对应。每份子树内部保留自己的父级和挂点，同名节点通过实例键区分。空键和重复键会跳过。重排时一起移动键和摆放数据，节点引用就可以在重复场景的下一份快照中继续解析。
 

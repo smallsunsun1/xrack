@@ -104,7 +104,9 @@ enum Request {
         filename: PathBuf,
         component: Option<String>,
     },
-    Activate,
+    Activate {
+        scene_selection: Option<scene_edit::ReloadSelection>,
+    },
     DebugBreakpoints {
         breakpoints: Breakpoints,
     },
@@ -119,12 +121,14 @@ enum Request {
         viewport_path: Vec<usize>,
         row: Option<u32>,
         id: String,
+        node_reference: Option<String>,
     },
     SelectSceneInstance {
         viewport_path: Vec<usize>,
         row: u32,
         mesh_node: i64,
         index: i64,
+        node_reference: Option<String>,
     },
     FrameSceneSelection {
         viewport_path: Vec<usize>,
@@ -882,17 +886,36 @@ impl Host {
                     .map_err(|error| failure(error.to_string()))?;
                 self.stage_module(preview, &filename, component)
             }
-            Request::Activate => {
+            Request::Activate { scene_selection } => {
                 let mut preview = self
                     .pending
                     .take()
                     .ok_or_else(|| failure("no preview to activate"))?;
+                let previous = self
+                    .active
+                    .as_ref()
+                    .filter(|active| active.scope == preview.scope);
+                if let Some(active) = previous {
+                    preview.windows.restore_root_measurement(&active.windows);
+                }
+                let scene_object = scene_selection.and_then(|selection| {
+                    let active = previous?;
+                    if active.windows.selection().is_some() || preview.windows.selection().is_some()
+                    {
+                        return None;
+                    }
+                    let (old, old_layout, _) = active.windows.selected().inspect_frame()?;
+                    let (new, new_layout, _) = preview.windows.selected().inspect_frame()?;
+                    scene_edit::restore_selection((old, old_layout), (new, new_layout), &selection)
+                });
                 let reply = Reply {
                     native_dialog: preview
                         .windows
                         .begin_native_dialog()
                         .map(dialog::Panel::from),
                     window_closed: preview.windows.closed(),
+                    scene_object,
+                    scene_measurement: preview.windows.measurement(),
                     ..Reply::default()
                 };
                 self.active = Some(preview);
@@ -951,9 +974,18 @@ impl Host {
                 viewport_path,
                 row,
                 id,
+                node_reference,
             } => {
                 let scene = self.active_windows()?.selected();
                 let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
+                    let row = match node_reference.as_deref() {
+                        Some(reference) => Some(scene_edit::resolve_node_row(
+                            node,
+                            &viewport_path,
+                            reference,
+                        )?),
+                        None => row,
+                    };
                     scene_edit::select(node, layout, &viewport_path, row, &id)
                 });
                 Ok((
@@ -969,9 +1001,16 @@ impl Host {
                 row,
                 mesh_node,
                 index,
+                node_reference,
             } => {
                 let scene = self.active_windows()?.selected();
                 let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
+                    let row = match node_reference.as_deref() {
+                        Some(reference) => {
+                            scene_edit::resolve_node_row(node, &viewport_path, reference)?
+                        }
+                        None => row,
+                    };
                     scene_edit::select_instance(
                         node,
                         layout,
@@ -1531,7 +1570,10 @@ export component Stepper inherits Window {
         };
         let (reply, _) = host.load(filename, source, BTreeMap::new(), None).unwrap();
         assert!(reply.debug_locations.unwrap()[filename].contains(&line("count += 1;")));
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         host.request(Request::DebugBreakpoints {
             breakpoints: BTreeMap::from([(filename.to_owned(), vec![line("count += 1;")])]),
         })
@@ -1638,7 +1680,10 @@ export component Stepper inherits Window {
             .load(file.to_str().unwrap(), source, BTreeMap::new(), None)
             .unwrap();
         assert!(reply.inputs.iter().any(|input| input.ends_with("zh.ftl")));
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         let ui = &host.active.as_ref().unwrap().instance;
         let locale = LocaleContext::default();
         ui.set_locale_context(locale.clone());
@@ -1675,7 +1720,10 @@ export component Stepper inherits Window {
         host.load("preview.xr", &source(1), BTreeMap::new(), None)
             .unwrap();
         assert!(host.active.is_none());
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         let value = |host: &Host| host.active.as_ref().unwrap().instance.get("count").unwrap();
         assert_eq!(value(&host), xrack_interpreter::HostValue::Int(1));
 
@@ -1691,11 +1739,19 @@ export component Stepper inherits Window {
             )
             .is_err()
         );
-        assert!(host.request(Request::Activate).is_err());
+        assert!(
+            host.request(Request::Activate {
+                scene_selection: None
+            })
+            .is_err()
+        );
         assert_eq!(value(&host), xrack_interpreter::HostValue::Int(1));
         host.load("preview.xr", &source(3), BTreeMap::new(), None)
             .unwrap();
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         assert_eq!(value(&host), xrack_interpreter::HostValue::Int(3));
     }
 
@@ -1724,14 +1780,20 @@ export component Stepper inherits Window {
         let active = |host: &Host| host.active.as_ref().unwrap().instance.clone();
         host.load("puzzle.xr", before, BTreeMap::new(), None)
             .unwrap();
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         active(&host).set("yaw", Value::Float(65.0)).unwrap();
         active(&host).set("marker", Value::Int(8)).unwrap();
 
         host.load("puzzle.xr", after, BTreeMap::new(), None)
             .unwrap();
         assert_eq!(active(&host).get("marker").unwrap(), Value::Int(8));
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         let edited = active(&host);
         assert_eq!(edited.get("yaw").unwrap(), Value::Float(65.0));
         assert_eq!(
@@ -1744,7 +1806,10 @@ export component Stepper inherits Window {
         );
 
         host.load("other.xr", after, BTreeMap::new(), None).unwrap();
-        host.request(Request::Activate).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
         assert_eq!(active(&host).get("yaw").unwrap(), Value::Float(24.0));
     }
 }

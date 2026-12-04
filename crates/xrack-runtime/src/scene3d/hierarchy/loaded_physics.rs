@@ -1,14 +1,17 @@
+use std::sync::Arc;
+
 use nalgebra::{Rotation3, UnitQuaternion};
 use rapier3d::prelude::{Pose, Rotation, Vector};
 
-use crate::{MountedItemId, PhysicsWorld3D};
+use crate::{MountedItemId, PhysicsWorld3D, RowKey};
 
 use super::{BodyAttachment, SceneModel, SceneTransform};
 use crate::scene3d::spatial::{PhysicsDeclarations, scoped_id};
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum LoadedPhysicsKey {
-    Item(MountedItemId),
+    Item(Arc<str>, MountedItemId),
+    SourceRow(Arc<str>, RowKey),
     ScenePart(String),
 }
 

@@ -1945,11 +1945,8 @@ impl Renderer {
             let mut paint = |renderer: &mut Self| {
                 renderer.paint_with_transform(node, layout, path, frame, in_layout)
             };
-            if let Some(id) = node
-                .text("__canvas-history-replay")
-                .and_then(|id| id.parse().ok())
-            {
-                renderer.with_canvas_viewport_replay(id, paint)
+            if let Some(key) = node.text("__canvas-history-replay") {
+                renderer.with_canvas_viewport_replay(key, paint)
             } else {
                 paint(renderer)
             }
@@ -2404,7 +2401,25 @@ impl Renderer {
                 renderer.paint_children(node, layout, path, frame, 0..child_limit)
             })?;
         } else if let Some(clip) = layout.child_clip_shape() {
-            self.with_rounded_clip(clip, |renderer| {
+            if let Some(slot) = node
+                .int("__canvas-replay-child")
+                .and_then(|slot| usize::try_from(slot).ok())
+            {
+                self.paint_canvas_replay_children(item, path, frame, child_limit, clip, slot)?;
+            } else {
+                self.with_rounded_clip(clip, |renderer| {
+                    renderer.paint_children(node, layout, path, frame, 0..child_limit)
+                })?;
+            }
+        } else if node.length("border-width").is_some_and(|width| width > 0.0)
+            && node.boolean("clip", false)
+            && (node.properties.contains_key("canvas-content-w")
+                || node.boolean("__canvas-content", false)
+                || xrack_runtime::canvas_drawing_start(node).is_some())
+        {
+            // Canvas composition applies its viewport clip to the whole drawing.
+            let clip = xrack_layout::RoundedClip::content_box(node, layout.bounds).bounds;
+            self.paint_group(clip, 1.0, |renderer| {
                 renderer.paint_children(node, layout, path, frame, 0..child_limit)
             })?;
         } else {

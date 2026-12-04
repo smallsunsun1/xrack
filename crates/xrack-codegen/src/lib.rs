@@ -5734,6 +5734,13 @@ impl<'a> Generator<'a> {
                     (CanvasFrameCutoff, []) => {
                         quote!(::xrack_runtime::canvas_frame_delivery_cutoff())
                     }
+                    (CanvasPinSource, [source]) => {
+                        let Type::Record(record) = value_type(self.operand(op, 0)?)? else {
+                            return Err("invalid Canvas snapshot source".into());
+                        };
+                        let (convert, _) = self.canvas_snapshot_readers(record)?;
+                        quote!(::xrack_runtime::canvas_pin_source_viewport((#convert)(#source)))
+                    }
                     (CanvasImageData, [source]) => {
                         quote!(::xrack_runtime::canvas_image_data((#source).into()))
                     }
@@ -5754,18 +5761,15 @@ impl<'a> Generator<'a> {
                             ),
                             _ => return Err("invalid Canvas pixel coordinates".into()),
                         };
-                        let Type::Record(record) = value_type(self.operand(op, 0)?)? else {
-                            return Err("invalid Canvas pixel source".into());
-                        };
-                        let (convert, read) = self.canvas_snapshot_readers(record)?;
+                        let (drawing_source, secondary_source, read) =
+                            self.canvas_pixel_readers(op)?;
                         quote!({
                             let __xr_drawing = #drawing;
                             let __xr_sources = #sources;
                             let __xr_rect = [#x, #y, #width, #height];
                             #setup
-                            let __xr_source = #convert;
                             #capture(
-                                __xr_source(__xr_drawing), __xr_sources.snapshot().into_iter().map(__xr_source),
+                                (#drawing_source)(__xr_drawing), __xr_sources.snapshot().into_iter().map(#secondary_source),
                                 __xr_rect, #coordinates #read
                             )
                         })
@@ -5774,10 +5778,8 @@ impl<'a> Generator<'a> {
                         kind @ (CanvasDataUrl | CanvasSave),
                         [drawing, sources, destination, extra @ ..],
                     ) => {
-                        let Type::Record(record) = value_type(self.operand(op, 0)?)? else {
-                            return Err("invalid Canvas export source".into());
-                        };
-                        let (convert, read) = self.canvas_snapshot_readers(record)?;
+                        let (drawing_source, secondary_source, read) =
+                            self.canvas_pixel_readers(op)?;
                         let (target, result) = match (kind, extra) {
                             (CanvasDataUrl, []) => (
                                 quote!(::xrack_runtime::CanvasExportTarget::DataUrl(
@@ -5798,9 +5800,8 @@ impl<'a> Generator<'a> {
                             let __xr_sources = #sources;
                             let __xr_destination = #destination;
                             let __xr_target = #target;
-                            let __xr_source = #convert;
                             ::xrack_runtime::canvas_export(
-                                __xr_source(__xr_drawing), __xr_sources.snapshot().into_iter().map(__xr_source),
+                                (#drawing_source)(__xr_drawing), __xr_sources.snapshot().into_iter().map(#secondary_source),
                                 __xr_target, #read
                             ).#result
                         })
@@ -6602,6 +6603,30 @@ impl<'a> Generator<'a> {
                 } else {
                     expression
                 }
+            }
+            "xr.scene_measure_path" => {
+                let Type::RecordList(record) = value_type(op)? else {
+                    return Err("scene measurement requires a record model".into());
+                };
+                let row_ty = ty(&Type::Record(record));
+                let scene = arg(0)?;
+                let points = arg(1)?;
+                quote!(::xrack_runtime::scene3d::measure_path(
+                    &(#scene),
+                    &(#points),
+                    |row: &#row_ty| if row.follow {
+                        ::xrack_runtime::scene3d::MeasurePoint3D::Surface(row.anchor.clone())
+                    } else {
+                        ::xrack_runtime::scene3d::MeasurePoint3D::Fixed(row.position)
+                    },
+                    |mut row, measured| {
+                        row.position = measured.position;
+                        row.valid = measured.valid;
+                        row.segment = measured.segment;
+                        row.distance = measured.distance;
+                        row
+                    },
+                ))
             }
             "xr.model_filter" | "xr.model_lookup" | "xr.model_sort_by" => {
                 let Type::RecordList(record) = value_type(op)? else {
@@ -11703,6 +11728,32 @@ impl<'a> Generator<'a> {
         Ok(name)
     }
 
+    fn canvas_pixel_readers(
+        &self,
+        op: OperationRef<'a>,
+    ) -> Result<(TokenStream, TokenStream, TokenStream), String> {
+        let (Type::Record(drawing), Type::RecordList(sources)) = (
+            value_type(self.operand(op, 0)?)?,
+            value_type(self.operand(op, 1)?)?,
+        ) else {
+            return Err("invalid Canvas pixel operation sources".into());
+        };
+        let (convert, read) = self.canvas_snapshot_readers(drawing.clone())?;
+        let convert_sources = if drawing == sources {
+            convert.clone()
+        } else {
+            if self.record_field_type(drawing, "commands")?
+                != self.record_field_type(sources.clone(), "commands")?
+            {
+                return Err(
+                    "Canvas pixel operation sources require the same command model type".into(),
+                );
+            }
+            self.canvas_snapshot_readers(sources)?.0
+        };
+        Ok((convert, convert_sources, read))
+    }
+
     fn canvas_snapshot_readers(
         &self,
         record: Box<str>,
@@ -11722,6 +11773,22 @@ impl<'a> Generator<'a> {
             } else {
                 quote!(::std::string::String::new())
             };
+        let item_bounds = if [
+            ("item-bounds.valid", Type::Bool),
+            ("item-bounds.width", Type::Length),
+            ("item-bounds.height", Type::Length),
+            ("item-bounds.clip", Type::Bool),
+        ]
+        .into_iter()
+        .all(|(field, ty)| self.record_field_type(record.clone(), field) == Ok(ty))
+        {
+            quote!(source.item_bounds.valid.then_some((
+                [source.item_bounds.width, source.item_bounds.height],
+                source.item_bounds.clip,
+            )))
+        } else {
+            quote!(::core::option::Option::None)
+        };
         let record = ty(&Type::Record(record));
         let fields = xrack_syntax::builtins::CANVAS_SNAPSHOT_SOURCE_FIELDS
             .iter()
@@ -11730,6 +11797,7 @@ impl<'a> Generator<'a> {
             #(#fields: source.#fields,)*
             resource_directory: #resource_directory,
             viewport_id: #viewport_id,
+            item_bounds: #item_bounds,
             commands: source.commands,
         });
         Ok((convert, self.canvas_record_reader(commands)?))

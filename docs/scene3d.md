@@ -87,8 +87,8 @@ export component BoxDemo inherits Window {
 | 世界平面与任意轴拖拽、行程限制、网格吸附和取消 | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
 | 绕世界轴旋转、多圈累计、角度吸附和取消 | [rotation_drag.xr](../examples/puzzle3d/rotation_drag.xr) | `play_rotation_drag` |
 | 等比缩放、沿模型局部轴缩放、倍率吸附和限位 | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
-| 点选 3D 手柄进行平移、旋转和缩放，支持固定像素尺寸与手柄外点选 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
-| 3D 点选、框选和多对象高亮，模型重排后保持选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
+| 通过轴、平面和圆环手柄平移、旋转和缩放，支持固定像素尺寸 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
+| 3D 点选、穿透与可见框选、多对象高亮和重排后的稳定选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
 | 点选多个表面，测量分段距离、累计距离和三点空间夹角 | [measure_scene.xr](../examples/puzzle3d/measure_scene.xr) | `play_measure_scene` |
 | 用 `surfaceanchor3d` 给移动的 GPU 实例绑定标记 | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
 | 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
@@ -173,6 +173,10 @@ export component BoxDemo inherits Window {
 [声明式渲染控制示例](../examples/puzzle3d/spatial_render_controls.xr) 的左侧可以切换红色透明片的绘制顺序，也可以切换到加权透明。右侧每次 **Step motion** 旋转少量角度，**Bar vectors** 和 **Scale** 调整交叉杆的历史重投影。两组模型都通过 `Loader3D` 挂载。
 
 [动态挂接示例](../examples/puzzle3d/dynamic_scene_attachment.xr) 将 `Loader3D` 的输出挂到 `boom/tip`。**Move boom** 旋转父级，**Detach** 移除挂接，**Spare copy** 把同一个加载场景再挂到支架。**Mark payload** 更新加载组件的状态。可在预览场景树里查看挂接关系。
+
+同一示例里的 **ComposedPlacementDemo** 演示对包含挂接关系的组合场景执行 **Mount**、**Repeat** 和 **Repeat rows**。**Reverse parts** 重排组合部件，**Swap rows** 重排重复实例，可在场景树里核对各份实例的父子关系。运行 `bazel run //examples/puzzle3d:play_dynamic_scene_attachment -- --composed` 可打开原生窗口。
+
+在 **Loader3D** 或 **Attach** 模式点选一块方砖，再点击 **Reverse parts**。重排会改变行号，方砖的选中状态跟随原来的节点引用。在 VS Code 的 **3D Edit** 中选中方砖后，按住 Shift 点击 **Reverse parts**，场景树选中项和包围框也会跟随原来的方砖。
 
 [节点属性挂接示例](../examples/puzzle3d/node_scene_attachment.xr) 用 `scene-model` 将同一加载结果绑定到两个节点。**Advance clip** 移动 glTF 动画挂点，**Drop carrier** 推进右侧刚体，**Unload beacons** 卸载两处挂接。预览场景树会在各自的父节点下显示信标。
 

@@ -363,10 +363,10 @@ impl Node {
                     .scene_attachment
                     .get_or_init(Box::default)
                     .borrow_mut()
-                    .attach_at_row(&model, row, &child, &key)
+                    .attach_at_row(&model, row, &child, &key, false)
             } else {
                 let key = format!("node-{parent}");
-                SceneAttachmentCache::default().attach_at_row(&model, row, &child, &key)
+                SceneAttachmentCache::default().attach_at_row(&model, row, &child, &key, false)
             };
         }
         let plan = match (owner, self.properties.get("physics-world")) {
