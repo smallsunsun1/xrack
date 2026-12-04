@@ -75,6 +75,7 @@ vscode_package(
         "//crates/xrack-media:enabled_config": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    ui_modules = ["//crates/xrack:ui_modules"],
     version = VERSION,
     visibility = ["//crates/xrack-lsp:__pkg__"],
     vsce = "//tools/vsce",

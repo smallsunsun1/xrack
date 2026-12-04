@@ -53,7 +53,7 @@ class Program:
 
 
 def load_file(path: _Path, *, live: bool = False, project: _Path | None = None) -> Program:
-    """Compile an .xr file, resolving its imports and assets relative to the source."""
+    """Compile an .xr file with project-relative imports and the bundled xrack/ui modules."""
     _check_ui_thread()
     return Program(_native.load_file(path, live, project))
 

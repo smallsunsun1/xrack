@@ -731,6 +731,112 @@ fn import_path_completion_handles_directories_existing_quotes_and_unsaved_files(
 }
 
 #[test]
+fn installed_sdk_imports_support_completion_diagnostics_and_navigation() {
+    const FIXTURE: &str = "XRACK_LSP_TEST_SDK_ROOT";
+    let Some(root) = std::env::var_os(FIXTURE).map(std::path::PathBuf::from) else {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = root.path().join("XRack SDK");
+        let modules = sdk.join("share/xrack/ui");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(
+            modules.join("canvas.xr"),
+            "export component CanvasProbe inherits Rectangle { in property <int> count: 0; }",
+        )
+        .unwrap();
+        let binary = std::env::current_exe().unwrap();
+        let bin = sdk.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let installed = bin.join(binary.file_name().unwrap());
+        std::fs::copy(&binary, &installed).unwrap();
+        let result = std::process::Command::new(installed)
+            .args([
+                "--exact",
+                "tests::installed_sdk_imports_support_completion_diagnostics_and_navigation",
+            ])
+            .env(FIXTURE, root.path())
+            .env_remove("XRACK_IMPORT_PATH")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "SDK import check failed: {}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        return;
+    };
+    let root = root.canonicalize().unwrap();
+    let workspace =
+        completion::Workspace::new(&fixture_uri("main.xr"), std::iter::empty()).unwrap();
+    let app_path = root.join("consumer/main.xr");
+    let app = workspace.uri(&app_path).unwrap();
+    let sdk = workspace
+        .uri(&root.join("XRack SDK/share/xrack/ui/canvas.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&app, std::iter::empty()).unwrap();
+    let mut index = completion::WorkspaceIndex::default();
+    index.set_roots(&std::collections::BTreeSet::new());
+    assert_eq!(
+        index.auto_imports(
+            &xrack_ir::modules::normalize_source_path(&app_path),
+            "CanvasPro",
+            7, // CompletionItemKind.Class
+            &crate::server_events::Cancellation::default(),
+        ),
+        [("CanvasProbe".into(), "xrack/ui/canvas.xr".into())]
+    );
+    assert!(
+        complete_in(
+            "import { CanvasProbe } from \"xrack/ui/ca|",
+            Some(&workspace)
+        )
+        .iter()
+        .any(|item| item["textEdit"]["newText"] == "canvas.xr\"")
+    );
+    assert!(
+        complete_in(
+            "import { Can| } from \"xrack/ui/canvas.xr\";",
+            Some(&workspace)
+        )
+        .iter()
+        .any(|item| item["label"] == "CanvasProbe")
+    );
+    let source = concat!(
+        "import { CanvasProbe } from \"xrack/ui/canvas.xr\"; ",
+        "component App inherits Window { CanvasProbe { count: 1; } }"
+    );
+    assert!(
+        analysis::analyze(&app, source, Some(&workspace))
+            .diagnostics
+            .is_empty()
+    );
+    let links = completion::document_links(source, &workspace);
+    assert_eq!(links[0]["target"], sdk);
+
+    let local = workspace
+        .uri(&root.join("consumer/xrack/ui/canvas.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(
+        &app,
+        [(
+            &*local,
+            "export component CanvasProbe inherits Rectangle { in property <int> count: 0; }",
+        )]
+        .into_iter(),
+    )
+    .unwrap();
+    assert!(
+        analysis::analyze(&app, source, Some(&workspace))
+            .diagnostics
+            .is_empty()
+    );
+    assert_eq!(
+        completion::document_links(source, &workspace)[0]["target"],
+        local
+    );
+}
+
+#[test]
 fn completion_after_assignment_refreshes_auto_imports_as_typing_continues() {
     let uri = fixture_uri("demo.xr");
     let prefix = "component BranchEditor inherits HorizontalLayout { input := ";

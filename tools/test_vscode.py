@@ -38,6 +38,7 @@ def main() -> None:
             "preview-sdk/crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB",
             "server/licenses/rust-library.html",
             "server/licenses/media/FFmpeg-LGPL-2.1.txt",
+            "share/xrack/ui/canvas.xr",
         ):
             if archive.getinfo("extension/" + path).file_size == 0:
                 raise ValueError(f"empty VSIX entry: {path}")

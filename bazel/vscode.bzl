@@ -45,6 +45,8 @@ def _vscode_package_impl(ctx):
         sources.append((file.short_path[len(extension_prefix):], file))
     for file in ctx.files.sdk:
         sources.append(("preview-sdk/" + file.short_path, file))
+    for file in ctx.files.ui_modules:
+        sources.append(("share/xrack/" + file.short_path[len("crates/xrack/"):], file))
     for file in ctx.files.native_notices:
         sources.append(("server/" + file.short_path.split("/", 2)[2], file))
     for file in ctx.files.local_notices:
@@ -116,6 +118,7 @@ vscode_package = rule(
         "media": attr.label(mandatory = True, allow_single_file = True),
         "extension": attr.label_list(allow_files = True),
         "sdk": attr.label_list(allow_files = True),
+        "ui_modules": attr.label_list(allow_files = True),
         "npm": attr.label(mandatory = True, providers = [JsInfo]),
         "native_notices": attr.label_list(allow_files = True),
         "local_notices": attr.label_list(allow_files = True),

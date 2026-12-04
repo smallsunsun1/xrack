@@ -39,47 +39,36 @@ python3.11 -m venv /tmp/xrack-python-venv
 /tmp/xrack-python-venv/bin/python bindings/python/async_demo.py examples/async_demo/async.xr
 ```
 
-### Charts and Canvas
+### Bundled `.xr` modules
 
-The wheel includes `xrack/ui/charts.xr` and `xrack/ui/canvas.xr`. Copy the resources you use next to your application's `.xr` entry file.
-
-```python
-from importlib.resources import files
-from pathlib import Path
-
-ui = Path("ui")
-ui.mkdir(exist_ok=True)
-modules = files("xrack").joinpath("ui")
-for name in ("charts.xr", "canvas.xr"):
-    (ui / name).write_bytes(modules.joinpath(name).read_bytes())
-```
-
-An entry file such as `ui/app.xr` can then import them by relative path and load through `xrack.load_file("ui/app.xr")`.
+Import bundled modules from `xrack/ui/` in your `.xr` file and open it with `xrack.load_file("ui/app.xr")`. XRack looks for project-relative files first, then resolves `xrack/ui/` from the `xrack` package loaded by the current Python interpreter. This also works with `xrack.stubgen` and live reload.
 
 ```xr
-import { ChartPoint, ChartSeries, LineChart } from "charts.xr";
-import { Canvas, Canvas2D } from "canvas.xr";
+import { ChartPoint, ChartSeries, LineChart } from "xrack/ui/charts.xr";
+import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
 ```
 
-For 3D charts, copy both `charts3d.xr` and `camera3d.xr`. Import `Bars3D`, `Scatter3D`, or `Surface3D` from `charts3d.xr`. [3D chart API](../../docs/controls.md#3d-图表)
+For 3D charts, import `Bars3D`, `Scatter3D`, or `Surface3D` from `xrack/ui/charts3d.xr`. The module resolves its camera dependency from the same directory. [3D chart API](../../docs/controls.md#3d-图表)
 
-For an orthographic minimap, copy `xrack/ui/minimap3d.xr` and import `SceneMinimap3D` from the copied file. [3D minimap API](../../docs/controls.md#正交视口与-sceneminimap3d)
+For an orthographic minimap, import `SceneMinimap3D` from `xrack/ui/minimap3d.xr`. [3D minimap API](../../docs/controls.md#正交视口与-sceneminimap3d)
 
-For measurements between 3D surface points, copy `xrack/ui/measure3d.xr` and import `SceneMeasure3D` from the copied file. [Measurement API](../../docs/controls.md#scenemeasure3d)
+For measurements between 3D surface points, import `SceneMeasure3D` from `xrack/ui/measure3d.xr`. [Measurement API](../../docs/controls.md#scenemeasure3d)
 
 Python can read and store `.xr` `surfaceanchor3d` properties as `xrack.SurfaceAnchor3D` values with `valid` and `position` fields. A default-constructed value represents an empty anchor. [Surface anchor API](../../docs/controls.md#surfaceanchor3d)
 
-To play glTF animation clips, copy `xrack/ui/animation3d.xr` and import `AnimationPlayer3D`. [3D animation API](../../docs/controls.md#animationplayer3d)
+To play glTF animation clips, import `AnimationPlayer3D` from `xrack/ui/animation3d.xr`. [3D animation API](../../docs/controls.md#animationplayer3d)
 
-Copy `xrack/ui/drag3d.xr` and import `PlaneDrag3D`, `AxisDrag3D`, `RotationDrag3D`, or `ScaleDrag3D` to interactively move, rotate, or resize 3D objects. [3D drag API](../../docs/controls.md#planedrag3d)
+Import `PlaneDrag3D`, `AxisDrag3D`, `RotationDrag3D`, or `ScaleDrag3D` from `xrack/ui/drag3d.xr` to interactively move, rotate, or resize 3D objects. [3D drag API](../../docs/controls.md#planedrag3d)
 
 The same module provides `SceneSelection3D` and `SelectionOperation3D` for click and marquee selection using stable scene-node references. [Scene selection API](../../docs/controls.md#sceneselection3d)
 
-For visible 3D transform handles, copy `xrack/ui/transform_gizmo3d.xr` alongside `drag3d.xr` and import `TransformGizmo3D`. [3D transform gizmo API](../../docs/controls.md#transformgizmo3d)
+For visible 3D transform handles, import `TransformGizmo3D` from `xrack/ui/transform_gizmo3d.xr`. [3D transform gizmo API](../../docs/controls.md#transformgizmo3d)
 
 The same module provides `GroupTransformGizmo3D` for moving, rotating, and uniformly scaling selected objects around a shared pivot. [Group transform API](../../docs/controls.md#grouptransformgizmo3d)
 
 Use `TransformHistory3D` to save committed transform snapshots and replay them by stable node reference. [Transform history API](../../docs/controls.md#transformhistory3d)
+
+Import `PdfView` or `PdfMultiPageView` from `xrack/ui/pdf.xr` to display pages supplied by a host. [PDF view API](../../docs/controls.md#pdf-预览)
 
 ### Typed bindings and live reload
 

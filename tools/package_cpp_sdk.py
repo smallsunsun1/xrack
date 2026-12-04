@@ -2,8 +2,10 @@
 """Build, smoke-test, and verify a relocatable XRack C++ SDK archive."""
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -13,13 +15,52 @@ import tempfile
 import tomllib
 from typing import Any
 
-from package_xrackc import BAZEL_OPTIONS, ROOT, cargo_licenses, output
+from compiler_bundles import hosts
+from package_xrackc import (
+    BAZEL_OPTIONS,
+    ROOT,
+    cargo_licenses,
+    output,
+    rust_library_licenses,
+)
 
 
-TARGET = "aarch64-apple-darwin"
 ABI_VERSION = 1
 CPP = ROOT / "bindings" / "cpp"
-LIBRARY = "libxrack_cpp.dylib"
+UI = ROOT / "crates" / "xrack" / "ui"
+
+
+@dataclass(frozen=True)
+class SdkLayout:
+    system: str
+    compiler: str
+    bazel_library: str
+    library: str
+    import_library: str = ""
+
+    @property
+    def lsp(self) -> str:
+        return "xrack-lsp" + Path(self.compiler).suffix
+
+
+def layout_for(target: str) -> SdkLayout:
+    if target not in hosts():
+        raise ValueError(f"Unsupported XRack C++ SDK target: {target}")
+    if target.endswith("-apple-darwin"):
+        return SdkLayout(
+            "Darwin", "xrackc", "libxrack_cpp_runtime.dylib", "lib/libxrack_cpp.dylib"
+        )
+    if target.endswith("-pc-windows-msvc"):
+        return SdkLayout(
+            "Windows",
+            "xrackc.exe",
+            "xrack_cpp_runtime.dll",
+            "bin/xrack_cpp_runtime.dll",
+            "lib/xrack_cpp_runtime.lib",
+        )
+    return SdkLayout(
+        "Linux", "xrackc", "libxrack_cpp_runtime.so", "lib/libxrack_cpp_runtime.so"
+    )
 
 
 def version() -> str:
@@ -30,8 +71,8 @@ def version() -> str:
     return value
 
 
-def archive_name(sdk_version: str) -> str:
-    return f"xrack-cpp-sdk-{sdk_version}-{TARGET}"
+def archive_name(sdk_version: str, target: str) -> str:
+    return f"xrack-cpp-sdk-{sdk_version}-{target}"
 
 
 def copy(source: Path, root: Path, relative: str) -> None:
@@ -40,9 +81,8 @@ def copy(source: Path, root: Path, relative: str) -> None:
     shutil.copy2(source, target)
 
 
-def copy_licenses(sdk: Path, external: Path) -> None:
+def copy_licenses(sdk: Path, external: Path, target: str) -> None:
     llvm = external / "llvm++llvm+llvm-project"
-    rust = Path(output("rustc", "--print", "sysroot")) / "share" / "doc" / "rust"
     native = [
         (ROOT / "LICENSE-APACHE", "LICENSE-APACHE"),
         (ROOT / "LICENSE-MIT", "LICENSE-MIT"),
@@ -56,15 +96,15 @@ def copy_licenses(sdk: Path, external: Path) -> None:
         (llvm / "compiler-rt" / "LICENSE.TXT", "licenses/compiler-rt.txt"),
         (external / "zlib-ng+" / "LICENSE.md", "licenses/zlib-ng.md"),
         (external / "zstd+" / "LICENSE", "licenses/zstd.txt"),
-        (rust / "COPYRIGHT-library.html", "licenses/rust-library.html"),
     ]
-    for source, relative in native:
+    if not target.endswith("-apple-darwin"):
+        for runtime in ("libcxx", "libcxxabi", "libunwind"):
+            native.append((llvm / runtime / "LICENSE.TXT", f"licenses/{runtime}.txt"))
+    for source, relative in (*native, *rust_library_licenses(ROOT)):
         copy(source, sdk, relative)
-    for source in sorted((rust / "licenses").iterdir()):
-        if source.is_file():
-            copy(source, sdk, f"licenses/rust/{source.name}")
     for source, relative in cargo_licenses(
-        TARGET, ("xrack-compiler", "xrack-interpreter", "xrack-platform-winit")
+        target,
+        ("xrack-compiler", "xrack-interpreter", "xrack-lsp", "xrack-platform-winit"),
     ):
         copy(source, sdk, relative)
 
@@ -81,37 +121,73 @@ def check_native_dependencies(binary: Path, own_id: str | None = None) -> None:
             )
 
 
-def stage_sdk(sdk: Path, bazel_bin: Path, external: Path) -> None:
-    compiler = sdk / "bin" / "xrackc"
-    copy(bazel_bin / "crates/xrack-compiler/xrackc", sdk, "bin/xrackc")
+def check_linux_dependencies(library: Path, env: dict[str, str]) -> None:
+    dependencies = subprocess.check_output(("ldd", library), env=env, text=True)
+    for line in dependencies.splitlines():
+        name, separator, location = line.strip().partition(" => ")
+        if separator and not location.startswith(
+            ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")
+        ):
+            raise RuntimeError(
+                f"{library.name}: unexpected runtime dependency {name} => {location}"
+            )
+
+
+def stage_sdk(sdk: Path, bazel_bin: Path, external: Path, target: str) -> None:
+    layout = layout_for(target)
+    compiler = sdk / "bin" / layout.compiler
+    copy(
+        bazel_bin / "crates/xrack-compiler" / layout.compiler,
+        sdk,
+        f"bin/{layout.compiler}",
+    )
+    copy(bazel_bin / "crates/xrack-lsp" / layout.lsp, sdk, f"bin/{layout.lsp}")
     if output(compiler, "--version").split()[-1] != version():
         raise RuntimeError("The packaged compiler differs from the workspace version")
-    check_native_dependencies(compiler)
 
-    library = sdk / "lib" / LIBRARY
-    copy(bazel_bin / "bindings/cpp/libxrack_cpp_runtime.dylib", sdk, f"lib/{LIBRARY}")
-    library.chmod(0o755)
-    install_name = f"@rpath/{LIBRARY}"
-    subprocess.run(("install_name_tool", "-id", install_name, library), check=True)
-    subprocess.run(("codesign", "--force", "--sign", "-", library), check=True)
-    check_native_dependencies(library, install_name)
+    library = sdk / layout.library
+    build_libraries = bazel_bin / "bindings/cpp"
+    copy(build_libraries / layout.bazel_library, sdk, layout.library)
+    if layout.import_library:
+        copy(
+            build_libraries / f"{layout.bazel_library}.lib", sdk, layout.import_library
+        )
+    if layout.system == "Darwin":
+        check_native_dependencies(compiler)
+        check_native_dependencies(sdk / "bin" / layout.lsp)
+        library.chmod(0o755)
+        install_name = f"@rpath/{library.name}"
+        subprocess.run(("install_name_tool", "-id", install_name, library), check=True)
+        subprocess.run(("codesign", "--force", "--sign", "-", library), check=True)
+        check_native_dependencies(library, install_name)
 
     shutil.copytree(CPP / "include", sdk / "include")
+    shutil.copytree(UI, sdk / "share/xrack/ui")
     copy(CPP / "generate.py", sdk, "share/xrack/generate.py")
     copy(CPP / "README.md", sdk, "README.md")
-    copy(CPP / "cmake/XRackConfig.cmake", sdk, "lib/cmake/XRack/XRackConfig.cmake")
+    cmake_dir = sdk / "lib/cmake/XRack"
+    cmake_dir.mkdir(parents=True, exist_ok=True)
+    config = (CPP / "cmake/XRackConfig.cmake.in").read_text(encoding="utf-8")
+    for key, value in (
+        ("SYSTEM", layout.system),
+        ("TARGET", target),
+        ("COMPILER", layout.compiler),
+        ("LIBRARY", layout.library),
+        ("IMPORT_LIBRARY", layout.import_library),
+    ):
+        config = config.replace(f"@XRACK_{key}@", value)
+    (cmake_dir / "XRackConfig.cmake").write_text(config, encoding="utf-8")
     template = CPP / "cmake/XRackConfigVersion.cmake.in"
-    (sdk / "lib/cmake/XRack/XRackConfigVersion.cmake").write_text(
+    (cmake_dir / "XRackConfigVersion.cmake").write_text(
         template.read_text(encoding="utf-8").replace("@XRACK_VERSION@", version()),
         encoding="utf-8",
     )
-    for file in ("CMakeLists.txt", "main.cpp"):
-        copy(CPP / "consumer" / file, sdk, f"examples/consumer/{file}")
+    shutil.copytree(CPP / "consumer", sdk / "examples/consumer")
     copy(ROOT / "bindings/host_probe.xr", sdk, "examples/consumer/host_probe.xr")
-    copy_licenses(sdk, external)
+    copy_licenses(sdk, external, target)
     metadata = {
         "version": version(),
-        "target": TARGET,
+        "target": target,
         "abi_version": ABI_VERSION,
         "source_commit": output("git", "rev-parse", "HEAD"),
     }
@@ -120,7 +196,7 @@ def stage_sdk(sdk: Path, bazel_bin: Path, external: Path) -> None:
     )
 
 
-def smoke(archive: Path, window: bool) -> None:
+def smoke(archive: Path, target: str, window: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="xrack-cpp-consumer-") as directory:
         location = Path(directory)
         with tarfile.open(archive, "r:gz") as bundle:
@@ -132,6 +208,21 @@ def smoke(archive: Path, window: bool) -> None:
         app = location / "Standalone consumer"
         shutil.copytree(relocated / "examples/consumer", app)
         build = location / "build"
+        layout = layout_for(target)
+        # Test native consumers against the SDK's architecture even on Windows
+        # installations whose default Visual Studio target is x64.
+        configure: tuple[str, ...] = ()
+        env = os.environ.copy()
+        if layout.system == "Windows":
+            env.pop("CMAKE_GENERATOR", None)
+            env.pop("CMAKE_GENERATOR_PLATFORM", None)
+            configure = ("-A", "ARM64" if target.startswith("aarch64-") else "x64")
+        elif layout.system == "Darwin":
+            configure = ("-DCMAKE_OSX_ARCHITECTURES=arm64",)
+        for variable in ("XRACK_IMPORT_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+            env.pop(variable, None)
+        if layout.system == "Linux":
+            check_linux_dependencies(relocated / layout.library, env)
         subprocess.run(
             (
                 "cmake",
@@ -141,25 +232,41 @@ def smoke(archive: Path, window: bool) -> None:
                 build,
                 f"-DCMAKE_PREFIX_PATH={relocated}",
                 "-DCMAKE_BUILD_TYPE=Release",
-                "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                *configure,
             ),
             cwd=location,
+            env=env,
             check=True,
         )
-        subprocess.run(("cmake", "--build", build), cwd=location, check=True)
+        build_command = ("cmake", "--build", build, "--config", "Release")
+        subprocess.run(build_command, cwd=location, env=env, check=True)
         subprocess.run(
-            ("ctest", "--test-dir", build, "--output-on-failure"),
+            ("ctest", "--test-dir", build, "-C", "Release", "--output-on-failure"),
             cwd=location,
+            env=env,
             check=True,
         )
+        generated = build / "xrack/canvas_consumer/canvas_probe.mlir"
+        before = generated.stat().st_mtime_ns
+        with (relocated / "share/xrack/ui/canvas.xr").open(
+            "a", encoding="utf-8"
+        ) as canvas:
+            canvas.write("\n// Rebuild check for the installed SDK's Canvas import.\n")
+        subprocess.run(
+            (*build_command, "--target", "canvas_consumer"),
+            cwd=location,
+            env=env,
+            check=True,
+        )
+        if generated.stat().st_mtime_ns <= before:
+            raise RuntimeError(
+                "CMake did not rebuild the UI after changing the imported Canvas module"
+            )
         if window:
             subprocess.run(
-                (
-                    build / "sdk_consumer",
-                    build / "xrack/sdk_consumer/host_probe.mlir",
-                    "--window",
-                ),
+                (*build_command, "--target", "check_sdk_window"),
                 cwd=location,
+                env=env,
                 check=True,
                 timeout=30,
             )
@@ -176,33 +283,43 @@ def build(output_dir: Path, window: bool) -> None:
         for line in output("rustc", "-vV").splitlines()
         if line.startswith("host: ")
     )
-    if host != TARGET:
-        raise RuntimeError(f"The C++ SDK build requires {TARGET}, found {host}")
+    layout_for(host)
+    bazel = shutil.which("bazel")
+    if bazel is None:
+        raise RuntimeError("Bazel was not found on PATH")
+    bazel = str(Path(bazel).absolute())
     options = ("-c", "opt", *BAZEL_OPTIONS)
     subprocess.run(
-        ("bazel", "build", *options, "//:xrackc", "//bindings/cpp:xrack_cpp_runtime"),
+        (
+            bazel,
+            "build",
+            *options,
+            "//:xrackc",
+            "//crates/xrack-lsp",
+            "//bindings/cpp:xrack_cpp_runtime",
+        ),
         cwd=ROOT,
         check=True,
     )
-    bazel_bin = Path(output("bazel", "info", *options, "bazel-bin"))
-    external = Path(output("bazel", "info", *options, "output_base")) / "external"
-    build_archive(bazel_bin, external, output_dir, window)
+    bazel_bin = Path(output(bazel, "info", *options, "bazel-bin"))
+    external = Path(output(bazel, "info", *options, "output_base")) / "external"
+    build_archive(bazel_bin, external, output_dir, window, host)
 
 
 def build_archive(
-    bazel_bin: Path, external: Path, output_dir: Path, window: bool
+    bazel_bin: Path, external: Path, output_dir: Path, window: bool, target: str
 ) -> None:
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    name = archive_name(version())
+    name = archive_name(version(), target)
     with tempfile.TemporaryDirectory(dir=output_dir) as directory:
         staging = Path(directory)
         sdk = staging / name
-        stage_sdk(sdk, bazel_bin, external)
+        stage_sdk(sdk, bazel_bin, external, target)
         archive = staging / f"{name}.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
             bundle.add(sdk, arcname=name)
-        smoke(archive, window)
+        smoke(archive, target, window)
         checksum = staging / f"{archive.name}.sha256"
         checksum.write_text(
             f"{file_checksum(archive)}  {archive.name}\n", encoding="ascii"
@@ -212,10 +329,11 @@ def build_archive(
     print(output_dir / f"{name}.tar.gz")
 
 
-def verify(artifacts: Path, tag: str, commit: str) -> None:
+def verify(artifacts: Path, tag: str, commit: str, target: str) -> None:
     if tag != f"v{version()}" or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise RuntimeError(f"Expected stable SDK tag v{version()}, got {tag}")
-    name = archive_name(version())
+    layout = layout_for(target)
+    name = archive_name(version(), target)
     archive = artifacts / f"{name}.tar.gz"
     checksum = archive.with_suffix(".gz.sha256").read_text(encoding="ascii").split()
     if checksum != [file_checksum(archive), archive.name]:
@@ -226,17 +344,33 @@ def verify(artifacts: Path, tag: str, commit: str) -> None:
             raise RuntimeError("Missing SDK metadata")
         with stream:
             metadata: dict[str, Any] = json.load(stream)
-        for path in (
-            "bin/xrackc",
-            f"lib/{LIBRARY}",
+        required = [
+            f"bin/{layout.compiler}",
+            f"bin/{layout.lsp}",
+            layout.library,
             "include/xrack/host.h",
+            "include/xrack/host.hpp",
             "lib/cmake/XRack/XRackConfig.cmake",
-        ):
+            "lib/cmake/XRack/XRackConfigVersion.cmake",
+            "share/xrack/generate.py",
+            "examples/consumer/canvas.cpp",
+            "examples/consumer/canvas_probe.xr",
+            "examples/consumer/CMakeLists.txt",
+            "examples/consumer/host_probe.xr",
+            "examples/consumer/main.cpp",
+        ]
+        if layout.import_library:
+            required.append(layout.import_library)
+        required.extend(
+            f"share/xrack/ui/{path.relative_to(UI).as_posix()}"
+            for path in UI.rglob("*.xr")
+        )
+        for path in required:
             if not bundle.getmember(f"{name}/{path}").isfile():
                 raise RuntimeError(f"Invalid SDK entry {path}")
     if metadata != {
         "version": version(),
-        "target": TARGET,
+        "target": target,
         "abi_version": ABI_VERSION,
         "source_commit": commit,
     }:
@@ -256,11 +390,18 @@ def main() -> None:
     release.add_argument("--artifacts", type=Path, required=True)
     release.add_argument("--tag", required=True)
     release.add_argument("--commit", required=True)
+    release.add_argument(
+        "--target",
+        action="append",
+        choices=hosts(),
+        help="verify the named SDK target, repeatable",
+    )
     args = parser.parse_args()
     if args.command == "build":
         build(args.output, args.window)
     else:
-        verify(args.artifacts, args.tag, args.commit)
+        for target in args.target or hosts():
+            verify(args.artifacts, args.tag, args.commit, target)
 
 
 if __name__ == "__main__":

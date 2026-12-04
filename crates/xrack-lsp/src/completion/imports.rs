@@ -46,6 +46,19 @@ impl<'a> Workspace<'a> {
             .collect()
     }
 
+    fn import_source_exists(&self, path: &Path) -> bool {
+        self.open.contains_key(&normalize(path)) || path.is_file()
+    }
+
+    pub(super) fn module_path(&self, source: &str) -> Option<PathBuf> {
+        import_input(&self.entry, source, |path| self.import_source_exists(path))
+            .map(|path| normalize(&path))
+    }
+
+    pub(super) fn import_targets(&self, tokens: &[Token<'_>]) -> BTreeMap<String, Target> {
+        import_targets(&self.entry, tokens, |path| self.import_source_exists(path))
+    }
+
     pub(super) fn indexed(entry: &Path, modules: &'a BTreeMap<PathBuf, Module>) -> Self {
         Self {
             entry: entry.to_owned(),
@@ -78,7 +91,7 @@ impl<'a> Workspace<'a> {
         BTreeSet<String>,
         Option<Vec<Member>>,
     ) {
-        let imports = import_targets(&self.entry, tokens);
+        let imports = self.import_targets(tokens);
         let mut modules = BTreeMap::new();
         let members = self.interfaces(&imports, &mut modules);
         let globals = imports
@@ -136,7 +149,7 @@ impl<'a> Workspace<'a> {
         {
             return Some(vec![]);
         }
-        let file = module_path(&self.entry, clause.source.text);
+        let file = self.module_path(clause.source.text);
         let module = file.and_then(|file| {
             self.load(&normalize(&file))
                 .map(|text| Module::new(&file, &text))
@@ -151,7 +164,7 @@ impl<'a> Workspace<'a> {
     }
 
     pub(super) fn imported_enum(&self, tokens: &[Token<'_>], alias: &str) -> Option<Vec<String>> {
-        let imports = import_targets(&self.entry, tokens);
+        let imports = self.import_targets(tokens);
         let target = imports.get(alias)?;
         let mut modules = BTreeMap::new();
         let module = self.module(&target.file, &mut modules);
@@ -444,16 +457,20 @@ impl Module {
             components,
             records,
             enums,
-            imports: import_targets(path, tokens),
+            imports: import_targets(path, tokens, Path::is_file),
         }
     }
 }
 
-pub(super) fn import_targets(path: &Path, tokens: &[Token<'_>]) -> BTreeMap<String, Target> {
+fn import_targets(
+    path: &Path,
+    tokens: &[Token<'_>],
+    available: impl Fn(&Path) -> bool,
+) -> BTreeMap<String, Target> {
     let code: Vec<_> = tokens.iter().filter(|t| t.code() || t.quoted()).collect();
     let mut imports = BTreeMap::new();
     for clause in named_imports(&code) {
-        let Some(input) = import_input(path, clause.source.text) else {
+        let Some(input) = import_input(path, clause.source.text, &available) else {
             continue;
         };
         let file = normalize(&input);
@@ -613,28 +630,34 @@ pub(super) fn module_import_paths(
         paths.insert(label, item);
     };
     let current = normalize(&workspace.entry);
-    for file in fs::read_dir(&directory).into_iter().flatten().flatten() {
-        let path = file.path();
-        if let Some(label) = path.file_name().and_then(|name| name.to_str())
-            && label.starts_with(name)
-        {
-            if path.is_dir() {
-                add(label, true);
-            } else if path != current
-                && (path.extension().is_some_and(|ext| ext == "xr")
-                    || xrack_ir::modules::package_entry(&path).is_ok_and(|entry| entry.is_some()))
+    let sdk_directories = xrack_ir::modules::import_search_roots(Path::new(parent))
+        .into_iter()
+        .map(|root| normalize(&root.join(parent)));
+    for directory in std::iter::once(directory).chain(sdk_directories) {
+        for file in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            let path = file.path();
+            if let Some(label) = path.file_name().and_then(|name| name.to_str())
+                && label.starts_with(name)
             {
-                add(label, false);
+                if path.is_dir() {
+                    add(label, true);
+                } else if path != current
+                    && (path.extension().is_some_and(|ext| ext == "xr")
+                        || xrack_ir::modules::package_entry(&path)
+                            .is_ok_and(|entry| entry.is_some()))
+                {
+                    add(label, false);
+                }
             }
         }
-    }
-    for path in workspace.open.keys().filter(|path| **path != current) {
-        if let Ok(relative) = path.strip_prefix(&directory) {
-            let mut parts = relative.components();
-            if let Some(entry) = parts.next().and_then(|part| part.as_os_str().to_str()) {
-                let folder = parts.next().is_some();
-                if folder || path.extension().is_some_and(|ext| ext == "xr") {
-                    add(entry, folder);
+        for path in workspace.open.keys().filter(|path| **path != current) {
+            if let Ok(relative) = path.strip_prefix(&directory) {
+                let mut parts = relative.components();
+                if let Some(entry) = parts.next().and_then(|part| part.as_os_str().to_str()) {
+                    let folder = parts.next().is_some();
+                    if folder || path.extension().is_some_and(|ext| ext == "xr") {
+                        add(entry, folder);
+                    }
                 }
             }
         }
@@ -642,16 +665,12 @@ pub(super) fn module_import_paths(
     paths.into_values().take(256).collect()
 }
 
-pub(super) fn module_path(path: &Path, source: &str) -> Option<PathBuf> {
-    import_input(path, source).map(|input| normalize(&input))
-}
-
-fn import_input(path: &Path, source: &str) -> Option<PathBuf> {
+fn import_input(path: &Path, source: &str, available: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let relative: PathBuf = serde_json::from_str(source).ok()?;
     if relative.is_absolute() {
         return None;
     }
-    let requested = path.parent()?.join(relative);
+    let requested = xrack_ir::modules::resolve_import_path(path, &relative, available);
     match xrack_ir::modules::package_entry(&requested).ok()? {
         Some(entry) => Some(entry),
         None if requested.extension().is_some_and(|ext| ext == "xr") => Some(requested),
@@ -667,10 +686,7 @@ fn source_links(text: &str, workspace: &Workspace<'_>) -> Vec<(Range<usize>, Str
         .collect();
     let imports = preamble(&code).filter_map(|item| {
         let (token, path) = match item {
-            Preamble::Named(clause) => (
-                clause.source,
-                module_path(&workspace.entry, clause.source.text)?,
-            ),
+            Preamble::Named(clause) => (clause.source, workspace.module_path(clause.source.text)?),
             Preamble::Font(token) => {
                 let path: PathBuf = serde_json::from_str(token.text).ok()?;
                 if path.is_absolute() {
@@ -5309,7 +5325,7 @@ pub(super) fn animation_player_clip_values(
     let Role::Element { kind, .. } = owner.role else {
         return None;
     };
-    if import_targets(&workspace.entry, tokens).get(kind)?.name != "AnimationPlayer3D" {
+    if workspace.import_targets(tokens).get(kind)?.name != "AnimationPlayer3D" {
         return None;
     }
     let row = tokens

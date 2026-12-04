@@ -91,12 +91,22 @@ pub fn prepare_preview(
     filename: &str,
     buffers: BTreeMap<PathBuf, String>,
 ) -> Result<PreviewModule, CompilerError> {
+    prepare_preview_with_ui_modules(source, filename, buffers, None)
+}
+
+/// Prepare an embedded compiler's source with a host-provided `xrack/ui` directory.
+pub fn prepare_preview_with_ui_modules(
+    source: &str,
+    filename: &str,
+    buffers: BTreeMap<PathBuf, String>,
+    ui_modules: Option<&Path>,
+) -> Result<PreviewModule, CompilerError> {
     let buffers = buffers
         .into_iter()
         .map(|(path, text)| (ir::modules::normalize_source_path(&path), text))
         .collect();
     let (doc, mut inputs) =
-        modules::parse_document_with_overrides(source, filename, None, &buffers)?;
+        modules::parse_document_with_overrides(source, filename, None, &buffers, ui_modules)?;
     let mut components: Vec<_> = doc
         .components
         .iter()

@@ -60,6 +60,7 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             "ui/charts3d.xr",
             "ui/measure3d.xr",
             "ui/minimap3d.xr",
+            "ui/pdf.xr",
             "ui/transform_gizmo3d.xr",
             "_native.pyi",
             f"_native.{ext}",

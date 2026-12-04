@@ -253,14 +253,19 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
-      - name: Package and test the standalone C++ SDK
-        if: matrix.target == 'aarch64-apple-darwin' && hashFiles('tools/package_cpp_sdk.py') != ''
+      - name: Ensure CMake is installed for the macOS SDK consumer
+        if: runner.os == 'macOS' && hashFiles('tools/package_cpp_sdk.py') != ''
         shell: bash
-        run: |
-          if ! command -v cmake >/dev/null; then brew install cmake; fi
-          python3 tools/package_cpp_sdk.py build
+        run: if ! command -v cmake >/dev/null; then brew install cmake; fi
+      - name: Package and test the standalone C++ SDK
+        if: >-
+          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
+        run: python tools/package_cpp_sdk.py build
       - name: Upload the verified C++ SDK and checksum
-        if: matrix.target == 'aarch64-apple-darwin' && hashFiles('tools/package_cpp_sdk.py') != ''
+        if: >-
+          hashFiles('tools/package_cpp_sdk.py') != '' &&
+          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/cpp/cmake/XRackConfig.cmake.in') != '')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrack-cpp-sdk-${{ matrix.target }}

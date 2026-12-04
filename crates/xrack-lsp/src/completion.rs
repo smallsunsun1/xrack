@@ -3802,8 +3802,7 @@ fn qualified<'a>(
                 let members = if file.is_none() && !local.is_empty() {
                     local
                 } else if let Some((workspace, tokens)) = workspace {
-                    let imports = imports
-                        .get_or_insert_with(|| imports::import_targets(&workspace.entry, tokens));
+                    let imports = imports.get_or_insert_with(|| workspace.import_targets(tokens));
                     workspace
                         .record_fields(&record, file.as_deref(), imports, &mut modules)
                         .unwrap_or_default()

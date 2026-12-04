@@ -23,7 +23,10 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
-use xrack_ir::{modules::resolve_indexed_document, semantic::resolve_symbols};
+use xrack_ir::{
+    modules::{import_search_roots, resolve_import_path, resolve_indexed_document},
+    semantic::resolve_symbols,
+};
 use xrack_parser::ast::Document;
 
 #[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -314,7 +317,7 @@ impl Index {
     }
 
     #[cfg(test)]
-    fn set_roots(&mut self, roots: &BTreeSet<PathBuf>) {
+    pub(crate) fn set_roots(&mut self, roots: &BTreeSet<PathBuf>) {
         self.scan_roots(roots, None, &Cancellation::default(), |_| {});
     }
 
@@ -325,6 +328,15 @@ impl Index {
         stop: &Cancellation,
         mut report: impl FnMut(IndexProgress),
     ) -> bool {
+        let sdk_modules = Path::new("xrack/ui");
+        let mut roots = roots.clone();
+        roots.extend(
+            import_search_roots(sdk_modules)
+                .into_iter()
+                .map(|root| root.join(sdk_modules))
+                .filter(|root| root.is_dir())
+                .map(|root| normalize(&root)),
+        );
         report(IndexProgress::Begin);
         let mut paths = BTreeMap::new();
         let mut pending: Vec<_> = roots.difference(&self.roots).cloned().collect();
@@ -359,7 +371,7 @@ impl Index {
         let restored = self
             .roots
             .is_empty()
-            .then(|| cache.and_then(|cache| cache.load(roots)))
+            .then(|| cache.and_then(|cache| cache.load(&roots)))
             .flatten();
         let cold = restored.is_none();
         let changed: Vec<_> = if let Some(snapshot) = restored {
@@ -373,7 +385,7 @@ impl Index {
                 .collect()
         };
         let dirty = cold || !changed.is_empty();
-        self.roots = roots.clone();
+        self.roots = roots;
         self.disk_paths = paths;
         self.refresh_with_progress(changed, stop, &mut report);
         if !stop.cancelled() {
@@ -1013,17 +1025,34 @@ impl Index {
             }
         }
         let folded = prefix.to_ascii_lowercase();
+        let sdk_roots: Vec<_> = import_search_roots(Path::new("xrack/ui"))
+            .iter()
+            .map(|root| normalize(root))
+            .collect();
         self.exports
             .range(folded.clone()..)
             .take_while(|(name, _)| !cancellation.cancelled() && name.starts_with(&folded))
             .flat_map(|(_, exports)| {
                 exports.iter().filter_map({
                     let blocked = &blocked;
+                    let sdk_roots = &sdk_roots;
                     move |(name, path, symbol_kind)| {
                         if *symbol_kind != kind || blocked.contains(path.as_path()) {
                             return None;
                         }
-                        Some((name.clone(), relative_import(directory, path)?))
+                        let import = if let Some(import) = sdk_import(path, sdk_roots) {
+                            let resolved = resolve_import_path(entry, import, |candidate| {
+                                candidate.is_file()
+                                    || self.texts.contains_key(&normalize(candidate))
+                            });
+                            if normalize(&resolved) != *path {
+                                return None;
+                            }
+                            import.to_str()?.replace(std::path::MAIN_SEPARATOR, "/")
+                        } else {
+                            relative_import(directory, path)?
+                        };
+                        Some((name.clone(), import))
                     }
                 })
             })
@@ -1278,6 +1307,14 @@ fn declaration_range(
                     && original == token.text
             }))
     .then(|| token.range.clone())
+}
+
+fn sdk_import<'a>(file: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {
+    roots.iter().find_map(|root| {
+        file.strip_prefix(root)
+            .ok()
+            .filter(|import| import.starts_with("xrack/ui"))
+    })
 }
 
 fn relative_import(directory: &Path, file: &Path) -> Option<String> {

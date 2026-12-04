@@ -80,30 +80,33 @@ impl PyProgram {
         self.0.exported_components().map(str::to_owned).collect()
     }
 
-    fn create(&self, name: &str) -> PyResult<PyComponent> {
+    fn create(&self, py: Python<'_>, name: &str) -> PyResult<PyComponent> {
         if !self.0.exported_components().any(|export| export == name) {
             return Err(PyValueError::new_err(format!(
                 "unknown exported XRack component {name:?}"
             )));
         }
         let (instance, live) = if let Some((source, project)) = &self.1 {
+            let ui_modules = packaged_ui_modules(py)?;
             let filename = source
                 .to_str()
                 .ok_or_else(|| PyValueError::new_err("XRack paths must be UTF-8"))?;
-            let live = LiveComponent::open_with(filename, name, Some(project), |source, saved| {
-                let filename = source.to_str().ok_or("XRack paths must be UTF-8")?;
-                let prepared = xrack_compiler::prepare_preview(
-                    source_text(source, saved)?,
-                    filename,
-                    imported_sources(source, saved),
-                )
-                .map_err(|error| error.to_string())?;
-                Ok(PreparedUi {
-                    mlir: prepared.module.to_mlir(),
-                    inputs: prepared.inputs,
+            let live =
+                LiveComponent::open_with(filename, name, Some(project), move |source, saved| {
+                    let filename = source.to_str().ok_or("XRack paths must be UTF-8")?;
+                    let prepared = xrack_compiler::prepare_preview_with_ui_modules(
+                        source_text(source, saved)?,
+                        filename,
+                        imported_sources(source, saved),
+                        Some(&ui_modules),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    Ok(PreparedUi {
+                        mlir: prepared.module.to_mlir(),
+                        inputs: prepared.inputs,
+                    })
                 })
-            })
-            .map_err(runtime_error)?;
+                .map_err(runtime_error)?;
             (live.component(), Some(live))
         } else {
             (
@@ -338,13 +341,23 @@ fn type_name(ty: ValueType) -> String {
     }
 }
 
+fn packaged_ui_modules(py: Python<'_>) -> PyResult<PathBuf> {
+    let init_file: PathBuf = py.import("xrack")?.getattr("__file__")?.extract()?;
+    // Bazel may link the Python source and the module data from different directories.
+    Ok(init_file.with_file_name("ui"))
+}
+
 #[pyfunction]
-fn interface_json(path: PathBuf) -> PyResult<String> {
+fn interface_json(py: Python<'_>, path: PathBuf) -> PyResult<String> {
     let path = path.canonicalize()?;
     let source = std::fs::read_to_string(&path)?;
-    let prepared =
-        xrack_compiler::prepare_preview(&source, &path.to_string_lossy(), BTreeMap::new())
-            .map_err(runtime_error)?;
+    let prepared = xrack_compiler::prepare_preview_with_ui_modules(
+        &source,
+        &path.to_string_lossy(),
+        BTreeMap::new(),
+        Some(&packaged_ui_modules(py)?),
+    )
+    .map_err(runtime_error)?;
     xrack_compiler::host_interface(&prepared.module)
         .map(|interface| interface.to_string())
         .map_err(runtime_error)
@@ -352,12 +365,21 @@ fn interface_json(path: PathBuf) -> PyResult<String> {
 
 #[pyfunction]
 #[pyo3(signature = (path, live = false, project = None))]
-fn load_file(path: PathBuf, live: bool, project: Option<PathBuf>) -> PyResult<PyProgram> {
+fn load_file(
+    py: Python<'_>,
+    path: PathBuf,
+    live: bool,
+    project: Option<PathBuf>,
+) -> PyResult<PyProgram> {
     let path = path.canonicalize()?;
     let source = std::fs::read_to_string(&path)?;
-    let mut prepared =
-        xrack_compiler::prepare_preview(&source, &path.to_string_lossy(), BTreeMap::new())
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let mut prepared = xrack_compiler::prepare_preview_with_ui_modules(
+        &source,
+        &path.to_string_lossy(),
+        BTreeMap::new(),
+        Some(&packaged_ui_modules(py)?),
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let translations = prepared.take_translation_catalog();
     let (program, _) =
         Program::from_module_with_file_resources(&prepared.module, &path, translations)

@@ -1,0 +1,19 @@
+import { Canvas, Canvas2D, CanvasCommand } from "xrack/ui/canvas.xr";
+
+export component CanvasProbe inherits Window {
+    title: "XRack SDK Canvas2D";
+    width: 320px;
+    height: 200px;
+    private property <CanvasCommand> square <- Canvas2D.rectangle(16px, 16px, 128px, 96px, #2683cf);
+    out property <length> command-width <- root.square.width;
+
+    Canvas {
+        canvas-width: 320px;
+        canvas-height: 200px;
+        commands: [
+            root.square,
+            Canvas2D.ellipse(160px, 24px, 96px, 80px, #f09244),
+            Canvas2D.text(16px, 160px, "Canvas2D from the installed SDK", #222222, 16px),
+        ];
+    }
+}

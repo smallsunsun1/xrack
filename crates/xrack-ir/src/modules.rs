@@ -1,8 +1,9 @@
 use crate::semantic;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
-    path::{Path, PathBuf},
+    env, fs, io,
+    path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 use xrack_parser::{ast, parse};
 use xrack_syntax::module_manifest::{MANIFEST_FILE, ModuleManifest};
@@ -24,6 +25,62 @@ pub fn package_entry(path: &Path) -> Result<Option<PathBuf>, String> {
     let parent = path.parent().ok_or("module manifest has no directory")?;
     let manifest = read_package_manifest(path)?;
     ModuleManifest::resolve(parent, &manifest.entry).map(Some)
+}
+
+/// Search roots for imports such as `xrack/ui/canvas.xr` from an installed SDK.
+pub fn import_search_roots(relative: &Path) -> Vec<PathBuf> {
+    if !is_search_path(relative) {
+        return Vec::new();
+    }
+    static INSTALLED_SHARE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        let executable = env::current_exe().ok()?.canonicalize().ok()?;
+        let share = executable.parent()?.parent()?.join("share");
+        share.join("xrack/ui").is_dir().then_some(share)
+    });
+    let mut roots = Vec::new();
+    if let Some(paths) = env::var_os("XRACK_IMPORT_PATH") {
+        roots.extend(env::split_paths(&paths).filter(|root| !root.as_os_str().is_empty()));
+    }
+    roots.extend(INSTALLED_SHARE.iter().cloned());
+    roots
+}
+
+fn is_search_path(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+/// Resolve a relative import, keeping the source directory ahead of SDK roots.
+pub fn resolve_import_path(
+    file: &Path,
+    relative: &Path,
+    available: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    resolve_import_path_with_ui(file, relative, None, available)
+}
+
+fn resolve_import_path_with_ui(
+    file: &Path,
+    relative: &Path,
+    ui_modules: Option<&Path>,
+    available: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let local = file.parent().unwrap_or(Path::new(".")).join(relative);
+    if available(&local) {
+        return local;
+    }
+    let packaged = ui_modules
+        .zip(relative.strip_prefix("xrack/ui").ok())
+        .filter(|(_, module)| is_search_path(module))
+        .map(|(directory, module)| directory.join(module));
+    let search = import_search_roots(relative)
+        .into_iter()
+        .map(|root| root.join(relative));
+    packaged
+        .into_iter()
+        .chain(search)
+        .find(|path| available(path))
+        .unwrap_or(local)
 }
 
 #[derive(Debug)]
@@ -74,9 +131,34 @@ pub fn resolve_document(
         entry,
         file,
         declared_sources,
-        buffers,
+        SourceLookup {
+            buffers,
+            parsed: None,
+            ui_modules: None,
+        },
         inputs,
         source_files,
+    )
+}
+
+/// Resolve `xrack/ui/...` against the host's installed directory after local imports.
+pub fn resolve_document_with_ui_modules(
+    entry: ast::Document,
+    file: &Path,
+    buffers: &BTreeMap<PathBuf, &str>,
+    inputs: &mut BTreeMap<PathBuf, ast::Span>,
+    ui_modules: &Path,
+) -> Result<ast::Document, ModuleError> {
+    resolve(
+        entry,
+        file,
+        None,
+        SourceLookup {
+            buffers,
+            parsed: None,
+            ui_modules: Some(ui_modules),
+        },
+        inputs,
         None,
     )
 }
@@ -93,21 +175,29 @@ pub fn resolve_indexed_document(
         entry,
         file,
         None,
-        &BTreeMap::new(),
+        SourceLookup {
+            buffers: &BTreeMap::new(),
+            parsed: Some(parsed),
+            ui_modules: None,
+        },
         inputs,
         Some(source_files),
-        Some(parsed),
     )
+}
+
+struct SourceLookup<'a> {
+    buffers: &'a BTreeMap<PathBuf, &'a str>,
+    parsed: Option<&'a BTreeMap<PathBuf, &'a ast::Document>>,
+    ui_modules: Option<&'a Path>,
 }
 
 fn resolve(
     entry: ast::Document,
     file: &Path,
     declared_sources: Option<&[PathBuf]>,
-    buffers: &BTreeMap<PathBuf, &str>,
+    lookup: SourceLookup<'_>,
     inputs: &mut BTreeMap<PathBuf, ast::Span>,
     source_files: Option<&mut Vec<PathBuf>>,
-    parsed: Option<&BTreeMap<PathBuf, &ast::Document>>,
 ) -> Result<ast::Document, ModuleError> {
     if let Some(extra) = entry.translations.get(1) {
         return Err(ModuleError::at(
@@ -151,11 +241,10 @@ fn resolve(
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let mut loader = Loader {
-        buffers,
+        lookup,
         inputs,
         source_files,
         locations,
-        parsed,
         base,
         declared,
         active: BTreeSet::new(),
@@ -197,11 +286,10 @@ pub fn normalize_source_path(path: &Path) -> PathBuf {
 }
 
 struct Loader<'a> {
-    buffers: &'a BTreeMap<PathBuf, &'a str>,
+    lookup: SourceLookup<'a>,
     inputs: &'a mut BTreeMap<PathBuf, ast::Span>,
     source_files: Option<&'a mut Vec<PathBuf>>,
     locations: Vec<String>,
-    parsed: Option<&'a BTreeMap<PathBuf, &'a ast::Document>>,
     base: PathBuf,
     declared: Option<BTreeSet<PathBuf>>,
     active: BTreeSet<PathBuf>,
@@ -287,7 +375,19 @@ impl Loader<'_> {
                     "imports require a relative .xr path or xrack-module.json".into(),
                 ));
             }
-            let requested = file.parent().unwrap_or(Path::new(".")).join(relative);
+            let requested = if self.declared.is_some() {
+                file.parent().unwrap_or(Path::new(".")).join(relative)
+            } else {
+                resolve_import_path_with_ui(file, relative, self.lookup.ui_modules, |path| {
+                    let normalized = normalize_source_path(path);
+                    self.lookup.buffers.contains_key(&normalized)
+                        || self
+                            .lookup
+                            .parsed
+                            .is_some_and(|parsed| parsed.contains_key(&normalized))
+                        || path.is_file()
+                })
+            };
             let entry_import = entry_import.unwrap_or(import.span);
             let input = if packaged {
                 let manifest_path = normalize_source_path(&requested);
@@ -311,7 +411,7 @@ impl Loader<'_> {
             };
             let canonical = normalize_source_path(&input);
             self.inputs.entry(canonical.clone()).or_insert(entry_import);
-            if self.parsed.is_none() && !self.buffers.contains_key(&canonical) {
+            if self.lookup.parsed.is_none() && !self.lookup.buffers.contains_key(&canonical) {
                 input
                     .canonicalize()
                     .map_err(|error| diagnostic(format!("could not open {path:?}: {error}")))?;
@@ -330,7 +430,7 @@ impl Loader<'_> {
             }
             if !self.exports.contains_key(&canonical) {
                 self.active.insert(canonical.clone());
-                let dependency = if let Some(parsed) = self.parsed {
+                let dependency = if let Some(parsed) = self.lookup.parsed {
                     parsed
                         .get(&canonical)
                         .map(|document| (*document).clone())
@@ -339,7 +439,7 @@ impl Loader<'_> {
                         })?
                 } else {
                     let disk;
-                    let source = if let Some(source) = self.buffers.get(&canonical) {
+                    let source = if let Some(source) = self.lookup.buffers.get(&canonical) {
                         *source
                     } else {
                         disk = fs::read_to_string(&canonical).map_err(|error| {

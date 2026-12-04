@@ -1,6 +1,5 @@
 load("@aspect_rules_lint//format:defs.bzl", "format_multirun")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_python//python/entry_points:py_console_script_binary.bzl", "py_console_script_binary")
 load("@rules_python//python:packaging.bzl", "py_wheel_dist", "py_wheel_rule")
@@ -24,15 +23,6 @@ toolchain(
     toolchain_type = "@rules_rust_pyo3//:rust_toolchain_type",
 )
 
-# A Python extension is loaded into an existing process. Link the same
-# C++ runtime used to compile MLIR so the process need not provide that ABI.
-cc_library(
-    name = "linux_cpp_runtime",
-    srcs = ["@llvm//runtimes/cxxstdlib:static_runtime_lib"],
-    linkstatic = True,
-    target_compatible_with = ["@platforms//os:linux"],
-)
-
 pyo3_extension(
     name = "native",
     srcs = glob(["src/*.rs"]),
@@ -46,7 +36,7 @@ pyo3_extension(
         "//conditions:default": [],
     }),
     link_deps = select({
-        "@platforms//os:linux": [":linux_cpp_runtime"],
+        "@platforms//os:linux": ["//bazel:linux_cpp_runtime"],
         "//conditions:default": [],
     }),
     deps = [
@@ -121,6 +111,12 @@ copy_file(
 )
 
 copy_file(
+    name = "pdf_module",
+    src = "//crates/xrack:ui/pdf.xr",
+    out = "xrack/ui/pdf.xr",
+)
+
+copy_file(
     name = "transform_gizmo3d_module",
     src = "//crates/xrack:ui/transform_gizmo3d.xr",
     out = "xrack/ui/transform_gizmo3d.xr",
@@ -137,6 +133,7 @@ filegroup(
         ":drag3d_module",
         ":measure3d_module",
         ":minimap3d_module",
+        ":pdf_module",
         ":transform_gizmo3d_module",
     ],
 )

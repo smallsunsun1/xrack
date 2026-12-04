@@ -19,11 +19,21 @@ rust_shared_library(
     name = "xrack_cpp_runtime",
     srcs = ["src/lib.rs"],
     edition = "2024",
+    features = select({
+        "@platforms//os:linux": ["-static_link_cpp_runtimes"],
+        "//conditions:default": [],
+    }),
+    link_deps = select({
+        "@platforms//os:linux": ["//bazel:linux_cpp_runtime"],
+        "//conditions:default": [],
+    }),
     tags = ["manual"],
-    target_compatible_with = [
-        "@platforms//os:macos",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = _RUNTIME_DEPS,
 )
 

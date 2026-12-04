@@ -6,6 +6,12 @@
 
 安装 XRack 扩展后，可以在 `.xr` 中输入 `Math.`、`Strings.`、`Model.`、`Colors.`、`Dates.`、`I18n.` 和 `Log.` 查看内建函数及常量。扩展提供悬停、参数提示与诊断。 [XRack 扩展文档](../crates/xrack-lsp/vscode/README.md)
 
+平台 VSIX 和 C++ SDK 都包含 `Canvas2D` 等内置模块。扩展自带的 LSP 与 SDK 编译器从各自安装目录查找 `share/xrack/ui`。输入 `import { Canvas2D } from "xrack/ui/canvas.xr"` 时，模块路径和导出名都有补全，可以跳转到模块源码。直接在组件位置输入 `Canvas`，也可以选择自动插入导入语句的建议。
+
+Python 的 `xrack.load_file()` 和 `xrack.stubgen` 支持相同的导入写法，会从当前 Python 环境加载的 `xrack` 包中查找模块。
+
+如果工程需要锁定某个 C++ SDK 版本，将工作区的 `xrack.server.path` 指向该 SDK 的 `bin/xrack-lsp`，Windows 下使用 `xrack-lsp.exe`。编译器和 LSP 都先查源码的相对路径，再查可选的 `XRACK_IMPORT_PATH`，最后查各自安装目录的 `share`。`XRACK_IMPORT_PATH` 使用系统的路径列表格式，可以为其他模块库追加搜索目录。
+
 在 `Button {` 或其他组件体内，可直接查看当前类型的属性和事件。在适用的布局位置输入 `x`、`y` 或 `anchor-r`，可以补全坐标和锚点。绑定 `Action` 后，按钮的激活逻辑写在 `Action.activated`，按钮仍可补全 `pressed`、`released` 等交互事件。
 
 选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在回调里输入 `self.` 或控件 ID 加点，可查看该对象的属性和方法。按 **Ctrl+Space** 可以随时重新打开补全。

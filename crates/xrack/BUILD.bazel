@@ -1,5 +1,14 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
+filegroup(
+    name = "ui_modules",
+    srcs = glob(
+        ["ui/**/*.xr"],
+        allow_empty = False,
+    ),
+    visibility = ["//tools:__pkg__"],
+)
+
 exports_files(
     [
         "ui/animation3d.xr",

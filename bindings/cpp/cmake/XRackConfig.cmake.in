@@ -1,23 +1,32 @@
 get_filename_component(_xrack_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 
-if(NOT APPLE)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "@XRACK_SYSTEM@" OR
+   NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "@XRACK_SYSTEM@")
     set(XRack_FOUND FALSE)
-    set(XRack_NOT_FOUND_MESSAGE "This XRack SDK targets macOS ARM64.")
+    set(XRack_NOT_FOUND_MESSAGE "This XRack SDK is for native @XRACK_TARGET@ builds.")
     return()
 endif()
+
+set(XRack_UI_DIR "${_xrack_prefix}/share/xrack/ui")
 
 if(NOT TARGET XRack::XRack)
     add_library(XRack::XRack SHARED IMPORTED)
     set_target_properties(XRack::XRack PROPERTIES
-        IMPORTED_LOCATION "${_xrack_prefix}/lib/libxrack_cpp.dylib"
+        IMPORTED_LOCATION "${_xrack_prefix}/@XRACK_LIBRARY@"
         INTERFACE_INCLUDE_DIRECTORIES "${_xrack_prefix}/include"
         INTERFACE_COMPILE_FEATURES cxx_std_20
     )
+    if(WIN32)
+        set_target_properties(XRack::XRack PROPERTIES
+            IMPORTED_IMPLIB "${_xrack_prefix}/@XRACK_IMPORT_LIBRARY@"
+        )
+    endif()
 
     add_executable(XRack::Compiler IMPORTED)
     set_target_properties(XRack::Compiler PROPERTIES
-        IMPORTED_LOCATION "${_xrack_prefix}/bin/xrackc"
+        IMPORTED_LOCATION "${_xrack_prefix}/bin/@XRACK_COMPILER@"
         XRACK_CPP_GENERATOR "${_xrack_prefix}/share/xrack/generate.py"
+        XRACK_UI_DIR "${XRack_UI_DIR}"
     )
 endif()
 
@@ -32,6 +41,8 @@ function(xrack_target_sources target visibility source)
 
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     get_target_property(generator XRack::Compiler XRACK_CPP_GENERATOR)
+    get_target_property(ui_dir XRack::Compiler XRACK_UI_DIR)
+    file(GLOB_RECURSE sdk_sources CONFIGURE_DEPENDS "${ui_dir}/*.xr")
     get_filename_component(input "${source}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     get_filename_component(stem "${input}" NAME_WE)
     set(directory "${CMAKE_CURRENT_BINARY_DIR}/xrack/${target}")
@@ -45,7 +56,7 @@ function(xrack_target_sources target visibility source)
         COMMAND XRack::Compiler --emit interface "${input}" -o "${interface}"
         COMMAND XRack::Compiler --emit mlir "${input}" -o "${module}"
         COMMAND Python3::Interpreter "${generator}" "${interface}" -o "${header}" --namespace "${UI_NAMESPACE}"
-        DEPENDS "${input}" ${UI_DEPENDS} XRack::Compiler "${generator}"
+        DEPENDS "${input}" ${UI_DEPENDS} ${sdk_sources} XRack::Compiler "${generator}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         VERBATIM
     )

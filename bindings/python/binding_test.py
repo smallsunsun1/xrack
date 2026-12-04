@@ -4,7 +4,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from importlib.resources import files
 from pathlib import Path
 
 import xrack
@@ -98,12 +97,13 @@ class BindingTest(unittest.TestCase):
 
     def test_packaged_chart_and_canvas_modules(self) -> None:
         source = """
-            import { AnimationPlayer3D } from "animation3d.xr";
-            import { Canvas, Canvas2D } from "canvas.xr";
-            import { BarGroup, BarValue, DonutChart, PieValue, StackedBarChart } from "charts.xr";
-            import { Surface3D, SurfacePoint3D, SurfaceSeries3D } from "charts3d.xr";
-            import { SceneMeasure3D } from "measure3d.xr";
-            import { SceneMinimap3D } from "minimap3d.xr";
+            import { AnimationPlayer3D } from "xrack/ui/animation3d.xr";
+            import { Canvas, Canvas2D, CanvasCommand } from "xrack/ui/canvas.xr";
+            import { BarGroup, BarValue, DonutChart, PieValue, StackedBarChart } from "xrack/ui/charts.xr";
+            import { Surface3D, SurfacePoint3D, SurfaceSeries3D } from "xrack/ui/charts3d.xr";
+            import { SceneMeasure3D } from "xrack/ui/measure3d.xr";
+            import { SceneMinimap3D } from "xrack/ui/minimap3d.xr";
+            import { PdfView } from "xrack/ui/pdf.xr";
 
             export component Dashboard inherits Window {
                 in-out property <float> online: 40;
@@ -111,9 +111,9 @@ class BindingTest(unittest.TestCase):
                     BarValue { name: "Online", value: root.online, color: #2563eb },
                     BarValue { name: "Store", value: 20, color: #0d9488 },
                 ], "value", 2, 1);
-                Canvas {
-                    commands: [Canvas2D.rectangle(0px, 0px, 20px, 4px, #0d9488)];
-                }
+                private property <CanvasCommand> bar <- Canvas2D.rectangle(0px, 0px, 20px, 4px, #0d9488);
+                out property <length> bar-width <- root.bar.width;
+                Canvas { commands: [root.bar]; }
                 StackedBarChart {
                     groups <- [BarGroup { name: "Orders", values: [
                         BarValue { name: "Online", value: root.online, color: #2563eb },
@@ -133,6 +133,7 @@ class BindingTest(unittest.TestCase):
                     ruler.add-point(Point3D.new(3, 4, 0));
                 }
                 SceneMinimap3D {}
+                PdfView {}
                 Surface3D {
                     series: [SurfaceSeries3D { id: "samples", name: "Samples", color: #2563eb,
                         columns: 2, points: [
@@ -145,28 +146,53 @@ class BindingTest(unittest.TestCase):
                 }
             }
         """
-        resources = files("xrack").joinpath("ui")
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            for name in (
-                "animation3d.xr",
-                "camera3d.xr",
-                "canvas.xr",
-                "charts.xr",
-                "charts3d.xr",
-                "measure3d.xr",
-                "minimap3d.xr",
-            ):
-                (directory / name).write_bytes(resources.joinpath(name).read_bytes())
             app = directory / "dashboard.xr"
             app.write_text(source, encoding="utf-8")
             ui = xrack.load_file(app).create("Dashboard")
+            self.assertEqual(ui.get("bar-width"), xrack.Length(20))
             self.assertEqual(ui.get("total"), 60.0)
             ui.set("online", 55.0)
             self.assertEqual(ui.get("total"), 75.0)
             ui.invoke("measure")
             self.assertEqual(ui.get("distance"), 7.0)
             self.assertEqual(ui.get("angle"), 90.0)
+
+    def test_packaged_canvas_in_typed_bindings_and_live_load(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            app = directory / "app.xr"
+            app.write_text(
+                """
+                import { Canvas2D, CanvasCommand } from "xrack/ui/canvas.xr";
+                export component App inherits Window {
+                    private property <CanvasCommand> bar <- Canvas2D.rectangle(0px, 0px, 20px, 4px, #0d9488);
+                    out property <length> bar-width <- root.bar.width;
+                }
+                """,
+                encoding="utf-8",
+            )
+            runtime, _ = generate(app, directory / "app_ui.pyi")
+            ui = runpy.run_path(str(runtime))["App"](live=True)
+            self.assertEqual(ui.bar_width, xrack.Length(20))
+
+    def test_project_module_takes_precedence_over_bundled_module(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            module = directory / "xrack" / "ui" / "canvas.xr"
+            module.parent.mkdir(parents=True)
+            module.write_text(
+                "export global LocalCanvas { out property <int> value: 42; }",
+                encoding="utf-8",
+            )
+            app = directory / "app.xr"
+            app.write_text(
+                'import { LocalCanvas } from "xrack/ui/canvas.xr";\n'
+                "export component App inherits Window { out property <int> result <- LocalCanvas.value; }",
+                encoding="utf-8",
+            )
+            self.assertEqual(xrack.load_file(app).create("App").get("result"), 42)
 
     def test_surface_anchor_value_round_trip(self) -> None:
         source = """

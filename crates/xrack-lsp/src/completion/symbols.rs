@@ -1,6 +1,6 @@
 use super::{
     FIELD, FUNCTION, Index, Member, Role, VARIABLE, Workspace,
-    imports::{Module, Target, import_targets, module_path, named_imports, normalize},
+    imports::{Module, Target, named_imports, normalize},
 };
 use crate::{
     analysis::Source,
@@ -582,7 +582,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
     fn new(tokens: &'a [Token<'a>], end: usize, workspace: Option<&'a Workspace<'w>>) -> Self {
         let code: Vec<_> = tokens.iter().filter(|t| t.code()).collect();
         let mut index = Index::new(&code, end);
-        let imports = workspace.map_or_else(BTreeMap::new, |w| import_targets(&w.entry, tokens));
+        let imports = workspace.map_or_else(BTreeMap::new, |w| w.import_targets(tokens));
         let mut modules = BTreeMap::new();
         if let Some(workspace) = workspace {
             index.imported_members = workspace.interfaces(&imports, &mut modules);
@@ -615,7 +615,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
         if let Some(workspace) = workspace {
             let imports: Vec<_> = tokens.iter().filter(|t| t.code() || t.quoted()).collect();
             for clause in named_imports(&imports) {
-                let Some(file) = module_path(&workspace.entry, clause.source.text) else {
+                let Some(file) = workspace.module_path(clause.source.text) else {
                     continue;
                 };
                 for binding in clause.names.split(|t| t.text == ",") {

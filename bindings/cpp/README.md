@@ -15,7 +15,12 @@ the generated header with `//bindings/cpp:xrack_cpp`. The SDK checks the
 interface when it opens the MLIR file. Regenerate the header after a change to
 the public schema.
 
-## Prebuilt macOS ARM64 SDK
+## Prebuilt CMake SDK
+
+The release archives cover macOS ARM64, Linux x64 and ARM64, and Windows MSVC
+x64 and ARM64. Select the archive for your native compiler and application
+architecture. Build with a C++20 compiler, CMake 3.20 or later, and Python
+3.10 or later.
 
 Extract the SDK archive separately from your source tree and point CMake at
 its root with `-DCMAKE_PREFIX_PATH=/path/to/xrack-cpp-sdk`. The CMake helper
@@ -29,10 +34,40 @@ target_link_libraries(my_app PRIVATE XRack::XRack)
 xrack_target_sources(my_app PRIVATE ui/app.xr NAMESPACE app)
 ```
 
+The SDK installs its `.xr` modules under `share/xrack/ui`. Use the SDK import
+path directly in `ui/app.xr`:
+
+```xr
+import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
+```
+
+The SDK's `bin/xrackc` and `bin/xrack-lsp` find these modules automatically.
+Both prefer source-relative imports, then optional `XRACK_IMPORT_PATH` search
+directories, then the installed SDK's `share` directory. Use the XRack VS Code
+extension for import path and symbol completion, automatic import edits, and
+navigation. To edit against a specific SDK version, point `xrack.server.path`
+at that SDK's `bin/xrack-lsp` (`xrack-lsp.exe` on Windows).
+`xrack_target_sources()` regenerates the MLIR and header after an installed
+`.xr` module changes.
+
+To build and run the bundled Canvas example from the unpacked SDK:
+
+```sh
+cmake -S <sdk>/examples/consumer -B build -DCMAKE_PREFIX_PATH=<sdk>
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+cmake --build build --config Release --target run_canvas
+```
+
+When using a Visual Studio generator on Windows, select `-A x64` or `-A ARM64`
+at configuration time to match the SDK. In your own executable targets, copy
+`$<TARGET_FILE:XRack::XRack>` next to the executable on Windows, as shown in
+`examples/consumer/CMakeLists.txt`.
+
 Include `app.hpp` from the C++ source. Pass `DEPENDS` to
-`xrack_target_sources` to track imported `.xr` files and other build inputs.
+`xrack_target_sources` to track application imports and other build inputs.
 The target property `XRACK_MLIR_FILES` lists the generated UI modules. Ship
-those modules, any resources they reference and the SDK dylib with the
+those modules, any resources they reference and the SDK shared library with the
 application. The SDK archive includes a standalone example under
 `examples/consumer`.
 
@@ -42,8 +77,9 @@ Build and validate the archive locally with:
 python3 tools/package_cpp_sdk.py build --window
 ```
 
-`--window` also runs the native coroutine smoke test. CI runs the headless
-consumer test from a relocated copy of the SDK.
+`--window` also runs the native coroutine smoke test. On each host, CI uses a
+relocated SDK to compile both consumers, run their headless checks and verify
+that modifying an installed module rebuilds the generated UI.
 
 Exported component properties and callbacks use C++ value types. Records
 become structs and enums become `std::variant` values. The supported values

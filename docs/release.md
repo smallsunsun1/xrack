@@ -81,12 +81,12 @@ Bazel 和 Cargo 都从工作区构建 `xrack-painter` 和 `xrack-renderer-wgpu`�
 
 ## C++ SDK
 
-macOS ARM64 的编译器任务用 `python3 tools/package_cpp_sdk.py build` 在
+macOS ARM64、Linux x64/ARM64 和 Windows MSVC x64/ARM64 的编译器任务用 `python tools/package_cpp_sdk.py build` 在
 `.tools/cpp-dist/` 生成 C++ SDK 压缩包和 SHA-256 校验文件。SDK 含
-`xrackc`、解释器动态库、头文件、CMake 配置、生成器和消费示例。
-打包脚本在仓库外解包，用 CMake 生成示例的 UI 头文件和 MLIR，链接动态库并运行测试。
+`xrackc`、`xrack-lsp`、解释器动态库、头文件、CMake 配置、生成器、内置 `.xr` 模块和消费示例。
+Windows 归档同时提供 DLL 导入库。打包脚本在仓库外解包，用 CMake 编译宿主绑定和 `Canvas2D` 消费示例，运行测试并检查 SDK 模块修改后的增量构建。
 
-稳定 tag 的发布任务从同一提交通过的主线 CI 下载 SDK，核对版本、来源提交和校验值后，
+稳定 tag 的发布任务从已验证的同一提交 CI 下载 SDK，核对各平台的版本、来源提交、归档内容和校验值后，
 随现有 GitHub Release 上传。下游接入方式见 [C++ 绑定说明](../bindings/cpp/README.md)。
 
 ## GitHub Actions
