@@ -12,4 +12,4 @@ publish = false
 path = "../stub.rs"
 
 [dependencies]
-xrackc-bin-x86_64-pc-windows-msvc-tail = { path = "../../compiler-tail/x86_64-pc-windows-msvc", version = "=0.11.0" }
+xrackc-bin-x86_64-pc-windows-msvc-tail = { path = "../../compiler-tail/x86_64-pc-windows-msvc", version = "=0.12.0" }

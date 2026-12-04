@@ -9,7 +9,7 @@ from unittest.mock import patch
 import publish_crates as release
 
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IDENTITY = {
     "version": VERSION,

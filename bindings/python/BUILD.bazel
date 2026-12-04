@@ -223,7 +223,7 @@ py_wheel_rule(
     project_urls = {"Repository": "https://github.com/smallsunsun1/xrack"},
     strip_path_prefixes = ["bindings/python"],
     summary = "Declarative native UI for Python with XRack",
-    version = "0.11.0",
+    version = "0.12.0",
     deps = [":native", ":python_types", ":ui_modules", ":xrack"],
 )
 
