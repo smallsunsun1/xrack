@@ -339,7 +339,7 @@ fn serve(
                             "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
                             "documentHighlightProvider": true,
                             "semanticTokensProvider": { "legend": completion::legend(), "full": true },
-                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "=", "{", "-", " "] },
+                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "=", "{", "-", " ", "\"", "/"] },
                         },
                         "serverInfo": { "name": "xrack-lsp" },
                     }))
@@ -820,6 +820,7 @@ fn local_completion(
 
 fn completion_response(mut items: Value, incomplete: bool, snippets: bool) -> Value {
     if !snippets && let Some(items) = items.as_array_mut() {
+        items.retain(|item| item["kind"] != completion::SNIPPET);
         for item in items {
             if let Some(item) = item.as_object_mut()
                 && item.remove("insertTextFormat") == Some(json!(2))
@@ -859,6 +860,11 @@ fn completion_items(
             Some("=") if !before().is_some_and(|s| s.ends_with(":=") || s.ends_with("：=")) => {
                 return Vec::new();
             }
+            Some("\"" | "/")
+                if !before().is_some_and(|s| completion::import_path_trigger(text, s.len())) =>
+            {
+                return Vec::new();
+            }
             Some("-")
                 if !before().is_some_and(|s| {
                     editor_tokens::scan(s).last().is_some_and(|token| {
@@ -885,6 +891,7 @@ fn completion_type_trigger(header: &str) -> bool {
     header.ends_with(":=")
         || header.ends_with("：=")
         || completion_header_word(header) == Some("inherits")
+        || completion::view_child_trigger(header)
 }
 
 fn completion_header_word(header: &str) -> Option<&str> {

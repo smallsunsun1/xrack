@@ -513,7 +513,7 @@ fn preamble<'a, 'source>(
         let [from, source, next @ ..] = &tail[close + 1..] else {
             return None;
         };
-        if from.text != "from" || !source.quoted() {
+        if from.text != "from" || !source.text.starts_with('"') {
             return None;
         }
         rest = if next.first().is_some_and(|token| token.text == ";") {
@@ -536,6 +536,110 @@ pub(super) fn named_imports<'a, 'source>(
         Preamble::Named(clause) => Some(clause),
         _ => None,
     })
+}
+
+pub(super) fn module_import_at<'a, 'source>(
+    tokens: &'a [Token<'source>],
+    cursor: usize,
+) -> Option<&'a Token<'source>> {
+    let current = tokens
+        .partition_point(|token| token.range.start < cursor)
+        .checked_sub(1)?;
+    let active = &tokens[current];
+    if !active.text.starts_with('"') || !active.blocks_completion(cursor) {
+        return None;
+    }
+    let code: Vec<_> = tokens[..=current]
+        .iter()
+        .filter(|token| token.code() || token.text.starts_with('"'))
+        .collect();
+    named_imports(&code)
+        .any(|clause| clause.source.range == active.range)
+        .then_some(active)
+}
+
+pub(super) fn module_import_paths(
+    source: &Source<'_>,
+    token: &Token<'_>,
+    cursor: usize,
+    workspace: &Workspace<'_>,
+) -> Vec<Value> {
+    let start = token.range.start + 1;
+    let end = token.range.end - usize::from(token.quoted());
+    let text = &token.text[1..token.text.len() - usize::from(token.quoted())];
+    let (prefix, suffix) = text.split_at(cursor - start);
+    if prefix.starts_with('/') || prefix.contains([':', '\\']) {
+        return Vec::new();
+    }
+    let (parent, name) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+    let Some(directory) = workspace
+        .entry
+        .parent()
+        .map(|path| normalize(&path.join(parent)))
+    else {
+        return Vec::new();
+    };
+    let separator = suffix.find('/');
+    let range = source.range(
+        cursor - name.len(),
+        separator.map_or(end, |i| cursor + i + 1),
+    );
+    let mut paths = BTreeMap::new();
+    let mut add = |entry: &str, folder: bool| {
+        if !entry.starts_with(name)
+            || entry.starts_with('.') && !name.starts_with('.')
+            || !folder && separator.is_some()
+        {
+            return;
+        }
+        let label = if folder {
+            format!("{entry}/")
+        } else {
+            entry.to_owned()
+        };
+        let escaped = json!(label).to_string();
+        let mut replacement = escaped[1..escaped.len() - 1].to_owned();
+        if !folder && !token.quoted() {
+            replacement.push('"');
+        }
+        let mut item = json!({
+            "label": label, "kind": if folder { 19 } else { 17 },
+            "textEdit": { "range": range, "newText": replacement },
+        });
+        if folder {
+            item["command"] =
+                json!({"title": "Suggest import paths", "command": "editor.action.triggerSuggest"});
+        }
+        paths.insert(label, item);
+    };
+    let current = normalize(&workspace.entry);
+    for file in fs::read_dir(&directory).into_iter().flatten().flatten() {
+        let path = file.path();
+        if let Some(label) = path.file_name().and_then(|name| name.to_str())
+            && label.starts_with(name)
+        {
+            if path.is_dir() {
+                add(label, true);
+            } else if path != current
+                && (path.extension().is_some_and(|ext| ext == "xr")
+                    || xrack_ir::modules::package_entry(&path).is_ok_and(|entry| entry.is_some()))
+            {
+                add(label, false);
+            }
+        }
+    }
+    for path in workspace.open.keys().filter(|path| **path != current) {
+        if let Ok(relative) = path.strip_prefix(&directory) {
+            let mut parts = relative.components();
+            if let Some(entry) = parts.next().and_then(|part| part.as_os_str().to_str()) {
+                let folder = parts.next().is_some();
+                if folder || path.extension().is_some_and(|ext| ext == "xr") {
+                    add(entry, folder);
+                }
+            }
+        }
+    }
+    paths.into_values().take(256).collect()
 }
 
 pub(super) fn module_path(path: &Path, source: &str) -> Option<PathBuf> {

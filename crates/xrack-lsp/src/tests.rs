@@ -431,6 +431,9 @@ fn completion_triggers_on_space_in_declaration_headers_over_stdio() {
         "component BranchEditor inherits HorizontalLayout { input := |LineEdit {} }",
         "component Demo inherits Window { title: | }",
         "component Demo inherits Window { input :=\n    | }",
+        "component Demo inherits Window { TreeView { for row in rows: | } }",
+        "component Demo inherits Window { if true: | }",
+        "component Demo inherits Window { if true ? false: | }",
     ]
     .into_iter()
     .enumerate()
@@ -461,7 +464,13 @@ fn completion_triggers_on_space_in_declaration_headers_over_stdio() {
     }
     let messages = exchange(requests);
     let result = |id| &messages.iter().find(|message| message["id"] == id).unwrap()["result"];
-    for (id, label) in [(2, "component"), (3, "LineEdit"), (4, "LineEdit")] {
+    for (id, label) in [
+        (2, "component"),
+        (3, "LineEdit"),
+        (4, "LineEdit"),
+        (7, "TreeRow"),
+        (8, "Rectangle"),
+    ] {
         assert!(
             result(id)
                 .as_array()
@@ -474,11 +483,250 @@ fn completion_triggers_on_space_in_declaration_headers_over_stdio() {
     }
     assert_eq!(result(5), &json!([]));
     assert_eq!(result(6), &json!([]));
+    assert_eq!(result(7).as_array().unwrap().len(), 1);
+    assert_eq!(result(9), &json!([]));
     assert!(
         result(1)["capabilities"]["completionProvider"]["triggerCharacters"]
             .as_array()
             .unwrap()
             .contains(&json!(" "))
+    );
+}
+
+#[test]
+fn completion_prefers_values_of_the_expected_type() {
+    for source in [
+        "component App inherits Window { property <bool> ready; property <string> note; Button { enabled <- | } }",
+        "component App inherits Window { property <bool> ready; property <string> note; if | }",
+    ] {
+        let items = complete_at(source);
+        for label in ["ready", "true", "false"] {
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == label && item["sortText"] == format!("0:{label}")),
+                "{source}"
+            );
+        }
+        assert!(
+            !items.iter().any(|item| item["label"] == "note"),
+            "{source}"
+        );
+    }
+    let items = complete_at(
+        "component App inherits Window { property <string> note; Button { enabled <- no| } }",
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "note" && item["sortText"] == "2:note")
+    );
+
+    let items = complete_at("component App inherits Window { Slider { orientation <- | } }");
+    assert_eq!(items[0]["label"], "horizontal");
+    assert_eq!(items[1]["label"], "vertical");
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item["label"].as_str(), Some("true" | "false")))
+    );
+}
+
+#[test]
+fn completion_replaces_only_the_numeric_unit() {
+    for (source, digits, existing, unit) in [
+        (
+            "component App inherits Window { height <- 12| }",
+            "12",
+            "",
+            "px",
+        ),
+        (
+            "component App inherits Window { height: -12p|x; }",
+            "12",
+            "px",
+            "px",
+        ),
+        (
+            "component App inherits Window { opacity: 42|; }",
+            "42",
+            "",
+            "%",
+        ),
+        (
+            "component App inherits Window { animate width { duration: 200m| } }",
+            "200",
+            "m",
+            "ms",
+        ),
+    ] {
+        let start = source.find(digits).unwrap() + digits.len();
+        let end = start + existing.len();
+        let items = complete_at(source);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        assert_eq!(
+            items[0]["textEdit"],
+            json!({
+                "range": {"start":{"line":0,"character":start},"end":{"line":0,"character":end}},
+                "newText":unit,
+            }),
+            "{source}"
+        );
+    }
+    assert!(
+        !complete_at("component App inherits Window { width: 2px * 12| }")
+            .iter()
+            .any(|item| item["label"] == "px")
+    );
+}
+
+#[test]
+fn child_completion_obeys_view_parent_and_clause() {
+    for (marker, label) in [
+        (
+            "component App inherits Window { TreeView { for row[i] in rows: Tr| } }",
+            "TreeRow",
+        ),
+        (
+            "component App inherits Window { TableView { for row in rows: Tab| } }",
+            "TableRow",
+        ),
+        (
+            "component App inherits Window { StandardTableView { Tab| } }",
+            "TableColumn",
+        ),
+    ] {
+        let classes: Vec<_> = complete_at(marker)
+            .into_iter()
+            .filter(|item| item["kind"] == 7)
+            .collect();
+        assert_eq!(classes.len(), 1, "{marker}: {classes:?}");
+        assert_eq!(classes[0]["label"], label);
+    }
+    assert!(
+        complete_at("component App inherits Window { if true ? false : | }")
+            .iter()
+            .all(|item| item["label"] != "Rectangle")
+    );
+    assert!(
+        complete_at("component App inherits Window { for row in rows: Tr|")
+            .iter()
+            .all(|item| item["label"] != "TreeRow")
+    );
+}
+
+#[test]
+fn completion_snippets_preserve_existing_headers_and_work_with_abbreviations() {
+    let top = complete_at("export comp|");
+    let declarations = completion_response(json!(top), false, true);
+    let snippet = declarations
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == completion::SNIPPET)
+        .unwrap();
+    assert_eq!(snippet["insertTextFormat"], 2);
+    let expanded = snippet["textEdit"]["newText"]
+        .as_str()
+        .unwrap()
+        .replace("${1:Name}", "Demo")
+        .replace("${2:Window}", "Window")
+        .replace("$0", "");
+    assert!(xrack_parser::parse(&format!("export {expanded}")).is_ok());
+    assert!(
+        completion_response(declarations, false, false)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] != completion::SNIPPET)
+    );
+
+    let elements = complete_at("component App inherits Window { input := LE| }");
+    assert!(
+        elements
+            .iter()
+            .any(|item| item["label"] == "LineEdit" && item["filterText"] == "LE")
+    );
+    assert!(
+        elements
+            .iter()
+            .any(|item| item["kind"] == completion::SNIPPET
+                && item["textEdit"]["newText"] == "LineEdit {\n\t$0\n}")
+    );
+    assert!(
+        complete_at("component App inherits Window { input := Lin|eEdit { text: \"existing\"; } }")
+            .iter()
+            .all(|item| item["kind"] != completion::SNIPPET)
+    );
+    assert!(
+        complete_at("export comp|onent Demo inherits Window {}")
+            .iter()
+            .all(|item| item["kind"] != completion::SNIPPET)
+    );
+    assert!(
+        complete_at("component App inherits Window { Rectangle { h-str| } }")
+            .iter()
+            .any(|item| item["label"] == "horizontal-stretch" && item["filterText"] == "h-str")
+    );
+}
+
+#[test]
+fn import_path_completion_handles_directories_existing_quotes_and_unsaved_files() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path();
+    std::fs::create_dir(root_path.join("widgets")).unwrap();
+    std::fs::write(
+        root_path.join("widgets/card.xr"),
+        "export component Card inherits Rectangle {}",
+    )
+    .unwrap();
+    std::fs::write(root_path.join("widgets/card.txt"), "").unwrap();
+    let uri_converter =
+        completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty()).unwrap();
+    let app = uri_converter.uri(&root_path.join("app.xr")).unwrap();
+    let unsaved = uri_converter
+        .uri(&root_path.join("widgets/card-panel.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(
+        &app,
+        [(
+            &*unsaved,
+            "export component CardPanel inherits Rectangle {}",
+        )]
+        .into_iter(),
+    )
+    .unwrap();
+    let marker = "import { Card } from \"widgets/ca|rd.xr\";";
+    let items = complete_in(marker, Some(&workspace));
+    let start = marker.find("ca|").unwrap();
+    let file = items
+        .iter()
+        .find(|item| item["label"] == "card.xr")
+        .unwrap();
+    assert_eq!(
+        file["textEdit"],
+        json!({
+            "newText":"card.xr",
+            "range":{"start":{"line":0,"character":start},"end":{"line":0,"character":start + 7}},
+        })
+    );
+    assert!(items.iter().any(|item| item["label"] == "card-panel.xr"));
+    assert!(!items.iter().any(|item| item["label"] == "card.txt"));
+    let folder = complete_in("import { Card } from \"wi|get/card.xr\";", Some(&workspace));
+    assert_eq!(folder[0]["label"], "widgets/");
+    assert_eq!(folder[0]["textEdit"]["newText"], "widgets/");
+    let unclosed = complete_in("import { Card } from \"widgets/car|", Some(&workspace));
+    assert!(
+        unclosed
+            .iter()
+            .any(|item| item["textEdit"]["newText"] == "card.xr\"")
+    );
+    assert!(
+        complete_in(
+            "component App inherits Window { title <- \"widgets/ca|\"; }",
+            Some(&workspace)
+        )
+        .is_empty()
     );
 }
 
@@ -9890,10 +10138,10 @@ fn workspace_search_and_auto_import_use_indexed_exports_and_unsaved_names() {
         "import { App } from \"app.xr\"; export component CardCycle inherits App {}",
     )
     .unwrap();
-    let app = "// keep this comment\r\nexport component App inherits Window {\r\n  Car\r\n}";
-    let typed = "component Typed inherits Window { property <Card> value; }";
-    let typed_position = analysis::Source::new(typed).coordinates(typed.find("Card").unwrap() + 4);
-    let (line, character) = analysis::Source::new(app).coordinates(app.find("Car").unwrap() + 3);
+    let app = "// keep this comment\r\nexport component App inherits Window {\r\n  car\r\n}";
+    let typed = "component Typed inherits Window { property <card> value; }";
+    let typed_position = analysis::Source::new(typed).coordinates(typed.find("card").unwrap() + 4);
+    let (line, character) = analysis::Source::new(app).coordinates(app.find("car").unwrap() + 3);
     let open = |uri: &str, text: &str| json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}});
     let messages = exchange(vec![
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":workspace.uri(&root)}}),
@@ -9943,7 +10191,7 @@ fn workspace_search_and_auto_import_use_indexed_exports_and_unsaved_names() {
             "export component",
             &format!("{}export component", edit["newText"].as_str().unwrap()),
         )
-        .replace("Car\r\n", "CardView {}\r\n");
+        .replace("car\r\n", "CardView {}\r\n");
     let entry = xrack_parser::parse(&edited).unwrap();
     let buffers = BTreeMap::from([(widgets, "export component CardView inherits Rectangle {}")]);
     let document = xrack_ir::modules::resolve_document(

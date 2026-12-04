@@ -44,6 +44,7 @@ const FUNCTION: u32 = 3;
 const KEYWORD: u32 = 14;
 const PROPERTY: u32 = 10;
 const VARIABLE: u32 = 6;
+pub(crate) const SNIPPET: u32 = 15;
 const ENUM: u32 = 13;
 const ENUM_MEMBER: u32 = 20;
 const STRUCT: u32 = 22;
@@ -1051,26 +1052,70 @@ struct Items<'a> {
     member_body: bool,
     handler_snippet: bool,
     handler_id_edit: Option<Value>,
+    element_snippet: bool,
+    expected_value: Option<Type>,
 }
 
 impl<'a> Items<'a> {
     fn add(&mut self, label: &str, kind: u32, detail: &str) {
-        let matches = if kind == CLASS {
-            class_matches_prefix(label, self.prefix)
-        } else {
-            label.starts_with(self.prefix)
-        };
+        self.add_ranked(label, kind, detail, 1);
+    }
+
+    fn add_ranked(&mut self, label: &str, kind: u32, detail: &str, rank: u8) {
+        let direct = prefix_matches(label, self.prefix, matches!(kind, CLASS | STRUCT | ENUM));
+        let matches = direct || abbreviated_match(label, self.prefix, kind);
         if matches && self.seen.insert(label.into()) {
             let mut item = json!({
                 "label": label, "kind": kind, "detail": detail,
                 "textEdit": { "range": self.range, "newText": label },
             });
-            if self.member_body {
+            if !direct {
+                item["filterText"] = json!(self.prefix);
+                item["sortText"] = json!(format!("3:{label}"));
+            } else if self.expected_value.is_some() {
+                item["sortText"] = json!(format!("{rank}:{label}"));
+            } else if self.member_body {
                 let group = u8::from(!matches!(kind, PROPERTY | FUNCTION));
                 item["sortText"] = json!(format!("{group}:{label}"));
             }
             self.values.push(item);
         }
+    }
+
+    fn value(&mut self, label: &str, kind: u32, detail: &str, ty: Option<&Type>) {
+        let rank = self.value_rank(ty);
+        if rank == 2
+            && self.prefix.is_empty()
+            && self.expected_value.as_ref().is_some_and(|expected| {
+                *expected == Type::Bool || !expected.enum_variants().is_empty()
+            })
+        {
+            return;
+        }
+        self.add_ranked(label, kind, detail, rank);
+    }
+
+    fn value_rank(&self, ty: Option<&Type>) -> u8 {
+        match (self.expected_value.as_ref(), ty) {
+            (Some(expected), Some(actual)) if actual == expected => 0,
+            (Some(Type::Float), Some(Type::Int | Type::Percent))
+            | (Some(Type::Brush), Some(Type::Color)) => 1,
+            (Some(_), Some(_)) => 2,
+            _ => 1,
+        }
+    }
+
+    fn snippet(&mut self, trigger: &str, label: &str, replacement: &str, edits: Option<Value>) {
+        let mut item = json!({
+            "label": label, "kind": SNIPPET, "detail": "XRack snippet",
+            "filterText": trigger, "sortText": format!("2:{trigger}"),
+            "insertTextFormat": 2,
+            "textEdit": { "range": self.range, "newText": replacement },
+        });
+        if let Some(edits) = edits {
+            item["additionalTextEdits"] = edits;
+        }
+        self.values.push(item);
     }
 
     fn handler(
@@ -1165,7 +1210,7 @@ impl<'a> Items<'a> {
             },
             completion_type_name,
         );
-        self.add(&member.name, member.kind, &detail);
+        self.value(&member.name, member.kind, &detail, member.ty.as_ref());
     }
 
     fn words(&mut self, words: &'a str, kind: u32, detail: &str) {
@@ -1182,16 +1227,16 @@ impl<'a> Items<'a> {
         }
     }
 
-    fn elements(&mut self, index: &Index<'a>, allow_nonvisual: impl Fn(&str) -> bool) {
+    fn elements(&mut self, index: &Index<'a>, allowed: impl Fn(&str) -> bool) {
         let prefix = self.prefix;
         for kind in catalog::ELEMENTS.split_ascii_whitespace().filter(|kind| {
-            class_matches_prefix(kind, prefix)
+            (prefix_matches(kind, prefix, true) || abbreviated_match(kind, prefix, CLASS))
                 && is_builtin(kind)
                 && xrack_ir::semantic::control_part_parents(kind).is_empty()
                 && builtins::spatial_physics_parents(kind).is_empty()
                 && !builtins::ItemKind::from_name(kind)
                     .is_some_and(builtins::ItemKind::is_particle_system_member)
-                && (!nonvisual_element(kind) || allow_nonvisual(kind))
+                && allowed(kind)
         }) {
             self.add(kind, CLASS, "built-in element");
         }
@@ -1274,10 +1319,27 @@ impl<'a> Items<'a> {
     }
 }
 
-fn class_matches_prefix(label: &str, prefix: &str) -> bool {
+fn prefix_matches(label: &str, prefix: &str, ignore_case: bool) -> bool {
     label
         .get(..prefix.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        .is_some_and(|start| start == prefix || ignore_case && start.eq_ignore_ascii_case(prefix))
+}
+
+fn abbreviated_match(label: &str, prefix: &str, kind: u32) -> bool {
+    match kind {
+        CLASS if prefix.len() >= 2 && prefix.bytes().all(|b| b.is_ascii_uppercase()) => label
+            .bytes()
+            .filter(u8::is_ascii_uppercase)
+            .eq(prefix.bytes()),
+        PROPERTY | FIELD if prefix.contains('-') => {
+            label
+                .split('-')
+                .zip(prefix.split('-'))
+                .all(|(word, part)| !part.is_empty() && word.starts_with(part))
+                && label.split('-').count() >= prefix.split('-').count()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1586,6 +1648,11 @@ pub(crate) fn complete_with_imports(
         return vec![];
     };
     let tokens = editor_tokens::scan(text);
+    if let Some(path) = imports::module_import_at(&tokens, cursor) {
+        return workspace.map_or_else(Vec::new, |workspace| {
+            imports::module_import_paths(&source, path, cursor, workspace)
+        });
+    }
     if let Some(items) = loader_item_types(text, &source, &tokens, cursor) {
         return items;
     }
@@ -1693,6 +1760,8 @@ pub(crate) fn complete_with_imports(
         member_body: false,
         handler_snippet: false,
         handler_id_edit: None,
+        element_snippet: false,
+        expected_value: None,
     };
     let mut index = Index::build(&code, text.len(), Some((text, &tokens)));
     let scope = index.scope_at(cursor);
@@ -1776,12 +1845,12 @@ pub(crate) fn complete_with_imports(
         index.infer_handler_parameters(&code);
         index.infer_repeat_items(true);
     }
-    let head = &prior[prior
-        .iter()
-        .rposition(|t| matches!(t.text, "{" | "}" | ";"))
-        .map_or(0, |i| i + 1)..];
+    let head = statement_head(prior);
     let role = index.scopes[scope].role;
     let head = member_head(text, &tokens, head, start, role);
+    if let Some(unit) = numeric_unit(&source, &code, cursor, &index, scope) {
+        return vec![unit];
+    }
     items.member_body =
         head.is_empty() && matches!(role, Role::Component { .. } | Role::Element { .. });
     // A name edit in an existing handler should leave its parameters and body intact.
@@ -1877,8 +1946,44 @@ pub(crate) fn complete_with_imports(
             items.values.push(json!({
                 "label": label, "kind": kind, "detail": format!("Auto import from {path}"),
                 "textEdit": { "range": items.range, "newText": label },
+                "sortText": format!("1:{label}"),
                 "additionalTextEdits": [edit],
             }));
+        }
+    }
+    if !items.prefix.is_empty()
+        && code[code.partition_point(|token| token.range.start < end)..]
+            .first()
+            .is_none_or(|token| token.text == "}")
+    {
+        if scope == 0 && items.seen.contains("component") {
+            items.snippet(
+                "component",
+                "component … inherits …",
+                "component ${1:Name} inherits ${2:Window} {\n\t$0\n}",
+                None,
+            );
+        }
+        if items.element_snippet {
+            let elements: Vec<_> = items
+                .values
+                .iter()
+                .filter(|item| item["kind"] == CLASS)
+                .filter_map(|item| {
+                    Some((
+                        item["label"].as_str()?.to_owned(),
+                        item.get("additionalTextEdits").cloned(),
+                    ))
+                })
+                .collect();
+            for (element, edits) in elements {
+                items.snippet(
+                    &element,
+                    &format!("{element} {{ … }}"),
+                    &format!("{element} {{\n\t$0\n}}"),
+                    edits,
+                );
+            }
         }
     }
     if matches!(role, Role::Component { .. } | Role::Element { .. })
@@ -1895,6 +2000,11 @@ pub(crate) fn complete_with_imports(
                 item["additionalTextEdits"] = json!([edit]);
             }
         }
+    }
+    if items.expected_value.is_some() {
+        items
+            .values
+            .sort_by(|a, b| a["sortText"].as_str().cmp(&b["sortText"].as_str()));
     }
     items.values
 }
@@ -2124,6 +2234,112 @@ fn anchor_completion_allowed(index: &Index<'_>, scope: usize, property: &str) ->
     }
 }
 
+#[derive(Clone, Copy)]
+enum ViewClause {
+    Conditional,
+    Repeated,
+}
+
+fn view_clause(head: &[&Token<'_>]) -> Option<(usize, ViewClause)> {
+    let kind = match head.first()?.text {
+        "if" => ViewClause::Conditional,
+        "for" if head.iter().any(|token| token.text == "in") => ViewClause::Repeated,
+        _ => return None,
+    };
+    let (mut nested, mut ternary) = (0usize, 0usize);
+    for (i, token) in head.iter().enumerate().skip(1) {
+        match token.text {
+            "(" | "[" => nested += 1,
+            ")" | "]" => nested = nested.checked_sub(1)?,
+            "?" if nested == 0 => ternary += 1,
+            ":" if nested == 0 && ternary > 0 => ternary -= 1,
+            ":" if nested == 0 && i > 1 => return Some((i, kind)),
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn view_child_trigger(header: &str) -> bool {
+    if !header.ends_with(':') {
+        return false;
+    }
+    let tokens = editor_tokens::scan(header);
+    let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
+    let head = statement_head(&code);
+    view_clause(head).is_some_and(|(separator, _)| {
+        code.last()
+            .is_some_and(|last| last.range.end == header.len())
+            && separator + 1 == head.len()
+    })
+}
+
+pub(crate) fn import_path_trigger(text: &str, cursor: usize) -> bool {
+    imports::module_import_at(&editor_tokens::scan(text), cursor).is_some()
+}
+
+fn statement_head<'a, 't>(code: &'t [&'t Token<'a>]) -> &'t [&'t Token<'a>] {
+    &code[code
+        .iter()
+        .rposition(|token| matches!(token.text, "{" | "}" | ";"))
+        .map_or(0, |i| i + 1)..]
+}
+
+fn child_types<'a>(
+    index: &Index<'a>,
+    scope: usize,
+    items: &mut Items<'a>,
+    named: bool,
+    clause: Option<ViewClause>,
+) {
+    items.element_snippet = true;
+    let role = index.scopes[scope].role;
+    let parent = index.element(scope).map(|owner| index.scopes[owner].role);
+    let kind = match parent {
+        Some(Role::Component { base, .. } | Role::Element { kind: base, .. }) => base,
+        _ => "",
+    };
+    match (kind, clause) {
+        ("TreeView", Some(ViewClause::Repeated)) => {
+            items.add("TreeRow", CLASS, "TreeView row template")
+        }
+        ("TreeView", None) => items.add("EmptyState", CLASS, "TreeView empty state"),
+        ("TableView", Some(ViewClause::Repeated)) => {
+            items.add("TableRow", CLASS, "TableView row template")
+        }
+        ("TableView" | "StandardTableView", None) => {
+            items.add("TableColumn", CLASS, "table column")
+        }
+        ("TreeView" | "TableView" | "StandardTableView", _) => {}
+        ("RadioGroup", _) => items.add("RadioButton", CLASS, "RadioGroup option"),
+        _ => {
+            let static_named = named && clause.is_none();
+            let root =
+                static_named && matches!(role, Role::Component { base, .. } if base != "global");
+            // An imported base may inherit a Window.
+            let window = root && (!is_builtin(kind) || xrack_ir::semantic::is_window(kind));
+            if root {
+                items.add(
+                    "SoundEffect",
+                    CLASS,
+                    "nonvisual object · preloads a local WAV",
+                );
+            }
+            items.spatial_child_items(kind);
+            items.elements(index, |child| match child {
+                "TreeRow" | "TableRow" | "TableColumn" => false,
+                "Window" | "ApplicationWindow" if clause.is_some() => false,
+                "SecondaryWindow" => window,
+                "Action" => root || static_named && kind == "ActionGroup",
+                "Repeater3D" | "Loader3D" => {
+                    root || static_named && matches!(role, Role::Element { .. })
+                }
+                _ => !nonvisual_element(child) || root,
+            });
+        }
+    }
+}
+
 fn suggest<'a>(
     index: &Index<'a>,
     scope: usize,
@@ -2182,7 +2398,7 @@ fn suggest<'a>(
                     && name(id.text)
                     && inherits.text == "inherits" =>
             {
-                items.elements(index, |_| false);
+                items.elements(index, |kind| !nonvisual_element(kind));
             }
             [] => items.words(
                 if first == "export" {
@@ -2235,42 +2451,17 @@ fn suggest<'a>(
         qualified(index, scope, head, items, workspace);
         return;
     }
-    let full_width = matches!(role, Role::Component { .. } | Role::Element { .. })
-        && full_width_assignment(head).is_some();
-    if last == ":=" || full_width || (matches!(first, "if" | "for") && last == ":") {
-        if radio_group {
-            items.add("RadioButton", CLASS, "RadioGroup option");
-            return;
-        }
-        let named =
-            matches!(head, [id, assign] if name(id.text) && assign.text == ":=") || full_width;
-        let root = named && matches!(role, Role::Component { base, .. } if base != "global");
-        if root {
-            items.add(
-                "SoundEffect",
-                CLASS,
-                "nonvisual object · preloads a local WAV",
-            );
-        }
-        // An imported base can itself inherit a Window.
-        let window = matches!(role, Role::Component { base, .. }
-            if !is_builtin(base) || xrack_ir::semantic::is_window(base));
-        let action_group = matches!(
-            role,
-            Role::Element {
-                kind: "ActionGroup",
-                ..
-            }
-        );
-        if let Role::Element { kind, .. } | Role::Component { base: kind, .. } = role {
-            items.spatial_child_items(kind);
-        }
-        items.elements(index, |kind| match kind {
-            "SecondaryWindow" => root && window,
-            "Action" => root || named && action_group,
-            "Repeater3D" | "Loader3D" => root || named && matches!(role, Role::Element { .. }),
-            _ => root,
-        });
+    let view = matches!(
+        role,
+        Role::Component { .. } | Role::Element { .. } | Role::ViewBlock
+    );
+    let clause = view.then(|| view_clause(head)).flatten();
+    let child_head = clause.map_or(head, |(separator, _)| &head[separator + 1..]);
+    let full_width = view && full_width_assignment(head).is_some();
+    if view && (last == ":=" || full_width || clause.is_some() && child_head.is_empty()) {
+        let named = matches!(child_head, [id, assign] if name(id.text) && assign.text == ":=")
+            || full_width;
+        child_types(index, scope, items, named, clause.map(|(_, kind)| kind));
         return;
     }
     if last == "->"
@@ -2388,23 +2579,27 @@ fn suggest<'a>(
             .iter()
             .any(|t| matches!(t.text, ":" | "<-" | "<->" | "=" | "+=" | "-="));
     if expression {
+        items.expected_value = expected_value_type(index, scope, head);
         if in_handler && head.is_empty() {
             items.words("if for let", KEYWORD, "XRack statement");
         }
         items.add("match", KEYWORD, "exhaustive enum expression");
         if let Some((ty, _)) = index.combo_option_data(scope) {
-            let detail =
-                ty.map_or_else(|| "ComboBox model item".into(), |ty| ty.name().into_owned());
-            items.add("option-data", VARIABLE, &detail);
+            let detail = ty
+                .as_ref()
+                .map_or_else(|| "ComboBox model item".into(), completion_type_name);
+            items.value("option-data", VARIABLE, &detail, ty.as_ref());
         }
         if let Some(inputs) = index.template_inputs(scope) {
             for (name, ty) in inputs {
-                items.add(name, VARIABLE, &ty.name());
+                items.add_ranked(name, VARIABLE, &ty.name(), items.value_rank(Some(&ty)));
             }
         }
-        if let Some(ty) = expected_type(index, scope, head, kind) {
+        if let Some(ty) =
+            expected_type(index, scope, head, kind).or_else(|| items.expected_value.clone())
+        {
             for &variant in ty.enum_variants() {
-                items.add(variant, ENUM_MEMBER, &ty.name());
+                items.value(variant, ENUM_MEMBER, &ty.name(), Some(&ty));
             }
         }
         for ancestor in index.ancestors(scope) {
@@ -2421,7 +2616,17 @@ fn suggest<'a>(
                 }
             }
         }
-        items.words("root self true false", KEYWORD, "XRack expression");
+        items.words("root self", KEYWORD, "XRack expression");
+        if items
+            .expected_value
+            .as_ref()
+            .is_none_or(|ty| *ty == Type::Bool)
+            || !items.prefix.is_empty()
+        {
+            for value in ["true", "false"] {
+                items.value(value, KEYWORD, "bool", Some(&Type::Bool));
+            }
+        }
         items.special_forms();
         for scope in &index.scopes {
             if let Role::Component {
@@ -2454,7 +2659,7 @@ fn suggest<'a>(
         return;
     }
     if matches!(role, Role::ViewBlock) {
-        items.elements(index, |_| false);
+        child_types(index, scope, items, false, None);
         items.words("if for match", KEYWORD, "XRack view");
         return;
     }
@@ -2477,7 +2682,9 @@ fn suggest<'a>(
                     )
                 });
         let prefix = items.prefix;
-        for property in catalog::property_names().filter(|property| property.starts_with(prefix)) {
+        for property in catalog::property_names().filter(|property| {
+            property.starts_with(prefix) || abbreviated_match(property, prefix, PROPERTY)
+        }) {
             if !anchor_completion_allowed(index, scope, property)
                 || property == "parent-node"
                     && !mesh_attachment_allowed
@@ -2643,7 +2850,7 @@ fn suggest<'a>(
             }
             if instance {
                 items.add("states", KEYWORD, "conditional component inputs and layout");
-                items.elements(index, |_| false);
+                items.elements(index, |kind| !nonvisual_element(kind));
                 return;
             }
             for part in catalog::ELEMENTS.split_ascii_whitespace() {
@@ -2752,8 +2959,7 @@ fn suggest<'a>(
             if radio_group {
                 items.add("RadioButton", CLASS, "RadioGroup option");
             } else {
-                items.spatial_child_items(kind);
-                items.elements(index, |_| false);
+                child_types(index, scope, items, false, None);
             }
             items.words(
                 "property callback pure in out in-out private if for animate states",
@@ -2769,7 +2975,11 @@ fn expected_type(index: &Index<'_>, scope: usize, head: &[&Token<'_>], kind: &st
         && keyword.text == "let"
         && colon.text == ":"
     {
-        return read_type(ty);
+        let end = ty
+            .iter()
+            .position(|token| token.text == "=")
+            .unwrap_or(ty.len());
+        return read_type(&ty[..end]);
     }
     if let Some(start) = head.iter().position(|t| t.text == "property") {
         return property_type(&head[start + 1..]).map(|(ty, _)| ty);
@@ -2787,6 +2997,92 @@ fn expected_type(index: &Index<'_>, scope: usize, head: &[&Token<'_>], kind: &st
         .flatten()
         .or_else(|| builtin_property(kind, name))
         .or_else(|| members.into_iter().find(|m| m.name == name)?.ty.clone())
+}
+
+fn expected_value_type(index: &Index<'_>, scope: usize, head: &[&Token<'_>]) -> Option<Type> {
+    if matches!(head, [keyword] if keyword.text == "if") {
+        return Some(Type::Bool);
+    }
+    if !head
+        .last()
+        .is_some_and(|token| matches!(token.text, ":" | "<-" | "="))
+    {
+        return None;
+    }
+    let kind = match index.scopes[scope].role {
+        Role::Component { base, .. } | Role::Element { kind: base, .. } => base,
+        _ => "",
+    };
+    expected_type(index, scope, head, kind)
+}
+
+fn numeric_unit(
+    source: &Source<'_>,
+    code: &[&Token<'_>],
+    cursor: usize,
+    index: &Index<'_>,
+    scope: usize,
+) -> Option<Value> {
+    let i = code.partition_point(|token| token.range.end < cursor);
+    let token = code.get(i).filter(|token| token.range.start < cursor)?;
+    let (number_index, number) = if name(token.text) {
+        let previous = i.checked_sub(1)?;
+        let number = code
+            .get(previous)
+            .filter(|number| number.range.end == token.range.start)?;
+        (previous, *number)
+    } else {
+        (i, *token)
+    };
+    if !number.text.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
+    let digits = ["px", "ms", "deg", "%"]
+        .iter()
+        .find_map(|unit| number.text.strip_suffix(unit))
+        .unwrap_or(number.text);
+    digits.parse::<f64>().ok()?;
+    let start = number.range.start + digits.len();
+    let following = code
+        .get(number_index + 1)
+        .filter(|token| name(token.text) && token.range.start == number.range.end);
+    let end = following.map_or(number.range.end, |token| token.range.end);
+    if cursor < start || cursor > end {
+        return None;
+    }
+    let prior = &code[..number_index];
+    let prior = if prior
+        .last()
+        .is_some_and(|token| matches!(token.text, "-" | "+"))
+    {
+        &prior[..prior.len() - 1]
+    } else {
+        prior
+    };
+    let head = statement_head(prior);
+    let unit = if matches!(index.scopes[scope].role, Role::Animation)
+        && matches!(head, [field, colon] if matches!(field.text, "duration" | "delay") && colon.text == ":")
+    {
+        "ms"
+    } else {
+        match expected_value_type(index, scope, head)? {
+            Type::Length => "px",
+            Type::Float | Type::Percent => "%",
+            _ => return None,
+        }
+    };
+    let typed = if cursor <= number.range.end {
+        &number.text[digits.len()..cursor - number.range.start]
+    } else {
+        let token = following?;
+        &token.text[..cursor - token.range.start]
+    };
+    (typed != unit && unit.starts_with(typed)).then(|| {
+        json!({
+            "label": unit, "kind": KEYWORD, "detail": "numeric unit",
+            "textEdit": { "range": source.range(start, end), "newText": unit },
+        })
+    })
 }
 
 fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &mut Items<'_>) {

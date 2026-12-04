@@ -141,7 +141,7 @@ pub(crate) struct Index {
     parsed_sources: BTreeSet<PathBuf>,
     file_uris: BTreeMap<PathBuf, String>,
     files: BTreeMap<String, IndexedFile>,
-    exports: BTreeMap<String, BTreeSet<(PathBuf, u32)>>,
+    exports: BTreeMap<String, BTreeSet<(String, PathBuf, u32)>>,
     references: HashMap<Declaration, BTreeMap<String, Vec<usize>>>,
     #[cfg(test)]
     updates: BTreeMap<String, usize>,
@@ -666,19 +666,20 @@ impl Index {
         for (name, kind, _, exported) in module.symbols() {
             if exported {
                 self.exports
-                    .entry(name.to_owned())
+                    .entry(name.to_ascii_lowercase())
                     .or_default()
-                    .insert((path.to_owned(), kind));
+                    .insert((name.to_owned(), path.to_owned(), kind));
             }
         }
     }
 
     fn remove_exports(&mut self, path: &Path, module: &Module) {
         for (name, kind, _, exported) in module.symbols() {
-            if exported && let Some(exports) = self.exports.get_mut(name) {
-                exports.remove(&(path.to_owned(), kind));
+            let folded = name.to_ascii_lowercase();
+            if exported && let Some(exports) = self.exports.get_mut(&folded) {
+                exports.remove(&(name.to_owned(), path.to_owned(), kind));
                 if exports.is_empty() {
-                    self.exports.remove(name);
+                    self.exports.remove(&folded);
                 }
             }
         }
@@ -1011,13 +1012,14 @@ impl Index {
                 }
             }
         }
+        let folded = prefix.to_ascii_lowercase();
         self.exports
-            .range(prefix.to_owned()..)
-            .take_while(|(name, _)| !cancellation.cancelled() && name.starts_with(prefix))
-            .flat_map(|(name, exports)| {
+            .range(folded.clone()..)
+            .take_while(|(name, _)| !cancellation.cancelled() && name.starts_with(&folded))
+            .flat_map(|(_, exports)| {
                 exports.iter().filter_map({
                     let blocked = &blocked;
-                    move |(path, symbol_kind)| {
+                    move |(name, path, symbol_kind)| {
                         if *symbol_kind != kind || blocked.contains(path.as_path()) {
                             return None;
                         }
