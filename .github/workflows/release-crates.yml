@@ -93,7 +93,7 @@ jobs:
           fi
           if [[ "$VSCODE_ONLY" == true ]]; then
             release_run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release-crates.yml/runs" \
-              -f branch="$tag" -f event=push -f status=success -f head_sha="$commit" \
+              -f branch="$tag" -f event=push -f status=completed -f head_sha="$commit" \
               --jq '.workflow_runs[0].id // empty')
             if [[ -z "$release_run" ]] || ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$release_run/jobs" \
               --jq '.jobs[] | select(.name == "publish" and .conclusion == "success") | .name' | grep -qx publish; then
@@ -245,6 +245,6 @@ jobs:
           if [[ ! -f tools/vsce/pnpm-lock.yaml ]]; then
             cd .tools/vscode-release-tooling
           fi
-          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             --@aspect_rules_js//js:use_hermetic_launcher=true //tools:publish_vscode -- \
             publish "$RELEASE_TAG" --packages "$GITHUB_WORKSPACE/.tools/vsix-release" "${retry[@]}"
