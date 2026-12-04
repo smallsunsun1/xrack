@@ -488,6 +488,11 @@ impl ItemTextures {
         &self.capture_changes
     }
 
+    pub(crate) fn has_item_capture(&self, node: &Node) -> bool {
+        node.scene_texture_source()
+            .is_some_and(|name| self.current.contains_key(name))
+    }
+
     pub(crate) fn viewport_output(&self, node: &Node, path: &[usize]) -> Option<wgpu::Texture> {
         let output = self.viewports.get(node.scene_texture_source()?)?;
         (output.path == path).then(|| output.output.texture.clone())
@@ -695,10 +700,16 @@ fn collect_canvas_references<'a>(node: &'a Node, references: &mut TextureReferen
     }
 }
 
-fn collect_pending_canvas_drawings(node: &Node, layout: &LayoutNode, drawings: &mut Vec<Node>) {
+fn collect_pending_canvas_drawings(
+    node: &Node,
+    layout: &LayoutNode,
+    parent_visible: bool,
+    drawings: &mut Vec<Node>,
+) {
     if !node.contains_scene_feature(SceneFeature::WindowEffects) {
         return;
     }
+    let visible = parent_visible && layout.visible && !node.scene_texture_only();
     if let Some(registrations) = node.window_registrations()
         && let Some(canvas) = &registrations.canvas
     {
@@ -706,7 +717,7 @@ fn collect_pending_canvas_drawings(node: &Node, layout: &LayoutNode, drawings: &
             drawings.extend(canvas.drawing().cloned());
             drawings.extend(canvas.sources().iter().cloned());
         }
-        if !layout.visible
+        if !visible
             && canvas.pending_paint()
             && node.contains_scene_feature(SceneFeature::SceneImageTexture)
         {
@@ -714,7 +725,7 @@ fn collect_pending_canvas_drawings(node: &Node, layout: &LayoutNode, drawings: &
         }
     }
     for (_, child, placed) in layout.children_in_paint_order(node) {
-        collect_pending_canvas_drawings(child, placed, drawings);
+        collect_pending_canvas_drawings(child, placed, visible, drawings);
     }
 }
 
@@ -1084,7 +1095,7 @@ impl Renderer {
             }
         } else if root.contains_scene_feature(SceneTextureSource) || native::has_providers() {
             collect_visible_references(root, layout, &mut wanted, augment_slots);
-            collect_pending_canvas_drawings(root, layout, &mut pending_drawings);
+            collect_pending_canvas_drawings(root, layout, true, &mut pending_drawings);
             for drawing in &pending_drawings {
                 collect_canvas_references(drawing, &mut wanted);
             }
@@ -1430,15 +1441,21 @@ impl Renderer {
                     old
                 }
                 old => {
+                    let local_canvas = (xrack_runtime::canvas_drawing_start(node).is_some()
+                        && !node.scene_texture_only())
+                    .then(|| self.layout_canvas_texture(node, layout));
+                    let (drawing, placed) = local_canvas
+                        .as_ref()
+                        .map_or((node, layout), |(node, layout)| (node, layout));
                     let Some(texture) = self.capture_scene_item(
-                        xrack_layout::canvas_viewport_bounds(node, layout.bounds)
-                            .unwrap_or(layout.bounds),
+                        xrack_layout::canvas_viewport_bounds(drawing, placed.bounds)
+                            .unwrap_or(placed.bounds),
                         frame.scale,
                         old.as_ref()
                             .filter(|capture| !capture.image.is_pinned())
                             .map(|capture| &capture.texture),
                         |renderer| {
-                            renderer.paint_subtree(node, layout, &mut path, source_frame, false)
+                            renderer.paint_subtree(drawing, placed, &mut path, source_frame, false)
                         },
                     )?
                     else {

@@ -47,11 +47,17 @@ fn read_canvas_source(
         },
         _ => None,
     };
+    let follows_layout = |name| {
+        matches!(row.field("layout-axes"), Some(Value::Record(axes))
+            if matches!(axes.field(name), Some(Value::Bool(true))))
+    };
     Some(xrack_runtime::CanvasSnapshotSource {
         name: name.clone(),
         width: length("width")?,
         height: length("height")?,
         item_bounds,
+        viewport_follows_layout: ["viewport-width", "viewport-height"].map(follows_layout),
+        content_follows_layout: ["content-width", "content-height"].map(follows_layout),
         resource_directory: match row.field("resource-directory") {
             Some(Value::String(value)) => value.clone(),
             _ => String::new(),
@@ -9612,6 +9618,10 @@ fn geometry_function(
         (CanvasFrameHandle, []) => xrack_runtime::canvas_next_frame_handle().into(),
         (CanvasFrameTimestamp, []) => xrack_runtime::canvas_frame_timestamp_millis().into(),
         (CanvasFrameCutoff, []) => xrack_runtime::canvas_frame_delivery_cutoff().into(),
+        (CanvasSourceItemSize, [Value::Record(source)]) => read_canvas_source(source)
+            .map(xrack_runtime::canvas_snapshot_source_item_size)
+            .unwrap_or_default()
+            .into(),
         (CanvasPinSource, [Value::Record(source)]) => read_canvas_source(source)
             .is_some_and(xrack_runtime::canvas_pin_source_viewport)
             .into(),

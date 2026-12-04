@@ -919,7 +919,7 @@ Canvas 可以直接包含普通子组件，例如接收点击的 `TouchArea`。�
 
 `Canvas2D.image(source, x, y, width, height)` 把 `image` 值绘制到目标区域，`image-region` 按源像素裁剪，`image-sampling` 选择图像采样。用 `transformed`、`with-opacity` 和 `clipped` 为命令设置仿射变换、透明度和画布局部矩形裁剪。边框圆角和背景可通过 `canvas-border-radius`、`canvas-background` 设置。
 
-在一个 Canvas 上声明 `output-texture: "preview"`，在另一个 Canvas 用 `Canvas2D.texture("preview", x, y, width, height)` 可以实时绘制它的 GPU 纹理。纹理按源 Canvas 的视口大小生成，源组件的裁剪范围外为透明。同步读回和导出使用 `snapshot-sources` 时，也会应用场景中对应源组件的裁剪。依赖实时纹理的瓦片在窗口的共享渲染阶段更新，其他瓦片可继续在后台绘制和复用。`Canvas2D.image-data(pixels, x, y, width, height)` 使用 `request-image-data` 返回的快照作为图片，可进行裁剪、缩放、变换和混合。
+在一个 Canvas 上声明 `output-texture: "preview"`，在另一个 Canvas 用 `Canvas2D.texture("preview", x, y, width, height)` 可以实时绘制它的 GPU 纹理。纹理使用源 Canvas 的本地视口，源组件自身的裁剪范围外为透明。父容器和窗口边界的裁剪作用于窗口中的绘制。同步读回和导出使用 `snapshot-sources` 时，也会应用场景中对应源组件的裁剪。依赖实时纹理的瓦片在窗口的共享渲染阶段更新，其他瓦片可继续在后台绘制和复用。`Canvas2D.image-data(pixels, x, y, width, height)` 使用 `request-image-data` 返回的快照作为图片，可进行裁剪、缩放、变换和混合。
 
 在回调里，可用 `save()`、`restore()` 管理当前状态。平移、旋转、缩放、透明度和裁剪会应用到后续的 `draw()`，并随该命令存入列表。`clip-rect` 和 `clip-path` 使用固定的画布坐标。`clip-local-rect` 和 `clip-local-path` 在设置裁剪时应用当前变换，之后的变换只影响后续绘图。旋转矩形保留四条边。多次裁剪取交集。声明式列表和 `replace(commands)` 使用命令自身的样式。用 `reset-state()` 重置状态栈。
 
@@ -943,7 +943,7 @@ Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺�
 
 `request-animation-frame(tag)` 返回进程内唯一的句柄，动画回调通过 `animation-frame(handle, tag, elapsed-seconds, delta-seconds)` 交付。隐藏期间保留待执行的请求。`cancel-animation-frame(handle)` 可以取消当前 Canvas 队列中的回调。已经进入当前批次的回调按原顺序执行。只读的 `animation-timestamp-millis` 是当前批次开始时距 Unix 纪元的毫秒数。同批次的回调读到相同时间戳，首次交付前值为 0。
 
-动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。绘制或动画回调中新登记的动画回调在后续帧执行，跨 Canvas 登记也遵循这一规则。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。视口因缩放倍率、圆角或继承的字体设置重新绘制时，也会在提交后触发通知。Canvas 隐藏、完全透明或完全被裁出窗口时，绘制回调提交的内容会在离屏 GPU 栅格化完成后触发 `painted()`。等待期间如果组件尺寸、视口尺寸、设备缩放倍率、文字设置或采样的实时纹理版本变化，通知会等到按当前输入完成离屏绘制后再交付。
+动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。绘制或动画回调中新登记的动画回调在后续帧执行，跨 Canvas 登记也遵循这一规则。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。视口因缩放倍率、圆角或继承的字体设置重新绘制时，也会在提交后触发通知。Canvas 隐藏、完全透明或完全被裁出窗口时，绘制回调提交的内容会在离屏 GPU 栅格化完成后触发 `painted()`。裁剪判断会考虑旋转后的区域和多层圆角留下的共同区域。等待期间如果组件尺寸、视口尺寸、设备缩放倍率、文字设置或采样的实时纹理版本变化，通知会等到按当前输入完成离屏绘制后再交付。
 
 #### 持续绘图样式
 
@@ -994,10 +994,10 @@ drawing.fill-path(#ff0000, false);
 - `Canvas2D.with-blend(command, CanvasBlend::Multiply)` 为单条命令设置混合模式。`set-blend()` 设置后续 `draw()` 的默认模式，由 `save()` 和 `restore()` 一起保存和恢复。混合发生在 Canvas 自己的透明图层。`Copy`、`SourceIn`、`SourceOut`、`DestinationIn` 和 `DestinationAtop` 按图形覆盖区域合成，阴影在自己的绘制区域合成。抗锯齿边缘按覆盖率保留底色。常见纯色绘制直接使用 GPU 混合。复杂画刷使用局部纹理分别保存图形覆盖率和源颜色，并在需要时采样绘制前的目标。`clear-rect()` 把指定区域擦成透明，受当前变换和裁剪影响。矩形的负宽高从给定起点向左或向上延伸，可直接用于反向拖拽。
 - `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。 模糊阴影先与画布合成，前景再使用更新后的底色。裁剪约束模糊后的阴影范围。
 - `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。 如果在 `CanvasCommand` 记录里直接引用虚线列表或裁剪路径列表，编辑该列表会更新对应画面和瓦片。`Canvas2D.dashed(...)` 和 `Canvas2D.dashed-lengths(...)` 使用调用时的列表内容。
-- 渲染缓存放不下整张视口位图时，Canvas 会保留上次绘制采样的源纹理版本和当时的文字排版。保留的画面沿用原视口的裁剪范围，并按当前视口的宽高缩放。显式视口大于组件时，保留画面中的组件裁剪边界也随画面一起缩放。Canvas 的普通子控件使用当前的圆角裁剪。
-- `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出使用这个尺寸，落在 Canvas 自身裁剪范围外的像素为透明。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
-- 空视口暂停 `painted()` 通知，恢复非空尺寸并完成绘制后重新交付通知。按内容坐标进行的读回仍可以读取当前命令。
-- `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
+- 渲染缓存放不下整张视口位图时，Canvas 会保留上次绘制采样的源纹理版本和当时的文字排版。保留的画面沿用原视口的裁剪范围，包括组件当时的边框内侧和圆角，并按当前视口的宽高缩放。显式视口大于组件时，保留画面中的组件裁剪边界也随画面一起缩放。Canvas 的普通子控件使用当前的边框内侧和圆角裁剪。
+- `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出使用这个尺寸，落在 Canvas 自身裁剪范围外的像素为透明。锚点或父布局改变组件尺寸时，裁剪以实际布局尺寸为准。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
+- `painted()` 以提交时的实际组件和视口尺寸判断画面变化。空视口暂停通知，恢复非空尺寸并完成绘制后重新交付。按内容坐标进行的读回仍可以读取当前命令。
+- `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。两个接口以传入场景的实际布局解析视口，组件尚未收到布局回写时也可读取。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
 - `Canvas2D.text-style` 为文字命令设置字族、字重、斜体、对齐和基线。`CanvasTextBaseline::Hanging` 沿用 Qt Quick 的顶部定位。`outlined-text` 添加描边。Rust 宿主可通过 `Renderer::measure_canvas_text` 使用窗口字体测量文字宽度。`set-opacity()` 接受 0 到 1，越界值保留当前绘图状态。
 - `Canvas2D.image-region(command, x, y, width, height)` 使用可带小数的源像素坐标。部分越界时，画布只绘制落在源图像内的部分，目标中的位置和缩放比例保持一致。空或无效的源矩形不绘制。像素替换接口 `replace-image-region` 使用整数像素。
 
@@ -1015,13 +1015,13 @@ drawing.fill-path(#ff0000, false);
 - 可在回调中调用 `Canvas2D.create-linear-gradient`、`create-radial-gradient` 或 `create-conic-gradient` 创建渐变，锥形角用度表示。用 `Canvas2D.add-color-stop(gradient, offset, color)` 将停靠点加入新的绘制值。位置范围是 0 到 1，重复位置替换颜色，越界位置保留已有渐变。空渐变从黑到白，单个停靠点绘制为该颜色。画布坐标的渐变按预乘 Alpha 插值，完全透明的停靠点仅影响透明度。把更新后的值传给 `set-fill-paint` 或 `set-stroke-paint`，即可应用于后续绘制。
 - `Canvas2D.linear-paint` 接收线性渐变的起止点，`radial-paint` 接收两个圆，`conic-paint` 与 `pattern-paint` 分别构造锥形渐变和图案。用 `with-fill-paint` 和 `with-stroke-paint` 将画刷应用到形状或文字的填充与描边。不同图元可共享同一组坐标和颜色停靠点。
 - `create-image-data(width, height)` 创建透明 RGBA 像素，宽高可以使用小数并四舍五入。`create-image-data-like(data)` 按已有数据的宽高创建一块新的透明图像。在回调里可用 `create-image-data-from-image(image)` 读取图像首帧，或用 `create-image-data-from-url(source)` 读取该 Canvas 已加载的图像。可用 `TextureData2D.rgba-bytes(data)` 获取可编辑的行优先字节模型，再用 `TextureData2D.rgba8` 生成更新后的快照。编辑模型与图像快照共享紧凑的 RGBA8 存储。首次改动时，如果快照仍引用这块内存，模型会复制字节，保留已有快照的内容。把模型重新交给 `TextureData2D.rgba8` 时，新快照直接共享当前字节。
-- 窗口回调可以用 `get-image-data(x, y, width, height)` 同步读取当前视口的设备像素，包括本次回调刚提交的绘制。原点是视口左上角。设备倍率为 2 时，1 个逻辑像素对应 2 个设备像素。四个参数接受小数。起点先四舍五入，宽高再按起点偏移调整后取整。视口范围外返回透明像素，结果为直通 RGBA。两个正尺寸都取整为 0 时读取整个设备像素视口。
-- 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
+- 窗口回调可以用 `get-image-data(x, y, width, height)` 同步读取当前视口的设备像素，包括本次回调刚提交的绘制。原点是视口左上角。设备倍率为 2 时，1 个逻辑像素对应 2 个设备像素。四个参数接受小数。起点先四舍五入，宽高再按起点偏移调整后取整。视口范围外返回透明像素，结果为直通 RGBA。两个正尺寸都取整为 0 时读取整个设备像素视口。布局回写和历史画面都会保留视口的逻辑尺寸精度，再换算为设备像素。
+- 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。同步读回和异步内容裁剪都支持超出 32 位范围的坐标。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
 - 同一次同步读回或同步导出跨越多个瓦片时，所有瓦片都使用第一块采样到的源纹理版本。
 - 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
 - `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本、布局方向、字体缩放和系统粗体设置。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
-- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。异步请求也会保存这些源当时的组件尺寸和圆角裁剪。源的视口完全越界时，异步请求保留提交时可用的上一次绘制。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
-- `source.snapshot-source` 会填入 `item-bounds`。手写 `CanvasSnapshotSource` 时可以省略这个字段，此时以记录的视口尺寸作为组件边界。
+- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。异步请求提交时也会保存这些源在当前场景中的布局尺寸和圆角裁剪，即使布局还没有回写给组件。找不到场景中的源时，使用快照记录中的尺寸。源的视口完全越界时，异步请求保留提交时可用的上一次绘制。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
+- `source.snapshot-source` 会填入 `item-bounds` 和 `layout-axes`。`item-bounds` 保存组件尺寸和裁剪设置，`layout-axes` 标记哪些视口或内容尺寸跟随布局。同步读回、导出和纹理采样会按实际布局解析这些轴。手写记录可以省略两者，此时视口尺寸也作为组件边界。
 - `compact(tag)` 把当前绘图历史合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。虚拟画布只压缩第一条由视口管理的临时绘制之前的连续历史，后续命令保留原有顺序，临时绘制随视口滚动清理。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
 - `export-png(tag, x, y, width, height)` 通过 `png-ready(tag, data-url, error)` 返回 PNG 数据 URL。`save-png(tag, path, x, y, width, height)` 写入指定文件，并通过 `png-saved(tag, error)` 返回结果。
 - 在窗口的绘制或交互回调里，`text-width(text)` 立即返回当前字体的文字宽度，四舍五入到整逻辑像素。需要小数宽度时，可在回调里调用 `CanvasText.width(text, font)`。`text(text, x, y)` 将字形轮廓追加到当前路径，位置以左侧字母基线为原点。追加后可立即填充、描边、裁剪或命中测试。这两项使用窗口内嵌字体、系统字体和文字缩放，由 CPU 完成。
@@ -1083,11 +1083,11 @@ drawing.draw-image(Canvas2D.image-at(drawing.image-from-url("sprite.png"), 8px, 
 
 `save-image(tag, path, x, y, width, height)` 根据文件后缀编码，并通过 `image-saved(tag, error)` 返回结果。`export-image(tag, mime-type, x, y, width, height)` 通过 `image-exported(tag, data-url, error)` 返回数据 URL。两者支持 PNG、JPEG、WebP、BMP、GIF、TIFF、ICO、PPM、PBM、PGM、XBM、WBMP 和 XPM。PBM、PGM、PPM 的数据 URL 分别使用 `image/x-portable-bitmap`、`image/x-portable-graymap`、`image/x-portable-pixmap`。XBM、WBMP、XPM 分别使用 `image/x-xbitmap`、`image/vnd.wap.wbmp`、`image/xpm`。 ICNS 文件使用 PNG 图标块，也支持 `image/x-icns` 数据 URL。非方形或非标准尺寸会按较短边选择图标尺寸。JP2 容器和 J2K 裸码流均使用无损编码。JP2 对应 `image/jp2`，J2K 对应 `image/j2c`，保存裸码流可用 `.j2k`、`.j2c` 或 `.jpc` 后缀。保存到 `.cur` 沿用 Qt 的行为，写出 ICO 格式的图标。Apple 宿主还可通过系统 Image I/O 保存 HEIC，异步数据 URL 对应 `image/heic`。HEIC 的可写尺寸取决于系统编码器。PBM、XBM 和 WBMP 输出经误差扩散的单色位图，PGM 输出 16 位灰度。JPEG 和 PPM 输出 RGB。XPM 保留全透明像素，半透明像素按预乘 Alpha 的颜色输出为不透明像素。区域使用画布内容坐标，可导出当前视口之外的内容。
 
-`save-image` 和 `export-image` 使用窗口的设备像素倍率。`save-image-scaled` 和 `export-image-scaled` 在区域参数之后接收显式 `scale`。输出宽高按倍率计算，保留实际的整像素尺寸，并将不足一像素的部分向上取整。用 `save-image-sized` 和 `export-image-sized` 可以分别指定输出宽高，例如把同一逻辑区域导出为 `600 × 300` 像素。取景坐标和范围仍按画布内容定义。GPU 读回分帧等待，原生宿主在后台编码文件或 data URL。同步和异步导出都支持分块渲染后编码为单张图片。例如，`20000 × 8` 可以保存为一个 PNG。分块时沿用同一源区域和输出倍率，单张图片遵循像素数据缓冲的容量限制。
+`save-image` 和 `export-image` 使用窗口的设备像素倍率。`save-image-scaled` 和 `export-image-scaled` 在区域参数之后接收显式 `scale`。输出宽高按倍率计算，保留实际的整像素尺寸，并将不足一像素的部分向上取整。用 `save-image-sized` 和 `export-image-sized` 可以分别指定输出宽高，例如把同一逻辑区域导出为 `600 × 300` 像素。取景坐标和范围按画布内容定义，缩放覆盖完整的取景区域。GPU 读回分帧等待，原生宿主在后台编码文件或 data URL。同步和异步导出都支持分块渲染后编码为单张图片。例如，`20000 × 8` 可以保存为一个 PNG。分块时沿用同一源区域和输出倍率，单张图片遵循像素数据缓冲的容量限制。
 
 在窗口回调里，`to-data-url(mime-type)` 立即返回编码结果，`""` 使用 PNG。支持 PNG、BMP、JPEG、PPM（`image/x-portable-pixmap`）、TIFF 和 XPM，失败时返回 `data:,`。原生窗口的 `save-to-file(path)` 按后缀编码并写入文件，成功返回 `true`。同步与异步保存的相对文件路径都使用 Canvas 的资源目录。浏览器可用 `to-data-url`，`save-to-file` 返回 `false`。
 
-`to-data-url` 和 `save-to-file` 沿用 Qt Quick 的视口缓冲裁切行为。输出尺寸按窗口的设备像素倍率换算，虚拟视口的原点也参与裁切，超出缓冲范围的部分填透明。`save-to-file-sized(path, width, height)` 从视口缓冲左上角按原像素截取指定宽高。同步导出会等待读回和编码，结果包括当前回调中已提交的绘制。需要在后续帧处理结果或导出完整内容坐标区域时，可以使用上面的异步接口。
+`to-data-url` 和 `save-to-file` 沿用 Qt Quick 的视口缓冲裁切行为。输出尺寸按窗口的设备像素倍率换算，虚拟视口的原点也参与裁切，超出缓冲范围的部分填透明。裁剪完全落在缓冲之外时，仍会生成具有对应宽高的透明图像。`save-to-file-sized(path, width, height)` 从视口缓冲左上角按原像素截取指定宽高。同步导出会等待读回和编码，结果包括当前回调中已提交的绘制。需要在后续帧处理结果或导出完整内容坐标区域时，可以使用上面的异步接口。
 
 运行 `bazel run //examples/charts:charts -- --canvas` 查看图像裁剪、渐变、曲线、虚线、状态恢复和按帧绘制。 [绘图示例](../examples/charts/canvas_playground.xr)
 
@@ -1211,7 +1211,7 @@ let _painter = register_geometry("level-meter", |context| {
 
 在 `CustomRender` 上设置 `fragment-shader: @shader-url("canvas-color.wgsl")` 可直接运行 2D WGSL。`AOT`、解释器和 VS Code 预览使用同一个着色器文件，Bazel 工程把文件列入 `xr_ui_library.assets`。编译器验证 WGSL 和资源绑定，生成代码与解释器都会得到已嵌入的源码。也可以给 `fragment-shader` 传 WGSL 字符串。空的 `fragment-shader` 会沿用已注册的 `renderer`。
 
-Canvas 的 `output-texture` 发布窗口内的 GPU 纹理，效果用 `texture-input` 引用该名字。如果画布只用于采样，设 `output-texture-only: true`。画布命令或状态变化后，着色器会采样更新后的 GPU 内容。效果也可以位于另一个命名纹理内，供下游效果或 `Image` 采样。
+Canvas 的 `output-texture` 发布窗口内的 GPU 纹理，效果用 `texture-input` 引用该名字。如果画布只用于采样，设 `output-texture-only: true`。画布命令或状态变化后，着色器会采样更新后的 GPU 内容。命名纹理提交后会更新 Canvas 的画面历史，并触发相应的 `painted()`。只输出纹理的 Canvas 也可以在等待消费者时显式请求离屏重绘，GPU 绘制完成后会收到通知。效果也可以位于另一个命名纹理内，供下游效果或 `Image` 采样。
 
 ```xr
 drawing := Canvas {

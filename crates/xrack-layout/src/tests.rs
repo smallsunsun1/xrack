@@ -6893,6 +6893,69 @@ fn positioning_a_child_resolves_pending_offsets_and_the_current_instance() {
 }
 
 #[test]
+fn rotated_rectangle_visibility_respects_a_rounded_ancestor() {
+    let mut root = node("Window", "window");
+    let mut parent = node("Rectangle", "rounded-clip");
+    length(&mut parent, "width", 32.0);
+    length(&mut parent, "height", 32.0);
+    length(&mut parent, "border-radius", 16.0);
+    parent.properties.insert("clip", Value::Bool(true));
+    let mut child = node("Rectangle", "rotated-item");
+    length(&mut child, "x", 17.0);
+    length(&mut child, "width", 16.0);
+    length(&mut child, "height", 16.0);
+    child.properties.insert(
+        "transform",
+        xrack_runtime::Transform2D::rotation(15.0).into(),
+    );
+    parent.children.push(child);
+    root.children.push(parent);
+
+    for (y, expected) in [(-18.0, false), (-12.0, true)] {
+        length(&mut root.children[0].children[0], "y", y);
+        let frame = layout(&root, Size::new(64.0, 48.0), &mut Text);
+        let child = &frame.children[0].children[0];
+        let projected = child.clip_rect(child.bounds);
+        assert!(projected.width > 0.0 && projected.height > 0.0);
+        assert_eq!(child.may_draw_in_clip(child.bounds), expected, "y={y}");
+    }
+}
+
+#[test]
+fn nested_rounded_clips_require_a_shared_visible_area() {
+    let mut root = node("Window", "window");
+    let mut outer = node("Rectangle", "outer-clip");
+    let mut inner = node("Rectangle", "inner-clip");
+    for clip in [&mut outer, &mut inner] {
+        length(clip, "width", 32.0);
+        length(clip, "height", 32.0);
+        length(clip, "border-radius", 16.0);
+        clip.properties.insert("clip", Value::Bool(true));
+    }
+    let mut child = node("Rectangle", "clipped-item");
+    length(&mut child, "width", 16.0);
+    length(&mut child, "height", 16.0);
+    inner.children.push(child);
+    outer.children.push(inner);
+    root.children.push(outer);
+
+    for (offset, expected) in [(24.0, false), (22.0, true)] {
+        let inner = &mut root.children[0].children[0];
+        length(inner, "x", offset);
+        length(inner, "y", offset);
+        let frame = layout(&root, Size::new(64.0, 48.0), &mut Text);
+        let child = &frame.children[0].children[0].children[0];
+        let projected = child.clip_rect(child.bounds);
+        assert!(projected.width > 0.0 && projected.height > 0.0);
+        assert_eq!(
+            child.may_draw_in_clip(child.bounds),
+            expected,
+            "offset={offset}"
+        );
+    }
+}
+
+#[test]
 fn texture_only_source_has_its_own_size_without_consuming_layout_space() {
     let mut root = node("VerticalLayout", "test-layout");
     let mut source = node("Rectangle", "source");

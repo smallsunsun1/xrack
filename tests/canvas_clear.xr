@@ -1,4 +1,4 @@
-import { Canvas, Canvas2D, CanvasBlend, CanvasCommand, CanvasDash, CanvasFillMode, CanvasFontStyle, CanvasLineCap, CanvasLineJoin, CanvasRenderStrategy, CanvasShape, CanvasTextAlign, CanvasTextBaseline } from "../crates/xrack/ui/canvas.xr";
+import { Canvas, Canvas2D, CanvasBlend, CanvasCommand, CanvasDash, CanvasFillMode, CanvasFontStyle, CanvasLineCap, CanvasLineJoin, CanvasRenderStrategy, CanvasShape, CanvasSnapshotItemBounds, CanvasSnapshotSource, CanvasTextAlign, CanvasTextBaseline } from "../crates/xrack/ui/canvas.xr";
 
 export component CanvasClearProbe inherits Window {
     width: 80px;
@@ -22,6 +22,160 @@ export component CanvasClearProbe inherits Window {
     }
 }
 
+export component CanvasSnapshotAnchorsProbe inherits Window {
+    width: 84px; height: 20px; background: #ffffff;
+    in property <length> frame-width: 36px;
+    in property <bool> follow-width;
+    in property <bool> follow-height;
+    out property <texturedata2d> direct;
+    out property <texturedata2d> sampled;
+    out property <texturedata2d> whole;
+    out property <texturedata2d> whole-device;
+    out property <string> exported;
+    out property <int> completed;
+    out property <texturedata2d> first-queued;
+    out property <texturedata2d> second-queued;
+    out property <int> queued-completions;
+    out property <string> queued-error;
+
+    callback capture() => {
+        root.direct = source.get-image-data(0, 0, 40, 20);
+        root.sampled = consumer.snapshot-image();
+    }
+
+    callback capture-whole() => {
+        root.whole = source.snapshot-image();
+        root.whole-device = source.get-image-data(0, 0, 0.2, 0.2);
+        root.exported = source.to-data-url("image/png");
+        root.sampled = consumer.snapshot-image();
+    }
+
+    callback queue-capture(tag: int) => { consumer.request-image-data(tag, 0, 0, 40, 20); }
+
+    Rectangle {
+        width <- root.frame-width; height: 12px;
+        source := Canvas {
+            anchor-left: parent.left; anchor-right: parent.right;
+            anchor-top: parent.top; anchor-bottom: parent.bottom;
+            canvas-width: 20px; canvas-height: 20px;
+            view-width <- root.follow-width ? -1px : 40px;
+            view-height <- root.follow-height ? -1px : 20px;
+            content-width: 40px; content-height: 20px;
+            canvas-border-radius: 4px;
+            output-texture: "anchored-canvas";
+            commands: [Canvas2D.rectangle(0px, 0px, 40px, 20px, #ff0000)];
+            painted => { root.completed += 1; }
+        }
+    }
+    consumer := Canvas {
+        x: 44px; canvas-width: 40px; canvas-height: 20px;
+        snapshot-sources <- [source.snapshot-source];
+        commands <- [Canvas2D.texture("anchored-canvas", 0px, 0px,
+            root.follow-width ? root.frame-width : 40px, root.follow-height ? 12px : 20px)];
+        image-data-ready(tag, pixels, error) => {
+            if error != "" { root.queued-error = error; }
+            if tag == 1 { root.first-queued = pixels; }
+            if tag == 2 { root.second-queued = pixels; }
+            root.queued-completions += 1;
+        }
+    }
+}
+
+export component CanvasDetachedSnapshotProbe inherits Window {
+    width: 20px; height: 16px;
+    in property <bool> clipped: true;
+    out property <texturedata2d> direct;
+    out property <texturedata2d> sampled;
+    out property <string> exported;
+    private property <[CanvasSnapshotSource]> empty-sources: [];
+    private property <CanvasSnapshotSource> detached <- CanvasSnapshotSource {
+        name: "detached-canvas", resource-directory: "", viewport-id: "",
+        width: 20px, height: 16px, content-width: 20px, content-height: 16px,
+        view-x: 0px, view-y: 0px, background: #00000000, border-radius: 0px, no-antialias: false,
+        commands: [Canvas2D.rectangle(0px, 0px, 20px, 16px, #ff0000)],
+        item-bounds: CanvasSnapshotItemBounds { valid: true, width: 8px, height: 8px, clip: root.clipped },
+    };
+
+    callback capture() => {
+        root.direct = CanvasPixels.read-viewport(root.detached, root.empty-sources, 0, 0, 0, 0);
+        root.sampled = consumer.snapshot-image();
+        root.exported = CanvasPixels.data-url(root.detached, root.empty-sources, "image/png");
+    }
+
+    consumer := Canvas {
+        canvas-width: 20px; canvas-height: 16px;
+        snapshot-sources <- [root.detached];
+        commands: [Canvas2D.texture("detached-canvas", 0px, 0px, 20px, 16px)];
+    }
+}
+
+export component CanvasLargeThumbnailProbe inherits Window {
+    width: 32px; height: 24px;
+    in property <int> origin;
+    out property <string> exported;
+    out property <string> failure;
+    out property <bool> completed;
+    private property <length> base <- root.origin * 1px;
+
+    callback capture(output-width: int, output-height: int) => {
+        drawing.export-image-sized(1, "image/png", root.origin, root.origin, 8388608, 8388608,
+            output-width, output-height);
+    }
+
+    drawing := Canvas {
+        visible: false;
+        canvas-width: 16px; canvas-height: 16px;
+        content-width <- root.base + 8388608px;
+        content-height <- root.base + 8388608px;
+        commands <- [
+            Canvas2D.rectangle(root.base, root.base, 8388608px, 8388608px, #ff0000),
+            Canvas2D.rectangle(root.base + 6291456px, root.base, 2097152px, 8388608px, #0000ff),
+            Canvas2D.rectangle(root.base, root.base + 6291456px, 8388608px, 2097152px, #00ff00),
+        ];
+        image-exported(tag, data-url, error) => {
+            root.exported = data-url;
+            root.failure = error;
+            root.completed = true;
+        }
+    }
+}
+
+export component CanvasWideContentReadProbe inherits Window {
+    width: 32px; height: 24px;
+    in property <length> base;
+    out property <texturedata2d> synchronous;
+    out property <texturedata2d> queued;
+    out property <string> exported;
+    out property <string> failure;
+    out property <int> completed;
+
+    callback capture(sync-origin: int, queued-origin: int, width: int) => {
+        root.synchronous = drawing.get-content-image-data(sync-origin, sync-origin, width, 6);
+        drawing.request-image-data(1, queued-origin, queued-origin, width, 6);
+        drawing.export-png(2, queued-origin, queued-origin, width, 6);
+    }
+
+    drawing := Canvas {
+        canvas-width: 16px; canvas-height: 16px;
+        content-width <- root.base + 8192px;
+        content-height <- root.base + 16px;
+        commands <- [
+            Canvas2D.rectangle(root.base + 2px, root.base + 2px, 4px, 4px, #ff0000),
+            Canvas2D.rectangle(root.base + 4098px, root.base + 2px, 4px, 4px, #0000ff),
+        ];
+        image-data-ready(tag, pixels, error) => {
+            if error != "" { root.failure = error; }
+            root.queued = pixels;
+            root.completed += 1;
+        }
+        png-ready(tag, data-url, error) => {
+            if error != "" { root.failure = error; }
+            root.exported = data-url;
+            root.completed += 1;
+        }
+    }
+}
+
 export component CanvasRetainedGradientProbe inherits Window {
     width: 64px; height: 32px;
     in property <bool> textured;
@@ -33,9 +187,11 @@ export component CanvasRetainedGradientProbe inherits Window {
     in property <length> drawing-width: 160px;
     in property <length> drawing-height: 40px;
     in property <length> viewport-radius: 3.5px;
+    in property <bool> explicit-viewport;
     in property <string> texture-name: "retained-gradient-sample";
     in property <bool> show-live-child;
     out property <texturedata2d> pixels;
+    out property <string> viewport-png;
     out property <color> content-pixel;
     out property <int> completions;
     private property <[CanvasCommand]> empty-drawing: [];
@@ -49,6 +205,8 @@ export component CanvasRetainedGradientProbe inherits Window {
         root.content-pixel = TextureData2D.pixel(drawing.get-content-image-data(12, 8, 1, 1), 0, 0);
     }
 
+    callback export-viewport() => { root.viewport-png = drawing.to-data-url("image/png"); }
+
     Rectangle {
         width: 2px; height: 2px;
         texture-source: "retained-gradient-sample";
@@ -58,6 +216,8 @@ export component CanvasRetainedGradientProbe inherits Window {
 
     drawing := Canvas {
         canvas-width <- root.viewport-width; canvas-height <- root.viewport-height;
+        view-width <- root.explicit-viewport ? root.viewport-width : -1px;
+        view-height <- root.explicit-viewport ? root.viewport-height : -1px;
         canvas-border-radius <- root.viewport-radius;
         content-width <- root.drawing-width; content-height <- root.drawing-height;
         view-x <- root.viewport-x;

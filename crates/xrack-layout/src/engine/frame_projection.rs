@@ -16,9 +16,11 @@ pub(crate) fn apply(
     if local.is_identity() {
         return (clip, None);
     }
-    // A Canvas transform can minify a large path down to a visible size
-    // even when the determinant would be too small for ordinary item input.
-    let threshold = if node.boolean("__canvas-command-state", false) {
+    // Canvas commands and export layouts can greatly reduce the drawing
+    // while its transform still has a finite inverse.
+    let threshold = if node.boolean("__canvas-command-state", false)
+        || node.boolean("__canvas-layout", false)
+    {
         0.0
     } else {
         1e-6

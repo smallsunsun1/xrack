@@ -2388,6 +2388,15 @@ impl Renderer {
             return Ok(());
         }
         let visible_viewport = layout.scroll_viewport(Orientation::Vertical);
+        let child_clip = layout.child_clip_shape().or_else(|| {
+            // Canvas composition applies its viewport clip to the whole drawing.
+            (node.length("border-width").is_some_and(|width| width > 0.0)
+                && node.boolean("clip", false)
+                && (node.properties.contains_key("canvas-content-w")
+                    || node.boolean("__canvas-content", false)
+                    || xrack_runtime::canvas_drawing_start(node).is_some()))
+            .then(|| xrack_layout::RoundedClip::content_box(node, layout.bounds))
+        });
         if matches!(paint, ItemPaint::ScrollView) && visible_viewport != layout.bounds {
             self.paint_group(visible_viewport.intersect(layout.clip), 1.0, |renderer| {
                 renderer.paint_children(node, layout, path, frame, 0..child_limit)
@@ -2400,28 +2409,17 @@ impl Renderer {
             self.paint_group(content, 1.0, |renderer| {
                 renderer.paint_children(node, layout, path, frame, 0..child_limit)
             })?;
-        } else if let Some(clip) = layout.child_clip_shape() {
+        } else if let Some(clip) = child_clip {
             if let Some(slot) = node
                 .int("__canvas-replay-child")
                 .and_then(|slot| usize::try_from(slot).ok())
             {
                 self.paint_canvas_replay_children(item, path, frame, child_limit, clip, slot)?;
             } else {
-                self.with_rounded_clip(clip, |renderer| {
+                self.with_child_clip(clip, |renderer| {
                     renderer.paint_children(node, layout, path, frame, 0..child_limit)
                 })?;
             }
-        } else if node.length("border-width").is_some_and(|width| width > 0.0)
-            && node.boolean("clip", false)
-            && (node.properties.contains_key("canvas-content-w")
-                || node.boolean("__canvas-content", false)
-                || xrack_runtime::canvas_drawing_start(node).is_some())
-        {
-            // Canvas composition applies its viewport clip to the whole drawing.
-            let clip = xrack_layout::RoundedClip::content_box(node, layout.bounds).bounds;
-            self.paint_group(clip, 1.0, |renderer| {
-                renderer.paint_children(node, layout, path, frame, 0..child_limit)
-            })?;
         } else {
             self.paint_children(node, layout, path, frame, 0..child_limit)?;
         }
@@ -3417,6 +3415,18 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    fn with_child_clip(
+        &mut self,
+        clip: xrack_layout::RoundedClip,
+        paint: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if clip.radii == [0.0; 4] {
+            self.paint_group(clip.bounds, 1.0, paint)
+        } else {
+            self.with_rounded_clip(clip, paint)
+        }
     }
 
     fn with_rounded_clip(

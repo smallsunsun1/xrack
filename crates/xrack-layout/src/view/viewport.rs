@@ -323,6 +323,17 @@ impl LayoutObservers {
             if item.visible && node.geometry_targets().next().is_some() {
                 let rect = item.bounds;
                 let window = item.window_bounds(rect);
+                let [width, height] = if xrack_runtime::canvas_drawing_start(node).is_some() {
+                    // Canvas rounds device-pixel dimensions after this writeback.
+                    // Keep authored lengths when layout only narrowed them to f32.
+                    [("width", rect.width), ("height", rect.height)].map(|(property, measured)| {
+                        xrack_runtime::canvas_logical_length(node, property)
+                            .filter(|length| *length >= 0.0 && *length as f32 == measured)
+                            .unwrap_or_else(|| f64::from(measured))
+                    })
+                } else {
+                    [f64::from(rect.width), f64::from(rect.height)]
+                };
                 let available = if xrack_runtime::is_pane(node.kind) {
                     let inner = crate::linear::Padding::read(node).inner_rect(rect);
                     [inner.width, inner.height]
@@ -363,10 +374,10 @@ impl LayoutObservers {
                     handle.publish_baseline(item.baseline_offset());
                     handle.publish_with_content(
                         [
-                            rect.x - parent.x,
-                            rect.y - parent.y,
-                            rect.width,
-                            rect.height,
+                            f64::from(rect.x - parent.x),
+                            f64::from(rect.y - parent.y),
+                            width,
+                            height,
                         ],
                         [window.x, window.y, window.width, window.height],
                         available,

@@ -1555,6 +1555,7 @@ operations!(GeometryFunction {
     CanvasFrameTimestamp => "canvas-frame-timestamp",
     CanvasFrameCutoff => "canvas-frame-cutoff",
     CanvasPinSource => "canvas-pin-source",
+    CanvasSourceItemSize => "canvas-source-item-size",
     TextureTransparent => "texture-transparent",
     CanvasTextWidth => "canvas-text-width",
     CanvasTextOutline => "canvas-text-outline",
@@ -1659,7 +1660,9 @@ operations!(GeometryFunction {
 impl GeometryFunction {
     pub const fn result(self) -> Type {
         match self {
-            Self::Point | Self::MapPoint | Self::PathLastPoint => Type::Point2D,
+            Self::Point | Self::MapPoint | Self::PathLastPoint | Self::CanvasSourceItemSize => {
+                Type::Point2D
+            }
             Self::PathContains
             | Self::IsInvertible2D
             | Self::IsNonsingular2D
@@ -4841,6 +4844,7 @@ const fn geometry(
         GeometryFunction::CanvasFrameTimestamp => ("CanvasFrames", "timestamp-millis", "int"),
         GeometryFunction::CanvasFrameCutoff => ("CanvasFrames", "delivery-cutoff", "int"),
         GeometryFunction::CanvasPinSource => ("CanvasFrames", "pin-source", "bool"),
+        GeometryFunction::CanvasSourceItemSize => ("CanvasFrames", "source-item-size", "point2d"),
         GeometryFunction::TextureTransparent => ("TextureData2D", "transparent", "texturedata2d"),
         GeometryFunction::CanvasTextWidth => ("CanvasText", "width", "length"),
         GeometryFunction::CanvasTextOutline => ("CanvasText", "outline", "string"),
@@ -6406,6 +6410,11 @@ pub const FUNCTIONS: &[Function] = &[
         "Keeps the last visible viewport with a queued offscreen Canvas source during a window callback.",
     ),
     geometry(
+        GeometryFunction::CanvasSourceItemSize,
+        &[Parameter::new("source: CanvasSnapshotSource")],
+        "Reads the item size of a Canvas snapshot source in the current window callback, falling back to the recorded size.",
+    ),
+    geometry(
         GeometryFunction::CanvasImageUrl,
         &[
             Parameter::with_type("directory: string", &Type::String),
@@ -6466,7 +6475,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("height: int", &Type::Int),
             Parameter::with_type("content-coordinates: bool", &Type::Bool),
         ],
-        "Synchronously captures Canvas content or viewport pixels at 1x in a window callback.",
+        "Synchronously captures Canvas content or viewport pixels at 1x in a window callback. Two zero dimensions capture the whole viewport when content-coordinates is false.",
     ),
     geometry(
         GeometryFunction::CanvasReadViewportPixels,

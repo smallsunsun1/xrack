@@ -5734,12 +5734,16 @@ impl<'a> Generator<'a> {
                     (CanvasFrameCutoff, []) => {
                         quote!(::xrack_runtime::canvas_frame_delivery_cutoff())
                     }
-                    (CanvasPinSource, [source]) => {
+                    (kind @ (CanvasPinSource | CanvasSourceItemSize), [source]) => {
                         let Type::Record(record) = value_type(self.operand(op, 0)?)? else {
                             return Err("invalid Canvas snapshot source".into());
                         };
                         let (convert, _) = self.canvas_snapshot_readers(record)?;
-                        quote!(::xrack_runtime::canvas_pin_source_viewport((#convert)(#source)))
+                        let function = match kind {
+                            CanvasPinSource => quote!(::xrack_runtime::canvas_pin_source_viewport),
+                            _ => quote!(::xrack_runtime::canvas_snapshot_source_item_size),
+                        };
+                        quote!(#function((#convert)(#source)))
                     }
                     (CanvasImageData, [source]) => {
                         quote!(::xrack_runtime::canvas_image_data((#source).into()))
@@ -11789,6 +11793,22 @@ impl<'a> Generator<'a> {
         } else {
             quote!(::core::option::Option::None)
         };
+        let [view_width, view_height, content_width, content_height] = [
+            "viewport-width",
+            "viewport-height",
+            "content-width",
+            "content-height",
+        ]
+        .map(|axis| {
+            if self.record_field_type(record.clone(), &format!("layout-axes.{axis}"))
+                == Ok(Type::Bool)
+            {
+                let axis = ident(axis);
+                quote!(source.layout_axes.#axis)
+            } else {
+                quote!(false)
+            }
+        });
         let record = ty(&Type::Record(record));
         let fields = xrack_syntax::builtins::CANVAS_SNAPSHOT_SOURCE_FIELDS
             .iter()
@@ -11798,6 +11818,8 @@ impl<'a> Generator<'a> {
             resource_directory: #resource_directory,
             viewport_id: #viewport_id,
             item_bounds: #item_bounds,
+            viewport_follows_layout: [#view_width, #view_height],
+            content_follows_layout: [#content_width, #content_height],
             commands: source.commands,
         });
         Ok((convert, self.canvas_record_reader(commands)?))

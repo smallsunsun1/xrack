@@ -30,10 +30,14 @@ struct CanvasDrawing {
     commands: [CanvasCommand], width: length, height: length, background: brush, border-radius: length, no-antialias: bool,
 }
 export struct CanvasSnapshotItemBounds { valid: bool, width: length, height: length, clip: bool }
+export struct CanvasSnapshotLayoutAxes {
+    viewport-width: bool, viewport-height: bool, content-width: bool, content-height: bool,
+}
 export struct CanvasSnapshotSource {
     name: string, resource-directory: string, viewport-id: string, width: length, height: length, content-width: length, content-height: length,
     view-x: length, view-y: length, background: brush, border-radius: length, no-antialias: bool, commands: [CanvasCommand],
     item-bounds: CanvasSnapshotItemBounds,
+    layout-axes: CanvasSnapshotLayoutAxes,
 }
 struct CanvasJob {
     id: int, tag: int, kind: int, region: CanvasImageRegion, text: string, font: font, small-caps: bool, oblique: bool, scale: float,
@@ -548,6 +552,12 @@ export component Canvas inherits Rectangle {
         border-radius: root.canvas-border-radius, no-antialias: !root.antialiasing, commands: root.active-commands,
         item-bounds: CanvasSnapshotItemBounds {
             valid: true, width: root.item-width, height: root.item-height, clip: root.clip-to-item,
+        },
+        layout-axes: CanvasSnapshotLayoutAxes {
+            viewport-width: root.explicit-view-width < 0px,
+            viewport-height: root.explicit-view-height < 0px,
+            content-width: !(root.content-width > 0px),
+            content-height: !(root.content-height > 0px),
         },
     };
     private property <CanvasClip> no-clip;
@@ -1184,7 +1194,13 @@ export component Canvas inherits Rectangle {
         };
         if first-viewport-write >= 0 { root.compaction-prefix = []; }
         for source in root.snapshot-sources {
+            let item = CanvasFrames.source-item-size(source);
             let frozen = CanvasSnapshotSource {
+                width: source.layout-axes.viewport-width && source.item-bounds.valid ? item.x : source.width,
+                height: source.layout-axes.viewport-height && source.item-bounds.valid ? item.y : source.height,
+                content-width: source.layout-axes.content-width && source.item-bounds.valid ? item.x : source.content-width,
+                content-height: source.layout-axes.content-height && source.item-bounds.valid ? item.y : source.content-height,
+                item-bounds: CanvasSnapshotItemBounds { width: item.x, height: item.y, ..source.item-bounds },
                 commands: root.copy-drawing(source.commands), ..source
             };
             let pinned = CanvasFrames.pin-source(frozen);
@@ -1341,8 +1357,7 @@ export component Canvas inherits Rectangle {
     }
     callback snapshot-image() -> texturedata2d => {
         root.activate-context();
-        CanvasPixels.read(root.snapshot-source, root.snapshot-sources, 0, 0,
-            Math.ceil(root.viewport-width / 1px), Math.ceil(root.viewport-height / 1px), false)
+        CanvasPixels.read(root.snapshot-source, root.snapshot-sources, 0, 0, 0, 0, false)
     }
     callback to-data-url(mime-type: string) -> string => {
         root.activate-context();
@@ -1504,15 +1519,16 @@ export component Canvas inherits Rectangle {
         && root.paint-tile-width >= 1px && root.paint-tile-height >= 1px
         && root.finite-point(root.paint-tile-width, root.paint-tile-height);
 
-    pure function round-pixel-coordinate(value: float) -> int {
-        Math.clamp(Math.round(value), -2147483648, 2147483647)
-    }
     pure function rounded-pixel-region(x: float, y: float, width: float, height: float) -> CanvasImageRegion {
-        let left = root.round-pixel-coordinate(x);
-        let top = root.round-pixel-coordinate(y);
+        let left = Math.round(x);
+        let top = Math.round(y);
+        // Binary64 has no fractional pixels past this point. In particular,
+        // a saturated integer origin should not change the requested extent.
+        let dx = if Math.abs(x) >= 4503599627370496 { 0.0 } else { x - left };
+        let dy = if Math.abs(y) >= 4503599627370496 { 0.0 } else { y - top };
         CanvasImageRegion { x: left, y: top,
-            width: root.round-pixel-coordinate(width + (x - left) / 2.0),
-            height: root.round-pixel-coordinate(height + (y - top) / 2.0) }
+            width: Math.round(width + dx / 2.0),
+            height: Math.round(height + dy / 2.0) }
     }
     pure function rounded-paint-region(dirty: CanvasClip) -> CanvasClip {
         let region = root.rounded-pixel-region(dirty.x / 1px, dirty.y / 1px, dirty.width / 1px, dirty.height / 1px);

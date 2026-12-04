@@ -32,10 +32,10 @@ pub use scene::canvas::{
     CanvasTextProvider, CanvasTextScope, append_canvas_commands, canvas_export, canvas_image_data,
     canvas_image_url, canvas_logical_length, canvas_logical_viewport_size,
     canvas_pin_source_viewport, canvas_put_image_region, canvas_read_pixels,
-    canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline,
-    canvas_text_outline_styled, canvas_text_outline_with_small_caps, canvas_text_width,
-    canvas_text_width_styled, canvas_text_width_with_small_caps, canvas_viewport_is_outside,
-    canvas_viewport_size, rebase_canvas_content,
+    canvas_read_viewport_pixels, canvas_snapshot_source_item_size, canvas_source_directory,
+    canvas_text_outline, canvas_text_outline_styled, canvas_text_outline_with_small_caps,
+    canvas_text_width, canvas_text_width_styled, canvas_text_width_with_small_caps,
+    canvas_viewport_is_outside, canvas_viewport_size, rebase_canvas_content,
 };
 #[doc(hidden)]
 pub use scene::canvas::{

@@ -495,22 +495,18 @@ impl GeometryHandle {
 
     pub fn publish_with_content(
         &self,
-        layout: [f32; 4],
+        layout: [impl Into<f64>; 4],
         window: [f32; 4],
         available: [f32; 2],
         ready: bool,
     ) {
-        for (property, value) in self
-            .0
-            .values
-            .iter()
-            .zip(layout.into_iter().chain(window).chain(available))
-        {
-            let value = if value.is_finite() {
-                f64::from(value)
-            } else {
-                0.0
-            };
+        let values = layout
+            .map(Into::into)
+            .into_iter()
+            .chain(window.map(f64::from))
+            .chain(available.map(f64::from));
+        for (property, value) in self.0.values.iter().zip(values) {
+            let value = if value.is_finite() { value } else { 0.0 };
             property.set_if_changed(Length(value));
         }
         self.0.ready.set_if_changed(ready);

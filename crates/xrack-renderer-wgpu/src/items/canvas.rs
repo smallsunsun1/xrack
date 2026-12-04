@@ -384,8 +384,8 @@ impl CanvasViewportHistory {
         let (drawing, scale) = retained
             .as_ref()
             .map_or((drawing, scale), |entry| (&entry.drawing, entry.scale));
-        xrack_runtime::canvas_viewport_size(drawing)
-            .map(|extent| (f64::from(extent) * f64::from(scale)).round() as u32)
+        xrack_runtime::canvas_logical_viewport_size(drawing)
+            .map(|extent| (extent * f64::from(scale)).round() as u32)
     }
 }
 
@@ -558,8 +558,12 @@ fn read_device_viewport(
     read: impl FnMut(CanvasSnapshotRegion) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
     let [columns, rows] = std::array::from_fn(|axis| {
-        let origin = i64::from(region.origin[axis]);
-        let index = |pixel: u32| (i64::from(pixel) - origin).clamp(0, i64::from(region.size[axis]));
+        let origin = region.origin[axis];
+        let index = |pixel: u32| {
+            i64::from(pixel)
+                .saturating_sub(origin)
+                .clamp(0, i64::from(region.size[axis]))
+        };
         index(0) as usize..index(viewport[axis]) as usize
     });
     if columns.is_empty() || rows.is_empty() {
@@ -657,6 +661,37 @@ impl CanvasExport {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+fn canvas_export_crop_axis(offset: f64, extent: f64, scale: f32) -> (i64, u32) {
+    let scale = f64::from(scale);
+    let start = offset * scale;
+    let rounded_start = start.round();
+    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded_start) {
+        let rounded_end = ((offset + extent) * scale).round();
+        return (rounded_start as i64, (rounded_end - rounded_start) as u32);
+    }
+
+    // Compute the span after cancelling the large integer part. The crop
+    // coordinate is only needed later when intersecting the device buffer.
+    let phase = if start.is_finite() {
+        offset.mul_add(scale, -start.trunc()).fract()
+    } else {
+        0.0
+    };
+    let round_relative = |value: f64, nonnegative: bool| {
+        let lower = value.floor();
+        let fraction = value - lower;
+        if fraction > 0.5 || (fraction == 0.5 && nonnegative) {
+            lower + 1.0
+        } else {
+            lower
+        }
+    };
+    let rounded_end = round_relative(phase + extent * scale, offset >= -extent);
+    let rounded_phase = round_relative(phase, offset >= 0.0);
+    (rounded_start as i64, (rounded_end - rounded_phase) as u32)
+}
+
+#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 fn synchronous_canvas_export(
     drawing: &Node,
     target: CanvasExportTarget<'_>,
@@ -712,14 +747,10 @@ fn synchronous_canvas_export(
         // that origin causes part of the crop to fall outside the buffer.
         let [x, y] = ["canvas-offset-x", "canvas-offset-y"]
             .map(|name| xrack_runtime::canvas_logical_length(drawing, name).unwrap_or_default());
-        let [width, height] = xrack_runtime::canvas_viewport_size(drawing).map(f64::from);
-        let to_device = |value: f64| (value * f64::from(scale)).round() as i32;
-        let origin = [to_device(x), to_device(y)];
-        let size = std::array::from_fn(|axis| {
-            let end = [x + width, y + height][axis];
-            to_device(end).saturating_sub(origin[axis]).max(0) as u32
-        });
-        (origin, size)
+        let [width, height] = xrack_runtime::canvas_logical_viewport_size(drawing);
+        let (x, width) = canvas_export_crop_axis(x, width, scale);
+        let (y, height) = canvas_export_crop_axis(y, height, scale);
+        ([x, y], [width, height])
     };
     Ok((
         export,
@@ -829,7 +860,7 @@ enum CanvasResolution {
 
 #[derive(Clone, Copy)]
 struct CanvasSnapshotRegion {
-    origin: [i32; 2],
+    origin: [i64; 2],
     size: [u32; 2],
     resolution: CanvasResolution,
     content_coordinates: bool,
@@ -908,21 +939,38 @@ fn canvas_item_size(node: &Node) -> Option<[f32; 2]> {
     ])
 }
 
+fn measured_canvas_item_size(node: &Node) -> Option<[f32; 2]> {
+    let size = [node.length("canvas-item-w")?, node.length("canvas-item-h")?];
+    size.iter().all(|side| *side >= 0.0).then_some(size)
+}
+
+fn canvas_item_size_at(layout: &LayoutNode, path: &[usize]) -> Option<[f32; 2]> {
+    let item = path
+        .iter()
+        .try_fold(layout, |item, &index| item.child_at(index))?;
+    item.visible
+        .then_some([item.bounds.width, item.bounds.height])
+}
+
 fn find_canvas_capture_value<T: PartialEq>(
     scene: &Node,
     drawing: &Node,
-    value: impl Fn(&Node, LayoutDirection) -> Option<T>,
+    mut value: impl FnMut(&Node, LayoutDirection, &[usize]) -> Option<T>,
 ) -> Option<T> {
     fn find<T>(
         node: &Node,
         inherited: LayoutDirection,
-        value: &impl Fn(&Node, LayoutDirection) -> Option<T>,
+        path: &mut Vec<usize>,
+        value: &mut impl FnMut(&Node, LayoutDirection, &[usize]) -> Option<T>,
     ) -> Option<T> {
         let direction = node.layout_direction().unwrap_or(inherited);
-        value(node, direction).or_else(|| {
-            node.children
-                .iter()
-                .find_map(|child| find(child, direction, value))
+        value(node, direction, path).or_else(|| {
+            node.materialized_children().find_map(|(index, child)| {
+                path.push(index);
+                let result = find(child, direction, path, value);
+                path.pop();
+                result
+            })
         })
     }
 
@@ -935,8 +983,9 @@ fn find_canvas_capture_value<T: PartialEq>(
         node.shares_storage_with(drawing)
             || owner.is_some() && node.mounted_item().map(|owner| owner.id().raw()) == owner
     };
-    if let Some(value) = find(scene, fallback, &|node, direction| {
-        exact(node).then(|| value(node, direction)).flatten()
+    let mut path = Vec::new();
+    if let Some(value) = find(scene, fallback, &mut path, &mut |node, direction, path| {
+        exact(node).then(|| value(node, direction, path)).flatten()
     }) {
         return Some(value);
     }
@@ -945,14 +994,14 @@ fn find_canvas_capture_value<T: PartialEq>(
     if owner.is_none()
         && let Some(model) = drawing.int("__canvas-model")
     {
-        let from_model = |node: &Node, direction| {
+        let mut from_model = |node: &Node, direction, path: &[usize]| {
             (node.int("__canvas-model") == Some(model))
-                .then(|| value(node, direction))
+                .then(|| value(node, direction, path))
                 .flatten()
         };
-        let matched = find(scene, fallback, &from_model)?;
-        return find(scene, fallback, &|node, direction| {
-            from_model(node, direction).filter(|other| *other != matched)
+        let matched = find(scene, fallback, &mut path, &mut from_model)?;
+        return find(scene, fallback, &mut path, &mut |node, direction, path| {
+            from_model(node, direction, path).filter(|other| *other != matched)
         })
         .is_none()
         .then_some(matched);
@@ -963,17 +1012,26 @@ fn find_canvas_capture_value<T: PartialEq>(
 fn canvas_capture_direction(scene: &Node, drawing: &Node) -> LayoutDirection {
     drawing
         .layout_direction()
-        .or_else(|| find_canvas_capture_value(scene, drawing, |_, direction| Some(direction)))
+        .or_else(|| find_canvas_capture_value(scene, drawing, |_, direction, _| Some(direction)))
         .unwrap_or_else(|| scene.layout_direction().unwrap_or_default())
 }
 
-fn canvas_snapshot_item_geometry(scene: &Node, source: &Node) -> Option<([f32; 2], bool)> {
+fn canvas_snapshot_item_geometry(
+    scene: &Node,
+    source: &Node,
+    mut measure: impl FnMut(&[usize]) -> Option<[f32; 2]>,
+) -> Option<([f32; 2], bool)> {
+    if let Some(size) = measured_canvas_item_size(source) {
+        return Some((size, source.boolean("clip", true)));
+    }
     let viewport = xrack_runtime::canvas_viewport_size(source);
     let rounded = source
         .length("border-radius")
         .is_some_and(|radius| radius > 0.0);
-    find_canvas_capture_value(scene, source, |node, _| {
-        let size = canvas_item_size(node)?;
+    find_canvas_capture_value(scene, source, |node, _, path| {
+        let size = measured_canvas_item_size(node)
+            .or_else(|| measure(path))
+            .or_else(|| canvas_item_size(node))?;
         let explicit = xrack_runtime::canvas_viewport_override(node)
             .iter()
             .any(Option::is_some);
@@ -1093,6 +1151,36 @@ pub(crate) fn immediate_canvas_drawing_start(node: &Node) -> Option<usize> {
 }
 
 impl Renderer {
+    pub(crate) fn layout_canvas_texture(
+        &mut self,
+        node: &Node,
+        placed: &LayoutNode,
+    ) -> (Node, LayoutNode) {
+        let mut drawing = node.clone();
+        let bounds = placed.bounds;
+        let viewport = xrack_layout::canvas_viewport_bounds(node, bounds).unwrap_or(bounds);
+        for (name, length) in [("width", bounds.width), ("height", bounds.height)] {
+            drawing
+                .properties
+                .insert(name, Length(f64::from(length)).into());
+        }
+        drawing.properties.insert("texture-only", true.into());
+        drawing.properties.insert(
+            "layout-direction",
+            placed
+                .layout_direction_override()
+                .unwrap_or_default()
+                .into(),
+        );
+        self.text.canvas_fonts().apply_to_window(&mut drawing);
+        let layout = self.layout_with_input(
+            &drawing,
+            xrack_layout::Size::new(viewport.width, viewport.height),
+            &Interaction::default(),
+        );
+        (drawing, layout)
+    }
+
     pub(crate) fn canvas_target_bounds(&self) -> Rect {
         let target = Rect::new(
             0.0,
@@ -1172,22 +1260,27 @@ impl Renderer {
         let pixels = {
             let window_scale = self.canvas_frame_scale;
             let tile_side = snapshot_tile_side(&self.device);
+            let layout = self.canvas_snapshot_layout(scene.clone());
             let read = Rc::new(self.synchronous_canvas_reader(scene));
             let export = read.clone();
             let viewports = self.canvas_viewports.clone();
             let export_viewports = viewports.clone();
             pixels
+                .with_viewport_layout(layout)
                 .with_reader(move |drawing, sources, mut origin, mut size, coordinates| {
                     let viewport = (coordinates == CanvasPixelCoordinates::DeviceViewport)
                         .then(|| viewports.device_size(drawing, window_scale));
-                    let resolution = if let Some(viewport) = viewport {
-                        if size == [0, 0] {
-                            origin = [0, 0];
-                            size = viewport;
-                            if !TextureData2D::accepts_size(size) {
-                                return Err("invalid Canvas viewport pixel size".into());
-                            }
+                    if size == [0, 0] && coordinates != CanvasPixelCoordinates::Content {
+                        origin = [0, 0];
+                        size = viewport.unwrap_or_else(|| {
+                            xrack_runtime::canvas_logical_viewport_size(drawing)
+                                .map(|extent| extent.ceil() as u32)
+                        });
+                        if !TextureData2D::accepts_size(size) {
+                            return Err("invalid Canvas viewport pixel size".into());
                         }
+                    }
+                    let resolution = if viewport.is_some() {
                         CanvasResolution::DevicePixels(window_scale)
                     } else {
                         CanvasResolution::Scale(1.0)
@@ -1233,6 +1326,54 @@ impl Renderer {
         CanvasCallbackScope {
             _text: text,
             _pixels: pixels,
+        }
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+    fn canvas_snapshot_layout(
+        &self,
+        scene: Rc<Node>,
+    ) -> impl Fn(&Node, Option<[f32; 2]>) -> Option<[f32; 2]> + 'static + use<> {
+        let (_, make_fonts) = self.text.canvas_capture_fonts();
+        let (text_scale, bold) = self.text.canvas_text_settings();
+        let layout = std::cell::OnceCell::new();
+        move |drawing, submitted| {
+            find_canvas_capture_value(&scene, drawing, |node, _, path| {
+                if submitted.is_none()
+                    && let Some(size) = measured_canvas_item_size(node)
+                {
+                    return Some(size);
+                }
+                let layout = layout.get_or_init(|| {
+                    let [width, height] = xrack_runtime::canvas_viewport_size(drawing);
+                    let size = xrack_layout::Size::new(
+                        scene.length("width").unwrap_or(width),
+                        scene.length("height").unwrap_or(height),
+                    );
+                    let mut text = make_fonts();
+                    text.set_text_scale(text_scale);
+                    text.set_system_bold_text(bold);
+                    xrack_layout::layout_with_input(
+                        &scene,
+                        size,
+                        &mut text,
+                        &Interaction::default(),
+                    )
+                });
+                let measured = canvas_item_size_at(layout, path)?;
+                let Some(submitted) = submitted else {
+                    return Some(measured);
+                };
+                let before_callback = canvas_item_size(node).unwrap_or(submitted);
+                // An authored resize inside the callback is newer than its scene.
+                Some(std::array::from_fn(|axis| {
+                    if submitted[axis] == before_callback[axis] {
+                        measured[axis]
+                    } else {
+                        submitted[axis]
+                    }
+                }))
+            })
         }
     }
 
@@ -1331,16 +1472,17 @@ impl Renderer {
         scale: f32,
     ) -> Result<Snapshot, String> {
         let region = CanvasSnapshotRegion {
-            origin,
+            origin: origin.map(i64::from),
             size,
             resolution: CanvasResolution::Scale(scale),
             content_coordinates: false,
             dither_origin: CanvasDitherOrigin::Target,
             tile: None,
         };
+        let canvas = self.canvas_host_snapshot_source(scene, id, size)?;
         self.snapshot_canvas_region(
             scene,
-            id,
+            &canvas,
             region,
             CanvasCaptureSources::Live {
                 overrides: &[],
@@ -1349,17 +1491,55 @@ impl Renderer {
         )
     }
 
-    fn snapshot_canvas_region(
+    fn canvas_host_snapshot_source<'a>(
         &mut self,
-        scene: &Node,
+        scene: &'a Node,
         id: &str,
-        region: CanvasSnapshotRegion,
-        capture: CanvasCaptureSources<'_>,
-    ) -> Result<Snapshot, String> {
+        fallback_size: [u32; 2],
+    ) -> Result<Cow<'a, Node>, String> {
         let canvas = scene.find(id).ok_or("Canvas item was not found")?;
         if !canvas.properties.contains_key("canvas-content-w") {
             return Err(format!("item `{id}` is not a Canvas"));
         }
+        let viewport = xrack_layout::Size::new(
+            scene.length("width").unwrap_or(fallback_size[0] as f32),
+            scene.length("height").unwrap_or(fallback_size[1] as f32),
+        );
+        // The host can capture a scene before its geometry observers run,
+        // or after its parent layout changed since the last window frame.
+        let layout = self.layout_with_input(scene, viewport, &Interaction::default());
+        let Some(([width, height], direction)) =
+            find_canvas_capture_value(scene, canvas, |_, direction, path| {
+                canvas_item_size_at(&layout, path).map(|size| (size, direction))
+            })
+        else {
+            return Ok(Cow::Borrowed(canvas));
+        };
+        let bounds = Rect::new(0.0, 0.0, width, height);
+        let viewport = xrack_layout::canvas_viewport_bounds(canvas, bounds).unwrap_or(bounds);
+        let [viewport_width, viewport_height] = canvas_layout_viewport_size(canvas, viewport);
+        let mut drawing = canvas.clone();
+        drawing
+            .properties
+            .insert("layout-direction", direction.into());
+        for (name, side) in [
+            ("canvas-item-w", f64::from(width)),
+            ("canvas-item-h", f64::from(height)),
+            ("canvas-viewport-w", viewport_width),
+            ("canvas-viewport-h", viewport_height),
+        ] {
+            drawing.properties.insert(name, Length(side).into());
+        }
+        Ok(Cow::Owned(drawing))
+    }
+
+    fn snapshot_canvas_region(
+        &mut self,
+        scene: &Node,
+        canvas: &Node,
+        region: CanvasSnapshotRegion,
+        capture: CanvasCaptureSources<'_>,
+    ) -> Result<Snapshot, String> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
             self.text.set_window(scene);
@@ -1492,6 +1672,7 @@ impl Renderer {
         } else {
             canvas
         };
+        let viewport_source = canvas;
         let drawing = canvas_drawing_only(canvas);
         let canvas = drawing.as_ref();
         let sources = if raster.is_some() || fixed_textures.is_some() {
@@ -1508,22 +1689,34 @@ impl Renderer {
         } else {
             sources
         };
-        let sources = sources
-            .iter()
-            .map(|source| {
-                let mut resolved = source.clone();
-                resolved.properties.insert(
-                    "layout-direction",
-                    canvas_capture_direction(scene, source).into(),
-                );
-                if isolate_sources
-                    && previous.is_none()
-                    && let Some(([width, height], clip)) =
-                        canvas_snapshot_item_geometry(scene, source)
-                {
-                    let [viewport_width, viewport_height] =
-                        xrack_runtime::canvas_viewport_size(source);
-                    if [width, height] != [viewport_width, viewport_height] {
+        let viewport = xrack_layout::Size::new(
+            scene.length("width").unwrap_or(size[0] as f32),
+            scene.length("height").unwrap_or(size[1] as f32),
+        );
+        let input = Interaction::default();
+        let mut scene_layout = None;
+        let (sources, item_geometry) = {
+            let mut geometry = |source: &Node| {
+                canvas_snapshot_item_geometry(scene, source, |path| {
+                    let root = scene_layout
+                        .get_or_insert_with(|| self.layout_with_input(scene, viewport, &input));
+                    canvas_item_size_at(root, path)
+                })
+            };
+            let sources = sources
+                .iter()
+                .map(|source| {
+                    let mut resolved = source.clone();
+                    resolved.properties.insert(
+                        "layout-direction",
+                        canvas_capture_direction(scene, source).into(),
+                    );
+                    if isolate_sources
+                        && previous.is_none()
+                        && let Some(([width, height], clip)) = geometry(source)
+                    {
+                        let [viewport_width, viewport_height] =
+                            xrack_runtime::canvas_viewport_size(source);
                         for (name, side) in [
                             ("width", width),
                             ("height", height),
@@ -1536,12 +1729,24 @@ impl Renderer {
                                 .properties
                                 .insert(name, Length(f64::from(side)).into());
                         }
+                        resolved.properties.insert("clip", clip.into());
                     }
-                    resolved.properties.insert("clip", clip.into());
-                }
-                resolved
-            })
-            .collect::<Vec<_>>();
+                    resolved
+                })
+                .collect::<Vec<_>>();
+            let item_geometry = if previous.is_none()
+                && !content_coordinates
+                && (canvas.boolean("__canvas-snapshot-source", false)
+                    || xrack_runtime::canvas_viewport_override(canvas)
+                        .iter()
+                        .any(Option::is_some))
+            {
+                geometry(viewport_source)
+            } else {
+                None
+            };
+            (sources, item_geometry)
+        };
         let cached_scene = self
             .canvas_texture_scene
             .as_ref()
@@ -1556,12 +1761,8 @@ impl Renderer {
         {
             // The Rust snapshot API may be called before the first window draw.
             self.text.set_window(scene);
-            let viewport = xrack_layout::Size::new(
-                scene.length("width").unwrap_or(size[0] as f32),
-                scene.length("height").unwrap_or(size[1] as f32),
-            );
-            let input = Interaction::default();
-            let layout = self.layout_with_input(scene, viewport, &input);
+            let layout =
+                scene_layout.get_or_insert_with(|| self.layout_with_input(scene, viewport, &input));
             let frame = PaintFrame {
                 input: &input,
                 scale: source_scale,
@@ -1573,9 +1774,9 @@ impl Renderer {
                 prepared_layout: None,
             };
             if isolate_sources {
-                self.prepare_sync_canvas_textures(scene, &layout, frame, canvas, &sources)?;
+                self.prepare_sync_canvas_textures(scene, layout, frame, canvas, &sources)?;
             } else {
-                self.prepare_scene_item_textures(scene, &layout, frame)?;
+                self.prepare_scene_item_textures(scene, layout, frame)?;
             }
         }
         let direction = canvas_capture_direction(scene, canvas);
@@ -1599,13 +1800,9 @@ impl Renderer {
         let viewport_size = xrack_runtime::canvas_viewport_size(&canvas);
         let item_size = if previous.is_some() || content_coordinates {
             viewport_size
-        } else if canvas.boolean("__canvas-snapshot-source", false) {
-            if let Some((size, clip)) = canvas_snapshot_item_geometry(scene, &canvas) {
-                canvas.properties.insert("clip", clip.into());
-                size
-            } else {
-                viewport_size
-            }
+        } else if let Some((size, clip)) = item_geometry {
+            canvas.properties.insert("clip", clip.into());
+            size
         } else if xrack_runtime::canvas_viewport_override(&canvas)
             .iter()
             .any(Option::is_some)
@@ -1684,7 +1881,7 @@ impl Renderer {
             inherit_canvas_fonts(scene, &mut window);
         }
         let exact = matches!(resolution, CanvasResolution::Exact(_));
-        let crop = origin.map(|axis| f64::from(axis) / divisor);
+        let crop = origin.map(|axis| axis as f64 / divisor);
         let device_scale = if exact {
             [
                 f64::from(full[0]) / f64::from(size[0]),
@@ -1693,17 +1890,20 @@ impl Renderer {
         } else {
             [f64::from(scale); 2]
         };
-        let tile_crop = [
-            crop[0] + offset[0] / device_scale[0],
-            crop[1] + offset[1] / device_scale[1],
-        ];
-        let mut base = [0.0; 2];
+        let tile_shift: [f64; 2] = std::array::from_fn(|axis| offset[axis] / device_scale[axis]);
+        let mut base = [0; 2];
         if content_coordinates {
             canvas.properties.insert("__canvas-layout", true.into());
+            if canvas.boolean("__canvas-snapshot-source", false) {
+                canvas.properties.insert("clip", true.into());
+            }
             canvas.properties.remove("canvas-view-w");
             canvas.properties.remove("canvas-view-h");
+            let tile_origin = std::array::from_fn(|axis| {
+                origin[axis].saturating_add(tile_shift[axis].floor() as i64)
+            });
             if let Some((origin, extent)) =
-                xrack_runtime::rebase_canvas_content(&mut canvas, tile_crop)
+                xrack_runtime::rebase_canvas_content(&mut canvas, tile_origin)
             {
                 base = origin;
                 for (name, length) in [("width", extent[0]), ("height", extent[1])] {
@@ -1734,6 +1934,13 @@ impl Renderer {
         // even when the authored drawing and export region move together.
         let gradient_origin = match dither_origin {
             CanvasDitherOrigin::Target => None,
+            // Keep the exact source phase for unit-scale content readback.
+            // The painter's gradient dither repeats every 256 device pixels.
+            CanvasDitherOrigin::Source if content_coordinates && device_scale == [1.0; 2] => {
+                Some(std::array::from_fn(|axis| {
+                    origin[axis].rem_euclid(256) as f64 + offset[axis]
+                }))
+            }
             CanvasDitherOrigin::Source => Some(pixel_origin),
             CanvasDitherOrigin::Output => Some(offset),
         };
@@ -1741,15 +1948,28 @@ impl Renderer {
         for (axis, name) in ["x", "y"].into_iter().enumerate() {
             // Keep integer crops on the full image's glyph grid. A
             // fractional crop still changes the sampled pixel phase.
-            let base_pixels = (base[axis] * device_scale[axis]).round();
-            text_origin[axis] = (pixel_origin[axis] - base_pixels) as f32;
-            let position = if exact { crop[axis] } else { tile_crop[axis] };
-            canvas
-                .properties
-                .insert(name, Length(-(position - base[axis])).into());
+            let local_crop = if content_coordinates {
+                (i128::from(origin[axis]) - i128::from(base[axis])) as f64
+            } else {
+                crop[axis]
+            };
+            let text_offset = if content_coordinates && device_scale[axis] == 1.0 {
+                local_crop + offset[axis]
+            } else {
+                let base_pixels = (base[axis] as f64 * device_scale[axis]).round();
+                pixel_origin[axis] - base_pixels
+            };
+            text_origin[axis] = text_offset as f32;
+            let position = if exact {
+                local_crop
+            } else {
+                local_crop + tile_shift[axis]
+            };
+            canvas.properties.insert(name, Length(-position).into());
         }
         if exact {
             let mut scaled = Node::new(ItemKind::Rectangle, None);
+            scaled.properties.insert("__canvas-layout", true.into());
             scaled
                 .properties
                 .insert("width", Length(f64::from(size[0])).into());
@@ -1842,8 +2062,9 @@ impl Renderer {
         if !TextureData2D::accepts_size(size) {
             return Err("invalid Canvas pixel readback size".into());
         }
+        let canvas = self.canvas_host_snapshot_source(scene, id, size)?;
         let region = CanvasSnapshotRegion {
-            origin,
+            origin: origin.map(i64::from),
             size,
             resolution: CanvasResolution::Scale(1.0),
             content_coordinates: false,
@@ -1853,7 +2074,7 @@ impl Renderer {
         let mut frozen = None;
         let rgba = read_snapshot_tiles(region, snapshot_tile_side(&self.device), |part| {
             let capture = CanvasCaptureSources::readback(&[], part, &mut frozen);
-            self.snapshot_canvas_region(scene, id, part, capture)
+            self.snapshot_canvas_region(scene, &canvas, part, capture)
                 .map(|snapshot| snapshot.rgba)
         })?;
         Ok(TextureData2D::from_rgba8(
@@ -1957,7 +2178,8 @@ impl Renderer {
         if !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame) {
             return false;
         }
-        let shown = ancestor_shown && layout.visible && node.opacity() != 0.0;
+        let (shown, children_shown) =
+            self.canvas_frame_visibility(scene, node, layout, ancestor_shown);
         let mut notified = false;
         if let Some(registrations) = node.window_registrations()
             && let Some(canvas) = &registrations.canvas
@@ -2021,15 +2243,16 @@ impl Renderer {
                     self.hidden_canvas_paints.remove(&owner.id());
                 }
             }
-            let on_screen = shown && !empty && {
-                let bounds = if layout.allows_overflow() {
-                    viewport
-                } else {
-                    viewport.intersect(layout.bounds)
-                };
-                let clip = layout.clip_rect(bounds);
-                clip.width > 0.0 && clip.height > 0.0
-            };
+            let presented = !empty
+                && (self.canvas_texture_was_drawn(scene, node, layout)
+                    || shown && {
+                        let bounds = if layout.allows_overflow() {
+                            viewport
+                        } else {
+                            viewport.intersect(layout.bounds)
+                        };
+                        layout.may_draw_in_clip(bounds)
+                    });
             let logical_viewport = if layout.visible {
                 canvas_layout_viewport_size(node, viewport)
             } else {
@@ -2037,7 +2260,7 @@ impl Renderer {
             };
             let painted = if idle || empty || canvas_viewport_outside(node, logical_viewport) {
                 false
-            } else if on_screen {
+            } else if presented {
                 if !self.hidden_canvas_paints.is_empty()
                     && let Some(owner) = node.mounted_item()
                 {
@@ -2050,7 +2273,7 @@ impl Renderer {
                     && canvas.take_painted(
                         node,
                         self.canvas_texture_stamps(node),
-                        Some(self.canvas_presentation(node, layout)),
+                        Some(self.canvas_presentation(node, layout, logical_viewport)),
                     )
             } else {
                 let item = if layout.visible {
@@ -2080,7 +2303,7 @@ impl Renderer {
                 }
             };
             let strategy = self.canvas_tiles.take_strategy(node).or_else(|| {
-                if !on_screen {
+                if !presented {
                     return painted.then_some(CanvasRenderStrategy::Immediate);
                 }
                 (!node.boolean("canvas-threaded", false)
@@ -2098,7 +2321,8 @@ impl Renderer {
             }
         }
         for (_, child, item) in layout.children_in_paint_order(node) {
-            notified |= self.finish_canvas_subtree(scene, child, item, waiting, poll_error, shown);
+            notified |=
+                self.finish_canvas_subtree(scene, child, item, waiting, poll_error, children_shown);
         }
         notified
     }
@@ -2112,7 +2336,7 @@ impl Renderer {
         if self.canvas_viewports.0.borrow().visible.is_empty() {
             return Ok(());
         }
-        self.visit_canvas_viewports(scene, layout, &mut |renderer, node, layout| {
+        self.visit_canvas_viewports(scene, scene, layout, true, &mut |renderer, node, layout| {
             let viewport =
                 xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
             if let Some(previous) = renderer
@@ -2142,22 +2366,22 @@ impl Renderer {
                 .queued
                 .retain(|_, entry| entry.drawing.strong_count() != 0);
         }
-        self.visit_canvas_viewports(scene, layout, &mut |renderer, node, layout| {
+        self.visit_canvas_viewports(scene, scene, layout, true, &mut |renderer, node, layout| {
             let Some(owner) = node.mounted_item().filter(|owner| owner.is_live()) else {
                 return Ok(());
             };
             let viewport =
                 xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
+            let logical_viewport = canvas_layout_viewport_size(node, viewport);
             let visible_viewport = if layout.allows_overflow() {
                 viewport
             } else {
                 viewport.intersect(layout.bounds)
             };
-            let clip = layout.clip_rect(visible_viewport);
             if node.boolean("canvas-context-idle", false)
-                || canvas_viewport_outside(node, canvas_layout_viewport_size(node, viewport))
-                || clip.width <= 0.0
-                || clip.height <= 0.0
+                || canvas_viewport_outside(node, logical_viewport)
+                || (!layout.may_draw_in_clip(visible_viewport)
+                    && !renderer.canvas_texture_was_drawn(scene, node, layout))
             {
                 return Ok(());
             }
@@ -2233,6 +2457,12 @@ impl Renderer {
                 frame.children.push(drawing);
                 drawing = frame;
             }
+            for (name, extent) in ["canvas-viewport-w", "canvas-viewport-h"]
+                .into_iter()
+                .zip(logical_viewport)
+            {
+                drawing.properties.insert(name, Length(extent).into());
+            }
             drawing.properties.insert(
                 "layout-direction",
                 layout
@@ -2300,27 +2530,59 @@ impl Renderer {
 
     fn visit_canvas_viewports(
         &mut self,
+        scene: &Node,
         node: &Node,
         layout: &LayoutNode,
+        ancestor_shown: bool,
         visit: &mut impl FnMut(&mut Self, &Node, &LayoutNode) -> Result<(), String>,
     ) -> Result<(), String> {
-        // A transparent subtree still participates in layout but is not painted.
-        if !layout.visible
-            || node.opacity() == 0.0
-            || !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame)
+        if !layout.visible || !node.contains_scene_feature(xrack_runtime::SceneFeature::CanvasFrame)
         {
             return Ok(());
         }
+        let (shown, children_shown) =
+            self.canvas_frame_visibility(scene, node, layout, ancestor_shown);
         if node
             .window_registrations()
             .is_some_and(|registrations| registrations.canvas.is_some())
+            && (shown || self.canvas_texture_was_drawn(scene, node, layout))
         {
             visit(self, node, layout)?;
         }
         for (_, child, child_layout) in layout.children_in_paint_order(node) {
-            self.visit_canvas_viewports(child, child_layout, visit)?;
+            self.visit_canvas_viewports(scene, child, child_layout, children_shown, visit)?;
         }
         Ok(())
+    }
+
+    fn canvas_frame_visibility(
+        &self,
+        scene: &Node,
+        node: &Node,
+        layout: &LayoutNode,
+        ancestor_shown: bool,
+    ) -> (bool, bool) {
+        let texture_only = node.scene_texture_only();
+        let captured = texture_only && self.canvas_texture_was_drawn(scene, node, layout);
+        let shown = layout.visible
+            && node.opacity() != 0.0
+            && (captured || (!texture_only && ancestor_shown));
+        // A Canvas output captures its drawing commands. Authored children
+        // only appear in the ordinary window traversal.
+        let children_shown =
+            shown && !(captured && xrack_runtime::canvas_drawing_start(node).is_some());
+        (shown, children_shown)
+    }
+
+    fn canvas_texture_was_drawn(&self, scene: &Node, node: &Node, layout: &LayoutNode) -> bool {
+        layout.visible
+            && node.opacity() != 0.0
+            && (layout.allows_overflow() || layout.bounds.width > 0.0 && layout.bounds.height > 0.0)
+            && self.scene_item_textures.has_item_capture(node)
+            && self
+                .canvas_texture_scene
+                .as_ref()
+                .is_some_and(|(current, _)| current.matches(scene))
     }
 
     fn rasterize_canvas_viewport(
@@ -2490,10 +2752,7 @@ impl Renderer {
             }
             use_saved_frame
         };
-        if has_saved_clip
-            && (layout.child_clip_shape().is_some()
-                || (viewport_overflows && !layout.allows_overflow()))
-        {
+        if has_saved_clip {
             replay
                 .properties
                 .insert("__canvas-replay-child", (slot as i64).into());
@@ -2563,17 +2822,17 @@ impl Renderer {
             .take(child_limit)
             .position(|(path, _, _)| path.direct_index() == Some(slot))
         else {
-            return self.with_rounded_clip(clip, |renderer| {
+            return self.with_child_clip(clip, |renderer| {
                 renderer.paint_children(node, layout, path, frame, 0..child_limit)
             });
         };
         if position > 0 {
-            self.with_rounded_clip(clip, |renderer| {
+            self.with_child_clip(clip, |renderer| {
                 renderer.paint_children(node, layout, path, frame, 0..position)
             })?;
         }
         self.paint_children(node, layout, path, frame, position..position + 1)?;
-        self.with_rounded_clip(clip, |renderer| {
+        self.with_child_clip(clip, |renderer| {
             renderer.paint_children(node, layout, path, frame, position + 1..child_limit)
         })
     }
@@ -2616,9 +2875,12 @@ impl Renderer {
         &self,
         node: &Node,
         layout: &LayoutNode,
+        viewport_size: [f64; 2],
     ) -> xrack_runtime::CanvasPresentation {
         xrack_runtime::CanvasPresentation {
             scale: self.canvas_frame_scale,
+            item_size: [layout.bounds.width, layout.bounds.height],
+            viewport_size,
             text: canvas_drawing_has_text(node).then(|| {
                 (
                     self.text.canvas_typography(),
@@ -2896,11 +3158,7 @@ impl Renderer {
         Poll::Pending
     }
 
-    fn canvas_region(node: &Node) -> Result<([i32; 2], [u32; 2]), String> {
-        let offset = |key| {
-            i32::try_from(node.int(key).unwrap_or_default())
-                .map_err(|_| "invalid Canvas pixel origin")
-        };
+    fn canvas_region(node: &Node) -> Result<([i64; 2], [u32; 2]), String> {
         let extent = |key| {
             u32::try_from(node.int(key).unwrap_or_default())
                 .ok()
@@ -2908,7 +3166,7 @@ impl Renderer {
                 .ok_or("invalid Canvas pixel extent")
         };
         Ok((
-            [offset("canvas-request-x")?, offset("canvas-request-y")?],
+            ["canvas-request-x", "canvas-request-y"].map(|key| node.int(key).unwrap_or_default()),
             [extent("canvas-request-w")?, extent("canvas-request-h")?],
         ))
     }

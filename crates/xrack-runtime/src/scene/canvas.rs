@@ -176,7 +176,7 @@ pub enum CanvasPixelCoordinates {
 type CanvasPixelReader = dyn Fn(
     &Node,
     &[Node],
-    [i32; 2],
+    [i64; 2],
     [u32; 2],
     CanvasPixelCoordinates,
 ) -> Result<crate::TextureData2D, String>;
@@ -190,6 +190,7 @@ pub enum CanvasExportTarget<'a> {
 type CanvasExporter = dyn Fn(&Node, &[Node], CanvasExportTarget<'_>) -> Result<String, String>;
 type CanvasImageDecoder = fn(&crate::ImageAsset) -> Result<crate::TextureData2D, String>;
 type CanvasViewportPinner = dyn Fn(u64, u64, Weak<dyn Any>);
+type CanvasViewportLayout = dyn Fn(&Node, Option<[f32; 2]>) -> Option<[f32; 2]>;
 
 #[derive(Clone, Default)]
 struct CanvasPixelContext {
@@ -197,11 +198,12 @@ struct CanvasPixelContext {
     export: Option<Rc<CanvasExporter>>,
     decode: Option<CanvasImageDecoder>,
     pin_viewport: Option<Rc<CanvasViewportPinner>>,
+    layout: Option<Rc<CanvasViewportLayout>>,
 }
 
 thread_local! {
     static CANVAS_PIXELS: RefCell<CanvasPixelContext> = const {
-        RefCell::new(CanvasPixelContext { read: None, export: None, decode: None, pin_viewport: None })
+        RefCell::new(CanvasPixelContext { read: None, export: None, decode: None, pin_viewport: None, layout: None })
     };
 }
 
@@ -216,6 +218,7 @@ impl CanvasPixelScope {
             export: None,
             decode: Some(decode),
             pin_viewport: None,
+            layout: None,
         }))
     }
 
@@ -224,7 +227,7 @@ impl CanvasPixelScope {
         read: impl Fn(
             &Node,
             &[Node],
-            [i32; 2],
+            [i64; 2],
             [u32; 2],
             CanvasPixelCoordinates,
         ) -> Result<crate::TextureData2D, String>
@@ -244,6 +247,14 @@ impl CanvasPixelScope {
 
     pub fn with_viewport_pinner(self, pin: impl Fn(u64, u64, Weak<dyn Any>) + 'static) -> Self {
         CANVAS_PIXELS.with_borrow_mut(|context| context.pin_viewport = Some(Rc::new(pin)));
+        self
+    }
+
+    pub fn with_viewport_layout(
+        self,
+        layout: impl Fn(&Node, Option<[f32; 2]>) -> Option<[f32; 2]> + 'static,
+    ) -> Self {
+        CANVAS_PIXELS.with_borrow_mut(|context| context.layout = Some(Rc::new(layout)));
         self
     }
 
@@ -377,26 +388,23 @@ fn canvas_read_region<T: Clone + 'static>(
     coordinates: CanvasPixelCoordinates,
     read: impl Fn(&T) -> Option<CanvasCommandData>,
 ) -> crate::TextureData2D {
-    let (Ok(x), Ok(y), Ok(width), Ok(height)) = (
-        i32::try_from(x),
-        i32::try_from(y),
-        u32::try_from(width),
-        u32::try_from(height),
-    ) else {
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
         return crate::TextureData2D::default();
     };
     let size = [width, height];
-    let whole_viewport = coordinates == CanvasPixelCoordinates::DeviceViewport && size == [0, 0];
+    let whole_viewport = coordinates != CanvasPixelCoordinates::Content && size == [0, 0];
     if !whole_viewport && !crate::TextureData2D::accepts_size(size) {
         return crate::TextureData2D::default();
     }
-    let Some(provider) = CANVAS_PIXELS.with_borrow(|context| context.read.clone()) else {
+    let (Some(provider), layout) =
+        CANVAS_PIXELS.with_borrow(|context| (context.read.clone(), context.layout.clone()))
+    else {
         return crate::TextureData2D::default();
     };
-    let drawing = source.into_node(false, &read);
+    let drawing = source.into_node(false, &read, layout.as_deref());
     let sources = sources
         .into_iter()
-        .map(|source| source.into_node(true, &read))
+        .map(|source| source.into_node(true, &read, layout.as_deref()))
         .collect::<Vec<_>>();
     provider(&drawing, &sources, [x, y], size, coordinates).unwrap_or_else(|error| {
         tracing::debug!(%error, "Canvas pixel readback failed");
@@ -411,11 +419,13 @@ pub fn canvas_export<T: Clone + 'static>(
     target: CanvasExportTarget<'_>,
     read: impl Fn(&T) -> Option<CanvasCommandData>,
 ) -> Option<String> {
-    let exporter = CANVAS_PIXELS.with_borrow(|context| context.export.clone())?;
-    let drawing = source.into_node(false, &read);
+    let (exporter, layout) =
+        CANVAS_PIXELS.with_borrow(|context| (context.export.clone(), context.layout.clone()));
+    let exporter = exporter?;
+    let drawing = source.into_node(false, &read, layout.as_deref());
     let sources = sources
         .into_iter()
-        .map(|source| source.into_node(true, &read))
+        .map(|source| source.into_node(true, &read, layout.as_deref()))
         .collect::<Vec<_>>();
     exporter(&drawing, &sources, target)
         .map_err(|error| {
@@ -584,12 +594,16 @@ pub struct CanvasImageRequest {
 #[derive(Clone)]
 pub struct CanvasPresentation {
     pub scale: f32,
+    pub item_size: [f32; 2],
+    pub viewport_size: [f64; 2],
     pub text: Option<(Rc<()>, LayoutDirection)>,
 }
 
 impl PartialEq for CanvasPresentation {
     fn eq(&self, other: &Self) -> bool {
         self.scale == other.scale
+            && self.item_size == other.item_size
+            && self.viewport_size == other.viewport_size
             && match (&self.text, &other.text) {
                 (Some((font, direction)), Some((other_font, other_direction))) => {
                     Rc::ptr_eq(font, other_font) && direction == other_direction
@@ -698,7 +712,10 @@ impl CanvasFrameRegistration {
         presentation: Option<CanvasPresentation>,
     ) -> bool {
         let explicit = self.painted != 0 && !self.consumed_paint.replace(true);
-        let [width, height] = canvas_logical_viewport_size(node);
+        let [width, height] = presentation.as_ref().map_or_else(
+            || canvas_logical_viewport_size(node),
+            |presentation| presentation.viewport_size,
+        );
         let length = |key| canvas_logical_length(node, key).unwrap_or_default();
         let stamp = CanvasPaintStamp {
             presentation,
@@ -834,6 +851,8 @@ pub struct CanvasSnapshotSource<T> {
     pub width: Length,
     pub height: Length,
     pub item_bounds: Option<([Length; 2], bool)>,
+    pub viewport_follows_layout: [bool; 2],
+    pub content_follows_layout: [bool; 2],
     pub content_width: Length,
     pub content_height: Length,
     pub view_x: Length,
@@ -853,6 +872,42 @@ pub fn canvas_viewport_is_outside(viewport: [f64; 2], content: [f64; 2], origin:
         && h > 0.0
         && viewport != content
         && (x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0)
+}
+
+#[doc(hidden)]
+pub fn canvas_snapshot_source_item_size<T: 'static>(source: CanvasSnapshotSource<T>) -> Point2D {
+    let Some(([width, height], _)) = source.item_bounds else {
+        return Point2D::new(source.width, source.height);
+    };
+    let Some(layout) = CANVAS_PIXELS.with_borrow(|context| context.layout.clone()) else {
+        return Point2D::new(width, height);
+    };
+    let mut drawing = Node::new(ItemKind::Rectangle, None);
+    size(&mut drawing, 0.0, 0.0, source.width.0, source.height.0);
+    drawing
+        .properties
+        .insert("__canvas-viewport-id", source.viewport_id.into());
+    drawing.properties.insert(
+        "__canvas-model",
+        (source.commands.edit_stamp().0 as i64).into(),
+    );
+    layout(&drawing, Some([width.0 as f32, height.0 as f32]))
+        .map(|[w, h]| {
+            Point2D::new(
+                canvas_measured_length(width, w),
+                canvas_measured_length(height, h),
+            )
+        })
+        .unwrap_or(Point2D::new(width, height))
+}
+
+fn canvas_measured_length(authored: Length, measured: f32) -> Length {
+    // Preserve the original precision for device-pixel rounding.
+    if authored.0 as f32 == measured {
+        authored
+    } else {
+        Length(f64::from(measured))
+    }
 }
 
 #[doc(hidden)]
@@ -880,32 +935,18 @@ pub fn canvas_pin_source_viewport<T: 'static>(source: CanvasSnapshotSource<T>) -
 
 impl<T: Clone + 'static> CanvasSnapshotSource<T> {
     fn into_frozen_texture(self, read: impl Fn(&T) -> Option<CanvasCommandData>) -> Node {
-        let item = self
-            .item_bounds
-            .filter(|(size, _)| size.iter().all(|side| side.0.is_finite() && side.0 >= 0.0));
-        let viewport = [self.width, self.height];
-        let mut node = self.into_node(true, read);
+        let mut node = self.into_node(true, read, None);
         node.properties
             .insert("__canvas-queued-source", true.into());
-        if let Some(([width, height], clip)) = item {
-            if [width, height] != viewport {
-                for (name, value) in [
-                    ("width", width),
-                    ("height", height),
-                    ("canvas-view-w", viewport[0]),
-                    ("canvas-view-h", viewport[1]),
-                    ("canvas-viewport-w", viewport[0]),
-                    ("canvas-viewport-h", viewport[1]),
-                ] {
-                    node.properties.insert(name, value.into());
-                }
-            }
-            node.properties.insert("clip", clip.into());
-        }
         node
     }
 
-    fn into_node(self, as_texture: bool, read: impl Fn(&T) -> Option<CanvasCommandData>) -> Node {
+    fn into_node(
+        mut self,
+        as_texture: bool,
+        read: impl Fn(&T) -> Option<CanvasCommandData>,
+        layout: Option<&CanvasViewportLayout>,
+    ) -> Node {
         let mut node = Node::new(ItemKind::Rectangle, None);
         size(&mut node, 0.0, 0.0, self.width.0, self.height.0);
         node.properties
@@ -913,6 +954,40 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
         if !self.viewport_id.is_empty() {
             node.properties
                 .insert("__canvas-viewport-id", self.viewport_id.into());
+        }
+        if (self.viewport_follows_layout.contains(&true)
+            || self.content_follows_layout.contains(&true))
+            && let Some(layout) = layout
+        {
+            node.properties.insert(
+                "__canvas-model",
+                (self.commands.edit_stamp().0 as i64).into(),
+            );
+            if let Some(item) = layout(&node, None) {
+                let resolved =
+                    |axis: usize, authored: Length| canvas_measured_length(authored, item[axis]);
+                let (size_before_layout, clip) = self
+                    .item_bounds
+                    .unwrap_or(([self.width, self.height], true));
+                for (axis, side) in [&mut self.width, &mut self.height].into_iter().enumerate() {
+                    if self.viewport_follows_layout[axis] {
+                        *side = resolved(axis, *side);
+                    }
+                }
+                for (axis, side) in [&mut self.content_width, &mut self.content_height]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if self.content_follows_layout[axis] {
+                        *side = resolved(axis, *side);
+                    }
+                }
+                let item = std::array::from_fn(|axis| resolved(axis, size_before_layout[axis]));
+                self.item_bounds = Some((item, clip));
+                node.properties.insert("canvas-item-w", item[0].into());
+                node.properties.insert("canvas-item-h", item[1].into());
+                size(&mut node, 0.0, 0.0, self.width.0, self.height.0);
+            }
         }
         if as_texture {
             node.properties.insert("texture-source", self.name.into());
@@ -937,6 +1012,24 @@ impl<T: Clone + 'static> CanvasSnapshotSource<T> {
             node.properties.insert(name, value.into());
         }
         append_canvas_commands(&mut node, &self.commands, read);
+        if let Some(([width, height], clip)) = self
+            .item_bounds
+            .filter(|(size, _)| size.iter().all(|side| side.0.is_finite() && side.0 >= 0.0))
+        {
+            if [width, height] != [self.width, self.height] {
+                for (name, value) in [
+                    ("width", width),
+                    ("height", height),
+                    ("canvas-view-w", self.width),
+                    ("canvas-view-h", self.height),
+                    ("canvas-viewport-w", self.width),
+                    ("canvas-viewport-h", self.height),
+                ] {
+                    node.properties.insert(name, value.into());
+                }
+            }
+            node.properties.insert("clip", clip.into());
+        }
         node
     }
 }
@@ -1119,13 +1212,14 @@ pub fn canvas_logical_viewport_size(node: &Node) -> [f64; 2] {
     })
 }
 
-const CANVAS_REBASE_THRESHOLD: f64 = 1_000_000.0;
-const CANVAS_ORIGIN_STEP: f64 = 65_536.0;
+const CANVAS_REBASE_THRESHOLD: i64 = 1_000_000;
+const CANVAS_ORIGIN_STEP: i64 = 65_536;
 
 fn canvas_raster_origin(view: [f64; 2]) -> [f64; 2] {
     view.map(|axis| {
-        if axis > CANVAS_REBASE_THRESHOLD {
-            (axis / CANVAS_ORIGIN_STEP).floor() * CANVAS_ORIGIN_STEP
+        if axis > CANVAS_REBASE_THRESHOLD as f64 {
+            let step = CANVAS_ORIGIN_STEP as f64;
+            (axis / step).floor() * step
         } else {
             0.0
         }
@@ -1220,10 +1314,17 @@ impl PartialEq for CanvasReplay {
 /// Rebuild a detached content crop near the requested logical position.
 /// The recorded rows are immutable even if live Canvas models have changed.
 #[doc(hidden)]
-pub fn rebase_canvas_content(node: &mut Node, crop: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+pub fn rebase_canvas_content(node: &mut Node, crop: [i64; 2]) -> Option<([i64; 2], [f64; 2])> {
     let replay = node.metadata.canvas_replay.clone()?;
     let mut placement = CanvasPlacement::for_node(node);
-    let origin = canvas_raster_origin(crop);
+    let base = crop.map(|axis| {
+        if axis >= CANVAS_REBASE_THRESHOLD {
+            axis / CANVAS_ORIGIN_STEP * CANVAS_ORIGIN_STEP
+        } else {
+            0
+        }
+    });
+    let origin = base.map(|axis| axis as f64);
     let extent = [
         (placement.content[0] - origin[0]).max(0.0),
         (placement.content[1] - origin[1]).max(0.0),
@@ -1235,7 +1336,7 @@ pub fn rebase_canvas_content(node: &mut Node, crop: [f64; 2]) -> Option<([f64; 2
     {
         content.properties.insert("x", Length(0.0).into());
         content.properties.insert("y", Length(0.0).into());
-        return Some((origin, extent));
+        return Some((base, extent));
     }
     placement.origin = origin;
     placement.view = origin;
@@ -1247,7 +1348,7 @@ pub fn rebase_canvas_content(node: &mut Node, crop: [f64; 2]) -> Option<([f64; 2
         .collect();
     node.children.truncate(start);
     append_canvas_drawing(node, placement, children);
-    Some((origin, extent))
+    Some((base, extent))
 }
 
 #[doc(hidden)]
@@ -1266,7 +1367,7 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     let keep_replay = placement
         .content
         .iter()
-        .any(|size| *size > CANVAS_REBASE_THRESHOLD);
+        .any(|size| *size > CANVAS_REBASE_THRESHOLD as f64);
     let no_antialias = destination.boolean("canvas-no-antialias", false);
     let count = commands.len();
     let mut children = Vec::with_capacity(count);

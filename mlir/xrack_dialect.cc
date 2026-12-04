@@ -4957,7 +4957,7 @@ void GeometryFunctionOp::getEffects(
   if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
       getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
-      getValue() == "canvas-pin-source")
+      getValue() == "canvas-pin-source" || getValue() == "canvas-source-item-size")
     effects.emplace_back(MemoryEffects::Read::get());
   if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle" ||
       getValue() == "canvas-pin-source")
@@ -5435,16 +5435,17 @@ LogicalResult GeometryFunctionOp::verify() {
     inputs = {integer, integer};
     output = TextureData2DType::get(getContext());
   } else if (operation == "canvas-frame-handle" || operation == "canvas-frame-timestamp" ||
-             operation == "canvas-frame-cutoff" || operation == "canvas-pin-source") {
+             operation == "canvas-frame-cutoff" || operation == "canvas-pin-source" ||
+             operation == "canvas-source-item-size") {
     auto callback = (*this)->getParentOfType<CallbackOp>();
     if ((callback && callback.getPure().value_or("false") == "true") ||
         (!callback && !(*this)->getParentOfType<HandlerOp>()))
       return emitOpError("Canvas frame operations require an effectful callback");
-    if (operation == "canvas-pin-source") {
+    if (operation == "canvas-pin-source" || operation == "canvas-source-item-size") {
       if (getInputs().size() != 1 || !isa<RecordType>(getInputs()[0].getType()))
-        return emitOpError("Canvas source pinning requires a snapshot source");
+        return emitOpError("Canvas source operations require a snapshot source");
       inputs = {getInputs()[0].getType()};
-      output = BoolType::get(getContext());
+      output = operation == "canvas-source-item-size" ? point : Type(BoolType::get(getContext()));
     } else {
       output = IntType::get(getContext());
     }

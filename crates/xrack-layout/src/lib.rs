@@ -1118,6 +1118,17 @@ impl LayoutNode {
         })
     }
 
+    /// Reject visible bounds whose transformed geometry misses the clip.
+    #[doc(hidden)]
+    pub fn may_draw_in_clip(&self, rect: Rect) -> bool {
+        let clipped = self.clip_rect(rect);
+        clipped.width > 0.0
+            && clipped.height > 0.0
+            && self.ancestor_shapes.as_deref().is_none_or(|chain| {
+                chain.may_draw_transformed_rect(clipped, self.world_transform())
+            })
+    }
+
     #[doc(hidden)]
     pub fn has_ancestor_clip_chain(&self) -> bool {
         self.ancestor_shapes.is_some()
@@ -3670,7 +3681,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             let is_handle = child.kind == ItemKind::SplitHandle;
             let closable = xrack_runtime::tab_is_closable(node, child);
             let saved_canvas_clip = canvas_replay_child == Some(index);
-            let clip = if canvas_replay_overflows && saved_canvas_clip {
+            let clip = if saved_canvas_clip {
                 clip
             } else {
                 page.as_ref().map_or(child_clip, |page| {

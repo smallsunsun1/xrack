@@ -14316,15 +14316,17 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     if name == "Time" && !values.contains_key(field) {
                         return Ok(ir::Expr::literal(Type::Int, "0", span));
                     }
-                    if canvas_source
-                        && field == "item-bounds"
-                        && matches!(
-                            &ty,
-                            Type::Record(bounds) if is_canvas_type(bounds, "CanvasSnapshotItemBounds")
-                        )
-                        && !values.contains_key(field)
-                    {
-                        return Ok(ir::Expr::operation("default_record", ty, vec![], span));
+                    if canvas_source && !values.contains_key(field) {
+                        let default_type = match field {
+                            "item-bounds" => Some("CanvasSnapshotItemBounds"),
+                            "layout-axes" => Some("CanvasSnapshotLayoutAxes"),
+                            _ => None,
+                        };
+                        if let Type::Record(record) = &ty
+                            && default_type.is_some_and(|name| is_canvas_type(record, name))
+                        {
+                            return Ok(ir::Expr::operation("default_record", ty, vec![], span));
+                        }
                     }
                     let value = values.remove(field).ok_or_else(|| Diagnostic {
                         span,
@@ -14481,6 +14483,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 | builtins::GeometryFunction::CanvasFrameTimestamp
                                 | builtins::GeometryFunction::CanvasFrameCutoff
                                 | builtins::GeometryFunction::CanvasPinSource
+                                | builtins::GeometryFunction::CanvasSourceItemSize
                         ) && !scope.effects_allowed
                         {
                             return fail(
@@ -14488,11 +14491,15 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 "Canvas frame operations require an effectful callback",
                             );
                         }
-                        if kind == builtins::GeometryFunction::CanvasPinSource {
+                        if matches!(
+                            kind,
+                            builtins::GeometryFunction::CanvasPinSource
+                                | builtins::GeometryFunction::CanvasSourceItemSize
+                        ) {
                             let Type::Record(source) = &args[0].ty else {
                                 return fail(
                                     span,
-                                    "Canvas source pinning requires a snapshot source",
+                                    "Canvas source operations require a snapshot source",
                                 );
                             };
                             validate_canvas_snapshot_source(scope, source, span)?;

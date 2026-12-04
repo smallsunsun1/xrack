@@ -1416,6 +1416,10 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
         TransparentCanvas,
         TransparentAncestor,
         ClippedAncestor,
+        RotatedOutsideRoundedClip,
+        NestedRoundedClips,
+        TextureOnlyCanvas,
+        TextureOnlyAncestor,
         ResizedCanvas { explicit_viewport: bool },
     }
     let offscreen = |mut scene: Node, placement| {
@@ -1429,6 +1433,46 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
             }
             Offscreen::ClippedAncestor => {
                 parent.properties.insert("x", Length(100.0).into());
+            }
+            Offscreen::RotatedOutsideRoundedClip => {
+                parent.properties.insert("height", Length(32.0).into());
+                parent
+                    .properties
+                    .insert("border-radius", Length(16.0).into());
+                parent.properties.insert("clip", true.into());
+                let drawing = &mut parent.children[0];
+                drawing.properties.insert("x", Length(17.0).into());
+                drawing.properties.insert("y", Length(-18.0).into());
+                drawing.properties.insert(
+                    "transform",
+                    xrack_runtime::Transform2D::rotation(15.0).into(),
+                );
+            }
+            Offscreen::NestedRoundedClips => {
+                let mut nested = Node::new(xrack_runtime::ItemKind::Rectangle, None);
+                for source in [&mut *parent, &mut nested] {
+                    source.properties.insert("width", Length(32.0).into());
+                    source.properties.insert("height", Length(32.0).into());
+                    source
+                        .properties
+                        .insert("border-radius", Length(16.0).into());
+                    source.properties.insert("clip", true.into());
+                }
+                nested.properties.insert("x", Length(24.0).into());
+                nested.properties.insert("y", Length(24.0).into());
+                nested.children.push(parent.children.remove(0));
+                parent.children.push(nested);
+            }
+            Offscreen::TextureOnlyCanvas | Offscreen::TextureOnlyAncestor => {
+                let source = if matches!(placement, Offscreen::TextureOnlyCanvas) {
+                    &mut parent.children[0]
+                } else {
+                    parent
+                };
+                source.properties.insert("texture-only", true.into());
+                source
+                    .properties
+                    .insert("texture-source", "unused-paint-output".to_owned().into());
             }
             Offscreen::ResizedCanvas { explicit_viewport } => {
                 for axis in ["width", "height"] {
@@ -1457,6 +1501,10 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
         Offscreen::TransparentCanvas,
         Offscreen::TransparentAncestor,
         Offscreen::ClippedAncestor,
+        Offscreen::RotatedOutsideRoundedClip,
+        Offscreen::NestedRoundedClips,
+        Offscreen::TextureOnlyCanvas,
+        Offscreen::TextureOnlyAncestor,
         Offscreen::ResizedCanvas {
             explicit_viewport: false,
         },
@@ -1508,6 +1556,13 @@ fn canvas_offscreen_paint_waits_for_gpu_completion() -> Result<(), Box<dyn std::
                 assert_eq!([bounds.width, bounds.height], [64.0, 48.0]);
             }
             assert_eq!(frame.pixel(1, 1), frame.pixel(60, 40));
+            if matches!(
+                placement,
+                Offscreen::RotatedOutsideRoundedClip | Offscreen::NestedRoundedClips
+            ) {
+                let clear = frame.pixel(60, 40).ok_or("missing window background")?;
+                assert!(frame.rgba.chunks_exact(4).all(|pixel| pixel == clear));
+            }
             assert!(
                 renderer.finish_canvas_frame(scene, &frame.layout),
                 "{placement:?}"
@@ -1550,7 +1605,10 @@ fn offscreen_canvas_painted_waits_for_the_current_texture_revision()
         register_scene_texture,
     };
 
-    struct Feed(Rc<Cell<wgpu::Color>>);
+    struct Feed {
+        color: Rc<Cell<wgpu::Color>>,
+        submissions: Rc<Cell<u32>>,
+    }
     impl SceneTextureProvider for Feed {
         fn descriptor(&self) -> SceneTextureDescriptor {
             SceneTextureDescriptor {
@@ -1562,13 +1620,14 @@ fn offscreen_canvas_painted_waits_for_the_current_texture_revision()
         }
 
         fn record(&self, ctx: SceneTextureContext<'_>) -> Result<(), String> {
+            self.submissions.set(self.submissions.get() + 1);
             drop(ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: ctx.target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.0.get()),
+                        load: wgpu::LoadOp::Clear(self.color.get()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1587,63 +1646,101 @@ fn offscreen_canvas_painted_waits_for_the_current_texture_revision()
         None,
     ))?;
     let mut renderer = Renderer::with_device(gpu)?;
-    let aot = canvas_effects_ui::CanvasOffscreenTexturePaintProbe::new();
-    let interpreted = program.create("CanvasOffscreenTexturePaintProbe")?;
-    let color = Rc::new(Cell::new(wgpu::Color::RED));
-    let registration = register_scene_texture("offscreen-paint-revision", Feed(color.clone()))?;
-    for scene in [aot.render_shared(), interpreted.try_render()?] {
-        assert!(renderer.prepare_canvas_frame(&scene));
-        let layout = renderer.layout(&scene, Size::new(64.0, 48.0));
-        let effects = WindowEffects::collect(&scene, &layout);
-        let now = std::time::Instant::now();
-        let mut timers = TimerQueue::default();
-        timers.sync(now, effects.timers());
-        for delivery in timers.frame_deliveries(now) {
-            delivery.fire();
+    for texture_only in [false, true] {
+        let aot = canvas_effects_ui::CanvasOffscreenTexturePaintProbe::new();
+        let interpreted = program.create("CanvasOffscreenTexturePaintProbe")?;
+        let color = Rc::new(Cell::new(wgpu::Color::RED));
+        let submissions = Rc::new(Cell::new(0));
+        let registration = register_scene_texture(
+            "offscreen-paint-revision",
+            Feed {
+                color: color.clone(),
+                submissions: submissions.clone(),
+            },
+        )?;
+        let scene_for_paint = |scene: Rc<Node>| {
+            if !texture_only {
+                return scene;
+            }
+            let mut scene = scene.as_ref().clone();
+            scene.children[0].properties.insert("visible", false.into());
+            let drawing = &mut scene.children[1];
+            drawing.properties.insert("visible", true.into());
+            drawing.properties.insert("texture-only", true.into());
+            drawing.properties.insert(
+                "texture-source",
+                "texture-only-paint-revision".to_owned().into(),
+            );
+            Rc::new(scene)
+        };
+        for scene in [aot.render_shared(), interpreted.try_render()?].map(scene_for_paint) {
+            assert!(renderer.prepare_canvas_frame(&scene));
+            let layout = renderer.layout(&scene, Size::new(64.0, 48.0));
+            let effects = WindowEffects::collect(&scene, &layout);
+            let now = std::time::Instant::now();
+            let mut timers = TimerQueue::default();
+            timers.sync(now, effects.timers());
+            for delivery in timers.frame_deliveries(now) {
+                delivery.fire();
+            }
         }
-    }
-    let scenes = [aot.render_shared(), interpreted.try_render()?];
-    for scene in &scenes {
+        let scenes = [aot.render_shared(), interpreted.try_render()?].map(scene_for_paint);
+        for scene in &scenes {
+            assert!(
+                scene
+                    .find("drawing")
+                    .and_then(Node::window_registrations)
+                    .is_some_and(|registrations| {
+                        registrations
+                            .canvas
+                            .as_ref()
+                            .is_some_and(|canvas| canvas.pending_paint())
+                    })
+            );
+            let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+            if texture_only {
+                assert_eq!(frame.pixel(3, 3), frame.pixel(50, 30));
+            } else {
+                assert_eq!(frame.pixel(3, 3), Some([255, 0, 0, 255]));
+            }
+            assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+        }
+        let wait_for_gpu = |renderer: &Renderer| {
+            renderer.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })
+        };
+        wait_for_gpu(&renderer)?;
+        let initial_submissions = submissions.get();
+        assert!(initial_submissions > 0, "texture-only {texture_only}");
+        color.set(wgpu::Color::BLUE);
+        registration.invalidate();
+        let mut layouts = Vec::new();
+        for scene in &scenes {
+            let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
+            if texture_only {
+                assert_eq!(frame.pixel(3, 3), frame.pixel(50, 30));
+            } else {
+                assert_eq!(frame.pixel(3, 3), Some([0, 0, 255, 255]));
+            }
+            assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+            layouts.push(frame.layout);
+        }
         assert!(
-            scene
-                .find("drawing")
-                .and_then(Node::window_registrations)
-                .is_some_and(|registrations| {
-                    registrations
-                        .canvas
-                        .as_ref()
-                        .is_some_and(|canvas| canvas.pending_paint())
-                })
+            submissions.get() > initial_submissions,
+            "texture-only {texture_only}"
         );
-        let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
-        assert_eq!(frame.pixel(3, 3), Some([255, 0, 0, 255]));
-        assert!(renderer.finish_canvas_frame(scene, &frame.layout));
+        assert_eq!(aot.get_completed(), 0);
+        assert_eq!(interpreted.get("completed")?, HostValue::Int(0));
+        wait_for_gpu(&renderer)?;
+        for (scene, layout) in scenes.iter().zip(&layouts) {
+            renderer.finish_canvas_frame(scene, layout);
+            renderer.finish_canvas_frame(scene, layout);
+        }
+        assert_eq!(aot.get_completed(), 1);
+        assert_eq!(interpreted.get("completed")?, HostValue::Int(1));
     }
-    let wait_for_gpu = |renderer: &Renderer| {
-        renderer.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(5)),
-        })
-    };
-    wait_for_gpu(&renderer)?;
-    color.set(wgpu::Color::BLUE);
-    registration.invalidate();
-    let mut layouts = Vec::new();
-    for scene in &scenes {
-        let frame = draw_canvas_at_scale(&mut renderer, scene, 1.0)?;
-        assert_eq!(frame.pixel(3, 3), Some([0, 0, 255, 255]));
-        assert!(renderer.finish_canvas_frame(scene, &frame.layout));
-        layouts.push(frame.layout);
-    }
-    assert_eq!(aot.get_completed(), 0);
-    assert_eq!(interpreted.get("completed")?, HostValue::Int(0));
-    wait_for_gpu(&renderer)?;
-    for (scene, layout) in scenes.iter().zip(&layouts) {
-        renderer.finish_canvas_frame(scene, layout);
-        renderer.finish_canvas_frame(scene, layout);
-    }
-    assert_eq!(aot.get_completed(), 1);
-    assert_eq!(interpreted.get("completed")?, HostValue::Int(1));
     Ok(())
 }
 
