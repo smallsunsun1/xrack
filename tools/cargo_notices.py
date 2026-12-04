@@ -46,8 +46,11 @@ def crate_notices(
         return fallback
     if crate in {
         "accesskit-0.25.2",
+        "accesskit_atspi_common-0.21.1",
         "accesskit_consumer-0.39.2",
         "accesskit_macos-0.27.2",
+        "accesskit_unix-0.24.1",
+        "accesskit_windows-0.35.2",
         "accesskit_winit-0.34.2",
     }:
         return [fallback_root / "accesskit/LICENSE-APACHE"]
