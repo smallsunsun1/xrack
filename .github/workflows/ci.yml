@@ -87,7 +87,8 @@ jobs:
   compiler:
     name: Bazel compiler (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    # Cold LLVM builds on Windows x64 need time for the release checks and cache upload.
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 360 || 240 }}
     env:
       CARGO_BAZEL_ISOLATED: "false"
       PACKAGE_VSIX: ${{ inputs.package-vsix || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}

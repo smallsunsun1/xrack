@@ -35,7 +35,8 @@ jobs:
       contains(github.ref_name, '-') || contains(github.ref_name, '+')
     name: Wheel (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    # Allow the Windows x64 job to finish linking and testing after a cold LLVM build.
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 300 || 180 }}
     env:
       CARGO_BAZEL_ISOLATED: "false"
     strategy:
