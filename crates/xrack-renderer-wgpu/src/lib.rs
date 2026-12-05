@@ -19,6 +19,8 @@ use text::color_glyphs;
 use text::ios_font;
 use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, styled_text};
 pub mod preview;
+mod embedded;
+pub use embedded::{EmbeddedPointer, EmbeddedView};
 mod preview_pointer;
 mod scene3d;
 pub use scene3d::SceneDrawStats;

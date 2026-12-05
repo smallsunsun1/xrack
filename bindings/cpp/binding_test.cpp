@@ -12,7 +12,7 @@ void require(bool condition) {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 2);
+        require(argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--embedded"));
         probe::HostProbe ui(argv[1]);
         probe::SearchRow row{"XRack", {"Shenzhen", {"desktop", "UI"}}, 0.75};
         ui.set_rows({row});
@@ -34,6 +34,23 @@ int main(int argc, char **argv) {
         ui.on_search([&](std::string text) { query = std::move(text); });
         ui.invoke_search("from C++");
         require(query == "from C++");
+
+        if (argc == 3) {
+            auto view = ui.embed(840, 288, 2);
+            view.focus(true);
+            auto image = view.render();
+            require(image.width() == 840 && image.height() == 288);
+            require(image.rgba().size() == 840 * 288 * 4);
+            view.pointer(xrack::EmbeddedView::Pointer::Move, 200, 24);
+            view.pointer(xrack::EmbeddedView::Pointer::Down, 200, 24);
+            view.pointer(xrack::EmbeddedView::Pointer::Up, 200, 24);
+            require(query == "XRack");
+            view.resize(630, 216, 1.5f);
+            require(view.render().width() == 630);
+            require(!view.ime_area());
+            (void)view.next_frame_delay();
+            require(image.rgba().size() == 840 * 288 * 4);
+        }
 
         bool rejected = false;
         try { xrack::Component invalid(argv[1], "HostProbe", "{}"); }

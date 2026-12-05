@@ -178,6 +178,8 @@ macro_rules! drop_handle {
 drop_handle!(xrack_close, Instance);
 drop_handle!(xrack_value_drop, Value);
 
+mod embedded;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_run(component: *const Handle<Instance>) -> i32 {
     ffi(-1, || {

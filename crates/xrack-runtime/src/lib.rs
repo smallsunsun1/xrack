@@ -335,6 +335,10 @@ pub use split::{
 pub use stack::{StackChange, StackEvent, StackNavigationArgument, StackNavigationMethod};
 pub use stack::{StackNavigation, StackSnapshot, StackState};
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
+pub use input::document::{
+    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentPosition,
+    DocumentSelection, RichDocument,
+};
 pub use styled_text::{
     MarkdownStream, StyledLink, StyledLinkRewriter, StyledRun, StyledText, StyledTextError,
     TextStyle,

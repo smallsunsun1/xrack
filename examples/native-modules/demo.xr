@@ -1,0 +1,74 @@
+export component DocumentDemo inherits Window {
+    title <- "XRack document";
+    width <- 480px;
+    height <- 244px;
+    background <- #faf8f4;
+
+    in-out property <string> draft: "";
+    in property <styled-text> preview-text;
+    callback edit-paragraph(string);
+    callback bold-selection(int, int);
+    callback undo-edit();
+    callback redo-edit();
+
+    entry := LineEdit {
+        anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
+        y <- 16px; height <- 36px;
+        accessible-name <- "Paragraph";
+        persistent-selection <- true;
+        text <-> root.draft;
+        edited => { root.edit-paragraph(root.draft); }
+    }
+    bold := Button {
+        x <- 16px; y <- 64px; width <- 88px; height <- 32px;
+        text <- "Bold";
+        focus-on-click <- false;
+        clicked => { root.bold-selection(entry.selection-start-offset, entry.selection-end-offset); }
+    }
+    undo := Button {
+        x <- 116px; y <- 64px; width <- 88px; height <- 32px;
+        text <- "Undo";
+        clicked => { root.undo-edit(); }
+    }
+    redo := Button {
+        x <- 216px; y <- 64px; width <- 88px; height <- 32px;
+        text <- "Redo";
+        clicked => { root.redo-edit(); }
+    }
+    document-preview := StyledText {
+        anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
+        y <- 112px; height <- 112px;
+        color <- #202020;
+        font-size <- 24px;
+        text <- root.preview-text;
+        selectable <- true;
+    }
+}
+
+export component BrowserDemo inherits Window {
+    title <- "XRack WebView";
+    width <- 600px;
+    height <- 400px;
+    background <- #182232;
+    in property <bool> watch-page: false;
+    callback poll-page();
+
+    header := Text {
+        anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
+        y <- 12px; height <- 24px;
+        text <- "XRack + WebKit";
+        color <- #ffffff;
+    }
+    browser-slot := Rectangle {
+        anchor-left: parent.left; anchor-right: parent.right;
+        anchor-top: header.bottom; anchor-bottom: parent.bottom;
+        anchor-margin: 16px;
+        background <- #ffffff;
+    }
+    poll := Timer {
+        interval <- 25;
+        running <- root.watch-page;
+        repeat <- true;
+        triggered => { root.poll-page(); }
+    }
+}

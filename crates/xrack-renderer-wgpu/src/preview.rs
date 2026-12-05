@@ -98,6 +98,7 @@ pub struct PreviewScene {
     ime_area: Option<Rect>,
     reveal_editor_caret: bool,
     frame: Option<PreparedFrame>,
+    embedded_viewport: Option<Size>,
     viewport_camera: Option<ViewportCameraOverride>,
     frame_cache: xrack_layout::FrameCache,
     png: Vec<u8>,
@@ -154,6 +155,7 @@ impl PreviewScene {
             ime_area: None,
             reveal_editor_caret: false,
             frame: None,
+            embedded_viewport: None,
             viewport_camera: None,
             frame_cache: xrack_layout::FrameCache::default(),
             png: Vec::new(),
@@ -2687,6 +2689,65 @@ impl PreviewScene {
         })
     }
 
+    pub(crate) fn set_embedded_viewport(&mut self, viewport: Size) {
+        self.embedded_viewport = Some(viewport);
+    }
+
+    pub(crate) fn interaction(&self) -> &Interaction {
+        &self.input
+    }
+
+    pub(crate) fn draw_embedded(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &wgpu::Texture,
+        scale: f32,
+    ) -> Result<(), String> {
+        let (scene, layout) = self
+            .prepared_frame()
+            .ok_or("embedded view has no frame")?
+            .parts();
+        renderer.draw_with_transitions(
+            scene, layout, target, scale, &self.input, &self.stack_transitions,
+        )?;
+        self.finish_embedded_frame(renderer);
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_embedded(
+        &mut self,
+        renderer: &mut Renderer,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<crate::Snapshot, String> {
+        let (scene, layout) = self
+            .prepared_frame()
+            .ok_or("embedded view has no frame")?
+            .parts();
+        let snapshot = renderer.snapshot_prepared_with_transitions(
+            scene,
+            layout.as_ref().clone(),
+            size,
+            scale,
+            &self.input,
+            &self.stack_transitions,
+        )?;
+        self.finish_embedded_frame(renderer);
+        Ok(snapshot)
+    }
+
+    fn finish_embedded_frame(&mut self, renderer: &mut Renderer) {
+        self.renderer_needs_redraw = renderer.needs_redraw();
+        self.input
+            .set_painted_combo_completion(renderer.take_painted_combo_completion());
+        if let Some(frame) = &self.frame {
+            let (scene, layout) = frame.parts();
+            let _canvas = renderer.canvas_callback_scope(scene.clone());
+            self.renderer_needs_redraw |= renderer.finish_canvas_frame(scene, layout);
+            self.loader_redraw |= xrack_runtime::finish_loader_frame(scene);
+        }
+    }
+
     #[doc(hidden)]
     pub fn set_viewport_camera(
         &mut self,
@@ -2914,8 +2975,9 @@ impl PreviewScene {
                 .ceil()
                 .clamp(1.0, 2048.0) as u32
         };
-        let (width, height) = (dimension("width", 640.0), dimension("height", 480.0));
-        let size = Size::new(width as f32, height as f32);
+        let size = self.embedded_viewport.unwrap_or_else(|| {
+            Size::new(dimension("width", 640.0) as f32, dimension("height", 480.0) as f32)
+        });
         self.frame_cache
             .update_typography(renderer.text.typography_revision());
         let mut frame =

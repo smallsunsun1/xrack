@@ -192,8 +192,11 @@ class Generator:
             "public:",
             f"    explicit {wrapper}(std::string_view path) : component_(path, {q(raw)}, interface_json) {{}}",
             "    void run() { component_.run(); }",
+            "    xrack::EmbeddedView embed(uint32_t width, uint32_t height, float scale = 1) {",
+            "        return xrack::EmbeddedView(component_, width, height, scale);",
+            "    }",
         ]
-        names = [wrapper, "run", "component_"]
+        names = [wrapper, "run", "embed", "component_"]
         for prop, spec in info["properties"].items():
             ty = self.type(spec["type"])
             getter = f"get_{name(prop)}"

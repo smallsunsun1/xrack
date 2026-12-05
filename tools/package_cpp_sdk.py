@@ -270,6 +270,14 @@ def smoke(archive: Path, target: str, window: bool) -> None:
                 check=True,
                 timeout=30,
             )
+            if layout.system == "Darwin":
+                subprocess.run(
+                    (*build_command, "--target", "check_sdk_embedded"),
+                    cwd=location,
+                    env=env,
+                    check=True,
+                    timeout=30,
+                )
 
 
 def file_checksum(path: Path) -> str:
@@ -356,6 +364,7 @@ def verify(artifacts: Path, tag: str, commit: str, target: str) -> None:
             "examples/consumer/canvas.cpp",
             "examples/consumer/canvas_probe.xr",
             "examples/consumer/CMakeLists.txt",
+            "examples/consumer/embedded_macos.mm",
             "examples/consumer/host_probe.xr",
             "examples/consumer/main.cpp",
         ]

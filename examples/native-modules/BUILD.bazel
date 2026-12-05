@@ -1,0 +1,39 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "native_modules_ui",
+    src = "demo.xr",
+)
+
+rust_binary(
+    name = "native_modules",
+    srcs = ["main.rs"],
+    compile_data = ["demo.xr"],
+    edition = "2024",
+    deps = [
+        ":native_modules_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:unicode-segmentation",
+    ],
+)
+
+rust_test(
+    name = "parity_test",
+    srcs = ["main.rs"],
+    compile_data = ["demo.xr"],
+    edition = "2024",
+    deps = [
+        ":native_modules_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:unicode-segmentation",
+    ],
+)

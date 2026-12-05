@@ -2,6 +2,39 @@
 
 [返回项目首页](../README.md)
 
+## 嵌入到现有宿主
+
+宿主保留自己的窗口和事件循环。Rust 可以用 `EmbeddedView::new` 将 AOT 组件或解释器实例绘制到同一 wgpu 设备的目标纹理。使用其他图形 API 的 Rust 宿主可通过 `offscreen_view` 获取 RGBA8 位图。C 和 C++ SDK 通过 `xrack_view_*` 或 `xrack::EmbeddedView` 提供位图路径。
+
+所有调用都在组件所属的 UI 线程上完成。宿主按物理像素大小和缩放因子调整视口，按相对视图的逻辑坐标传递鼠标和滚轮，转发键盘、焦点及 IME 组合事件。IME 光标区域可用于放置系统候选框。宿主应在输入、组件状态或视口变化后重画，并根据 `next_frame_delay` 安排计时器和动画的下一帧。Rust 宿主还可以读取剪贴板请求和 AccessKit 树增量。无障碍系统适配及宿主事件调度由集成方负责。
+
+```sh
+bazel run //examples/native-modules:native_modules -- --embedded-check
+```
+
+macOS 的 C++ 示例用普通 AppKit 窗口同时显示原生标签和 XRack 子视图。通过已安装 SDK 中的 consumer 工程构建时，使用 CMake 的 `run_embedded` 目标。
+
+## 编辑富文档
+
+`RichDocument` 把样式段落、链接和图片保存在有稳定 ID 的文档块中。选择区用段落 ID 和 UTF-8 字节偏移表示，偏移必须落在字素边界。替换支持跨段落，样式命令、图片操作和文字编辑可以撤销与重做。
+
+应用可以把段落的 `StyledText` 传给现有控件绘制，图片块用 `Image` 展示。示例用 `LineEdit` 接收单段输入，用 `StyledText` 展示样式结果。单一富文本编辑面的排版、跨块鼠标选区和分页打印仍是独立的编辑视图工作。
+
+```sh
+bazel run //examples/native-modules:native_modules
+```
+
+## 应用内 WebView
+
+在 macOS 上通过 `DesktopWindow::attach_web_view(WebViewOptions { … })` 将系统 WKWebView 放在具名的 `.xr` 矩形上。浏览器使用 AppKit 的鼠标和键盘响应链。边界根据每帧布局更新，在 XRack 菜单或弹层打开时隐藏。锚点使用完整可见的无变换矩形。
+
+网页可通过 `navigate` 加载 HTTP 或 HTTPS 地址。启用 `enable_messages` 后，起始 URL 同源的主页面可调用 `window.webkit.messageHandlers.xrack.postMessage(text)`。Rust 可轮询 `take_message`，也可用 `post_message` 向页面发送 `xrack` 事件。消息以字符串传递，WebView 使用临时数据存储。Windows 和 Linux 由接口返回平台不可用。
+
+```sh
+bazel run //examples/native-modules:native_modules -- --web https://example.org/
+bazel run //examples/native-modules:native_modules -- --web-check
+```
+
 ## 异步 Rust
 
 - `xrack::invoke_from_event_loop(move || { … })` 可以从任意线程投递一次 `Send + 'static` 闭包。桌面事件循环在 UI 线程执行它。投递成功表示入队，队列满或事件循环关闭时返回错误。

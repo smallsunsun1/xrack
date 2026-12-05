@@ -5,6 +5,8 @@ pub use xrack_interpreter as interpreter;
 pub use xrack_layout as layout;
 pub use xrack_pdf as pdf;
 pub use xrack_platform_winit as platform;
+pub use xrack_platform_winit::{EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view};
+pub use xrack_platform_winit::{WebView, WebViewOptions, WebViewStatus};
 #[cfg(target_os = "android")]
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
 pub use xrack_platform_winit::{

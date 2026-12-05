@@ -38,3 +38,28 @@ add_custom_target(run_canvas
     DEPENDS canvas_consumer
     USES_TERMINAL VERBATIM
 )
+
+if(APPLE)
+    enable_language(OBJCXX)
+    find_library(APPKIT AppKit REQUIRED)
+    add_sdk_consumer(embedded_macos embedded_macos.mm host_probe.xr probe)
+    # Use the C++ linker rule so the executable gets the SDK library's build RPATH.
+    set_target_properties(embedded_macos PROPERTIES
+        LINKER_LANGUAGE CXX
+        OBJCXX_STANDARD 20
+        OBJCXX_STANDARD_REQUIRED YES
+    )
+    target_compile_options(embedded_macos PRIVATE -fobjc-arc)
+    target_link_libraries(embedded_macos PRIVATE "${APPKIT}")
+    get_target_property(embedded_module embedded_macos XRACK_MLIR_FILES)
+    add_custom_target(run_embedded
+        COMMAND embedded_macos "${embedded_module}"
+        DEPENDS embedded_macos
+        USES_TERMINAL VERBATIM
+    )
+    add_custom_target(check_sdk_embedded
+        COMMAND embedded_macos "${embedded_module}" --check
+        DEPENDS embedded_macos
+        USES_TERMINAL VERBATIM
+    )
+endif()

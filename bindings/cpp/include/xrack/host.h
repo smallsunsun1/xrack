@@ -14,6 +14,8 @@ extern "C" {
    operation is xrack_post. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
 typedef struct xrack_value xrack_value;
+typedef struct xrack_view xrack_view;
+typedef struct xrack_bitmap xrack_bitmap;
 typedef struct xrack_bytes {
     const char *data;
     size_t size;
@@ -36,6 +38,31 @@ xrack_value *xrack_get(const xrack_component *component, xrack_bytes name);
 int xrack_set(const xrack_component *component, xrack_bytes name, const xrack_value *value);
 int xrack_invoke(const xrack_component *component, xrack_bytes name,
                  const xrack_value *const *args, size_t count, xrack_value **result);
+
+/* Host-driven UI. Sizes are physical pixels. Input coordinates are logical
+   pixels relative to the view. The caller owns the event loop and presentation. */
+xrack_view *xrack_view_new(const xrack_component *component, uint32_t width,
+                           uint32_t height, float scale);
+void xrack_view_drop(xrack_view *view);
+int xrack_view_resize(xrack_view *view, uint32_t width, uint32_t height, float scale);
+xrack_bitmap *xrack_view_render(xrack_view *view);
+void xrack_bitmap_drop(xrack_bitmap *bitmap);
+/* The tightly packed RGBA8 data is borrowed until bitmap is dropped. */
+int xrack_bitmap_read(const xrack_bitmap *bitmap, uint32_t *width, uint32_t *height,
+                      xrack_bytes *data);
+/* Pointer phases in order are move, down, up, cancel, and leave. */
+int xrack_view_pointer(xrack_view *view, uint32_t phase, float x, float y);
+int xrack_view_wheel(xrack_view *view, float x, float y, double delta_x, double delta_y);
+/* Modifier bits are shift=1, control=2, alt=4, meta=8. */
+int xrack_view_key(xrack_view *view, xrack_bytes key, xrack_bytes text, uint32_t modifiers,
+                   uint8_t pressed, uint8_t repeat);
+int xrack_view_focus(xrack_view *view, uint8_t focused);
+/* Returns 1 with a logical-pixel caret rectangle, 0 if no IME is active. */
+int xrack_view_ime_area(xrack_view *view, float *x, float *y, float *width, float *height);
+/* IME phases in order are begin, update, commit, and cancel. */
+int xrack_view_composition(xrack_view *view, uint32_t phase, uint64_t id, xrack_bytes text);
+/* Returns 1 with a wake delay in seconds, 0 if no timed frame is pending. */
+int xrack_view_next_frame(xrack_view *view, double *seconds);
 
 /* xrack_on and xrack_post consume user data, including on failure.
    Callback arguments are borrowed. A non-null result is transferred to XRack. */

@@ -71,6 +71,15 @@ those modules, any resources they reference and the SDK shared library with the
 application. The SDK archive includes a standalone example under
 `examples/consumer`.
 
+Use the generated component's `embed(width, height, scale)` method to create
+an `xrack::EmbeddedView` when the host owns the native window and event loop.
+Set the view size in physical pixels and forward logical mouse, wheel, keyboard,
+focus, and IME events on the UI thread. `render()` returns an owned RGBA8
+bitmap for the host to present. Keep the bitmap alive while using its
+`rgba()` span. Schedule timed redraws using `next_frame_delay()`.
+On macOS, `cmake --build build --target run_embedded` runs the AppKit
+consumer example with XRack mounted in one part of its native window.
+
 Build and validate the archive locally with:
 
 ```sh

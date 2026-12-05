@@ -1,3 +1,4 @@
+pub(crate) mod document;
 pub(crate) mod drag;
 pub(crate) mod focus;
 pub(crate) mod hover;

@@ -33,6 +33,7 @@ mod tests;
 mod text_indices;
 #[cfg(any(not(target_os = "android"), test))]
 mod window_chrome;
+mod web_view;
 mod window_owner;
 mod window_presentation;
 
@@ -44,6 +45,42 @@ pub use android::directory::{AndroidDirectory, AndroidDocument};
 use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
 pub use desktop::{Desktop, DesktopTray, DesktopWindow, run_desktop};
+pub use web_view::{WebView, WebViewOptions, WebViewStatus};
+pub use xrack_layout::Point as EmbeddedPoint;
+pub use xrack_renderer_wgpu::{EmbeddedPointer, EmbeddedView};
+
+/// Create a readback-capable view without creating a native window or event loop.
+pub fn offscreen_view(
+    component: impl xrack_runtime::Component + 'static,
+    pixels: [u32; 2],
+    scale: f32,
+) -> Result<EmbeddedView, String> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let renderer = pollster::block_on(xrack_renderer_wgpu::Renderer::new(instance, None))?;
+    EmbeddedView::new(component, renderer, pixels, scale)
+}
+
+/// Projects an embedded view into AccessKit updates for the host's own adapter.
+#[derive(Default)]
+pub struct EmbeddedAccessibility(accessibility::Projection);
+
+impl EmbeddedAccessibility {
+    pub fn update(&mut self, view: &EmbeddedView) -> Option<accesskit::TreeUpdate> {
+        let (frame, input, renderer) = view.frame_context()?;
+        self.0.update(
+            frame.scene(),
+            frame.layout(),
+            input,
+            view.scale().into(),
+            Some(&renderer.text),
+        )
+    }
+
+    pub fn reset(&mut self) {
+        self.0.clear();
+    }
+}
 use desktop::{DesktopGraphics, HostedWindow, WindowEvents};
 use frame::FrameCache;
 #[cfg(target_os = "ios")]
@@ -140,6 +177,8 @@ struct WindowState {
     file_drop: Option<file_drop::FileDropBridge>,
     #[cfg(target_os = "macos")]
     resize_drag: Option<window_chrome::ResizeDrag>,
+    #[cfg(target_os = "macos")]
+    web_views: web_view::NativeViews,
     owner: WindowOwner,
     window: Arc<Window>,
     #[cfg(target_os = "android")]
@@ -406,6 +445,8 @@ impl WindowState {
             file_drop: None,
             #[cfg(target_os = "macos")]
             resize_drag: None,
+            #[cfg(target_os = "macos")]
+            web_views: web_view::NativeViews::default(),
             owner,
             window,
             #[cfg(target_os = "android")]
@@ -545,6 +586,8 @@ impl WindowState {
 
 pub(crate) enum UserEvent {
     PollTasks,
+    #[cfg(target_os = "macos")]
+    WebView(web_view::Command),
     Clipboard(ClipboardReply),
     #[cfg(target_os = "ios")]
     IosReadClipboard(u64),
@@ -1011,6 +1054,19 @@ impl<C: Component> Application<C> {
     fn process_user_event(&mut self, event: UserEvent) {
         let processed = match event {
             UserEvent::PollTasks => self.tasks.poll_ready(),
+            #[cfg(target_os = "macos")]
+            UserEvent::WebView(command) => {
+                if let Some(state) = &mut self.state {
+                    state.web_views.command(&state.window, command);
+                    if let Some(layout) = self.frame.layout() {
+                        state.web_views.sync(self.frame.scene(), layout, &self.input);
+                    }
+                    state.window.request_redraw();
+                } else {
+                    command.unavailable();
+                }
+                false
+            }
             UserEvent::Clipboard(reply) => {
                 self.finish_clipboard(reply);
                 false
@@ -2537,6 +2593,10 @@ impl<C: Component> Application<C> {
             .map(|event| (self.frame.scene().clone(), event));
         if self.scroll_requests.is_empty() {
             self.viewport_observers.sync_frame(&frame);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(state) = &mut self.state {
+            state.web_views.sync(scene, layout, &self.input);
         }
         let previous = self.frame.replace(frame);
         self.flush_swipe_events(Some(&previous));

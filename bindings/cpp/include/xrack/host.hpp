@@ -4,7 +4,10 @@
 #include <xrack/task.hpp>
 
 #include <array>
+#include <chrono>
 #include <initializer_list>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -195,6 +198,7 @@ public:
     }
 
 private:
+    friend class EmbeddedView;
     static xrack_component* open(std::string_view path, std::string_view name, std::string_view schema) {
         if (xrack_host_abi_version() != XRACK_HOST_ABI_VERSION) {
             throw std::runtime_error("XRack host ABI differs from the C++ headers");
@@ -204,6 +208,78 @@ private:
 
     std::unique_ptr<xrack_component, decltype(&xrack_close)> handle_;
     std::shared_ptr<detail::Tasks> tasks_ = std::make_shared<detail::Tasks>();
+};
+
+class Bitmap {
+public:
+    explicit Bitmap(xrack_bitmap* bitmap) : handle_(bitmap, xrack_bitmap_drop) {
+        if (!handle_) throw std::runtime_error(xrack_last_error());
+        xrack_bytes pixels{};
+        detail::check(xrack_bitmap_read(handle_.get(), &width_, &height_, &pixels));
+        rgba_ = {reinterpret_cast<const uint8_t*>(pixels.data), pixels.size};
+    }
+
+    uint32_t width() const { return width_; }
+    uint32_t height() const { return height_; }
+    std::span<const uint8_t> rgba() const { return rgba_; }
+
+private:
+    std::unique_ptr<xrack_bitmap, decltype(&xrack_bitmap_drop)> handle_;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    std::span<const uint8_t> rgba_;
+};
+
+class EmbeddedView {
+public:
+    enum class Pointer { Move, Down, Up, Cancel, Leave };
+    enum class Composition { Begin, Update, Commit, Cancel };
+    struct Rect { float x, y, width, height; };
+
+    EmbeddedView(const Component& component, uint32_t width, uint32_t height, float scale = 1)
+        : handle_(xrack_view_new(component.handle_.get(), width, height, scale), xrack_view_drop) {
+        if (!handle_) throw std::runtime_error(xrack_last_error());
+    }
+
+    void resize(uint32_t width, uint32_t height, float scale = 1) {
+        detail::check(xrack_view_resize(handle_.get(), width, height, scale));
+    }
+    Bitmap render() { return Bitmap(xrack_view_render(handle_.get())); }
+    bool pointer(Pointer phase, float x = 0, float y = 0) {
+        return handled(xrack_view_pointer(handle_.get(), static_cast<uint32_t>(phase), x, y));
+    }
+    void wheel(float x, float y, double delta_x, double delta_y) {
+        detail::check(xrack_view_wheel(handle_.get(), x, y, delta_x, delta_y));
+    }
+    bool key(std::string_view key, std::string_view text = {}, uint32_t modifiers = 0,
+             bool pressed = true, bool repeat = false) {
+        return handled(xrack_view_key(handle_.get(), detail::bytes(key), detail::bytes(text),
+                                      modifiers, pressed, repeat));
+    }
+    void focus(bool focused) { detail::check(xrack_view_focus(handle_.get(), focused)); }
+    std::optional<Rect> ime_area() {
+        Rect area{};
+        if (handled(xrack_view_ime_area(handle_.get(), &area.x, &area.y, &area.width, &area.height)))
+            return area;
+        return std::nullopt;
+    }
+    bool composition(Composition phase, uint64_t id, std::string_view text = {}) {
+        return handled(xrack_view_composition(handle_.get(), static_cast<uint32_t>(phase),
+                                                id, detail::bytes(text)));
+    }
+    std::optional<std::chrono::duration<double>> next_frame_delay() {
+        double seconds{};
+        if (handled(xrack_view_next_frame(handle_.get(), &seconds)))
+            return std::chrono::duration<double>(seconds);
+        return std::nullopt;
+    }
+
+private:
+    static bool handled(int status) {
+        if (status < 0) detail::check(status);
+        return status > 0;
+    }
+    std::unique_ptr<xrack_view, decltype(&xrack_view_drop)> handle_;
 };
 
 inline void quit_window() { detail::check(xrack_quit_window()); }

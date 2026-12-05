@@ -10,14 +10,14 @@ _RUNTIME_DEPS = [
 
 rust_static_library(
     name = "native",
-    srcs = ["src/lib.rs"],
+    srcs = ["src/embedded.rs", "src/lib.rs"],
     edition = "2024",
     deps = _RUNTIME_DEPS,
 )
 
 rust_shared_library(
     name = "xrack_cpp_runtime",
-    srcs = ["src/lib.rs"],
+    srcs = ["src/embedded.rs", "src/lib.rs"],
     edition = "2024",
     features = select({
         "@platforms//os:linux": ["-static_link_cpp_runtimes"],
