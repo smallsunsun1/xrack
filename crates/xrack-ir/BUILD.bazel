@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 
 rust_library(
@@ -14,4 +14,11 @@ rust_library(
         "//crates/xrack-parser:xrack_parser",
         "//crates/xrack-syntax:xrack_syntax",
     ] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "builtin_properties_test",
+    size = "small",
+    compile_data = ["//crates/xrack-syntax:src/builtins.rs"],
+    crate = ":xrack_ir",
 )

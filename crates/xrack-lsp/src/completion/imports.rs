@@ -89,12 +89,12 @@ impl<'a> Workspace<'a> {
     ) -> (
         BTreeMap<String, Vec<Member>>,
         BTreeSet<String>,
-        BTreeSet<String>,
+        BTreeMap<String, builtins::ItemKind>,
         Option<Vec<Member>>,
     ) {
         let imports = self.import_targets(tokens);
         let mut modules = BTreeMap::new();
-        let (members, spatial) = self.interfaces(&imports, &mut modules);
+        let (members, bases) = self.interfaces(&imports, &mut modules);
         let globals = imports
             .iter()
             .filter_map(|(alias, target)| {
@@ -109,26 +109,29 @@ impl<'a> Workspace<'a> {
             let declaration = module.records.get(&target.name)?;
             declaration.exported.then(|| declaration.fields.clone())
         });
-        (members, globals, spatial, fields)
+        (members, globals, bases, fields)
     }
 
     pub(super) fn interfaces(
         &self,
         imports: &BTreeMap<String, Target>,
         modules: &mut BTreeMap<PathBuf, Module>,
-    ) -> (BTreeMap<String, Vec<Member>>, BTreeSet<String>) {
-        let mut spatial = BTreeSet::new();
+    ) -> (
+        BTreeMap<String, Vec<Member>>,
+        BTreeMap<String, builtins::ItemKind>,
+    ) {
+        let mut bases = BTreeMap::new();
         let interfaces = imports
             .iter()
             .filter_map(|(alias, target)| {
                 let (members, root) = self.interface(target.clone(), modules)?;
-                if root.is_some_and(builtins::scene_node_pose_owner) {
-                    spatial.insert(alias.clone());
+                if let Some(root) = root {
+                    bases.insert(alias.clone(), root);
                 }
                 Some((alias.clone(), members))
             })
             .collect();
-        (interfaces, spatial)
+        (interfaces, bases)
     }
 
     pub(super) fn import_symbols(

@@ -585,7 +585,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
         let imports = workspace.map_or_else(BTreeMap::new, |w| w.import_targets(tokens));
         let mut modules = BTreeMap::new();
         if let Some(workspace) = workspace {
-            (index.imported_members, index.imported_spatial_poses) =
+            (index.imported_members, index.imported_bases) =
                 workspace.interfaces(&imports, &mut modules);
         }
         index.infer_repeat_items(false);

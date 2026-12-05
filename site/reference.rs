@@ -1,14 +1,14 @@
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
 use std::{collections::BTreeSet, fmt::Write};
+use xrack_ir::builtin_properties::builtin_property_names;
 use xrack_ir::semantic::{
-    builtin_event, builtin_property, combo_state_property, event_parameters, event_return_type,
-    layout_item_property_names, media_object_read_type, visual_template_inputs,
+    builtin_event, builtin_property_info, event_parameters, event_return_type,
+    visual_template_inputs,
 };
 use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
-    ItemKind, MESH_LOADER_OUTPUTS, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods,
-    mesh_loader_output_type, navigation_move_methods, scene_view_methods, scroll_bar_methods,
-    spatial_pose_methods, text_editor_methods,
+    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods, navigation_move_methods,
+    scene_view_methods, scroll_bar_methods, spatial_pose_methods, text_editor_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
@@ -59,15 +59,6 @@ fn escape(value: &str) -> String {
 }
 
 fn controls() -> Result<String, Box<dyn std::error::Error>> {
-    let mut properties = candidates("PROPERTIES")?;
-    properties.extend(layout_item_property_names());
-    properties.extend(xrack_syntax::builtins::spatial_property_names());
-    properties.extend(
-        xrack_syntax::builtins::SCENE_NODE_POSE_PROPERTIES
-            .iter()
-            .map(|(name, _)| *name),
-    );
-    properties.extend(MESH_LOADER_OUTPUTS.iter().map(|(name, _)| *name));
     let events = candidates("EVENTS")?;
     let mut rendered = String::from("<div class=\"control-list\">\n");
     for kind in elements()? {
@@ -82,49 +73,23 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         ) {
             rendered.push_str("<p><a href=\"#scene3d\">3D 场景入门与可运行示例</a></p>");
         }
-        let mut fields = properties
-            .iter()
-            .filter_map(|&property| {
-                builtin_property(kind, property)
-                    .or_else(|| media_object_read_type(kind, property))
-                    .or_else(|| mesh_loader_output_type(kind, property))
-                    .or_else(|| xrack_syntax::builtins::loader_output_type(kind, property))
-                    .or_else(|| combo_state_property(kind, property))
-                    .or_else(|| {
-                        xrack_ir::semantic::navigation_active_property(kind, property)
-                            .then_some(xrack_syntax::ast::Type::Bool)
-                    })
-                    .map(|ty| (property, ty))
+        let mut fields = builtin_property_names()
+            .filter_map(|property| {
+                builtin_property_info(kind, property).map(|info| (property, info))
             })
             .peekable();
         if fields.peek().is_some() {
             rendered.push_str("<h3>属性</h3><table><thead><tr><th scope=\"col\">名称</th><th scope=\"col\">类型</th></tr></thead><tbody>");
-            for (property, ty) in fields {
+            for (property, info) in fields {
+                let ty = info.ty;
                 writeln!(
                     rendered,
                     "<tr><td><code>{}</code>{}</td><td><code>{}</code></td></tr>",
                     escape(property),
-                    if media_object_read_type(kind, property).is_some()
-                        || mesh_loader_output_type(kind, property).is_some()
-                        || xrack_syntax::builtins::loader_output_type(kind, property).is_some()
-                        || property == "acceptable-input"
-                        || xrack_ir::semantic::scroll_view_bar_metric(kind, property)
-                        || xrack_ir::semantic::scroll_visual_property(kind, property)
-                        || xrack_ir::semantic::scroll_state_property(kind, property)
-                        || xrack_ir::semantic::flick_motion_property(kind, property).is_some()
-                        || xrack_ir::semantic::range_position_property(kind, property)
-                        || xrack_ir::semantic::combo_popup_property(kind, property).is_some()
-                        || property == "count" && xrack_syntax::builtins::navigation_group(kind)
-                        || kind == "StackLayout" && property == "active-index"
-                        || xrack_ir::semantic::navigation_active_property(kind, property)
-                        || kind == "ComboBox" && matches!(property, "count" | "current-text")
-                        || matches!(kind, "Tumbler" | "PathView") && property == "current-text"
-                    {
-                        "（只读）"
-                    } else {
-                        ""
-                    },
-                    if matches!(kind, "ComboBox" | "Tumbler" | "PathView")
+                    if info.writable { "" } else { "（只读）" },
+                    if property == "action" {
+                        "Action 引用".into()
+                    } else if matches!(kind, "ComboBox" | "Tumbler" | "PathView")
                         && property == "current-value"
                     {
                         "由 value-role 决定".into()

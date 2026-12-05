@@ -4,6 +4,8 @@ load("//bazel:vscode.bzl", "preview_sdk_sources")
 
 preview_sdk_sources()
 
+exports_files(["src/builtins.rs"], visibility = ["//crates/xrack-ir:__pkg__"])
+
 rust_library(
     name = "xrack_syntax",
     srcs = glob(["src/*.rs"]),

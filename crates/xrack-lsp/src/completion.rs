@@ -16,13 +16,12 @@ use std::{
     path::PathBuf,
 };
 use xrack_ir::semantic::{
-    builtin_event, builtin_property, content_viewport, control_alias_type, focus_property,
-    geometry_owner, geometry_property, hover_property, is_builtin, layout_item_property,
-    linked_action_owns_handler, linked_action_owns_property, nonvisual_element,
-    scale_rotate_property, state_property, supports_linked_action, swipe_property,
-    table_history_property, table_selection_property, table_sort_property, text_command_property,
-    text_selection_property, touch_area_property, view_count_property, viewport_kind,
-    viewport_offset_property, window_status_property,
+    builtin_event, builtin_property, builtin_property_info, builtin_read_only_property,
+    content_viewport, control_alias_type, focus_property, geometry_owner, hover_property,
+    is_builtin, layout_item_property, linked_action_owns_handler, linked_action_owns_property,
+    nonvisual_element, scale_rotate_property, state_property, supports_linked_action,
+    swipe_property, text_command_property, text_selection_property, touch_area_property,
+    view_count_property, viewport_kind, viewport_offset_property,
 };
 use xrack_parser::{ast::Type, builtins};
 
@@ -125,7 +124,7 @@ struct Index<'a> {
     action_links: BTreeSet<usize>,
     choice_roles: BTreeMap<(usize, &'a str), String>,
     imported_members: BTreeMap<String, Vec<Member>>,
-    imported_spatial_poses: BTreeSet<String>,
+    imported_bases: BTreeMap<String, builtins::ItemKind>,
     imported_globals: BTreeSet<String>,
     imported_record: Option<(&'a str, Vec<Member>)>,
 }
@@ -419,7 +418,7 @@ impl<'a> Index<'a> {
             action_links,
             choice_roles: BTreeMap::new(),
             imported_members: BTreeMap::new(),
-            imported_spatial_poses: BTreeSet::new(),
+            imported_bases: BTreeMap::new(),
             imported_globals: BTreeSet::new(),
             imported_record: None,
         }
@@ -708,24 +707,27 @@ impl<'a> Index<'a> {
             .map(|ty| (ty, None))
     }
 
-    fn has_spatial_pose(&self, mut kind: &'a str) -> bool {
+    fn builtin_base(&self, mut kind: &'a str) -> Option<builtins::ItemKind> {
         let mut visited = BTreeSet::new();
         while visited.insert(kind) {
-            if self.imported_spatial_poses.contains(kind) {
-                return true;
+            if let Some(&base) = self.imported_bases.get(kind) {
+                return Some(base);
             }
             if let Some(item) = builtins::ItemKind::from_name(kind) {
-                return builtins::scene_node_pose_owner(item);
+                return Some(item);
             }
-            let Some(component) = self.declared_component(kind) else {
-                return false;
-            };
+            let component = self.declared_component(kind)?;
             let Role::Component { base, .. } = self.scopes[component].role else {
-                return false;
+                return None;
             };
             kind = base;
         }
-        false
+        None
+    }
+
+    fn has_spatial_pose(&self, kind: &'a str) -> bool {
+        self.builtin_base(kind)
+            .is_some_and(builtins::scene_node_pose_owner)
     }
 
     fn infer_handler_parameters(&mut self, code: &[&Token<'_>]) {
@@ -1870,10 +1872,10 @@ pub(crate) fn complete_with_imports(
                 Role::RecordValue(alias) => Some(alias),
                 _ => None,
             };
-            let (members, globals, spatial, fields) = workspace.imported_members(&tokens, record);
+            let (members, globals, bases, fields) = workspace.imported_members(&tokens, record);
             index.imported_members = members;
             index.imported_globals = globals;
-            index.imported_spatial_poses = spatial;
+            index.imported_bases = bases;
             index.imported_record = record.zip(fields);
         }
         index.infer_repeat_items(false);
@@ -2524,7 +2526,7 @@ fn suggest<'a>(
         return;
     }
     let kind = match role {
-        Role::Component { base, .. } => base,
+        Role::Component { base, .. } => index.builtin_base(base).map_or(base, |kind| kind.name()),
         Role::Element { kind, .. } => kind,
         Role::States if !head.iter().any(|t| t.text == "when") => {
             items.add("when", KEYWORD, "state condition");
@@ -2735,45 +2737,16 @@ fn suggest<'a>(
                     && builtins::ItemKind::from_name(kind)
                         .is_some_and(builtins::ItemKind::is_spatial_visual)
                 || has_action && linked_action_owns_property(property)
-                || xrack_ir::semantic::media_object_read_type(kind, property).is_some()
-                || (builtins::text_submission_editor(kind)
-                    && matches!(property, "acceptable-input" | "input-validity"))
                 || (animation && builtins::text_submission_rule(kind, property))
-                || matches!(property, "content-x" | "content-y")
-                    && (animation || !viewport_offset_property(kind, property))
-                || focus_property(kind, property)
-                || xrack_ir::semantic::scroll_view_bar_metric(kind, property)
-                || xrack_ir::semantic::scroll_visual_property(kind, property)
-                || xrack_ir::semantic::scroll_state_property(kind, property)
-                || xrack_ir::semantic::flick_motion_property(kind, property).is_some()
+                || animation && matches!(property, "content-x" | "content-y")
                 || property == "current-index" && index.value_navigation.contains(&scope)
-                || property == "count" && builtins::navigation_group(kind)
-                || property == "active-index" && kind == "StackLayout"
-                || xrack_ir::semantic::range_position_property(kind, property)
-                || xrack_ir::semantic::combo_popup_property(kind, property).is_some()
-                || view_count_property(kind, property)
-                || xrack_ir::semantic::list_selection_property(kind, property)
-                || text_command_property(kind, property)
-                || hover_property(kind, property).is_some()
-                || touch_area_property(kind, property).is_some()
-                || kind == "ButtonGroup" && property == "check-state"
-                || xrack_ir::semantic::is_window(kind) && window_status_property(property)
-                || geometry_property(property).is_some()
-                || index.has_spatial_pose(kind)
-                    && builtins::scene_node_pose_property(property).is_some()
-                || table_sort_property(kind, property).is_some()
-                || table_selection_property(kind, property).is_some()
-                || table_history_property(kind, property).is_some()
-                || xrack_parser::builtins::loader_output_type(kind, property).is_some()
-                || (kind == "StackView"
-                    && matches!(property, "current-page" | "depth" | "can-go-back"))
-                || (kind == "StackPage" && matches!(property, "visible" | "active" | "stack-index"))
-                || matches!(kind, "Tumbler" | "PathView") && property == "current-text"
             {
                 continue;
             }
             let ty = if is_builtin(kind) {
-                builtin_property(kind, property)
+                builtin_property_info(kind, property)
+                    .filter(|info| info.writable)
+                    .map(|info| info.ty)
             } else {
                 layout_item_property(property)
             };
@@ -2785,6 +2758,7 @@ fn suggest<'a>(
                     ))
             {
                 let detail = match (kind, property) {
+                    (_, "action") => "Action id".into(),
                     ("Tumbler" | "PathView" | "ComboBox", "current-value") => {
                         index.choice_value_type(scope).map_or_else(
                             || "type determined by value-role".into(),
@@ -3134,7 +3108,8 @@ fn numeric_unit(
 fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &mut Items<'_>) {
     let role = index.scopes[owner].role;
     let kind = match role {
-        Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
+        Role::Element { kind, .. } => kind,
+        Role::Component { base, .. } => index.builtin_base(base).map_or(base, |kind| kind.name()),
         _ => return,
     };
     let instance = matches!(role, Role::Element { .. }) && !is_builtin(kind);
@@ -3826,6 +3801,23 @@ fn qualified<'a>(
         let Some(field) = fields.next() else {
             for member in index.members(owner, false) {
                 items.member(member);
+            }
+            let kind = match index.scopes[owner].role {
+                Role::Element { kind, .. } => kind,
+                Role::Component { base, .. } => {
+                    index.builtin_base(base).map_or(base, |kind| kind.name())
+                }
+                _ => return,
+            };
+            if is_builtin(kind) {
+                let prefix = items.prefix;
+                for name in catalog::property_names().filter(|name| {
+                    name.starts_with(prefix) || abbreviated_match(name, prefix, PROPERTY)
+                }) {
+                    if let Some(ty) = builtin_read_only_property(kind, name) {
+                        items.add(name, PROPERTY, &format!("read-only {}", ty.name()));
+                    }
+                }
             }
             return;
         };

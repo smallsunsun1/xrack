@@ -27,6 +27,8 @@ Use **Format Document** to format a `.xr` file. The formatter uses the editor's 
 
 Inside a component, type a property prefix such as `back` in a `Rectangle` or `wi` in a `Window`. Accept a suggestion to insert the binding and place the cursor at its value. When editing an existing binding, completion replaces the property name and preserves the value. Type `{` to see writable properties and event handlers, or select `clicked` to insert a handler body. In expressions and handlers, use `root.`, `self.`, or a named element such as `field.` to see the receiver's properties and methods. Press **Ctrl+Space** to reopen suggestions.
 
+Property suggestions use the control's built-in type and its inherited interface. Component instances offer their public inputs and supported layout properties. Read-only state such as `has-focus`, `layout-width`, and `frame-count` appears in expression completion for the corresponding controls. The generated control reference uses the same property names, types, and binding access.
+
 If `import { Card as Tile } from "widgets.xr";` introduces a component, `card := Tile { }` makes its public properties and callbacks available after `card.`. In the instance body, selecting a callback inserts a handler using its declared parameter names and shows the return type. Open files are read from the editor buffer, so unsaved changes to exported members show up in completions.
 
 With the `from "widgets.xr"` path in place, completion inside the import braces suggests exported components and records. A preceding font import can stay in the same file. In `for item[index] in root.people : Text { ... }`, a declared `[Person]` model lets `item.` suggest the record's fields and shows `index` as an `int`.

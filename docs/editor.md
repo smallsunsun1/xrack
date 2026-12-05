@@ -12,9 +12,9 @@ Python 的 `xrack.load_file()` 和 `xrack.stubgen` 支持相同的导入写法�
 
 如果工程需要锁定某个 C++ SDK 版本，将工作区的 `xrack.server.path` 指向该 SDK 的 `bin/xrack-lsp`，Windows 下使用 `xrack-lsp.exe`。编译器和 LSP 都先查源码的相对路径，再查可选的 `XRACK_IMPORT_PATH`，最后查各自安装目录的 `share`。`XRACK_IMPORT_PATH` 使用系统的路径列表格式，可以为其他模块库追加搜索目录。
 
-在 `Button {` 或其他组件体内，可直接查看当前类型的属性和事件。在适用的布局位置输入 `x`、`y` 或 `anchor-r`，可以补全坐标和锚点。绑定 `Action` 后，按钮的激活逻辑写在 `Action.activated`，按钮仍可补全 `pressed`、`released` 等交互事件。
+在 `Button {` 或其他控件体内，可查看该类型可绑定的内置属性和事件，也可以输入属性名前缀筛选。候选由当前控件及继承的内置基类决定。在适用的布局位置输入 `x`、`y` 或 `anchor-r`，可以补全坐标和锚点。使用自定义组件的实例时，补全会提供该组件公开的输入和适用的布局属性。绑定 `Action` 后，按钮的激活逻辑写在 `Action.activated`，按钮仍可补全 `pressed`、`released` 等交互事件。
 
-选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在回调里输入 `self.` 或控件 ID 加点，可查看该对象的属性和方法。按 **Ctrl+Space** 可以随时重新打开补全。
+选择属性会插入绑定模板。编辑已有绑定时，补全保留原值。选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在表达式中输入 `self.`、`root.` 或控件 ID 加点，可以补全该对象在此处可读取的属性，包括 `frame-count`、`has-focus`、`layout-width` 等只读运行时状态。按 **Ctrl+Space** 可以随时重新打开补全。
 
 当后处理着色器可以通过 `@shader-url` 确定时，LSP 会把 WGSL 的 `EffectUniforms` 与 .xr 参数记录对照。类型不匹配的诊断标在 .xr 的绑定值上，导入组件中的绑定会跳转到组件源文件。保存引用的 `.wgsl` 文件后，编辑器会重新检查受影响的文档。 [3D 后处理参数](controls.md#sceneview3d)
 

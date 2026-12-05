@@ -449,6 +449,96 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
     )
 }
 
+/// Documented type and binding access of an intrinsic control property.
+pub struct BuiltinProperty {
+    pub ty: Type,
+    pub writable: bool,
+}
+
+pub fn builtin_property_info(kind: &str, name: &str) -> Option<BuiltinProperty> {
+    // The Canvas module exposes its own API and supplies these host bindings.
+    if name.starts_with("canvas-") || (kind == "StackPage" && name == "visible") {
+        return None;
+    }
+    if let Some(ty) = builtin_read_only_property(kind, name) {
+        return Some(BuiltinProperty {
+            ty,
+            writable: false,
+        });
+    }
+    let ty = if name == "action" && (supports_linked_action(kind) || kind == "ItemDelegate") {
+        Some(Type::String)
+    } else {
+        builtin_property(kind, name)
+    };
+    ty.map(|ty| BuiltinProperty { ty, writable: true })
+}
+
+/// Intrinsic state that can be read without declaring a property on the item.
+pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
+    let ty = geometry_property_for(kind, name)
+        .or_else(|| media_object_read_type(kind, name))
+        .or_else(|| builtins::loader_output_type(kind, name))
+        .or_else(|| builtins::mesh_loader_output_type(kind, name))
+        .or_else(|| native_dialog_property(kind, name))
+        .or_else(|| hover_property(kind, name))
+        .or_else(|| touch_area_property(kind, name))
+        .or_else(|| scale_rotate_property(kind, name))
+        .or_else(|| swipe_property(kind, name))
+        .or_else(|| flick_motion_property(kind, name))
+        .or_else(|| combo_popup_property(kind, name))
+        .or_else(|| text_selection_property(kind, name))
+        .or_else(|| table_selection_property(kind, name))
+        .or_else(|| table_sort_property(kind, name))
+        .or_else(|| table_history_property(kind, name));
+    if ty.is_some() {
+        return ty;
+    }
+    if kind == "StackView" {
+        return stack_read_type(name);
+    }
+    if kind == "StackPage" {
+        return stack_page_read_type(name);
+    }
+    if viewport_property(kind, name) && !viewport_offset_property(kind, name) {
+        return Some(Type::Length);
+    }
+    if view_count_property(kind, name)
+        || list_selection_property(kind, name)
+        || builtins::navigation_group(kind) && name == "count"
+        || kind == "StackLayout" && name == "active-index"
+        || kind == "AnimatedImage" && playback_property(name)
+    {
+        return Some(Type::Int);
+    }
+    if focus_property(kind, name)
+        || scroll_state_property(kind, name)
+        || text_command_property(kind, name)
+        || is_window(kind) && window_status_property(name)
+        || navigation_active_property(kind, name)
+        || matches!((kind, name), ("SplitView", "resizing"))
+    {
+        return Some(Type::Bool);
+    }
+    if scroll_visual_property(kind, name) || range_position_property(kind, name) {
+        return Some(Type::Float);
+    }
+    if builtins::text_submission_editor(kind) {
+        return match name {
+            "acceptable-input" => Some(Type::Bool),
+            "input-validity" => Some(Type::InputValidity),
+            _ => None,
+        };
+    }
+    match (kind, name) {
+        ("ComboBox", "count" | "current-text") | ("Tumbler" | "PathView", "current-text") => {
+            combo_state_property(kind, name)
+        }
+        ("ButtonGroup", "check-state") => Some(Type::CheckState),
+        _ => None,
+    }
+}
+
 pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if kind.is_spatial()
         && (kind != ItemKind::Item2D || builtins::spatial_property(kind, name).is_some())

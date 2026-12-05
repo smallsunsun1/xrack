@@ -1044,6 +1044,104 @@ fn space_after_a_component_brace_completes_properties() {
 }
 
 #[test]
+fn control_bodies_complete_every_writable_builtin_property_in_context() {
+    use xrack_ir::semantic::{anchor_placement_allowed, builtin_property_info, is_anchor_property};
+    use xrack_parser::builtins::ItemKind;
+
+    for &kind in ItemKind::BUILTINS.iter().chain(&[
+        ItemKind::ItemDelegate,
+        ItemKind::CheckDelegate,
+        ItemKind::RadioDelegate,
+        ItemKind::SwitchDelegate,
+    ]) {
+        let source = format!(
+            "component App inherits Window {{ item := {} {{ | }} }}",
+            kind.name()
+        );
+        let items = complete_at(&source);
+        let offered: BTreeSet<_> = items
+            .iter()
+            .filter(|item| item["kind"] == 10)
+            .filter_map(|item| item["label"].as_str())
+            .collect();
+        let missing: Vec<_> = catalog::property_names()
+            .filter(|name| {
+                builtin_property_info(kind.name(), name).is_some_and(|info| info.writable)
+                    && (!is_anchor_property(name)
+                        || anchor_placement_allowed("Window", kind.name()))
+                    && !(*name == "parent-node" && kind.is_spatial_visual())
+                    && !offered.contains(name)
+            })
+            .collect();
+        assert!(missing.is_empty(), "{}: {missing:?}", kind.name());
+    }
+}
+
+#[test]
+fn computed_properties_complete_on_receivers_without_suggesting_bindings() {
+    for (kind, property, detail) in [
+        ("AnimatedImage", "frame-count", "read-only int"),
+        ("Flickable", "visible-width", "read-only length"),
+        ("LineEdit", "input-validity", "read-only InputValidity"),
+        ("MediaPlayer", "seekable", "read-only bool"),
+    ] {
+        let body = format!("component App inherits Window {{ item := {kind} {{ {property}| }} }}");
+        assert!(
+            !complete_at(&body)
+                .iter()
+                .any(|item| item["label"] == property)
+        );
+        let expression = format!(
+            "component App inherits Window {{ item := {kind} {{}} Text {{ text <- item.{property}| }} }}"
+        );
+        assert!(
+            complete_at(&expression)
+                .iter()
+                .any(|item| item["label"] == property && item["detail"] == detail),
+            "{expression}"
+        );
+    }
+    assert!(
+        !complete_at("component Preview inherits Rectangle { canvas-request-| }")
+            .iter()
+            .any(|item| item["label"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("canvas-")))
+    );
+}
+
+#[test]
+fn builtin_properties_complete_in_local_and_imported_component_definitions() {
+    let local = "component Base inherits Rectangle {} component Card inherits Base { back| }";
+    assert!(
+        complete_at(local)
+            .iter()
+            .any(|item| item["label"] == "background")
+    );
+
+    let uri = fixture_uri("app.xr");
+    let base = fixture_uri("base.xr");
+    let workspace = completion::Workspace::new(
+        &uri,
+        [(&*base, "export component Frame inherits Rectangle {}")].into_iter(),
+    )
+    .unwrap();
+    let inheritance = "import { Frame } from \"base.xr\"; component Card inherits Frame { back| }";
+    let instance =
+        "import { Frame } from \"base.xr\"; component App inherits Window { Frame { back| } }";
+    assert!(
+        complete_in(inheritance, Some(&workspace))
+            .iter()
+            .any(|item| item["label"] == "background"),
+    );
+    assert!(
+        !complete_in(instance, Some(&workspace))
+            .iter()
+            .any(|item| item["label"] == "background"),
+    );
+}
+
+#[test]
 fn completion_suggests_timer_after_a_named_instance() {
     for marker in [
         "component Demo inherits Window {\n    endup := |\n}",

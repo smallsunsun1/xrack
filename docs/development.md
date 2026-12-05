@@ -128,6 +128,8 @@ xr_ui_library(
 
 ## 测试
 
+内置属性的补全和控件参考页共用 `xrack-ir` 的属性目录。新增或删除公开属性时，同步更新 `crates/xrack-ir/src/builtin_properties.rs` 中的名称。属性所属控件、类型和绑定权限由 `semantic.rs` 中的语义查询决定。`bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` 会检查目录覆盖，并逐个控件核对可绑定属性的补全。
+
 `bazel test //crates/xrack-parser:parser_test` 对照迁移时从 C++ 前端采集的完整 AST 和诊断快照。用例覆盖表达式、Unicode、BOM、CRLF 和错误恢复。JSON 快照只用于回归测试。
 
 `bazel test //tests:mlir_pass_test` 对同一原生模块断言优化前后的 SSA 和操作结构。用例覆盖常量折叠、CSE、动态分支及跨赋值的读取顺序。
