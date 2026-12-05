@@ -464,9 +464,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if name == "preload-textures" && (item_is_window(kind) || kind == ItemKind::SceneView3D) {
         return Some(Type::RecordList("PreloadTexture3D".into()));
     }
-    if !item_geometry_owner(kind)
-        && (anchor_target_lines(name).is_some() || name == "anchor-margin")
-    {
+    if !item_geometry_owner(kind) && is_anchor_property(name) {
         return None;
     }
     if name == "accessible-heading-level" {
@@ -2277,6 +2275,18 @@ const ANCHOR_TARGETS: &[(&str, &str)] = &[
     ("anchor-baseline", VERTICAL_ANCHOR_LINES),
 ];
 
+const ANCHOR_MARGINS: &[&str] = &[
+    "anchor-margin",
+    "anchor-left-margin",
+    "anchor-right-margin",
+    "anchor-top-margin",
+    "anchor-bottom-margin",
+];
+
+pub fn is_anchor_property(name: &str) -> bool {
+    ANCHOR_MARGINS.contains(&name) || anchor_target_lines(name).is_some()
+}
+
 /// An empty line list denotes an anchor to a whole item.
 pub fn anchor_target_lines(name: &str) -> Option<&'static str> {
     ANCHOR_TARGETS
@@ -2491,7 +2501,6 @@ const LAYOUT_ITEM_PROPERTIES: &[(&str, Type)] = &[
     ("preferred-height", Type::Length),
     ("max-width", Type::Length),
     ("max-height", Type::Length),
-    ("anchor-margin", Type::Length),
     ("transform-origin-x", Type::Length),
     ("transform-origin-y", Type::Length),
     ("horizontal-stretch", Type::Float),
@@ -2519,6 +2528,7 @@ pub fn layout_item_property_names() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|(name, _)| *name)
         .chain(ANCHOR_TARGETS.iter().map(|(name, _)| *name))
+        .chain(ANCHOR_MARGINS.iter().copied())
 }
 
 pub fn layout_item_property(name: &str) -> Option<Type> {
@@ -2526,6 +2536,7 @@ pub fn layout_item_property(name: &str) -> Option<Type> {
         .iter()
         .find(|(property, _)| *property == name)
         .map(|(_, ty)| ty.clone())
+        .or_else(|| ANCHOR_MARGINS.contains(&name).then_some(Type::Length))
         .or_else(|| anchor_target_lines(name).map(|_| Type::String))
 }
 
@@ -12080,7 +12091,7 @@ fn anchor_reference(
     owner: &str,
 ) -> Result<Option<ir::Expr>> {
     let lines = anchor_target_lines(property);
-    if lines.is_none() && property != "anchor-margin" {
+    if lines.is_none() && !ANCHOR_MARGINS.contains(&property) {
         return Ok(None);
     }
     let node = &scope.owners[owner];

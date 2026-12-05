@@ -90,12 +90,15 @@ Rectangle {
     anchor-top: parent.top;
     anchor-bottom: parent.bottom;
     anchor-margin: 12px;
+    anchor-left-margin: 18px;
+    anchor-right-margin: 0px;
     Button { anchor-center-in: parent; text: "确认"; }
 }
 ```
 
 - `anchor-fill: parent;` 同时设置四边。`anchor-center-in: parent;` 同时设置两个中心。它们也接受同级元素 ID。
 - `anchor-left`、`anchor-right`、`anchor-horizontal-center` 引用横轴锚线。`anchor-top`、`anchor-bottom`、`anchor-vertical-center` 引用纵轴锚线。边锚点优先于同轴中心。单条锚线按显式或首选尺寸定位，两条对边共同决定该轴的位置和尺寸。`anchor-margin` 在每条边的内侧保留同样的逻辑像素间距。
+- `anchor-left-margin`、`anchor-right-margin`、`anchor-top-margin` 和 `anchor-bottom-margin` 分别覆盖对应边的 `anchor-margin`。四个属性都接受 `length` 和动态绑定。显式 `0px` 清除该边的间距，负值把该边移出锚线。边距只作用于已设置锚点的边，也适用于 `anchor-fill`。
 - 两条静态父级边锚点或 `anchor-fill: parent;` 已经决定某一轴的尺寸时，编译器和编辑器会在冗余的 `width` 或 `height` 上给出警告。锚点可能因动态绑定、状态或同级目标不可用而失效时，显式尺寸可作为回退。
 - 支持前向引用。同级目标隐藏或暂时不存在时，跳过对应的锚线。通过字符串绑定可以动态切换目标，例如 `anchor-left <- root.compact ? "parent.left" : "sidebar.right";`。空字符串清除直接锚线。一个轴上的循环及依赖该循环的元素沿用该轴的绝对布局。
 - `Page` 和 `ApplicationWindow` 的普通子项以正文区为父级锚框，页眉、页脚和菜单栏沿用专用布局。`ScrollView` 和 `Flickable` 以明确给定的内容尺寸或视口尺寸为锚框。锚定完成后，滚动偏移作用于所有内容。

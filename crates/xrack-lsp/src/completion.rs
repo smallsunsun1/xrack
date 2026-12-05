@@ -1071,6 +1071,7 @@ struct Items<'a> {
     values: Vec<Value>,
     import_kind: Option<u32>,
     member_body: bool,
+    property_snippet: bool,
     handler_snippet: bool,
     handler_id_edit: Option<Value>,
     element_snippet: bool,
@@ -1098,6 +1099,10 @@ impl<'a> Items<'a> {
             } else if self.member_body {
                 let group = u8::from(!matches!(kind, PROPERTY | FUNCTION));
                 item["sortText"] = json!(format!("{group}:{label}"));
+            }
+            if kind == PROPERTY && self.property_snippet {
+                item["insertTextFormat"] = json!(2);
+                item["textEdit"]["newText"] = json!(format!("{label}: $0;"));
             }
             self.values.push(item);
         }
@@ -1787,6 +1792,7 @@ pub(crate) fn complete_with_imports(
         values: vec![],
         import_kind: None,
         member_body: false,
+        property_snippet: false,
         handler_snippet: false,
         handler_id_edit: None,
         element_snippet: false,
@@ -1883,10 +1889,18 @@ pub(crate) fn complete_with_imports(
     }
     items.member_body =
         head.is_empty() && matches!(role, Role::Component { .. } | Role::Element { .. });
+    let following = code[code.partition_point(|token| token.range.start < end)..].first();
+    items.property_snippet = items.member_body
+        && following.is_none_or(|token| {
+            token.text == "}"
+                || !matches!(
+                    token.text,
+                    ":" | "：" | "<-" | "<->" | ";" | "{" | "(" | "=>"
+                ) && text[end..token.range.start].contains(['\n', '\r'])
+        });
     // A name edit in an existing handler should leave its parameters and body intact.
     items.handler_snippet = items.member_body
-        && code[code.partition_point(|token| token.range.start < end)..]
-            .first()
+        && following
             .is_none_or(|token| !matches!(token.text, "(" | "=>" | ":" | "<-" | "<->" | ";" | "{"));
     if items.handler_snippet {
         items.handler_id_edit = handler_id_edit(&index, scope, &code, &source);
@@ -2247,7 +2261,7 @@ pub(crate) fn import_fixes(
 }
 
 fn anchor_completion_allowed(index: &Index<'_>, scope: usize, property: &str) -> bool {
-    if xrack_ir::semantic::anchor_target_lines(property).is_none() && property != "anchor-margin" {
+    if !xrack_ir::semantic::is_anchor_property(property) {
         return true;
     }
     let Role::Element { kind, .. } = index.scopes[scope].role else {

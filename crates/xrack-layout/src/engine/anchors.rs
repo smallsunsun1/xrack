@@ -71,6 +71,13 @@ impl Axis {
             Self::Vertical => ["anchor-top", "anchor-bottom", "anchor-vertical-center"],
         }
     }
+
+    fn margin_properties(self) -> [&'static str; 2] {
+        match self {
+            Self::Horizontal => ["anchor-left-margin", "anchor-right-margin"],
+            Self::Vertical => ["anchor-top-margin", "anchor-bottom-margin"],
+        }
+    }
 }
 
 fn constraints(
@@ -268,12 +275,22 @@ fn resolve_axis(
                     ),
                 }
         };
-        let margin = child
-            .length("anchor-margin")
-            .filter(|margin| margin.is_finite())
-            .unwrap_or(0.0);
-        let start = lines.start.map(|line| coordinate(line) + margin);
-        let end = lines.end.map(|line| coordinate(line) - margin);
+        let [start_margin, end_margin] = axis.margin_properties();
+        let margin = |edge| {
+            child
+                .length(edge)
+                .filter(|value| value.is_finite())
+                .or_else(|| {
+                    child
+                        .length("anchor-margin")
+                        .filter(|value| value.is_finite())
+                })
+                .unwrap_or(0.0)
+        };
+        let start = lines
+            .start
+            .map(|line| coordinate(line) + margin(start_margin));
+        let end = lines.end.map(|line| coordinate(line) - margin(end_margin));
         let center = lines.center.map(&mut coordinate);
         let baseline = lines.baseline.map(coordinate);
         let rect = rects[index];

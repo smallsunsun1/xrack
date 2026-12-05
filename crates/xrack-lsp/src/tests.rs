@@ -1004,6 +1004,46 @@ fn completion_suggests_window_height_while_typing() {
 }
 
 #[test]
+fn property_completion_inserts_bindings_and_preserves_existing_values() {
+    for (source, property) in [
+        ("component App inherits Window {\n    wi|\n}", "width"),
+        (
+            "component App inherits Window {\n    he|\n    width: 400px;\n}",
+            "height",
+        ),
+        (
+            "component App inherits Window { panel := Rectangle {\n    width: 30px\n    back|\n} }",
+            "background",
+        ),
+    ] {
+        let items = complete_at(source);
+        let item = items
+            .iter()
+            .find(|item| item["label"] == property)
+            .unwrap_or_else(|| panic!("missing {property} in {source}: {items:?}"));
+        assert_eq!(item["insertTextFormat"], 2);
+        assert_eq!(item["textEdit"]["newText"], format!("{property}: $0;"));
+    }
+
+    let items = complete_at("component App inherits Rectangle { back|ground: #123456; }");
+    let background = items
+        .iter()
+        .find(|item| item["label"] == "background")
+        .unwrap();
+    assert_eq!(background["textEdit"]["newText"], "background");
+    assert!(background["insertTextFormat"].is_null());
+}
+
+#[test]
+fn space_after_a_component_brace_completes_properties() {
+    let source = "component App inherits Window { ";
+    let params = json!({"context":{"triggerKind":2,"triggerCharacter":" "}});
+    let items = completion_items(source, &params, (0, source.len()), None, |_, _| Vec::new());
+    assert!(items.iter().any(|item| item["label"] == "width"));
+    assert!(items.iter().any(|item| item["label"] == "height"));
+}
+
+#[test]
 fn completion_suggests_timer_after_a_named_instance() {
     for marker in [
         "component Demo inherits Window {\n    endup := |\n}",
@@ -5333,12 +5373,20 @@ fn declared_look_at_resolves_paths_only_in_the_local_spatial_tree() {
         SceneView3D { Camera3D { look-at-point: Point3D.new(0, 0, 0); } }
     }"#;
     let diagnostics = analysis::analyze(URI, point, None).diagnostics;
-    assert!(diagnostics.values().flatten().next().is_none(), "{diagnostics:?}");
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
     let invalid = point.replace("Point3D.new", "Vector3D.new");
     let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
-    assert!(diagnostics.values().flatten().any(|issue| {
-        issue["message"].as_str().is_some_and(|message| message.contains("point3d"))
-    }), "{diagnostics:?}");
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("point3d"))
+        }),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
@@ -18500,6 +18548,10 @@ fn layout_anchors_complete_and_diagnose_invalid_references() {
     for (marker, label, detail) in [
         ("anch|", "anchor-left", "string"),
         ("anch|", "anchor-margin", "length"),
+        ("anchor-left-m|", "anchor-left-margin", "length"),
+        ("anchor-right-m|", "anchor-right-margin", "length"),
+        ("anchor-top-m|", "anchor-top-margin", "length"),
+        ("anchor-bottom-m|", "anchor-bottom-margin", "length"),
         ("anchor-left: pane.|", "right", "anchor line"),
         ("anchor-top: |", "parent", "layout parent"),
         ("anchor-center-in: |", "pane", "anchor target"),
@@ -18516,6 +18568,14 @@ fn layout_anchors_complete_and_diagnose_invalid_references() {
     }
     let source = "component App inherits Window { pane := Rectangle {} Rectangle { anchor-left: pane.right; anchor-bottom: parent.bottom; } }";
     assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let margins = "component App inherits Window { Rectangle { anchor-fill: parent; anchor-left-margin: 0px; anchor-right-margin: -2px; } }";
+    assert!(analysis::analyze(URI, margins, None).diagnostics.is_empty());
+    let invalid_margin = margins.replace("0px", "\"wide\"");
+    assert!(
+        !analysis::analyze(URI, &invalid_margin, None)
+            .diagnostics
+            .is_empty()
+    );
     let invalid = source.replace("pane.right", "pane.bottom");
     assert!(
         analysis::analyze(URI, &invalid, None).diagnostics[URI][0]["message"]

@@ -7835,18 +7835,20 @@ fn layout_anchors_share_placement_and_hit_targets_in_both_backends() {
     expect(
         &interpreted,
         &generated,
-        Rect::new(144.0, 12.0, 304.0, 236.0),
+        Rect::new(150.0, 12.0, 310.0, 228.0),
     );
-    let inset = Rect::new(20.0, 20.0, 104.0, 220.0);
+    let inset = Rect::new(20.0, 10.0, 104.0, 230.0);
     assert_eq!(interpreted.bounds("inset"), inset);
     assert_eq!(generated.bounds("inset"), inset);
 
     interpreted.update(|ui| ui.set("sidebar-width", Length(170.0).into()).unwrap());
     generated.update(|ui| ui.set_sidebar_width(Length(170.0)));
+    interpreted.update(|ui| ui.set("body-left-margin", Length(24.0).into()).unwrap());
+    generated.update(|ui| ui.set_body_left_margin(Length(24.0)));
     expect(
         &interpreted,
         &generated,
-        Rect::new(194.0, 12.0, 254.0, 236.0),
+        Rect::new(206.0, 12.0, 254.0, 228.0),
     );
 
     interpreted.resize(Size::new(590.0, 300.0));
@@ -7854,7 +7856,7 @@ fn layout_anchors_share_placement_and_hit_targets_in_both_backends() {
     expect(
         &interpreted,
         &generated,
-        Rect::new(194.0, 12.0, 384.0, 276.0),
+        Rect::new(206.0, 12.0, 384.0, 268.0),
     );
 
     interpreted.click("action");

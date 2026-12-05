@@ -25,7 +25,7 @@ Use **Format Document** to format a `.xr` file. The formatter uses the editor's 
 }
 ```
 
-Type `{` to see the current component's writable properties and event handlers. Type a prefix such as `anchor-r` to narrow the list, or select `clicked` to insert a handler body. Handler snippets include editable parameter names and can give an unnamed control a unique ID. In an expression or handler, use `root.`, `self.`, or a named element such as `field.` to see the receiver's properties and methods. Press **Ctrl+Space** to reopen suggestions.
+Inside a component, type a property prefix such as `back` in a `Rectangle` or `wi` in a `Window`. Accept a suggestion to insert the binding and place the cursor at its value. When editing an existing binding, completion replaces the property name and preserves the value. Type `{` to see writable properties and event handlers, or select `clicked` to insert a handler body. In expressions and handlers, use `root.`, `self.`, or a named element such as `field.` to see the receiver's properties and methods. Press **Ctrl+Space** to reopen suggestions.
 
 If `import { Card as Tile } from "widgets.xr";` introduces a component, `card := Tile { }` makes its public properties and callbacks available after `card.`. In the instance body, selecting a callback inserts a handler using its declared parameter names and shows the return type. Open files are read from the editor buffer, so unsaved changes to exported members show up in completions.
 

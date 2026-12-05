@@ -151,7 +151,13 @@ fn serve(
             respond(output, id, Ok(result))?;
             continue;
         }
-        if method != "textDocument/didChange" && method != "exit" && method != "shutdown" {
+        if initialized && !shutdown && method == "textDocument/completion" {
+            // The completion worker needs current exports. Leave diagnostics on
+            // their debounce so a keystroke does not wait for semantic analysis.
+            if !edits.is_empty() {
+                index.open(edited_documents(&documents, &edits))?;
+            }
+        } else if method != "textDocument/didChange" && method != "exit" && method != "shutdown" {
             flush_edits(output, &index, &mut documents, &mut published, &mut edits)?;
             deadline = None;
         }
@@ -549,19 +555,26 @@ fn flush_edits(
         return Ok(());
     }
     let changed = std::mem::take(edits);
-    let updates: Vec<_> = changed
-        .iter()
-        .map(|uri| {
-            let path = completion::file_path(uri).map(|path| normalize_source_path(&path));
-            (uri.clone(), path, documents[uri].text.clone())
-        })
-        .collect();
+    let updates = edited_documents(documents, &changed);
     let paths = updates
         .iter()
         .filter_map(|(_, path, _)| path.clone())
         .collect();
     index.open(updates)?;
     refresh_analyses(output, documents, published, &changed, paths)
+}
+
+fn edited_documents(
+    documents: &BTreeMap<String, Document>,
+    edits: &BTreeSet<String>,
+) -> Vec<(String, Option<PathBuf>, Arc<str>)> {
+    edits
+        .iter()
+        .map(|uri| {
+            let path = completion::file_path(uri).map(|path| normalize_source_path(&path));
+            (uri.clone(), path, documents[uri].text.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -885,7 +898,9 @@ fn completion_items(
 
 fn completion_space_trigger(before: &str) -> bool {
     let header = before.trim_end_matches([' ', '\t']);
-    completion_type_trigger(header) || completion_header_word(header) == Some("export")
+    header.ends_with('{')
+        || completion_type_trigger(header)
+        || completion_header_word(header) == Some("export")
 }
 
 fn completion_type_trigger(header: &str) -> bool {

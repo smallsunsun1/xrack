@@ -1125,6 +1125,7 @@ export component AnchorsDemo inherits Window {
     width: 460px; height: 260px;
     background: #182331;
     in property <length> sidebar-width: 120px;
+    in property <length> body-left-margin: 18px;
     out property <int> clicks: 0;
 
     body := AnchorPanel {
@@ -1133,6 +1134,9 @@ export component AnchorsDemo inherits Window {
         anchor-top: parent.top;
         anchor-bottom: parent.bottom;
         anchor-margin: 12px;
+        anchor-left-margin <- root.body-left-margin;
+        anchor-right-margin: 0px;
+        anchor-bottom-margin: 20px;
         action := Button {
             anchor-center-in: parent;
             text <- "点击 " + root.clicks;
@@ -1150,6 +1154,7 @@ export component AnchorsDemo inherits Window {
         inset := Rectangle {
             anchor-fill: parent;
             anchor-margin: 8px;
+            anchor-top-margin: -2px;
             border-color: #73b4ac;
             border-width: 1px;
         }

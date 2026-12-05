@@ -979,10 +979,17 @@ static bool anchorTargetProperty(llvm::StringRef name) {
       .Default(false);
 }
 
+static bool anchorMarginProperty(llvm::StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"anchor-margin", "anchor-left-margin", "anchor-right-margin",
+              "anchor-top-margin", "anchor-bottom-margin"}, true)
+      .Default(false);
+}
+
 static bool validAnchorBinding(llvm::StringRef name, Type type) {
   if (anchorTargetProperty(name))
     return isa<StringType>(type);
-  return name != "anchor-margin" || isa<LengthType>(type);
+  return !anchorMarginProperty(name) || isa<LengthType>(type);
 }
 
 static bool validBoxShadowBinding(ItemKind kind, llvm::StringRef name,
@@ -4438,7 +4445,7 @@ LogicalResult RowLinkOp::verify() {
 }
 
 static LogicalResult verifyInstanceLayout(Operation *op, llvm::StringRef name, Type value) {
-  if (anchorTargetProperty(name) || name == "anchor-margin") {
+  if (anchorTargetProperty(name) || anchorMarginProperty(name)) {
     if (!validAnchorBinding(name, value))
       return op->emitOpError("incorrect type for instance anchor property ") << name;
     return success();
@@ -6585,7 +6592,7 @@ static LogicalResult verifyDirectGeometryFlow(Operation *op, const Owners &owner
                 "texture-width", "texture-height", "render-scale"}, true)
         .Default(false) || name.starts_with("padding-") ||
         name.starts_with("transform-") || name == "padding" ||
-        anchorTargetProperty(name) || name == "anchor-margin";
+        anchorTargetProperty(name) || anchorMarginProperty(name);
   };
   llvm::SmallVector<Value> values;
   if (auto bind = dyn_cast<BindOp>(op); bind && dimension(bind.getName()))
