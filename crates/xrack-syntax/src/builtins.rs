@@ -3099,6 +3099,7 @@ pub const SCENE_OBJECT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("camera-width", Type::Float),
     ("camera-look-at", Type::String),
     ("look-at", Type::String),
+    ("look-at-point", Type::Point3D),
     ("look-at-up", Type::Vector3D),
     ("camera-look-at-point", Type::Point3D),
     ("camera-up", Type::Vector3D),
@@ -4027,6 +4028,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "parent-node",
     "look-at",
     "look-at-up",
+    "look-at-point",
     "path-points",
     "closed",
     "interpolation",
@@ -4225,6 +4227,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         match name {
             "parent-node" | "look-at" => return Some(Type::String),
             "lod-min-distance" => return Some(Type::Float),
+            "look-at-point" => return Some(Type::Point3D),
             "look-at-up" => return Some(Type::Vector3D),
             _ => {}
         }

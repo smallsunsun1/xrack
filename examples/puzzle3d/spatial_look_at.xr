@@ -71,3 +71,110 @@ export component SpatialLookAtDemo inherits Window {
         clicked => { root.show-beacon = !root.show-beacon; }
     }
 }
+
+struct PointAimActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+    look-at-point: point3d,
+}
+
+component PointAimPayload inherits SceneView3D {
+    payload-pointer := Node3D {
+        position: Point3D.new(0, -0.8, 0.5);
+        look-at-point: Point3D.new(0.55, -0.45, 0);
+        tip := Model3D {
+            position: Point3D.new(0, 0, -0.45);
+            mesh: "primitive:box"; scale: Vector3D.new(0.18, 0.16, 0.45);
+            color: #6d9cff;
+        }
+    }
+}
+
+export component SpatialPointAimDemo inherits Window {
+    title: "XRack · Track a scene point";
+    width: 420px; height: 292px; background: #152137;
+
+    in-out property <point3d> subject: Point3D.new(0.95, 0.4, 0);
+    in-out property <bool> show-beacon: true;
+    in-out property <string> target-id: "beacon";
+    in-out property <bool> use-tracking-camera: false;
+    out property <point3d> active-target <- root.show-beacon
+        ? Point3D.new(-0.95, 0.15, 0) : root.subject;
+    out property <vector3d> camera-forward <- eye.forward;
+
+    cargo := Loader3D {
+        position: Point3D.new(1.55, -0.1, 0);
+        orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 90);
+        PointAimPayload {}
+    }
+    view := SceneView3D {
+        width: 420px; height: 239px;
+        camera <- root.use-tracking-camera ? "eye" : "overview";
+        scene-background: #101b2c; ambient-intensity: 0.65;
+        model <- Scene3D.combine(cargo.scene-model, Scene3D.prepare([PointAimActor {
+            id: "record-pointer", mesh: "primitive:box", x: -1.55, y: -0.85, z: 0.35,
+            scale-x: 0.24, scale-y: 0.18, scale-z: 0.65, yaw: 0, pitch: 0, roll: 0,
+            color: #bf9cff, look-at-point: root.subject,
+        }]));
+        overview := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            orthographic-height: 3.65;
+        }
+        eye := Camera3D {
+            position: Point3D.new(0, 0.6, 5);
+            look-at <- root.target-id;
+            look-at-point <- root.subject;
+            look-at-up: Vector3D.new(0, 1, 0);
+            eye-marker := Node3D { position: Point3D.new(0.25, 0, -0.25); }
+        }
+        beacon := Model3D {
+            position: Point3D.new(-0.95, 0.15, 0);
+            visible <- root.show-beacon;
+            mesh: "primitive:sphere"; scale: Vector3D.new(0.2, 0.2, 0.2);
+            color: #f1b76a;
+        }
+        point-marker := Model3D {
+            position <- root.subject;
+            mesh: "primitive:sphere"; scale: Vector3D.new(0.14, 0.14, 0.14);
+            color: #59dabc;
+        }
+        mirror := Node3D {
+            position: Point3D.new(-0.25, -0.55, 0.65);
+            scale: Vector3D.new(-1.35, 0.85, 1.25);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), 25);
+            pointer := Node3D {
+                look-at <- root.target-id;
+                look-at-point <- root.subject;
+                tip := Model3D {
+                    position: Point3D.new(0, 0, -0.5);
+                    mesh: "primitive:box"; scale: Vector3D.new(0.19, 0.15, 0.55);
+                    color: #a0e3ea;
+                }
+            }
+        }
+        spot := Light3D {
+            position: Point3D.new(0, 0.7, 2);
+            kind: "spot"; intensity: 3.5; range: 6;
+            look-at <- root.target-id;
+            look-at-point <- root.subject;
+        }
+    }
+    visibility := Button {
+        x: 12px; y: 249px; width: 124px; height: 32px;
+        text <- root.show-beacon ? "Hide beacon" : "Show beacon";
+        clicked => { root.show-beacon = !root.show-beacon; }
+    }
+    move := Button {
+        x: 148px; y: 249px; width: 124px; height: 32px;
+        text: "Move point";
+        clicked => {
+            root.subject = root.subject.y > 0 ? Point3D.new(0.3, -0.55, 0) : Point3D.new(0.95, 0.4, 0);
+        }
+    }
+    camera-switch := Button {
+        x: 284px; y: 249px; width: 124px; height: 32px;
+        text <- root.use-tracking-camera ? "Overview" : "Tracking camera";
+        clicked => { root.use-tracking-camera = !root.use-tracking-camera; }
+    }
+}

@@ -1117,6 +1117,10 @@ fn spatial_node(
         } else {
             ""
         },
+        aim_point: match child.properties.get("look-at-point") {
+            Some(Value::Point3D(point)) => Some(*point),
+            _ => None,
+        },
         aim_up: match child.properties.get("look-at-up") {
             Some(Value::Vector3D(up)) => Some(*up),
             _ => None,

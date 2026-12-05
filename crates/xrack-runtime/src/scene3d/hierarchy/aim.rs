@@ -11,14 +11,23 @@ use crate::{Point3D, Vector3D, scene3d::rotation::look_at_basis};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct NodeAim {
     target: String,
+    point: Option<Vector3<f32>>,
     up: Option<Vector3D>,
 }
 
 impl NodeAim {
-    pub(super) fn new(target: &str, up: Option<Vector3D>) -> Option<Box<Self>> {
-        (!target.is_empty()).then(|| {
+    pub(super) fn new(
+        target: &str,
+        point: Option<Point3D>,
+        up: Option<Vector3D>,
+    ) -> Option<Box<Self>> {
+        let point = point
+            .map(|point| Vector3::new(point.x as f32, point.y as f32, point.z as f32))
+            .filter(|point| point.iter().all(|coordinate| coordinate.is_finite()));
+        (!target.is_empty() || point.is_some()).then(|| {
             Box::new(Self {
                 target: target.into(),
+                point,
                 up,
             })
         })
@@ -28,13 +37,17 @@ impl NodeAim {
         &self,
         world: WorldPose,
         anchor: Vector3<f32>,
-        target: Vector3<f32>,
+        target: Option<Vector3<f32>>,
     ) -> Option<WorldPose> {
-        let tolerance = 4.0 * f32::EPSILON * anchor.amax().max(target.amax()).max(1.0);
-        if (target - anchor).amax() <= tolerance {
-            return None;
-        }
-        orient_pose(world, anchor, target - anchor, self.up)
+        let orient = |target: Vector3<f32>| {
+            let direction = target - anchor;
+            let tolerance = 4.0 * f32::EPSILON * anchor.amax().max(target.amax()).max(1.0);
+            if direction.amax() <= tolerance {
+                return None;
+            }
+            orient_pose(world, anchor, direction, self.up)
+        };
+        target.and_then(orient).or_else(|| self.point.and_then(orient))
     }
 }
 
@@ -124,7 +137,13 @@ pub(super) fn resolve(
             [follow, aim]
         })
         .collect();
-    if targets.iter().flatten().all(Option::is_none) {
+    if targets.iter().flatten().all(Option::is_none)
+        && !nodes.iter().zip(poses.iter()).any(|(node, pose)| {
+            !node.world_locked
+                && matches!(pose, Pose::Ready(_))
+                && node.aim.as_ref().is_some_and(|aim| aim.point.is_some())
+        })
+    {
         return HashMap::new();
     }
 
@@ -168,14 +187,16 @@ pub(super) fn resolve(
         let Pose::Ready(previous) = poses[index] else {
             continue;
         };
+        let node = &nodes[index];
+        let aim = node.aim.as_deref().filter(|_| !node.world_locked);
         let [follow_target, aim_target] = targets[index];
         if follow_target.is_none()
             && aim_target.is_none()
+            && aim.is_none_or(|aim| aim.point.is_none())
             && !parent_index(index).is_some_and(|parent| changed[parent])
         {
             continue;
         }
-        let node = &nodes[index];
         let inherited = |row| {
             let parent = parent_index(row)?;
             let Pose::Ready(world) = poses[parent] else {
@@ -237,8 +258,8 @@ pub(super) fn resolve(
                     }
                 }
             }
-            if let (Some(aim), Some(pivot), Some(target)) = (&node.aim, pivot, aim_position)
-                && let Some(aimed) = aim.pose(world, pivot, target)
+            if let (Some(aim), Some(pivot)) = (aim, pivot)
+                && let Some(aimed) = aim.pose(world, pivot, aim_position)
             {
                 world = aimed;
             }

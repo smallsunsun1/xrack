@@ -685,6 +685,7 @@ fn project_scene_objects(
     } else {
         quote!("")
     };
+    let aim_point = optional_field("look-at-point");
     let aim_up = optional_field("look-at-up");
     let mesh = field("mesh", quote!(::std::string::String::new()));
     let renderables = !cameras_only;
@@ -1019,6 +1020,7 @@ fn project_scene_objects(
                 look_at_point: #look_at_point,
                 camera_up: #camera_up,
                 aim_target: #aim_target,
+                aim_point: #aim_point,
                 aim_up: #aim_up,
                 position: [object.x, object.y, object.z],
                 scale: [object.scale_x, object.scale_y, object.scale_z],

@@ -2044,6 +2044,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("parent-node requires a string and a direct Model3D parent");
       if (spatialVisual && name == "look-at" && !isa<StringType>(type))
         return child.emitOpError("look-at requires a string scene path");
+      if (spatialVisual && name == "look-at-point" && !isa<Point3DType>(type))
+        return child.emitOpError("look-at-point requires a point3d");
       if (spatialVisual && name == "look-at-up" && !isa<Vector3DType>(type))
         return child.emitOpError("look-at-up requires a vector3d");
       if (kind == ItemKind::Item2D &&
@@ -9044,7 +9046,7 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
        {"camera-fov-axis", "string"},
        {"camera-near", "float"}, {"camera-far", "float"}, {"camera-look-at", "string"},
        {"camera-look-at-point", "point3d"}, {"camera-up", "vector3d"},
-       {"look-at", "string"}, {"look-at-up", "vector3d"},
+       {"look-at", "string"}, {"look-at-point", "point3d"}, {"look-at-up", "vector3d"},
        {"camera-clip-normal", "vector3d"}, {"camera-clip-space", "string"},
        {"camera-reverse-depth", "bool"},
        {"camera-left", "float"}, {"camera-right", "float"},

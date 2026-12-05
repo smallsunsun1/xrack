@@ -5324,6 +5324,21 @@ fn declared_look_at_resolves_paths_only_in_the_local_spatial_tree() {
             .iter()
             .any(|item| item["label"] == "look-at-up" && item["detail"] == "vector3d")
     );
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "look-at-point" && item["detail"] == "point3d")
+    );
+    let point = r#"export component Aim inherits Window {
+        SceneView3D { Camera3D { look-at-point: Point3D.new(0, 0, 0); } }
+    }"#;
+    let diagnostics = analysis::analyze(URI, point, None).diagnostics;
+    assert!(diagnostics.values().flatten().next().is_none(), "{diagnostics:?}");
+    let invalid = point.replace("Point3D.new", "Vector3D.new");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(diagnostics.values().flatten().any(|issue| {
+        issue["message"].as_str().is_some_and(|message| message.contains("point3d"))
+    }), "{diagnostics:?}");
 }
 
 #[test]
