@@ -117,7 +117,7 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 面板还会显示共享的 3D 网格、纹理、保留视口和管线缓存。资源统计按秒刷新并带独立帧号，应用请求指定采样序号时会立即在该帧结束时取样。支持分配器报告的后端同时显示设备级已用和保留字节。
 
-提交帧和实际呈现帧分别显示每秒帧数、最近间隔和一秒内最大间隔。普通预览显示渲染器的提交帧。macOS 原生窗口可用 `XRACK_PROFILE_PRESENT=1` 启动，Metal 回调拿到的实际呈现帧会带独立帧号。
+提交帧和实际呈现帧分别显示每秒帧数、最近间隔和一秒内最大间隔。普通预览显示渲染器的提交帧。macOS 原生窗口可用 `FrameProfileOptions` 选择 `PresentationProfile::Presented`，Metal 回调拿到的实际呈现帧会带独立帧号。
 
 以 `XRACK_PROFILE_UI=1` 启动的实时附加应用也会提供当前窗口的视口统计，附加面板显示同一组字段。MCP 的 `get_update_profile` 也包含 `viewportStatistics`。CPU 录制耗时覆盖命令录制区间。GPU 总和覆盖已采样的 3D 渲染和计算通道。最终的 2D 合成和呈现属于其它阶段，Live Attach 的呈现反馈单独显示。每帧最多收集 64 条视口记录与 512 对通道时间戳，三个读回槽全忙时跳过当帧的 GPU 采样。
 
@@ -193,7 +193,7 @@ XRACK_REPLAY_REPORT="$PWD/.tools/async-search-replay.html" \
 ### 检查实时搜索请求
 
 ```sh
-XRACK_LIVE_PROJECT="$PWD" XRACK_TRACE_UI=1 bazel run //examples/async_demo:async_demo_live
+XRACK_LIVE_PROJECT="$PWD" XRACK_PROFILE_UI=1 bazel run //examples/async_demo:async_demo_live -- --trace
 ```
 
 附加运行中的应用后，在 **Request traces** 里选择请求编号，检查后台完成、UI 处理结果和属性写入。终端会输出同一个 `xrack::diagnostics` 事件流。窗口合并多次结果写入时，一条 UI 更新会列出当批次关联的请求编号。该模式也会开启窗口更新采样。事件字段包括请求编号、源码代次、处理结果及写入的属性名和源码位置。

@@ -914,6 +914,7 @@ struct Definition {
 
 struct Element {
     key: String,
+    action_source: Option<xrack_runtime::action_trace::ActionSourceRef>,
     #[cfg(all(feature = "live-reload", unix))]
     source: Option<live_inspect::Source>,
     media_source_file: Option<String>,

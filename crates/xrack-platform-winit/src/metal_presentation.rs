@@ -2,28 +2,17 @@
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use std::{
     rc::{Rc, Weak},
-    sync::OnceLock,
     time::Instant,
 };
 use wgpu::hal::{api::Metal, metal};
-use xrack_runtime::{Node, PresentationCadenceFeedback, PresentationFeedback, ui_trace};
+use xrack_runtime::{
+    Node, PresentationCadenceFeedback, PresentationFeedback, action_trace::PresentedFrameTiming,
+    ui_trace,
+};
 
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {
     fn CACurrentMediaTime() -> f64;
-}
-
-pub(crate) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED
-        .get_or_init(|| std::env::var_os("XRACK_PROFILE_PRESENT").is_some_and(|value| value == "1"))
-}
-
-pub(crate) fn gpu_probe_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("XRACK_PROFILE_GPU_PRESENT").is_some_and(|value| value == "1")
-    })
 }
 
 pub(crate) fn configured_frame_latency() -> Option<u32> {
@@ -34,10 +23,10 @@ pub(crate) fn configured_frame_latency() -> Option<u32> {
     }
 }
 
-fn gpu_probe(texture: &wgpu::Texture) -> Option<u64> {
+fn gpu_probe(texture: &wgpu::Texture, enabled: bool) -> Option<u64> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static FRAME: AtomicU64 = AtomicU64::new(1);
-    (gpu_probe_enabled() && texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
+    (enabled && texture.usage().contains(wgpu::TextureUsages::COPY_SRC))
         .then(|| FRAME.fetch_add(1, Ordering::Relaxed))
 }
 
@@ -124,9 +113,14 @@ pub(crate) struct Frame {
     pub(crate) texture: wgpu::Texture,
     drawable: Retained<AnyObject>,
     acquire_us: Option<u64>,
+    gpu_probe: bool,
 }
 
-pub(crate) fn acquire(surface: &wgpu::Surface<'_>, device: &wgpu::Device) -> Option<Frame> {
+pub(crate) fn acquire(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    gpu_probe: bool,
+) -> Option<Frame> {
     let config = surface.get_configuration()?;
     // Only borrow the layer from the matching backend. We acquire a drawable
     // instead of calling Surface::get_current_texture for this frame.
@@ -136,7 +130,7 @@ pub(crate) fn acquire(surface: &wgpu::Surface<'_>, device: &wgpu::Device) -> Opt
     if layer.presentsWithTransaction() {
         return None;
     }
-    let acquiring = gpu_probe_enabled().then(Instant::now);
+    let acquiring = gpu_probe.then(Instant::now);
     let drawable: Option<Retained<AnyObject>> = unsafe { msg_send![&**layer, nextDrawable] };
     let acquire_us = acquiring.map(|start| start.elapsed().as_micros() as u64);
     let drawable = drawable?;
@@ -179,6 +173,7 @@ pub(crate) fn acquire(surface: &wgpu::Surface<'_>, device: &wgpu::Device) -> Opt
         texture,
         drawable,
         acquire_us,
+        gpu_probe,
     })
 }
 
@@ -188,17 +183,22 @@ impl Frame {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (feedback, cadence): (Option<PresentationFeedback>, PresentationCadenceFeedback),
+        timeline: Option<PresentedFrameTiming>,
         input: Option<Instant>,
         timer: Option<TimerStamp>,
     ) -> Result<(), String> {
         // Both clocks are sampled together on the UI thread. The callback
         // contains only Send data and never accesses live UI state.
         let now = unsafe { CACurrentMediaTime() };
+        let timeline = timeline.map(|capture| {
+            let anchor = capture.time_at(Instant::now());
+            (capture, anchor)
+        });
         let input = input.map(|input| now - input.elapsed().as_secs_f64());
         let timer =
             timer.map(|stamp| (stamp.sequence, now - stamp.started.elapsed().as_secs_f64()));
         let extent = [self.texture.width(), self.texture.height()];
-        let gpu_frame = gpu_probe(&self.texture);
+        let gpu_frame = gpu_probe(&self.texture, self.gpu_probe);
         if let Some((frame, elapsed)) = gpu_frame.zip(self.acquire_us) {
             eprintln!("xrack_metal event=acquire frame={frame} elapsed_us={elapsed}");
         }
@@ -216,6 +216,12 @@ impl Frame {
                     eprintln!("xrack_metal event=presented frame={frame} time_us={host_micros}");
                 }
                 cadence.record(host_micros);
+                if let Some((capture, anchor)) = &timeline {
+                    let delta = ((presented - now) * 1_000_000.0).round();
+                    if delta >= 0.0 {
+                        capture.record(anchor.saturating_add(delta as u64));
+                    }
+                }
                 if let Some(feedback) = &feedback {
                     feedback.record(host_micros, latency);
                 }

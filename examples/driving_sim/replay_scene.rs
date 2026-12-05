@@ -70,8 +70,10 @@ pub(crate) fn configure_common_lighting(view: &mut Node) {
         .insert("render-mode", Value::from("offscreen".to_owned()));
 }
 
-pub(crate) fn initialize_presentation_trace() -> Result<(), String> {
-    if std::env::var_os("XRACK_PROFILE_PRESENT").is_some_and(|value| value == "1") {
+pub(crate) fn initialize_presentation_trace(
+    enabled: bool,
+) -> Result<xrack_platform_winit::FrameProfileOptions, String> {
+    if enabled {
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
@@ -85,7 +87,15 @@ pub(crate) fn initialize_presentation_trace() -> Result<(), String> {
             .try_init()
             .map_err(|error| error.to_string())?;
     }
-    Ok(())
+    let presentation = if enabled {
+        xrack_platform_winit::PresentationProfile::Presented
+    } else {
+        xrack_platform_winit::PresentationProfile::Disabled
+    };
+    Ok(xrack_platform_winit::FrameProfileOptions {
+        presentation,
+        ..Default::default()
+    })
 }
 
 /// Use the same viewport lighting as the exported Qt replay while keeping

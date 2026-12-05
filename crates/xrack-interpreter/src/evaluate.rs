@@ -4670,6 +4670,9 @@ impl Instance {
         if !element.id.is_empty() || node.element_id().is_some() {
             node.set_owned_id((!element.id.is_empty()).then(|| element.id.clone()));
         }
+        if let Some(source) = &element.action_source {
+            node.set_action_source(source.clone());
+        }
         if (node.kind.is_spatial() || node.kind == ItemKind::SceneView3D)
             && let Some((file, line, column)) = &element.spatial_editor_source
         {

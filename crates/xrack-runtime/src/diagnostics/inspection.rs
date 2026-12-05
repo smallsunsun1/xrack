@@ -506,6 +506,15 @@ impl WindowInspector {
     }
 
     pub fn measure_update(&self, update: impl FnOnce()) {
+        let _ = self.measure_update_for_frame(None, update);
+    }
+
+    #[doc(hidden)]
+    pub fn measure_update_for_frame(
+        &self,
+        frame: Option<(u64, u64)>,
+        update: impl FnOnce(),
+    ) -> Option<crate::frame_profile::Preparation> {
         let (generation, requests) = {
             let mut state = self.0.borrow_mut();
             (
@@ -517,12 +526,15 @@ impl WindowInspector {
             target: ui_trace::TARGET,
             "window_update",
             generation,
+            window_id = frame.map(|(window, _)| window),
+            frame = frame.map(|(_, frame)| frame),
             // Several result writes can be coalesced in one native frame.
             requests = ?requests
         );
-        if let Some(sample) = span.in_scope(|| update_profile::measure(update)) {
-            self.push_sample(sample);
-        }
+        let sample = span.in_scope(|| update_profile::measure(update))?;
+        let preparation = crate::frame_profile::Preparation::from(&sample);
+        self.push_sample(sample);
+        Some(preparation)
     }
 
     pub fn samples(&self) -> Option<Vec<(u64, u64, UpdateSample)>> {

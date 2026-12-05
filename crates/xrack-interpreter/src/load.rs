@@ -164,6 +164,15 @@ pub(crate) fn program(
 
 type Op<'m> = OperationRef<'m>;
 
+fn trace_location(op: Op<'_>) -> Option<runtime::action_trace::SourceLocation> {
+    let (file, line, column) = op.source_location()?;
+    Some(runtime::action_trace::SourceLocation {
+        file: file.to_owned().into(),
+        line,
+        column,
+    })
+}
+
 fn location(op: Op<'_>) -> String {
     let span = op.span();
     format!(
@@ -437,6 +446,7 @@ fn static_cache<T>(
 
 #[derive(Default)]
 struct Loader<'m> {
+    component_name: &'m str,
     debugger: Option<Rc<debugger::Debugger>>,
     local_source_names: HashMap<String, String>,
     properties: BTreeMap<Member, PropertyDef>,
@@ -500,7 +510,9 @@ impl<'m> Loader<'m> {
             .enumerate()
             .map(|(index, name)| (name.to_owned(), index))
             .collect();
+        let component = attribute(op, "sym_name")?;
         let mut loader = Self {
+            component_name: component,
             debugger,
             use_visual_plan,
             visual_bindings,
@@ -527,7 +539,6 @@ impl<'m> Loader<'m> {
                 _ => return Err(unsupported(child, child.name())),
             }
         }
-        let component = attribute(op, "sym_name")?;
         for (member, property) in &mut loader.properties {
             if let PropertySource::Alias(target) = &mut property.source {
                 let (owner, name) = aliases.properties[component]
@@ -1705,8 +1716,25 @@ impl<'m> Loader<'m> {
                     && matches!(child.visual, Visual::Builtin(_))
                     && child.has_scene_loaders
             });
+        let click_handler = op.children().find(|child| {
+            child.name() == "xr.handler" && child.attribute("name") == Some("clicked")
+        });
+        let action_source = if op.item_kind() == Some(ItemKind::Button) || click_handler.is_some() {
+            trace_location(op).map(|element| {
+                runtime::action_trace::ActionSourceRef::Loaded(Rc::new(
+                    runtime::action_trace::ActionSource {
+                        component: self.component_name.to_owned().into(),
+                        element,
+                        handler: click_handler.and_then(trace_location),
+                    },
+                ))
+            })
+        } else {
+            None
+        };
         Ok(Element {
             key: key.into(),
+            action_source,
             #[cfg(all(feature = "live-reload", unix))]
             source: crate::live_inspect::Source::from_operation(op),
             spatial_editor_source: op

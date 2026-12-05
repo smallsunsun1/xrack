@@ -2951,6 +2951,14 @@ fn getter(owner: &str, name: &str, value_type: &Type) -> Ident {
     }
 }
 
+fn trace_location((file, line, column): (&str, usize, usize)) -> TokenStream {
+    quote!(::xrack_runtime::action_trace::SourceLocation {
+        file: ::std::borrow::Cow::Borrowed(#file),
+        line: #line,
+        column: #column,
+    })
+}
+
 fn element_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
     op.children()
         .filter(|op| matches!(op.name(), "xr.element" | "xr.instance"))
@@ -12204,6 +12212,34 @@ impl<'a> Generator<'a> {
             if application_window {
                 out.extend(quote!(#name.application_window = true;));
             }
+            let handler = children(element, "xr.handler")
+                .find(|child| child.attribute("name") == Some("clicked"));
+            if (kind == ItemKind::Button || handler.is_some())
+                && let Some(location) = element.source_location()
+            {
+                let component = self.component_name;
+                let location = trace_location(location);
+                let handler = handler
+                    .and_then(OperationRef::source_location)
+                    .map(trace_location)
+                    .map_or_else(
+                        || quote!(::core::option::Option::None),
+                        |location| quote!(::core::option::Option::Some(#location)),
+                    );
+                out.extend(quote! {
+                    {
+                        static __XRACK_TRACE_SOURCE: ::xrack_runtime::action_trace::ActionSource =
+                            ::xrack_runtime::action_trace::ActionSource {
+                                component: ::std::borrow::Cow::Borrowed(#component),
+                                element: #location,
+                                handler: #handler,
+                            };
+                        #name.set_action_source(::xrack_runtime::action_trace::ActionSourceRef::Compiled(
+                            &__XRACK_TRACE_SOURCE,
+                        ));
+                    }
+                });
+            }
             if kind == ItemKind::StackPage {
                 let route = element.attr("id")?;
                 out.extend(
@@ -20984,7 +21020,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 113,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 114,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

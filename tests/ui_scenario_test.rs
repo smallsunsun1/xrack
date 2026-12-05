@@ -173,3 +173,152 @@ fn keyboard_and_virtual_timers_work_on_both_backends() -> Result<(), Box<dyn std
     });
     Ok(())
 }
+
+#[test]
+fn action_trace_keeps_source_row_and_result_across_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, time::Instant};
+    use xrack_runtime::{
+        action_trace::{self, ActionContext, Origin, Recorder},
+        frame_profile::{Capture, Frame, micros},
+    };
+
+    type Calls = Rc<RefCell<Vec<(String, ActionContext)>>>;
+    fn run<C: Component>(
+        backend: &str,
+        component: C,
+        model: VecModel<String>,
+        calls: Calls,
+    ) -> Result<Vec<(String, String, String, String)>, Box<dyn std::error::Error>> {
+        let mut ui = UiDriver::headless(component, VIEWPORT);
+        let started = Instant::now();
+        let recorder = Recorder::new(1, started);
+        let mut capture = Capture::new(16_667);
+        for index in 0..2 {
+            let key = model.row_key(index).ok_or("missing row")?;
+            let path = ui.find_row_path(GRID, key, Some("refresh-button"))?;
+            let node = ui.scene().at_path(&path).ok_or("missing button")?.clone();
+            let click_started = Instant::now();
+            assert!(
+                recorder.dispatch_click(&node, Some(key), Origin::Mouse, 0, || {
+                    ui.click_at_path(&path);
+                    calls.borrow().len() == index + 1
+                })
+            );
+            let frame = capture.record(Frame {
+                at_us: micros(started.elapsed()),
+                preparation: xrack_runtime::frame_profile::Preparation {
+                    micros: micros(click_started.elapsed()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            recorder.submit(frame.number);
+        }
+
+        let (name, action) = calls
+            .borrow()
+            .first()
+            .cloned()
+            .ok_or("click lost its action")?;
+        let result_started = Instant::now();
+        action.in_scope(|| {
+            assert!(model.set_row(0, format!("{name} updated")));
+            ui.update(|_| {});
+            action_trace::mark_update();
+        });
+        let frame = capture.record(Frame {
+            at_us: micros(started.elapsed()),
+            preparation: xrack_runtime::frame_profile::Preparation {
+                micros: micros(result_started.elapsed()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        recorder.submit(frame.number);
+
+        let mut actions = Vec::new();
+        recorder.write_csv(&mut actions)?;
+        if let Some(directory) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            let directory = PathBuf::from(directory);
+            fs::write(
+                directory.join(format!("actions-{backend}.actions.csv")),
+                &actions,
+            )?;
+            capture.write_csv(fs::File::create(
+                directory.join(format!("actions-{backend}.csv")),
+            )?)?;
+        }
+        let actions = String::from_utf8(actions)?;
+        let rows: Vec<Vec<&str>> = actions
+            .lines()
+            .skip(1)
+            .map(|row| row.split(',').collect())
+            .collect();
+        assert_eq!(rows.len(), 3, "{actions}");
+        assert_eq!(&rows[0][..3], ["1", "1", "click"]);
+        assert_eq!(&rows[1][..3], ["2", "2", "click"]);
+        assert_eq!(&rows[2][..3], ["3", "1", "result"]);
+        assert!(!rows[0][10].is_empty(), "{actions}");
+        assert_ne!(rows[0][10], rows[1][10], "{actions}");
+        assert_ne!(rows[0][11], rows[1][11], "{actions}");
+        assert_eq!(rows[0][11], rows[2][11], "{actions}");
+        assert_eq!(rows[0][7], "\"TraceTableCell\"");
+        assert_eq!(rows[0][8], "\"refresh-button\"");
+        assert!(rows[0][12].ends_with("table_workload.xr\""), "{actions}");
+        assert!(rows[0][15].ends_with("table_workload.xr\""), "{actions}");
+        assert_eq!(
+            rows[0][13].parse::<usize>()? + 4,
+            rows[0][16].parse::<usize>()?
+        );
+        assert_eq!(rows[0][13..15], rows[1][13..15]);
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row[7].to_owned(),
+                    row[8].to_owned(),
+                    row[13].to_owned(),
+                    row[16].to_owned(),
+                )
+            })
+            .collect())
+    }
+
+    let aot_calls = Calls::default();
+    let aot_events = aot_calls.clone();
+    let mut compiled = table_workload_ui::TraceTable::new();
+    compiled.set_records(vec!["Alpha".into(), "Beta".into()]);
+    compiled.on_refresh_record(move |name| {
+        if let Some(action) = action_trace::current() {
+            aot_events.borrow_mut().push((name, action));
+        }
+    });
+    let model = compiled.model_records();
+    let aot_sources = run("aot", compiled, model, aot_calls)?;
+
+    let compilation =
+        xrack_compiler::compile(include_str!("table_workload.xr"), "tests/table_workload.xr")?;
+    let instance = xrack_interpreter::load_mlir(&compilation.mlir)?.create("TraceTable")?;
+    let model = instance.string_model("records")?;
+    model.push("Alpha".into());
+    model.push("Beta".into());
+    let interpreted_calls = Calls::default();
+    let interpreted_events = interpreted_calls.clone();
+    instance.on(
+        "refresh-record",
+        Rc::new(move |arguments| {
+            if let [xrack_runtime::Value::String(name)] = arguments
+                && let Some(action) = action_trace::current()
+            {
+                interpreted_events
+                    .borrow_mut()
+                    .push((name.to_string(), action));
+            }
+            Ok(None)
+        }),
+    )?;
+    let interpreter_sources = run("interpreter", instance, model, interpreted_calls)?;
+    assert_eq!(aot_sources, interpreter_sources);
+    Ok(())
+}

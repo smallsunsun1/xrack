@@ -39,7 +39,9 @@ fn prepare(source: &Path, saved: &SavedSources) -> Result<PreparedUi, String> {
 }
 
 fn main() -> Result<(), String> {
-    replay_scene::initialize_presentation_trace()?;
+    let profile = replay_scene::initialize_presentation_trace(
+        std::env::args_os().any(|arg| arg == "--profile-present"),
+    )?;
     let project = std::env::var_os("XRACK_LIVE_PROJECT")
         .or_else(|| std::env::var_os("BUILD_WORKSPACE_DIRECTORY"))
         .map_or_else(std::env::current_dir, |path| Ok(PathBuf::from(path)))
@@ -51,10 +53,13 @@ fn main() -> Result<(), String> {
         prepare,
     )?;
     let app = live.component();
-    let path = std::env::args_os().nth(1).map_or_else(
-        || project.join("examples/driving_sim/recording_sample.json"),
-        PathBuf::from,
-    );
+    let path = std::env::args_os()
+        .skip(1)
+        .find(|arg| arg != "--profile-present")
+        .map_or_else(
+            || project.join("examples/driving_sim/recording_sample.json"),
+            PathBuf::from,
+        );
     let recording = Recording::open(&path)?;
     let instance = app.current();
     let Value::SceneObjects(assets) = instance
@@ -69,5 +74,5 @@ fn main() -> Result<(), String> {
     instance
         .set("selected", Value::from(String::new()))
         .map_err(|error| error.to_string())?;
-    xrack_platform_winit::run(app)
+    xrack_platform_winit::run_with_frame_profile(app, profile)
 }

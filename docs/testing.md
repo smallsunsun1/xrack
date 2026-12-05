@@ -60,6 +60,56 @@ xrackc --emit ui-test tests/declarative_ui/tst_counter.xr
 
 Attach 性能面板分别报告直接复用布局、用原尺寸重算变换和裁剪、重新布局。虚拟视图的基础场景更换时会重新准备，因为可见行的内容可以依赖组件状态。`prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` 用同一份表格场景验证滚动后的编辑、重绘、旋转和列宽变化，并逐次对照全新布局和命中结果。
 
+## 帧性能分析
+
+在原生窗口中复现卡顿，关闭窗口后每个窗口会生成一个 CSV。两种执行模式都从同一处采样。采集保留最近 240 帧。最大的一次超预算帧还会保留前 30 帧和后 15 帧。默认预算 16,667 微秒，可通过 `FrameProfileOptions::frame_budget` 调整。
+
+```sh
+XRACK_FRAME_PROFILE_DIR="$PWD/.tools/frame-profile" bazel run //examples/async_demo:async_demo
+python3 tools/ui_frame_report.py .tools/frame-profile/window-*.csv -o .tools/frame-profile/report.html
+```
+
+在报告中选取最慢帧，再用滑块与前后帧比较。UI 准备阶段包含采样到的场景更新与布局，表面纹理获取单独计时。命令录制与提交记录 CPU 耗时。窗口采样截至提交。基准另有提交后等待 GPU 完成的耗时。报告的 P95 按导出的记录计算，可能包含保留下来的较早慢帧。需要实际呈现时间时，可使用下文的 Metal 呈现反馈。
+
+点击产生的操作记录保存在同名的 `.actions.csv`。报告自动读取这份文件。选中一帧后，可查看其按钮激活方式、组件和元素、实例 ID 或虚拟行键、源码代次与回调分发耗时。源码路径在当前机器可读时，点击行列链接可用 VS Code 打开声明或处理器。用真实窗口点击异步示例中的「搜索」，再等结果返回。加载状态与结果帧通过同一个操作 ID 关联。
+
+在 Rust 回调里通过 `spawn_local` 启动的 Future 每次轮询都会恢复操作上下文。业务结果写回当前窗口后，调用 `xrack::action_trace::mark_update()` 将结果关联到下一次提交。多个操作可合并到同一帧。操作日志有固定容量。
+
+应用已经安装 `tracing` subscriber 时，筛选 `xrack::diagnostics`。通过 `window_id` 和 `frame` 对齐 `window_update`、`profile_frame_submitted` 与 CSV 文件名及帧编号。实时搜索示例的更新 span 还带有关联的请求 ID。
+
+运行下面的万行表格基准后，Bazel 的 `test.outputs` 目录另外包含 `table-aot.csv` 和 `table-interpreter.csv`。可以将两份 CSV 一起传给报告脚本，在同一页面查看两个后端。传入 `--perfetto trace.json` 可另存按帧时间戳组织的计数器。
+
+### 异步搜索的操作时间线
+
+在 macOS 用同一套采集设置运行 AOT 与实时解释器。窗口启动后点击一次「搜索」，等搜索结果与补充详情出现，再正常关闭窗口。
+
+```sh
+XRACK_FRAME_PROFILE_DIR="$PWD/.tools/search-aot" \
+  bazel run //examples/async_demo:async_demo -- --profile-present
+
+XRACK_FRAME_PROFILE_DIR="$PWD/.tools/search-interpreter" \
+  XRACK_LIVE_PROJECT="$PWD" bazel run //examples/async_demo:async_demo_live -- --profile-present
+
+python3 tools/ui_frame_report.py .tools/search-aot/window-*.csv \
+  .tools/search-interpreter/window-*.csv -o .tools/search.html \
+  --perfetto .tools/search-trace.json
+```
+
+应用可通过 `xrack::run_with_frame_profile` 或 `xrack::run_desktop_with_frame_profile` 传入 Rust 配置。未设置 `output` 时，可用 `XRACK_FRAME_PROFILE_DIR` 指定输出目录。默认帧预算为 16,667 微秒，默认只采样到提交。
+
+```rust
+let options = xrack::FrameProfileOptions {
+    frame_budget: std::time::Duration::from_micros(8_333),
+    presentation: xrack::PresentationProfile::Presented,
+    ..Default::default()
+};
+xrack::run_with_frame_profile(ui, options)?;
+```
+
+选择 `PresentationProfile::PresentedAndGpu` 可额外采集 Metal GPU 依赖完成探针。异步搜索示例接受 `--profile-present --profile-gpu` 用于这个对照。示例的 `--trace` 开启结构化终端日志，Attach 采样由 `XRACK_PROFILE_UI` 控制。
+
+报告的操作选择器用同一个 ID 展示点击送达、回调、Tokio 等待及计算、UI 写回和相关帧的提交与呈现。应用通过 `action_trace::timing()` 将操作标识带进后台任务，通过 `TimingKind` 记录后台区间和 UI 写回区间。平台把 Metal drawable 的 `presentedTime` 写入 `.timeline.csv`，用帧号关联回填结果。支持原生呈现反馈时，报告才显示点击至结果呈现耗时。两份采集在 Perfetto 中按各自第一条点击对齐，分别位于两个进程组。
+
 ## 运行仓库基准
 
 `//tests:ui_scenario_test` 验证万行表格滚动、修改一条可见记录、键盘编辑和插入后保持行身份。同一用例运行 AOT 和解释器两次，还验证键盘激活和确定性的 DSL Timer。
@@ -207,4 +257,4 @@ bazel run //crates/xrack-renderer-wgpu:xrack-gpu-trace -- /path/to/capture/trace
 
 报告按提交统计绘制命令，并展开 render bundle 中实际执行的命令。标准交换链的 `Present` 和 Metal 的呈现标记会划分统计区间。GPU 决定数量的间接多绘制单独计数，避免把上限当作实际数量。驱动内部的命令拆分由平台 GPU 捕获验证。追踪文件可能包含上传的资源，仅应在需要诊断时开启。
 
-macOS Metal 窗口使用 `XRACK_PROFILE_UI=1 XRACK_PROFILE_PRESENT=1` 可在 Live Attach 的 `presentedFrames` 中读取同一 drawable 的真实呈现时间，也可通过 MCP 的 `get_update_plan` 获取。它与 `renderSamples` 以帧 ID 对应。AOT 应用设置 `XRACK_PROFILE_PRESENT=1` 后可通过 `xrack::diagnostics` 的 `frame_presented` 事件读取反馈，异步搜索示例可同时设置 `XRACK_TRACE_UI=1` 打印事件。一帧未收到呈现回调时，Live Attach 保留提交采样。未暴露等价平台反馈的后端仍提供 `inputToPresentSubmitMicros`。
+macOS Metal 窗口使用 `XRACK_PROFILE_UI=1` 并选用 `PresentationProfile::Presented` 可在 Live Attach 的 `presentedFrames` 中读取同一 drawable 的真实呈现时间，也可通过 MCP 的 `get_update_plan` 获取。它与 `renderSamples` 以帧 ID 对应。AOT 应用启用 `PresentationProfile::Presented` 后可通过 `xrack::diagnostics` 的 `frame_presented` 事件读取反馈，异步搜索示例可同时传入 `--trace` 打印事件。一帧未收到呈现回调时，Live Attach 保留提交采样。未暴露等价平台反馈的后端仍提供 `inputToPresentSubmitMicros`。

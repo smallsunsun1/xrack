@@ -1,0 +1,283 @@
+<section id="xrack-frame-profile">
+  <style>
+    #xrack-frame-profile { display: grid; gap: calc(var(--font-size-base) * .85); }
+    #xrack-frame-profile h2, #xrack-frame-profile h3, #xrack-frame-profile p { margin: 0; }
+    #xrack-frame-profile .fr-heading { display: flex; flex-wrap: wrap; gap: .55em 1.1em; align-items: center; }
+    #xrack-frame-profile .fr-heading label { display: inline-flex; gap: .4em; align-items: center; }
+    #xrack-frame-profile .fr-chart { width: 100%; height: 210px; display: block; color: var(--muted-foreground); }
+    #xrack-frame-profile .fr-legend { display: flex; flex-wrap: wrap; gap: .3em 1em; }
+    #xrack-frame-profile .fr-legend span { display: inline-flex; align-items: center; gap: .4em; }
+    #xrack-frame-profile .fr-dot { width: .75em; height: .75em; border-radius: 2px; background: var(--phase); }
+    #xrack-frame-profile .fr-values { display: flex; flex-wrap: wrap; gap: .4em 1.2em; font-variant-numeric: tabular-nums; }
+    #xrack-frame-profile .fr-values div { display: grid; gap: .25em; }
+    #xrack-frame-profile dd { margin: 0; }
+    #xrack-frame-profile .fr-actions { display: grid; gap: .5em; overflow-wrap: anywhere; }
+    #xrack-frame-profile .fr-actions[hidden] { display: none; }
+    #xrack-frame-profile .fr-actions li + li { margin-top: .7em; }
+    #xrack-frame-profile dt { color: var(--muted-foreground); }
+    #xrack-frame-profile input[type=range] { width: 100%; }
+    #xrack-frame-profile .fr-timeline { display: grid; gap: .7em; }
+    #xrack-frame-profile .fr-timeline[hidden] { display: none; }
+    #xrack-frame-profile .fr-timeline-table { width: 100%; border-collapse: collapse; }
+    #xrack-frame-profile .fr-timeline-table th,
+    #xrack-frame-profile .fr-timeline-table td { padding: .45em .5em; text-align: left; vertical-align: middle; }
+    #xrack-frame-profile .fr-timeline-table tr + tr { border-top: 1px solid var(--border); }
+    #xrack-frame-profile .fr-timeline-table th:first-child { width: 32%; }
+    #xrack-frame-profile .fr-timeline-table td:last-child { text-align: right; white-space: nowrap; }
+    #xrack-frame-profile .fr-time-axis { display: flex; justify-content: space-between; gap: .2em; }
+    #xrack-frame-profile .fr-time-track { position: relative; height: .65em; background: color-mix(in srgb, var(--border) 12%, transparent); }
+    #xrack-frame-profile .fr-time-span { position: absolute; height: 100%; min-width: 2px; }
+    #xrack-frame-profile .fr-time-summary { font-variant-numeric: tabular-nums; }
+    @media (max-width: 500px) {
+      #xrack-frame-profile .fr-timeline-table th,
+      #xrack-frame-profile .fr-timeline-table td { padding: .35em .2em; }
+      #xrack-frame-profile .fr-timeline-table th:first-child { width: 45%; }
+    }
+  </style>
+  <div class="fr-heading">
+    <h2>XRack 帧分析</h2>
+    <label>采样 <select class="form-select" data-run></select></label>
+    <button class="btn" type="button" data-peak>定位最慢帧</button>
+  </div>
+  <section class="fr-timeline" data-timeline hidden>
+    <div class="fr-heading">
+      <h3>操作时间线</h3>
+      <label>操作 <select class="form-select" data-operation></select></label>
+    </div>
+    <p class="fr-time-summary" data-timeline-summary aria-live="polite"></p>
+    <table class="fr-timeline-table">
+      <thead><tr>
+        <th scope="col">阶段</th>
+        <th scope="col"><div class="fr-time-axis text-small" data-timeline-axis></div></th>
+        <th scope="col">耗时</th>
+      </tr></thead>
+      <tbody data-timeline-rows></tbody>
+    </table>
+  </section>
+  <p class="text-small" data-summary></p>
+  <svg class="fr-chart" data-chart role="img" aria-label="各帧的实测阶段耗时，单位毫秒"></svg>
+  <div class="fr-legend text-small" data-legend aria-label="耗时阶段"></div>
+  <label>选中帧 <output class="tabular-nums" data-number></output>
+    <input class="form-range" type="range" step="1" data-selection>
+  </label>
+  <div aria-live="polite">
+    <h3 data-detail-title></h3>
+    <dl class="fr-values" data-details></dl>
+    <div class="fr-actions" data-actions hidden>
+      <h3>关联操作</h3>
+      <ul data-action-list></ul>
+    </div>
+  </div>
+  <script type="application/json" data-captures>__XRACK_CAPTURES__</script>
+  <script>
+    (() => {
+      const root = document.getElementById("xrack-frame-profile");
+      const captures = JSON.parse(root.querySelector("[data-captures]").textContent);
+      const run = root.querySelector("[data-run]");
+      const slider = root.querySelector("[data-selection]");
+      const chart = root.querySelector("[data-chart]");
+      const operation = root.querySelector("[data-operation]");
+      const phases = [
+        ["prepare_us", "UI 准备", "var(--viz-series-1)"],
+        ["acquire_us", "取得表面纹理", "var(--viz-series-2)"],
+        ["draw_us", "命令录制与提交", "var(--viz-series-3)"],
+        ["gpu_wait_us", "提交后等 GPU 完成", "var(--viz-series-4)"]
+      ];
+      const ms = value => value === null ? "—" : (value / 1000).toFixed(2) + " ms";
+      let scale;
+      function svg(tag, attributes, label) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+        if (label !== undefined) node.textContent = label;
+        chart.append(node);
+      }
+      function draw(capture, at) {
+        const width = chart.clientWidth || 600;
+        const height = 210, margin = 48, right = width - 5, top = 10, bottom = 181;
+        const peak = Math.max(1, capture.frames[capture.peak].work_us);
+        const budget = capture.frames[0].budget_us;
+        const maximum = Math.max(peak * 1.08, budget <= peak * 1.2 ? budget : 0);
+        const range = (right - margin) / (capture.frames.at(-1).frame - capture.frames[0].frame + 1);
+        const y = value => bottom - value / maximum * (bottom - top);
+        const x = number => margin + (number - capture.frames[0].frame) * range;
+        scale = {margin, range, first: capture.frames[0].frame};
+        chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        chart.replaceChildren();
+        for (const value of [0, maximum / 2, maximum]) {
+          svg("line", {x1: margin, x2: right, y1: y(value), y2: y(value), stroke: "var(--border)", opacity: .35});
+          svg("text", {x: margin - 5, y: y(value) + 4, "text-anchor": "end", fill: "currentColor"}, (value / 1000).toFixed(1));
+        }
+        for (const frame of capture.frames) {
+          let start = 0;
+          for (const [key, , color] of phases) {
+            const duration = frame[key] || 0;
+            if (duration > 0) {
+              svg("rect", {x: x(frame.frame), y: y(start + duration),
+                width: Math.max(.5, range - .45), height: y(start) - y(start + duration), fill: color});
+            }
+            start += duration;
+          }
+        }
+        if (budget <= maximum) {
+          const budgetY = y(budget);
+          svg("line", {x1: margin, x2: right, y1: budgetY, y2: budgetY, stroke: "var(--destructive)", "stroke-dasharray": "4 3"});
+        }
+        const selected = x(capture.frames[at].frame) + range / 2;
+        svg("line", {x1: selected, x2: selected, y1: top, y2: bottom, stroke: "var(--foreground)", "stroke-width": 1.5});
+        svg("text", {x: margin, y: height - 7, fill: "currentColor"}, "帧 " + capture.frames[0].frame);
+        svg("text", {x: right, y: height - 7, fill: "currentColor", "text-anchor": "end"}, "帧 " + capture.frames.at(-1).frame);
+      }
+      function renderTimeline() {
+        const capture = captures[Number(run.value)];
+        const timeline = capture.timelines?.[Number(operation.value)];
+        const section = root.querySelector("[data-timeline]");
+        section.hidden = !timeline;
+        if (!timeline) return;
+
+        const colors = {
+          input: "var(--viz-series-1)", ui: "var(--viz-series-1)",
+          background: "var(--viz-series-2)", resume: "var(--viz-series-2)",
+          write: "var(--viz-series-3)", submit: "var(--viz-series-3)",
+          present: "var(--viz-series-4)"
+        };
+        const origin = timeline.start_us;
+        const extent = Math.max(1, ...timeline.segments.map(segment => segment.end_us - origin));
+        const elapsed = duration => duration < 1000 ? duration + " µs" : ms(duration);
+        const summary = root.querySelector("[data-timeline-summary]");
+        const visible = timeline.presented;
+        summary.textContent = visible.length
+          ? visible.map(({elapsed_us, frame, result_index}) =>
+              `${result_index === 1 ? "点击至首次结果呈现" : "点击至后续结果呈现"} ${ms(elapsed_us)}（帧 ${frame}）`
+            ).join(" · ")
+          : "已记录的操作区间";
+        const axis = root.querySelector("[data-timeline-axis]");
+        axis.replaceChildren(...[0, .5, 1].map(position => {
+          const tick = document.createElement("span");
+          tick.textContent = (extent * position / 1000).toFixed(1) + " ms";
+          return tick;
+        }));
+        const rows = root.querySelector("[data-timeline-rows]");
+        rows.replaceChildren(...timeline.segments.map(segment => {
+          const row = document.createElement("tr");
+          const label = document.createElement("th");
+          label.scope = "row";
+          label.textContent = segment.label;
+          const plot = document.createElement("td");
+          const track = document.createElement("div");
+          track.className = "fr-time-track";
+          track.setAttribute("aria-label", ms(segment.start_us - origin) + " 至 " + ms(segment.end_us - origin));
+          const span = document.createElement("div");
+          span.className = "fr-time-span";
+          span.style.left = 100 * (segment.start_us - origin) / extent + "%";
+          span.style.width = 100 * (segment.end_us - segment.start_us) / extent + "%";
+          span.style.backgroundColor = colors[segment.kind];
+          track.append(span);
+          plot.append(track);
+          const duration = document.createElement("td");
+          duration.className = "tabular-nums";
+          duration.textContent = elapsed(segment.end_us - segment.start_us);
+          row.append(label, plot, duration);
+          return row;
+        }));
+      }
+      function renderActions(actions, frame) {
+        const rows = actions?.[frame] || [];
+        const panel = root.querySelector("[data-actions]");
+        panel.hidden = rows.length === 0;
+        root.querySelector("[data-action-list]").replaceChildren(...rows.map(action => {
+          const item = document.createElement("li");
+          const target = [action.component, action.element || action.kind].filter(Boolean).join(".");
+          const elapsed = action.callback_us < 1000 ? action.callback_us + " µs" : ms(action.callback_us);
+          const phase = action.phase === "result" ? "异步结果写回" : "点击及回调分发 " + elapsed;
+          const origins = {mouse: "鼠标", touch: "触摸", keyboard: "键盘", accessibility: "辅助技术", repeat: "按住重复"};
+          const identity = [
+            "操作 #" + action.action, origins[action.origin] || action.origin, "源码代次 " + action.generation,
+            action.mounted_item && "实例 " + action.mounted_item,
+            action.row_key && "行键 " + action.row_key
+          ].filter(Boolean).join(" · ");
+          const title = document.createElement("div");
+          title.textContent = target + " · " + phase;
+          const detail = document.createElement("div");
+          detail.textContent = identity;
+          item.append(title, detail);
+          for (const [label, site] of [["声明", action.declaration], ["回调", action.handler]]) {
+            if (!site) continue;
+            const source = document.createElement("div");
+            const location = document.createElement(site.url ? "a" : "span");
+            location.textContent = site.label;
+            if (site.url) location.href = site.url;
+            source.append(label + " ", location);
+            item.append(source);
+          }
+          return item;
+        }));
+      }
+      function render() {
+        const capture = captures[Number(run.value)];
+        const at = Number(slider.value);
+        const frame = capture.frames[at];
+        root.querySelector("[data-number]").textContent = "#" + frame.frame;
+        slider.setAttribute("aria-valuetext", "帧 " + frame.frame);
+        root.querySelector("[data-summary]").textContent =
+          `${capture.frames.length} 帧 · P95 ${ms(capture.p95)} · 预算 ${ms(frame.budget_us)} · ${capture.overBudget} 帧超预算 · ` +
+          (capture.gpuWait ? "离屏 GPU 完成" :
+            capture.frames.some(frame => frame.draw_us > 0) ? "窗口提交" : "UI 准备");
+        root.querySelector("[data-detail-title]").textContent = `帧 ${frame.frame} · ${ms(frame.work_us)}`;
+        const details = root.querySelector("[data-details]");
+        const values = phases.filter(([key]) => frame[key] !== null).map(([key, label]) => [label, ms(frame[key])]);
+        values.push(["布局执行 / 复用", frame.layouts + " / " + frame.layout_reuses],
+          ["绑定求值 / 缓存命中", frame.evaluations + " / " + frame.cache_hits], ["实例化行次数", frame.rows]);
+        if (frame.input_to_submit_us !== null) values.push(["输入到提交", ms(frame.input_to_submit_us)]);
+        details.replaceChildren(...values.map(([name, value]) => {
+          const group = document.createElement("div");
+          const label = document.createElement("dt");
+          const measurement = document.createElement("dd");
+          label.textContent = name;
+          measurement.textContent = value;
+          group.append(label, measurement);
+          return group;
+        }));
+        renderActions(capture.actions, frame.frame);
+        draw(capture, at);
+      }
+      function chooseCapture() {
+        const capture = captures[Number(run.value)];
+        slider.min = 0;
+        slider.max = capture.frames.length - 1;
+        slider.value = capture.peak;
+        operation.replaceChildren(...(capture.timelines || []).map(({click}, index) =>
+          new Option("#" + click.action + " · " + [click.component, click.element || click.kind].filter(Boolean).join("."), index)
+        ));
+        renderTimeline();
+        const legend = phases.filter(([key]) => capture.frames.some(frame => frame[key] > 0));
+        root.querySelector("[data-legend]").replaceChildren(...legend.map(([, label, color]) => {
+          const entry = document.createElement("span");
+          const dot = document.createElement("i");
+          dot.className = "fr-dot";
+          dot.style.setProperty("--phase", color);
+          entry.append(dot, label);
+          return entry;
+        }));
+        render();
+      }
+      for (const [index, capture] of captures.entries()) run.add(new Option(capture.name, index));
+      run.addEventListener("change", chooseCapture);
+      slider.addEventListener("input", render);
+      operation.addEventListener("change", renderTimeline);
+      root.querySelector("[data-peak]").addEventListener("click", () => {
+        slider.value = captures[Number(run.value)].peak;
+        render();
+      });
+      chart.addEventListener("click", event => {
+        const capture = captures[Number(run.value)];
+        const x = event.clientX - chart.getBoundingClientRect().left - scale.margin;
+        const index = Math.floor(x / scale.range) + scale.first;
+        const position = capture.frames.findIndex(frame => frame.frame >= index);
+        slider.value = position < 0 ? capture.frames.length - 1 : position;
+        render();
+      });
+      chooseCapture();
+      new ResizeObserver(render).observe(chart);
+    })();
+  </script>
+</section>

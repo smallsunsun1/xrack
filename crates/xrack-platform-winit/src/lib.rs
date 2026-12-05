@@ -8,6 +8,7 @@ mod desktop;
 #[cfg(target_os = "macos")]
 mod file_drop;
 mod frame;
+mod frame_profiler;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
@@ -31,9 +32,9 @@ mod system_tray_windows;
 mod tests;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod text_indices;
+mod web_view;
 #[cfg(any(not(target_os = "android"), test))]
 mod window_chrome;
-mod web_view;
 mod window_owner;
 mod window_presentation;
 
@@ -44,7 +45,10 @@ pub use android::directory::{AndroidDirectory, AndroidDocument};
 #[cfg(target_os = "android")]
 use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
-pub use desktop::{Desktop, DesktopTray, DesktopWindow, run_desktop};
+pub use desktop::{
+    Desktop, DesktopTray, DesktopWindow, run_desktop, run_desktop_with_frame_profile,
+};
+pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
 pub use web_view::{WebView, WebViewOptions, WebViewStatus};
 pub use xrack_layout::Point as EmbeddedPoint;
 pub use xrack_renderer_wgpu::{EmbeddedPointer, EmbeddedView};
@@ -378,6 +382,7 @@ impl WindowState {
         graphics: &mut DesktopGraphics,
         initial_scene: &Node,
         owner: Option<&Window>,
+        #[cfg(target_os = "macos")] presentation: PresentationProfile,
         #[cfg(target_os = "android")] android_app: AndroidApp,
     ) -> Result<Self, String> {
         let surface = graphics
@@ -386,7 +391,7 @@ impl WindowState {
             .map_err(|e| e.to_string())?;
         let renderer = graphics.renderer(&surface, initial_scene)?;
         #[cfg(target_os = "macos")]
-        if metal_presentation::enabled() {
+        if presentation != PresentationProfile::Disabled {
             let adapter = renderer.adapter.get_info();
             if adapter.backend == wgpu::Backend::Metal {
                 xrack_runtime::ui_trace::native_presentation_adapter(&adapter.name);
@@ -414,8 +419,7 @@ impl WindowState {
             .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
         #[cfg(target_os = "macos")]
-        if metal_presentation::enabled()
-            && metal_presentation::gpu_probe_enabled()
+        if presentation == PresentationProfile::PresentedAndGpu
             && renderer.adapter.get_info().backend == wgpu::Backend::Metal
             && caps.usages.contains(wgpu::TextureUsages::COPY_SRC)
         {
@@ -940,6 +944,9 @@ struct Application<C> {
     #[cfg(target_os = "android")]
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
+    frame_profiler: Option<Box<frame_profiler::WindowProfiler>>,
+    #[cfg(target_os = "macos")]
+    frame_presentation: PresentationProfile,
     #[cfg(target_os = "macos")]
     timer_presentation: metal_presentation::TimerPresentation,
     selection_handle_drag: Option<SelectionHandleDrag>,
@@ -977,6 +984,14 @@ struct Application<C> {
 }
 
 impl<C: Component> Application<C> {
+    fn configure_frame_profile(&mut self, options: FrameProfileOptions) {
+        #[cfg(target_os = "macos")]
+        {
+            self.frame_presentation = options.presentation;
+        }
+        self.frame_profiler = frame_profiler::WindowProfiler::new(options).map(Box::new);
+    }
+
     fn new(component: C, tasks: Rc<LocalExecutor>) -> Self {
         xrack_scene_import::install_mesh_importer();
         let scene = component.render_shared();
@@ -1011,6 +1026,9 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "android")]
             input_batch_started_at: None,
             profile_input_at: None,
+            frame_profiler: None,
+            #[cfg(target_os = "macos")]
+            frame_presentation: PresentationProfile::Disabled,
             #[cfg(target_os = "macos")]
             timer_presentation: metal_presentation::TimerPresentation::default(),
             selection_handle_drag: None,
@@ -2146,7 +2164,10 @@ impl<C: Component> Application<C> {
                         }
                         self.update_editor();
                     } else {
-                        self.activate(Some(target));
+                        self.activate(
+                            Some(target),
+                            xrack_runtime::action_trace::Origin::Accessibility,
+                        );
                     }
                 }
                 AccessibleAction::SetValue if accessibility::supports_text_value(node) => {
@@ -2409,6 +2430,20 @@ impl<C: Component> Application<C> {
         }
     }
     fn prepare_frame(&mut self, elapsed: Duration) -> bool {
+        if self.frame_profiler.is_none() {
+            return self.prepare_frame_inner(elapsed);
+        }
+        let mut prepared = false;
+        let sample = xrack_runtime::update_profile::measure(|| {
+            prepared = self.prepare_frame_inner(elapsed);
+        });
+        if let Some((profiler, sample)) = self.frame_profiler.as_mut().zip(sample) {
+            profiler.preparation.add((&sample).into());
+        }
+        prepared
+    }
+
+    fn prepare_frame_inner(&mut self, elapsed: Duration) -> bool {
         let Some(state) = &mut self.state else {
             return false;
         };
@@ -2595,7 +2630,8 @@ impl<C: Component> Application<C> {
             self.viewport_observers.sync_frame(&frame);
         }
         if let Some(state) = &self.state {
-            self.web_views.sync(scene, layout, &self.input, state.window.scale_factor());
+            self.web_views
+                .sync(scene, layout, &self.input, state.window.scale_factor());
         }
         let previous = self.frame.replace(frame);
         self.flush_swipe_events(Some(&previous));
@@ -2868,16 +2904,17 @@ impl<C: Component> Application<C> {
         }
         visible
     }
-    fn activate(&mut self, target: Option<Target>) {
-        self.activate_with_double_click(target, None, false);
+    fn activate(&mut self, target: Option<Target>, origin: xrack_runtime::action_trace::Origin) {
+        self.activate_with_double_click(target, None, origin);
     }
 
     fn activate_with_double_click(
         &mut self,
         mut target: Option<Target>,
         double_click: Option<PointerHandle>,
-        touch: bool,
+        origin: xrack_runtime::action_trace::Origin,
     ) {
+        let touch = origin == xrack_runtime::action_trace::Origin::Touch;
         if self.flush_button_press_events() {
             self.refresh_scene();
             target = target.filter(|target| {
@@ -3007,7 +3044,24 @@ impl<C: Component> Application<C> {
         }
         let mut dispatched = false;
         if let Some(target) = target {
-            let clicked = match self.frame.prepared() {
+            let node = self.frame_profiler.as_ref().and_then(|profiler| {
+                let node = match self.frame.prepared() {
+                    Some(frame) => frame.resolve_target(&target).map(|item| item.node),
+                    None => target.node_in(self.frame.scene()),
+                }?;
+                Some((
+                    profiler.actions.clone(),
+                    node.clone(),
+                    self.component.source_generation(),
+                ))
+            });
+            let input_at = match origin {
+                xrack_runtime::action_trace::Origin::Mouse
+                | xrack_runtime::action_trace::Origin::Touch
+                | xrack_runtime::action_trace::Origin::Keyboard => self.profile_input_at,
+                _ => None,
+            };
+            let mut dispatch = || match self.frame.prepared() {
                 Some(frame) => frame.dispatch(
                     &mut self.component,
                     &target,
@@ -3016,6 +3070,17 @@ impl<C: Component> Application<C> {
                 None => self
                     .component
                     .dispatch_at(self.frame.scene(), &target.path, "clicked"),
+            };
+            let clicked = if let Some((recorder, node, generation)) = node {
+                recorder.dispatch_click(
+                    &node,
+                    target.row_key,
+                    xrack_runtime::action_trace::Activation { origin, input_at },
+                    generation,
+                    dispatch,
+                )
+            } else {
+                dispatch()
             };
             if clicked {
                 self.refresh_scene();
@@ -3247,12 +3312,22 @@ impl<C: Component> Application<C> {
             .component
             .window_inspector(&self.base_scene)
             .filter(|inspector| needs_update && inspector.profiling());
-        if let Some(inspector) = inspector {
-            inspector.measure_update(|| {
-                self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
-            });
+        let frame = self
+            .frame_profiler
+            .as_ref()
+            .map(|profile| profile.next_frame());
+        let mut update =
+            || self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
+        let preparation = if let Some(inspector) = inspector {
+            inspector.measure_update_for_frame(frame, update)
+        } else if let Some((window_id, frame)) = frame.filter(|_| needs_update) {
+            xrack_runtime::frame_profile::measure_preparation(window_id, frame, update)
         } else {
-            self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
+            update();
+            None
+        };
+        if let Some((profiler, preparation)) = self.frame_profiler.as_mut().zip(preparation) {
+            profiler.preparation.add(preparation);
         }
     }
 
@@ -6196,7 +6271,7 @@ impl<C: Component> Application<C> {
             if target.is_some() {
                 self.last_button_click = None;
             }
-            self.activate(target);
+            self.activate(target, xrack_runtime::action_trace::Origin::Keyboard);
         }
         true
     }
@@ -6760,7 +6835,12 @@ impl<C: Component> Application<C> {
                     None
                 }
             });
-            self.activate_with_double_click(target, double_click, touch);
+            let origin = if touch {
+                xrack_runtime::action_trace::Origin::Touch
+            } else {
+                xrack_runtime::action_trace::Origin::Mouse
+            };
+            self.activate_with_double_click(target, double_click, origin);
             if let (Some(click), Some(layout)) = (double_button, self.frame.layout())
                 && click.deliver(&mut self.component, &self.input, self.frame.scene(), layout)
             {
@@ -7855,7 +7935,9 @@ impl<C: Component> Application<C> {
         }) {
             self.last_button_click = None;
             match event {
-                xrack_layout::ButtonHoldEvent::Repeat => self.activate(Some(target)),
+                xrack_layout::ButtonHoldEvent::Repeat => {
+                    self.activate(Some(target), xrack_runtime::action_trace::Origin::Repeat);
+                }
                 xrack_layout::ButtonHoldEvent::PressAndHold => {
                     if self
                         .component
@@ -7954,8 +8036,8 @@ impl<C: Component> Application<C> {
                 break;
             };
             #[cfg(target_os = "macos")]
-            let timing =
-                metal_presentation::enabled().then(|| (Instant::now(), self.base_scene.clone()));
+            let timing = (self.frame_presentation != PresentationProfile::Disabled)
+                .then(|| (Instant::now(), self.base_scene.clone()));
             if delivery.fire() {
                 // A callback may stop another due timer or remove its owning subtree.
                 self.refresh_after_update(false);
@@ -8155,9 +8237,14 @@ impl<C: Component> Application<C> {
         state
             .renderer
             .set_viewport_statistics_enabled(profile.is_some());
+        let acquire_start = self.frame_profiler.is_some().then(Instant::now);
         #[cfg(target_os = "macos")]
-        let metal_frame = if metal_presentation::enabled() {
-            metal_presentation::acquire(&state.surface, &state.renderer.device)
+        let metal_frame = if self.frame_presentation != PresentationProfile::Disabled {
+            metal_presentation::acquire(
+                &state.surface,
+                &state.renderer.device,
+                self.frame_presentation == PresentationProfile::PresentedAndGpu,
+            )
         } else {
             None
         };
@@ -8169,7 +8256,8 @@ impl<C: Component> Application<C> {
             (None, false)
         } else {
             #[cfg(target_os = "macos")]
-            let acquiring = metal_presentation::gpu_probe_enabled().then(Instant::now);
+            let acquiring = (self.frame_presentation == PresentationProfile::PresentedAndGpu)
+                .then(Instant::now);
             let texture = state.surface.get_current_texture();
             #[cfg(target_os = "macos")]
             if let Some(acquiring) = acquiring {
@@ -8213,6 +8301,9 @@ impl<C: Component> Application<C> {
                 }
             }
         };
+        let acquire_us = acquire_start.map_or(0, |start| {
+            xrack_runtime::frame_profile::micros(start.elapsed())
+        });
         let mut ran_frame_callbacks = false;
         if self.timers.has_frame_animations() {
             for delivery in self.timers.frame_deliveries(Instant::now()) {
@@ -8294,7 +8385,7 @@ impl<C: Component> Application<C> {
                 )
                 .map(|_| ())
         };
-        let render_sample = if profile.is_some() {
+        let render_sample = if profile.is_some() || self.frame_profiler.is_some() {
             let mut result = Ok(());
             let sample = xrack_runtime::update_profile::measure(|| result = draw());
             result?;
@@ -8338,15 +8429,19 @@ impl<C: Component> Application<C> {
                 &state.renderer.device,
                 &state.renderer.queue,
                 (feedback, cadence),
+                self.frame_profiler
+                    .as_ref()
+                    .map(|profiler| profiler.actions.presented_frame(profiler.next_frame().1)),
                 self.profile_input_at,
                 self.timer_presentation.stamp(&self.base_scene),
             )?;
-            if profile.is_none() {
+            if profile.is_none() && self.frame_profiler.is_none() {
                 self.profile_input_at = None;
             }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = feedback;
+        let submitted_at = self.frame_profiler.is_some().then(Instant::now);
         if let Some(inspector) = profile {
             inspector.set_viewport_statistics(
                 state
@@ -8356,17 +8451,32 @@ impl<C: Component> Application<C> {
                     .unwrap_or_default(),
             );
         }
-        if let (Some(inspector), Some(sample)) = (profile, render_sample) {
+        if let Some(sample) = render_sample {
             let micros = self
                 .profile_input_at
                 .take()
-                .and_then(|start| u64::try_from(start.elapsed().as_micros()).ok());
-            inspector.push_render_sample(
-                sample,
-                micros,
-                prepared.generation(),
-                state.renderer.scene_changes(),
-            );
+                .map(|start| xrack_runtime::frame_profile::micros(start.elapsed()));
+            if let Some((profiler, submitted_at)) = self.frame_profiler.as_mut().zip(submitted_at) {
+                profiler.submit(
+                    xrack_runtime::frame_profile::Frame {
+                        revision: prepared.generation(),
+                        acquire_us,
+                        draw_us: sample.cpu_micros,
+                        submissions: sample.gpu_submissions,
+                        input_to_submit_us: micros,
+                        ..Default::default()
+                    },
+                    submitted_at,
+                );
+            }
+            if let Some(inspector) = profile {
+                inspector.push_render_sample(
+                    sample,
+                    micros,
+                    prepared.generation(),
+                    state.renderer.scene_changes(),
+                );
+            }
         }
         if self.loader_frame_scene.as_ptr() != Rc::as_ptr(self.frame.scene()) {
             self.loader_frame_scene = Rc::downgrade(self.frame.scene());
@@ -8566,6 +8676,8 @@ impl<C: Component> HostedWindow for Application<C> {
             graphics,
             &self.base_scene,
             owner,
+            #[cfg(target_os = "macos")]
+            self.frame_presentation,
             #[cfg(target_os = "android")]
             event_loop.android_app().clone(),
         )?;
@@ -9819,7 +9931,15 @@ impl<C: Component> Application<C> {
 
 /// Open a native window and run a generated component on the main thread.
 pub fn run<C: Component + 'static>(component: C) -> Result<(), String> {
-    desktop::run_window(component, None, None)
+    run_with_frame_profile(component, FrameProfileOptions::default())
+}
+
+/// Run a native window with explicit profiling settings.
+pub fn run_with_frame_profile<C: Component + 'static>(
+    component: C,
+    options: FrameProfileOptions,
+) -> Result<(), String> {
+    desktop::run_window(component, None, None, options)
 }
 
 /// Run one window and report its logical content size before the initial layout
@@ -9839,7 +9959,16 @@ pub fn run_with_viewport_metrics<C: Component + 'static>(
     component: C,
     handler: impl FnMut(&mut C, ViewportMetrics) + 'static,
 ) -> Result<(), String> {
-    desktop::run_window(component, Some(Box::new(handler)), None)
+    run_with_viewport_metrics_and_frame_profile(component, handler, FrameProfileOptions::default())
+}
+
+/// Report viewport metrics while running a window with explicit profiling settings.
+pub fn run_with_viewport_metrics_and_frame_profile<C: Component + 'static>(
+    component: C,
+    handler: impl FnMut(&mut C, ViewportMetrics) + 'static,
+    options: FrameProfileOptions,
+) -> Result<(), String> {
+    desktop::run_window(component, Some(Box::new(handler)), None, options)
 }
 
 /// Run a window and report the system color scheme before initial layout and whenever it changes.
@@ -9848,7 +9977,12 @@ pub fn run_with_system_color_scheme<C: Component + 'static>(
     component: C,
     handler: impl FnMut(&mut C, ColorScheme) + 'static,
 ) -> Result<(), String> {
-    desktop::run_window(component, None, Some(Box::new(handler)))
+    desktop::run_window(
+        component,
+        None,
+        Some(Box::new(handler)),
+        FrameProfileOptions::default(),
+    )
 }
 
 /// Run one window with both logical viewport and system appearance notifications.
@@ -9863,5 +9997,6 @@ pub fn run_with_viewport_and_system_color_scheme<C: Component + 'static>(
             viewport_handler(component, metrics.logical_size)
         })),
         Some(Box::new(color_scheme_handler)),
+        FrameProfileOptions::default(),
     )
 }

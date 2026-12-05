@@ -32,3 +32,35 @@ export component TableWorkload inherits Window {
         }
     }
 }
+
+component TraceTableCell inherits Rectangle {
+    in property <string> record-name;
+    callback refreshed(string);
+
+    refresh-button := Button {
+        width <- 200px;
+        height <- 30px;
+        text <- "Refresh " + root.record-name;
+        clicked() => { root.refreshed(root.record-name); }
+    }
+}
+
+export component TraceTable inherits Window {
+    width <- 640px;
+    height <- 360px;
+    in-out property <[string]> records: [];
+    callback refresh-record(string);
+
+    grid := TableView {
+        width <- 640px;
+        height <- 360px;
+        row-height <- 32px;
+        TableColumn { title <- "Record"; width <- 240px; }
+        for row in root.records : TableRow {
+            TraceTableCell {
+                record-name <- row;
+                refreshed(name) => { root.refresh-record(name); }
+            }
+        }
+    }
+}

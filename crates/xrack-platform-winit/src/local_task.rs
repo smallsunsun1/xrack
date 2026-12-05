@@ -140,6 +140,7 @@ impl Wake for TaskWake {
 
 struct Task {
     future: Pin<Box<dyn Future<Output = ()>>>,
+    action: Option<xrack_runtime::action_trace::ActionContext>,
     wake: Arc<TaskWake>,
     cancelled: Rc<Cell<bool>>,
 }
@@ -207,6 +208,7 @@ impl LocalExecutor {
             id,
             Task {
                 future,
+                action: xrack_runtime::action_trace::current(),
                 wake: wake.clone(),
                 cancelled: cancelled.clone(),
             },
@@ -232,13 +234,13 @@ impl LocalExecutor {
             }
             task.wake.scheduled.store(false, Ordering::Release);
             let waker = Waker::from(task.wake.clone());
-            if task
-                .future
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-                && !task.cancelled.get()
-            {
+            let mut poll = || task.future.as_mut().poll(&mut Context::from_waker(&waker));
+            let result = if let Some(action) = &task.action {
+                action.in_scope(poll)
+            } else {
+                poll()
+            };
+            if result.is_pending() && !task.cancelled.get() {
                 self.tasks.borrow_mut().insert(id, task);
             }
         }
@@ -256,5 +258,58 @@ impl LocalExecutor {
 impl Drop for LocalExecutor {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use std::{future::poll_fn, time::Instant};
+    use xrack_runtime::{
+        Node,
+        action_trace::{Origin, Recorder, current, mark_update},
+    };
+
+    #[test]
+    fn restores_click_context_when_a_local_future_resumes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let executor = LocalExecutor::new(|| {});
+        let recorder = Recorder::new(1, Instant::now());
+        let node = Node::new("Button", Some("refresh"));
+        let _scope = executor.enter();
+        let mut task = None;
+        assert!(
+            recorder.dispatch_click(&node, None, Origin::Keyboard, 1, || {
+                task = spawn_local(async {
+                    let mut first = true;
+                    poll_fn(|context| {
+                        assert!(current().is_some());
+                        if std::mem::take(&mut first) {
+                            context.waker().wake_by_ref();
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(())
+                        }
+                    })
+                    .await;
+                    mark_update();
+                })
+                .ok();
+                task.is_some()
+            })
+        );
+        assert!(current().is_none());
+        recorder.submit(1);
+        assert!(executor.poll_ready());
+        assert!(current().is_none());
+        assert!(executor.poll_ready());
+        assert!(current().is_none());
+        recorder.submit(2);
+        let mut csv = Vec::new();
+        recorder.write_csv(&mut csv)?;
+        let csv = String::from_utf8(csv)?;
+        assert!(csv.lines().any(|row| row.starts_with("1,1,click,")));
+        assert!(csv.lines().any(|row| row.starts_with("2,1,result,")));
+        Ok(())
     }
 }

@@ -5,17 +5,22 @@ pub use xrack_interpreter as interpreter;
 pub use xrack_layout as layout;
 pub use xrack_pdf as pdf;
 pub use xrack_platform_winit as platform;
-pub use xrack_platform_winit::{EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view};
-pub use xrack_platform_winit::{WebView, WebViewOptions, WebViewStatus};
 #[cfg(target_os = "android")]
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
 pub use xrack_platform_winit::{
-    Desktop, DesktopTray, DesktopWindow, LocalTask, SpawnLocalError, TaskCancelled, spawn_local,
+    Desktop, DesktopTray, DesktopWindow, FrameProfileOptions, LocalTask, PresentationProfile,
+    SpawnLocalError, TaskCancelled, spawn_local,
+};
+pub use xrack_platform_winit::{
+    EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view,
 };
 #[cfg(target_os = "ios")]
 pub use xrack_platform_winit::{IosDirectory, IosPhotoSelection, IosPhotoThumbnail};
+pub use xrack_platform_winit::{WebView, WebViewOptions, WebViewStatus};
 #[cfg(not(feature = "interpreter"))]
-pub use xrack_platform_winit::{run, run_desktop};
+pub use xrack_platform_winit::{
+    run, run_desktop, run_desktop_with_frame_profile, run_with_frame_profile,
+};
 
 #[cfg(feature = "interpreter")]
 pub fn run<C: xrack_runtime::Component + 'static>(component: C) -> Result<(), String> {
@@ -27,6 +32,24 @@ pub fn run<C: xrack_runtime::Component + 'static>(component: C) -> Result<(), St
 pub fn run_desktop(setup: impl FnOnce(&Desktop) -> Result<(), String>) -> Result<(), String> {
     xrack_interpreter::install_external_loader();
     xrack_platform_winit::run_desktop(setup)
+}
+
+#[cfg(feature = "interpreter")]
+pub fn run_with_frame_profile<C: xrack_runtime::Component + 'static>(
+    component: C,
+    options: FrameProfileOptions,
+) -> Result<(), String> {
+    xrack_interpreter::install_external_loader();
+    xrack_platform_winit::run_with_frame_profile(component, options)
+}
+
+#[cfg(feature = "interpreter")]
+pub fn run_desktop_with_frame_profile(
+    options: FrameProfileOptions,
+    setup: impl FnOnce(&Desktop) -> Result<(), String>,
+) -> Result<(), String> {
+    xrack_interpreter::install_external_loader();
+    xrack_platform_winit::run_desktop_with_frame_profile(options, setup)
 }
 
 pub use xrack_renderer_wgpu as renderer;

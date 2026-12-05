@@ -241,6 +241,7 @@ enum Command {
 }
 
 struct Commands {
+    frame_profile: crate::FrameProfileOptions,
     locale: LocaleContext,
     next: Cell<WindowKey>,
     closed: Cell<bool>,
@@ -336,10 +337,11 @@ impl Desktop {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         component.set_locale_context(commands.locale.clone());
         let key = commands.key();
+        let frame_profile = commands.frame_profile.clone();
         commands.enqueue(Command::Open(
             key,
             Box::new(move |events, clipboard| {
-                let mut window = make_window(component, events, clipboard);
+                let mut window = make_window(component, events, clipboard, frame_profile);
                 window.viewport_handler = viewport_handler;
                 Box::new(window)
             }),
@@ -648,7 +650,10 @@ impl DesktopWindow {
 
 impl DesktopWindow {
     /// Queue a native webpage mount at a named XRack layout element.
-    pub fn attach_web_view(&self, options: crate::WebViewOptions) -> Result<crate::WebView, String> {
+    pub fn attach_web_view(
+        &self,
+        options: crate::WebViewOptions,
+    ) -> Result<crate::WebView, String> {
         let events = self
             .desktop
             .0
@@ -672,6 +677,7 @@ fn make_window<C: Component>(
     component: C,
     events: WindowEvents,
     clipboard: SharedClipboard,
+    frame_profile: crate::FrameProfileOptions,
 ) -> Application<C> {
     let task_events = events.clone();
     let tasks = LocalExecutor::new(move || {
@@ -679,6 +685,7 @@ fn make_window<C: Component>(
     });
     let _scope = tasks.enter();
     let mut app = Application::new(component, tasks.clone());
+    app.configure_frame_profile(frame_profile);
     app.events = Some(events);
     app.clipboard = Some(clipboard);
     app
@@ -704,7 +711,10 @@ struct OwnedWindow {
 }
 
 impl DesktopRuntime {
-    fn new(event_loop: &EventLoop<DesktopEvent>) -> Self {
+    fn new(
+        event_loop: &EventLoop<DesktopEvent>,
+        frame_profile: crate::FrameProfileOptions,
+    ) -> Self {
         let proxy = event_loop.create_proxy();
         let callback_events = proxy.clone();
         let callbacks = Arc::new(EventQueue::new(CALLBACK_CAPACITY, move || {
@@ -718,6 +728,7 @@ impl DesktopRuntime {
             callbacks,
             tasks,
             commands: Rc::new(Commands {
+                frame_profile,
                 locale: LocaleContext::default(),
                 next: Cell::new(0),
                 closed: Cell::new(false),
@@ -940,8 +951,12 @@ impl DesktopRuntime {
                 continue;
             };
             let key = self.commands.key();
-            let mut window =
-                make_window(component, self.commands.events(key), self.clipboard.clone());
+            let mut window = make_window(
+                component,
+                self.commands.events(key),
+                self.clipboard.clone(),
+                self.commands.frame_profile.clone(),
+            );
             let closing = window.take_close_request();
             self.windows.insert(key, Box::new(window));
             self.owned.insert(
@@ -1168,7 +1183,15 @@ fn event_loop() -> Result<EventLoop<DesktopEvent>, String> {
 
 /// Run windows and system tray components on one UI thread.
 pub fn run_desktop(setup: impl FnOnce(&Desktop) -> Result<(), String>) -> Result<(), String> {
-    run(event_loop()?, setup)
+    run_desktop_with_frame_profile(crate::FrameProfileOptions::default(), setup)
+}
+
+/// Run a desktop with explicit diagnostic settings for its windows.
+pub fn run_desktop_with_frame_profile(
+    frame_profile: crate::FrameProfileOptions,
+    setup: impl FnOnce(&Desktop) -> Result<(), String>,
+) -> Result<(), String> {
+    run(event_loop()?, frame_profile, setup)
 }
 
 /// Run an XRack component from the Android Activity's native entry point.
@@ -1177,16 +1200,21 @@ pub fn run_android(
     app: android_activity::AndroidApp,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
-    run(EventLoop::new(app), setup)
+    run(
+        EventLoop::new(app),
+        crate::FrameProfileOptions::default(),
+        setup,
+    )
 }
 
 fn run(
     event_loop: EventLoop<DesktopEvent>,
+    frame_profile: crate::FrameProfileOptions,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(feature = "media")]
     xrack_media::install();
-    let mut desktop = DesktopRuntime::new(&event_loop);
+    let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
     let _registration = desktop.register_event_loop()?;
     {
         let _scope = desktop.tasks.enter();
@@ -1202,17 +1230,19 @@ pub(crate) fn run_window<C: Component + 'static>(
     component: C,
     viewport_handler: Option<crate::ViewportHandler<C>>,
     system_color_scheme_handler: Option<crate::SystemColorSchemeHandler<C>>,
+    frame_profile: crate::FrameProfileOptions,
 ) -> Result<(), String> {
     #[cfg(feature = "media")]
     xrack_media::install();
     let event_loop = event_loop()?;
-    let mut desktop = DesktopRuntime::new(&event_loop);
+    let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
     let _registration = desktop.register_event_loop()?;
     let key = desktop.commands.key();
     let mut window = make_window(
         component,
         desktop.commands.events(key),
         desktop.clipboard.clone(),
+        desktop.commands.frame_profile.clone(),
     );
     window.viewport_handler = viewport_handler;
     window.system_color_scheme_handler = system_color_scheme_handler;

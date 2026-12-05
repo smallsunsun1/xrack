@@ -4,12 +4,13 @@ mod table_workload;
 use frame_benchmark_support::{SCALE, milliseconds, offscreen_target, percentiles};
 use std::{
     env, fs,
+    io::{BufWriter, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
 use table_workload::{GRID, ROW_COUNT, VIEWPORT, aot, interpreted, scroll, update_visible};
 use xrack_renderer_wgpu::{RenderDevice, Renderer};
-use xrack_runtime::{Component, VecModel, update_profile};
+use xrack_runtime::{Component, VecModel, frame_profile, update_profile};
 use xrack_testing::UiDriver;
 
 const WARMUP: usize = 30;
@@ -19,6 +20,7 @@ fn measure<C: Component>(
     renderer: &mut Renderer,
     component: C,
     model: VecModel<String>,
+    backend: &str,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let target = offscreen_target(renderer, VIEWPORT, "XRack table workload");
     let mut ui = UiDriver::headless(component, VIEWPORT);
@@ -32,6 +34,8 @@ fn measure<C: Component>(
     let mut row_clones = Vec::with_capacity(FRAMES);
     let mut layout_runs = Vec::with_capacity(FRAMES);
     let mut rendering = Vec::with_capacity(FRAMES);
+    let mut capture = frame_profile::Capture::new(16_667);
+    let epoch = Instant::now();
 
     for step in 0..WARMUP + FRAMES {
         let start = Instant::now();
@@ -69,8 +73,26 @@ fn measure<C: Component>(
             projection_scans.push(counts.model_rows_scanned as f64);
             row_clones.push(counts.model_rows_cloned as f64);
             layout_runs.push(counts.layout_runs as f64);
+            capture.record(frame_profile::Frame {
+                at_us: frame_profile::micros(completed.duration_since(epoch)),
+                revision: ui.prepared_frame().generation(),
+                preparation: frame_profile::Preparation {
+                    micros: frame_profile::micros(prepared - start),
+                    ..(&counts).into()
+                },
+                draw_us: frame_profile::micros(submitted - prepared),
+                gpu_wait_us: Some(frame_profile::micros(completed - submitted)),
+                submissions: frame.gpu_submissions,
+                ..Default::default()
+            });
             rendering.push(frame);
         }
+    }
+    if let Some(directory) = env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+        let path = PathBuf::from(directory).join(format!("table-{backend}.csv"));
+        let mut output = BufWriter::new(fs::File::create(path)?);
+        capture.write_csv(&mut output)?;
+        output.flush()?;
     }
     let metric = |read: fn(&update_profile::UpdateSample) -> usize| {
         percentiles(rendering.iter().map(|sample| read(sample) as f64).collect())
@@ -108,8 +130,15 @@ fn scrolling_table_with_model_updates() -> Result<(), Box<dyn std::error::Error>
     let info = compiled_renderer.adapter.get_info();
     let (compiled, compiled_model) = aot();
     let (instance, interpreter_model) = interpreted()?;
-    let run_aot = || measure(&mut compiled_renderer, compiled, compiled_model);
-    let run_interpreter = || measure(&mut interpreter_renderer, instance, interpreter_model);
+    let run_aot = || measure(&mut compiled_renderer, compiled, compiled_model, "aot");
+    let run_interpreter = || {
+        measure(
+            &mut interpreter_renderer,
+            instance,
+            interpreter_model,
+            "interpreter",
+        )
+    };
     let interpreter_first =
         env::var_os("XRACK_BENCH_INTERPRETER_FIRST").is_some_and(|value| value == "1");
     let (compiled, instance, order) = if interpreter_first {

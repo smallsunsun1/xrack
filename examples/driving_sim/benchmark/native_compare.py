@@ -31,10 +31,10 @@ def xrack_presents(
     binary: Path,
     output: Path,
     trace: dict[str, Any],
-    arguments: tuple[str | Path, ...] = ("--matched-city-replay",),
+    arguments: tuple[str | Path, ...] = ("--matched-city-replay", "--profile-present"),
 ) -> NativeReplay:
     log = output / "native.log"
-    env = dict(os.environ, XRACK_PROFILE_PRESENT="1")
+    env = dict(os.environ)
     env.pop("XRACK_GPU_TRACE_DIR", None)
     with log.open("wb") as events, subprocess.Popen(
         (binary, *arguments),

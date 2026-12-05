@@ -361,9 +361,71 @@ fn transcript_gpu_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+struct Snapshots {
+    directory: Option<std::path::PathBuf>,
+    case: Option<String>,
+    matched: std::cell::Cell<bool>,
+}
+
+impl Snapshots {
+    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        let directory = std::env::var_os("XRACK_AGENT_SNAPSHOT_DIR")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+        let case = match std::env::var("XRACK_AGENT_SNAPSHOT_CASE") {
+            Ok(case) => Some(case),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
+        if case.is_some() && directory.is_none() {
+            return Err("XRACK_AGENT_SNAPSHOT_CASE requires XRACK_AGENT_SNAPSHOT_DIR".into());
+        }
+        let directory = directory.map(|path| {
+            std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
+                .map(std::path::PathBuf::from)
+                .map_or(path.clone(), |root| root.join(path))
+        });
+        if let Some(directory) = &directory {
+            std::fs::create_dir_all(directory)?;
+        }
+        Ok(Self {
+            directory,
+            case,
+            matched: std::cell::Cell::new(false),
+        })
+    }
+
+    fn includes_any(&self, cases: &[&str]) -> bool {
+        self.directory.is_some()
+            && self
+                .case
+                .as_deref()
+                .is_none_or(|selected| cases.contains(&selected))
+    }
+
+    fn path(&self, case: &str) -> Option<std::path::PathBuf> {
+        let directory = self.directory.as_ref()?;
+        if !self.includes_any(&[case]) {
+            return None;
+        }
+        self.matched.set(true);
+        Some(directory.join(format!("{case}.png")))
+    }
+
+    fn verify_selection(&self) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(case) = &self.case
+            && !self.matched.get()
+        {
+            return Err(format!("unknown Agent Workbench snapshot case: {case}").into());
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn renders_a_workspace_with_sessions_and_a_centered_transcript()
 -> Result<(), Box<dyn std::error::Error>> {
+    let snapshots = Snapshots::from_env()?;
     let mut ui = AgentWorkbench::new();
     ui.set_connected(true);
     ui.set_workspace("/workspace/xrack".into());
@@ -470,13 +532,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let frame = renderer.snapshot_prepared(&scene, layout.clone(), 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_HISTORY_SNAPSHOT") {
+    if let Some(path) = snapshots.path("history") {
         frame.write_png(File::create(path)?)?;
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_SNAPSHOT") {
-        frame.write_png(File::create(path)?)?;
-    }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_TURN_ACTIVITY_SNAPSHOT") {
+    if let Some(path) = snapshots.path("turn-activity") {
         let activities = ui.model_turn_activities();
         for index in 0..entries.len() {
             activities.push(TurnActivity {
@@ -498,7 +557,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         folded.write_png(File::create(path)?)?;
         activities.clear();
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_CONVERSATION_TABS_SNAPSHOT") {
+    if let Some(path) = snapshots.path("conversation-tabs") {
         let tabs = ui.model_conversation_tabs();
         for (id, title, workspace, activity) in [
             ("1", "梳理项目的构建入口", "/workspace/xrack", ""),
@@ -527,7 +586,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         tabs.clear();
         ui.set_conversation_tab(String::new());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PROMPT_EDIT_SNAPSHOT") {
+    if let Some(path) = snapshots.path("prompt-edit") {
         let prompt = entries.row(0).unwrap();
         assert!(entries.set_row(
             0,
@@ -557,7 +616,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_draft(String::new());
         assert!(entries.set_row(0, prompt));
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_CODE_SECTION_SNAPSHOT") {
+    if let Some(path) = snapshots.path("code-section") {
         let mut owners = vec![String::new(); entries.len()];
         owners[4] = "|reply|".into();
         ui.set_transcript_section_owners(owners);
@@ -582,7 +641,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         model.clear();
         ui.set_transcript_section_owners(Vec::new());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_HEADER_MENU_SNAPSHOT") {
+    if let Some(path) = snapshots.path("header-menu") {
         ui.set_conversation_menu_open(true);
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
@@ -597,7 +656,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         menu.write_png(File::create(path)?)?;
         ui.set_conversation_menu_open(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_NARROW_HEADER_SNAPSHOT") {
+    if let Some(path) = snapshots.path("narrow-header") {
         ui.set_viewport_width(Length(680.0));
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(680.0, 620.0), &input);
@@ -606,7 +665,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             .write_png(File::create(path)?)?;
         ui.set_viewport_width(Length(1120.0));
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PROJECT_GROUPS_SNAPSHOT") {
+    if snapshots.includes_any(&["project-groups", "sidebar-menu"]) {
         let groups = ui.model_project_groups();
         for (key, parent, title, detail, kind, selected) in [
             (4, -1, "xrack", "运行中", "project", true),
@@ -636,10 +695,12 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
         let tree = scene.find("project-group-tree").unwrap();
         assert!(tree.is_visible() && tree.children.len() == 7);
-        renderer
-            .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
-            .write_png(File::create(path)?)?;
-        if let Some(path) = std::env::var_os("XRACK_AGENT_SIDEBAR_MENU_SNAPSHOT") {
+        if let Some(path) = snapshots.path("project-groups") {
+            renderer
+                .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
+                .write_png(File::create(path)?)?;
+        }
+        if let Some(path) = snapshots.path("sidebar-menu") {
             for id in 0..=3 {
                 ui.model_sidebar_menus().push(SidebarMenuState {
                     pin: id > 0,
@@ -668,7 +729,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_project_groups_open(false);
         groups.clear();
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PROJECT_SEARCH_SNAPSHOT") {
+    if let Some(path) = snapshots.path("project-search") {
         ui.set_project_groups_open(true);
         ui.set_project_search_input("构建".into());
         ui.set_project_search_query("构建".into());
@@ -700,7 +761,12 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_project_search_more(false);
         rows.clear();
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_TERMINAL_SNAPSHOT") {
+    if snapshots.includes_any(&[
+        "terminal",
+        "project-action",
+        "terminal-quote",
+        "terminal-preview",
+    ]) {
         ui.set_terminal_open(true);
         ui.set_terminal_running(true);
         ui.set_terminal_status("本机 Shell".into());
@@ -742,8 +808,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         assert_eq!(tabs.children.len(), 2);
         let terminal = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
         assert_ne!(frame.rgba, terminal.rgba);
-        terminal.write_png(File::create(path)?)?;
-        if let Some(path) = std::env::var_os("XRACK_AGENT_PROJECT_ACTION_SNAPSHOT") {
+        if let Some(path) = snapshots.path("terminal") {
+            terminal.write_png(File::create(path)?)?;
+        }
+        if let Some(path) = snapshots.path("project-action") {
             ui.set_project_actions_open(true);
             ui.set_project_action_id("workbench-check".into());
             ui.model_project_actions().push(GenerationChoice {
@@ -774,7 +842,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 .write_png(File::create(path)?)?;
             ui.set_project_actions_open(false);
         }
-        if let Some(path) = std::env::var_os("XRACK_AGENT_TERMINAL_QUOTE_SNAPSHOT") {
+        if snapshots.includes_any(&["terminal-quote", "terminal-preview"]) {
             ui.set_draft("帮我定位这次构建失败。".into());
             ui.model_attachment_rows().push(AttachmentRow {
                 path: "excerpt-1".into(),
@@ -787,8 +855,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
             let quote = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
             assert_ne!(quote.rgba, terminal.rgba);
-            quote.write_png(File::create(path)?)?;
-            if let Some(path) = std::env::var_os("XRACK_AGENT_TERMINAL_PREVIEW_SNAPSHOT") {
+            if let Some(path) = snapshots.path("terminal-quote") {
+                quote.write_png(File::create(path)?)?;
+            }
+            if let Some(path) = snapshots.path("terminal-preview") {
                 ui.set_attachment_preview_is_text(true);
                 ui.set_attachment_preview_title("终端输出 · Shell 2".into());
                 ui.set_attachment_preview_text(StyledText::from_plain_text(
@@ -813,7 +883,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         }
         ui.set_terminal_open(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_COMMAND_GROUP_SNAPSHOT") {
+    if snapshots.includes_any(&["command-group", "command-group-expanded"]) {
         for (index, heading, status, status_tone, output) in [
             (
                 3,
@@ -860,8 +930,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
         let collapsed = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
         assert_ne!(collapsed.rgba, frame.rgba);
-        collapsed.write_png(File::create(path)?)?;
-        if let Some(path) = std::env::var_os("XRACK_AGENT_COMMAND_GROUP_EXPANDED_SNAPSHOT") {
+        if let Some(path) = snapshots.path("command-group") {
+            collapsed.write_png(File::create(path)?)?;
+        }
+        if let Some(path) = snapshots.path("command-group-expanded") {
             ui.set_expanded_command(3);
             let (scene, layout) =
                 renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
@@ -874,7 +946,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         entries.remove(3);
         groups.clear();
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_NOTIFICATIONS_SNAPSHOT") {
+    if let Some(path) = snapshots.path("notifications") {
         ui.set_activity_open(true);
         ui.set_notifications_supported(true);
         ui.set_completion_notice_mode("background".into());
@@ -897,7 +969,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_completion_notice_mode("off".into());
         ui.set_question_notices(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_ACTIVITY_SNAPSHOT") {
+    if let Some(path) = snapshots.path("activity") {
         let activity = ui.model_activity_rows();
         for (id, title, project, state) in [
             (12, "确认文件写入范围", "desktop-tools", "needs-input"),
@@ -959,7 +1031,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_activity_running(0);
         activity.clear();
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_NAVIGATION_SNAPSHOT") {
+    if let Some(path) = snapshots.path("navigation") {
         ui.set_navigation_back(true);
         ui.set_navigation_forward(true);
         ui.set_draft("再核对一下计数器示例的构建命令。".into());
@@ -979,7 +1051,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_navigation_forward(false);
         ui.set_draft(String::new());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PROMPT_HISTORY_SNAPSHOT") {
+    if let Some(path) = snapshots.path("prompt-history") {
         let draft = "把桌面计数器的运行方式补到文档里。\n顺便确认 Bazel 测试目标。";
         ui.set_draft(draft.into());
         ui.set_composer_recalling(true);
@@ -999,7 +1071,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_composer_recall_caret(0);
         ui.set_draft(String::new());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_COMPOSER_SETTINGS_SNAPSHOT") {
+    if let Some(path) = snapshots.path("composer-settings") {
         ui.set_composer_enter_mode("single-line".into());
         ui.set_composer_steers(true);
         ui.set_composer_settings_open(true);
@@ -1018,7 +1090,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_composer_enter_mode("modified".into());
         ui.set_composer_steers(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_CHAT_FIND_SNAPSHOT") {
+    if let Some(path) = snapshots.path("chat-find") {
         let query = "桌面计数器";
         let decoration = ui.model_chat_find_documents();
         let mut found = 0;
@@ -1044,7 +1116,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         highlighted.write_png(File::create(path)?)?;
         ui.set_chat_find_open(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PINNED_SNAPSHOT") {
+    if let Some(path) = snapshots.path("pinned") {
         let original = conversations.row(0).unwrap();
         assert!(conversations.set_row(
             0,
@@ -1082,7 +1154,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     assert!(selector.open_choice(&scene, &layout, choice));
     let projects = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &selector)?;
     assert_ne!(frame.rgba, projects.rgba);
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PROJECTS_SNAPSHOT") {
+    if let Some(path) = snapshots.path("projects") {
         projects.write_png(File::create(path)?)?;
     }
     for color in [
@@ -1109,10 +1181,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     ] {
         assert!(dark.rgba.chunks_exact(4).any(|pixel| pixel == color));
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_DARK_SNAPSHOT") {
+    if let Some(path) = snapshots.path("dark") {
         dark.write_png(File::create(path)?)?;
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_APPEARANCE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("appearance") {
         ui.set_appearance_open(true);
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
@@ -1122,7 +1194,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_appearance_open(false);
     }
     ui.invoke_system_appearance_changed(ColorScheme::Light);
-    if let Some(path) = std::env::var_os("XRACK_AGENT_ENGLISH_SNAPSHOT") {
+    if let Some(path) = snapshots.path("english") {
         let locale = LocaleContext::default();
         locale.set_locale("en-US")?;
         ui.set_locale_context(locale);
@@ -1140,7 +1212,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_locale_context(LocaleContext::default());
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_FORK_SNAPSHOT") {
+    if let Some(path) = snapshots.path("fork") {
         ui.set_renamable(true);
         ui.set_worktree_available(true);
         for (key, label) in [
@@ -1169,7 +1241,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_renamable(false);
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_CONTEXT_SNAPSHOT") {
+    if let Some(path) = snapshots.path("context") {
         ui.set_renamable(true);
         ui.set_context_known(true);
         ui.set_context_window_known(true);
@@ -1190,10 +1262,14 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_renamable(false);
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_ATTACHMENT_SNAPSHOT") {
-        let sample =
-            std::env::var_os("XRACK_AGENT_ATTACHMENT_SAMPLE").ok_or("missing PNG fixture")?;
-        let bytes = std::fs::read(sample)?;
+    if snapshots.includes_any(&["attachment", "attachment-preview"]) {
+        let bytes = if let Some(sample) = std::env::var_os("XRACK_AGENT_ATTACHMENT_SAMPLE") {
+            std::fs::read(sample)?
+        } else {
+            let mut bytes = Vec::new();
+            frame.write_png(&mut bytes)?;
+            bytes
+        };
         let size = xrack_assets::image_size(ImageFormat::Png, &bytes)?;
         let image = Image::Loaded(LoadedImage::new(ImageFormat::Png, bytes, size));
         ui.model_attachment_rows().push(AttachmentRow {
@@ -1214,9 +1290,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
         let attachment = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-        attachment.write_png(File::create(path)?)?;
+        if let Some(path) = snapshots.path("attachment") {
+            attachment.write_png(File::create(path)?)?;
+        }
         assert_ne!(attachment.rgba, frame.rgba);
-        if let Some(path) = std::env::var_os("XRACK_AGENT_ATTACHMENT_PREVIEW_SNAPSHOT") {
+        if let Some(path) = snapshots.path("attachment-preview") {
             ui.set_attachment_preview_title("landscape.png".into());
             ui.set_attachment_preview_image(image);
             ui.set_attachment_preview_open(true);
@@ -1231,7 +1309,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.model_attachment_rows().clear();
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_DRAFT_RESTORE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("draft-restore") {
         ui.set_draft("继续整理桌面示例。先用笔记核对窗口布局，再补交互测试。".into());
         ui.set_draft_storage_status("已恢复草稿".into());
         ui.model_attachment_rows().push(AttachmentRow {
@@ -1252,7 +1330,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.model_attachment_rows().clear();
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_FOLLOWUP_SNAPSHOT") {
+    if let Some(path) = snapshots.path("followup") {
         ui.set_busy(true);
         ui.set_active_turn_id("turn-fixture".into());
         ui.set_queue_resumed(true);
@@ -1277,7 +1355,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.model_queued_messages().clear();
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_QUEUE_EDIT_SNAPSHOT") {
+    if snapshots.includes_any(&["queue-edit", "queue-order"]) {
         ui.set_busy(true);
         ui.set_active_turn_id("turn-fixture".into());
         ui.set_queue_resumed(true);
@@ -1293,7 +1371,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 editable: true,
             });
         }
-        if let Some(path) = std::env::var_os("XRACK_AGENT_QUEUE_ORDER_SNAPSHOT") {
+        if let Some(path) = snapshots.path("queue-order") {
             let (scene, layout) =
                 renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
             assert!(scene.find("move-queue-up").is_some());
@@ -1315,9 +1393,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 .unwrap()
                 .boolean("enabled", false)
         );
-        renderer
-            .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
-            .write_png(File::create(path)?)?;
+        if let Some(path) = snapshots.path("queue-edit") {
+            renderer
+                .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
+                .write_png(File::create(path)?)?;
+        }
         ui.set_queue_edit_open(false);
         ui.set_queue_edit_text(String::new());
         ui.set_queue_edit_original(String::new());
@@ -1329,7 +1409,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         queued.clear();
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PLAN_SNAPSHOT") {
+    if snapshots.includes_any(&["plan", "question"]) {
         let baseline = entries.snapshot();
         entries.clear();
         entries.push(TranscriptEntry {
@@ -1355,9 +1435,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
         let plan = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-        plan.write_png(File::create(path)?)?;
+        if let Some(path) = snapshots.path("plan") {
+            plan.write_png(File::create(path)?)?;
+        }
         assert_ne!(plan.rgba, frame.rgba);
-        if let Some(path) = std::env::var_os("XRACK_AGENT_QUESTION_SNAPSHOT") {
+        if let Some(path) = snapshots.path("question") {
             ui.set_question_heading("验证范围 · 1 / 2".into());
             ui.set_question_text("这次需要验证哪个场景？".into());
             ui.set_question_allows_text(true);
@@ -1391,7 +1473,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         }
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_MODEL_SNAPSHOT") {
+    if snapshots.includes_any(&["model", "model-narrow"]) {
         for (key, label) in [
             ("", "会话默认"),
             ("gpt-6-astra", "GPT-6 Astra"),
@@ -1430,10 +1512,12 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
                 .boolean("open", false)
         );
         let model_frame = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-        model_frame.write_png(File::create(path)?)?;
+        if let Some(path) = snapshots.path("model") {
+            model_frame.write_png(File::create(path)?)?;
+        }
         assert_ne!(model_frame.rgba, frame.rgba);
         ui.set_generation_picker_open(false);
-        if let Some(path) = std::env::var_os("XRACK_AGENT_MODEL_NARROW_SNAPSHOT") {
+        if let Some(path) = snapshots.path("model-narrow") {
             ui.set_viewport_width(Length(680.0));
             let (scene, layout) =
                 renderer.prepare_scene(&ui, ui.render_shared(), Size::new(680.0, 620.0), &input);
@@ -1451,7 +1535,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_draft(String::new());
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_RENAME_SNAPSHOT") {
+    if let Some(path) = snapshots.path("rename") {
         ui.set_renamable(true);
         ui.set_history_query("构建".into());
         ui.set_session_search_text("构建".into());
@@ -1476,7 +1560,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         }
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_ARCHIVE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("archive") {
         ui.set_renamable(true);
         ui.set_archive_view(true);
         ui.set_conversation_archived(true);
@@ -1554,11 +1638,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let review = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_TURN_DIFF_SNAPSHOT") {
+    if let Some(path) = snapshots.path("turn-diff") {
         review.write_png(File::create(path)?)?;
     }
     assert_ne!(review.rgba, frame.rgba);
-    if let Some(path) = std::env::var_os("XRACK_AGENT_GIT_COMPARISON_SNAPSHOT") {
+    if let Some(path) = snapshots.path("git-comparison") {
         ui.set_review_turn(-1);
         ui.set_review_comparison_mode("branch".into());
         ui.set_review_comparison_source_tree("81ac9d2e81ac9d2e81ac9d2e81ac9d2e81ac9d2e".into());
@@ -1584,7 +1668,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_review_comparison_mode(String::new());
         ui.set_review_comparison_source_tree(String::new());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_STAGED_REVIEW_SNAPSHOT") {
+    if let Some(path) = snapshots.path("staged-review") {
         ui.set_review_turn(-1);
         ui.set_review_filter("staged".into());
         ui.set_review_all_count(2);
@@ -1615,7 +1699,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_review_status("2 个文件 · +4 −1".into());
         ui.set_review_can_unstage(false);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_HANDOFF_SNAPSHOT") {
+    if let Some(path) = snapshots.path("handoff") {
         let original_workspace = ui.get_workspace();
         ui.set_workspace("/worktrees/xrack/keyboard-navigation".into());
         ui.set_handoff_to_local(true);
@@ -1637,7 +1721,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_handoff_open(false);
         ui.set_workspace(original_workspace);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_WORKTREE_START_SNAPSHOT") {
+    if let Some(path) = snapshots.path("worktree-start") {
         let mut draft = AgentWorkbench::new();
         draft.set_connected(true);
         draft.set_workspace("/workspace/xrack".into());
@@ -1671,7 +1755,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
             .write_png(File::create(path)?)?;
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_BRANCH_SNAPSHOT") {
+    if let Some(path) = snapshots.path("branch") {
         ui.set_review_open(false);
         ui.set_git_checkout_label("main".into());
         ui.set_git_branch_choices(
@@ -1706,7 +1790,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_git_checkout_label(String::new());
         ui.set_review_open(true);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PR_SNAPSHOT") {
+    if let Some(path) = snapshots.path("pr") {
         ui.set_review_turn(-1);
         ui.set_git_pr_source(
             "github.com/contributor/xrack:feature/keyboard-nav · 858df179e613".into(),
@@ -1732,7 +1816,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_git_pr_open(false);
         ui.set_review_turn(3);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PUSH_SNAPSHOT") {
+    if let Some(path) = snapshots.path("push") {
         ui.set_review_turn(-1);
         ui.set_git_push_source("feature/keyboard-nav".into());
         ui.set_git_push_commit("858df179e613".into());
@@ -1760,7 +1844,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_git_push_open(false);
         ui.set_review_turn(3);
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_COMMIT_SNAPSHOT") {
+    if let Some(path) = snapshots.path("commit") {
         ui.set_review_turn(-1);
         ui.set_review_staged_count(2);
         ui.set_git_commit_branch("feature/keyboard-nav".into());
@@ -1797,7 +1881,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         scene.find("close-review").unwrap().text("text"),
         Some("返回对话")
     );
-    if let Some(path) = std::env::var_os("XRACK_AGENT_NARROW_REVIEW_SNAPSHOT") {
+    if let Some(path) = snapshots.path("narrow-review") {
         renderer
             .snapshot_prepared(&scene, layout, 740, 560, 1.0, &input)?
             .write_png(File::create(path)?)?;
@@ -1824,7 +1908,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             section: String::new(),
         });
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_HUNK_REVIEW_SNAPSHOT") {
+    if snapshots.includes_any(&["hunk-review", "review-revert"]) {
         ui.set_review_turn(-1);
         ui.set_review_filter("unstaged".into());
         ui.set_review_all_count(2);
@@ -1848,10 +1932,12 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             scene.find("hunk-index-action").unwrap().text("text"),
             Some("暂存这块")
         );
-        renderer
-            .snapshot_prepared(&scene, layout, 740, 560, 1.0, &input)?
-            .write_png(File::create(path)?)?;
-        if let Some(path) = std::env::var_os("XRACK_AGENT_REVIEW_REVERT_SNAPSHOT") {
+        if let Some(path) = snapshots.path("hunk-review") {
+            renderer
+                .snapshot_prepared(&scene, layout, 740, 560, 1.0, &input)?
+                .write_png(File::create(path)?)?;
+        }
+        if let Some(path) = snapshots.path("review-revert") {
             let preview = "@@ -3,4 +3,5 @@\n # 构建与验证\n-运行一个示例。\n+## 桌面计数器\n+bazel run //examples/counter:counter\n ### 验证\n";
             let mut offset = 0;
             let runs = preview
@@ -1900,7 +1986,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_review_can_stage_hunks(false);
         ui.set_review_status("2 个文件 · +4 −1".into());
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_SPLIT_REVIEW_SNAPSHOT") {
+    if snapshots.includes_any(&["split-review", "review-find", "review-line-edit"]) {
         let lines = ui.model_review_lines();
         let pairs = ui.model_review_pairs();
         let empty = ReviewLine {
@@ -1930,10 +2016,12 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         let (scene, layout) =
             renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
         assert!(scene.find("review-pair-list").unwrap().is_visible());
-        renderer
-            .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
-            .write_png(File::create(path)?)?;
-        if let Some(path) = std::env::var_os("XRACK_AGENT_REVIEW_FIND_SNAPSHOT") {
+        if let Some(path) = snapshots.path("split-review") {
+            renderer
+                .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
+                .write_png(File::create(path)?)?;
+        }
+        if let Some(path) = snapshots.path("review-find") {
             let matches = ui.model_review_match_rows();
             for _ in 0..lines.len() {
                 matches.push(ReviewMatchRow::default());
@@ -1962,7 +2050,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             ui.set_review_find_open(false);
             matches.clear();
         }
-        if let Some(path) = std::env::var_os("XRACK_AGENT_REVIEW_LINE_EDIT_SNAPSHOT") {
+        if let Some(path) = snapshots.path("review-line-edit") {
             let turn = ui.get_review_turn();
             let counts = (ui.get_review_all_count(), ui.get_review_unstaged_count());
             ui.set_review_turn(-1);
@@ -2007,10 +2095,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let note = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_NOTE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("note") {
         note.write_png(File::create(path)?)?;
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_STAGED_REVIEW_NOTES_SNAPSHOT") {
+    if let Some(path) = snapshots.path("staged-review-notes") {
         let reference = ui.get_review_note_reference();
         let text = ui.get_review_note_text();
         ui.set_review_note_reference(String::new());
@@ -2061,7 +2149,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     for color in [[0x20, 0x3b, 0x35, 0xff], [0x40, 0x2e, 0x38, 0xff]] {
         assert!(dark_review.rgba.chunks_exact(4).any(|pixel| pixel == color));
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_DARK_REVIEW_SNAPSHOT") {
+    if let Some(path) = snapshots.path("dark-review") {
         dark_review.write_png(File::create(path)?)?;
     }
     ui.invoke_select_appearance(ColorScheme::System);
@@ -2088,7 +2176,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let report = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_CODE_REVIEW_SNAPSHOT") {
+    if let Some(path) = snapshots.path("code-review") {
         report.write_png(File::create(path)?)?;
     }
     assert_ne!(frame.rgba, report.rgba);
@@ -2144,13 +2232,10 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let files = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_FILES_SNAPSHOT") {
+    if let Some(path) = snapshots.path("file-tabs") {
         files.write_png(File::create(path)?)?;
     }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_FILE_TABS_SNAPSHOT") {
-        files.write_png(File::create(path)?)?;
-    }
-    if let Some(path) = std::env::var_os("XRACK_AGENT_EXTERNAL_OPEN_SNAPSHOT") {
+    if let Some(path) = snapshots.path("external-open") {
         ui.set_external_open_path("examples/counter/counter.xr:7:11".into());
         ui.set_external_destination("vscode".into());
         ui.set_external_can_remember(true);
@@ -2168,7 +2253,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_external_open(false);
     }
     assert_ne!(frame.rgba, files.rgba);
-    if let Some(path) = std::env::var_os("XRACK_AGENT_REFERENCE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("reference") {
         entries.clear();
         ui.set_earlier_turns(false);
         entries.push(TranscriptEntry {
@@ -2216,13 +2301,13 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
             .write_png(File::create(path)?)?;
     }
-    let context_snapshot = std::env::var_os("XRACK_AGENT_FILE_CONTEXT_SNAPSHOT");
-    if let Some(path) = context_snapshot
-        .clone()
-        .or_else(|| std::env::var_os("XRACK_AGENT_FILE_EDITOR_SNAPSHOT"))
-    {
+    for (case, include_context) in [("file-editor", false), ("file-context", true)] {
+        let Some(path) = snapshots.path(case) else {
+            continue;
+        };
         let tabs = ui.model_workspace_preview_tabs();
-        let mut current = tabs.row(1).unwrap();
+        let original = tabs.row(1).ok_or("missing workspace preview tab")?;
+        let mut current = original.clone();
         current.dirty = true;
         assert!(tabs.set_row(1, current));
         ui.set_workspace_file_editing(true);
@@ -2242,7 +2327,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
             )
             .into(),
         );
-        if context_snapshot.is_some() {
+        if include_context {
             ui.model_attachment_rows().push(AttachmentRow {
                 path: "excerpt-0".into(),
                 name: "counter.xr:7".into(),
@@ -2257,9 +2342,11 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         renderer
             .snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?
             .write_png(File::create(path)?)?;
+        assert!(tabs.set_row(1, original));
         ui.set_workspace_file_editing(false);
+        ui.set_workspace_file_edit_dirty(false);
         ui.set_workspace_edits_dirty(false);
-        if context_snapshot.is_some() {
+        if include_context {
             ui.model_attachment_rows().clear();
             ui.set_draft(String::new());
         }
@@ -2267,7 +2354,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     ui.set_review_open(false);
     ui.set_files_active(false);
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_SLASH_SNAPSHOT") {
+    if let Some(path) = snapshots.path("slash") {
         ui.set_draft("/".into());
         let source = ui.render_shared();
         let handle = source.find("input").unwrap().focus_handle().unwrap();
@@ -2304,11 +2391,8 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.model_slash_command_items().clear();
     }
 
-    for (env, skill) in [
-        ("XRACK_AGENT_FILE_MENTION_SNAPSHOT", false),
-        ("XRACK_AGENT_SKILL_MENTION_SNAPSHOT", true),
-    ] {
-        let Some(path) = std::env::var_os(env) else {
+    for (case, skill) in [("file-mention", false), ("skill-mention", true)] {
+        let Some(path) = snapshots.path(case) else {
             continue;
         };
         let draft = if skill {
@@ -2369,7 +2453,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_draft(String::new());
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_PALETTE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("palette") {
         ui.set_palette_query("counter:7".into());
         ui.set_palette_result_query("counter:7".into());
         ui.set_palette_file_mode(true);
@@ -2409,7 +2493,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         ui.set_palette_open(false);
     }
 
-    if let Some(path) = std::env::var_os("XRACK_AGENT_LATEST_MESSAGE_SNAPSHOT") {
+    if let Some(path) = snapshots.path("latest-message") {
         for (kind, heading, body) in [
             ("user", "你", "请把桌面计数器做成仓库的验证入口。"),
             (
@@ -2477,9 +2561,9 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     let (scene, layout) =
         renderer.prepare_scene(&ui, ui.render_shared(), Size::new(1120.0, 760.0), &input);
     let welcome = renderer.snapshot_prepared(&scene, layout, 1120, 760, 1.0, &input)?;
-    if let Some(path) = std::env::var_os("XRACK_AGENT_WELCOME_SNAPSHOT") {
+    if let Some(path) = snapshots.path("welcome") {
         welcome.write_png(File::create(path)?)?;
     }
     assert_ne!(frame.rgba, welcome.rgba);
-    Ok(())
+    snapshots.verify_selection()
 }

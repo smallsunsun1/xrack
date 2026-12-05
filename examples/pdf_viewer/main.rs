@@ -1,3 +1,4 @@
+use clap::Parser;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ const PAGE_MARGIN: f64 = 12.0;
 
 #[derive(Default)]
 struct Reader {
+    options: ViewerOptions,
     sizes: Vec<[f64; 2]>,
     layout: Option<PdfPageLayout>,
     zoom: f64,
@@ -163,30 +165,33 @@ struct TileUpdate {
 const TILE_EDGE: u32 = 1024;
 const MAX_FALLBACK_FRAGMENTS: usize = 128;
 
-fn configured_tile_edge() -> u32 {
-    static EDGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *EDGE.get_or_init(|| {
-        std::env::var("XRACK_PDF_TILE_EDGE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|edge| matches!(edge, 512 | 768 | 1024))
-            .unwrap_or(TILE_EDGE)
-    })
+#[derive(Clone, Copy)]
+struct ViewerOptions {
+    tile_edge: u32,
+    frame_coalesce: bool,
 }
 
-fn tile_edge([width, height]: [u32; 2]) -> u32 {
+impl Default for ViewerOptions {
+    fn default() -> Self {
+        Self {
+            tile_edge: TILE_EDGE,
+            frame_coalesce: false,
+        }
+    }
+}
+
+fn tile_edge([width, height]: [u32; 2], configured: u32) -> u32 {
     let longest = width.max(height);
     // An ordinary page can fit the same pixel budget even if one side is longer.
     if longest <= 1536 && width * height <= TILE_EDGE * TILE_EDGE {
         longest
     } else {
-        configured_tile_edge()
+        configured
     }
 }
 
 impl VisibleTile {
-    fn new(page: PdfPageRequest, x: u32, y: u32) -> Self {
-        let edge = tile_edge(page.size);
+    fn new(page: PdfPageRequest, x: u32, y: u32, edge: u32) -> Self {
         let right = x.saturating_add(edge).min(page.size[0]);
         let bottom = y.saturating_add(edge).min(page.size[1]);
         Self {
@@ -355,6 +360,7 @@ impl VisiblePage {
         request: PdfPageRequest,
         bounds: PdfPageBounds,
         viewport: PdfPageBounds,
+        configured_edge: u32,
     ) -> bool {
         let mut added = false;
         if self.request != request {
@@ -367,7 +373,7 @@ impl VisiblePage {
             }
             self.request = request;
         }
-        let edge = tile_edge(request.size);
+        let edge = tile_edge(request.size, configured_edge);
         let xs = tile_origins(
             bounds.x,
             bounds.width,
@@ -397,7 +403,7 @@ impl VisiblePage {
                     if let std::collections::btree_map::Entry::Vacant(slot) =
                         self.tiles.entry([y, x])
                     {
-                        slot.insert(VisibleTile::new(request, x, y));
+                        slot.insert(VisibleTile::new(request, x, y, edge));
                         added = true;
                     }
                 }
@@ -545,6 +551,13 @@ fn source(path: String) -> PdfSource {
 }
 
 impl Reader {
+    fn reset_document(&mut self) {
+        *self = Self {
+            options: self.options,
+            ..Self::default()
+        };
+    }
+
     fn viewport(
         &mut self,
         ui: &mut PdfViewerDemo,
@@ -638,7 +651,7 @@ impl Reader {
                 visible.publish_paper(ui);
                 visible
             });
-            if visible.update(ui, req, bounds, viewport) {
+            if visible.update(ui, req, bounds, viewport, self.options.tile_edge) {
                 self.first_tile_published = false;
             }
         }
@@ -690,7 +703,7 @@ impl Reader {
         let Some(layout) = &self.layout else {
             return Vec::new();
         };
-        let distance = f64::from(configured_tile_edge()) / pixel_ratio;
+        let distance = f64::from(self.options.tile_edge) / pixel_ratio;
         let [dx, dy] = direction;
         let strip = if dx.abs() > dy.abs() {
             PdfPageBounds {
@@ -727,7 +740,7 @@ impl Reader {
                 size: [bounds.width, bounds.height]
                     .map(|side| (side * pixel_ratio).round().max(1.0) as u32),
             };
-            let edge = tile_edge(request.size);
+            let edge = tile_edge(request.size, self.options.tile_edge);
             let xs = tile_origins(
                 bounds.x,
                 bounds.width,
@@ -753,7 +766,7 @@ impl Reader {
                     {
                         continue;
                     }
-                    let tile = VisibleTile::new(request, x, y);
+                    let tile = VisibleTile::new(request, x, y, edge);
                     let distance = tile.distance_to(bounds, target);
                     nearest.push((distance, tile.request));
                 }
@@ -856,17 +869,16 @@ impl Reader {
     }
 }
 
-fn coalesce_tile_frames() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("XRACK_PDF_FRAME_COALESCE").is_some_and(|v| v == "1"))
-}
-
 fn connect(
     ui: &mut PdfViewerDemo,
+    options: ViewerOptions,
     open_uri: impl Fn(&str) -> Result<(), String> + 'static,
     copy: impl Fn(&str) -> Result<(), String> + 'static,
 ) -> std::io::Result<Arc<Mutex<Reader>>> {
-    let state = Arc::new(Mutex::new(Reader::default()));
+    let state = Arc::new(Mutex::new(Reader {
+        options,
+        ..Reader::default()
+    }));
     let weak = ui.as_weak();
     let events = state.clone();
     const BUFFERED_BATCHES: usize = 2;
@@ -916,13 +928,13 @@ fn connect(
     ui.on_open_document(move |document, path| {
         // Tie the receiver to the UI. Closing it lets a blocked worker exit.
         let _keep_receiver = &receiver;
-        *lock(&opened) = Reader::default();
+        lock(&opened).reset_document();
         reader_session.open_deferred_outline(document, source(path), String::new());
     });
     let opened = state.clone();
     let reader_session = session.clone();
     ui.on_retry_document(move |document, path, password| {
-        *lock(&opened) = Reader::default();
+        lock(&opened).reset_document();
         reader_session.open_deferred_outline(document, source(path), password);
     });
     let pages = state.clone();
@@ -1090,7 +1102,6 @@ fn apply_events(
     state: &Mutex<Reader>,
     events: impl IntoIterator<Item = PdfEvent>,
 ) {
-    let coalesce = coalesce_tile_frames();
     let mut tiles = BTreeMap::<usize, Vec<TileUpdate>>::new();
     for event in events {
         match event {
@@ -1111,25 +1122,24 @@ fn apply_events(
                 }
             }
             _ => {
-                stage_tiles(ui, state, std::mem::take(&mut tiles), coalesce);
+                stage_tiles(ui, state, std::mem::take(&mut tiles));
                 apply_event(ui, state, event);
             }
         }
     }
-    stage_tiles(ui, state, tiles, coalesce);
+    stage_tiles(ui, state, tiles);
 }
 
 fn stage_tiles(
     ui: &mut PdfViewerDemo,
     state: &Mutex<Reader>,
     tiles: BTreeMap<usize, Vec<TileUpdate>>,
-    coalesce: bool,
 ) {
     if tiles.is_empty() {
         return;
     }
     let mut reader = lock(state);
-    if !coalesce || !reader.first_tile_published {
+    if !reader.options.frame_coalesce || !reader.first_tile_published {
         // Do not defer the first usable update for a newly requested viewport.
         let mut all = std::mem::take(&mut reader.frame_tiles);
         for (page, updates) in tiles {
@@ -1349,19 +1359,43 @@ fn open_web_uri(uri: &str) -> Result<(), String> {
     }
 }
 
-fn run() -> Result<(), String> {
-    let initial_path = std::env::args_os()
-        .nth(1)
-        .map(|path| {
-            path.into_string()
-                .map_err(|_| "PDF 路径必须是有效的 UTF-8".to_owned())
-        })
-        .transpose()?
-        .unwrap_or_default();
+#[derive(Parser)]
+struct Args {
+    /// PDF file to open on startup.
+    #[arg(value_name = "PDF")]
+    path: Option<String>,
+    /// Tile edge in device pixels for pages that need tiling.
+    #[arg(long, default_value_t = TILE_EDGE, value_parser = parse_tile_edge)]
+    tile_edge: u32,
+    /// Coalesce tile updates on the next display frame.
+    #[arg(long)]
+    frame_coalesce: bool,
+    /// Capture macOS Metal drawable presentation feedback.
+    #[arg(long)]
+    profile_present: bool,
+    /// Include the Metal GPU completion probe.
+    #[arg(long, requires = "profile_present")]
+    profile_gpu: bool,
+}
+
+fn parse_tile_edge(value: &str) -> Result<u32, String> {
+    match value {
+        "512" => Ok(512),
+        "768" => Ok(768),
+        "1024" => Ok(1024),
+        _ => Err("tile edge must be 512, 768 or 1024".into()),
+    }
+}
+
+fn run(args: Args) -> Result<(), String> {
     let mut ui = PdfViewerDemo::new();
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let clipboard = RefCell::new(None);
-    connect(&mut ui, open_web_uri, move |text| {
+    let options = ViewerOptions {
+        tile_edge: args.tile_edge,
+        frame_coalesce: args.frame_coalesce,
+    };
+    connect(&mut ui, options, open_web_uri, move |text| {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let mut clipboard = clipboard.borrow_mut();
@@ -1381,16 +1415,29 @@ fn run() -> Result<(), String> {
         }
     })
     .map_err(|error| error.to_string())?;
-    ui.set_initial_path(initial_path);
+    ui.set_initial_path(args.path.unwrap_or_default());
     ui.set_continuous(true);
     ui.set_open_initial(true);
-    xrack::platform::run_with_viewport_metrics(ui, |viewer, metrics| {
-        viewer.invoke_set_device_pixel_ratio(metrics.scale_factor);
-    })
+    use xrack::platform::{FrameProfileOptions, PresentationProfile};
+    let presentation = match (args.profile_present, args.profile_gpu) {
+        (_, true) => PresentationProfile::PresentedAndGpu,
+        (true, false) => PresentationProfile::Presented,
+        _ => PresentationProfile::Disabled,
+    };
+    xrack::platform::run_with_viewport_metrics_and_frame_profile(
+        ui,
+        |viewer, metrics| {
+            viewer.invoke_set_device_pixel_ratio(metrics.scale_factor);
+        },
+        FrameProfileOptions {
+            presentation,
+            ..Default::default()
+        },
+    )
 }
 
 fn main() -> ExitCode {
-    match run() {
+    match run(Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -1406,6 +1453,22 @@ mod tests {
     use std::time::{Duration, Instant};
     use xrack::pdf::PdfDocument;
     use xrack::{EventLoopError, EventLoopRegistration, PointerEvent, PointerEventKind};
+
+    #[test]
+    fn opening_another_document_retains_viewer_options() {
+        let mut reader = Reader {
+            options: ViewerOptions {
+                tile_edge: 768,
+                frame_coalesce: true,
+            },
+            current: Some(1),
+            ..Reader::default()
+        };
+        reader.reset_document();
+        assert_eq!(reader.current, None);
+        assert_eq!(reader.options.tile_edge, 768);
+        assert!(reader.options.frame_coalesce);
+    }
 
     #[test]
     fn frame_coalescing_publishes_the_first_tile_then_defers_current_siblings()
@@ -1432,13 +1495,17 @@ mod tests {
             next_fallback: 0,
             links: Arc::default(),
         };
-        assert!(page.update(&mut ui, source, bounds, bounds));
+        assert!(page.update(&mut ui, source, bounds, bounds, TILE_EDGE));
         let updates = page
             .tiles
             .values()
             .map(|tile| tile.request)
             .collect::<Vec<_>>();
         let state = Mutex::new(Reader {
+            options: ViewerOptions {
+                frame_coalesce: true,
+                ..ViewerOptions::default()
+            },
             visible: BTreeMap::from([(0, page)]),
             ..Reader::default()
         });
@@ -1452,7 +1519,6 @@ mod tests {
             &mut ui,
             &state,
             BTreeMap::from([(0, vec![tile(updates[0])])]),
-            true,
         );
         assert!(lock(&state).visible[&0].tiles[&[0, 0]].image.is_some());
         assert!(lock(&state).first_tile_published);
@@ -1460,13 +1526,11 @@ mod tests {
             &mut ui,
             &state,
             BTreeMap::from([(0, vec![tile(updates[1])])]),
-            true,
         );
         stage_tiles(
             &mut ui,
             &state,
             BTreeMap::from([(0, vec![tile(updates[2])])]),
-            true,
         );
         {
             let reader = lock(&state);
@@ -1508,7 +1572,7 @@ mod tests {
         let image = pdf.render_tile_image(0, old.size, [0, 0, 8, 4])?;
         let old_tile = VisibleTile {
             image: Some(image.clone()),
-            ..VisibleTile::new(old, 0, 0)
+            ..VisibleTile::new(old, 0, 0, tile_edge(old.size, TILE_EDGE))
         };
         let mut page = VisiblePage {
             request: old,
@@ -1518,7 +1582,7 @@ mod tests {
             next_fallback: 0,
             links: Arc::default(),
         };
-        page.update(&mut ui, new, bounds, bounds);
+        page.update(&mut ui, new, bounds, bounds, TILE_EDGE);
         let left = page.tiles[&[0, 0]].request;
         let right = page.tiles[&[0, 1024]].request;
         assert!(page.tile_result(&mut ui, left, Ok(image.clone()), Arc::default()));
@@ -1564,7 +1628,7 @@ mod tests {
         let image = pdf.render_tile_image(0, old.size, [0, 0, 8, 4])?;
         let old_tile = VisibleTile {
             image: Some(image.clone()),
-            ..VisibleTile::new(old, 0, 0)
+            ..VisibleTile::new(old, 0, 0, tile_edge(old.size, TILE_EDGE))
         };
         let mut page = VisiblePage {
             request: old,
@@ -1574,7 +1638,7 @@ mod tests {
             next_fallback: 0,
             links: Arc::default(),
         };
-        page.update(&mut ui, new, bounds, bounds);
+        page.update(&mut ui, new, bounds, bounds, TILE_EDGE);
         assert_eq!(page.fallback.len(), 1);
         let before = page.next_fallback;
         let updates = page
@@ -1610,7 +1674,7 @@ mod tests {
             page: 0,
             size: [12_000, 7000],
         };
-        let tile = VisibleTile::new(request, 11_264, 6144);
+        let tile = VisibleTile::new(request, 11_264, 6144, tile_edge(request.size, TILE_EDGE));
         assert_eq!(tile.request.region, [11_264, 6144, 736, 856]);
     }
 
@@ -1628,6 +1692,7 @@ mod tests {
         let clipboard = copied.clone();
         let reader = connect(
             &mut ui,
+            ViewerOptions::default(),
             move |url| {
                 open.borrow_mut().push(url.to_owned());
                 Ok(())

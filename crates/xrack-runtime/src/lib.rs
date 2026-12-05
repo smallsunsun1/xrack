@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 113;
+pub const CODEGEN_ABI_VERSION: u32 = 114;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -161,6 +161,9 @@ pub use control_semantics::{
 };
 #[doc(hidden)]
 pub use delegate::{ComponentRepeater, RowContext};
+pub use diagnostics::action_trace;
+#[doc(hidden)]
+pub use diagnostics::frame_profile;
 #[doc(hidden)]
 pub use diagnostics::frame_timing::{
     FrameCadence, FrameCadenceSample, PresentationCadenceFeedback, PresentationTiming,
@@ -212,6 +215,10 @@ pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePl
 #[doc(hidden)]
 pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
+pub use input::document::{
+    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentPosition,
+    DocumentSelection, RichDocument,
+};
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
 pub use input_pattern::InputValidity;
 #[doc(hidden)]
@@ -336,10 +343,6 @@ pub use split::{
 pub use stack::{StackChange, StackEvent, StackNavigationArgument, StackNavigationMethod};
 pub use stack::{StackNavigation, StackSnapshot, StackState};
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
-pub use input::document::{
-    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentPosition,
-    DocumentSelection, RichDocument,
-};
 pub use styled_text::{
     MarkdownStream, StyledLink, StyledLinkRewriter, StyledRun, StyledText, StyledTextError,
     TextStyle,
@@ -2126,6 +2129,7 @@ pub struct Node(Rc<NodeStorage>);
 #[derive(Clone, Debug)]
 struct NodeStorage {
     data: NodeData,
+    action_source: Option<action_trace::ActionSourceRef>,
     frozen: bool,
     scene_features: OnceCell<u32>,
     stacking_order: OnceCell<f64>,
@@ -2698,6 +2702,7 @@ impl Node {
                 .unwrap_or_default(),
         };
         Self(Rc::new(NodeStorage {
+            action_source: None,
             data,
             frozen: false,
             scene_features: OnceCell::new(),
@@ -3675,6 +3680,16 @@ impl Node {
     #[doc(hidden)]
     pub fn mounted_item(&self) -> Option<&MountedItem> {
         self.mounted_item.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn set_action_source(&mut self, source: action_trace::ActionSourceRef) {
+        Rc::make_mut(&mut self.0).action_source = Some(source);
+    }
+
+    #[doc(hidden)]
+    pub fn action_source(&self) -> Option<&action_trace::ActionSourceRef> {
+        self.0.action_source.as_ref()
     }
 
     #[doc(hidden)]

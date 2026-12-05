@@ -702,21 +702,23 @@ fn present_replay(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(args.workload, Workload::CityReview) || !matches!(args.profile, Profile::Cockpit) {
         return Err("--present requires --workload city-review --profile cockpit".into());
     }
-    initialize_presentation_trace()?;
+    let profile = initialize_presentation_trace(true)?;
     let mut simulation = Simulation::load(args)?;
     simulation.reset(Workload::CityReview, false)?;
     let period = city_step_millis(&simulation.scene()?)?;
     eprintln!("pilot_step_millis={period}");
     match simulation {
-        Simulation::Aot(app) => {
-            xrack_platform_winit::run(MatchedCityReplay::new(app, |app| Some(app.get_ticks())))
-        }
-        Simulation::Interpreter(app) => {
-            xrack_platform_winit::run(MatchedCityReplay::new(app, |app| match app.get("ticks") {
+        Simulation::Aot(app) => xrack_platform_winit::run_with_frame_profile(
+            MatchedCityReplay::new(app, |app| Some(app.get_ticks())),
+            profile,
+        ),
+        Simulation::Interpreter(app) => xrack_platform_winit::run_with_frame_profile(
+            MatchedCityReplay::new(app, |app| match app.get("ticks") {
                 Ok(Value::Int(tick)) => Some(tick),
                 _ => None,
-            }))
-        }
+            }),
+            profile,
+        ),
     }?;
     Ok(())
 }

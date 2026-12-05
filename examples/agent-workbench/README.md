@@ -200,3 +200,17 @@ bazel test //examples/agent-workbench:workbench_render_test -c opt --nocache_tes
 `workbench.xr` 是主窗口入口，组装分栏、组件状态和 Rust 宿主接口。会话顶栏放在 `ui/header.xr`，对话内搜索和欢迎页放在 `ui/transcript.xr`，历史消息编辑和引用放在 `ui/message_dialogs.xr`。审阅报告、工作区关闭确认、工作树设置和终端也各有组件入口。新增模块时，把源文件加入 `BUILD.bazel` 的 `WORKBENCH_SOURCES`。
 
 入口通过 `translations "i18n/catalog.toml"` 加载 Fluent 语言包。各模块使用 `@tr("message-id")` 引用同一组词条，Bazel 会将中英语言包嵌入生成的 Rust。Rust 会话协议通过 `Status` 传递状态，`workbench-status` 词条按当前语言显示连接、回复、停止、审阅和压缩等状态。增加界面文案时，同时更新 `i18n/zh-CN.ftl` 和 `i18n/en-US.ftl`。会话正文、项目名称和外部工具输出按来源显示。
+
+
+## 导出界面截图
+
+用一个输出目录保存 PNG，通过用例名选择画面。省略用例名会导出该测试中的所有截图。在 Bazel 测试中，相对输出目录位于 `test.outputs` 下。
+
+```sh
+bazel test //examples/agent-workbench:workbench_render_test \
+  --test_arg=renders_a_workspace_with_sessions_and_a_centered_transcript \
+  --test_arg=--exact --test_env=XRACK_AGENT_SNAPSHOT_DIR=snapshots \
+  --test_env=XRACK_AGENT_SNAPSHOT_CASE=file-tabs
+```
+
+也可以选择 `history`、`attachment-preview` 或 `terminal-preview` 等用例。每张图以用例名命名。

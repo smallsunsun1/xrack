@@ -8,6 +8,7 @@
 | --- | --- |
 | 新增或修改组件、控件和可观察的 UI 行为 | [xrack-component-parity](.agents/skills/xrack-component-parity/SKILL.md) |
 | 新增或修改 `.xr` 语法、类型、内建函数与值、公开控件接口 | [xrack-language-lsp](.agents/skills/xrack-language-lsp/SKILL.md) |
+| 定位帧耗时、掉帧或做双后端性能对照 | [xrack-frame-profiler](.agents/skills/xrack-frame-profiler/SKILL.md) |
 
 - 同一个组件功能要同时覆盖解释器和 Rust AOT，复用运行时语义。用同一份 `.xr` 对照属性、事件和交互结果。预览的 AOT 回退不计入解释器验证。
 - 新增 `.xr` 语法或公开接口时，同步更新 `.xr` LSP 和受影响的 VS Code 语法高亮。类型、内建签名和名称解析规则优先由共享定义驱动。会改变控件语言接口的任务同时使用两个 skill。

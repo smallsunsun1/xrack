@@ -857,7 +857,7 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 
 `PdfMultiPageView` 提供连续滚动视口。宿主用 `PdfPageLayout` 从实际页面尺寸计算文档范围和可见页。可以用 `set-page()` 交付整页图片，或传入空图片保留纸面及指针区域，再用 `set-tile(key, x, y, width, height, bitmap)` 提交局部图像。`x`、`y`、`width` 和 `height` 是瓦片在文档中的逻辑位置和尺寸。将 `PdfDocument::render_tile_image()` 的结果传给 `bitmap`，相邻瓦片的插值会使用各自保留的邻边像素。离开视口可用 `remove-tile(key)` 移除图像。搜索结果通过 `set-highlight()` 高亮，并用 `scroll-to()` 移到命中位置。
 
-`PdfDocument::render_region_image(index, page_pixels, [x, y, width, height])` 按完整页面的目标像素尺寸计算比例，并直接栅格化指定的左上角像素区域。连续阅读示例默认按 1024 × 1024 设备像素划分瓦片，小页面保留在一张图内。原生示例接受 `XRACK_PDF_TILE_EDGE=512`、`768` 或 `1024`，可用同一份文档对照首块、整屏和回滚性能。与视口相交的瓦片优先请求，邻接边各多采样 1 个像素。页面按逻辑尺寸布局，链接和文字选区使用同一套页内坐标。缩放或设备倍率变化时，每块新瓦片就绪后替换自己覆盖的区域。其余区域继续用旧倍率的瓦片。裁下的旧瓦片片段共享原图和 GPU 纹理，渲染失败的区域继续显示可用的旧图。单页 `PdfView` 仍通过 `render_image()` 接收长边不超过 4096 像素的整页预览。
+`PdfDocument::render_region_image(index, page_pixels, [x, y, width, height])` 按完整页面的目标像素尺寸计算比例，并直接栅格化指定的左上角像素区域。连续阅读示例默认按 1024 × 1024 设备像素划分瓦片，小页面保留在一张图内。原生示例接受 `--tile-edge 512`、`--tile-edge 768` 或 `--tile-edge 1024`，可用同一份文档对照首块、整屏和回滚性能。与视口相交的瓦片优先请求，邻接边各多采样 1 个像素。页面按逻辑尺寸布局，链接和文字选区使用同一套页内坐标。缩放或设备倍率变化时，每块新瓦片就绪后替换自己覆盖的区域。其余区域继续用旧倍率的瓦片。裁下的旧瓦片片段共享原图和 GPU 纹理，渲染失败的区域继续显示可用的旧图。单页 `PdfView` 仍通过 `render_image()` 接收长边不超过 4096 像素的整页预览。
 
 后台会为视口中新出现的区域先返回一块清晰瓦片，再合并同页、同倍率且能填满矩形的相邻缺失瓦片。每组最多四块，合并区域最多 2050 × 2050 像素的面积。同批瓦片以独立采样窗口共享像素存储和 GPU 纹理。CPU 缓存按底层存储计费，同一存储上的瓦片一起淘汰。原生查看器按靠近视口中心及滚动方向的顺序请求，界面每次最多合并两批结果。PDF 瓦片离开画面后有独立的 32 MiB GPU 纹理预算，最多保留 24 个渲染帧。搜索和选字共享最多 512 页、16 MiB 的文本缓存，打开其他文档时会清空。
 
@@ -865,11 +865,11 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 
 连续两次可见请求变化相隔不到 80 ms 时，后台临时把合批上限降到两块，推迟预取，并优先交付新视口的第一块。已经开始的 Hayro 调用结束后才会检查新请求，过期结果不进入像素缓存。UI 按页归并同批结果，只对旧图做一次裁切。整批已经覆盖可见区域时直接替换。
 
-原生查看器用 `open_deferred_outline()` 先交付页尺寸，再把目录交给后台处理。第一批可见页面的渲染结果先交付，目录返回时才启用目录按钮。使用 `XRACK_PROFILE_PDF=1` 可记录 PDF 文件读取、页面解析、尺寸收集、排队、栅格化、界面提交和纹理上传调用的时间。上传日志记录 CPU 调用耗时和字节数。栅格化日志分别记录 Hayro 解释与命令生成、Vello 像素绘制和 Alpha 转换。macOS 实窗诊断可同时设置 `XRACK_PROFILE_PRESENT=1` 和 `XRACK_PROFILE_GPU_PRESENT=1`。探针在绘制后从窗口纹理拷贝一个像素，用同一帧编号异步记录 GPU 依赖完成和实际呈现。
+原生查看器用 `open_deferred_outline()` 先交付页尺寸，再把目录交给后台处理。第一批可见页面的渲染结果先交付，目录返回时才启用目录按钮。使用 `XRACK_PROFILE_PDF=1` 可记录 PDF 文件读取、页面解析、尺寸收集、排队、栅格化、界面提交和纹理上传调用的时间。上传日志记录 CPU 调用耗时和字节数。栅格化日志分别记录 Hayro 解释与命令生成、Vello 像素绘制和 Alpha 转换。macOS 实窗诊断可传入 `--profile-present --profile-gpu`。探针在绘制后从窗口纹理拷贝一个像素，用同一帧编号异步记录 GPU 依赖完成和实际呈现。
 
-原生示例默认即时提交。设置 `XRACK_PDF_FRAME_COALESCE=1` 可试用按显示节拍提交，设为 `0` 做即时提交对照。启用时，首块可见瓦片立即交付，后续已到达的瓦片在帧回调里一起更新，过期请求会在视口更新时清掉。帧回调执行时宿主已经取得当前 drawable，当前帧直接包含这些更新，动画仍在运行或回调产生待处理状态时会继续安排下一帧。
+原生示例默认即时提交。传入 `--frame-coalesce` 可试用按显示节拍提交。启用时，首块可见瓦片立即交付，后续已到达的瓦片在帧回调里一起更新，过期请求会在视口更新时清掉。帧回调执行时宿主已经取得当前 drawable，当前帧直接包含这些更新，动画仍在运行或回调产生待处理状态时会继续安排下一帧。
 
-macOS 的 Metal 窗口接受 `XRACK_METAL_FRAME_LATENCY=1` 或 `2`，可对照两张和三张 drawable。设置 `XRACK_PROFILE_GPU_PRESENT=1` 会记录取 drawable 的 CPU 耗时；再打开 `XRACK_PROFILE_PRESENT=1`，可对应同一诊断帧的 GPU 完成和实际呈现时间。
+macOS 的 Metal 窗口接受 `XRACK_METAL_FRAME_LATENCY=1` 或 `2`，可对照两张和三张 drawable。使用 PDF 示例的 `--profile-present --profile-gpu` 可对应同一诊断帧的 drawable 获取、GPU 依赖完成和实际呈现时间。
 
 查看器的目录和链接使用 `PdfSession` 交付的文档大纲与页面链接数据。`PdfDestination::Location` 保留内部链接显式指定的页内坐标和缩放，并转换旋转后的页面坐标。示例在跳转前记录阅读位置，点击「返回」恢复原滚动位置和缩放。桌面示例将 HTTP 和 HTTPS 外链交给系统默认浏览器处理。
 
@@ -1880,7 +1880,7 @@ BlendActor {
 
 帧节奏由同一个渲染器中的视口共享。`frames-per-second` 是过去一秒内成功提交的帧数，`frame-interval-micros` 是与上一提交间隔，`max-frame-interval-micros` 是过去一秒内结束的最长帧间隔。首帧已有帧数，有前一帧时 `frame-timing-valid` 为真。间隔也包含窗口闲置到下一帧之间的时间。
 
-使用 macOS Metal 的 `XRACK_PROFILE_PRESENT=1` 路径时，drawable 回调提供实际呈现时间。`presentation-frame`、`presentations-per-second`、`presentation-interval-micros` 和 `max-presentation-interval-micros` 来自最近送达的呈现反馈，可能对应较早的提交。`presentation-timing-valid` 表示有实际呈现间隔。`frame-timing-truncated` 和 `presentation-timing-truncated` 分别标记有帧落出计数容量的采样。
+使用 macOS Metal 的 `PresentationProfile::Presented` 路径时，drawable 回调提供实际呈现时间。`presentation-frame`、`presentations-per-second`、`presentation-interval-micros` 和 `max-presentation-interval-micros` 来自最近送达的呈现反馈，可能对应较早的提交。`presentation-timing-valid` 表示有实际呈现间隔。`frame-timing-truncated` 和 `presentation-timing-truncated` 分别标记有帧落出计数容量的采样。
 
 GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu-nanos`、`gpu-passes` 和 `gpu-truncated` 读取。GPU 时间只覆盖该视口被采样的通道。可在预览中选择 `RenderStatsDemo`，或用 `bazel run //examples/puzzle3d:play_texture_size -- --render-stats` 打开双视口示例。 [统计示例](../examples/puzzle3d/texture_size.xr)
 

@@ -1,4 +1,5 @@
 use async_ui::AsyncDemo;
+use clap::Parser;
 use search_completion::{
     Completion, completion, finished, property_write, property_written, request_span, started,
 };
@@ -10,9 +11,12 @@ use tokio::{
 use trace_capture::Capture;
 use tracing::Instrument;
 use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt};
-use xrack_platform_winit::{run, spawn_local};
+use xrack_platform_winit::{
+    FrameProfileOptions, PresentationProfile, run_with_frame_profile, spawn_local,
+};
 use xrack_runtime::{
     Component, WindowInspector,
+    action_trace::{self, TimingKind},
     ui_trace::{Buffer, TARGET},
 };
 
@@ -67,8 +71,13 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
         let current_request = current_request.clone();
         let background = runtime.clone();
         let search_query = query.clone();
+        let timing = action_trace::timing();
+        let worker_timing = timing.clone();
         let job = runtime.spawn(
             async move {
+                let _work = worker_timing
+                    .as_ref()
+                    .map(|timing| timing.measure(TimingKind::Background, "搜索"));
                 sleep(Duration::from_millis(350)).await;
                 tracing::debug!(target: TARGET, event = "search_background_ready");
                 (1..=12)
@@ -94,11 +103,16 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
                         finished("superseded", generation);
                         return;
                     }
+                    let write = timing
+                        .as_ref()
+                        .map(|timing| timing.measure(TimingKind::UiWrite, "搜索"));
                     property_write("loading", || ui.set_loading(false));
                     if let Some(inspector) = &update_inspector {
                         inspector.trace_update_from(request as u64);
                     }
                     if matches!(decision, Completion::QueryChanged) {
+                        drop(write);
+                        action_trace::mark_update();
                         finished("query_changed", generation);
                         return;
                     }
@@ -109,9 +123,13 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
                             });
                             property_write("results", || ui.set_results(rows));
                             property_write("result-query", || ui.set_result_query(query.clone()));
+                            drop(write);
+                            action_trace::mark_update();
                             finished("applied", generation);
                         }
                         Err(error) => {
+                            drop(write);
+                            action_trace::mark_update();
                             finished("error", generation);
                             eprintln!("could not finish search: {error}");
                             return;
@@ -119,8 +137,12 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
                     }
                 }
 
+                let worker_timing = timing.clone();
                 let detail = background.spawn(
                     async move {
+                        let _work = worker_timing
+                            .as_ref()
+                            .map(|timing| timing.measure(TimingKind::Background, "补充详情"));
                         sleep(Duration::from_millis(700)).await;
                         format!("{query} · 结果 2 已更新")
                     }
@@ -132,12 +154,19 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
                 if request == current_request.get()
                     && let Some(ui) = weak.upgrade()
                     && ui.get_result_query() == ui.get_query()
-                    && ui.model_results().set_row(1, text.clone())
                 {
+                    let write = timing
+                        .as_ref()
+                        .map(|timing| timing.measure(TimingKind::UiWrite, "补充详情"));
+                    if !ui.model_results().set_row(1, text.clone()) {
+                        return;
+                    }
                     property_written("results");
                     if ui.model_suggestions().set_row(1, text) {
                         property_written("suggestions");
                     }
+                    drop(write);
+                    action_trace::mark_update();
                     tracing::debug!(
                         target: TARGET,
                         event = "search_detail_applied",
@@ -162,10 +191,22 @@ fn setup(ui: &mut AsyncDemo, runtime: Handle, inspector: Option<WindowInspector>
     });
 }
 
+#[derive(Parser)]
+struct Args {
+    /// Print structured UI diagnostics to stderr.
+    #[arg(long)]
+    trace: bool,
+    /// Capture feedback for Metal frames that reach the screen on macOS.
+    #[arg(long)]
+    profile_present: bool,
+    /// Also capture the Metal GPU completion probe.
+    #[arg(long, requires = "profile_present")]
+    profile_gpu: bool,
+}
+
 fn main() -> ExitCode {
-    let trace = std::env::var_os("XRACK_TRACE_UI")
-        .is_some_and(|value| value == "1")
-        .then(Buffer::default);
+    let args = Args::parse();
+    let trace = args.trace.then(Buffer::default);
     if let Some(buffer) = &trace
         && let Err(error) = tracing_subscriber::registry()
             .with(
@@ -205,7 +246,18 @@ fn main() -> ExitCode {
         Some(inspector)
     });
     setup(&mut ui, runtime.handle().clone(), inspector);
-    match run(ui) {
+    let presentation = match (args.profile_present, args.profile_gpu) {
+        (_, true) => PresentationProfile::PresentedAndGpu,
+        (true, false) => PresentationProfile::Presented,
+        _ => PresentationProfile::Disabled,
+    };
+    match run_with_frame_profile(
+        ui,
+        FrameProfileOptions {
+            presentation,
+            ..Default::default()
+        },
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

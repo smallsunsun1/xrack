@@ -6,7 +6,8 @@ use replay_scene::{MatchedCityReplay, city_step_millis, initialize_presentation_
 use xrack_runtime::Component;
 
 fn main() -> Result<(), String> {
-    initialize_presentation_trace()?;
+    let profile =
+        initialize_presentation_trace(std::env::args_os().any(|arg| arg == "--profile-present"))?;
     let mut app = DrivingSimulator::new();
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
@@ -16,7 +17,7 @@ fn main() -> Result<(), String> {
             let frames = recording.prepare(&app.get_replay_assets())?;
             app.set_recording(recording::aot_frames(frames));
             app.set_selected(String::new());
-            return xrack_platform_winit::run(app);
+            return xrack_platform_winit::run_with_frame_profile(app, profile);
         }
     }
     let matched = std::env::args_os().any(|argument| argument == "--matched-city-replay");
@@ -27,8 +28,11 @@ fn main() -> Result<(), String> {
     if matched {
         let period = city_step_millis(&app.render_shared())?;
         eprintln!("pilot_step_millis={period}");
-        xrack_platform_winit::run(MatchedCityReplay::new(app, |app| Some(app.get_ticks())))
+        xrack_platform_winit::run_with_frame_profile(
+            MatchedCityReplay::new(app, |app| Some(app.get_ticks())),
+            profile,
+        )
     } else {
-        xrack_platform_winit::run(app)
+        xrack_platform_winit::run_with_frame_profile(app, profile)
     }
 }

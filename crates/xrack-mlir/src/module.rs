@@ -678,6 +678,22 @@ impl<'m> OperationRef<'m> {
         self.attribute(MEDIA_SOURCE_FILE)
     }
 
+    /// The primary authored location, including locations wrapped by MLIR rewrites.
+    pub fn source_location(self) -> Option<(&'m str, usize, usize)> {
+        // The location and filename belong to the module's context.
+        let location =
+            primary_file_location(unsafe { ffi::mlirOperationGetLocation(self.raw) }, 0)?;
+        unsafe {
+            let name =
+                ffi::mlirIdentifierStr(ffi::mlirLocationFileLineColRangeGetFilename(location));
+            Some((
+                std::str::from_utf8(bytes(name)).ok()?,
+                ffi::mlirLocationFileLineColRangeGetStartLine(location) as usize,
+                ffi::mlirLocationFileLineColRangeGetStartColumn(location) as usize,
+            ))
+        }
+    }
+
     pub fn source_file(self) -> Option<&'m str> {
         // File locations and their names are immutable and owned by the module context.
         let name = unsafe {
@@ -688,6 +704,31 @@ impl<'m> OperationRef<'m> {
             ffi::mlirIdentifierStr(ffi::mlirLocationFileLineColRangeGetFilename(location))
         };
         std::str::from_utf8(unsafe { bytes(name) }).ok()
+    }
+}
+
+fn primary_file_location(location: ffi::MlirLocation, depth: usize) -> Option<ffi::MlirLocation> {
+    if depth == 16 {
+        return None;
+    }
+    let child = |location| primary_file_location(location, depth + 1);
+    // Each getter is called only after validating the corresponding location kind.
+    unsafe {
+        if ffi::mlirLocationIsAFileLineColRange(location) {
+            Some(location)
+        } else if ffi::mlirLocationIsAName(location) {
+            child(ffi::mlirLocationNameGetChildLoc(location))
+        } else if ffi::mlirLocationIsACallSite(location) {
+            child(ffi::mlirLocationCallSiteGetCallee(location))
+                .or_else(|| child(ffi::mlirLocationCallSiteGetCaller(location)))
+        } else if ffi::mlirLocationIsAFused(location) {
+            let count = ffi::mlirLocationFusedGetNumLocations(location) as usize;
+            let mut locations = vec![location; count];
+            ffi::mlirLocationFusedGetLocations(location, locations.as_mut_ptr());
+            locations.into_iter().find_map(child)
+        } else {
+            None
+        }
     }
 }
 

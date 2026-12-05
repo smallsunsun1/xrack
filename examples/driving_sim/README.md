@@ -115,8 +115,8 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 ### macOS 原生呈现记录
 
 ```sh
-XRACK_PROFILE_PRESENT=1 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/driving_sim:driving_sim -- --city-replay
+bazel run --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //examples/driving_sim:driving_sim -- --city-replay --profile-present
 ```
 
 这条命令打开窗口并自动播放城市路口。日志里的 `frame_presented` 使用 Metal drawable 的实际呈现时间戳，适合检查按回放节拍显示的帧。离屏基准继续以 GPU 完成为计时终点。
