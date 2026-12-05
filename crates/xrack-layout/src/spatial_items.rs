@@ -72,7 +72,7 @@ pub fn input_panels<'a>(
     layout: &'a LayoutNode,
     input: &SceneInputView,
 ) -> Vec<SpatialItem<'a>> {
-    if !input.renderables.includes(true) {
+    if !input.renderables.includes_item_2d() {
         return Vec::new();
     }
     filtered_panels(view, layout, input.lod_camera(), input.models.as_ref())

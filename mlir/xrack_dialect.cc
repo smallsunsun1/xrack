@@ -50,13 +50,13 @@ void XrackDialect::initialize() {
 }
 
 bool isExpression(Operation &op) {
-  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
+  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, SurfaceAnchor3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, MeshMaterial3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
-             Vector3DFieldOp, Vector2DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
+             Vector3DFieldOp, Vector2DFieldOp, Transform3DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
              StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
              GetFieldOp, LoopParamOp, MatchEnumOp, EnumConstructOp, EnumMatchOp, EnumParameterOp, ModelFilterOp, ModelLookupOp, ModelSortByOp, SceneMeasurePathOp, KeyFieldOp, WheelFieldOp, PointerFieldOp, TouchPointFieldOp, MakeDateOp, DateFieldOp,
              DateIsValidOp, DateAddDaysOp, DateAddMonthsOp, DateWeekdayOp, DateMonthsOp, DateMonthIndexOp, DateParseIsoOp, DateIsSelectableOp,
@@ -160,6 +160,49 @@ LogicalResult TranslateOp::verify() {
 
 static bool isSceneTextureSize(llvm::StringRef name) {
   return name == "effective-texture-width" || name == "effective-texture-height";
+}
+
+static bool spatialPoseOwner(ItemKind kind) {
+  switch (kind) {
+    case ItemKind::Node3D:
+    case ItemKind::Model3D:
+    case ItemKind::Camera3D:
+    case ItemKind::Item2D:
+    case ItemKind::Light3D:
+    case ItemKind::ReflectionProbe3D:
+    case ItemKind::FogVolume3D:
+    case ItemKind::SectionPlane3D:
+    case ItemKind::Path3D:
+    case ItemKind::PathFollower3D:
+    case ItemKind::Decal3D:
+    case ItemKind::PlanarReflection3D:
+    case ItemKind::RigidBody3D:
+    case ItemKind::CharacterController3D:
+    case ItemKind::Trigger3D:
+    case ItemKind::ParticleSystem3D:
+    case ItemKind::ParticleEmitter3D:
+    case ItemKind::ParticleAffector3D:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static Type spatialPoseType(llvm::StringRef property, MLIRContext *ctx) {
+  if (property == "world-position")
+    return Point3DType::get(ctx);
+  if (property == "world-orientation")
+    return Quaternion3DType::get(ctx);
+  if (property == "world-transform")
+    return Transform3DType::get(ctx);
+  if (property == "world-pose-ready")
+    return BoolType::get(ctx);
+  if (llvm::StringSwitch<bool>(property)
+          .Cases({"world-scale", "world-basis-x", "world-basis-y", "world-basis-z",
+                  "forward", "right", "up"}, true)
+          .Default(false))
+    return Vector3DType::get(ctx);
+  return {};
 }
 
 static bool geometryProperty(llvm::StringRef name) {
@@ -370,9 +413,30 @@ LogicalResult SceneViewQueryOp::verify() {
   return success();
 }
 
+LogicalResult SpatialPoseQueryOp::verify() {
+  const auto method = getValue();
+  Type type = llvm::StringSwitch<Type>(method)
+      .Cases({"map-position-to-world", "map-position-from-world"}, Point3DType::get(getContext()))
+      .Cases({"map-vector-to-world", "map-vector-from-world", "map-direction-to-world",
+              "map-direction-from-world"}, Vector3DType::get(getContext()))
+      .Default(Type{});
+  if (!type)
+    return emitOpError("unknown spatial coordinate conversion");
+  if (getOwner().empty() || getInputs().empty() || getInputs().size() > 2 ||
+      getResult().getType() != type ||
+      llvm::any_of(getInputs().getTypes(), [&](Type operand) { return operand != type; }))
+    return emitOpError("incorrect spatial coordinate conversion signature");
+  return success();
+}
+
 LogicalResult GeometryReadOp::verify() {
   auto type = getResult().getType();
   const auto property = getValue();
+  if (auto pose = spatialPoseType(property, getContext())) {
+    if (pose == type)
+      return success();
+    return emitOpError("requires the declared 3D pose property type");
+  }
   if (isSceneTextureSize(property)) {
     if (isa<IntType>(type))
       return success();
@@ -2051,7 +2115,8 @@ LogicalResult ElementOp::verify() {
           (((name == "kind" || name == "scope" || name == "shadow-filter" ||
              name == "shadow-sampling" || name == "shadow-map-precision" || name == "bake-mode") && !isa<StringType>(type)) ||
            ((name == "intensity" || name == "range" || name == "inner-angle" ||
-             name == "outer-angle" || name == "shadow-strength" || name == "shadow-radius" ||
+             name == "outer-angle" || name == "constant-fade" || name == "linear-fade" ||
+             name == "quadratic-fade" || name == "shadow-strength" || name == "shadow-radius" ||
              name == "shadow-world-radius" || name == "shadow-bias" || name == "shadow-map-far" ||
              name == "shadow-split-1" || name == "shadow-split-2" || name == "shadow-split-3" ||
              name == "shadow-split-balance" || name == "shadow-cascade-blend") && !isa<FloatType>(type)) ||
@@ -2092,6 +2157,21 @@ LogicalResult ElementOp::verify() {
            ((name == "animation-time" || name == "animation-to-time" || name == "animation-blend") &&
             !isa<FloatType>(type))))
         return child.emitOpError("invalid Model3D geometry, instancing or animation binding type");
+      if (kind == ItemKind::Model3D &&
+          (((name == "model-blend-mode" || name == "model-blend-order" ||
+             name == "model-blend-end-node" || name == "model-blend-activation-node") &&
+            !isa<StringType>(type)) ||
+           ((name == "model-blend-activation-speed" || name == "model-blend-time" ||
+             name == "model-blend-duration" || name == "model-blend-stagger" ||
+             name == "model-blend-arrival") && !isa<FloatType>(type)) ||
+           ((name == "model-blend-offset" || name == "model-blend-scale" ||
+             name == "model-blend-velocity" || name == "model-blend-spread" ||
+             name == "model-blend-gravity" || name == "model-blend-spin" ||
+             name == "model-blend-axis") && !isa<Vector3DType>(type)) ||
+           (name == "model-blend-origin" && !isa<Point3DType>(type)) ||
+           (name == "model-blend-orientation" && !isa<Quaternion3DType>(type)) ||
+           (name == "model-blend-seed" && !isa<IntType>(type))))
+        return child.emitOpError("invalid Model3D triangle particle binding type");
       if (kind == ItemKind::Model3D &&
           ((name == "lightmap" && !isa<ImageType>(type)) ||
            ((name == "lightmap-mode" || name == "bake-role") && !isa<StringType>(type)) ||
@@ -2797,8 +2877,8 @@ LogicalResult ElementOp::verify() {
       if ((name == "pasteable" || name == "undoable") &&
           (!table || !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError() << name << " requires a boolean on a table view";
-      if (geometryProperty(name))
-        return child.emitOpError("layout geometry is read-only");
+      if (geometryProperty(name) || (spatialPoseOwner(kind) && spatialPoseType(name, getContext())))
+        return child.emitOpError("geometry properties are read-only");
       if (name == "clipboard-text") {
         auto row = dyn_cast<ElementOp>((*this)->getParentOp());
         if (!row || row.getItemKind() != ItemKind::TableRow ||
@@ -3627,8 +3707,9 @@ LogicalResult StateSetOp::verify() {
       (isScrollThumbMetric(getName()) ||
        isScrollStateMetric(element.getItemKind(), getName())))
     return emitOpError("scroll control metrics are read-only");
-  if (geometryProperty(getName()))
-    return emitOpError("layout geometry is read-only");
+  if (geometryProperty(getName()) ||
+      (spatialPoseOwner(element.getItemKind()) && spatialPoseType(getName(), getContext())))
+    return emitOpError("geometry properties are read-only");
   if (isViewCountProperty(element.getItemKind(), getName()) ||
       isSelectedIndexProperty(element.getItemKind(), getName()) ||
       ((isRowSelectionView(element.getItemKind()) ||
@@ -5229,7 +5310,36 @@ LogicalResult GeometryFunctionOp::verify() {
     output = operation == "point" ? point : vector;
   } else if (operation == "matrix-2d")
     inputs = {number, number, number, number, length, length};
-  else if (operation == "translation")
+  else if (operation == "identity-transform-3d" || operation == "basis-transform-3d" ||
+           operation == "trs-transform-3d" || operation == "compose-transform-3d" ||
+           operation == "inverse-transform-3d" || operation == "invertible-transform-3d" ||
+           operation == "determinant-transform-3d" || operation == "map-point-transform-3d" ||
+           operation == "map-vector-transform-3d" || operation == "map-normal-transform-3d" ||
+           operation == "node-transform-3d") {
+    Type affine = Transform3DType::get(getContext());
+    output = affine;
+    if (operation == "basis-transform-3d")
+      inputs = {worldPoint, worldVector, worldVector, worldVector};
+    else if (operation == "trs-transform-3d")
+      inputs = {worldPoint, Quaternion3DType::get(getContext()), worldVector};
+    else if (operation == "compose-transform-3d" || operation == "inverse-transform-3d")
+      inputs = {affine, affine};
+    else if (operation == "invertible-transform-3d" || operation == "determinant-transform-3d") {
+      inputs = {affine};
+      output = operation == "determinant-transform-3d" ? number : Type(BoolType::get(getContext()));
+    } else if (operation == "map-point-transform-3d") {
+      inputs = {affine, worldPoint};
+      output = worldPoint;
+    } else if (operation == "map-vector-transform-3d") {
+      inputs = {affine, worldVector};
+      output = worldVector;
+    } else if (operation == "map-normal-transform-3d") {
+      inputs = {affine, worldVector, worldVector};
+      output = worldVector;
+    } else if (operation == "node-transform-3d") {
+      inputs = {SceneModel3DType::get(getContext()), StringType::get(getContext()), affine};
+    }
+  } else if (operation == "translation")
     inputs = {length, length};
   else if (operation == "rotation")
     inputs = {number};
@@ -5740,6 +5850,15 @@ LogicalResult Point3DFieldOp::verify() {
   return success();
 }
 
+LogicalResult Transform3DFieldOp::verify() {
+  auto name = getValue();
+  auto type = getResult().getType();
+  if (name == "origin" ? isa<Point3DType>(type) :
+      (name == "basis-x" || name == "basis-y" || name == "basis-z") && isa<Vector3DType>(type))
+    return success();
+  return emitOpError("unknown or incorrectly typed Transform3D field");
+}
+
 LogicalResult Vector3DFieldOp::verify() {
   if (getValue() != "x" && getValue() != "y" && getValue() != "z")
     return emitOpError("expected a vector coordinate x, y or z");
@@ -6076,7 +6195,8 @@ std::optional<double> parseFloatLiteral(llvm::StringRef spelling) {
 
 std::optional<llvm::SmallVector<double, 6>>
 parseGeometryLiteral(Type type, llvm::StringRef spelling) {
-  unsigned size = isa<Transform2DType>(type) ? 6
+  unsigned size = isa<Transform3DType>(type) ? 12
+                  : isa<Transform2DType>(type) ? 6
                   : isa<Quaternion3DType>(type) ? 4
                   : isa<Point3DType, Vector3DType>(type) ? 3
                   : isa<Point2DType, Vector2DType>(type) ? 2
@@ -6128,7 +6248,7 @@ LogicalResult LiteralOp::verify() {
     valid = !spelling.getAsInteger(10, value);
   } else if (isa<FloatType, LengthType, PercentType>(type)) {
     valid = parseFloatLiteral(spelling).has_value();
-  } else if (isa<Point2DType, Vector2DType, Transform2DType, Point3DType, Vector3DType, Quaternion3DType>(type)) {
+  } else if (isa<Point2DType, Vector2DType, Transform2DType, Transform3DType, Point3DType, Vector3DType, Quaternion3DType>(type)) {
     valid = parseGeometryLiteral(type, spelling).has_value();
   } else if (isa<TextureData2DType, TextureData3DType>(type)) {
     const bool volume = isa<TextureData3DType>(type);
@@ -6487,6 +6607,8 @@ static LogicalResult verifyDirectGeometryFlow(Operation *op, const Owners &owner
     Operation *geometrySource = nullptr;
     if (auto read = dyn_cast<GeometryReadOp>(definition)) {
       geometrySource = owners.lookup(read.getOwner());
+    } else if (auto query = dyn_cast<SpatialPoseQueryOp>(definition)) {
+      geometrySource = owners.lookup(query.getOwner());
     } else if (auto query = dyn_cast<SceneViewQueryOp>(definition);
                query && query.getValue() != "render-stats") {
       geometrySource = owners.lookup(query.getOwner());
@@ -7283,9 +7405,11 @@ static LogicalResult verifyReferences(ComponentOp component,
       if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
           !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
-    } else if (auto read = dyn_cast<GeometryReadOp>(op)) {
-      auto *owner = owners.lookup(read.getOwner());
-      auto element = elementOwner(read.getOwner());
+    } else if (isa<GeometryReadOp, SpatialPoseQueryOp>(op)) {
+      auto ownerName = op->getAttrOfType<StringAttr>("owner").getValue();
+      auto value = op->getAttrOfType<StringAttr>("value").getValue();
+      auto *owner = owners.lookup(ownerName);
+      auto element = elementOwner(ownerName);
       if (auto instance = dyn_cast_or_null<InstanceOp>(owner)) {
         auto roots = components.lookup(instance.getComponent()).getBody().front().getOps<ElementOp>();
         if (llvm::hasSingleElement(roots))
@@ -7304,14 +7428,15 @@ static LogicalResult verifyReferences(ComponentOp component,
           element.getItemKind() == ItemKind::ComboPopup ||
           isNativeDialog(element.getItemKind()))
         result = op->emitOpError("layout geometry requires a statically addressed visual target");
-      else if ((read.getValue() == "available-width" ||
-                read.getValue() == "available-height") &&
+      else if ((value == "available-width" || value == "available-height") &&
                !isPane(element.getItemKind()) &&
                element.getItemKind() != ItemKind::ApplicationWindow)
         result = op->emitOpError("available size requires a Pane or ControlFrame or ApplicationWindow");
-      else if (isSceneTextureSize(read.getValue()) &&
-               element.getItemKind() != ItemKind::SceneView3D)
+      else if (isSceneTextureSize(value) && element.getItemKind() != ItemKind::SceneView3D)
         result = op->emitOpError("effective texture size requires a SceneView3D");
+      else if ((isa<SpatialPoseQueryOp>(op) || spatialPoseType(value, op->getContext())) &&
+               !spatialPoseOwner(element.getItemKind()))
+        result = op->emitOpError("world pose requires a spatial node");
     } else if (auto read = dyn_cast<ViewportReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
       if (isScrollBarExtent(read.getValue()) &&
@@ -8080,7 +8205,7 @@ static bool recordIdentifier(llvm::StringRef name) {
 static bool recordScalarType(llvm::StringRef type) {
   return llvm::StringSwitch<bool>(type)
       .Cases({"int", "float", "bool", "string", "styled-text", "length", "color", "brush",
-              "point2d", "vector2d", "transform2d", "Point2D", "Vector2D", "Transform2D",
+              "point2d", "vector2d", "transform2d", "transform3d", "Point2D", "Vector2D", "Transform2D", "Transform3D",
               "point3d", "Point3D", "vector3d", "Vector3D", "quaternion3d", "Quaternion3D", "rotationtrack3d", "RotationTrack3D", "hit3d", "Hit3D",
               "projectedpoint3d", "ProjectedPoint3D", "surfaceanchor3d", "SurfaceAnchor3D", "viewray3d", "ViewRay3D", "bounds2d", "Bounds2D", "renderstats3d", "RenderStats3D", "instance3d", "Instance3D", "instancetable3d", "InstanceTable3D", "texturedata2d", "TextureData2D", "texturedata3d", "TextureData3D", "meshasset3d", "MeshAsset3D", "meshnode3d", "MeshNode3D", "meshmaterial3d", "MeshMaterial3D", "bounds3d", "Bounds3D", "walkresult3d", "WalkResult3D",
               "physicsworld3d", "PhysicsWorld3D", "scenemodel3d", "SceneModel3D", "physicscontact3d", "PhysicsContact3D",
@@ -8876,6 +9001,7 @@ static LogicalResult verifyImportedNodeOverrides(Operation *op, llvm::StringRef 
   const Field light[] = {
       {"node", "string"}, {"enabled", "bool"}, {"intensity-multiplier", "float"},
       {"tint", "color"}, {"casts-shadow", "bool"},
+      {"constant-fade", "float"}, {"linear-fade", "float"}, {"quadratic-fade", "float"},
   };
   const auto fields = property == "imported-camera-overrides"
       ? llvm::ArrayRef<Field>(camera) : llvm::ArrayRef<Field>(light);
@@ -9143,6 +9269,7 @@ static LogicalResult verifySceneLightRecord(Operation *op, llvm::StringRef recor
        {"elevation", "float"}, {"intensity", "float"}, {"color", "color"}, {"range", "float"},
        {"inner-angle", "float"}, {"outer-angle", "float"}},
       {{"ambient-color", "color"}, {"casts-shadow", "bool"}, {"parent", "string"}, {"visible", "bool"}, {"layers", "int"},
+       {"constant-fade", "float"}, {"linear-fade", "float"}, {"quadratic-fade", "float"},
        {"shadow-filter", "string"}, {"shadow-sampling", "string"}, {"shadow-strength", "float"}, {"shadow-radius", "float"},
        {"shadow-world-radius", "float"}, {"shadow-bias", "float"}, {"shadow-map-far", "float"}, {"shadow-map-size", "int"}, {"shadow-map-precision", "string"},
        {"shadow-cascades", "int"},
@@ -9471,6 +9598,10 @@ static LogicalResult verifyCaptureAugmentInputs(BindOp captures, llvm::StringRef
        {"color-space", "string"}, {"enabled", "bool"}, {"max-anisotropy", "int"}});
 }
 
+static LogicalResult verifySceneEffectUniforms(
+    Operation *op, llvm::StringRef type, const Records &records, const EnumLayouts &enums,
+    llvm::StringRef subject = "3D effect uniforms");
+
 static LogicalResult verifySceneCaptures(BindOp captures, const Records &records,
                                           const EnumLayouts &enums) {
   auto type = captures.getInput().getType();
@@ -9482,12 +9613,18 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
            {"augment-shader", "string"}, {"augment-parameters", "vector3d"},
            {"combine-attachments", "bool"}, {"render-extensions", "[string]"},
            {"skybox", "bool"}, {"preserve-color", "bool"}, {"preserve-depth-stencil", "bool"},
+           {"discard-depth-stencil", "bool"},
+           {"multisample-count", "int"},
            {"attachment-reset-revision", "int"},
            {"render-extension-revision", "int"},
            {"depth-source", "string"}, {"depth-clear", "float"}, {"stencil-source", "string"},
            {"stencil-clear", "int"}, {"renderables", "string"}})))
     return failure();
   if (auto list = dyn_cast<RecordListType>(type)) {
+    if (auto uniforms = recordFieldType(records, enums, list.getName(), "augment-uniforms");
+        uniforms && failed(verifySceneEffectUniforms(
+            captures, *uniforms, records, enums, "3D capture augment-uniforms")))
+      return failure();
     if (auto outputs = recordFieldType(records, enums, list.getName(), "color-attachments")) {
       if (!outputs->consume_front("[") || !outputs->consume_back("]") ||
           !records.contains(*outputs) || enums.contains(*outputs))
@@ -9507,7 +9644,8 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
       if (!records.contains(*attachment) || enums.contains(*attachment))
         return captures.emitOpError("3D capture depth-stencil-attachment requires a record");
       if (failed(verifySceneRecordFields(captures, *attachment, records, enums,
-              "3D capture depth-stencil-attachment", {}, {{"depth-name", "string"}, {"stencil-name", "string"}})))
+              "3D capture depth-stencil-attachment", {},
+              {{"depth-name", "string"}, {"stencil-name", "string"}, {"format", "string"}})))
         return failure();
     }
     if (auto material = recordFieldType(records, enums, list.getName(), "override-material");
@@ -9528,6 +9666,10 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
       if (!passes->consume_front("[") || !passes->consume_back("]") ||
           !records.contains(*passes) || enums.contains(*passes))
         return captures.emitOpError("3D capture subpasses requires a record list");
+      if (auto uniforms = recordFieldType(records, enums, *passes, "augment-uniforms");
+          uniforms && failed(verifySceneEffectUniforms(
+              captures, *uniforms, records, enums, "3D capture subpass augment-uniforms")))
+        return failure();
       if (failed(verifySceneRecordFields(captures, *passes, records, enums,
               "3D capture subpasses", {},
               {{"layers", "int"}, {"renderables", "string"}, {"material-mode", "string"},
@@ -9552,17 +9694,18 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
 }
 
 static LogicalResult verifySceneEffectUniforms(Operation *op, llvm::StringRef type,
-                                               const Records &records, const EnumLayouts &enums) {
+                                               const Records &records, const EnumLayouts &enums,
+                                               llvm::StringRef subject) {
   auto schema = records.find(type);
   if (schema == records.end() || enums.contains(type))
-    return op->emitOpError("3D effect uniforms require a struct record");
+    return op->emitOpError() << subject << " require a struct record";
   for (const auto &[field, ty] : schema->second) {
     if (!llvm::StringSwitch<bool>(ty)
              .Cases({"bool", "int", "float", "length", "percent"}, true)
              .Cases({"point2d", "vector2d", "point3d", "vector3d"}, true)
              .Cases({"color", "quaternion3d", "transform2d"}, true)
              .Default(false))
-      return op->emitOpError() << "3D effect uniform " << field << " has unsupported type " << ty;
+      return op->emitOpError() << subject << " field " << field << " has unsupported type " << ty;
   }
   return success();
 }

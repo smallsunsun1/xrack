@@ -209,10 +209,11 @@ impl PanelDraws {
         &mut self,
         ctx: GpuPaintContext<'_>,
         panels: &[&Panel],
-        (depth, resolve, stencil): (
+        (depth, resolve, stencil, store): (
             &wgpu::TextureView,
             Option<&wgpu::TextureView>,
             Option<&super::StencilPass>,
+            wgpu::StoreOp,
         ),
         camera: SceneCamera,
         region: CaptureRegion,
@@ -271,9 +272,9 @@ impl PanelDraws {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                        store,
                     }),
-                    stencil_ops: stencil.and_then(|pass| pass.operations(false)),
+                    stencil_ops: stencil.and_then(|pass| pass.operations_with_store(false, store)),
                 }),
                 ..Default::default()
             },

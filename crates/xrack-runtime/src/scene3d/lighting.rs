@@ -15,6 +15,7 @@ pub struct SceneLight {
     pub source: SceneLightSource,
     pub radiance: [f32; 3],
     pub ambient: [f32; 3],
+    pub falloff: LightFalloff,
     pub casts_shadow: bool,
     pub shadow: ShadowSampling,
     pub shadow_projection: ShadowProjectionSettings,
@@ -24,6 +25,41 @@ pub struct SceneLight {
     /// Prepared scene rank of the owning node. Zero denotes a world light.
     #[doc(hidden)]
     pub node_rank: u16,
+}
+
+/// Coefficients of the punctual-light denominator in world units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightFalloff([f32; 3]);
+
+impl Default for LightFalloff {
+    fn default() -> Self {
+        Self([0.0, 0.0, 1.0])
+    }
+}
+
+impl LightFalloff {
+    pub fn with_coefficients(self, coefficients: [Option<f64>; 3]) -> Self {
+        let updated = std::array::from_fn(|axis| {
+            coefficients[axis]
+                .map(|value| value as f32)
+                .filter(|value| value.is_finite())
+                .map_or(self.0[axis], |value| value.max(0.0))
+        });
+        if updated == [0.0; 3] {
+            Self([1.0, 0.0, 0.0])
+        } else {
+            Self(updated)
+        }
+    }
+
+    pub fn coefficients(self) -> [f32; 3] {
+        self.0
+    }
+
+    pub fn denominator(self, distance: f32, distance_squared: f32) -> f32 {
+        let [constant, linear, quadratic] = self.0;
+        (constant + linear * distance + quadratic * distance_squared).max(0.0001)
+    }
 }
 
 /// Inclusive preorder interval in a prepared scene. Zero matches the whole scene.
@@ -271,6 +307,7 @@ pub struct ImportedLightOverride {
     pub intensity_multiplier: f64,
     pub tint: Color,
     pub casts_shadow: Option<bool>,
+    pub falloff: [Option<f64>; 3],
 }
 
 impl ImportedLightOverride {
@@ -293,6 +330,12 @@ impl ImportedLightOverride {
                 Some(Value::Bool(casts)) => Some(*casts),
                 _ => None,
             },
+            falloff: xrack_syntax::builtins::SCENE_LIGHT_FALLOFF_FIELDS.map(|field| {
+                match entry.field(field) {
+                    Some(Value::Float(value)) => Some(*value),
+                    _ => None,
+                }
+            }),
         }
     }
 
@@ -309,6 +352,9 @@ impl ImportedLightOverride {
         let tint = linear_color(self.tint);
         light.radiance = std::array::from_fn(|axis| light.radiance[axis] * tint[axis] * multiplier);
         light.casts_shadow = self.casts_shadow.unwrap_or(light.casts_shadow);
+        if !matches!(light.source, SceneLightSource::Directional { .. }) {
+            light.falloff = light.falloff.with_coefficients(self.falloff);
+        }
         (light.radiance != [0.0; 3] && light.radiance.into_iter().all(f32::is_finite))
             .then_some(light)
     }
@@ -325,6 +371,7 @@ pub struct SceneLightDefinition<'a> {
     pub color: Color,
     pub ambient_color: Color,
     pub range: f64,
+    pub falloff: [Option<f64>; 3],
     pub inner_angle: f64,
     pub outer_angle: f64,
     pub casts_shadow: bool,
@@ -408,6 +455,11 @@ impl SceneLightDefinition<'_> {
             source,
             radiance,
             ambient,
+            falloff: if matches!(source, SceneLightSource::Directional { .. }) {
+                LightFalloff::default()
+            } else {
+                LightFalloff::default().with_coefficients(self.falloff)
+            },
             casts_shadow: self.casts_shadow && radiance != [0.0; 3],
             shadow: ShadowSampling::prepare(
                 self.shadow_filter,
@@ -691,6 +743,7 @@ pub fn record_lights(list: &RecordList) -> Arc<SceneLightModel> {
                 _ => Color(0x000000ff),
             },
             range: number("range")?,
+            falloff: xrack_syntax::builtins::SCENE_LIGHT_FALLOFF_FIELDS.map(number),
             inner_angle: number("inner-angle")?,
             outer_angle: number("outer-angle")?,
             casts_shadow: row.field("casts-shadow") != Some(&Value::Bool(false)),
@@ -1230,6 +1283,7 @@ pub fn viewport_lighting_for_geometry(
         },
         radiance: [2.4; 3],
         ambient: [0.0; 3],
+        falloff: LightFalloff::default(),
         casts_shadow: true,
         shadow: ShadowSampling::default(),
         shadow_projection: ShadowProjectionSettings::default(),

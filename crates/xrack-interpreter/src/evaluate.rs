@@ -2906,6 +2906,16 @@ impl Instance {
             SceneTextureSize(target, axis) => {
                 self.geometry_value(target, |handle| handle.scene_texture_size(*axis).into())
             }
+            SpatialPoseRead(target, property) => self
+                .geometry_value(target, |handle| handle.spatial_pose().read(property))?
+                .ok_or_else(|| Error::Invalid(format!("unknown spatial pose property {property}"))),
+            SpatialPoseQuery(target, method, inputs) => {
+                let inputs = self.arguments(inputs, args)?;
+                self.geometry_value(target, |handle| handle.spatial_pose().map(method, &inputs))?
+                    .ok_or_else(|| {
+                        Error::Invalid(format!("incorrect spatial coordinate conversion {method}"))
+                    })
+            }
             SceneViewQuery(target, method, inputs) => {
                 self.scene_view_query(target, method, &self.arguments(inputs, args)?)
             }
@@ -8304,6 +8314,7 @@ impl ValueType {
                 | (Self::SceneModel3D, Value::SceneObjects(_))
                 | (Self::Vector2D, Value::Vector2D(_))
                 | (Self::Transform2D, Value::Transform2D(_))
+                | (Self::Transform3D, Value::Transform3D(_))
                 | (Self::LayoutAlignment, Value::LayoutAlignment(_))
                 | (Self::Orientation, Value::Orientation(_))
                 | (Self::ScrollSnapMode, Value::ScrollSnapMode(_))
@@ -9225,7 +9236,7 @@ fn geometry_function(
     inputs: &[Value],
     program: &Program,
 ) -> Result<Value> {
-    use xrack_runtime::{Point2D, Quaternion3D, Transform2D, Vector2D, scene3d};
+    use xrack_runtime::{Point2D, Quaternion3D, Transform2D, Transform3D, Vector2D, scene3d};
     use xrack_syntax::builtins::GeometryFunction::*;
     let look_up = |tail: &[Value]| match tail {
         [] => Ok(xrack_runtime::Vector3D::new(0.0, 1.0, 0.0)),
@@ -9824,6 +9835,49 @@ fn geometry_function(
         }
         (Point, [Value::Length(x), Value::Length(y)]) => Point2D::new(*x, *y).into(),
         (Vector, [Value::Length(x), Value::Length(y)]) => Vector2D::new(*x, *y).into(),
+        (IdentityTransform3D, []) => Transform3D::IDENTITY.into(),
+        (
+            BasisTransform3D,
+            [
+                Value::Point3D(origin),
+                Value::Vector3D(x),
+                Value::Vector3D(y),
+                Value::Vector3D(z),
+            ],
+        ) => Transform3D::from_basis(*origin, *x, *y, *z).into(),
+        (
+            TrsTransform3D,
+            [
+                Value::Point3D(position),
+                Value::Quaternion3D(orientation),
+                Value::Vector3D(scale),
+            ],
+        ) => Transform3D::from_trs(*position, *orientation, *scale).into(),
+        (ComposeTransform3D, [Value::Transform3D(a), Value::Transform3D(b)]) => a.then(**b).into(),
+        (InverseTransform3D, [Value::Transform3D(transform), Value::Transform3D(fallback)]) => {
+            transform
+                .inverse()
+                .map(Value::from)
+                .unwrap_or_else(|| Value::Transform3D(fallback.clone()))
+        }
+        (InvertibleTransform3D, [Value::Transform3D(transform)]) => {
+            transform.is_invertible().into()
+        }
+        (DeterminantTransform3D, [Value::Transform3D(transform)]) => transform.determinant().into(),
+        (MapPointTransform3D, [Value::Transform3D(transform), Value::Point3D(point)]) => {
+            transform.map_point(*point).into()
+        }
+        (MapVectorTransform3D, [Value::Transform3D(transform), Value::Vector3D(vector)]) => {
+            transform.map_vector(*vector).into()
+        }
+        (
+            MapNormalTransform3D,
+            [
+                Value::Transform3D(transform),
+                Value::Vector3D(normal),
+                Value::Vector3D(fallback),
+            ],
+        ) => transform.map_normal(*normal).unwrap_or(*fallback).into(),
         (Identity, []) => Transform2D::IDENTITY.into(),
         (Translation, [Value::Length(x), Value::Length(y)]) => {
             Transform2D::translation(*x, *y).into()
@@ -10571,6 +10625,12 @@ fn geometry_function(
                 .node_orientation(node)
                 .unwrap_or(*fallback)
                 .into()
+        }
+        (NodeTransform3D, [model, Value::String(node), Value::Transform3D(fallback)]) => {
+            query_model(model, false)?
+                .node_transform(node)
+                .map(Value::from)
+                .unwrap_or_else(|| Value::Transform3D(fallback.clone()))
         }
         (NodeScale3D, [model, Value::String(node), Value::Vector3D(fallback)]) => {
             query_model(model, false)?

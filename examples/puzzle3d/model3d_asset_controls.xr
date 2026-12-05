@@ -5,6 +5,7 @@ struct LensEdit {
 
 struct LampEdit {
     node: string, enabled: bool, intensity-multiplier: float, tint: color, casts-shadow: bool,
+    linear-fade: float,
 }
 
 component ImportedAssets inherits SceneView3D {
@@ -13,6 +14,7 @@ component ImportedAssets inherits SceneView3D {
     in property <bool> camera-enabled: true;
     in property <bool> reverse-depth: false;
     in property <float> lamp-strength: 1;
+    in property <float> lamp-linear-fade: 0;
     in property <bool> lamp-enabled: true;
 
     model-asset := Model3D {
@@ -31,6 +33,7 @@ component ImportedAssets inherits SceneView3D {
         imported-light-overrides <- [LampEdit {
             node: "Moving light", enabled: root.lamp-enabled,
             intensity-multiplier: root.lamp-strength, tint: #ffd4ae, casts-shadow: false,
+            linear-fade: root.lamp-linear-fade,
         }];
     }
 }
@@ -44,6 +47,7 @@ export component Model3DAssetControls inherits Window {
     in-out property <bool> camera-enabled: true;
     in-out property <bool> reverse-depth: false;
     in-out property <float> lamp-strength: 1;
+    in-out property <float> lamp-linear-fade: 0;
     in-out property <bool> lamp-enabled: true;
     out property <string> shell-hit <- view.pick(Point2D.new(183px, 162px));
     out property <string> active-camera <- view.active-camera();
@@ -54,6 +58,7 @@ export component Model3DAssetControls inherits Window {
             variant <- root.variant; fov <- root.fov;
             camera-enabled <- root.camera-enabled; reverse-depth <- root.reverse-depth;
             lamp-strength <- root.lamp-strength; lamp-enabled <- root.lamp-enabled;
+            lamp-linear-fade <- root.lamp-linear-fade;
         }
     }
     view := SceneView3D {

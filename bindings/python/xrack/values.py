@@ -95,6 +95,7 @@ from ._native import (
     TouchPoint,
     TouchPoints,
     Transform2D,
+    Transform3D,
     Vector2D,
     Vector3D,
     Quaternion3D,
@@ -195,6 +196,7 @@ __all__ = [
     "TouchPoint",
     "TouchPoints",
     "Transform2D",
+    "Transform3D",
     "Vector2D",
     "Vector3D",
     "Quaternion3D",
@@ -302,6 +304,7 @@ Value: TypeAlias = (
     | TouchPoint
     | TouchPoints
     | Transform2D
+    | Transform3D
     | Vector2D
     | Vector3D
     | Quaternion3D

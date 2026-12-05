@@ -94,7 +94,7 @@ impl CompactPipelineKey {
             vertex_colors: surface.vertex_colors && !surface.all_white_colors,
             selection_highlight: output.selection_highlight,
             encode_srgb: output.encode_srgb,
-            stenciled: output.stenciled,
+            stenciled: output.stenciled(),
             reverse_depth: output.reverse_depth,
             reverse_winding: output.reverse_winding,
         })

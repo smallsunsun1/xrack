@@ -7,6 +7,8 @@ struct Light {
     // Cone scale, cone offset, and fully baked light flag.
     cone: vec3<f32>,
     scope: u32,
+    // Constant, linear and quadratic coefficients in scene units.
+    falloff: vec4<f32>,
 }
 
 struct ScopedAmbient {
@@ -64,6 +66,8 @@ fn incident_light(light: Light, world: vec3<f32>) -> IncidentLight {
         }
         fade *= cone * cone;
     }
-    let attenuation = fade / max(distance_squared, 0.0001);
+    let denominator = light.falloff.x + light.falloff.y * sqrt(distance_squared)
+        + light.falloff.z * distance_squared;
+    let attenuation = fade / max(denominator, 0.0001);
     return IncidentLight(axis, min(light.radiance.xyz * attenuation, vec3<f32>(1000000.0)), attenuation);
 }

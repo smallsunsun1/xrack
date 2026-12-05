@@ -1510,6 +1510,7 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 可以在 `SceneView3D` 内嵌套 `Node3D`、`Model3D`、`Camera3D`、`Light3D`、`ReflectionProbe3D` 和 `Item2D`。子节点使用父节点的局部坐标系。公共变换是 `position: point3d`、`orientation: quaternion3d`、`scale: vector3d` 和 `pivot: point3d`，默认使用原点和单位变换。给节点声明 ID 后可用它选相机或识别拾取结果。嵌套节点使用父子路径，例如 `rig/eye`。视口已有的 `model` 仍可提供额外的记录或场景对象。
 
 - `Node3D` 提供分组和局部变换。父节点不可见时，整个分支隐藏。
+- 通过声明式节点或空间组件实例的 ID 直接读取 `world-position: point3d`、`world-orientation: quaternion3d`、`world-scale: vector3d`，例如 `target.world-position`。这些属性来自所属视口准备好的场景，使用同一份层级变换、枢轴和物理位姿。视口完成准备后 `world-pose-ready: bool` 为真。 [节点世界位姿示例](../examples/puzzle3d/node_world_pose.xr)
 - `Node3D.scene-model` 和 `Model3D.scene-model` 接收 `scenemodel3d`。可以在节点上直接绑定 `Loader3D.scene-model` 或 `Repeater3D.scene-model`。挂载内容继承节点的局部坐标、动画挂点和已解析的物理位姿，随父节点的可见状态装卸。模型自己的几何和已有子节点可同时绘制。重复绑定同一场景时各节点有独立的挂接身份。挂接几何继承父分支的 LOD 显隐和渐变，拾取和附属灯光等非渐变对象按主导分支选择。预览树按当前视口的相机标记活动分支。 [声明式挂接示例](../examples/puzzle3d/node_scene_attachment.xr)
 - `Model3D` 用 `mesh: string` 绑定图元或 `@mesh-url`，也可绑定 `mesh-asset: meshasset3d`。支持 `color`、`pickable`、`casts-shadow` 和 `receives-shadow`。
 - `Model3D.material` 接收现有 PBR 材质记录，`material-slots` 可按网格材质槽覆盖，例如 `default-slot` 或带 `slot: string` 的材质记录。
@@ -1561,7 +1562,7 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 
 `Item2D` 的内容由 XRack 的 wgpu 渲染器绘制到纹理，再作为空间平面参与 3D 场景合成。平面使用场景深度进行遮挡，透明部分参与视口的透明合成。主视口和 VS Code 预览使用同一条绘制路径。
 
-具名颜色捕获的 `renderables: "all"` 和 `"transparent"` 阶段会按图层和模型名称筛选 `Item2D`，沿用捕获相机、裁剪与场景深度。面板先进入颜色目标，再执行捕获的后处理和 mip 生成。也可通过 `capture:` 名称把结果用于其他视口和图像。动态反射探针按自身图层采样面板，同一次逐面捕获共享任务开始时的 UI 快照。布局、颜色或文字更新会按配置的刷新策略进入后续捕获。示例的模式按钮可切换直接绘制、具名捕获、反射和发布后的捕获。
+具名颜色捕获的 `renderables: "all"`、`"transparent"` 和 `"item2d"` 阶段会按图层和模型名称筛选 `Item2D`，沿用捕获相机、裁剪与场景深度。面板先进入颜色目标，再执行捕获的后处理和 mip 生成。也可通过 `capture:` 名称把结果用于其他视口和图像。动态反射探针按自身图层采样面板，同一次逐面捕获共享任务开始时的 UI 快照。布局、颜色或文字更新会按配置的刷新策略进入后续捕获。示例的模式按钮可切换直接绘制、具名捕获、反射和发布后的捕获。
 
 视口有透明或透射网格时，面板使用与具名捕获、反射探针相同的场景合成。面板的实心像素参与深度测试，前方玻璃在其上合成，后方玻璃受实心像素遮挡。鼠标命中按面板距离分发，透明和透射材质让点击继续到面板。
 
@@ -3360,7 +3361,7 @@ export component CameraFeedView inherits SceneView3D {
 }
 ```
 
-捕获以单采样渲染线性 HDR 颜色，采用所选相机下的材质、光照和透明合成。后处理通过 `scene_buffer_color`、`scene_buffer_size` 和 `scene_has_buffer` 读取画面。禁用的捕获、缺失的名称或找不到的相机返回缺失输入。仅活跃通道引用的画面发出绘制，相同相机、图层、尺寸和背景的画面共用纹理。捕获输入稳定时，改变后处理参数可以复用上一帧的画面。 [多相机示例](../examples/puzzle3d/scene_capture.xr)
+捕获默认以单采样渲染线性 HDR 颜色，采用所选相机下的材质、光照和透明合成。后处理通过 `scene_buffer_color`、`scene_buffer_size` 和 `scene_has_buffer` 读取画面。禁用的捕获、缺失的名称或找不到的相机返回缺失输入。仅活跃通道引用的画面发出绘制，相同相机、图层、尺寸和背景的画面共用纹理。捕获输入稳定时，改变后处理参数可以复用上一帧的画面。 [多相机示例](../examples/puzzle3d/scene_capture.xr)
 
 同一个捕获可供材质与后处理读取。材质在 `shader-textures` 的记录里设置 `capture`，WGSL 用 `material_has_texture`、`material_texture_size` 和 `material_texture` 查询和采样。运行时按参与图层、所选 LOD 和可用纹理槽位解析材质依赖，先渲染生产方，再渲染依赖它的捕获。配置相同的别名共享一张纹理。捕获内容更新时可以保留分配和材质绑定，读取它的下游捕获按内容版本失效。依赖环内的输入按缺失纹理处理，包括捕获自己的别名。场景反射探针也可以读取这些纹理。 [材质与后处理共享示例](../examples/puzzle3d/capture_material.xr)
 
@@ -3369,12 +3370,12 @@ export component CameraFeedView inherits SceneView3D {
 | 附件 | 数据 |
 | --- | --- |
 | `color` | 线性 HDR 颜色和 alpha。 |
-| `depth` | `R32Float` 的 R 通道保存相机原始深度，近端为 0，远端和背景为 1。使用最近邻取样。 |
+| `depth` | `R32Float` 的 R 通道保存相机设备深度。普通深度从近端 0 到远端 1，反向深度从近端 1 到远端 0。使用最近邻取样。 |
 | `normal-roughness` | `RGBA16Float` 的 RGB 保存带符号的世界空间法线，A 保存材质粗糙度。背景为零向量，数据使用直通编码。 |
 | `base-color-metalness` | `RGBA16Float` 的 RGB 保存直通的线性基础色，A 保存金属度。 |
 | `emissive-occlusion` | `RGBA16Float` 的 RGB 保存线性 HDR 发光，A 保存材质遮蔽系数。无材质遮蔽贴图时表面的 A 为 1。 |
 
-同一相机、图层和尺寸的几何附件在一遍绘制里输出，按实际读取分配纹理。光照后的 `color` 由单独阶段生成。几何阶段遵守 Alpha 裁切，采集最近的写深度不透明表面，应用网格形变、纹理通道和 `scene_material` 修改。利用几何附件实现延迟光照时，只移动后处理的光源不会使几何捕获失效。材质在读取其他捕获附件时也参与依赖排序。 [深度与法线示例](../examples/puzzle3d/capture_attachments.xr) · [自定义延迟光照](../examples/puzzle3d/capture_material_channels.xr)
+同一相机、图层和尺寸的单采样几何附件可在一遍绘制里输出，按实际读取分配纹理。光照后的 `color` 由单独阶段生成。几何阶段遵守 Alpha 裁切，采集最近的写深度不透明表面，应用网格形变、纹理通道和 `scene_material` 修改。利用几何附件实现延迟光照时，只移动后处理的光源不会使几何捕获失效。材质在读取其他捕获附件时也参与依赖排序。 [深度与法线示例](../examples/puzzle3d/capture_attachments.xr) · [自定义延迟光照](../examples/puzzle3d/capture_material_channels.xr)
 
 从 `depth` 附件重建世界坐标时，后处理可调用 `scene_buffer_world_position(index, uv)`，材质片元函数可调用 `material_texture_world_position(index, uv)`。两者都返回 `XrCapturePosition` 的 `position: vec3<f32>` 与 `valid: bool`。引擎用该深度附件的相机矩阵和所采像素的中心执行反投影，支持正交和透视，包括偏轴视锥。远端背景、缺失输入、无反矩阵的相机和其他附件类型会返回无效位置。只有调用链使用重建函数时才为程序绑定相机矩阵。相同投影表可在材质和后处理之间复用。 [双相机反投影示例](../examples/puzzle3d/capture_positions.xr)
 
@@ -3450,9 +3451,13 @@ SceneView3D {
 
 捕获记录可以用 `preserve-color: bool` 保留上次绘制的颜色及材质附件，用 `preserve-depth-stencil: bool` 保留测试用深度、模板和已输出的深度图。两项默认关闭。启用后，第一次绘制仍清除目标，下一次有变化时会在已有内容上绘制。后处理从保留的原始颜色重新计算输出。每个捕获名独立保留，静止场景继续复用输出。改变 `attachment-reset-revision: int` 会在下一次捕获时清除保留内容。尺寸、投影、附件配置变化或缓存回收也会清除。显式声明的颜色、深度或模板输入仍按捕获通道的规则应用。打开示例，切换「留颜色」后点「移动」可观察累积绘制，再点「清历史」初始化附件。 [跨帧捕获示例](../examples/puzzle3d/capture_subpasses.xr)
 
+设置 `discard-depth-stencil: true` 可在捕获的最后一次深度模板测试后放弃写回临时硬件附件。前面的子通道仍可读写同一缓冲，已发布的深度数据继续可读。跨帧保留、对外发布或借用的模板，以及需要原生扩展继续访问深度的捕获，沿用存储策略。静止帧仍可复用已有颜色输出。 [临时深度与模板示例](../examples/puzzle3d/capture_input.xr)
+
 与 `combine-attachments: true` 一起使用时，兼容的不透明阶段在一次绘制中写出颜色和几何附件。父级可以用 `renderables: "none"` 只初始化目标。明确设置 `depth-write: false` 且只读模板的子通道仍可使用同一个深度和模板缓冲来绘制颜色，几何附件保留前面阶段写出的值。如果纯颜色子通道可能修改模板、附件依赖互相冲突或设备预算不足，系统会分别执行颜色和几何捕获。示例的 **合并／分开** 按钮同时启用下游深度读取，可在 3D Stats 中观察捕获次数。 [逐附件混合示例](../examples/puzzle3d/capture_attachment_blends.xr)
 
 捕获记录可用 `skybox: bool` 控制这个通道的天空背景，省略时继承视口的 `environment-skybox`。设置 `skybox: true` 和 `renderables: "none"` 可单独输出天空，用作下游颜色输入。天空使用视口的独立天空盒来源和方向，可沿用环境贴图。开启天空背景时，颜色与几何输出分别执行。 [天空盒示例](../examples/puzzle3d/skybox.xr)
+
+捕获或子通道可以使用 `renderables: "skybox"` 主动绘制天空盒。把它放在不透明阶段之后时，天空默认只填充深度仍等于捕获清除值的像素。它应用当前捕获的裁剪和阶段的模板测试，并保留深度与模板内容。显式天空阶段使用与普通天空盒相同的来源。子通道含有已启用的天空阶段时，父级省略 `skybox` 会让天空只在指定阶段绘制。 [指定天空绘制顺序的示例](../examples/puzzle3d/capture_input.xr)
 
 **用 WGSL 处理命名捕获**
 
@@ -3494,6 +3499,8 @@ SceneView3D {
 **过滤捕获阶段的几何**
 
 捕获记录可用 `renderables: string` 与 `layers` 一起选择要绘制的内容。默认 `"all"` 绘制全部类型。`"opaque"` 选择不透明和 Alpha 裁切材质。`"transparent"` 选择混合材质、广告牌粒子和淡入淡出的模型粒子。`"none"` 保留背景和上游输入，用作纯合成阶段。
+
+`"all-3d"` 选择三维模型和粒子，`"transparent-3d"` 选择其中的透明绘制。用 `"item2d"` 可以单独绘制该阶段选中的面板。例如先由父捕获绘制 `"all-3d"`，再由子通道按共享的深度、模板和裁剪绘制 `"item2d"`。独立的 `"item2d"` 捕获还可用作 `input-capture`。在视口启用 `texture-input`，并在面板启用 `controller-input` 后，可以用 `hit-item` 查询该面板。 [独立面板通道示例](../examples/puzzle3d/capture_input.xr)
 
 过滤发生在材质子网格级别，同一个 glTF 模型可以分到不同阶段。被排除的材质不会触发它引用的命名捕获。深度、法线等几何附件取不透明与裁切表面。使用默认清除值时，设置 `"transparent"` 或 `"none"` 的捕获提供颜色附件。自定义深度清除值还可生成常量深度。
 
@@ -3588,6 +3595,10 @@ SceneView3D {
 
 捕获记录的 `mipmaps: bool` 为颜色附件分配完整的 mip 链，默认关闭。源画面重新绘制时，GPU 将相邻层按线性颜色和预乘 alpha 逐级平均。颜色输出和 mip 层共用同一张纹理，多个消费者及静止帧共享已生成的结果。深度和其他数据附件在第 0 层读取。
 
+捕获的 `multisample-count: int` 可请求 2、4 或 8 个样本，默认 1。各子通道使用设备和附件共同支持的采样数，共享深度和颜色样本。捕获内的天空、`Item2D` 和透明着色会参与解析，后处理、mip 链和采样方读取单样本颜色。使用原生扩展，或同时发布模板并跨帧保留硬件深度的捕获采用单样本。用 `Renderer::scene_draw_stats().last_capture_sample_count` 查看最近颜色捕获的实际样本数。 [捕获抗锯齿示例](../examples/puzzle3d/capture_input.xr)
+
+多采样几何捕获记录各样本的深度、法线和材质数据。解析时为每个像素选出最近的已覆盖样本，从同一个样本读取各几何附件。反向深度选择较大的值。只请求法线或材质数据时，内部深度参与样本选择。输出仍为单样本纹理，`depth` 使用 `R32Float`，反投影以纹理像素中心计算。全部样本为空时保留编码的清除值。跨帧保留深度也会保留对应样本的几何数据。设备格式支持和附件预算决定实际样本数，可用 `last_capture_depth_sample_count` 查看深度输出的样本数。 [多采样几何附件示例](../examples/puzzle3d/capture_sampled_depth.xr)
+
 效果、材质和捕获扩展分别调用 `scene_buffer_color_lod(index, uv, lod)`、`material_texture_lod(index, uv, lod)` 和 `capture_augment_texture_lod(index, uv, lod)` 显式选择层级。输入记录里的 `mip-filter: "linear"` 在相邻 mip 层之间插值，`"nearest"` 使用最近一层。普通采样沿用第 0 层。文件纹理输入也可通过 `mip-filter` 请求 mip 链。
 
 同一组输入提供 `scene_buffer_color_grad(index, uv, dx, dy)`、`material_texture_grad(index, uv, dx, dy)` 和 `capture_augment_texture_grad(index, uv, dx, dy)`。它们用 UV 每像素的变化率选择 mip 层。全屏效果可用 `scene_uv_dx()`、`scene_uv_dy()`，材质与捕获扩展可用 `input.uv0_dx`、`input.uv0_dy`、`input.uv1_dx` 和 `input.uv1_dy`。使用变换后的 UV 时，可以把同一线性变换应用到梯度上。材质梯度在裁切前计算，编译器在着色器引用相应字段时启用这组计算。
@@ -3601,6 +3612,8 @@ SceneView3D {
 在捕获记录中声明 `combine-attachments: bool`，并设置 `combine-attachments: true` 和 `renderables: "opaque"`，可以让同一个捕获在一次几何绘制中写出着色颜色、材质数据和深度。颜色仍可作为 `scene-color-capture`，其余附件通过效果或材质的捕获输入读取。只分配有消费者请求的附件。
 
 合并后的附件共享几何覆盖和缓存刷新。颜色写入采用捕获的混合状态，材质数据保留原有编码。调度器会先完成着色器用到的上游捕获，再执行联合绘制。导入的 `color-source` 写到颜色附件，使用相同初始模板的附件共享模板测试。存在传递依赖的结果会分开绘制，避免合并后产生循环。
+
+启用 `multisample-count` 后，兼容的不透明捕获可在同一次绘制中写出颜色、深度、法线和材质数据。GPU 按覆盖率解析颜色，从同一个最近样本解析合并后的各几何附件。合并要求相同的实际样本数和足够的附件预算。示例通过 **Merge** 或 **Split** 切换路径，蓝色用于标出任一几何附件与深度不一致的像素。 [多采样颜色与几何示例](../examples/puzzle3d/capture_sampled_depth.xr)
 
 设备会按附件格式核对每样本的总字节数，超出限制时自动使用独立阶段。合并的通道必须解析到相同的深度源，并且依赖顺序允许合并。材质覆盖、独立背景绘制和透射预处理继续遵循各自的绘制规则。
 
@@ -3632,6 +3645,8 @@ fn scene_material_data(input: XrMaterialInput, surface: XrMaterialSurface) -> ve
 
 捕获记录的 `augment-parameters: vector3d` 将三个可绑定的值传给 WGSL 的 `capture_augment_parameters()`，默认零向量。它使用当前捕获的 uniform，模型自己的参数仍通过 `input.parameters` 读取。改变捕获参数时复用现有管线和附件。使用相同着色器但参数不同的捕获分别生成数据，参数和其他输入都相同时可共享捕获。 [捕获扩展示例](../examples/puzzle3d/capture_augment.xr)
 
+`augment-uniforms` 可绑定一个具名记录。WGSL 声明 `struct CaptureAugmentUniforms` 并用 `capture_augment_uniforms()` 读取。WGSL 成员中的下划线对应 .xr 的连字符。支持布尔、整数、标量、向量、颜色、四元数和二维变换，颜色传入场景线性的直通 RGBA，布局上限为 4096 字节。缺失成员默认取零。采用 `material-mode: "inherit"` 的子通道沿用父级的着色器和值，并用自己的记录逐项覆盖。采用自己的增补着色器时使用当前阶段的记录。修改值只更新 uniform 所在的 GPU 缓冲，继续使用已有管线。 [具名参数示例](../examples/puzzle3d/capture_named_uniforms.xr)
+
 捕获及 `subpasses` 可用 `shader-constants: [record]` 为 WGSL `override` 提供编译期值。记录含 `name: string`、可选 `value` 和 `enabled: bool`。`value` 可用 `bool`、`int` 或 `float`，省略时取 `1`。数值按声明的 WGSL 类型转换，布尔值对应 `0` 或 `1`。每个列表读取前 32 条记录，同名取最后一个启用的有效值。子通道继承父通道的常量并可逐项覆盖。模型材质和增补着色器分别按自己声明的名字接收常量，其余 `override` 沿用 WGSL 声明的默认值。相同的有效常量值可复用已编译的管线。运行 `bazel run //examples/puzzle3d:play_capture_data_outputs -- --constants` 可比较两个通道的着色和顶点位移。 [编译参数示例](../examples/puzzle3d/capture_data_outputs.xr)
 
 设子通道的 `material-mode` 为 `"augment"` 后，`augment-shader: string`、`augment-parameters: vector3d` 与 `augment-textures: [record]` 沿用捕获记录的类型和 WGSL 接口。子通道读取自己配置的采样输入，并按设备和材质的采样器预算分配槽位。使用同一附件的子通道按绘制顺序写入各自覆盖的像素。着色器为空时由原材质输出数据。运行 `bazel run //examples/puzzle3d:play_augment_texture_inputs -- --subpasses`，打开 **Data** 可比较两个独立着色器的输出。 [子通道扩展示例](../examples/puzzle3d/augment_texture_inputs.xr)
@@ -3643,6 +3658,8 @@ fn scene_material_data(input: XrMaterialInput, surface: XrMaterialSurface) -> ve
 仅有颜色消费者时，渲染器跳过数据钩子与数据附件。符合 `combine-attachments` 条件且设备容量足够时，颜色和自定义数据会一起写入；其余请求使用单独的数据捕获。运行 `bazel run //examples/puzzle3d:play_capture_composite`，开启 **Offscreen**，再点 **MRT** 和 **Data** 查看效果。
 
 **初始化捕获深度**
+
+`depth-stencil-attachment.format` 选择捕获用的硬件深度格式。可用 `"auto"`、`"depth16"`、`"depth24"`、`"depth32"` 和 `"depth24-stencil8"`。默认 `"auto"` 用 32 位浮点深度。启用模板测试或导入、导出模板时，捕获采用带 8 位模板的组合格式。切换格式会重建相应硬件附件并按实际格式复用已编译的管线。对外采样的深度附件沿用 32 位浮点输出和原有的世界坐标重建规则。 [深度格式示例](../examples/puzzle3d/capture_input.xr)
 
 捕获记录可用 `depth-clear: float` 设置初始深度，默认 1，取值限制在 0 到 1。这个字段与 `pipeline-state.depth-compare` 使用近 0、远 1 的逻辑约定，渲染时映射到相机实际使用的深度方向。例如，把初始深度设为 0，再使用 `pipeline-state.depth-compare: "greater"`，更远的片元就能通过本阶段的深度测试。需要给后续捕获提供统一阈值时，可以创建一个 `renderables: "none"` 且自定义清除值的捕获，再通过 `depth-source` 导入它的深度。导入仍按相机投影和阶段深度合成规则处理。
 
@@ -3662,7 +3679,7 @@ fn scene_material_data(input: XrMaterialInput, surface: XrMaterialSurface) -> ve
 | `compare: string` | 模板比较函数，接受与深度比较相同的比较名称，默认 `always`。 |
 | `fail: string`、`depth-fail: string`、`pass: string` | 模板测试失败、深度测试失败、两项测试均通过时执行的操作，默认 `keep`。也可用 `zero`、`replace`、`invert`、`increment-clamp`、`decrement-clamp`、`increment-wrap`、`decrement-wrap`。 |
 
-例如，一个写入遮罩的捕获可用 `color-write: false`、`pass: "replace"` 和 `reference: 1`，后续读遮罩的捕获可用 `compare: "equal"`、`reference: 1` 和 `write-mask: 0`。只读且无需导出模板的通道重绘时，直接把源附件用作模板测试。写入或导出模板的通道在 GPU 上复制模板字节，以保留源遮罩供其他通道继续使用。`scene_capture_stencil_reuses` 和 `scene_capture_stencil_copies` 可分别查看两种工作量。 [跨视口模板用例](../tests/published_capture.xr)
+例如，一个写入遮罩的捕获可用 `color-write: false`、`pass: "replace"` 和 `reference: 1`，后续读遮罩的捕获可用 `compare: "equal"`、`reference: 1` 和 `write-mask: 0`。只读、采样数匹配且源深度可重用时，消费者直接借用源模板。写入或导出模板时，GPU 复制模板以保留源遮罩。采样数相同会逐样本传递，采样数不同时把源的第 0 个样本扩展到目标样本。设备缺少逐样本着色能力时，交换模板的捕获沿用单样本路径。`scene_capture_stencil_reuses`、`scene_capture_stencil_copies` 和 `scene_capture_stencil_gpu_copies` 可分别查看借用、复制以及其中的 GPU 样本复制次数。 [多样本模板示例](../examples/puzzle3d/capture_input.xr) · [跨视口模板用例](../tests/published_capture.xr)
 
 **查看捕获线框**
 
@@ -3815,6 +3832,34 @@ glTF 相机可通过场景行 ID 加选择器引用，例如 `camera: "rig/Hero"
 
 查询使用声明的场景行变换，隐藏的节点仍可作为挂点。缺失或重名的节点、无效父级链和非有限坐标返回指定的 `fallback`。可以把挂点的位置和发射方向转换到世界空间后传给 `Scene3D.ray-hit`。 [节点坐标示例](../examples/puzzle3d/node_mapping.xr)
 
+声明式节点的 `forward`、`right`、`up` 分别把局部 −Z、+X、+Y 轴按世界朝向旋转，输出单位向量。需要完整仿射变换时读取 `world-basis-x/y/z`，它们保留缩放、镜像和剪切。把局部点的三个坐标分别乘入对应基向量，再加上 `world-position`，就能得到该点的世界位置。`world-scale` 是三个基向量的长度。
+
+这些属性是只读的。节点的 `world-transform: transform3d` 将同一个世界原点与三列仿射基保存为一个值。节点或所属视口隐藏、卸载，或者该节点的场景帧尚未准备时，`world-pose-ready` 为假，此时读取到单位变换。对于同一份场景模型的多个挂载，用各自目标视口的模型和稳定节点引用查询该挂载的坐标。 [世界位姿与仿射基示例](../examples/puzzle3d/node_world_pose.xr)
+
+| 方法 | 处理的坐标 |
+| --- | --- |
+| `map-position-to-world(point)` / `map-position-from-world(point)` | `point3d` 点，包含世界原点和完整仿射基。 |
+| `map-vector-to-world(vector)` / `map-vector-from-world(vector)` | `vector3d` 位移，按完整仿射基转换。 |
+| `map-direction-to-world(vector)` / `map-direction-from-world(vector)` | `vector3d` 方向，只应用朝向并保持向量长度。 |
+
+例如用 `dock.map-position-from-world(target.map-position-to-world(tip))` 把 `target` 局部的点转换到 `dock` 的坐标系。每个方法接受同类型的可选第二个参数 `fallback`。位姿未准备、转换无效或逆变换不可用时返回该值。省略时返回输入。示例同时展示世界原点和转换后的探测点。
+
+#### 保存和组合 3D 仿射变换
+
+`transform3d` 可保存到属性、作为回调参数或由宿主传入。通过 `origin` 和 `basis-x/y/z` 读取它的四个组成部分。`Scene3D.node-transform(model, node, fallback)` 也支持场景行的名称和稳定引用。节点没有可读位姿时使用 `fallback`。默认值为单位变换。
+
+| 函数 | 行为 |
+| --- | --- |
+| `Transform3D.from-basis(origin, basis-x, basis-y, basis-z)` | 按三列基向量和原点构造仿射变换，可表示剪切和镜像。 |
+| `Transform3D.from-trs(position, orientation, scale)` | 依次应用缩放、旋转和平移。 |
+| `Transform3D.identity()` / `Transform3D.then(first, second)` | 构造单位变换，或按先 `first` 后 `second` 的顺序组合。 |
+| `Transform3D.is-invertible(transform)` / `Transform3D.inverse(transform, fallback)` | 检查可逆性或求逆；无法求得有限逆变换时返回 `fallback`。 |
+| `Transform3D.determinant(transform)` | 返回线性部分的带符号行列式。 |
+| `Transform3D.map-point(transform, point)` / `Transform3D.map-vector(transform, vector)` | 映射位置或位移，平移只作用于点。 |
+| `Transform3D.map-normal(transform, normal, fallback)` | 按逆转置映射法线并归一化，结果无效时返回 `fallback`。 |
+
+示例的 **Save transform** 会保存当前的变换值。继续旋转节点时，实时读数继续更新，保存的变换可用于重放坐标转换。Rust 可使用 `Transform3D`，Python 的 `Transform3D.inverse()` 和 `map_normal()` 在无法计算时返回 `None`。 [保存和重放示例](../examples/puzzle3d/node_world_pose.xr)
+
 `Scene3D.node-position(model, node, fallback)` 返回局部原点的世界位置，包括枢轴偏移。`Scene3D.node-orientation(model, node, fallback)` 返回与 `map-direction` 一致的世界旋转。`Scene3D.node-scale(model, node, fallback)` 返回世界仿射基向量的长度。用 `Scene3D.map-vector(model, from, to, vector, fallback)` 转换位移，保留缩放、镜像和剪切。将三个局部单位向量映射到世界空间即可取得完整的三个基向量。所有接口都支持唯一名称和稳定节点引用，重名时可用引用区分。示例里青色标记显示旋转后的方向，紫色标记显示应用完整仿射变换后的位移。 [节点坐标示例](../examples/puzzle3d/node_mapping.xr)
 
 `Scene3D.sphere-cast(objects, origin, direction, max-distance, radius, layer-mask?)` 沿归一化方向连续移动球体，返回第一个 `hit3d` 接触。距离是球心移动量，`position` 是碰撞面上的接触点，`normal` 是用于分离的几何法线。球体可以接触物体的面、棱或顶点。起始位置已经穿入时返回距离 0。起点刚好相切时，沿表面或远离表面的运动可以继续。扫掠途中相切的接触仍会报告，可通过法线判断运动方向。
@@ -3866,10 +3911,14 @@ struct SceneLight3D {
 ```
 
 - `"directional"` 提供方向光。偏航和仰角都为 0 时，光沿世界的 −Z 方向传播。
-- `"point"` 从 `x`、`y`、`z` 向各方向发光，亮度按距离平方衰减。
+- `"point"` 从 `x`、`y`、`z` 向各方向发光，缺省使用平方反比衰减。
 - `"spot"` 在点光基础上沿一个锥形区域发光，`inner-angle` 和 `outer-angle` 是以度为单位的半角。内锥保持最大亮度，外锥边缘平滑衰减到零。
 
 `intensity` 是线性强度，`color` 是 sRGB 颜色。点光和聚光灯的 `range: 0` 表示无限范围，正值表示衰减到零的位置。每个视口读取前 16 条记录，零强度和无效记录会跳过。`ambient-color` 与 `ambient-intensity` 控制常量环境光，默认分别为白色和 1。
+
+点光和聚光灯可在 `Light3D`、`lights` 记录或 `imported-light-overrides` 中设置 `constant-fade`、`linear-fade` 和 `quadratic-fade`。三个字段都是 `float`。对距离 `d`（世界单位），直接光强乘以 `1 / (constant-fade + linear-fade * d + quadratic-fade * d²)`。默认系数为 `(0, 0, 1)`。例如 `(1, 0, 0)` 在光照范围内保持等强度，`(0, 1, 0)` 使用距离反比。负系数归零，非有限值使用原值，三个系数均为零时按 `(1, 0, 0)` 处理。
+
+光源的 `range` 和聚光锥在距离衰减之外继续作用。模型材质、粒子、体积雾与烘焙的直接光共用上述规则。变更系数会更新灯光缓冲，可复用原阴影图。在示例中切换 **Constant**、**Linear**、**Quadratic**，可同时对照声明式点光和记录式聚光灯。 [逐灯距离衰减示例](../examples/puzzle3d/light_falloff.xr)
 
 灯光记录支持可选的 `scope: string`，填入 `model` 中的节点 ID 后，该灯只照亮这个节点和它通过 `parent` 包含的所有后代。组节点可以省略网格，组里的实例表和各级 LOD 都沿用所属节点的作用域。默认空字符串照亮整个视口。找不到节点、ID 重复或节点不可见时，本帧停用该灯。编辑内联灯光记录时，LSP 可补全同一视口中已知的节点 ID，并跳到其定义。
 
@@ -3885,7 +3934,7 @@ struct SceneLight3D {
 
 `imported-lights` 默认为 `true`。同时有手写灯光和导入灯光时，视口先使用 `lights` 中的灯，再使用 glTF 的灯，总数最多 16。启用 `shadows` 时导入灯光也可投影。切换镜头或几何 LOD 时沿用主场景灯光，`light_buffer_uploads` 可查看 GPU 灯光缓冲区上传次数。悬停 `@mesh-url` 可查看 glTF 灯名和类型。
 
-在加载 glTF 的模型行添加 `imported-light-overrides: [record]` 可以调节单盏导入灯。每行的 `node: string` 指向灯光所在节点，支持唯一节点名、完整路径或 `"#索引"`。可选字段包括 `enabled: bool`、`intensity-multiplier: float`、`tint: color` 和 `casts-shadow: bool`。默认启用、强度倍率为 1、色调为白色，投影沿用导入后的设置。倍率为 0 或 `enabled: false` 时跳过该灯。色调先转为线性 RGB 再乘入灯光颜色。多个条目解析到同一节点时采用最后一条，找不到或不唯一的节点会跳过。
+在加载 glTF 的模型行添加 `imported-light-overrides: [record]` 可以调节单盏导入灯。每行的 `node: string` 指向灯光所在节点，支持唯一节点名、完整路径或 `"#索引"`。可选字段包括 `enabled: bool`、`intensity-multiplier: float`、`tint: color`、`casts-shadow: bool` 和三个距离衰减系数。默认启用、强度倍率为 1、色调为白色，投影沿用导入后的设置。倍率为 0 或 `enabled: false` 时跳过该灯。色调先转为线性 RGB 再乘入灯光颜色。多个条目解析到同一节点时采用最后一条，找不到或不唯一的节点会跳过。
 
 更改覆盖会更新灯光和受影响的阴影，灯光的位姿仍随 glTF 动画和父节点更新。`MeshLoader3D.asset` 与内嵌 `@mesh-url(...)` 共用这套设置。应用可以通过 `Scene3D.mesh-node-indices(asset, "light")` 列出灯光节点，VS Code 也会在行内覆盖记录中补全这些选择器。运行 `bazel run //examples/puzzle3d:play_punctual_lights`，打开「调节主灯」后可单独控制点光。 [导入灯光示例](../examples/puzzle3d/punctual_lights.xr)
 
@@ -4612,7 +4661,7 @@ sparks := ParticleSystem3D {
 
 ##### 模型三角面粒子
 
-在普通 `SceneView3D.model` 记录上绑定 `model-blend-mode`，可把刚性三角网格的各个面作为独立片段。片段保留原模型的材质、贴图和深度遮挡。屏幕拾取和射线查询使用当前片段位置。
+在声明式 `Model3D` 或 `SceneView3D.model` 记录上绑定 `model-blend-mode`，可把刚性三角网格的各个面作为独立片段。片段保留原模型的材质、贴图和深度遮挡。屏幕拾取和射线查询使用当前片段位置。
 
 | 字段 | 用法 |
 | --- | --- |
@@ -4629,6 +4678,8 @@ sparks := ParticleSystem3D {
 | `model-blend-activation-speed: float` | 命名激活平面沿自身负 Z 方向移动的每秒局部单位数，默认 1。设为 0 时平面静止，只释放起始时位于正半空间的片段。 |
 
 手写目标、发射点及运动向量使用各刚性网格的局部坐标。命名节点读取场景图里解析后的变换，节点缺失或名称有歧义时回退到手写参数。目标可位于带缩放或镜像的父节点下。命名激活平面的发射时刻由初始节点变换和扫掠速度重算，拖动时间轴即可回拨。飞行时保持网格拓扑，并复用 GPU 原始顶点流和输出缓冲。聚合与转移完成后回到普通模型绘制路径。可运行 `bazel run //examples/puzzle3d:play_model_blend`，勾选「场景锚点」后拖动时间轴。 [模型三角面示例](../examples/puzzle3d/model_blend.xr)
+
+声明式 `Model3D` 的两个节点引用先找同一父节点下的同名兄弟，再找视口场景根下的名称。也可用 `"rig/landing"` 指定从场景根开始的路径。通过两个 `Loader3D` 装载同一组件时，每个实例各自解析发射平面和落点。VS Code 能补全字段、模式和同场景中的节点路径，也能跳到目标声明。 [声明式三角面示例](../examples/puzzle3d/spatial_model_blend.xr)
 
 精灵和拖尾可用 `particle-lights: [Light]` 选择灯光。`Light` 是与 `SceneView3D.lights` 同一结构的记录，可以把组件上的灯光属性同时引用到两个列表。省略字段或传空列表会使用精灵自身的颜色。非空列表使用视口的环境光及选中的方向光、点光源和聚光灯。灯光启用状态、照射范围和图层遮罩沿用场景灯光规则，灯光的 `parent` 可绑定同一视口里的场景节点。
 

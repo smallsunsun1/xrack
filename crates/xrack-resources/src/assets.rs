@@ -394,7 +394,12 @@ pub fn resolve_assets(
     for op in module.operations() {
         walk(op, &mut visit)?;
     }
-    validate_effect_bindings(module, &effect_kinds, &filename)?;
+    validate_shader_bindings(
+        module,
+        &effect_kinds,
+        &assets.scene.material_shaders,
+        &filename,
+    )?;
     for (url, size, location) in lut_images {
         match assets.images.get(url.as_str()) {
             Some(EmbeddedImage::Static {
@@ -439,14 +444,15 @@ fn shader_record_fields(
         })
 }
 
-struct EffectBindingCheck<'a, 'm> {
+struct ShaderBindingCheck<'a, 'm> {
     records: &'a BTreeMap<&'m str, &'m str>,
     initial: BTreeMap<&'m str, OperationRef<'m>>,
     kinds: &'a BTreeMap<String, EffectKind>,
+    materials: &'a BTreeMap<String, Arc<str>>,
     filename: &'a str,
 }
 
-impl<'m> EffectBindingCheck<'_, 'm> {
+impl<'m> ShaderBindingCheck<'_, 'm> {
     fn operand(&self, op: OperationRef<'m>, index: usize) -> Option<OperationRef<'m>> {
         let value = op.operand(index)?.defining_operation()?;
         if value.name() == "xr.read" && value.attribute("owner").unwrap_or("root") == "root" {
@@ -505,6 +511,15 @@ impl<'m> EffectBindingCheck<'_, 'm> {
                 ));
             }
         };
+        self.uniforms(fields, uniforms, if fragment { "2D" } else { "3D" })
+    }
+
+    fn uniforms(
+        &self,
+        fields: &[xrack_runtime::shader_uniforms::ShaderUniformField],
+        uniforms: Option<OperationRef<'m>>,
+        subject: &str,
+    ) -> Result<(), String> {
         let Some(uniforms) = uniforms else {
             return Ok(());
         };
@@ -521,11 +536,60 @@ impl<'m> EffectBindingCheck<'_, 'm> {
             {
                 let source = uniforms.source_file().unwrap_or(self.filename);
                 let span = uniforms.span();
-                let dimension = if fragment { "2D" } else { "3D" };
                 return Err(format!(
-                    "{source}:{}:{}: {dimension} {message}",
+                    "{source}:{}:{}: {subject} {message}",
                     span.line, span.column
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    fn augment(
+        &self,
+        row: OperationRef<'m>,
+        shader: Option<OperationRef<'m>>,
+    ) -> Result<(), String> {
+        use xrack_runtime::material_shader::{capture_augment_uniform_fields, resource_key};
+
+        let Some(shader) = shader.filter(|shader| shader.name() == "xr.material_shader_url") else {
+            return Ok(());
+        };
+        let Some(source) = self.materials.get(&resource_key(shader.attr("value")?)) else {
+            return Ok(());
+        };
+        self.uniforms(
+            &capture_augment_uniform_fields(source),
+            self.record_field(row, "augment-uniforms")?,
+            "3D capture",
+        )
+    }
+
+    fn capture(&self, row: OperationRef<'m>) -> Result<(), String> {
+        let parent = self.record_field(row, "augment-shader")?;
+        self.augment(row, parent)?;
+        if let Some(passes) = self.record_field(row, "effects")? {
+            self.passes(passes)?;
+        }
+        if let Some(subpasses) = self
+            .record_field(row, "subpasses")?
+            .filter(|value| value.name() == "xr.record_array")
+        {
+            for index in 0..subpasses.operand_count() {
+                let Some(pass) = self.operand(subpasses, index) else {
+                    continue;
+                };
+                let mode = self.record_field(pass, "material-mode")?;
+                let shader = match mode {
+                    None => parent,
+                    Some(mode) if mode.name() == "xr.literal" => match mode.attribute("value") {
+                        Some("augment") => self.record_field(pass, "augment-shader")?,
+                        Some("original" | "override") => None,
+                        _ => parent,
+                    },
+                    _ => None,
+                };
+                self.augment(pass, shader)?;
             }
         }
         Ok(())
@@ -550,12 +614,13 @@ impl<'m> EffectBindingCheck<'_, 'm> {
     }
 }
 
-fn validate_effect_bindings(
+fn validate_shader_bindings(
     module: &Module,
     kinds: &BTreeMap<String, EffectKind>,
+    materials: &BTreeMap<String, Arc<str>>,
     filename: &str,
 ) -> Result<(), String> {
-    if kinds.is_empty() {
+    if kinds.is_empty() && materials.is_empty() {
         return Ok(());
     }
     let records: BTreeMap<_, _> = module
@@ -581,10 +646,11 @@ fn validate_effect_bindings(
                 Some((name, property.operand(0)?.defining_operation()?))
             })
             .collect();
-        let check = EffectBindingCheck {
+        let check = ShaderBindingCheck {
             records: &records,
             initial,
             kinds,
+            materials,
             filename,
         };
         walk(component, &mut |element| {
@@ -615,10 +681,8 @@ fn validate_effect_bindings(
                 binding("scene-captures").filter(|value| value.name() == "xr.record_array")
             {
                 for index in 0..captures.operand_count() {
-                    if let Some(row) = check.operand(captures, index)
-                        && let Some(passes) = check.record_field(row, "effects")?
-                    {
-                        check.passes(passes)?;
+                    if let Some(row) = check.operand(captures, index) {
+                        check.capture(row)?;
                     }
                 }
             }

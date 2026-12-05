@@ -585,7 +585,8 @@ impl<'a, 'w> Symbols<'a, 'w> {
         let imports = workspace.map_or_else(BTreeMap::new, |w| w.import_targets(tokens));
         let mut modules = BTreeMap::new();
         if let Some(workspace) = workspace {
-            index.imported_members = workspace.interfaces(&imports, &mut modules);
+            (index.imported_members, index.imported_spatial_poses) =
+                workspace.interfaces(&imports, &mut modules);
         }
         index.infer_repeat_items(false);
         index.infer_choice_roles(tokens);
@@ -944,6 +945,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 .chain(catalog::child_position_methods(kind))
                 .chain(catalog::scroll_bar_methods(kind))
                 .chain(catalog::scene_view_methods(kind))
+                .chain(catalog::spatial_pose_methods(
+                    self.index.has_spatial_pose(kind),
+                ))
                 .chain(catalog::row_key_methods(kind))
                 .chain(catalog::batch_selection_methods(kind))
                 .chain(catalog::row_selection_methods(kind))
@@ -1090,6 +1094,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                     .chain(catalog::child_position_methods(kind))
                     .chain(catalog::scroll_bar_methods(kind))
                     .chain(catalog::scene_view_methods(kind))
+                    .chain(catalog::spatial_pose_methods(
+                        self.index.has_spatial_pose(kind),
+                    ))
                     .chain(catalog::row_key_methods(kind))
                     .chain(catalog::batch_selection_methods(kind))
                     .chain(catalog::row_selection_methods(kind))

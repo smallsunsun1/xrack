@@ -153,6 +153,7 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
         Type::SceneModel3D => "SceneObjects",
         Type::Vector2D => "Vector2D",
         Type::Transform2D => "Transform2D",
+        Type::Transform3D => "Transform3D",
         Type::Color => "Color",
         _ => {
             return Err(format!(

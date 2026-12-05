@@ -35,6 +35,7 @@ impl PartialEq for LightSet {
                 .all(|((a, b), slot)| {
                     a.source == b.source
                         && a.radiance == b.radiance
+                        && a.falloff == b.falloff
                         && a.ambient == b.ambient
                         && a.scope == b.scope
                         && a.bake_mode == b.bake_mode
@@ -128,8 +129,9 @@ impl LightSet {
 
     fn encode(&self) -> Vec<u8> {
         let lights = self.lights();
-        // Keep the native light and shadow slots stable. The fill table follows them.
-        let lights_end = 32 + MAX_SCENE_LIGHTS * 64;
+        // This stride matches Light in light_eval.wgsl.
+        const LIGHT_STRIDE: usize = 5 * 16;
+        let lights_end = 32 + MAX_SCENE_LIGHTS * LIGHT_STRIDE;
         let mut bytes =
             Vec::with_capacity(lights_end + 16 * (MAX_SHADOW_MAPS + 1 + MAX_SCENE_LIGHTS));
         let mut sampling = [[0.0; 4]; MAX_SHADOW_MAPS];
@@ -211,6 +213,10 @@ impl LightSet {
             append_floats(&mut bytes, position.into_iter().chain(axis).chain(radiance));
             append_floats(&mut bytes, [cone[0], cone[1], cone[2]]);
             bytes.extend_from_slice(&light.scope.packed().to_ne_bytes());
+            append_floats(
+                &mut bytes,
+                light.falloff.coefficients().into_iter().chain([0.0]),
+            );
         }
         bytes.resize(lights_end, 0);
         append_floats(&mut bytes, sampling.into_iter().flatten());

@@ -502,6 +502,19 @@ impl SceneComposition {
         Some((scene, frame, offset + part.scope_offset))
     }
 
+    pub(super) fn frame_at_named_row(
+        &self,
+        row: u32,
+        name: &str,
+    ) -> Option<(&SceneModel, &NodeFrame)> {
+        let index = self
+            .parts
+            .partition_point(|part| part.row_offset <= row)
+            .checked_sub(1)?;
+        let part = &self.parts[index];
+        part.model.frame_at_named_row(row - part.row_offset, name)
+    }
+
     pub(super) fn frame(&self, id: &str) -> Option<(&SceneModel, &NodeFrame, u16)> {
         self.parts.iter().find_map(|part| {
             let (model, frame, offset) = part.model.find_frame(id)?;

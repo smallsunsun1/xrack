@@ -2037,7 +2037,8 @@ impl SceneInputView {
             return None;
         };
         let feed = captures.get(name)?;
-        if feed.renderables == CaptureRenderables::None || feed.pipeline_state.color_write_mask == 0
+        if !(feed.renderables.includes_3d() || feed.renderables.includes_item_2d())
+            || feed.pipeline_state.color_write_mask == 0
         {
             return None;
         }

@@ -70,6 +70,10 @@ impl<'a> SkyboxInput<'a> {
         if !node.boolean("environment-skybox", false) {
             return None;
         }
+        Self::for_stage(node, lighting)
+    }
+
+    pub fn for_stage(node: &'a Node, lighting: Option<&EnvironmentInput<'a>>) -> Option<Self> {
         let dedicated = SkyboxSource::dedicated(node);
         let inherited = lighting.filter(|_| dedicated.is_none());
         let source =

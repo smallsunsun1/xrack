@@ -4653,6 +4653,22 @@ impl SceneModel {
         finite_coordinates(vector).map(|[x, y, z]| Vector3D::new(x, y, z))
     }
 
+    /// Full affine map of a node's local coordinates into world space.
+    pub fn node_transform(&self, id: &str) -> Option<super::Transform3D> {
+        let (_, frame, _) = self.mapping_frame(id)?;
+        let [x, y, z] = finite_coordinates(frame.origin.cast())?;
+        let [basis_x, basis_y, basis_z] = std::array::from_fn(|axis| {
+            let vector = frame.linear.column(axis).into_owned().cast::<f64>();
+            Vector3D::new(vector.x, vector.y, vector.z)
+        });
+        Some(super::Transform3D::from_basis(
+            Point3D::new(x, y, z),
+            basis_x,
+            basis_y,
+            basis_z,
+        ))
+    }
+
     /// World-space position of the node's local origin, including its pivot.
     pub fn node_position(&self, id: &str) -> Option<Point3D> {
         let (_, frame, _) = self.mapping_frame(id)?;
@@ -4675,6 +4691,26 @@ impl SceneModel {
             basis.column(2).norm(),
         ))
         .map(|[x, y, z]| Vector3D::new(x, y, z))
+    }
+
+    pub(super) fn spatial_pose_at_row(&self, row: u32, name: &str) -> Option<super::SpatialPose> {
+        let (model, frame) = self.frame_at_named_row(row, name)?;
+        if !frame.visible {
+            return None;
+        }
+        Some(super::SpatialPose::new(
+            frame.origin.cast(),
+            Quaternion3D::from_unit(model.node_rotation(frame)),
+            frame.linear.cast(),
+        ))
+    }
+
+    pub(super) fn frame_at_named_row(&self, row: u32, name: &str) -> Option<(&Self, &NodeFrame)> {
+        if let Some(composition) = self.composition() {
+            return composition.frame_at_named_row(row, name);
+        }
+        let frame = self.frames.get(name)?;
+        (frame.row == row).then_some((self, frame))
     }
 
     /// Approximate world-space arc length of the named or stably referenced path.
@@ -5914,8 +5950,21 @@ fn prepare_nodes(
                     .as_mut()
                     .filter(|blend| blend.uses_scene_nodes())
                 {
-                    Arc::make_mut(blend)
-                        .bind_scene_nodes(|name| frames.get(name).map(NodeFrame::transform));
+                    Arc::make_mut(blend).bind_scene_nodes(|name| {
+                        if name.is_empty() {
+                            return None;
+                        }
+                        if node.inspection_kind == Some("Model3D")
+                            && !name.contains('/')
+                            && let Some((parent, _)) = node.id.rsplit_once('/')
+                        {
+                            let sibling = format!("{parent}/{name}");
+                            if let Some(frame) = frames.get(&sibling) {
+                                return Some(frame.transform());
+                            }
+                        }
+                        frames.get(name).map(NodeFrame::transform)
+                    });
                 }
                 let prototype = prototypes.get(index).copied().flatten();
                 let root = instance_roots.get(index).copied().unwrap_or(Parent::Root);

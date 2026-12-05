@@ -1,0 +1,16 @@
+export component PoseTarget inherits Model3D {
+    in property <float> joint-angle: 90;
+    in property <float> stretch-x: 1;
+
+    mesh: "primitive:box";
+    color: #66dace;
+    position: Point3D.new(1, 2, 3);
+    pivot: Point3D.new(0.25, 0, 0);
+    scale <- Vector3D.new(root.stretch-x, 1, 1);
+    orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.joint-angle);
+
+    Model3D {
+        mesh: "primitive:sphere"; color: #ffd68b;
+        position: Point3D.new(0, 0, -0.55); scale: Vector3D.new(0.27, 0.27, 0.27);
+    }
+}

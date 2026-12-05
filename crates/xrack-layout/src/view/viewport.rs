@@ -245,11 +245,17 @@ struct ScrollActivity {
 }
 
 #[derive(Default)]
+struct GeometryObservations {
+    layout: BTreeMap<usize, GeometryTarget>,
+    spatial_poses: BTreeMap<usize, GeometryTarget>,
+}
+
+#[derive(Default)]
 pub struct LayoutObservers {
     custom_items: crate::item::custom_item::CustomItemObservers,
     last_frame: u64,
     present: Vec<ViewportTarget>,
-    geometry: BTreeMap<usize, GeometryTarget>,
+    geometry: GeometryObservations,
     scroll_controls: Vec<(Vec<usize>, GeometryTarget)>,
     scroll_activity: BTreeMap<usize, ScrollActivity>,
 }
@@ -271,7 +277,7 @@ impl LayoutObservers {
             item: &LayoutNode,
             parent: Rect,
             viewports: &mut Vec<ViewportTarget>,
-            geometry: &mut BTreeMap<usize, GeometryTarget>,
+            geometry: &mut GeometryObservations,
             scroll_controls: &mut Vec<(Vec<usize>, GeometryTarget)>,
             path: &mut Vec<usize>,
             texture_sources: &impl Fn() -> Option<Arc<SceneTextureSources>>,
@@ -319,6 +325,13 @@ impl LayoutObservers {
                     handle.publish_scroll_range(axis, scroll.offset, page, scroll.max_offset);
                 }
                 viewports.push(handle.downgrade());
+            }
+            if item.visible && node.kind == ItemKind::SceneView3D {
+                node.publish_spatial_poses(|target, handle| {
+                    geometry
+                        .spatial_poses
+                        .insert(handle.identity(), target.clone());
+                });
             }
             if item.visible && node.geometry_targets().next().is_some() {
                 let rect = item.bounds;
@@ -383,7 +396,7 @@ impl LayoutObservers {
                         available,
                         true,
                     );
-                    geometry.insert(handle.identity(), target.clone());
+                    geometry.layout.insert(handle.identity(), target.clone());
                 }
             }
             for (index, child, layout) in item.children_in_scene_order(node) {
@@ -403,7 +416,7 @@ impl LayoutObservers {
         }
 
         let mut next = Vec::new();
-        let mut geometry = BTreeMap::new();
+        let mut geometry = GeometryObservations::default();
         self.scroll_controls.clear();
         let texture_sources = OnceCell::new();
         let sources = || {
@@ -429,12 +442,19 @@ impl LayoutObservers {
             }
         }
         self.present = next;
-        for (id, target) in std::mem::take(&mut self.geometry) {
-            if !geometry.contains_key(&id) {
+        for (id, target) in std::mem::take(&mut self.geometry.layout) {
+            if !geometry.layout.contains_key(&id) {
                 if let Some(handle) = target.resolve() {
                     handle.clear();
                 }
                 self.scroll_activity.remove(&id);
+            }
+        }
+        for (id, target) in std::mem::take(&mut self.geometry.spatial_poses) {
+            if !geometry.spatial_poses.contains_key(&id)
+                && let Some(handle) = target.resolve()
+            {
+                handle.clear_spatial_pose();
             }
         }
         self.geometry = geometry;
@@ -518,11 +538,20 @@ impl LayoutObservers {
         for handle in self.present.drain(..).filter_map(|handle| handle.resolve()) {
             reset(&handle);
         }
-        for handle in std::mem::take(&mut self.geometry)
+        let geometry = std::mem::take(&mut self.geometry);
+        for handle in geometry
+            .layout
             .into_values()
             .filter_map(|target| target.resolve())
         {
             handle.clear();
+        }
+        for handle in geometry
+            .spatial_poses
+            .into_values()
+            .filter_map(|target| target.resolve())
+        {
+            handle.clear_spatial_pose();
         }
     }
 }

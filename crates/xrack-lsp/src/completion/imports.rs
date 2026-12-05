@@ -14,7 +14,7 @@ use std::{
 
 pub(super) use xrack_ir::modules::normalize_source_path as normalize;
 use xrack_parser::builtins::{
-    HEIGHTFIELD_EXTENSION, MESH_SOURCE_EXTENSIONS, OBJ_EXTENSION, PhysicsFunction,
+    self, HEIGHTFIELD_EXTENSION, MESH_SOURCE_EXTENSIONS, OBJ_EXTENSION, PhysicsFunction,
 };
 use xrack_parser::gltf_metadata::{
     INSTANCE_COLOR_ALIAS, INSTANCE_COLOR_ATTRIBUTE, INSTANCE_DATA_ATTRIBUTE,
@@ -89,11 +89,12 @@ impl<'a> Workspace<'a> {
     ) -> (
         BTreeMap<String, Vec<Member>>,
         BTreeSet<String>,
+        BTreeSet<String>,
         Option<Vec<Member>>,
     ) {
         let imports = self.import_targets(tokens);
         let mut modules = BTreeMap::new();
-        let members = self.interfaces(&imports, &mut modules);
+        let (members, spatial) = self.interfaces(&imports, &mut modules);
         let globals = imports
             .iter()
             .filter_map(|(alias, target)| {
@@ -108,21 +109,26 @@ impl<'a> Workspace<'a> {
             let declaration = module.records.get(&target.name)?;
             declaration.exported.then(|| declaration.fields.clone())
         });
-        (members, globals, fields)
+        (members, globals, spatial, fields)
     }
 
     pub(super) fn interfaces(
         &self,
         imports: &BTreeMap<String, Target>,
         modules: &mut BTreeMap<PathBuf, Module>,
-    ) -> BTreeMap<String, Vec<Member>> {
-        imports
+    ) -> (BTreeMap<String, Vec<Member>>, BTreeSet<String>) {
+        let mut spatial = BTreeSet::new();
+        let interfaces = imports
             .iter()
             .filter_map(|(alias, target)| {
-                self.interface(target.clone(), modules)
-                    .map(|members| (alias.clone(), members))
+                let (members, root) = self.interface(target.clone(), modules)?;
+                if root.is_some_and(builtins::scene_node_pose_owner) {
+                    spatial.insert(alias.clone());
+                }
+                Some((alias.clone(), members))
             })
-            .collect()
+            .collect();
+        (interfaces, spatial)
     }
 
     pub(super) fn import_symbols(
@@ -267,8 +273,9 @@ impl<'a> Workspace<'a> {
         &self,
         mut target: Target,
         modules: &mut BTreeMap<PathBuf, Module>,
-    ) -> Option<Vec<Member>> {
+    ) -> Option<(Vec<Member>, Option<builtins::ItemKind>)> {
         let mut members = Vec::new();
+        let mut root = None;
         let mut visited = BTreeSet::new();
         let mut exported = true;
         let mut resolved = false;
@@ -299,10 +306,11 @@ impl<'a> Workspace<'a> {
                 target = import.clone();
                 exported = true;
             } else {
+                root = builtins::ItemKind::from_name(&component.base);
                 break;
             }
         }
-        resolved.then_some(members)
+        resolved.then_some((members, root))
     }
 }
 
@@ -2680,13 +2688,11 @@ pub(super) fn model_blend_node_values(
     tokens: &[Token<'_>],
     cursor: usize,
 ) -> Option<Vec<Value>> {
-    Some(
-        scene_node_reference(tokens, cursor, MODEL_BLEND_NODE_FIELDS, true, None)?.values(
-            source,
-            cursor,
-            "Model blend scene node",
-        ),
-    )
+    Some(model_blend_node_reference(tokens, cursor)?.values(
+        source,
+        cursor,
+        "Model blend scene node",
+    ))
 }
 
 pub(super) fn model_blend_node_definition(
@@ -2695,11 +2701,41 @@ pub(super) fn model_blend_node_definition(
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
-    scene_node_reference(tokens, cursor, MODEL_BLEND_NODE_FIELDS, true, None)?
-        .definition(source, uri)
+    model_blend_node_reference(tokens, cursor)?.definition(source, uri)
 }
 
 const MODEL_BLEND_NODE_FIELDS: &[&str] = &["model-blend-end-node", "model-blend-activation-node"];
+
+fn model_blend_node_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = MODEL_BLEND_NODE_FIELDS
+        .iter()
+        .find_map(|property| spatial_reference_literal(tokens, cursor, property))?;
+    let origin = enclosing_block(tokens, field)?;
+    if tokens.get(origin.checked_sub(1)?)?.text != "Model3D" {
+        return scene_node_reference(tokens, cursor, MODEL_BLEND_NODE_FIELDS, true, None);
+    }
+    let view = enclosing_spatial_view(tokens, origin)?;
+    let parent = enclosing_block(tokens, origin)?;
+    let mut targets = spatial_node_targets(tokens, view, origin, false);
+    let scope = targets.iter().find_map(|(path, target)| {
+        let (block, _) = spatial_declaration(tokens, (*target)?)?;
+        (block == parent).then(|| path.clone())
+    });
+    if let Some(scope) = scope {
+        let siblings: Vec<_> = targets
+            .iter()
+            .filter_map(|(path, target)| {
+                let (prefix, name) = path.rsplit_once('/')?;
+                (prefix == scope).then_some((name.to_owned(), Some((*target)?)))
+            })
+            .collect();
+        targets.extend(siblings);
+    }
+    Some(SceneRowReference { literal, targets })
+}
 
 fn spatial_aim_reference<'a>(
     tokens: &'a [Token<'a>],
@@ -3495,16 +3531,17 @@ fn capture_override_locations(
     });
     let model_shaders = view.into_iter().flat_map(|view| {
         let end = delimited_expression_end(tokens, view).unwrap_or(tokens.len());
-        let nodes = tokens[view + 1..end]
-            .windows(2)
-            .enumerate()
-            .map(|(index, pair)| (view + index + 2, pair))
-            .filter_map(|(open, pair)| {
-                (pair[0].text == "Model3D"
-                    && pair[1].text == "{"
-                    && enclosing_spatial_view(tokens, open) == Some(view))
-                .then_some(open)
-            });
+        let nodes =
+            tokens[view + 1..end]
+                .windows(2)
+                .enumerate()
+                .filter_map(move |(index, pair)| {
+                    let open = view + index + 2;
+                    (pair[0].text == "Model3D"
+                        && pair[1].text == "{"
+                        && enclosing_spatial_view(tokens, open) == Some(view))
+                    .then_some(open)
+                });
         scene_view_rows(tokens, view, "model")
             .unwrap_or_default()
             .into_iter()
@@ -4977,6 +5014,9 @@ pub(super) fn scene_string_options(
         "format" if in_named_record_list(tokens, end - 3, "color-attachments") => {
             xrack_parser::builtins::SCENE_EFFECT_FORMATS
         }
+        "format" if in_named_record(tokens, end - 3, "depth-stencil-attachment") => {
+            xrack_parser::builtins::SCENE_CAPTURE_DEPTH_FORMATS
+        }
         "mip-filter" => xrack_parser::builtins::SCENE_TEXTURE_MIPS,
         "refresh-mode" => xrack_parser::builtins::REFLECTION_REFRESH_MODES,
         "time-slicing" => xrack_parser::builtins::REFLECTION_TIME_SLICING,
@@ -5104,7 +5144,10 @@ pub(super) fn scene_string_options(
             role,
             Role::Element { kind: "Item2D", .. } | Role::Component { base: "Item2D", .. }
         )
-    } else if matches!(field.text, "lightmap-mode" | "bake-role") {
+    } else if matches!(
+        field.text,
+        "lightmap-mode" | "bake-role" | "model-blend-mode" | "model-blend-order"
+    ) {
         matches!(
             role,
             Role::RecordValue(_)

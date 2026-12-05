@@ -2514,6 +2514,53 @@ fn fragment_capture_lit_coat(vertex: VertexOut, @builtin(front_facing) front_fac
     return lit_capture(vertex, color);
 }
 
+struct LitSampleCapture {
+    @location(0) normal_roughness: vec4<f32>,
+    @location(1) base_color_metalness: vec4<f32>,
+    @location(2) emissive_occlusion: vec4<f32>,
+    @location(3) depth: f32,
+    @location(4) color: vec4<f32>,
+    @location(5) data0: vec4<f32>,
+    @location(6) data1: vec4<f32>,
+    @location(7) data2: vec4<f32>,
+    @builtin(sample_mask) coverage: u32,
+}
+
+fn lit_sample_capture(vertex: VertexOut, color: vec4<f32>, sample: u32) -> LitSampleCapture {
+    let lit = lit_capture(vertex, color);
+    return LitSampleCapture(lit.normal_roughness, lit.base_color_metalness, lit.emissive_occlusion,
+        lit.depth, lit.color, captured_material_data[0], captured_material_data[1],
+        captured_material_data[2], 1u << sample);
+}
+
+@fragment
+fn fragment_capture_lit_msaa(
+    vertex: VertexOut, @builtin(front_facing) front_facing: bool, @builtin(sample_index) sample: u32,
+) -> LitSampleCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
+        discard;
+    }
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_sample_capture(vertex, color, sample);
+}
+
+@fragment
+fn fragment_capture_lit_msaa_coat(
+    vertex: VertexOut, @builtin(front_facing) front_facing: bool, @builtin(sample_index) sample: u32,
+) -> LitSampleCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
+        discard;
+    }
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_sample_capture(vertex, color, sample);
+}
+
 struct LitDataCapture {
     @location(0) normal_roughness: vec4<f32>,
     @location(1) base_color_metalness: vec4<f32>,
@@ -2573,8 +2620,7 @@ fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing:
     return DataCapture(captured_material_data[0], captured_material_data[1], captured_material_data[2]);
 }
 
-@fragment
-fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(3) f32 {
+fn captured_surface_depth(vertex: VertexOut, front_facing: bool) -> f32 {
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
@@ -2585,6 +2631,25 @@ fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing
         discard;
     }
     return vertex.position.z;
+}
+
+@fragment
+fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(3) f32 {
+    return captured_surface_depth(vertex, front_facing);
+}
+
+struct CaptureSampleDepth {
+    @location(3) depth: f32,
+    @builtin(sample_mask) coverage: u32,
+}
+
+@fragment
+fn fragment_capture_depth_msaa(
+    vertex: VertexOut,
+    @builtin(front_facing) front_facing: bool,
+    @builtin(sample_index) sample: u32,
+) -> CaptureSampleDepth {
+    return CaptureSampleDepth(captured_surface_depth(vertex, front_facing), 1u << sample);
 }
 
 fn uv_derivatives(vertex: VertexOut) -> UvDerivatives {

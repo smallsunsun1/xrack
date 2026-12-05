@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::multisampling::SampleCount;
 use super::{
-    DEPTH_FORMAT, attachment_view,
+    attachment_view,
     linked_transparency::{LinkedFrame, LinkedTransparency},
     pipeline::ColorOutput,
 };
@@ -31,7 +31,7 @@ struct Layers {
     depth: Option<wgpu::TextureView>,
     sampled_depth: Option<wgpu::TextureView>,
     colors: [wgpu::TextureView; 2],
-    inputs: [Option<wgpu::BindGroup>; 2],
+    inputs: [Option<(Option<wgpu::TextureView>, wgpu::BindGroup)>; 2],
     multisampled_color: [Option<wgpu::TextureView>; 2],
 }
 
@@ -51,7 +51,10 @@ impl Transparency {
         size: [u32; 2],
         output: ColorOutput,
         (retain_depth, linked_region): (bool, Option<[u32; 4]>),
-        depth_override: Option<&'a wgpu::TextureView>,
+        (depth_override, color_override): (
+            Option<&'a wgpu::TextureView>,
+            Option<&'a wgpu::TextureView>,
+        ),
     ) -> TransparencyFrame<'a> {
         let mode = self.modes[usize::from(output.multisampling())]
             .get_or_insert_with(|| Mode::new(device, output.multisampling()));
@@ -100,20 +103,30 @@ impl Transparency {
                 multisampled_color: [None, None],
             }
         });
-        let multisampled_color = output.multisampling().then(|| {
-            &*layers.multisampled_color[hdr].get_or_insert_with(|| {
-                attachment_view(
-                    device,
-                    size,
-                    output.format(),
-                    output.samples(),
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    "XRack 3D multisampled color before transparency composite",
-                )
+        let multisampled_color = color_override.or_else(|| {
+            output.multisampling().then(|| {
+                &*layers.multisampled_color[hdr].get_or_insert_with(|| {
+                    attachment_view(
+                        device,
+                        size,
+                        output.format(),
+                        output.samples(),
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        "XRack 3D multisampled color before transparency composite",
+                    )
+                })
             })
         });
         let input_slot = if output.multisampling() { hdr } else { 0 };
-        let inputs = layers.inputs[input_slot].get_or_insert_with(|| {
+        let input = &mut layers.inputs[input_slot];
+        if input
+            .as_ref()
+            .is_some_and(|(bound, _)| bound.as_ref() != multisampled_color)
+        {
+            *input = None;
+        }
+        let (_, inputs) = input.get_or_insert_with(|| {
             let first = first_binding(output.multisampling());
             let entries: Vec<_> = layers
                 .colors
@@ -125,11 +138,12 @@ impl Transparency {
                     resource: wgpu::BindingResource::TextureView(view),
                 })
                 .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("XRack 3D transparency composite inputs"),
                 layout: &mode.layout,
                 entries: &entries,
-            })
+            });
+            (multisampled_color.cloned(), group)
         });
         let linked = linked_region.and_then(|region| {
             self.linked.prepare(
@@ -142,25 +156,32 @@ impl Transparency {
         });
         let depth = if let Some(depth) = depth_override {
             depth
-        } else if retain_depth || linked.is_some() {
-            layers.sampled_depth.get_or_insert_with(|| {
-                attachment_view(
-                    device,
-                    size,
-                    DEPTH_FORMAT,
-                    output.samples(),
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    "XRack 3D depth shared with transparency and depth of field",
-                )
-            })
         } else {
-            layers.depth.get_or_insert_with(|| {
+            let sampled = retain_depth || linked.is_some();
+            let slot = if sampled {
+                &mut layers.sampled_depth
+            } else {
+                &mut layers.depth
+            };
+            let format = output.depth_format();
+            if slot
+                .as_ref()
+                .is_some_and(|view| view.texture().format() != format)
+            {
+                *slot = None;
+            }
+            slot.get_or_insert_with(|| {
                 attachment_view(
                     device,
                     size,
-                    DEPTH_FORMAT,
+                    format,
                     output.samples(),
-                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | if sampled {
+                            wgpu::TextureUsages::TEXTURE_BINDING
+                        } else {
+                            wgpu::TextureUsages::empty()
+                        },
                     "XRack 3D depth shared with transparency",
                 )
             })

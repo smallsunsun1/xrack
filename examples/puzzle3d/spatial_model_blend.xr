@@ -1,0 +1,77 @@
+component FragmentRig inherits SceneView3D {
+    in property <float> time: 0;
+    in property <string> mode: "transfer";
+    in property <color> paint: #f4a34e;
+
+    rig := Node3D {
+        landing := Node3D {
+            position: Point3D.new(0.75, 0.35, 0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 24);
+        }
+        release-plane := Node3D {
+            position: Point3D.new(-0.7, 0, 0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90);
+        }
+        fragment := Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(-0.7, 0, 0);
+            scale: Vector3D.new(0.48, 0.48, 0.48);
+            color <- root.paint;
+            model-blend-mode <- root.mode;
+            model-blend-order: "activation";
+            model-blend-end-node: "landing";
+            model-blend-activation-node: "release-plane";
+            model-blend-activation-speed: 2;
+            model-blend-time <- root.time;
+            model-blend-duration: 0.85;
+            model-blend-arrival: 0.45;
+            model-blend-origin: Point3D.new(-0.8, -1.2, 0);
+            model-blend-velocity: Vector3D.new(1.3, 1.2, 0.2);
+            model-blend-spread: Vector3D.new(1.25, 0.9, 0.5);
+            model-blend-spin: Vector3D.new(100, 140, 70);
+            model-blend-seed: 89;
+        }
+    }
+}
+
+export component SpatialModelBlendDemo inherits Window {
+    title: "XRack · Model3D fragments";
+    width: 560px; height: 298px; background: #152137;
+    in-out property <float> time: 0;
+    in-out property <string> mode: "transfer";
+    in-out property <bool> left-active: true;
+    out property <hit3d> left-source <- view.ray-hit(Point3D.new(-2.95, 0, 6), Vector3D.new(0, 0, -1), 12);
+    out property <hit3d> right-source <- view.ray-hit(Point3D.new(2.95, 0, 6), Vector3D.new(0, 0, -1), 12);
+    out property <hit3d> left-landing <- view.ray-hit(Point3D.new(-1.5, 0.35, 6), Vector3D.new(0, 0, -1), 12);
+    out property <hit3d> right-landing <- view.ray-hit(Point3D.new(1.5, 0.35, 6), Vector3D.new(0, 0, -1), 12);
+
+    left := Loader3D {
+        active <- root.left-active; position: Point3D.new(-2.25, 0, 0);
+        FragmentRig { time <- root.time; mode <- root.mode; }
+    }
+    right := Loader3D {
+        position: Point3D.new(2.25, 0, 0); scale: Vector3D.new(-1, 1, 1);
+        FragmentRig { time <- root.time; mode <- root.mode; paint: #55c8ec; }
+    }
+    view := SceneView3D {
+        width: 560px; height: 238px;
+        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        scene-background: #0c1526; ambient-intensity: 0.65;
+        camera: "eye";
+        eye := Camera3D { position: Point3D.new(0, 0, 10); orthographic-height: 4.2; }
+    }
+    time-slider := Slider {
+        x: 12px; y: 249px; width: 260px; height: 34px;
+        minimum: 0; maximum: 1.5; value <-> root.time;
+    }
+    cycle := Button {
+        x: 285px; y: 249px; width: 116px; height: 34px;
+        text <- root.mode == "transfer" ? "Transfer" : root.mode == "explode" ? "Explode" : "Construct";
+        clicked => { root.mode = root.mode == "transfer" ? "explode" : root.mode == "explode" ? "construct" : "transfer"; }
+    }
+    toggle := Button {
+        x: 418px; y: 249px; width: 128px; height: 34px;
+        text <- root.left-active ? "Unload left" : "Load left";
+        clicked => { root.left-active = !root.left-active; }
+    }
+}

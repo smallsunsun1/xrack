@@ -599,6 +599,39 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(ui.get("sampled"), track.sample(0.5))
         self.assertFalse(xrack.RotationTrack3D.from_keys([(0.0, identity), (0.0, q)]).valid)
 
+    def test_affine_transform_round_trips_through_the_host_value(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "affine.xr"
+            path.write_text(
+                """
+                export component App inherits Window {
+                    in-out property <transform3d> snapshot;
+                    out property <point3d> mapped <- Transform3D.map-point(
+                        root.snapshot, Point3D.new(1, 2, 3));
+                }
+                """,
+                encoding="utf-8",
+            )
+            ui = xrack.load_file(path).create("App")
+        self.assertEqual(ui.get("snapshot"), xrack.Transform3D())
+        transform = xrack.Transform3D.from_basis(
+            xrack.Point3D(3, 4, 5),
+            xrack.Vector3D(-2, 0, 0),
+            xrack.Vector3D(1, 3, 0),
+            xrack.Vector3D(0, 0, 4),
+        )
+        ui.set("snapshot", transform)
+        self.assertEqual(ui.get("snapshot"), transform)
+        self.assertEqual(transform.determinant(), -24)
+        mapped = transform.map_point(xrack.Point3D(1, 2, 3))
+        self.assertEqual(ui.get("mapped"), mapped)
+        inverse = transform.inverse()
+        assert inverse is not None
+        point = inverse.map_point(mapped)
+        self.assertAlmostEqual(point.x, 1)
+        self.assertAlmostEqual(point.y, 2)
+        self.assertAlmostEqual(point.z, 3)
+
     def test_quaternion_aiming_projects_the_supplied_up_direction(self) -> None:
         eye = xrack.Point3D(0.0, 8.0, 0.0)
         target = xrack.Point3D(0.0, 0.0, 0.0)

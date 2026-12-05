@@ -763,6 +763,97 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
     ),
 ];
 
+/// Read-only properties of nodes whose transforms are present in a prepared scene.
+pub const SCENE_NODE_POSE_PROPERTIES: &[(&str, Type)] = &[
+    ("world-pose-ready", Type::Bool),
+    ("world-position", Type::Point3D),
+    ("world-orientation", Type::Quaternion3D),
+    ("world-transform", Type::Transform3D),
+    ("world-scale", Type::Vector3D),
+    ("world-basis-x", Type::Vector3D),
+    ("world-basis-y", Type::Vector3D),
+    ("world-basis-z", Type::Vector3D),
+    ("forward", Type::Vector3D),
+    ("right", Type::Vector3D),
+    ("up", Type::Vector3D),
+];
+
+pub const fn scene_node_pose_owner(kind: ItemKind) -> bool {
+    kind.is_spatial() && !matches!(kind, ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D)
+}
+
+pub fn scene_node_pose_property(name: &str) -> Option<Type> {
+    SCENE_NODE_POSE_PROPERTIES
+        .iter()
+        .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
+
+pub struct SpatialPoseMethod {
+    pub signature: BuiltinSignature,
+    pub ty: Type,
+}
+
+const fn spatial_pose_method(
+    name: &'static str,
+    ty: Type,
+    documentation: &'static str,
+) -> SpatialPoseMethod {
+    let (parameters, result): (&[&str], &str) = match ty {
+        Type::Point3D => (&["point: point3d", "fallback?: point3d"], "point3d"),
+        _ => (&["vector: vector3d", "fallback?: vector3d"], "vector3d"),
+    };
+    SpatialPoseMethod {
+        signature: BuiltinSignature {
+            name,
+            parameters,
+            result: Some(result),
+            documentation,
+        },
+        ty,
+    }
+}
+
+pub const SCENE_NODE_POSE_METHODS: &[SpatialPoseMethod] = &[
+    spatial_pose_method(
+        "map-position-to-world",
+        Type::Point3D,
+        "Maps a local point into the prepared scene using the node's full affine transform. When unavailable, returns fallback or the original point.",
+    ),
+    spatial_pose_method(
+        "map-position-from-world",
+        Type::Point3D,
+        "Maps a world point into this node using its inverse affine transform. When unavailable, returns fallback or the original point.",
+    ),
+    spatial_pose_method(
+        "map-vector-to-world",
+        Type::Vector3D,
+        "Maps a local displacement using the full world basis, including scale, reflection and shear. When unavailable, returns fallback or the original vector.",
+    ),
+    spatial_pose_method(
+        "map-vector-from-world",
+        Type::Vector3D,
+        "Maps a world displacement using the inverse basis. When unavailable, returns fallback or the original vector.",
+    ),
+    spatial_pose_method(
+        "map-direction-to-world",
+        Type::Vector3D,
+        "Rotates a local direction by the world orientation and preserves its length. When unavailable, returns fallback or the original direction.",
+    ),
+    spatial_pose_method(
+        "map-direction-from-world",
+        Type::Vector3D,
+        "Rotates a world direction by the inverse world orientation and preserves its length. When unavailable, returns fallback or the original direction.",
+    ),
+];
+
+pub fn spatial_pose_methods(enabled: bool) -> impl Iterator<Item = &'static BuiltinSignature> {
+    enabled
+        .then_some(SCENE_NODE_POSE_METHODS)
+        .into_iter()
+        .flatten()
+        .map(|method| &method.signature)
+}
+
 pub const SCENE_TEXTURE_SIZE_PROPERTIES: [&str; 2] =
     ["effective-texture-width", "effective-texture-height"];
 
@@ -1443,6 +1534,7 @@ pub const NAMESPACES: &[&str] = &[
     "Quaternion3D",
     "Vector2D",
     "Transform2D",
+    "Transform3D",
     "PathGeometry",
     "CanvasText",
     "CanvasPixels",
@@ -1662,6 +1754,17 @@ operations!(GeometryFunction {
     NodePosition3D => "node-position-3d",
     NodeOrientation3D => "node-orientation-3d",
     NodeScale3D => "node-scale-3d",
+    NodeTransform3D => "node-transform-3d",
+    IdentityTransform3D => "identity-transform-3d",
+    BasisTransform3D => "basis-transform-3d",
+    TrsTransform3D => "trs-transform-3d",
+    ComposeTransform3D => "compose-transform-3d",
+    InverseTransform3D => "inverse-transform-3d",
+    InvertibleTransform3D => "invertible-transform-3d",
+    DeterminantTransform3D => "determinant-transform-3d",
+    MapPointTransform3D => "map-point-transform-3d",
+    MapVectorTransform3D => "map-vector-transform-3d",
+    MapNormalTransform3D => "map-normal-transform-3d",
     PathLength3D => "path-length-3d",
     PathPosition3D => "path-position-3d",
     PathTangent3D => "path-tangent-3d",
@@ -1679,6 +1782,7 @@ impl GeometryFunction {
             Self::PathContains
             | Self::IsInvertible2D
             | Self::IsNonsingular2D
+            | Self::InvertibleTransform3D
             | Self::CanvasSave
             | Self::CanvasPinSource => Type::Bool,
             Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
@@ -1718,7 +1822,8 @@ impl GeometryFunction {
             Self::MeshAnimationDuration3D
             | Self::PathLength3D
             | Self::VectorDot3D
-            | Self::VectorAngle3D => Type::Float,
+            | Self::VectorAngle3D
+            | Self::DeterminantTransform3D => Type::Float,
             Self::PrepareInstanceTable3D
             | Self::RandomInstanceTable3D
             | Self::SliceInstanceTable3D => Type::InstanceTable3D,
@@ -1743,6 +1848,7 @@ impl GeometryFunction {
             | Self::Unproject3D
             | Self::UnprojectCamera3D
             | Self::MapPosition3D
+            | Self::MapPointTransform3D
             | Self::NodePosition3D
             | Self::PathPosition3D
             | Self::SphereSlide3D
@@ -1758,7 +1864,15 @@ impl GeometryFunction {
             | Self::NodeScale3D
             | Self::PathTangent3D
             | Self::VectorCross3D
-            | Self::VectorNormalized3D => Type::Vector3D,
+            | Self::VectorNormalized3D
+            | Self::MapVectorTransform3D
+            | Self::MapNormalTransform3D => Type::Vector3D,
+            Self::IdentityTransform3D
+            | Self::BasisTransform3D
+            | Self::TrsTransform3D
+            | Self::ComposeTransform3D
+            | Self::InverseTransform3D
+            | Self::NodeTransform3D => Type::Transform3D,
             Self::QuaternionRotate => Type::Vector3D,
             Self::NodeOrientation3D
             | Self::QuaternionIdentity
@@ -1842,6 +1956,7 @@ impl GeometryFunction {
                 | Self::MapDirection3D
                 | Self::MapVector3D
                 | Self::NodePosition3D
+                | Self::NodeTransform3D
                 | Self::NodeOrientation3D
                 | Self::NodeScale3D
                 | Self::PathLength3D
@@ -2431,6 +2546,9 @@ const XY: &[Parameter] = &[
     Parameter::with_type("y: length", &Type::Length),
 ];
 const TRANSFORM: Parameter = Parameter::with_type("transform: transform2d", &Type::Transform2D);
+const TRANSFORM_3D: Parameter = Parameter::with_type("transform: transform3d", &Type::Transform3D);
+const TRANSFORM_3D_FALLBACK: Parameter =
+    Parameter::with_type("fallback: transform3d", &Type::Transform3D);
 const POINT: Parameter = Parameter::with_type("point: point2d", &Type::Point2D);
 const VECTOR: Parameter = Parameter::with_type("vector: vector2d", &Type::Vector2D);
 
@@ -2818,6 +2936,9 @@ pub const SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
 ];
 
 pub const SCENE_IMPORTED_LIGHT_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("constant-fade", Type::Float),
+    ("linear-fade", Type::Float),
+    ("quadratic-fade", Type::Float),
     ("enabled", Type::Bool),
     ("intensity-multiplier", Type::Float),
     ("tint", Type::Color),
@@ -3056,6 +3177,8 @@ pub const SCENE_CAPTURE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("skybox", Type::Bool),
     ("preserve-color", Type::Bool),
     ("preserve-depth-stencil", Type::Bool),
+    ("discard-depth-stencil", Type::Bool),
+    ("multisample-count", Type::Int),
     ("attachment-reset-revision", Type::Int),
     ("depth-source", Type::String),
     ("depth-clear", Type::Float),
@@ -3246,12 +3369,48 @@ pub const SCENE_CAPTURE_BLEND_OPERATIONS: &[(&str, &str)] = &[
     ("max", "Keep the higher unscaled channel value"),
 ];
 
+pub const SCENE_CAPTURE_DEPTH_FORMATS: &[(&str, &str)] = &[
+    (
+        "auto",
+        "Choose depth32 or depth24-stencil8 based on stencil use",
+    ),
+    ("depth16", "16-bit normalized hardware depth"),
+    (
+        "depth24",
+        "Hardware depth with at least 24 bits of precision",
+    ),
+    ("depth32", "32-bit floating-point hardware depth"),
+    (
+        "depth24-stencil8",
+        "Combined hardware depth with an 8-bit stencil",
+    ),
+];
+
 pub const SCENE_CAPTURE_RENDERABLES: &[(&str, &str)] = &[
-    ("all", "Render opaque and transparent geometry"),
+    (
+        "all",
+        "Render opaque and transparent geometry and Item2D panels",
+    ),
+    (
+        "all-3d",
+        "Render opaque and transparent 3D geometry and particles",
+    ),
     ("opaque", "Render opaque and alpha-masked geometry"),
     (
         "transparent",
-        "Render blended geometry and translucent particles",
+        "Render blended geometry, translucent particles and Item2D panels",
+    ),
+    (
+        "transparent-3d",
+        "Render blended 3D geometry and translucent particles",
+    ),
+    (
+        "item2d",
+        "Render only Item2D panels using the capture depth and stencil",
+    ),
+    (
+        "skybox",
+        "Draw only the skybox against the capture depth and stencil",
     ),
     (
         "none",
@@ -4032,6 +4191,7 @@ fn spatial_model_render_property(name: &str) -> bool {
         name,
         "lightmap" | "bake-role" | "depth-bias" | "motion-vector-enabled" | "motion-vector-scale"
     ) || name.starts_with("lightmap-")
+        || name.starts_with("model-blend-")
 }
 
 pub fn spatial_property_names() -> impl Iterator<Item = &'static str> {
@@ -4730,7 +4890,13 @@ pub const SCENE_LIGHT_KINDS: &[(&str, &str)] = &[
     ),
 ];
 
+pub const SCENE_LIGHT_FALLOFF_FIELDS: [&str; 3] =
+    ["constant-fade", "linear-fade", "quadratic-fade"];
+
 pub const SCENE_LIGHT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("constant-fade", Type::Float),
+    ("linear-fade", Type::Float),
+    ("quadratic-fade", Type::Float),
     ("ambient-color", Type::Color),
     ("layers", Type::Int),
     ("casts-shadow", Type::Bool),
@@ -4974,6 +5140,17 @@ const fn geometry(
         GeometryFunction::NodePosition3D => ("Scene3D", "node-position", "point3d"),
         GeometryFunction::NodeOrientation3D => ("Scene3D", "node-orientation", "quaternion3d"),
         GeometryFunction::NodeScale3D => ("Scene3D", "node-scale", "vector3d"),
+        GeometryFunction::NodeTransform3D => ("Scene3D", "node-transform", "transform3d"),
+        GeometryFunction::IdentityTransform3D => ("Transform3D", "identity", "transform3d"),
+        GeometryFunction::BasisTransform3D => ("Transform3D", "from-basis", "transform3d"),
+        GeometryFunction::TrsTransform3D => ("Transform3D", "from-trs", "transform3d"),
+        GeometryFunction::ComposeTransform3D => ("Transform3D", "then", "transform3d"),
+        GeometryFunction::InverseTransform3D => ("Transform3D", "inverse", "transform3d"),
+        GeometryFunction::InvertibleTransform3D => ("Transform3D", "is-invertible", "bool"),
+        GeometryFunction::DeterminantTransform3D => ("Transform3D", "determinant", "float"),
+        GeometryFunction::MapPointTransform3D => ("Transform3D", "map-point", "point3d"),
+        GeometryFunction::MapVectorTransform3D => ("Transform3D", "map-vector", "vector3d"),
+        GeometryFunction::MapNormalTransform3D => ("Transform3D", "map-normal", "vector3d"),
         GeometryFunction::PathLength3D => ("Scene3D", "path-length", "float"),
         GeometryFunction::PathPosition3D => ("Scene3D", "path-position", "point3d"),
         GeometryFunction::PathTangent3D => ("Scene3D", "path-tangent", "vector3d"),
@@ -7108,6 +7285,87 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::Vector,
         XY,
         "Creates a displacement in logical pixels.",
+    ),
+    geometry(
+        GeometryFunction::IdentityTransform3D,
+        &[],
+        "Returns the identity affine transform in scene units.",
+    ),
+    geometry(
+        GeometryFunction::BasisTransform3D,
+        &[
+            Parameter::with_type("origin: point3d", &Type::Point3D),
+            Parameter::with_type("basis-x: vector3d", &Type::Vector3D),
+            Parameter::with_type("basis-y: vector3d", &Type::Vector3D),
+            Parameter::with_type("basis-z: vector3d", &Type::Vector3D),
+        ],
+        "Constructs an affine map from the origin and three linear columns, including signed scale and shear.",
+    ),
+    geometry(
+        GeometryFunction::TrsTransform3D,
+        &[
+            Parameter::with_type("position: point3d", &Type::Point3D),
+            Parameter::with_type("orientation: quaternion3d", &Type::Quaternion3D),
+            Parameter::with_type("scale: vector3d", &Type::Vector3D),
+        ],
+        "Constructs a transform that applies scale, orientation, and translation in that order.",
+    ),
+    geometry(
+        GeometryFunction::ComposeTransform3D,
+        &[
+            Parameter::with_type("first: transform3d", &Type::Transform3D),
+            Parameter::with_type("second: transform3d", &Type::Transform3D),
+        ],
+        "Applies first, then second, retaining the complete affine basis.",
+    ),
+    geometry(
+        GeometryFunction::InverseTransform3D,
+        &[TRANSFORM_3D, TRANSFORM_3D_FALLBACK],
+        "Returns the inverse affine transform, or fallback if its inverse is unavailable.",
+    ),
+    geometry(
+        GeometryFunction::InvertibleTransform3D,
+        &[TRANSFORM_3D],
+        "Tests whether this affine transform has a finite inverse.",
+    ),
+    geometry(
+        GeometryFunction::DeterminantTransform3D,
+        &[TRANSFORM_3D],
+        "Returns the signed determinant of the linear part.",
+    ),
+    geometry(
+        GeometryFunction::MapPointTransform3D,
+        &[
+            TRANSFORM_3D,
+            Parameter::with_type("point: point3d", &Type::Point3D),
+        ],
+        "Maps a point by the affine transform.",
+    ),
+    geometry(
+        GeometryFunction::MapVectorTransform3D,
+        &[
+            TRANSFORM_3D,
+            Parameter::with_type("vector: vector3d", &Type::Vector3D),
+        ],
+        "Maps a displacement by the linear basis.",
+    ),
+    geometry(
+        GeometryFunction::MapNormalTransform3D,
+        &[
+            TRANSFORM_3D,
+            Parameter::with_type("normal: vector3d", &Type::Vector3D),
+            Parameter::with_type("fallback: vector3d", &Type::Vector3D),
+        ],
+        "Maps a normal by the inverse transpose, normalizes it, and uses fallback if the result is undefined.",
+    ),
+    geometry(
+        GeometryFunction::NodeTransform3D,
+        &[
+            SCENE_ENDPOINTS[0],
+            Parameter::with_type("node: string", &Type::String),
+            TRANSFORM_3D_FALLBACK,
+        ],
+        "Returns the full affine world transform of a named node or stable reference. Uses fallback when the node cannot be resolved.",
     ),
     geometry(
         GeometryFunction::Identity,

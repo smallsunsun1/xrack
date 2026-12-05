@@ -2230,7 +2230,16 @@ fn geometry_property_for(kind: &str, name: &str) -> Option<Type> {
     )
 }
 
+fn spatial_pose_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    builtins::scene_node_pose_owner(kind)
+        .then(|| builtins::scene_node_pose_property(name))
+        .flatten()
+}
+
 fn item_geometry_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    if let Some(ty) = spatial_pose_property_for(kind, name) {
+        return Some(ty);
+    }
     if !item_geometry_owner(kind)
         || matches!(name, "available-width" | "available-height")
             && !item_content_geometry_owner(kind)
@@ -6926,6 +6935,22 @@ impl<'a> Scope<'a> {
         }))
     }
 
+    fn has_spatial_pose(&self, initial_kind: &str) -> bool {
+        let mut kind = initial_kind;
+        while let Some(base) = self
+            .definitions
+            .and_then(|definitions| definitions.get::<str>(kind))
+        {
+            kind = base.base.as_str();
+        }
+        ItemKind::from_name(kind).is_some_and(builtins::scene_node_pose_owner)
+    }
+
+    fn inherited_spatial_pose_property(&self, kind: &str, name: &str) -> Option<Type> {
+        let ty = builtins::scene_node_pose_property(name)?;
+        self.has_spatial_pose(kind).then_some(ty)
+    }
+
     fn geometry_read(
         &self,
         current: &str,
@@ -6936,12 +6961,18 @@ impl<'a> Scope<'a> {
             self.member_owner(current, reference, "property", span, |scope, name| {
                 scope.properties.contains_key(name)
                     || geometry_property_for(&scope.kind, name).is_some()
+                    || self
+                        .inherited_spatial_pose_property(&scope.kind, name)
+                        .is_some()
             })
         else {
             return Ok(None);
         };
         let element = &self.owners[owner];
-        let Some(ty) = geometry_property(name) else {
+        let Some(ty) = self
+            .inherited_spatial_pose_property(&element.kind, name)
+            .or_else(|| geometry_property(name))
+        else {
             return Ok(None);
         };
         if matches!(name, "available-width" | "available-height")
@@ -7456,6 +7487,44 @@ impl<'a> Scope<'a> {
             ty: if membership { Type::Bool } else { Type::Int },
             args: vec![expression_as(index, self, current, Type::Int)?],
             span: call.span,
+        }))
+    }
+
+    fn spatial_pose_call(&self, call: &ast::Call, current: &str) -> Result<Option<ir::Expr>> {
+        let Some((receiver, name)) = call.callee.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let Some(method) = builtins::SCENE_NODE_POSE_METHODS
+            .iter()
+            .find(|method| method.signature.name == name)
+        else {
+            return Ok(None);
+        };
+        let Some(owner) = self.receiver(current, receiver) else {
+            return Ok(None);
+        };
+        let Some(target) = self.owners.get(owner) else {
+            return Ok(None);
+        };
+        if target.callbacks.contains_key(name) || !self.has_spatial_pose(&target.kind) {
+            return Ok(None);
+        }
+        self.require_static_viewport(owner, call.span)?;
+        if !(1..=2).contains(&call.arguments.len()) {
+            return fail(
+                call.span,
+                format!("expected {}", method.signature.signature()),
+            );
+        }
+        let args = call
+            .arguments
+            .iter()
+            .map(|argument| expression_as(argument, self, current, method.ty.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(ir::Expr {
+            owner: Some(owner.into()),
+            value: name.into(),
+            ..ir::Expr::operation("spatial_pose_query", method.ty.clone(), args, call.span)
         }))
     }
 
@@ -10150,6 +10219,11 @@ fn element<'a>(
                 }
                 let viewport_offset = viewport_offset_property(kind, &b.name);
                 if geometry_property(&b.name).is_some()
+                    || spatial_pose_property_for(
+                        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+                        &b.name,
+                    )
+                    .is_some()
                     || scale_rotate_property(kind, &b.name).is_some()
                     || swipe_property(kind, &b.name).is_some()
                     || hover_property(kind, &b.name).is_some()
@@ -11417,11 +11491,25 @@ fn element<'a>(
                                     scope,
                                     "3D capture depth-stencil-attachment",
                                     &[],
-                                    &[("depth-name", Type::String), ("stencil-name", Type::String)],
+                                    &[
+                                        ("depth-name", Type::String),
+                                        ("stencil-name", Type::String),
+                                        ("format", Type::String),
+                                    ],
                                 )?;
                             }
                             validate_capture_models(capture, scope, value.span)?;
                             validate_capture_shader_constants(capture, scope, value.span)?;
+                            if let Some(uniforms) =
+                                record_field_type(&scope.records, capture, "augment-uniforms")
+                            {
+                                validate_shader_uniform_record(
+                                    &uniforms,
+                                    scope,
+                                    value.span,
+                                    "3D capture augment-uniforms",
+                                )?;
+                            }
                             if let Some(state) =
                                 record_field_type(&scope.records, capture, "pipeline-state")
                             {
@@ -11441,6 +11529,18 @@ fn element<'a>(
                                 if let Type::RecordList(subpass) = subpasses {
                                     validate_capture_models(&subpass, scope, value.span)?;
                                     validate_capture_shader_constants(&subpass, scope, value.span)?;
+                                    if let Some(uniforms) = record_field_type(
+                                        &scope.records,
+                                        &subpass,
+                                        "augment-uniforms",
+                                    ) {
+                                        validate_shader_uniform_record(
+                                            &uniforms,
+                                            scope,
+                                            value.span,
+                                            "3D capture subpass augment-uniforms",
+                                        )?;
+                                    }
                                     if let Some(textures) = record_field_type(
                                         &scope.records,
                                         &subpass,
@@ -12465,6 +12565,7 @@ fn animation_error(kind: ItemKind, kind_name: &str, target: &str, root: bool) ->
         Some(format!("property `{kind_name}.{target}` is read-only"))
     } else if item_viewport_property(kind, target)
         || geometry_property(target).is_some()
+        || spatial_pose_property_for(kind, target).is_some()
         || item_text_selection_property(kind, target).is_some()
         || item_text_command_property(kind, target)
         || item_combo_popup_property(kind, target).is_some()
@@ -13573,6 +13674,7 @@ fn default(ty: Type, span: Span) -> ir::Expr {
         | Type::PhysicsContact3D
         | Type::PhysicsHit3D => "",
         Type::Transform2D => "1 0 0 1 0 0",
+        Type::Transform3D => "1 0 0 0 1 0 0 0 1 0 0 0",
         Type::String => "\"\"",
         Type::Bool => "false",
         Type::Color => "#00000000",
@@ -14554,6 +14656,9 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             if let Some(value) = scope.dynamic_call(call, owner)? {
                 return Ok(value);
             }
+            if let Some(value) = scope.spatial_pose_call(call, owner)? {
+                return Ok(value);
+            }
             if let Some(value) = scope.scene_view_call(call, owner)? {
                 return Ok(value);
             }
@@ -15051,6 +15156,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 | Type::Point3D
                                 | Type::Vector3D
                                 | Type::Quaternion3D
+                                | Type::Transform3D
                                 | Type::RotationTrack3D
                                 | Type::Hit3D
                                 | Type::PhysicsContact3D
@@ -16383,7 +16489,7 @@ fn collect_bindings(
             };
             let target = path(owner, name);
             out.push(
-                if e.op == "geometry_read"
+                if matches!(e.op.as_str(), "geometry_read" | "spatial_pose_query")
                     || e.op == "scene_view_query" && e.value != "render-stats"
                     || e.op == "scroll_control_read"
                         && (e.ty == Type::Bool || e.value.starts_with("visual-"))

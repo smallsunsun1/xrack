@@ -16,6 +16,7 @@ pub enum Literal {
     TextureData3D([i64; 3], Vec<u8>),
     Vector2D(runtime::Vector2D),
     Transform2D(runtime::Transform2D),
+    Transform3D(runtime::Transform3D),
     Percent(Percent),
     String(String),
     Color(Color),
@@ -52,6 +53,7 @@ impl Literal {
             }
             Self::Vector2D(value) => Value::Vector2D(value),
             Self::Transform2D(value) => Value::Transform2D(value),
+            Self::Transform3D(value) => value.into(),
             Self::Percent(value) => Value::Percent(value),
             Self::String(value) => Value::String(value),
             Self::Color(value) => Value::Color(value),
@@ -293,6 +295,9 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
             Literal::Vector2D(runtime::Vector2D::new(Length(x), Length(y)))
         }
         Type::Transform2D => Literal::Transform2D(runtime::Transform2D::from_coefficients(
+            coordinates(spelling)?,
+        )),
+        Type::Transform3D => Literal::Transform3D(runtime::Transform3D::from_coefficients(
             coordinates(spelling)?,
         )),
         Type::Percent => Literal::Percent(Percent(number()? / 100.0)),

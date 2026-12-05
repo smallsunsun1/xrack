@@ -278,6 +278,7 @@ pub enum Type {
     SceneModel3D,
     Vector2D,
     Transform2D,
+    Transform3D,
     Percent,
     Color,
     Brush,
@@ -372,6 +373,7 @@ impl Type {
             | Self::Point3D
             | Self::Vector3D
             | Self::Quaternion3D
+            | Self::Transform3D
             | Self::RotationTrack3D
             | Self::Hit3D
             | Self::PhysicsContact3D
@@ -448,6 +450,7 @@ impl Type {
             Self::SceneModel3D => "scenemodel3d",
             Self::Vector2D => "vector2d",
             Self::Transform2D => "transform2d",
+            Self::Transform3D => "transform3d",
             Self::Percent => "percent",
             Self::Color => "color",
             Self::Brush => "brush",
@@ -557,6 +560,7 @@ impl Type {
             "scenemodel3d" | "SceneModel3D" => Self::SceneModel3D,
             "vector2d" | "Vector2D" => Self::Vector2D,
             "transform2d" | "Transform2D" => Self::Transform2D,
+            "transform3d" | "Transform3D" => Self::Transform3D,
             "percent" => Self::Percent,
             "color" => Self::Color,
             "brush" => Self::Brush,

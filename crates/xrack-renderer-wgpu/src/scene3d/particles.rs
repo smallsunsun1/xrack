@@ -260,7 +260,7 @@ impl<'a> ParticleDraw<'a> {
         work: &mut [ViewportParticleEmitterStats],
     ) -> Option<Self> {
         let budget = particle_budget(node);
-        if budget == 0 || renderables == CaptureRenderables::None {
+        if budget == 0 || !renderables.includes_3d() {
             return None;
         }
         let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters")
@@ -979,6 +979,7 @@ pub(super) struct ParticlePipelines {
             CapturePipelineState,
             super::wireframe::RasterMode,
             Option<wgpu::TextureFormat>,
+            wgpu::TextureFormat,
         ),
         wgpu::RenderPipeline,
     >,
@@ -1644,7 +1645,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     affectors.is_some(),
                     trail,
                     output.hdr && !weighted,
-                    output.stenciled,
+                    output.stenciled(),
                     output.reverse_depth,
                     linked.is_some(),
                     tracked,
@@ -1667,6 +1668,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                 } else {
                     output.format_override
                 },
+                output.depth_format(),
             );
             let pipeline = self.variants.entry(key).or_insert_with(|| {
                 let fragment_constants = [

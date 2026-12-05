@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 114;
+pub const CODEGEN_ABI_VERSION: u32 = 115;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -309,6 +309,7 @@ pub use scene_plan::{
     StaticVectorPath, VectorSegment,
 };
 pub use scene_tracking::{SceneChanges, SceneIndex, SceneNodeId};
+pub use scene3d::Transform3D;
 pub use scene3d::ViewRay3D;
 pub use scene3d::bounds::{Bounds2D, SceneBounds3D as Bounds3D};
 #[doc(hidden)]
@@ -1904,6 +1905,7 @@ pub enum Value {
     PhysicsWorld3D(PhysicsWorld3D),
     Vector2D(Vector2D),
     Transform2D(Transform2D),
+    Transform3D(Arc<Transform3D>),
     Percent(Percent),
     Color(Color),
     Brush(Brush),
@@ -2057,6 +2059,12 @@ value_from!(PhysicsWorld3D, PhysicsWorld3D);
 value_from!(Arc<scene3d::SceneModel>, SceneObjects);
 value_from!(Vector2D, Vector2D);
 value_from!(Transform2D, Transform2D);
+
+impl From<Transform3D> for Value {
+    fn from(value: Transform3D) -> Self {
+        Self::Transform3D(Arc::new(value))
+    }
+}
 value_from!(Percent, Percent);
 value_from!(Color, Color);
 value_from!(Image, Image);
@@ -2219,6 +2227,7 @@ pub struct NodeData {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeMetadata {
     spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
+    spatial_pose_targets: Option<Rc<[scene3d::SpatialPoseTarget]>>,
     mounted_physics_source: Option<Arc<scene3d::SceneModel>>,
     #[doc(hidden)]
     pub fonts: Option<&'static EmbeddedFonts>,

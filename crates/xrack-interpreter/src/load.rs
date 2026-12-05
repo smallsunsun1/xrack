@@ -256,6 +256,7 @@ fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
         Type::SceneModel3D => ValueType::SceneModel3D,
         Type::Vector2D => ValueType::Vector2D,
         Type::Transform2D => ValueType::Transform2D,
+        Type::Transform3D => ValueType::Transform3D,
         Type::Percent => ValueType::Percent,
         Type::Color => ValueType::Color,
         Type::Brush => ValueType::Brush,
@@ -463,6 +464,7 @@ struct Loader<'m> {
     scene_view_targets: BTreeSet<String>,
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
+    spatial_pose_targets: BTreeSet<String>,
     render_stats_targets: BTreeSet<String>,
     viewport_targets: BTreeSet<String>,
     source_scroll_targets: BTreeSet<String>,
@@ -582,6 +584,7 @@ impl<'m> Loader<'m> {
             scene_view_targets: loader.scene_view_targets,
             scene_item_targets: loader.scene_item_targets,
             scene_texture_size_targets: loader.scene_texture_size_targets,
+            spatial_pose_targets: loader.spatial_pose_targets,
             render_stats_targets: loader.render_stats_targets,
             viewport_targets: loader.viewport_targets,
             source_scroll_targets: loader.source_scroll_targets,
@@ -2041,6 +2044,12 @@ impl<'m> Loader<'m> {
                 }
                 Expression::SceneViewQuery(target, method.into(), arguments(self)?)
             }
+            "xr.spatial_pose_query" => {
+                let target = attribute(op, "owner")?.to_owned();
+                self.geometry_targets.insert(target.clone());
+                self.spatial_pose_targets.insert(target.clone());
+                Expression::SpatialPoseQuery(target, spelling()?.into(), arguments(self)?)
+            }
             "xr.geometry_read" => {
                 let target = attribute(op, "owner")?.to_owned();
                 let name = spelling()?;
@@ -2048,6 +2057,9 @@ impl<'m> Loader<'m> {
                 if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(name) {
                     self.scene_texture_size_targets.insert(target.clone());
                     Expression::SceneTextureSize(target, axis)
+                } else if xrack_syntax::builtins::scene_node_pose_property(name).is_some() {
+                    self.spatial_pose_targets.insert(target.clone());
+                    Expression::SpatialPoseRead(target, name.into())
                 } else if name == "preload-ready" {
                     Expression::ScenePreloadReady(target)
                 } else {
@@ -2699,6 +2711,7 @@ impl<'m> Loader<'m> {
             | "xr.point2d_field"
             | "xr.point3d_field"
             | "xr.vector3d_field"
+            | "xr.transform3d_field"
             | "xr.quaternion3d_field"
             | "xr.rotation_track3d_field"
             | "xr.hit3d_field"
@@ -2884,6 +2897,7 @@ fn runtime_default(kind: &ValueType) -> Option<Value> {
         PhysicsWorld3D,
         Vector2D,
         Transform2D,
+        Transform3D,
         EventResult,
         FocusReason,
         DialogRole,

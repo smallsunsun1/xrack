@@ -37,6 +37,9 @@ impl BuiltinField {
 }
 
 macro_rules! read_member {
+    (Transform3D, $input:ident, $member:ident) => {
+        $input.$member()
+    };
     (Bounds2D, $input:ident, $member:ident) => {
         $input.$member()
     };

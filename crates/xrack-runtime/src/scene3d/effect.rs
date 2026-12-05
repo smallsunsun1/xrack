@@ -3,7 +3,10 @@ use crate::{
     Color, Node, RecordList, Value, VecModel, Vector3D,
     scene3d::mesh::material::{MeshImage, TextureColorSpace, TextureFilter, TextureWrap},
     scene3d::{CubeTexture3D, TextureAsset3D, TextureData2D, TextureData3D, VolumeImage3D},
-    shader_uniforms::{ShaderUniformField, ShaderUniformType, uniform_interface},
+    shader_uniforms::{
+        ShaderUniformField, pack_uniforms_over, read_uniform_schema, uniform_interface,
+        write_uniform_schema,
+    },
 };
 use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 
@@ -230,20 +233,6 @@ fn without_headers(source: &str) -> &str {
     )
 }
 
-const UNIFORM_TYPES: [(&str, ShaderUniformType); 8] = {
-    use ShaderUniformType::*;
-    [
-        ("bool", Bool),
-        ("i32", Int),
-        ("u32", Uint),
-        ("f32", Float),
-        ("vec2", Vec2),
-        ("vec3", Vec3),
-        ("vec4", Vec4),
-        ("mat3", Mat3),
-    ]
-};
-
 /// Keep the schema with the validated shader through AOT serialization and preview.
 #[doc(hidden)]
 pub fn write_effect_uniforms_header(result: &mut String, fields: &[ShaderUniformField]) {
@@ -251,12 +240,7 @@ pub fn write_effect_uniforms_header(result: &mut String, fields: &[ShaderUniform
         return;
     }
     result.push_str(EFFECT_UNIFORM_HEADER);
-    for field in fields {
-        if let Some((kind, _)) = UNIFORM_TYPES.iter().find(|(_, kind)| *kind == field.kind) {
-            let _ = write!(result, "{}:{kind} ", field.name);
-        }
-    }
-    result.push('\n');
+    write_uniform_schema(result, fields);
 }
 
 #[doc(hidden)]
@@ -264,20 +248,7 @@ pub fn effect_uniform_fields(source: &str) -> Vec<ShaderUniformField> {
     let Some((header, _)) = uniform_header(source) else {
         return Vec::new();
     };
-    let mut slots = 0;
-    header
-        .split_whitespace()
-        .map(|field| {
-            let (name, kind) = field.split_once(':')?;
-            let (_, kind) = UNIFORM_TYPES.iter().find(|(tag, _)| tag == &kind)?;
-            slots += kind.slots();
-            (slots <= EFFECT_UNIFORM_SLOT_LIMIT).then(|| ShaderUniformField {
-                name: name.into(),
-                kind: *kind,
-            })
-        })
-        .collect::<Option<_>>()
-        .unwrap_or_default()
+    read_uniform_schema(header, EFFECT_UNIFORM_SLOT_LIMIT)
 }
 
 pub fn has_effect_vertex(source: &str) -> bool {
@@ -379,6 +350,7 @@ pub struct CaptureAugment {
     pub source: Arc<str>,
     pub parameters: [f32; 3],
     pub textures: Vec<BufferInput>,
+    pub uniform_words: Arc<[[u32; 4]]>,
     pub writes_color: bool,
 }
 
@@ -390,12 +362,34 @@ impl CaptureAugment {
     ) -> Option<Self> {
         let source = source?;
         crate::scene3d::material_shader::capture_augment_parts(&source)?;
+        let slots = crate::scene3d::material_shader::capture_augment_uniform_fields(&source)
+            .iter()
+            .map(|field| field.kind.slots())
+            .sum();
         Some(Self {
             source,
             parameters: shader_parameters(parameters),
             textures,
+            uniform_words: vec![[0; 4]; slots].into(),
             writes_color: false,
         })
+    }
+
+    /// Apply values that are present, leaving inherited words for missing members.
+    pub fn apply_uniforms(&mut self, values: &crate::RecordValue) {
+        if self.uniform_words.is_empty() {
+            return;
+        }
+        let fields = crate::scene3d::material_shader::capture_augment_uniform_fields(&self.source);
+        let rgba = |color: Color| {
+            let [r, g, b] = crate::scene3d::linear_color(color);
+            [r, g, b, f32::from(color.0 as u8) / 255.0]
+        };
+        if let Ok(words) =
+            pack_uniforms_over(&fields, Some(values), rgba, false, &self.uniform_words)
+        {
+            self.uniform_words = words.into();
+        }
     }
 
     pub fn item_sources(&self, slots: usize) -> impl Iterator<Item = &str> {
@@ -550,6 +544,7 @@ pub struct CaptureSubpass {
     pub material_mode: CaptureMaterialMode,
     pub shader_constants: CaptureShaderConstants,
     augment: Option<CaptureAugment>,
+    augment_uniforms: Option<crate::RecordValue>,
 }
 
 impl CaptureSubpass {
@@ -571,6 +566,7 @@ impl CaptureSubpass {
             material_mode: CaptureMaterialMode::default(),
             shader_constants: CaptureShaderConstants::default(),
             augment: None,
+            augment_uniforms: None,
         }
     }
 
@@ -602,6 +598,16 @@ impl CaptureSubpass {
             .filter(|_| self.material_mode == CaptureMaterialMode::Augment)
     }
 
+    #[doc(hidden)]
+    pub fn with_augment_uniforms(mut self, values: Option<crate::RecordValue>) -> Self {
+        self.augment_uniforms = values;
+        self
+    }
+
+    pub fn augment_uniforms(&self) -> Option<&crate::RecordValue> {
+        self.augment_uniforms.as_ref()
+    }
+
     pub fn writes_geometry(&self) -> bool {
         self.renderables.includes(false) && self.pipeline_state.depth_write != Some(false)
     }
@@ -617,6 +623,7 @@ impl CaptureSubpass {
             && self.material_override(None) == other.material_override(None)
             && self.material_mode == other.material_mode
             && self.shader_constants == other.shader_constants
+            && self.augment_uniforms == other.augment_uniforms
     }
 
     pub fn material_override<'a>(
@@ -745,6 +752,8 @@ pub struct Capture {
     pub combine_attachments: bool,
     pub skybox: Option<bool>,
     pub retention: CaptureRetention,
+    pub discard_depth_stencil: bool,
+    pub multisample_count: u8,
     pub depth_clear: f32,
     pub stencil_clear: u8,
     pub inputs: CaptureInputs,
@@ -763,6 +772,23 @@ pub struct Capture {
 }
 
 impl Capture {
+    #[doc(hidden)]
+    pub fn with_multisample_count(mut self, count: i64) -> Self {
+        self.multisample_count = match count {
+            2 | 4 | 8 => count as u8,
+            _ => 1,
+        };
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_augment_uniforms(mut self, values: &crate::RecordValue) -> Self {
+        if let Some(augment) = &mut self.augment {
+            augment.apply_uniforms(values);
+        }
+        self
+    }
+
     pub fn output_name(&self, attachment: CaptureAttachment) -> Option<&Arc<str>> {
         match attachment {
             CaptureAttachment::Depth => self.depth_stencil_attachment.depth.as_ref(),
@@ -880,7 +906,15 @@ pub struct CaptureDefinition<'a> {
 }
 
 impl CaptureDefinition<'_> {
-    pub fn prepare(mut self) -> Option<(String, Capture)> {
+    pub fn prepare(self) -> Option<(String, Capture)> {
+        self.prepare_with_depth_stencil_discard(false)
+    }
+
+    #[doc(hidden)]
+    pub fn prepare_with_depth_stencil_discard(
+        mut self,
+        discard_depth_stencil: bool,
+    ) -> Option<(String, Capture)> {
         (self.enabled && !self.name.is_empty()).then(|| {
             if !self.shader_constants.is_empty() {
                 for subpass in Arc::make_mut(&mut self.subpasses) {
@@ -923,6 +957,8 @@ impl CaptureDefinition<'_> {
                     combine_attachments: self.combine_attachments,
                     skybox: self.skybox,
                     retention: self.retention,
+                    discard_depth_stencil,
+                    multisample_count: 1,
                     depth_clear: if self.depth_clear.is_finite() {
                         self.depth_clear.clamp(0.0, 1.0) as f32
                     } else {
@@ -1145,6 +1181,29 @@ pub struct CaptureColorAttachments {
 pub struct CaptureDepthStencilAttachment {
     depth: Option<Arc<str>>,
     stencil: Option<Arc<str>>,
+    pub format: CaptureDepthFormat,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureDepthFormat {
+    #[default]
+    Auto,
+    Depth16,
+    Depth24,
+    Depth32,
+    Depth24Stencil8,
+}
+
+impl CaptureDepthFormat {
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "depth16" => Self::Depth16,
+            "depth24" => Self::Depth24,
+            "depth32" => Self::Depth32,
+            "depth24-stencil8" => Self::Depth24Stencil8,
+            _ => Self::Auto,
+        }
+    }
 }
 
 impl CaptureDepthStencilAttachment {
@@ -1159,7 +1218,14 @@ impl CaptureDepthStencilAttachment {
         Self {
             depth: name(depth),
             stencil: (depth != stencil).then(|| name(stencil)).flatten(),
+            format: CaptureDepthFormat::Auto,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_format(mut self, format: &str) -> Self {
+        self.format = CaptureDepthFormat::parse(format);
+        self
     }
 
     fn without_conflicts(self, colors: &CaptureColorAttachments) -> Self {
@@ -1168,6 +1234,7 @@ impl CaptureDepthStencilAttachment {
             stencil: self
                 .stencil
                 .filter(|name| colors.attachment(name).is_none()),
+            format: self.format,
         }
     }
 }
@@ -1278,6 +1345,10 @@ pub enum CaptureRenderables {
     Opaque,
     Transparent,
     None,
+    All3D,
+    Transparent3D,
+    Item2D,
+    Skybox,
 }
 
 impl CaptureRenderables {
@@ -1286,17 +1357,29 @@ impl CaptureRenderables {
             "opaque" => Self::Opaque,
             "transparent" => Self::Transparent,
             "none" => Self::None,
+            "all-3d" => Self::All3D,
+            "transparent-3d" => Self::Transparent3D,
+            "item2d" => Self::Item2D,
+            "skybox" => Self::Skybox,
             _ => Self::All,
         }
     }
 
     pub fn includes(self, blended: bool) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::All3D => true,
             Self::Opaque => !blended,
-            Self::Transparent => blended,
-            Self::None => false,
+            Self::Transparent | Self::Transparent3D => blended,
+            Self::None | Self::Item2D | Self::Skybox => false,
         }
+    }
+
+    pub fn includes_3d(self) -> bool {
+        !matches!(self, Self::None | Self::Item2D | Self::Skybox)
+    }
+
+    pub fn includes_item_2d(self) -> bool {
+        matches!(self, Self::All | Self::Transparent | Self::Item2D)
     }
 }
 
@@ -2027,6 +2110,7 @@ pub fn record_captures(
                         _ => "",
                     };
                     CaptureDepthStencilAttachment::new(field("depth-name"), field("stencil-name"))
+                        .with_format(field("format"))
                 }
                 _ => CaptureDepthStencilAttachment::default(),
             },
@@ -2099,6 +2183,10 @@ pub fn record_captures(
                             )
                             .with_material_mode(mode)
                             .with_shader_constants(record_capture_shader_constants(&pass))
+                            .with_augment_uniforms(match pass.field("augment-uniforms") {
+                                Some(Value::Record(values)) => Some(values.clone()),
+                                _ => None,
+                            })
                             .with_augment(shader, parameters, inputs),
                         )
                     })
@@ -2130,7 +2218,20 @@ pub fn record_captures(
             attachment_blends,
             raster,
         }
-        .prepare()
+        .prepare_with_depth_stencil_discard(
+            row.field("discard-depth-stencil") == Some(&Value::Bool(true)),
+        )
+        .map(|(name, capture)| {
+            let capture = match row.field("multisample-count") {
+                Some(Value::Int(count)) => capture.with_multisample_count(*count),
+                _ => capture,
+            };
+            let capture = match row.field("augment-uniforms") {
+                Some(Value::Record(values)) => capture.with_augment_uniforms(values),
+                _ => capture,
+            };
+            (name, capture)
+        })
     })
 }
 

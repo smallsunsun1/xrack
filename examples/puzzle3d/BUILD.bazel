@@ -1377,6 +1377,7 @@ rust_binary(
     edition = "2024",
     deps = [
         ":model_blend_ui",
+        ":spatial_model_blend_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -4831,9 +4832,15 @@ exports_files(
         "attachment_lod_capture.xr",
         "character_controller.xr",
         "capture_input.xr",
+        "capture_named_uniforms.xr",
+        "capture_sampled_depth.xr",
+        "effects/capture_named_uniforms.wgsl",
+        "effects/capture_sampled_depth.wgsl",
+        "effects/capture_sampled_tag.wgsl",
         "dynamic_scene_attachment.xr",
         "filtered_viewport_input.xr",
         "item2d_billboards.xr",
+        "light_falloff.xr",
         "loader_physics.xr",
         "model3d_asset_controls.xr",
         "model3d_attachments.xr",
@@ -4841,6 +4848,8 @@ exports_files(
         "model3d_features.xr",
         "mounted_spatial_items.xr",
         "node_scene_attachment.xr",
+        "node_world_pose.xr",
+        "node_world_pose_target.xr",
         "particle_systems.xr",
         "physics_transitions.xr",
         "spatial_camera_lenses.xr",
@@ -4854,6 +4863,7 @@ exports_files(
         "spatial_lights.xr",
         "spatial_lod.xr",
         "spatial_look_at.xr",
+        "spatial_model_blend.xr",
         "spatial_random_instances.xr",
         "spatial_reflections.xr",
         "spatial_render_controls.xr",
@@ -4970,6 +4980,19 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "node_world_pose_ui",
+    src = "node_world_pose.xr",
+    sources = ["node_world_pose_target.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "light_falloff_ui",
+    src = "light_falloff.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
     name = "spatial_lights_ui",
     src = "spatial_lights.xr",
     visibility = ["//tests:__pkg__"],
@@ -4995,6 +5018,12 @@ xr_ui_library(
     name = "spatial_look_at_ui",
     src = "spatial_look_at.xr",
     assets = ["models/skinned-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_model_blend_ui",
+    src = "spatial_model_blend.xr",
     visibility = ["//tests:__pkg__"],
 )
 
@@ -5031,6 +5060,23 @@ xr_ui_library(
 xr_ui_library(
     name = "capture_input_ui",
     src = "capture_input.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "capture_sampled_depth_ui",
+    src = "capture_sampled_depth.xr",
+    assets = [
+        "effects/capture_sampled_depth.wgsl",
+        "effects/capture_sampled_tag.wgsl",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "capture_named_uniforms_ui",
+    src = "capture_named_uniforms.xr",
+    assets = ["effects/capture_named_uniforms.wgsl"],
     visibility = ["//tests:__pkg__"],
 )
 

@@ -115,6 +115,7 @@ struct Geometry {
     custom_item: OnceCell<Box<CustomItemState>>,
     scene_view: Option<Box<SceneViewObservation>>,
     scene_texture_size: OnceCell<Box<[Property<u32>; 2]>>,
+    spatial_pose: OnceCell<Box<Property<crate::scene3d::SpatialPose>>>,
     scene_preload: OnceCell<ScenePreloadObservation>,
     render_stats: OnceCell<Box<Property<RenderStats3D>>>,
     scroll_target_id: OnceCell<u64>,
@@ -260,6 +261,33 @@ impl GeometryHandle {
 
     pub fn observes_scene_texture_size(&self) -> bool {
         self.0.scene_texture_size.get().is_some()
+    }
+
+    pub fn with_spatial_pose(self) -> Self {
+        self.0.spatial_pose.get_or_init(Box::default);
+        self
+    }
+
+    pub(crate) fn observes_spatial_pose(&self) -> bool {
+        self.0.spatial_pose.get().is_some()
+    }
+
+    pub fn spatial_pose(&self) -> crate::scene3d::SpatialPose {
+        self.0
+            .spatial_pose
+            .get()
+            .map_or_else(Default::default, |pose| pose.get(Default::default))
+    }
+
+    pub(crate) fn publish_spatial_pose(&self, snapshot: crate::scene3d::SpatialPose) {
+        if let Some(pose) = self.0.spatial_pose.get() {
+            pose.set_if_changed(snapshot);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn clear_spatial_pose(&self) {
+        self.publish_spatial_pose(Default::default());
     }
 
     pub fn with_render_stats(self) -> Self {

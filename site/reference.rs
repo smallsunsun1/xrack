@@ -8,7 +8,7 @@ use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
     ItemKind, MESH_LOADER_OUTPUTS, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods,
     mesh_loader_output_type, navigation_move_methods, scene_view_methods, scroll_bar_methods,
-    text_editor_methods,
+    spatial_pose_methods, text_editor_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
@@ -62,6 +62,11 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
     let mut properties = candidates("PROPERTIES")?;
     properties.extend(layout_item_property_names());
     properties.extend(xrack_syntax::builtins::spatial_property_names());
+    properties.extend(
+        xrack_syntax::builtins::SCENE_NODE_POSE_PROPERTIES
+            .iter()
+            .map(|(name, _)| *name),
+    );
     properties.extend(MESH_LOADER_OUTPUTS.iter().map(|(name, _)| *name));
     let events = candidates("EVENTS")?;
     let mut rendered = String::from("<div class=\"control-list\">\n");
@@ -197,6 +202,10 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .chain(viewport_methods)
             .chain(navigation_move_methods(kind))
             .chain(scene_view_methods(kind))
+            .chain(spatial_pose_methods(
+                ItemKind::from_name(kind)
+                    .is_some_and(xrack_syntax::builtins::scene_node_pose_owner),
+            ))
             .chain(xrack_syntax::builtins::dynamic_component_methods(kind))
             .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))
             .peekable();

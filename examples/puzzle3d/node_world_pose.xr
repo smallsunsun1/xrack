@@ -1,0 +1,128 @@
+import { PoseTarget } from "node_world_pose_target.xr";
+
+struct PoseRecord {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+}
+
+export component NodeWorldPoseDemo inherits Window {
+    title: "XRack · Node world pose";
+    width: 430px; height: 308px; background: #101c2d;
+    in-out property <float> heading: 0;
+    in-out property <float> joint-angle: 90;
+    in-out property <float> target-scale-x: 1;
+    in-out property <bool> show-rig: true;
+    out property <bool> pose-ready <- target.world-pose-ready;
+    out property <point3d> origin <- target.world-position;
+    out property <quaternion3d> rotation <- target.world-orientation;
+    out property <vector3d> scale-world <- target.world-scale;
+    out property <vector3d> basis-x <- target.world-basis-x;
+    out property <vector3d> basis-y <- target.world-basis-y;
+    out property <vector3d> basis-z <- target.world-basis-z;
+    out property <vector3d> facing <- target.forward;
+    out property <vector3d> lateral <- target.right;
+    out property <vector3d> vertical <- target.up;
+
+    private property <point3d> probe-local: Point3D.new(0.5, -2, 1.25);
+    private property <vector3d> displacement-local: Vector3D.new(0.5, -2, 1.25);
+    private property <vector3d> direction-local: Vector3D.new(0, 0, -2);
+
+    out property <point3d> mapped-point <- target.map-position-to-world(
+        root.probe-local, Point3D.new(-100, -100, -100));
+    out property <point3d> local-point <- target.map-position-from-world(root.mapped-point);
+    out property <point3d> point-in-rig <- rig.map-position-from-world(root.mapped-point);
+    out property <vector3d> mapped-vector <- target.map-vector-to-world(root.displacement-local);
+    out property <vector3d> local-vector <- target.map-vector-from-world(root.mapped-vector);
+    out property <vector3d> mapped-direction <- target.map-direction-to-world(root.direction-local);
+    out property <vector3d> local-direction <- target.map-direction-from-world(root.mapped-direction);
+    in-out property <point3d> sampled-point: Point3D.new(0, 0, 0);
+    callback sample-point();
+    sample-point => { root.sampled-point = target.map-position-to-world(root.probe-local); }
+
+    out property <transform3d> live-transform <- target.world-transform;
+    out property <point3d> stored-origin <- root.live-transform.origin;
+    out property <vector3d> stored-basis-z <- root.live-transform.basis-z;
+    out property <transform3d> reconstructed <- Transform3D.from-basis(
+        root.origin, root.basis-x, root.basis-y, root.basis-z);
+    out property <transform3d> rig-transform <- Scene3D.node-transform(
+        view.prepared-model(), "rig", Transform3D.identity());
+    out property <float> signed-volume <- Transform3D.determinant(root.live-transform);
+    out property <point3d> affine-point <- Transform3D.map-point(root.live-transform, root.probe-local);
+    out property <point3d> affine-round-trip <- Transform3D.map-point(
+        Transform3D.inverse(root.live-transform, Transform3D.identity()), root.affine-point);
+    private property <transform3d> translation <- Transform3D.from-trs(
+        Point3D.new(1, -2, 3), Quaternion3D.identity(), Vector3D.new(1, 1, 1));
+    out property <point3d> shifted-point <- Transform3D.map-point(
+        Transform3D.then(root.live-transform, root.translation), root.probe-local);
+    out property <vector3d> affine-vector <- Transform3D.map-vector(root.live-transform, root.displacement-local);
+    out property <vector3d> surface-normal <- Transform3D.map-normal(
+        root.live-transform, Vector3D.new(1, 0, 0), Vector3D.new(0, 0, 0));
+    private property <transform3d> singular <- Transform3D.from-basis(
+        Point3D.new(0, 0, 0), Vector3D.new(0, 0, 0), Vector3D.new(0, 1, 0), Vector3D.new(0, 0, 1));
+    out property <bool> singular-invertible <- Transform3D.is-invertible(root.singular);
+    out property <transform3d> singular-inverse <- Transform3D.inverse(root.singular, root.translation);
+    in-out property <transform3d> saved-transform;
+    out property <point3d> saved-point <- Transform3D.map-point(root.saved-transform, root.probe-local);
+    callback save-transform();
+    save-transform => { root.saved-transform = target.world-transform; }
+
+    view := SceneView3D {
+        width: 430px; height: 176px; camera: "eye"; scene-background: #1c2d43;
+        // Same path in the data model, distinct from the declarative target.
+        model: [PoseRecord {
+            id: "rig/target", mesh: "", x: 100, y: 100, z: 100,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #ffffff,
+        }];
+        eye := Camera3D { position: Point3D.new(0, 2, 30); orthographic-height: 17; }
+        rig := Node3D {
+            position: Point3D.new(2, 1, 0);
+            scale: Vector3D.new(-2, 3, 4);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.heading);
+            visible <- root.show-rig;
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.4, 0.4, 0.4); color: #577fb3; }
+            target := PoseTarget {
+                joint-angle <- root.joint-angle;
+                stretch-x <- root.target-scale-x;
+            }
+        }
+    }
+    Label {
+        x: 13px; y: 180px; width: 404px; height: 29px;
+        text <- root.pose-ready
+            ? "World origin   X " + Math.round(root.origin.x * 100) / 100.0
+                + "   Y " + Math.round(root.origin.y * 100) / 100.0
+                + "   Z " + Math.round(root.origin.z * 100) / 100.0
+            : "World pose unavailable";
+    }
+    Label {
+        x: 13px; y: 250px; width: 404px; height: 26px;
+        text <- root.pose-ready
+            ? "Mapped point   X " + Math.round(root.mapped-point.x * 100) / 100.0
+                + "   Y " + Math.round(root.mapped-point.y * 100) / 100.0
+                + "   Z " + Math.round(root.mapped-point.z * 100) / 100.0
+            : "Mapped point unavailable";
+    }
+    Label {
+        x: 13px; y: 277px; width: 296px; height: 26px;
+        text <- "Saved map   X " + Math.round(root.saved-point.x * 100) / 100.0
+            + "   Y " + Math.round(root.saved-point.y * 100) / 100.0
+            + "   Z " + Math.round(root.saved-point.z * 100) / 100.0;
+    }
+    save := Button {
+        x: 306px; y: 276px; width: 112px; height: 28px; text: "Save transform";
+        clicked => { root.save-transform(); }
+    }
+    rotate-rig := Button {
+        x: 13px; y: 215px; width: 122px; height: 28px; text: "Rotate parent";
+        clicked => { root.heading = root.heading == 0 ? 90 : 0; }
+    }
+    twist-joint := Button {
+        x: 145px; y: 215px; width: 122px; height: 28px; text: "Rotate child";
+        clicked => { root.joint-angle = root.joint-angle == 90 ? 45 : 90; }
+    }
+    visibility := CheckBox {
+        x: 283px; y: 215px; width: 136px; height: 28px;
+        text: "Show hierarchy"; checked <-> root.show-rig;
+    }
+}

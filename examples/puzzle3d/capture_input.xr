@@ -82,3 +82,415 @@ export component CaptureInputDemo inherits Window {
         clicked => { root.input-active = !root.input-active; }
     }
 }
+
+struct ContentStage { renderables: string, enabled: bool }
+struct ContentCapture { name: string, renderables: string, subpasses: [ContentStage], discard-depth-stencil: bool }
+
+export component CaptureItem2DPassDemo inherits Window {
+    title: "XRack · Separate Item2D pass";
+    width: 240px; height: 152px; background: #000;
+    in-out property <string> content: "item2d";
+    in-out property <bool> overlay: false;
+    out property <hit3d> panel-hit <- view.hit-item(Point2D.new(99px, 58px));
+    out property <surfaceanchor3d> mesh-anchor <- view.surface-anchor(Point2D.new(120px, 58px));
+
+    view := SceneView3D {
+        width: 240px; height: 116px;
+        camera: "eye"; scene-tone-map: none; texture-input: true;
+        order-independent-transparency: true;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "content";
+        input-capture: "content";
+        scene-captures <- [ContentCapture {
+            name: "content", renderables: root.content, discard-depth-stencil: true,
+            subpasses: [ContentStage { renderables: "item2d", enabled: root.overlay }],
+        }];
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        panel := Item2D {
+            position: Point3D.new(-1.44, 0.65, 0);
+            width: 96px; height: 64px; units-per-pixel: 0.03;
+            controller-input: true;
+            Rectangle { width: 96px; height: 64px; background: #00ff00; }
+        }
+        solid := Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(0, 0, 1);
+            scale: Vector3D.new(0.28, 0.52, 1); color: #0000ff;
+            material: CoverPaint { unlit: true };
+        }
+        glass := Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(2.4, 0, 0);
+            scale: Vector3D.new(0.44, 0.52, 1); color: #ff0000;
+            material: ContentGlass { unlit: true, alpha-mode: "blend", opacity: 0.55 };
+        }
+    }
+    panel-only := Button {
+        x: 6px; y: 121px; width: 70px; height: 25px; text: "Item2D";
+        clicked => { root.content = "item2d"; root.overlay = false; }
+    }
+    geometry-only := Button {
+        x: 85px; y: 121px; width: 70px; height: 25px; text: "3D";
+        clicked => { root.content = "all-3d"; root.overlay = false; }
+    }
+    panel-overlay := Button {
+        x: 164px; y: 121px; width: 70px; height: 25px; text: "Overlay";
+        clicked => { root.content = "all-3d"; root.overlay = true; }
+    }
+}
+
+struct ContentGlass { unlit: bool, alpha-mode: string, opacity: float }
+
+struct PassSky { sky-top-color: color, sky-horizon-color: color, sun-energy: float }
+struct SkyStencil { enabled: bool, reference: int, compare: string }
+struct SkyStageState { stencil: SkyStencil }
+struct SkyStage { enabled: bool, renderables: string, pipeline-state: SkyStageState }
+struct OrderedSkyCapture {
+    name: string, renderables: string, layers: int, depth-clear: float, stencil-clear: int,
+    combine-attachments: bool, discard-depth-stencil: bool,
+    pipeline-state: FeedState, subpasses: [SkyStage],
+}
+
+export component CaptureSkyboxPassDemo inherits Window {
+    title: "XRack · Ordered skybox pass";
+    width: 240px; height: 152px; background: #000;
+    in-out property <int> mode: 0;
+    in-out property <bool> reverse: false;
+    in-out property <bool> clip-sky: false;
+    in-out property <bool> mask-sky: false;
+    in-out property <bool> combine: false;
+    in-out property <float> clear-depth: 1.0;
+    private property <SkyStage> sky-stage <- SkyStage {
+        enabled: root.mode == 0 || root.mode == 1,
+        renderables: "skybox",
+        pipeline-state: SkyStageState {
+            stencil: SkyStencil { enabled: true, reference: root.mask-sky ? 2 : 1, compare: "equal" },
+        },
+    };
+    private property <SkyStage> geometry-stage <- SkyStage {
+        enabled: root.mode != 4, renderables: "opaque",
+        pipeline-state: SkyStageState {
+            stencil: SkyStencil { enabled: false, reference: 0, compare: "always" },
+        },
+    };
+
+    SceneView3D {
+        width: 240px; height: 116px;
+        camera: "eye"; scene-tone-map: none; layer-mask: 0;
+        render-overrides <- root.combine ? "none" : "disable-internal-passes";
+        scene-color-capture: "paint";
+        scene-depth-capture <- root.combine ? "paint" : "";
+        environment-skybox <- root.mode == 3 || root.mask-sky;
+        skybox-sky: PassSky { sky-top-color: #5158b8, sky-horizon-color: #8066dc, sun-energy: 0 };
+        eye := Camera3D {
+            position: Point3D.new(0, 0, 5); orthographic-height: 4;
+            camera-reverse-depth <- root.reverse;
+        }
+        solid := Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(0, 0, 1); layers: 1;
+            scale: Vector3D.new(0.55, 0.75, 1); color: #00ff00;
+            material: CoverPaint { unlit: true };
+        }
+        scene-captures <- [OrderedSkyCapture {
+            name: "paint", renderables: root.mode == 4 ? "skybox" : "none",
+            depth-clear: root.clear-depth, stencil-clear: 1, layers: 1,
+            combine-attachments: root.combine,
+            discard-depth-stencil: true,
+            pipeline-state: FeedState {
+                viewport: FeedBounds { x: 0, y: 0, width: 1, height: 1 },
+                scissor: FeedBounds { x: root.clip-sky ? 0.2 : 0.0, y: 0, width: root.clip-sky ? 0.6 : 1.0, height: 1 },
+            },
+            subpasses: root.mode == 1
+                ? [root.sky-stage, root.geometry-stage] : [root.geometry-stage, root.sky-stage],
+        }];
+    }
+    late := Button {
+        x: 6px; y: 121px; width: 70px; height: 25px; text: "Sky last";
+        clicked => { root.mode = 0; }
+    }
+    early := Button {
+        x: 85px; y: 121px; width: 70px; height: 25px; text: "Sky first";
+        clicked => { root.mode = 1; }
+    }
+    hide := Button {
+        x: 164px; y: 121px; width: 70px; height: 25px; text: "Hide sky";
+        clicked => { root.mode = 2; }
+    }
+}
+
+struct RetainedStencil { enabled: bool, reference: int, compare: string }
+struct RetainedState { stencil: RetainedStencil }
+struct RetainedStage { layers: int, renderables: string, pipeline-state: RetainedState }
+struct RetainedFeed {
+    name: string, renderables: string, color-source: string, stencil-source: string,
+    stencil-clear: int, discard-depth-stencil: bool, preserve-depth-stencil: bool, multisample-count: int,
+    subpasses: [RetainedStage],
+}
+
+struct StencilExchangeRule {
+    reference: int, compare: string, pass: string, write-mask: int,
+}
+struct StencilExchangeState { color-write: bool, stencil: StencilExchangeRule }
+struct StencilExchangeFeed {
+    name: string, layers: int, multisample-count: int, stencil-source: string,
+    pipeline-state: StencilExchangeState, preserve-depth-stencil: bool,
+}
+
+export component CaptureStencilExchangeDemo inherits Window {
+    title: "XRack · Multisampled stencil exchange";
+    width: 240px; height: 152px; background: #000;
+    in-out property <int> source-samples: 4;
+    in-out property <int> consumer-samples: 4;
+    in-out property <bool> writable: false;
+    in-out property <bool> preserve-source-depth: false;
+
+    SceneView3D {
+        width: 240px; height: 116px;
+        camera: "eye"; scene-tone-map: none;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "composite";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        mask := Model3D {
+            mesh: "primitive:rectangle"; layers: 1;
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 26);
+            scale: Vector3D.new(2, 1.55, 1);
+            material: CoverPaint { unlit: true };
+        }
+        fill := Model3D {
+            mesh: "primitive:rectangle"; layers: 2; scale: Vector3D.new(9, 5, 1);
+            color: #00ff00; material: CoverPaint { unlit: true };
+        }
+        scene-captures <- [
+            StencilExchangeFeed {
+                name: "mask", layers: 1, multisample-count: root.source-samples, stencil-source: "",
+                preserve-depth-stencil: root.preserve-source-depth,
+                pipeline-state: StencilExchangeState { color-write: false, stencil: StencilExchangeRule {
+                    reference: 171, compare: "always", pass: "replace", write-mask: 255,
+                } },
+            },
+            StencilExchangeFeed {
+                name: "composite", layers: 2, multisample-count: root.consumer-samples, stencil-source: "mask",
+                preserve-depth-stencil: false,
+                pipeline-state: StencilExchangeState { color-write: true, stencil: StencilExchangeRule {
+                    reference: 171, compare: "equal", pass: root.writable ? "invert" : "keep",
+                    write-mask: root.writable ? 255 : 0,
+                } },
+            },
+        ];
+    }
+    write-mode := Button {
+        x: 6px; y: 121px; width: 70px; height: 25px; text: "Writable";
+        clicked => { root.writable = !root.writable; }
+    }
+    consumer-mode := Button {
+        x: 85px; y: 121px; width: 70px; height: 25px; text: "Consumer";
+        clicked => { root.consumer-samples = root.consumer-samples == 4 ? 1 : 4; }
+    }
+    source-mode := Button {
+        x: 164px; y: 121px; width: 70px; height: 25px; text: "Producer";
+        clicked => { root.source-samples = root.source-samples == 4 ? 1 : 4; }
+    }
+}
+
+struct CaptureDepthTarget { format: string }
+
+struct MultisampleFeed {
+    name: string, layers: int, renderables: string, multisample-count: int,
+    combine-attachments: bool, stencil-clear: int, preserve-color: bool, preserve-depth-stencil: bool,
+    subpasses: [RetainedStage],
+}
+
+export component CaptureMultisampleDemo inherits Window {
+    title: "XRack · Multisampled capture";
+    width: 240px; height: 152px; background: #000;
+    in-out property <int> samples: 4;
+    in-out property <bool> test-stencil: false;
+    in-out property <bool> publish-depth: false;
+    in-out property <bool> preserve: false;
+    in-out property <bool> shifted: false;
+    private property <RetainedState> verify-stencil <- RetainedState {
+        stencil: RetainedStencil { enabled: root.test-stencil, reference: 7, compare: "equal" },
+    };
+
+    SceneView3D {
+        width: 240px; height: 116px; layer-mask: 0;
+        camera: "eye"; scene-tone-map: none; scene-background: #000;
+        order-independent-transparency: true;
+        render-overrides <- root.publish-depth ? "none" : "disable-internal-passes";
+        scene-color-capture: "paint";
+        scene-depth-capture <- root.publish-depth ? "paint" : "";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        slanted := Model3D {
+            mesh: "primitive:rectangle"; layers: 1;
+            position <- Point3D.new(root.shifted ? -0.9 : -1.8, 0, 0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 27);
+            scale: Vector3D.new(0.9, 0.55, 1); color: #ff0000;
+            material: CoverPaint { unlit: true };
+        }
+        glass := Model3D {
+            mesh: "primitive:rectangle"; layers: 2; position: Point3D.new(1.8, 0, 0);
+            scale: Vector3D.new(0.62, 0.6, 1); color: #0000ff;
+            material: ContentGlass { unlit: true, alpha-mode: "blend", opacity: 0.55 };
+        }
+        panel := Item2D {
+            layers: 4; position: Point3D.new(0, 0.8, 0);
+            width: 36px; height: 36px; units-per-pixel: 0.03;
+            Rectangle { width: 36px; height: 36px; background: #00ff00; }
+        }
+        scene-captures <- [MultisampleFeed {
+            name: "paint", layers: 0, renderables: "none", multisample-count: root.samples,
+            combine-attachments: true, stencil-clear: 7,
+            preserve-color: root.preserve, preserve-depth-stencil: root.preserve,
+            subpasses: [
+                RetainedStage { layers: 1, renderables: "opaque", pipeline-state: root.verify-stencil },
+                RetainedStage { layers: 2, renderables: "transparent-3d", pipeline-state: root.verify-stencil },
+                RetainedStage { layers: 4, renderables: "item2d", pipeline-state: root.verify-stencil },
+            ],
+        }];
+    }
+    one := Button {
+        x: 6px; y: 121px; width: 70px; height: 25px; text: "1 sample";
+        clicked => { root.samples = 1; }
+    }
+    four := Button {
+        x: 85px; y: 121px; width: 70px; height: 25px; text: "4 samples";
+        clicked => { root.samples = 4; }
+    }
+    stencil-mode := Button {
+        x: 164px; y: 121px; width: 70px; height: 25px; text: "Stencil";
+        clicked => { root.test-stencil = !root.test-stencil; }
+    }
+}
+
+struct DepthPrecisionPaint { unlit: bool, depth-draw-mode: string }
+struct DepthPrecisionFeed {
+    name: string, renderables: string, layers: int, depth-stencil-attachment: CaptureDepthTarget,
+    pipeline-state: RetainedState, stencil-clear: int, combine-attachments: bool,
+}
+
+export component CaptureDepthPrecisionDemo inherits Window {
+    title: "XRack · Capture depth precision";
+    width: 240px; height: 152px; background: #000;
+    in-out property <string> precision: "depth16";
+    in-out property <bool> test-stencil: false;
+    in-out property <bool> blocked: false;
+    in-out property <bool> combine: false;
+
+    SceneView3D {
+        width: 240px; height: 116px; layer-mask: 0;
+        camera: "eye"; scene-tone-map: none; scene-background: #000;
+        order-independent-transparency: true;
+        render-overrides <- root.combine ? "none" : "disable-internal-passes";
+        scene-color-capture: "paint";
+        scene-depth-capture <- root.combine ? "paint" : "";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        near := Model3D {
+            mesh: "primitive:rectangle"; layers: 1; position: Point3D.new(0, 0, 1);
+            scale: Vector3D.new(0.5, 0.57, 1); color: #0000ff;
+            material <- DepthPrecisionPaint {
+                unlit: true, depth-draw-mode: root.combine ? "opaque-only" : "opaque-prepass",
+            };
+        }
+        far := Model3D {
+            mesh: "primitive:rectangle"; layers: 1; position: Point3D.new(0, 0, 0);
+            scale: Vector3D.new(0.65, 0.65, 1); color: #00ff00;
+            material: CoverPaint { unlit: true };
+        }
+        marker := Model3D {
+            mesh: "primitive:rectangle"; layers: 1; position: Point3D.new(2.4, 0, 0);
+            scale: Vector3D.new(0.4, 0.48, 1); color: #ff0000;
+            material: ContentGlass { unlit: true, alpha-mode: "blend", opacity: 0.55 };
+        }
+        scene-captures <- [DepthPrecisionFeed {
+            name: "paint", renderables: root.combine ? "opaque" : "all", layers: 1,
+            depth-stencil-attachment: CaptureDepthTarget { format: root.precision },
+            pipeline-state: RetainedState { stencil: RetainedStencil {
+                enabled: root.test-stencil, reference: root.blocked ? 2 : 1, compare: "equal",
+            } },
+            stencil-clear: 1,
+            combine-attachments: root.combine,
+        }];
+    }
+    low := Button {
+        x: 6px; y: 121px; width: 52px; height: 25px; text: "16 bit";
+        clicked => { root.precision = "depth16"; }
+    }
+    medium := Button {
+        x: 64px; y: 121px; width: 52px; height: 25px; text: "24 bit";
+        clicked => { root.precision = "depth24"; }
+    }
+    high := Button {
+        x: 122px; y: 121px; width: 52px; height: 25px; text: "32 bit";
+        clicked => { root.precision = "depth32"; }
+    }
+    stencil := Button {
+        x: 180px; y: 121px; width: 54px; height: 25px; text: "Stencil";
+        clicked => { root.test-stencil = !root.test-stencil; root.blocked = root.test-stencil; }
+    }
+}
+
+export component CaptureTransientDepthDemo inherits Window {
+    title: "XRack · Transient capture depth";
+    width: 240px; height: 152px; background: #000;
+    in-out property <bool> discard: true;
+    in-out property <bool> preserve: false;
+    in-out property <bool> publish-stencil: false;
+    in-out property <bool> move-surface: false;
+    in-out property <int> samples: 1;
+
+    private property <RetainedState> test-stencil: RetainedState {
+        stencil: RetainedStencil { enabled: true, reference: 7, compare: "equal" },
+    };
+    SceneView3D {
+        width: 240px; height: 116px;
+        camera: "eye"; scene-tone-map: none;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture <- root.publish-stencil ? "consumer" : "paint";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        cover := Model3D {
+            mesh: "primitive:rectangle"; layers: 1;
+            position <- Point3D.new(root.move-surface ? 0.15 : 0.0, 0, 1);
+            scale: Vector3D.new(0.3, 0.52, 1); color: #0000ff;
+            material: CoverPaint { unlit: true };
+        }
+        panel := Item2D {
+            layers: 1; position: Point3D.new(-1.44, 0.65, 0);
+            width: 96px; height: 64px; units-per-pixel: 0.03;
+            Rectangle { width: 96px; height: 64px; background: #00ff00; }
+        }
+        marker := Model3D {
+            mesh: "primitive:rectangle"; layers: 2;
+            position: Point3D.new(2.4, 0, 0); scale: Vector3D.new(0.4, 0.48, 1);
+            color: #ff0000; material: CoverPaint { unlit: true };
+        }
+        scene-captures <- [
+            RetainedFeed {
+                name: "paint", renderables: "none", color-source: "", stencil-source: "",
+                stencil-clear: 7, discard-depth-stencil: root.discard, preserve-depth-stencil: root.preserve,
+                multisample-count: root.samples,
+                subpasses: [
+                    RetainedStage { layers: 1, renderables: "opaque", pipeline-state: root.test-stencil },
+                    RetainedStage { layers: 1, renderables: "item2d", pipeline-state: root.test-stencil },
+                ],
+            },
+            RetainedFeed {
+                name: "consumer", renderables: "none", color-source: "paint", stencil-source: "paint",
+                stencil-clear: 0, discard-depth-stencil: false, preserve-depth-stencil: false,
+                multisample-count: 1,
+                subpasses: [
+                    RetainedStage { layers: 2, renderables: "opaque", pipeline-state: root.test-stencil },
+                ],
+            },
+        ];
+    }
+    discard-toggle := Button {
+        x: 6px; y: 121px; width: 70px; height: 25px; text <- root.discard ? "Discard" : "Store";
+        clicked => { root.discard = !root.discard; root.move-surface = !root.move-surface; }
+    }
+    retain-toggle := Button {
+        x: 85px; y: 121px; width: 70px; height: 25px; text: "Preserve";
+        clicked => { root.preserve = !root.preserve; root.move-surface = !root.move-surface; }
+    }
+    publish-toggle := Button {
+        x: 164px; y: 121px; width: 70px; height: 25px; text: "Stencil";
+        clicked => { root.publish-stencil = !root.publish-stencil; }
+    }
+}

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::shader_uniforms::{ShaderUniformField, read_uniform_schema, write_uniform_schema};
+
 pub fn resource_key(path: &str) -> String {
     format!("material-shader:{path}")
 }
@@ -10,6 +12,11 @@ const CAPTURE_AUGMENT_HEADER: &str = "// XRack capture augment: ";
 pub const CAPTURE_AUGMENT_PREFIX: &str = "xrack_augment_";
 pub const CAPTURE_AUGMENT_ENTRY: &str = "xrack_augment_scene_capture_augment";
 pub const CAPTURE_OUTPUT_HOOK: &str = "scene_capture_output_";
+pub const CAPTURE_AUGMENT_UNIFORM_TYPE: &str = "CaptureAugmentUniforms";
+pub const CAPTURE_AUGMENT_UNIFORM_ACCESSOR: &str = "capture_augment_uniforms";
+pub const CAPTURE_AUGMENT_UNIFORM_SLOT_LIMIT: usize = 256;
+#[doc(hidden)]
+pub const CAPTURE_AUGMENT_UNIFORM_HEADER: &str = "// XRack capture augment uniforms: ";
 #[doc(hidden)]
 pub const SHADER_OVERRIDE_HEADER: &str = "// XRack shader override: ";
 
@@ -107,6 +114,26 @@ pub fn capture_augment_parts(source: &str) -> Option<(&str, &str)> {
         .split_once('\n')?;
     let length = length.split('|').next()?;
     wgsl.split_at_checked(length.parse().ok()?)
+}
+
+#[doc(hidden)]
+pub fn write_capture_augment_uniforms(result: &mut String, fields: &[ShaderUniformField]) {
+    if !fields.is_empty() {
+        result.push_str(CAPTURE_AUGMENT_UNIFORM_HEADER);
+        write_uniform_schema(result, fields);
+    }
+}
+
+pub fn capture_augment_uniform_fields(source: &str) -> Vec<ShaderUniformField> {
+    capture_augment_parts(source)
+        .and_then(|(prefix, _)| {
+            prefix
+                .lines()
+                .find_map(|line| line.strip_prefix(CAPTURE_AUGMENT_UNIFORM_HEADER))
+        })
+        .map_or_else(Vec::new, |schema| {
+            read_uniform_schema(schema, CAPTURE_AUGMENT_UNIFORM_SLOT_LIMIT)
+        })
 }
 
 pub fn capture_augment_has_output(source: &str, output: &str) -> bool {

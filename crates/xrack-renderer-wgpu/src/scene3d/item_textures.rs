@@ -1034,13 +1034,13 @@ fn active_capture_augments(
 ) -> impl Iterator<Item = &xrack_runtime::scene_effect::CaptureAugment> {
     let stages = capture.subpasses.iter().filter(move |pass| {
         if color {
-            pass.renderables != CaptureRenderables::None
+            pass.renderables.includes_3d()
         } else {
             pass.writes_geometry()
         }
     });
     let base_draws = if color {
-        capture.renderables != CaptureRenderables::None
+        capture.renderables.includes_3d()
     } else {
         capture.renderables.includes(false)
             && (capture.subpasses.is_empty() || capture.pipeline_state.depth_write != Some(false))

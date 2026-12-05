@@ -75,7 +75,7 @@ mod wireframe;
 
 use crate::{GpuPaintContext, Node, viewport_gpu_timing::RecordedRenderPass};
 use capture_region::CaptureRegion;
-use capture_stencil::{StencilBuffers, StencilPass};
+use capture_stencil::{StencilBuffers, StencilCopy, StencilPass};
 use color_capture::{
     CaptureInput, CaptureLoads, CaptureMask, CapturePlan, CaptureStage, CaptureViews,
     ColorCaptures, MaterialSourceModels, SharedProjectionBuffers, capture_scene, capture_view,
@@ -400,6 +400,12 @@ pub struct SceneDrawStats {
     pub custom_effect_passes: u64,
     /// Draws of named scene color feeds into offscreen textures.
     pub scene_capture_passes: u64,
+    pub scene_capture_msaa_passes: u64,
+    pub last_capture_sample_count: u32,
+    /// Nearest-depth resolves for multisampled named captures.
+    pub scene_capture_depth_resolves: u64,
+    /// Actual sample count of the most recently rendered named depth attachment.
+    pub last_capture_depth_sample_count: u32,
     pub scene_capture_subpasses: u64,
     /// Named captures that wrote lit color and geometry in one render pass.
     pub scene_capture_mrt_passes: u64,
@@ -415,8 +421,16 @@ pub struct SceneDrawStats {
     pub scene_capture_sample_resolves: u64,
     /// Stencil aspects copied between named captures.
     pub scene_capture_stencil_copies: u64,
+    /// Sampled stencil transfers where a raster pass replaces the samples.
+    pub scene_capture_stencil_gpu_copies: u64,
     /// Named capture passes that tested the producer's stencil attachment in place.
     pub scene_capture_stencil_reuses: u64,
+    /// Capture passes that discarded a transient hardware depth attachment.
+    pub scene_capture_depth_discards: u64,
+    /// Capture passes that discarded a writable hardware stencil attachment.
+    pub scene_capture_stencil_discards: u64,
+    /// The actual hardware format of the most recent drawn capture depth target.
+    pub last_capture_depth_format: Option<wgpu::TextureFormat>,
     /// Geometry draws for retained depth and normal-roughness attachments.
     pub scene_capture_geometry_draws: u64,
     /// Named feeds served by a completed or shared capture.
@@ -513,12 +527,16 @@ pub(super) struct SceneRenderer {
     pub(super) initial_indices_prepared: bool,
     native_anisotropy: bool,
     linked_transparency_supported: bool,
-    linked_sample_shading: bool,
+    per_sample_shading: bool,
     sample_support: multisampling::SampleSupport,
     depth: [Option<Attachment>; 2],
     inline_depth: [Option<Attachment>; 2],
     sampled_depth: [Option<Attachment>; 2],
     capture_stage_depth: Option<Attachment>,
+    capture_msaa_color: Option<Attachment>,
+    capture_msaa_geometry: [Option<Attachment>; CaptureAttachment::ALL.len()],
+    capture_geometry_resolve: multisampling::GeometryResolve,
+    capture_color_reload: multisampling::ColorReload,
     multisampled_color: [Option<Attachment>; 2],
     continued_color: [Option<Attachment>; 2],
     transmission: Transmission,
@@ -566,6 +584,7 @@ enum DrawTarget<'a> {
         pipeline_state: CapturePipelineState,
         region: CaptureRegion,
         depth_clear: f32,
+        depth_format: wgpu::TextureFormat,
         stencil: Option<&'a StencilPass>,
         override_material: Option<&'a Arc<CaptureMaterial>>,
         augment: Option<&'a CaptureAugment>,
@@ -573,7 +592,10 @@ enum DrawTarget<'a> {
         composite: Option<CompositeInput<'a>>,
         extension: Option<CaptureExtension<'a>>,
         shared: Option<SharedCaptureStage<'a>>,
+        multisample: Option<CaptureMultisample<'a>>,
+        samples: multisampling::SampleCount,
         loads: CaptureLoads,
+        discard_depth_stencil: bool,
         attachment_blends: Option<&'a Arc<[xrack_runtime::scene_effect::CaptureAttachmentBlend]>>,
         panels: &'a [&'a spatial_capture::Panel],
     },
@@ -592,6 +614,37 @@ struct SharedCaptureStage<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct CaptureMultisample<'a> {
+    color: &'a wgpu::TextureView,
+    samples: multisampling::SampleCount,
+    reload: &'a std::cell::Cell<bool>,
+    keep_samples: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureDepthPass {
+    Opaque,
+    SoftParticles,
+    Panels,
+    BlendingAfterPanels,
+    Transmission,
+    Transparency,
+}
+
+fn capture_store(discard: bool) -> wgpu::StoreOp {
+    if discard {
+        wgpu::StoreOp::Discard
+    } else {
+        wgpu::StoreOp::Store
+    }
+}
+
+fn record_capture_depth_discard(stats: &mut SceneDrawStats, stencil: Option<&StencilPass>) {
+    stats.scene_capture_depth_discards += 1;
+    stats.scene_capture_stencil_discards += u64::from(stencil.is_some_and(|pass| !pass.read_only));
+}
+
+#[derive(Clone, Copy)]
 struct CaptureExtension<'a> {
     extensions: &'a extensions::ViewExtensions,
     owner: effect_history::Owner<'a>,
@@ -605,6 +658,7 @@ struct NamedGeometry<'a> {
     data: [Option<&'a wgpu::TextureView>; MATERIAL_DATA_ATTACHMENTS.len()],
     mask: CaptureMask,
     combined: bool,
+    sampled: bool,
 }
 
 impl NamedGeometry<'_> {
@@ -614,6 +668,8 @@ impl NamedGeometry<'_> {
             .map(|view| view.map(|view| view.texture().format()));
         if self.combined {
             GeometryOutput::Combined(self.mask, data)
+        } else if self.sampled {
+            GeometryOutput::Sampled(self.mask, data)
         } else if data.iter().any(Option::is_some) {
             GeometryOutput::Data(data)
         } else {
@@ -625,18 +681,24 @@ impl NamedGeometry<'_> {
         self,
         encoder: &'a mut wgpu::CommandEncoder,
         depth: Option<&wgpu::TextureView>,
-        (depth_clear, shared, history, sample_depth): (
+        (depth_clear, shared, history, sample_depth, discard): (
             f32,
             Option<SharedCaptureStage<'_>>,
             CaptureLoads,
             bool,
+            bool,
         ),
         stencil: Option<&StencilPass>,
-        color: Option<(&wgpu::TextureView, wgpu::Color)>,
+        color: Option<(
+            &wgpu::TextureView,
+            wgpu::Color,
+            Option<CaptureMultisample<'_>>,
+        )>,
     ) -> RecordedRenderPass<'a> {
         let continuing = shared.is_some_and(|stage| stage.load);
         let load_color = continuing || history.color;
         let load_depth = continuing || history.depth_stencil;
+        let load_geometry = load_color || self.sampled && history.depth_stencil;
         fn color_attachment(
             view: &wgpu::TextureView,
             color: wgpu::Color,
@@ -667,18 +729,30 @@ impl NamedGeometry<'_> {
                 wgpu::Color::TRANSPARENT
             };
             self.views[index].map(|view| {
-                color_attachment(view, color, if is_depth { load_depth } else { load_color })
+                color_attachment(
+                    view,
+                    color,
+                    if is_depth { load_depth } else { load_geometry },
+                )
             })
         });
         let [data0, data1, data2] = self.data.map(|view| {
-            view.map(|view| color_attachment(view, wgpu::Color::TRANSPARENT, load_color))
+            view.map(|view| color_attachment(view, wgpu::Color::TRANSPARENT, load_geometry))
         });
         let targets = [
             normal,
             base,
             emissive,
             captured_depth,
-            color.map(|(view, value)| color_attachment(view, value, load_color)),
+            color.map(|(view, value, msaa)| {
+                let mut attachment = color_attachment(
+                    msaa.map_or(view, |capture| capture.color),
+                    value,
+                    load_color,
+                );
+                attachment.resolve_target = msaa.map(|_| view);
+                attachment
+            }),
             data0,
             data1,
             data2,
@@ -698,7 +772,7 @@ impl NamedGeometry<'_> {
                         .iter()
                         .rposition(Option::is_some)
                         .map_or(0, |index| index + 1);
-                    if self.combined {
+                    if self.combined || self.sampled && data_len != 0 {
                         &targets[..data_start + data_len]
                     } else if data_len != 0 {
                         &targets[data_start..data_start + data_len]
@@ -715,13 +789,11 @@ impl NamedGeometry<'_> {
                             } else {
                                 wgpu::LoadOp::Clear(depth_clear)
                             },
-                            store: if shared.is_some() || sample_depth {
-                                wgpu::StoreOp::Store
-                            } else {
-                                wgpu::StoreOp::Discard
-                            },
+                            store: capture_store(discard || shared.is_none() && !sample_depth),
                         }),
-                        stencil_ops: stencil.and_then(|pass| pass.operations(!continuing)),
+                        stencil_ops: stencil.and_then(|pass| {
+                            pass.operations_with_store(!continuing, capture_store(discard))
+                        }),
                     }
                 }),
                 ..Default::default()
@@ -1412,7 +1484,7 @@ struct SceneGpu {
     instances: InstanceBuffers,
     deformations: DeformationBuffers,
     occlusion: AmbientOcclusion,
-    material_depth: Option<DepthPipelines>,
+    material_depth: HashMap<wgpu::TextureFormat, DepthPipelines>,
 }
 
 fn builtin_mesh(device: &wgpu::Device, mesh: &Mesh3D, material: MaterialBindings) -> MeshBuffer {
@@ -1541,7 +1613,7 @@ impl SceneGpu {
             instances: InstanceBuffers::new(device),
             deformations: DeformationBuffers::new(pipelines.deformations.clone()),
             occlusion: AmbientOcclusion::new(device),
-            material_depth: None,
+            material_depth: HashMap::new(),
             pipelines,
             lights: LightBuffers::default(),
             lightmaps: LightmapTextures::default(),
@@ -1941,7 +2013,7 @@ impl SceneRenderer {
             wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE
                 | wgpu::DownlevelFlags::READ_ONLY_DEPTH_STENCIL,
         );
-        scene.linked_sample_shading =
+        scene.per_sample_shading =
             capabilities.contains(wgpu::DownlevelFlags::MULTISAMPLED_SHADING);
         scene.postprocess.effects.formats = custom_effect::OutputFormats::new(adapter, features);
         scene
@@ -2194,6 +2266,7 @@ impl SceneRenderer {
                 (size, logical),
                 camera,
                 &BTreeSet::new(),
+                (&self.sample_support, self.per_sample_shading),
             )
         })
     }
@@ -2250,6 +2323,7 @@ impl SceneRenderer {
                 (ctx.size, [ctx.paint.bounds.width, ctx.paint.bounds.height]),
                 camera,
                 &BTreeSet::new(),
+                (&self.sample_support, self.per_sample_shading),
             )
         });
         self.stats.scene_capture_feedback_edges += plan.feedback_edges;
@@ -2470,6 +2544,14 @@ impl SceneRenderer {
             Some(Value::SceneCaptures(definitions)) => Some(definitions),
             _ => None,
         };
+        // A feed can export colors, stencil and sampled depth through
+        // separate stages. Keep their hardware depth precision consistent.
+        let stencil_captures: BTreeSet<_> = stages
+            .iter()
+            .flat_map(|stage| stage.outputs.iter())
+            .filter(|read| read.attachment == CaptureAttachment::Stencil)
+            .map(|read| read.name.clone())
+            .collect();
         for stage in stages {
             let target = stage.target;
             let items = &self.item_textures;
@@ -2508,7 +2590,7 @@ impl SceneRenderer {
                 .map(|draw| {
                     let mask = draw.camera.layer_mask();
                     let enabled = has_color
-                        && draw.renderables.includes(true)
+                        && draw.renderables.includes_item_2d()
                         && draw.pipeline_state.color_write_mask != 0;
                     let filter = match node.properties.get("model") {
                         Some(Value::SceneObjects(model)) if enabled => {
@@ -2548,13 +2630,46 @@ impl SceneRenderer {
                 .stencil
                 .as_ref()
                 .and_then(|read| inputs.get(read));
-            let uses_stencil = attachments & (1 << CaptureAttachment::Stencil.index()) != 0
+            let published_stencil = stage
+                .outputs
+                .iter()
+                .any(|read| stencil_captures.contains(&read.name));
+            let uses_stencil = published_stencil
                 || stencil_input.is_some()
                 || target.pipeline_state.stencil.is_some()
                 || stage
                     .subpasses
                     .iter()
                     .any(|stage| stage.pipeline_state.stencil.is_some());
+            let depth_format = target.hardware_depth_format(uses_stencil);
+            let uses_stencil = depth_format.has_stencil_aspect();
+            let samples = if !extensions.is_empty()
+                || published_stencil && target.retention.depth_stencil
+                || (published_stencil || stencil_input.is_some() || target.sampled_depth)
+                    && !self.per_sample_shading
+            {
+                multisampling::SampleCount::Single
+            } else if target.sampled_depth {
+                color_capture::geometry_samples(
+                    &device.limits(),
+                    &self.sample_support,
+                    depth_format,
+                    target,
+                    attachments,
+                )
+            } else if !stage.has_geometry() {
+                self.sample_support.select_capture(
+                    target.requested_samples,
+                    color_format,
+                    depth_format,
+                    node.boolean("order-independent-transparency", false)
+                        && stage
+                            .renderable_stages()
+                            .any(|draw| draw.renderables.includes(true)),
+                )
+            } else {
+                multisampling::SampleCount::Single
+            };
             let work = self.color_captures.prepare(
                 (device, encoder),
                 owner,
@@ -2584,6 +2699,7 @@ impl SceneRenderer {
                         })
                         .collect(),
                     attachments,
+                    sampled_depth: target.sampled_depth,
                     composition: stage.composition.clone(),
                     subpasses: stage.subpasses.clone(),
                     shader_constants: stage.shader_constants.clone(),
@@ -2603,13 +2719,8 @@ impl SceneRenderer {
                     depth_clear: target.depth_clear,
                     stencil_clear: target.stencil_clear,
                     retention: target.retention,
-                    retained_depth_format: target.retention.depth_stencil.then_some(
-                        if uses_stencil {
-                            capture_stencil::FORMAT
-                        } else {
-                            DEPTH_FORMAT
-                        },
-                    ),
+                    depth_format,
+                    samples,
                 },
                 advance_effect || advance_extension || synchronize_clock && clocked,
             );
@@ -2644,7 +2755,7 @@ impl SceneRenderer {
                 let stencil = uses_stencil.then(|| {
                     let (pass, copied) = self.stencil_buffers.prepare(
                         (device, encoder),
-                        target.size,
+                        (target.size, samples.get()),
                         stencil_output
                             .map(|output| &output.view)
                             .or(work.retained_depth.as_ref()),
@@ -2654,27 +2765,58 @@ impl SceneRenderer {
                             target.pipeline_state,
                             work.loads.depth_stencil,
                         ),
-                        !stage.subpasses.is_empty(),
+                        !stage.subpasses.is_empty()
+                            || stencil_input.is_some_and(|source| source.retains_hardware_depth),
                     );
-                    self.stats.scene_capture_stencil_copies += u64::from(copied);
+                    self.stats.scene_capture_stencil_copies +=
+                        u64::from(copied != StencilCopy::None);
+                    self.stats.scene_capture_stencil_gpu_copies +=
+                        u64::from(copied == StencilCopy::Gpu);
                     self.stats.scene_capture_stencil_reuses += u64::from(pass.read_only);
                     pass
                 });
                 let mut path = owner.path.to_vec();
                 path.extend([usize::MAX, work.slot]);
+                let depth_output = work.views[CaptureAttachment::Depth.index()].as_ref();
+                let sampled = target.sampled_depth && samples.multisampled();
+                let sampled_mask = if sampled {
+                    color_capture::sampled_geometry_mask(attachments)
+                } else {
+                    0
+                };
+                let geometry_samples = std::array::from_fn(|index| {
+                    (sampled_mask & (1 << index) != 0).then(|| {
+                        let attachment = CaptureAttachment::ALL[index];
+                        work.retained_geometry_samples[index]
+                            .clone()
+                            .unwrap_or_else(|| {
+                                Attachment::get(
+                                    &mut self.capture_msaa_geometry[index],
+                                    device,
+                                    target.size,
+                                    color_capture::geometry_format(
+                                        attachment,
+                                        target.material_data_formats,
+                                    ),
+                                    samples.get(),
+                                    true,
+                                )
+                                .clone()
+                            })
+                    })
+                });
+                let geometry_view = |attachment: CaptureAttachment| {
+                    let index = attachment.index();
+                    geometry_samples[index]
+                        .as_ref()
+                        .or_else(|| work.views[index].as_ref().map(|capture| &capture.view))
+                };
                 let geometry = stage.has_geometry().then(|| NamedGeometry {
-                    views: NAMED_GEOMETRY_ATTACHMENTS.map(|attachment| {
-                        work.views[attachment.index()]
-                            .as_ref()
-                            .map(|capture| &capture.view)
-                    }),
-                    data: MATERIAL_DATA_ATTACHMENTS.map(|attachment| {
-                        work.views[attachment.index()]
-                            .as_ref()
-                            .map(|capture| &capture.view)
-                    }),
-                    mask: attachments,
+                    views: NAMED_GEOMETRY_ATTACHMENTS.map(geometry_view),
+                    data: MATERIAL_DATA_ATTACHMENTS.map(geometry_view),
+                    mask: attachments | sampled_mask,
                     combined: !target.geometry,
+                    sampled,
                 });
                 let need_input_draw = !direct_effect_input;
                 let target_view = if let Some(retained) = work.retained_effect_input {
@@ -2693,7 +2835,34 @@ impl SceneRenderer {
                     output_view.clone()
                 };
                 if need_input_draw {
+                    if has_color {
+                        self.stats.last_capture_sample_count = samples.get();
+                        self.stats.scene_capture_msaa_passes += u64::from(samples.multisampled());
+                    }
+                    let msaa_color = ((has_color || geometry.is_none()) && samples.multisampled())
+                        .then(|| {
+                            Attachment::get(
+                                &mut self.capture_msaa_color,
+                                device,
+                                target.size,
+                                color_format,
+                                samples.get(),
+                                true,
+                            )
+                            .clone()
+                        });
+                    let reload_samples = std::cell::Cell::new(work.loads.color);
                     let redraw = std::cell::Cell::new(false);
+                    let discard_after = if target.discard_depth_stencil
+                        && !target.retention.depth_stencil
+                        && stencil_output.is_none()
+                        && stencil.as_ref().is_none_or(|pass| !pass.read_only)
+                        && extensions.is_empty()
+                    {
+                        Some(stage.subpasses.len())
+                    } else {
+                        None
+                    };
                     let shared_depth = (target.retention.depth_stencil
                         || !stage.subpasses.is_empty())
                     .then(|| {
@@ -2706,8 +2875,8 @@ impl SceneRenderer {
                                     &mut self.capture_stage_depth,
                                     device,
                                     target.size,
-                                    DEPTH_FORMAT,
-                                    1,
+                                    depth_format,
+                                    samples.get(),
                                     true,
                                 )
                                 .clone()
@@ -2720,7 +2889,8 @@ impl SceneRenderer {
                         let draw_geometry = geometry.filter(|named| {
                             !named.combined
                                 || first
-                                || draw.pipeline_state.depth_write != Some(false)
+                                || (draw.renderables != CaptureRenderables::Skybox
+                                    && draw.pipeline_state.depth_write != Some(false))
                         });
                         let stage_panels =
                             panel_filters.get(index).map_or_else(Vec::new, |select| {
@@ -2758,6 +2928,7 @@ impl SceneRenderer {
                                 pipeline_state: draw.pipeline_state,
                                 region: target.region,
                                 depth_clear: target.depth_clear,
+                                depth_format,
                                 stencil: stencil.as_ref(),
                                 composite: first
                                     .then(|| {
@@ -2777,7 +2948,15 @@ impl SceneRenderer {
                                     },
                                 ),
                                 shared,
+                                samples,
+                                multisample: msaa_color.as_ref().map(|color| CaptureMultisample {
+                                    color,
+                                    samples,
+                                    reload: &reload_samples,
+                                    keep_samples: index < stage.subpasses.len(),
+                                }),
                                 loads: work.loads,
+                                discard_depth_stencil: discard_after == Some(index),
                                 panels: &stage_panels,
                                 attachment_blends: draw_geometry
                                     .is_some()
@@ -2792,6 +2971,19 @@ impl SceneRenderer {
                     if redraw.get() {
                         self.extension_redraws.request(capture_owner, node);
                     }
+                }
+                if depth_output.is_some() {
+                    self.stats.last_capture_depth_sample_count = samples.get();
+                    self.stats.scene_capture_depth_resolves += u64::from(sampled);
+                }
+                if sampled {
+                    self.capture_geometry_resolve.record(
+                        device,
+                        encoder,
+                        &geometry_samples,
+                        &work.views,
+                        target.camera.reverse_depth(),
+                    );
                 }
                 if let Some(effects) = &stage.effects {
                     let source = if need_input_draw {
@@ -2892,6 +3084,7 @@ impl SceneRenderer {
                 (size, [paint.bounds.width, paint.bounds.height]),
                 camera,
                 additional,
+                (&self.sample_support, self.per_sample_shading),
             )
         });
         let stages = plan.take_dependencies(additional);
@@ -2946,6 +3139,7 @@ impl SceneRenderer {
                 (texture_size, [paint.bounds.width, paint.bounds.height]),
                 camera,
                 requested,
+                (&self.sample_support, self.per_sample_shading),
             )
         };
         let definitions = match node.properties.get("scene-captures") {
@@ -3023,7 +3217,7 @@ impl SceneRenderer {
                     && stage.attachments() & (1 << CaptureAttachment::Color.index()) != 0
                 {
                     for draw in stage.renderable_stages() {
-                        if draw.renderables != CaptureRenderables::None {
+                        if draw.renderables.includes_3d() {
                             collect(draw.camera, draw.material, draw.renderables, draw.models);
                         }
                     }
@@ -3416,6 +3610,32 @@ impl SceneRenderer {
             _ => CaptureLoads::default(),
         };
         let load_color = load_shared || history.color;
+        let capture_multisample = match kind {
+            DrawTarget::ColorCapture { multisample, .. } => multisample,
+            _ => None,
+        };
+        let keep_capture_samples = capture_multisample.is_some_and(|capture| capture.keep_samples);
+        if let Some(capture) = capture_multisample
+            && capture.reload.replace(false)
+        {
+            self.capture_color_reload.record(
+                ctx.device,
+                ctx.encoder,
+                ctx.target,
+                capture.color,
+                capture.samples,
+            );
+        }
+        let discard_depth_stencil = matches!(
+            kind,
+            DrawTarget::ColorCapture {
+                discard_depth_stencil: true,
+                ..
+            }
+        );
+        let stencil_ops = |first, discard| {
+            stencil.and_then(|pass| pass.operations_with_store(first, capture_store(discard)))
+        };
 
         let custom_clear = depth_clear != 1.0;
         let reverse_depth = camera.is_some_and(|camera| camera.reverse_depth());
@@ -3432,6 +3652,10 @@ impl SceneRenderer {
         let supplied_depth = shared
             .map(|stage| stage.depth)
             .or(stencil.map(|pass| &pass.view));
+        let depth_format = match kind {
+            DrawTarget::ColorCapture { depth_format, .. } => depth_format,
+            _ => DEPTH_FORMAT,
+        };
         let offscreen = !matches!(kind, DrawTarget::Viewport { .. });
         let depthless = !offscreen && !node.boolean("depth-test", true);
         if depthless {
@@ -3561,28 +3785,28 @@ impl SceneRenderer {
         let capture_mesh_draws = capture_extensions
             .as_ref()
             .is_some_and(|extensions| extensions.has_mesh_draws());
-        let renderables =
-            if source_filter == CaptureRenderables::None || override_material.is_none() {
-                source_filter
-            } else if named_geometry.is_some() {
-                CaptureRenderables::Opaque
-            } else {
-                CaptureRenderables::All
-            };
+        let renderables = if !source_filter.includes_3d() || override_material.is_none() {
+            source_filter
+        } else if named_geometry.is_some() {
+            CaptureRenderables::Opaque
+        } else {
+            CaptureRenderables::All
+        };
         let geometry = if region.is_empty() {
             None
         } else if let Some(viewport) = inline {
             Some(viewport.geometry.clone())
         } else {
             model
-                .filter(|_| source_filter != CaptureRenderables::None || capture_mesh_draws)
+                .filter(|_| source_filter.includes_3d() || capture_mesh_draws)
                 .zip(camera.as_ref())
                 .map(|(model, camera)| {
                     let geometry = model.render_geometry(
                         camera,
                         xrack_runtime::scene3d::SceneLodFade::from_node(node),
                     );
-                    let material = (source_filter != CaptureRenderables::None)
+                    let material = source_filter
+                        .includes_3d()
                         .then_some(override_material)
                         .flatten();
                     geometry
@@ -3724,8 +3948,15 @@ impl SceneRenderer {
             .as_ref()
             .is_some_and(|geometry| !geometry.material_probe_rows().is_empty())
             || particles.is_some_and(|draw| draw.model_meshes().any(Mesh3D::has_material_probe));
+        let ordered_skybox = source_filter == CaptureRenderables::Skybox;
         let sky = (!debug_material)
-            .then(|| SkyboxInput::from_node(node, environment.as_ref()))
+            .then(|| {
+                if ordered_skybox {
+                    SkyboxInput::for_stage(node, environment.as_ref())
+                } else {
+                    SkyboxInput::from_node(node, environment.as_ref())
+                }
+            })
             .flatten();
         let skybox = sky.is_some();
         let fog_volumes = if debug_material || reflection {
@@ -3820,14 +4051,27 @@ impl SceneRenderer {
             if inline_origin.is_some() || load_shared {
                 return None;
             }
+            if discard_depth_stencil && supplied_depth.is_some() {
+                record_capture_depth_discard(&mut self.stats, stencil);
+            }
             if let Some(named) = named_geometry {
-                drop(named.begin(
-                    ctx.encoder,
-                    supplied_depth,
-                    (depth_clear, shared, history, !panels.is_empty()),
-                    stencil,
-                    named.combined.then_some((ctx.target, clear)),
-                ));
+                drop(
+                    named.begin(
+                        ctx.encoder,
+                        supplied_depth,
+                        (
+                            depth_clear,
+                            shared,
+                            history,
+                            !panels.is_empty(),
+                            discard_depth_stencil,
+                        ),
+                        stencil,
+                        named
+                            .combined
+                            .then_some((ctx.target, clear, capture_multisample)),
+                    ),
+                );
                 return None;
             }
             if let Some(history) = motion_history {
@@ -3846,16 +4090,16 @@ impl SceneRenderer {
             let target = post_target.as_ref().unwrap_or(ctx.target);
             viewport_pass(
                 ctx.encoder,
-                target,
-                None,
+                capture_multisample.map_or(target, |capture| capture.color),
+                capture_multisample.map(|_| target),
                 supplied_depth,
-                shared.is_some(),
+                shared.is_some() && !discard_depth_stencil,
                 (
                     (!load_color).then_some(clear),
                     initial_depth,
-                    stencil.and_then(|pass| pass.operations(!load_shared)),
+                    stencil_ops(!load_shared, discard_depth_stencil),
                 ),
-                false,
+                keep_capture_samples,
             );
             if let Some(source) = &post_target {
                 return self.resolve_postprocessing(
@@ -4152,13 +4396,14 @@ impl SceneRenderer {
         } else {
             multisampling::SampleCount::Single
         };
-        let select_samples = |effects| {
-            self.sample_support.select(
+        let select_samples = |effects| match kind {
+            DrawTarget::ColorCapture { samples, .. } => samples,
+            _ => self.sample_support.select(
                 requested_samples,
                 post.uses_linear_intermediate(),
                 weighted,
                 effects,
-            )
+            ),
         };
         let mut sample_count = select_samples(effects);
         let depth_snapshot = (particle_depth.is_some()
@@ -4266,7 +4511,7 @@ impl SceneRenderer {
                 }
                 baked
             },
-            stenciled: stencil.is_some(),
+            depth_format,
             attachment_blends,
             raster,
             screen_reflections: false,
@@ -4328,7 +4573,7 @@ impl SceneRenderer {
             && oit_method == Some("linked-list")
             && self.linked_transparency_supported
             && (!multisampling
-                || (self.linked_sample_shading
+                || (self.per_sample_shading
                     && ctx.device.limits().max_inter_stage_shader_variables
                         >= 15 + u32::from(raster == RasterMode::ShaderLine)))
             && !ordered_material
@@ -4347,7 +4592,10 @@ impl SceneRenderer {
                         None
                     },
                 ),
-                supplied_depth,
+                (
+                    supplied_depth,
+                    capture_multisample.map(|capture| capture.color),
+                ),
             )
         });
         let linked_frame = transparency
@@ -4392,29 +4640,36 @@ impl SceneRenderer {
                     &mut pool[usize::from(output.multisampling())],
                     ctx.device,
                     raster_size,
-                    DEPTH_FORMAT,
+                    depth_format,
                     output.samples(),
                     preserve_depth,
                 )
             });
-            let multisampled = output.multisampling().then(|| {
-                let persistent = capturing || surfaces.is_some() || defer_direct_sprites;
-                let colors = if persistent {
-                    &mut self.continued_color
-                } else {
-                    &mut self.multisampled_color
-                };
-                Attachment::get(
-                    &mut colors[usize::from(output.hdr)],
-                    ctx.device,
-                    raster_size,
-                    output.format(),
-                    output.samples(),
-                    persistent,
-                )
-            });
+            let multisampled = capture_multisample
+                .map(|capture| capture.color)
+                .or_else(|| {
+                    (named_geometry.is_none() && output.multisampling()).then(|| {
+                        let persistent = capturing || surfaces.is_some() || defer_direct_sprites;
+                        let colors = if persistent {
+                            &mut self.continued_color
+                        } else {
+                            &mut self.multisampled_color
+                        };
+                        Attachment::get(
+                            &mut colors[usize::from(output.hdr)],
+                            ctx.device,
+                            raster_size,
+                            output.format(),
+                            output.samples(),
+                            persistent,
+                        )
+                    })
+                });
             (depth, multisampled)
         };
+        if matches!(kind, DrawTarget::ColorCapture { .. }) {
+            self.stats.last_capture_depth_format = Some(depth.texture().format());
+        }
         let focus_depth = retain_depth.then(|| FocusDepth {
             view: depth.clone(),
             camera,
@@ -4678,6 +4933,15 @@ impl SceneRenderer {
             .as_ref()
             .map_or([0; 4], |(flags, _, _)| *flags);
         uniforms.extend(augment_flags.into_iter().flat_map(u32::to_ne_bytes));
+        if let Some(augment) = augment {
+            uniforms.extend(
+                augment
+                    .uniform_words
+                    .iter()
+                    .flatten()
+                    .flat_map(|word| word.to_ne_bytes()),
+            );
+        }
         let uniform_buffer = scene
             .camera_uploads
             .upload(
@@ -5230,12 +5494,24 @@ impl SceneRenderer {
             ..reflections
         };
         if let Some(named) = named_geometry {
+            let draws_panels = named.combined && !panels.is_empty();
+            if discard_depth_stencil {
+                record_capture_depth_discard(&mut self.stats, stencil);
+            }
             let mut pass = named.begin(
                 ctx.encoder,
                 Some(depth),
-                (depth_clear, shared, history, !panels.is_empty()),
+                (
+                    depth_clear,
+                    shared,
+                    history,
+                    draws_panels,
+                    discard_depth_stencil && !draws_panels,
+                ),
                 stencil,
-                named.combined.then_some((ctx.target, clear)),
+                named
+                    .combined
+                    .then_some((ctx.target, clear, capture_multisample)),
             );
             let capture = ColorOutput {
                 capture_geometry: Some(named.output()),
@@ -5291,14 +5567,20 @@ impl SceneRenderer {
                 );
             }
             drop(pass);
-            if named.combined && !panels.is_empty() {
+            if draws_panels {
                 self.spatial_capture.draw(
                     GpuPaintContext {
                         encoder: &mut *ctx.encoder,
+                        target: capture_multisample.map_or(ctx.target, |capture| capture.color),
                         ..ctx
                     },
                     panels,
-                    (depth, None, stencil),
+                    (
+                        depth,
+                        capture_multisample.map(|_| ctx.target),
+                        stencil,
+                        capture_store(discard_depth_stencil),
+                    ),
                     raster_camera,
                     region,
                     pipeline_state,
@@ -5389,12 +5671,13 @@ impl SceneRenderer {
             .as_ref()
             .map_or(target, |(frame, _, _)| &frame.levels[0]);
         let mut material_depth = (opaque_prepass || prepasses[1]).then(|| {
-            scene.material_depth.get_or_insert_with(|| {
-                DepthPipelines::new(
+            scene.material_depth.entry(depth_format).or_insert_with(|| {
+                DepthPipelines::with_format(
                     ctx.device,
                     &scene.pipelines.materials[0],
                     &scene.pipelines.deformations,
                     wgpu::DepthBiasState::default(),
+                    depth_format,
                 )
             })
         });
@@ -5428,6 +5711,30 @@ impl SceneRenderer {
         } else {
             initial_depth
         };
+        let blend_after_panels = !capturing && (sorted_meshes || direct_models || has_particles);
+        // Store through internal draws and depth snapshots. Discard on the
+        // last render pass that uses the attachment, without another GPU pass.
+        let discard_pass = if !discard_depth_stencil || surfaces.is_some() {
+            None
+        } else if transparency.is_some() {
+            (!linked).then_some(CaptureDepthPass::Transparency)
+        } else if capturing && continue_opaque {
+            Some(CaptureDepthPass::Transmission)
+        } else if !panels.is_empty() {
+            Some(if blend_after_panels {
+                CaptureDepthPass::BlendingAfterPanels
+            } else {
+                CaptureDepthPass::Panels
+            })
+        } else if defer_direct_sprites {
+            Some(CaptureDepthPass::SoftParticles)
+        } else {
+            depth_snapshot.is_none().then_some(CaptureDepthPass::Opaque)
+        };
+        if discard_pass.is_some() {
+            record_capture_depth_discard(&mut self.stats, stencil);
+        }
+        let discard_opaque = discard_pass == Some(CaptureDepthPass::Opaque);
         let (mut pass, opaque_output) = if let Some(surfaces) = &surfaces {
             (
                 surfaces.begin(ctx.encoder, depth, clear, multisampled, depth_load),
@@ -5447,13 +5754,14 @@ impl SceneRenderer {
                         .filter(|_| capturing || !weighted && !defer_direct_sprites)
                         .map(|_| opaque),
                     Some(depth),
-                    weighted || retain_depth || capturing || depth_snapshot.is_some(),
+                    !discard_opaque
+                        && (weighted || retain_depth || capturing || depth_snapshot.is_some()),
                     (
                         (inline_origin.is_none() && !load_color).then_some(clear),
                         depth_load,
-                        stencil.and_then(|pass| pass.operations(!load_shared)),
+                        stencil_ops(!load_shared, discard_opaque),
                     ),
-                    capturing || !panels.is_empty(),
+                    capturing || !panels.is_empty() || keep_capture_samples,
                 ),
                 output,
             )
@@ -5474,7 +5782,10 @@ impl SceneRenderer {
             || custom_clear
             || has_composites
             || offscreen && region != CaptureRegion::Full;
-        if !load_color && (skybox && !fog_background || fog_background && background_first) {
+        if !ordered_skybox
+            && !load_color
+            && (skybox && !fog_background || fog_background && background_first)
+        {
             if let Some(group) = &sky_bind_group {
                 pass.set_bind_group(0, group, &[]);
             }
@@ -5486,6 +5797,7 @@ impl SceneRenderer {
                 opaque_output,
                 custom_clear,
                 screen_sky.is_some(),
+                None,
             ));
             pass.draw(0..3, 0..1);
             if sky_bind_group.is_some() {
@@ -5516,6 +5828,29 @@ impl SceneRenderer {
         }
         if offscreen {
             prepare_pass(&mut pass);
+        }
+        if ordered_skybox && skybox {
+            let [width, height] = raster_size.map(|value| value as f32);
+            // Keep the full-screen ray projection and rasterize at the clear
+            // depth, including custom clear values and reverse depth.
+            pass.set_viewport(0.0, 0.0, width, height, depth_clear, depth_clear);
+            pass.set_pipeline(scene.pipelines.skybox(
+                ctx.device,
+                opaque_output,
+                false,
+                screen_sky.is_some(),
+                Some(pipeline_state),
+            ));
+            pass.set_bind_group(0, sky_bind_group.as_ref().unwrap_or(&bind_group), &[]);
+            pass.set_bind_group(
+                2,
+                skybox_bindings.as_ref().unwrap_or(&environment_bindings),
+                &[],
+            );
+            pass.draw(0..3, 0..1);
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(2, &environment_bindings, &[]);
         }
         if let Some(extensions) = extensions
             .as_ref()
@@ -5585,7 +5920,7 @@ impl SceneRenderer {
                 && !skybox
                 && !fog_background
                 && lightmaps.is_none()
-                && !opaque_output.stenciled
+                && !opaque_output.stenciled()
                 && opaque_output.pipeline_state == CapturePipelineState::default()
                 && opaque_output.capture_geometry.is_none()
                 && particles.models.is_empty()
@@ -5672,12 +6007,13 @@ impl SceneRenderer {
             );
             self.stats.viewport_bundle_hits += u64::from(hit);
         }
-        if !load_color && fog_background && !background_first {
+        if !ordered_skybox && !load_color && fog_background && !background_first {
             pass.set_pipeline(scene.pipelines.skybox(
                 ctx.device,
                 opaque_output,
                 custom_clear,
                 screen_sky.is_some(),
+                None,
             ));
             pass.set_bind_group(0, sky_bind_group.as_ref().unwrap_or(&bind_group), &[]);
             pass.set_bind_group(
@@ -5782,18 +6118,15 @@ impl SceneRenderer {
             self.stats.particle_depth_captures += u64::from(soft_depth.is_some());
         }
         if defer_direct_sprites {
+            let discard = discard_pass == Some(CaptureDepthPass::SoftParticles);
             let mut pass = viewport_pass(
                 ctx.encoder,
                 multisampled.unwrap_or(target),
                 multisampled.filter(|_| !weighted).map(|_| target),
                 Some(depth),
-                weighted || retain_depth,
-                (
-                    None,
-                    wgpu::LoadOp::Load,
-                    stencil.and_then(|pass| pass.operations(false)),
-                ),
-                false,
+                !discard && (weighted || retain_depth),
+                (None, wgpu::LoadOp::Load, stencil_ops(false, discard)),
+                keep_capture_samples,
             );
             prepare_pass(&mut pass);
             draw_particles(&mut pass, false, soft_depth.as_ref());
@@ -5889,26 +6222,28 @@ impl SceneRenderer {
                     ..ctx
                 },
                 panels,
-                (depth, resolve, stencil),
+                (
+                    depth,
+                    resolve,
+                    stencil,
+                    capture_store(discard_pass == Some(CaptureDepthPass::Panels)),
+                ),
                 raster_camera,
                 region,
                 pipeline_state,
             );
             // Panel color and opaque coverage are available to every later
             // blended or transmissive draw in this viewport.
-            if !capturing && (sorted_meshes || direct_models || has_particles) {
+            if blend_after_panels {
+                let discard = discard_pass == Some(CaptureDepthPass::BlendingAfterPanels);
                 let mut pass = viewport_pass(
                     ctx.encoder,
                     color,
                     resolve,
                     Some(depth),
-                    weighted || retain_depth,
-                    (
-                        None,
-                        wgpu::LoadOp::Load,
-                        stencil.and_then(|pass| pass.operations(false)),
-                    ),
-                    weighted,
+                    !discard && (weighted || retain_depth),
+                    (None, wgpu::LoadOp::Load, stencil_ops(false, discard)),
+                    weighted || keep_capture_samples,
                 );
                 prepare_pass(&mut pass);
                 pass.set_bind_group(0, &bind_group, &[]);
@@ -5957,18 +6292,15 @@ impl SceneRenderer {
                 self.stats.material_depth_prepass_draws += count;
             }
             if continue_opaque {
+                let discard = discard_pass == Some(CaptureDepthPass::Transmission);
                 let mut pass = viewport_pass(
                     ctx.encoder,
                     multisampled.unwrap_or(target),
                     multisampled.filter(|_| !weighted).map(|_| target),
                     Some(depth),
-                    weighted || retain_depth,
-                    (
-                        None,
-                        wgpu::LoadOp::Load,
-                        stencil.and_then(|pass| pass.operations(false)),
-                    ),
-                    false,
+                    !discard && (weighted || retain_depth),
+                    (None, wgpu::LoadOp::Load, stencil_ops(false, discard)),
+                    keep_capture_samples,
                 );
                 prepare_pass(&mut pass);
                 pass.set_bind_group(0, resumed_group, &[]);
@@ -6022,10 +6354,11 @@ impl SceneRenderer {
             }
         }
         if let Some(transparency) = &transparency {
+            let discard = discard_pass == Some(CaptureDepthPass::Transparency);
             let mut pass = transparency.accumulate(
                 ctx.encoder,
-                retain_depth,
-                stencil.and_then(|pass| pass.operations(false)),
+                retain_depth && !discard,
+                stencil_ops(false, discard),
             );
             prepare_pass(&mut pass);
             let transparency_group = linked_group.as_ref().unwrap_or(resumed_group);
@@ -6068,6 +6401,9 @@ impl SceneRenderer {
             draw_particles(&mut pass, true, soft_depth.as_ref());
             drop(pass);
             transparency.composite(ctx.encoder, target);
+            if let Some(capture) = capture_multisample {
+                capture.reload.set(capture.keep_samples);
+            }
             self.stats.linked_transparency_composites += u64::from(linked_frame.is_some());
             self.stats.transparency_composites =
                 self.stats.transparency_composites.saturating_add(1);
@@ -6808,7 +7144,7 @@ impl MeshColorDraws<'_> {
                 self.visibility,
                 output.raster == RasterMode::Fill
                     && output.capture_geometry.is_none()
-                    && !output.stenciled
+                    && !output.stenciled()
                     && self.material_override.is_none()
                     && self.inline_rect.is_none(),
             )
@@ -6969,7 +7305,7 @@ impl MeshColorDraws<'_> {
                         reverse_winding: output.reverse_winding ^ draw.reflected,
                         compact_projection: if camera.is_orthographic()
                             && !camera.has_custom_projection()
-                            && !output.stenciled
+                            && !output.stenciled()
                             && output.raster == RasterMode::Fill
                             && output.pipeline_state == CapturePipelineState::default()
                             && part.flat_lighting

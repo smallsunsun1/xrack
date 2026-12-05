@@ -122,7 +122,7 @@ impl<'a> CompositeInput<'a> {
 struct PipelineKey {
     color: bool,
     depth: bool,
-    stenciled: bool,
+    depth_format: wgpu::TextureFormat,
     format: wgpu::TextureFormat,
     sample_count: SampleCount,
     surfaces: bool,
@@ -157,7 +157,7 @@ impl CompositeInputs {
         let key = PipelineKey {
             color: source.color.is_some(),
             depth: source.depth.is_some(),
-            stenciled: output.stenciled,
+            depth_format: output.depth_format(),
             format: output.format(),
             sample_count: output.sample_count,
             surfaces: output.screen_reflections || output.screen_indirect_light,
@@ -244,7 +244,7 @@ impl CompositeInputs {
             };
             let combined_targets = key.geometry.and_then(|geometry| {
                 let (mut targets, len) =
-                    geometry.combined_targets(color.clone(), wgpu::ColorWrites::empty())?;
+                    geometry.geometry_mrt_targets(color.clone(), wgpu::ColorWrites::empty())?;
                 depth_output(&mut targets);
                 Some((targets, len))
             });
@@ -277,7 +277,9 @@ impl CompositeInputs {
                     module: shader,
                     entry_point: Some(match key.geometry {
                         Some(GeometryOutput::Combined(..)) => "composite_named_color",
-                        Some(GeometryOutput::Named(_)) => "composite_named_geometry",
+                        Some(GeometryOutput::Named(_) | GeometryOutput::Sampled(..)) => {
+                            "composite_named_geometry"
+                        }
                         Some(GeometryOutput::Data(_)) => "composite_named_data",
                         _ => "composite",
                     }),

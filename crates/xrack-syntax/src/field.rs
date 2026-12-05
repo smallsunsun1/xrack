@@ -56,6 +56,12 @@ macro_rules! builtin_value_fields {
                 "y" => y: Float,
                 "z" => z: Float,
             }
+            Transform3D, "transform3d_field" {
+                "origin" => origin: Point3D,
+                "basis-x" => basis_x: Vector3D,
+                "basis-y" => basis_y: Vector3D,
+                "basis-z" => basis_z: Vector3D,
+            }
             Vector3D, "vector3d_field" {
                 "x" => x: Float,
                 "y" => y: Float,

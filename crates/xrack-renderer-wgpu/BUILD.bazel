@@ -13,6 +13,7 @@ rust_library(
     compile_data = [
         "src/items/canvas_x11_colors.txt",
         "src/scene3d/bloom.wgsl",
+        "src/scene3d/capture_depth_resolve.wgsl",
         "src/scene3d/compact_scene.wgsl",
         "src/scene3d/composite_input.wgsl",
         "src/scene3d/cube_direction.wgsl",

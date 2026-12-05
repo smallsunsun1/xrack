@@ -180,19 +180,25 @@ fn checked_vector(value: Vector3D) -> Option<[f32; 3]> {
 
 #[doc(hidden)]
 pub fn record_model_blend(row: &RecordValue) -> Option<ModelBlend> {
-    let Value::String(mode) = row.field("model-blend-mode")? else {
+    model_blend_from_fields(|name| row.field(name))
+}
+
+pub(crate) fn model_blend_from_fields<'a>(
+    field: impl Fn(&str) -> Option<&'a Value>,
+) -> Option<ModelBlend> {
+    let Value::String(mode) = field("model-blend-mode")? else {
         return None;
     };
     let base = ModelBlendDefinition::default();
-    let scalar = |name, fallback| match row.field(name) {
+    let scalar = |name, fallback| match field(name) {
         Some(Value::Float(value)) => *value,
         _ => fallback,
     };
-    let vector = |name, fallback| match row.field(name) {
+    let vector = |name, fallback| match field(name) {
         Some(Value::Vector3D(value)) => *value,
         _ => fallback,
     };
-    let string = |name| match row.field(name) {
+    let string = |name| match field(name) {
         Some(Value::String(value)) => value.as_str(),
         _ => "",
     };
@@ -201,7 +207,7 @@ pub fn record_model_blend(row: &RecordValue) -> Option<ModelBlend> {
         end_node: string("model-blend-end-node"),
         activation_node: string("model-blend-activation-node"),
         activation_speed: scalar("model-blend-activation-speed", base.activation_speed),
-        order: match row.field("model-blend-order") {
+        order: match field("model-blend-order") {
             Some(Value::String(order)) => order,
             _ => base.order,
         },
@@ -209,12 +215,12 @@ pub fn record_model_blend(row: &RecordValue) -> Option<ModelBlend> {
         duration: scalar("model-blend-duration", base.duration),
         stagger: scalar("model-blend-stagger", base.stagger),
         arrival: scalar("model-blend-arrival", base.arrival),
-        origin: match row.field("model-blend-origin") {
+        origin: match field("model-blend-origin") {
             Some(Value::Point3D(value)) => *value,
             _ => base.origin,
         },
         offset: vector("model-blend-offset", base.offset),
-        orientation: match row.field("model-blend-orientation") {
+        orientation: match field("model-blend-orientation") {
             Some(Value::Quaternion3D(value)) => *value,
             _ => base.orientation,
         },
@@ -224,7 +230,7 @@ pub fn record_model_blend(row: &RecordValue) -> Option<ModelBlend> {
         gravity: vector("model-blend-gravity", base.gravity),
         spin: vector("model-blend-spin", base.spin),
         axis: vector("model-blend-axis", base.axis),
-        seed: match row.field("model-blend-seed") {
+        seed: match field("model-blend-seed") {
             Some(Value::Int(seed)) => *seed,
             _ => base.seed,
         },

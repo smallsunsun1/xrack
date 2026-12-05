@@ -1,18 +1,38 @@
 use std::{collections::BTreeSet, ops::Range, path::Path, sync::Arc};
 use xrack_runtime::material_shader::{
-    CAPTURE_AUGMENT_ENTRY, CAPTURE_AUGMENT_PREFIX, CAPTURE_OUTPUT_HOOK, EMPTY_AUGMENT_TEXTURES,
-    INTERFACE, MaterialHooks, SHADER_OVERRIDE_HEADER, VALIDATION_AUGMENT_INPUTS, VALIDATION_ENTRY,
+    CAPTURE_AUGMENT_ENTRY, CAPTURE_AUGMENT_PREFIX, CAPTURE_AUGMENT_UNIFORM_ACCESSOR,
+    CAPTURE_AUGMENT_UNIFORM_HEADER, CAPTURE_AUGMENT_UNIFORM_SLOT_LIMIT,
+    CAPTURE_AUGMENT_UNIFORM_TYPE, CAPTURE_OUTPUT_HOOK, EMPTY_AUGMENT_TEXTURES, INTERFACE,
+    MaterialHooks, SHADER_OVERRIDE_HEADER, VALIDATION_AUGMENT_INPUTS, VALIDATION_ENTRY,
     VALIDATION_TEXTURES, VALIDATION_VERTEX_ENTRY, VERTEX_APPLICATION, is_capture_output_identifier,
-    prepare_capture_augment_with_outputs,
+    prepare_capture_augment_with_outputs, write_capture_augment_uniforms,
 };
 use xrack_runtime::scene_effect::CAPTURE_POSITION;
+use xrack_runtime::shader_uniforms::ShaderUniformField;
 
 pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     let source = crate::scene_effect::load_source(path, "material")?;
+    if source
+        .lines()
+        .any(|line| line.starts_with(CAPTURE_AUGMENT_UNIFORM_HEADER))
+    {
+        return Err("the XRack capture uniform metadata comment is reserved".into());
+    }
     let library = format!(
         "{source}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_TEXTURES}\n{VALIDATION_AUGMENT_INPUTS}\n{EMPTY_AUGMENT_TEXTURES}"
     );
-    let module = parse(&library)?;
+    let module = parse(&library).or_else(|error| {
+        if !source.contains(CAPTURE_AUGMENT_UNIFORM_TYPE) {
+            return Err(error);
+        }
+        let stub = augment_uniform_validation_stub("");
+        parse(&format!("{library}\n{stub}")).map_err(|_| error)
+    })?;
+    let uniforms = xrack_assets::shader_uniforms::uniform_fields(
+        &module,
+        CAPTURE_AUGMENT_UNIFORM_TYPE,
+        CAPTURE_AUGMENT_UNIFORM_SLOT_LIMIT,
+    )?;
     if !module.entry_points.is_empty()
         || module
             .global_variables
@@ -87,7 +107,11 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
             &tokens,
             &outputs,
             &override_metadata(&module, true),
+            &uniforms,
         );
+    }
+    if !uniforms.is_empty() {
+        return Err("CaptureAugmentUniforms requires a capture augment shader".into());
     }
     let vertex = find("scene_vertex");
     let hooks = MaterialHooks {
@@ -206,6 +230,7 @@ fn load_augment(
     ranges: &[Range<usize>],
     outputs: &[&str],
     metadata: &str,
+    uniforms: &[ShaderUniformField],
 ) -> Result<Arc<str>, String> {
     let tokens: Vec<_> = ranges.iter().map(|range| &source[range.clone()]).collect();
     let mut names = BTreeSet::new();
@@ -249,6 +274,9 @@ fn load_augment(
     }
 
     let mut body = String::with_capacity(source.len());
+    if names.contains(CAPTURE_AUGMENT_UNIFORM_ACCESSOR) {
+        return Err("capture_augment_uniforms is supplied by XRack".into());
+    }
     let mut last = directives;
     let mut depth = 0usize;
     let mut in_struct = false;
@@ -302,8 +330,13 @@ fn load_augment(
             .collect();
         format!("{checks}return vec4(0.0);")
     };
+    let uniform_stub = if uniforms.is_empty() {
+        String::new()
+    } else {
+        augment_uniform_validation_stub(CAPTURE_AUGMENT_PREFIX)
+    };
     let wgsl = format!(
-        "{directives}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_AUGMENT_INPUTS}\n{EMPTY_AUGMENT_TEXTURES}\n{body}\n
+        "{directives}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_AUGMENT_INPUTS}\n{EMPTY_AUGMENT_TEXTURES}\n{body}\n{uniform_stub}\n
         @fragment fn xr_capture_check(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{
             let input = XrMaterialInput(at.xy, at.xy, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), at.xyz, vec3(0.0, 0.0, 1.0),
                 vec4(1.0), vec3(0.0), true, vec4(0.0), 0u, vec4(1.0));
@@ -322,9 +355,17 @@ fn load_augment(
         },
         metadata,
     );
-    Ok(
-        prepare_capture_augment_with_outputs(&format!("{prefix}{directives}"), &body, outputs)
-            .into(),
+    let mut header = prefix.to_owned();
+    write_capture_augment_uniforms(&mut header, uniforms);
+    header.push_str(directives);
+    Ok(prepare_capture_augment_with_outputs(&header, &body, outputs).into())
+}
+
+fn augment_uniform_validation_stub(prefix: &str) -> String {
+    format!(
+        "fn {CAPTURE_AUGMENT_UNIFORM_ACCESSOR}() -> {prefix}{CAPTURE_AUGMENT_UNIFORM_TYPE} {{
+            return {prefix}{CAPTURE_AUGMENT_UNIFORM_TYPE}();
+        }}"
     )
 }
 

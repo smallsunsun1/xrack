@@ -7,6 +7,8 @@ export component SpatialPhysicsDemo inherits Window {
     in-out property <bool> show-view: true;
     out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
     out property <int> ball-handle <- Physics3D.body-by-id(root.world, "ball");
+    out property <bool> ball-pose-ready <- ball.world-pose-ready;
+    out property <point3d> ball-world-position <- ball.world-position;
     out property <int> tether-handle <- Physics3D.joint-by-id(root.world, "tether");
 
     callback advance();

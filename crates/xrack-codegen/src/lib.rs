@@ -637,11 +637,20 @@ fn project_imported_light_overrides(model: &TokenStream, schema: &[Parameter]) -
     } else {
         quote!(::core::option::Option::None)
     };
+    let falloff = xrack_syntax::builtins::SCENE_LIGHT_FALLOFF_FIELDS.map(|field| {
+        if schema.iter().any(|parameter| parameter.name == field) {
+            let name = ident(field);
+            quote!(::core::option::Option::Some(entry.#name))
+        } else {
+            quote!(::core::option::Option::None)
+        }
+    });
     quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
         mesh_inputs, &(#model), |entry| {
             ::xrack_runtime::scene3d::ImportedLightOverride {
                 node: entry.node.clone(), enabled: #enabled,
                 intensity_multiplier: #intensity, tint: #tint, casts_shadow: #casts,
+                falloff: [#(#falloff),*],
             }
         }
     ))
@@ -1460,9 +1469,13 @@ fn project_scene_captures(
         |schema| {
             let depth = scene_field(schema, "depth-name", "output", quote!(""));
             let stencil = scene_field(schema, "stencil-name", "output", quote!(""));
+            let format = schema.iter().any(|field| field.name == "format").then(|| {
+                quote!(.with_format(&output.format))
+            });
             quote!({
                 let output = &capture.depth_stencil_attachment;
                 ::xrack_runtime::scene_effect::CaptureDepthStencilAttachment::new(&(#depth), &(#stencil))
+                    #format
             })
         },
     );
@@ -1474,6 +1487,22 @@ fn project_scene_captures(
     };
     let preserve_color = field("preserve-color", quote!(false));
     let preserve_depth_stencil = field("preserve-depth-stencil", quote!(false));
+    let augment_uniforms = project_capture_uniforms(fields, records, "capture").map(|uniforms| {
+        quote!(.map(|(name, prepared)| (name, prepared.with_augment_uniforms(&#uniforms))))
+    });
+    let multisample_count = fields.iter().any(|field| field.name == "multisample-count").then(|| {
+        quote!(.map(|(name, prepared)| (name, prepared.with_multisample_count(capture.multisample_count))))
+    });
+    let prepare = if fields
+        .iter()
+        .any(|field| field.name == "discard-depth-stencil")
+    {
+        quote!(prepare_with_depth_stencil_discard(
+            capture.discard_depth_stencil
+        ))
+    } else {
+        quote!(prepare())
+    };
     let attachment_reset_revision = field("attachment-reset-revision", quote!(0));
     let render_extensions = field(
         "render-extensions",
@@ -1519,7 +1548,9 @@ fn project_scene_captures(
                 render_extensions: (#render_extensions).into_snapshot().into(),
                 render_extension_revision: #render_extension_revision,
                 pipeline_state, raster, attachment_blends,
-            }.prepare()
+            }.#prepare
+                #augment_uniforms
+                #multisample_count
         })
     }
 }
@@ -1672,6 +1703,27 @@ fn project_capture_augment(
     (shader, parameters, textures)
 }
 
+fn project_capture_uniforms(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+    owner: &str,
+) -> Option<TokenStream> {
+    let Type::Record(record) = &fields
+        .iter()
+        .find(|field| field.name == "augment-uniforms")?
+        .ty
+    else {
+        return None;
+    };
+    let fields = records.get(record.as_ref())?;
+    let owner = ident(owner);
+    Some(project_shader_uniform_record(
+        record,
+        fields,
+        &quote!(#owner.augment_uniforms),
+    ))
+}
+
 fn project_capture_subpasses(
     fields: &[Parameter],
     records: &BTreeMap<&str, Vec<Parameter>>,
@@ -1698,6 +1750,8 @@ fn project_capture_subpasses(
     let models = project_capture_models(schema, records, quote!(subpass));
     let renderables = field("renderables", quote!("all"));
     let mode = field("material-mode", quote!("inherit"));
+    let uniforms = project_capture_uniforms(schema, records, "subpass")
+        .map(|uniforms| quote!(.with_augment_uniforms(::core::option::Option::Some(#uniforms))));
     let augment = schema
         .iter()
         .any(|field| field.name == "augment-shader")
@@ -1720,6 +1774,7 @@ fn project_capture_subpasses(
             ::xrack_runtime::scene_effect::CaptureSubpass::new(#layers, &(#renderables), state, blends, #models, #material)
                 .with_material_mode(&(#mode))
                 .with_shader_constants(#shader_constants)
+                #uniforms
                 #augment
         })
     }))
@@ -2052,6 +2107,7 @@ fn project_scene_lights(model: &TokenStream, fields: &[Parameter]) -> TokenStrea
         }
     };
     let world_radius = optional("shadow-world-radius");
+    let falloff = xrack_syntax::builtins::SCENE_LIGHT_FALLOFF_FIELDS.map(optional);
     let bias = optional("shadow-bias");
     let far = optional("shadow-map-far");
     let resolution = optional("shadow-map-size");
@@ -2094,6 +2150,7 @@ fn project_scene_lights(model: &TokenStream, fields: &[Parameter]) -> TokenStrea
                 color: light.color,
                 ambient_color: #ambient,
                 range: light.range,
+                falloff: [#(#falloff),*],
                 inner_angle: light.inner_angle,
                 outer_angle: light.outer_angle,
                 casts_shadow: #casts,
@@ -2165,6 +2222,7 @@ fn ty(t: &Type) -> TokenStream {
         Type::SceneModel3D => quote!(::std::sync::Arc<::xrack_runtime::scene3d::SceneModel>),
         Type::Vector2D => quote!(::xrack_runtime::Vector2D),
         Type::Transform2D => quote!(::xrack_runtime::Transform2D),
+        Type::Transform3D => quote!(::xrack_runtime::Transform3D),
         Type::Percent => quote!(::xrack_runtime::Percent),
         Type::Color => quote!(::xrack_runtime::Color),
         Type::Brush => quote!(::xrack_runtime::Brush),
@@ -2401,6 +2459,10 @@ fn literal(spelling: &str, ty: Type) -> Result<TokenStream, String> {
         XrLiteral::Transform2D(value) => {
             let coeffs = value.coefficients().map(Literal::f64_suffixed);
             quote!(::xrack_runtime::Transform2D::from_coefficients([#(#coeffs),*]))
+        }
+        XrLiteral::Transform3D(value) => {
+            let coeffs = value.coefficients().map(Literal::f64_suffixed);
+            quote!(::xrack_runtime::Transform3D::from_coefficients([#(#coeffs),*]))
         }
         XrLiteral::Percent(value) => {
             let number = Literal::f64_suffixed(value.0);
@@ -3427,6 +3489,7 @@ struct Generator<'a> {
     scene_view_targets: BTreeSet<&'a str>,
     scene_item_targets: BTreeSet<&'a str>,
     scene_texture_size_targets: BTreeSet<&'a str>,
+    spatial_pose_targets: BTreeSet<&'a str>,
     render_stats_targets: BTreeSet<&'a str>,
     bound_viewports: Vec<OperationRef<'a>>,
     scroll_observers: BTreeSet<&'a str>,
@@ -3755,13 +3818,19 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
+                "xr.spatial_pose_query" => {
+                    let owner = child.attr("owner")?;
+                    self.geometry_targets.insert(owner);
+                    self.spatial_pose_targets.insert(owner);
+                }
                 "xr.geometry_read" => {
                     let owner = child.attr("owner")?;
                     self.geometry_targets.insert(owner);
-                    if xrack_syntax::builtins::scene_texture_size_axis(child.attr("value")?)
-                        .is_some()
-                    {
+                    let property = child.attr("value")?;
+                    if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
                         self.scene_texture_size_targets.insert(owner);
+                    } else if xrack_syntax::builtins::scene_node_pose_property(property).is_some() {
+                        self.spatial_pose_targets.insert(owner);
                     }
                 }
                 "xr.scroll_control_read" if observed_scroll_read(child) => {
@@ -3880,15 +3949,23 @@ impl<'a> Generator<'a> {
                                     }
                                 }
                             }
+                            "xr.spatial_pose_query" => {
+                                let owner = effect.attr("owner")?;
+                                self.geometry_targets.insert(owner);
+                                self.spatial_pose_targets.insert(owner);
+                            }
                             "xr.geometry_read" => {
                                 let owner = effect.attr("owner")?;
                                 self.geometry_targets.insert(owner);
-                                if xrack_syntax::builtins::scene_texture_size_axis(
-                                    effect.attr("value")?,
-                                )
-                                .is_some()
+                                let property = effect.attr("value")?;
+                                if xrack_syntax::builtins::scene_texture_size_axis(property)
+                                    .is_some()
                                 {
                                     self.scene_texture_size_targets.insert(owner);
+                                } else if xrack_syntax::builtins::scene_node_pose_property(property)
+                                    .is_some()
+                                {
+                                    self.spatial_pose_targets.insert(owner);
                                 }
                             }
                             "xr.scene_touch" | "xr.scene_hit_touch" => {
@@ -4842,6 +4919,7 @@ impl<'a> Generator<'a> {
             | "xr.point2d_field"
             | "xr.point3d_field"
             | "xr.vector3d_field"
+            | "xr.transform3d_field"
             | "xr.quaternion3d_field"
             | "xr.rotation_track3d_field"
             | "xr.hit3d_field"
@@ -4923,6 +5001,7 @@ impl<'a> Generator<'a> {
                 } else if matches!(
                     op.name(),
                     "xr.quaternion3d_field"
+                        | "xr.transform3d_field"
                         | "xr.rotation_track3d_field"
                         | "xr.texture_data2d_field"
                         | "xr.texture_data3d_field"
@@ -5285,6 +5364,21 @@ impl<'a> Generator<'a> {
                     _ => quote!(#receiver.__state.#handle.scene_view().#kind(#(#operands),*)),
                 }
             }
+            "xr.spatial_pose_query" => {
+                let handle = geometry_handle(owner(op));
+                let method = ident(value);
+                let point = arg(0)?;
+                let fallback = if op.operand_count() == 2 {
+                    arg(1)?
+                } else {
+                    quote!(__xr_coordinate)
+                };
+                quote!({
+                    let __xr_coordinate = #point;
+                    let __xr_fallback = #fallback;
+                    #receiver.__state.#handle.spatial_pose().#method(__xr_coordinate).unwrap_or(__xr_fallback)
+                })
+            }
             "xr.geometry_read" => {
                 let handle = geometry_handle(owner(op));
                 if value == "layout-ready" {
@@ -5293,6 +5387,9 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.#handle.preload_ready())
                 } else if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(value) {
                     quote!(#receiver.__state.#handle.scene_texture_size(#axis))
+                } else if xrack_syntax::builtins::scene_node_pose_property(value).is_some() {
+                    let method = ident(value);
+                    quote!(#receiver.__state.#handle.spatial_pose().#method())
                 } else {
                     let metric = xrack_runtime::GeometryMetric::from_name(value)
                         .ok_or("unknown geometry metric")?;
@@ -6412,13 +6509,14 @@ impl<'a> Generator<'a> {
                         quote!((#objects).#method(&(#from), &(#to), #value).unwrap_or(#fallback))
                     }
                     (
-                        kind @ (NodePosition3D | NodeOrientation3D | NodeScale3D),
+                        kind @ (NodePosition3D | NodeOrientation3D | NodeScale3D | NodeTransform3D),
                         [model, node, fallback],
                     ) => {
                         let objects = query_model(model, true)?;
                         let method = match kind {
                             NodePosition3D => quote!(node_position),
                             NodeOrientation3D => quote!(node_orientation),
+                            NodeTransform3D => quote!(node_transform),
                             _ => quote!(node_scale),
                         };
                         quote!((#objects).#method(&(#node)).unwrap_or(#fallback))
@@ -6453,6 +6551,28 @@ impl<'a> Generator<'a> {
                         quote!((#objects).instance_orbit([#yaw, #pitch, #distance], #viewport, [#row, #node, #instance]))
                     }
                     (Vector, [x, y]) => quote!(::xrack_runtime::Vector2D::new(#x, #y)),
+                    (IdentityTransform3D, []) => quote!(::xrack_runtime::Transform3D::IDENTITY),
+                    (BasisTransform3D, [origin, x, y, z]) => {
+                        quote!(::xrack_runtime::Transform3D::from_basis(#origin, #x, #y, #z))
+                    }
+                    (TrsTransform3D, [position, orientation, scale]) => {
+                        quote!(::xrack_runtime::Transform3D::from_trs(#position, #orientation, #scale))
+                    }
+                    (ComposeTransform3D, [a, b]) => quote!((#a).then(#b)),
+                    (InverseTransform3D, [transform, fallback]) => {
+                        quote!((#transform).inverse().unwrap_or(#fallback))
+                    }
+                    (InvertibleTransform3D, [transform]) => quote!((#transform).is_invertible()),
+                    (DeterminantTransform3D, [transform]) => quote!((#transform).determinant()),
+                    (MapPointTransform3D, [transform, point]) => {
+                        quote!((#transform).map_point(#point))
+                    }
+                    (MapVectorTransform3D, [transform, vector]) => {
+                        quote!((#transform).map_vector(#vector))
+                    }
+                    (MapNormalTransform3D, [transform, normal, fallback]) => {
+                        quote!((#transform).map_normal(#normal).unwrap_or(#fallback))
+                    }
                     (Identity, []) => quote!(::xrack_runtime::Transform2D::IDENTITY),
                     (Translation, [x, y]) => {
                         quote!(::xrack_runtime::Transform2D::translation(#x, #y))
@@ -17164,6 +17284,9 @@ impl<'a> Generator<'a> {
             if self.render_stats_targets.contains(target) {
                 initial.extend(quote!(.with_render_stats()));
             }
+            if self.spatial_pose_targets.contains(target) {
+                initial.extend(quote!(.with_spatial_pose()));
+            }
             defaults.extend(quote!(#handle: #initial,));
         }
         for &element in &self.bound_viewports {
@@ -20725,6 +20848,7 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
     let node = mount.node;
     let [r, g, b] = mount.light.radiance;
     let [ambient_r, ambient_g, ambient_b] = mount.light.ambient;
+    let coefficients = mount.light.falloff.coefficients().map(f64::from);
     let casts_shadow = mount.light.casts_shadow;
     let layers = mount.light.layers;
     let source = match mount.light.source {
@@ -20757,6 +20881,9 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
         light: ::xrack_runtime::scene3d::SceneLight {
             source: #source, radiance: [#r, #g, #b],
             ambient: [#ambient_r, #ambient_g, #ambient_b],
+            falloff: ::xrack_runtime::scene3d::LightFalloff::default().with_coefficients([
+                #(::core::option::Option::Some(#coefficients)),*
+            ]),
             casts_shadow: #casts_shadow, layers: #layers,
             shadow: ::core::default::Default::default(),
             shadow_projection: ::core::default::Default::default(),
@@ -21020,7 +21147,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 114,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 115,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
@@ -21426,6 +21553,7 @@ fn generate_with_resources(
             scene_view_targets: BTreeSet::new(),
             scene_item_targets: BTreeSet::new(),
             scene_texture_size_targets: BTreeSet::new(),
+            spatial_pose_targets: BTreeSet::new(),
             render_stats_targets: BTreeSet::new(),
             bound_viewports: Vec::new(),
             scroll_observers: BTreeSet::new(),

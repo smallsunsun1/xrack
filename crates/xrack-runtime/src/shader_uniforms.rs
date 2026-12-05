@@ -47,6 +47,46 @@ pub struct ShaderUniformField {
     pub kind: ShaderUniformType,
 }
 
+const UNIFORM_TYPES: [(&str, ShaderUniformType); 8] = {
+    use ShaderUniformType::*;
+    [
+        ("bool", Bool),
+        ("i32", Int),
+        ("u32", Uint),
+        ("f32", Float),
+        ("vec2", Vec2),
+        ("vec3", Vec3),
+        ("vec4", Vec4),
+        ("mat3", Mat3),
+    ]
+};
+
+pub(crate) fn write_uniform_schema(result: &mut String, fields: &[ShaderUniformField]) {
+    for field in fields {
+        if let Some((kind, _)) = UNIFORM_TYPES.iter().find(|(_, kind)| *kind == field.kind) {
+            let _ = write!(result, "{}:{kind} ", field.name);
+        }
+    }
+    result.push('\n');
+}
+
+pub(crate) fn read_uniform_schema(schema: &str, limit: usize) -> Vec<ShaderUniformField> {
+    let mut slots = 0;
+    schema
+        .split_whitespace()
+        .map(|field| {
+            let (name, kind) = field.split_once(':')?;
+            let (_, kind) = UNIFORM_TYPES.iter().find(|(tag, _)| tag == &kind)?;
+            slots += kind.slots();
+            (slots <= limit).then(|| ShaderUniformField {
+                name: name.into(),
+                kind: *kind,
+            })
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
 impl ShaderUniformField {
     /// Report incompatible record fields using the same name and type rules as GPU packing.
     pub fn type_mismatch(&self, name: &str, ty: &str) -> Option<String> {
@@ -61,6 +101,16 @@ pub fn pack_uniforms(
     values: Option<&RecordValue>,
     color: fn(Color) -> [f32; 4],
     strict_types: bool,
+) -> Result<Vec<[u32; 4]>, String> {
+    pack_uniforms_over(fields, values, color, strict_types, &[])
+}
+
+pub(crate) fn pack_uniforms_over(
+    fields: &[ShaderUniformField],
+    values: Option<&RecordValue>,
+    color: fn(Color) -> [f32; 4],
+    strict_types: bool,
+    defaults: &[[u32; 4]],
 ) -> Result<Vec<[u32; 4]>, String> {
     if fields.is_empty() {
         return Ok(Vec::new());
@@ -80,6 +130,12 @@ pub fn pack_uniforms(
     let mut words = Vec::with_capacity(fields.iter().map(|field| field.kind.slots()).sum());
     for field in fields {
         let value = values.get(field.name.as_str()).copied();
+        if value.is_none()
+            && let Some(fallback) = defaults.get(words.len()..words.len() + field.kind.slots())
+        {
+            words.extend_from_slice(fallback);
+            continue;
+        }
         if strict_types && let Some(value) = value {
             let actual = uniform_value_type(value);
             if !actual
@@ -181,10 +237,22 @@ pub fn uniform_interface(
         return String::new();
     }
     let size: usize = fields.iter().map(|field| field.kind.slots()).sum();
-    let mut source = format!(
-        "@group(0) @binding({binding}) var<uniform> {buffer}: array<vec4<u32>, {size}>;\n\
-        fn {accessor}() -> {uniform_type} {{ return {uniform_type}(\n"
-    );
+    let mut source =
+        format!("@group(0) @binding({binding}) var<uniform> {buffer}: array<vec4<u32>, {size}>;\n");
+    source.push_str(&uniform_accessor(fields, buffer, accessor, uniform_type));
+    source
+}
+
+pub fn uniform_accessor(
+    fields: &[ShaderUniformField],
+    buffer: &str,
+    accessor: &str,
+    uniform_type: &str,
+) -> String {
+    if fields.is_empty() {
+        return String::new();
+    }
+    let mut source = format!("fn {accessor}() -> {uniform_type} {{ return {uniform_type}(\n");
     let mut slot = 0;
     for field in fields {
         use ShaderUniformType::*;

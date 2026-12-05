@@ -36,9 +36,14 @@ pub(crate) mod sky;
 mod sky_textures;
 mod sky_uniforms;
 mod spatial;
+mod transform;
+pub(crate) use spatial::SpatialPoseTarget;
 #[doc(hidden)]
-pub use spatial::{SpatialPanelPlane, SpatialPhysicsFrame, prepare_spatial_model_list};
+pub use spatial::{
+    SpatialPanelPlane, SpatialPhysicsFrame, SpatialPose, prepare_spatial_model_list,
+};
 pub(crate) use spatial::{SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel};
+pub use transform::Transform3D;
 pub(crate) mod section;
 mod surface;
 #[doc(hidden)]
@@ -85,7 +90,7 @@ pub use crate::scene3d::instance_table::{
     InstanceTable3D, InstanceTableRow, SceneInstancePlacement,
 };
 pub use crate::scene3d::lighting::{
-    DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, MAX_SCENE_LIGHTS,
+    DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, LightFalloff, MAX_SCENE_LIGHTS,
     PointShadowProjection, SceneLight, SceneLightDefinition, SceneLightModel, SceneLightScope,
     SceneLightSource, ShadowFilter, ShadowLight, ShadowMapPrecision, ShadowProjectionSettings,
     ShadowRadius, ShadowSamplePattern, ShadowSampling, linear_color, model_lights, record_lights,

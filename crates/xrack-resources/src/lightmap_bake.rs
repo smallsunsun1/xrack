@@ -11,8 +11,9 @@ use std::{
 use nalgebra::{Vector2, Vector3};
 use thiserror::Error;
 use xrack_runtime::scene3d::{
-    BakeRole, BakedSurface, LightBakeMode, LightmapMode, LightmapResolution, LightmapTrace,
-    MeshMaterial, Ray3D, SceneLight, SceneLightSource, SceneObject, ViewportEnvironment,
+    BakeRole, BakedSurface, LightBakeMode, LightFalloff, LightmapMode, LightmapResolution,
+    LightmapTrace, MeshMaterial, Ray3D, SceneLight, SceneLightSource, SceneObject,
+    ViewportEnvironment,
 };
 
 pub use crate::lightmap_samples::replay_lightmap_samples;
@@ -937,8 +938,7 @@ impl BakeLighting<'_> {
             if light.radiance == [0.0; 3] {
                 continue;
             }
-            let Some((direction, distance, intensity)) =
-                incident(light.source, position, self.distance)
+            let Some((direction, distance, intensity)) = incident(light, position, self.distance)
             else {
                 continue;
             };
@@ -969,16 +969,16 @@ impl BakeLighting<'_> {
 }
 
 fn incident(
-    source: SceneLightSource,
+    light: &SceneLight,
     target: Vector3<f32>,
     extent: f32,
 ) -> Option<(Vector3<f32>, f32, f32)> {
-    match source {
+    match light.source {
         SceneLightSource::Directional { toward_light } => Some((toward_light.into(), extent, 1.0)),
         SceneLightSource::Point {
             position,
             inverse_range_squared,
-        } => punctual(position, target, inverse_range_squared),
+        } => punctual(position, target, inverse_range_squared, light.falloff),
         SceneLightSource::Spot {
             position,
             inverse_range_squared,
@@ -988,7 +988,7 @@ fn incident(
             ..
         } => {
             let (direction, distance, intensity) =
-                punctual(position, target, inverse_range_squared)?;
+                punctual(position, target, inverse_range_squared, light.falloff)?;
             let cone = (direction.dot(&Vector3::from(toward_light)) * cone_scale + cone_offset)
                 .clamp(0.0, 1.0);
             (cone > 0.0).then_some((direction, distance, intensity * cone * cone))
@@ -1000,6 +1000,7 @@ fn punctual(
     position: [f32; 3],
     target: Vector3<f32>,
     inverse_range: f32,
+    falloff: LightFalloff,
 ) -> Option<(Vector3<f32>, f32, f32)> {
     let delta = Vector3::from(position) - target;
     let length_squared = delta.norm_squared();
@@ -1011,7 +1012,7 @@ fn punctual(
     Some((
         delta / length,
         length,
-        (1.0 - fraction * fraction) / length_squared.max(0.0001),
+        (1.0 - fraction * fraction) / falloff.denominator(length, length_squared),
     ))
 }
 
@@ -1074,6 +1075,27 @@ fn encode_srgb(value: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baked_punctual_falloff_preserves_range_and_uses_each_coefficient() {
+        let target = Vector3::new(0.0, 0.0, 2.0);
+        let default = LightFalloff::default();
+        let (_, _, inverse_square) = punctual([0.0; 3], target, 0.0, default).unwrap();
+        assert_eq!(inverse_square, 0.25);
+        let mixed = default.with_coefficients([Some(1.0), Some(0.5), Some(0.125)]);
+        let (_, _, attenuation) = punctual([0.0; 3], target, 0.0, mixed).unwrap();
+        assert_eq!(attenuation, 0.4);
+        let (_, _, faded) = punctual([0.0; 3], target, 0.125, mixed).unwrap();
+        assert_eq!(faded, 0.3);
+        assert!(punctual([0.0; 3], target, 0.25, mixed).is_none());
+
+        let constant = default.with_coefficients([Some(0.0); 3]);
+        assert_eq!(constant.coefficients(), [1.0, 0.0, 0.0]);
+        let sanitized =
+            default.with_coefficients([Some(-1.0), Some(f64::NAN), Some(f64::INFINITY)]);
+        assert_eq!(sanitized, default);
+    }
+
     use xrack_runtime::{
         Color,
         scene3d::{Mesh3D, MeshAlphaMode, MeshMaterial, MeshPart, MeshPbr, MeshVertex},
@@ -1204,6 +1226,7 @@ mod tests {
             },
             radiance: [PI, 0.0, 0.0],
             ambient: [0.0; 3],
+            falloff: Default::default(),
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1286,6 +1309,7 @@ mod tests {
             },
             radiance: [PI; 3],
             ambient: [0.0; 3],
+            falloff: Default::default(),
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1334,6 +1358,7 @@ mod tests {
             },
             radiance: [PI; 3],
             ambient: [0.0; 3],
+            falloff: Default::default(),
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1855,6 +1880,7 @@ mod tests {
                     },
                     radiance,
                     ambient: [0.0; 3],
+                    falloff: Default::default(),
                     bake_mode,
                     casts_shadow: true,
                     shadow: Default::default(),

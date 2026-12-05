@@ -8,7 +8,7 @@ use pyo3::{
     type_hint_identifier, type_hint_subscript,
     types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString},
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use xrack_interpreter::{HostValue, ValueType};
 use xrack_runtime as rt;
 
@@ -2293,6 +2293,85 @@ impl Transform2D {
     }
 }
 
+owned_value!(Transform3D, std::sync::Arc<rt::Transform3D>);
+
+#[pymethods]
+impl Transform3D {
+    #[new]
+    fn new() -> Self {
+        Self(Arc::new(rt::Transform3D::IDENTITY))
+    }
+
+    #[staticmethod]
+    fn from_basis(
+        origin: Point3D,
+        basis_x: Vector3D,
+        basis_y: Vector3D,
+        basis_z: Vector3D,
+    ) -> Self {
+        Self(Arc::new(rt::Transform3D::from_basis(
+            origin.0, basis_x.0, basis_y.0, basis_z.0,
+        )))
+    }
+
+    #[staticmethod]
+    fn from_trs(position: Point3D, orientation: Quaternion3D, scale: Vector3D) -> Self {
+        Self(Arc::new(rt::Transform3D::from_trs(
+            position.0,
+            orientation.0,
+            scale.0,
+        )))
+    }
+
+    #[getter]
+    fn origin(&self) -> Point3D {
+        self.0.origin().into()
+    }
+
+    #[getter]
+    fn basis_x(&self) -> Vector3D {
+        self.0.basis_x().into()
+    }
+
+    #[getter]
+    fn basis_y(&self) -> Vector3D {
+        self.0.basis_y().into()
+    }
+
+    #[getter]
+    fn basis_z(&self) -> Vector3D {
+        self.0.basis_z().into()
+    }
+
+    fn then(&self, next: Self) -> Self {
+        Self(Arc::new(self.0.then(*next.0)))
+    }
+
+    fn inverse(&self) -> Option<Self> {
+        self.0.inverse().map(|value| Self(Arc::new(value)))
+    }
+
+    fn is_invertible(&self) -> bool {
+        self.0.is_invertible()
+    }
+
+    fn determinant(&self) -> f64 {
+        self.0.determinant()
+    }
+
+    fn map_point(&self, point: Point3D) -> Point3D {
+        self.0.map_point(point.0).into()
+    }
+
+    fn map_vector(&self, vector: Vector3D) -> Vector3D {
+        self.0.map_vector(vector.0).into()
+    }
+
+    fn map_normal(&self, normal: Vector3D) -> Option<Vector3D> {
+        self.0.map_normal(normal.0).map(Into::into)
+    }
+}
+
 struct_value!(KeyModifiers {
     control: bool,
     shift: bool,
@@ -3063,6 +3142,7 @@ bridge_values! {
         TouchPoint => TouchPoint,
         TouchPoints => TouchPoints,
         Transform2D => Transform2D,
+        Transform3D => Transform3D,
         Vector2D => Vector2D,
         WheelEvent => WheelEvent,
     }

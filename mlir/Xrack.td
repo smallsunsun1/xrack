@@ -60,6 +60,7 @@ def XR_SurfaceAnchor3D : XR_Type<"SurfaceAnchor3D", "surfaceanchor3d">;
 def XR_RenderStats3D : XR_Type<"RenderStats3D", "renderstats3d">;
 def XR_Vector2D : XR_Type<"Vector2D", "vector2d">;
 def XR_Transform2D : XR_Type<"Transform2D", "transform2d">;
+def XR_Transform3D : XR_Type<"Transform3D", "transform3d">;
 def XR_Percent : XR_Type<"Percent", "percent">;
 def XR_Color : XR_Type<"Color", "color">;
 def XR_Brush : XR_Type<"Brush", "brush">;
@@ -126,7 +127,7 @@ def XR_DateList : XR_Type<"DateList", "datelist">;
 def XR_Time : XR_Type<"Time", "time">;
 def XR_Font : XR_Type<"Font", "font">;
 def XR_GradientStop : XR_Type<"GradientStop", "gradientstop">;
-def XR_Value : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_String, XR_StyledText, XR_IntList, XR_DateList, XR_StringList, XR_Record, XR_RecordList, XR_Length, XR_Point2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_MeshAsset3D, XR_MeshNode3D, XR_MeshMaterial3D, XR_Bounds3D, XR_Hit3DList, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_PhysicsWorld3D, XR_SceneModel3D, XR_Vector2D, XR_Transform2D, XR_Percent, XR_Color,
+def XR_Value : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_String, XR_StyledText, XR_IntList, XR_DateList, XR_StringList, XR_Record, XR_RecordList, XR_Length, XR_Point2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_MeshAsset3D, XR_MeshNode3D, XR_MeshMaterial3D, XR_Bounds3D, XR_Hit3DList, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_PhysicsWorld3D, XR_SceneModel3D, XR_Vector2D, XR_Transform2D, XR_Transform3D, XR_Percent, XR_Color,
                          XR_EventResult, XR_FocusReason, XR_KeyEvent, XR_KeyModifiers, XR_WheelEvent,
                          XR_PointerEvent, XR_PointerEventKind, XR_PointerButton, XR_PointerButtons, XR_TouchPoint, XR_TouchPoints,
                          XR_Brush, XR_Image, XR_LogLevel, XR_ImageFit, XR_ImageTileMode,
@@ -622,7 +623,12 @@ def XR_SceneViewQueryOp : XR_ExpressionOp<"scene_view_query",
     [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }
-def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int]>, [Pure]> {
+def XR_SpatialPoseQueryOp : XR_ExpressionOp<"spatial_pose_query",
+    (ins Variadic<AnyTypeOf<[XR_Point3D, XR_Vector3D]>>:$inputs, StrAttr:$owner),
+    AnyTypeOf<[XR_Point3D, XR_Vector3D]>, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
+def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Transform3D]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_ViewportReadOp : XR_ExpressionOp<"viewport_read", (ins StrAttr:$owner), XR_Length, [Pure]> {
@@ -665,7 +671,7 @@ def XR_CastOp : XR_ExpressionOp<"cast", (ins XR_Int:$input), XR_Float>;
 def XR_MathOperand : AnyTypeOf<[XR_Int, XR_Float, XR_Length, XR_Percent]>;
 def XR_MathFunctionOp : XR_ExpressionOp<"math_function", (ins Variadic<XR_MathOperand>:$inputs),
     AnyTypeOf<[XR_MathOperand, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
-def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D, XR_MeshMaterial3D]>;
+def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Transform3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D, XR_MeshMaterial3D]>;
 def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
     (ins Variadic<AnyTypeOf<[XR_GeometryValue, XR_Float, XR_Length, XR_Record, XR_RecordList, XR_SceneModel3D, XR_InstanceTable3D, XR_PhysicsWorld3D, XR_MeshAsset3D, XR_String, XR_Int, XR_IntList, XR_Font, XR_Image, XR_Bool, XR_StringList, XR_TextureData2D, XR_Brush, XR_Color]>>:$inputs),
     AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float, XR_Length, XR_Bool, XR_Color, XR_Brush]>,
@@ -682,6 +688,9 @@ def XR_Point2DFieldOp : XR_ExpressionOp<"point2d_field", (ins XR_Point2D:$input)
   let hasVerifier = 1;
 }
 def XR_Point3DFieldOp : XR_ExpressionOp<"point3d_field", (ins XR_Point3D:$input), XR_Float, [Pure]> {
+  let hasVerifier = 1;
+}
+def XR_Transform3DFieldOp : XR_ExpressionOp<"transform3d_field", (ins XR_Transform3D:$input), AnyTypeOf<[XR_Point3D, XR_Vector3D]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_Vector3DFieldOp : XR_ExpressionOp<"vector3d_field", (ins XR_Vector3D:$input), XR_Float, [Pure]> {

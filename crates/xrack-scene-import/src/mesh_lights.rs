@@ -118,6 +118,7 @@ impl Light {
             source,
             radiance: self.color.map(|channel| channel * self.intensity),
             ambient: [0.0; 3],
+            falloff: Default::default(),
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),

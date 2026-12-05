@@ -95,6 +95,8 @@ export component BoxDemo inherits Window {
 | 用具名、自动和自定义镜头对准目标，或在预览场景树用 **View through camera** 检查镜头 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
 | 用视角立方体平滑切换朝向，在正交和透视镜头下构图与光标定点缩放 | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
 | 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
+| 读取和保存节点世界位姿并转换局部坐标 | [node_world_pose.xr](../examples/puzzle3d/node_world_pose.xr) | VS Code 预览 |
+| 两个装载实例独立散开、聚合和转移模型三角面 | [spatial_model_blend.xr](../examples/puzzle3d/spatial_model_blend.xr) | `play_model_blend -- --spatial` |
 | 按视锥、视口和剖切面裁剪 3D 包围盒，再绘制 2D 选框 | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |
 | 共享主场景的正交小地图、图层取景和联动拾取 | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
 | 随主相机、模型遮挡和剖切变化的 3D 锚点标注 | [scene_point_visibility.xr](../examples/puzzle3d/scene_point_visibility.xr) | `play_scene_point_visibility` |
@@ -124,6 +126,7 @@ export component BoxDemo inherits Window {
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
 | 按深度在装载面板和实例化交互贴图之间分配输入，支持穿透装饰面板 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
+| 多采样颜色、深度、法线与材质附件合并 | [capture_sampled_depth.xr](../examples/puzzle3d/capture_sampled_depth.xr) | VS Code 预览 |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
 | 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
 | 在原生扩展中接管模型并合成捕获附件 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-route` |
@@ -134,6 +137,7 @@ export component BoxDemo inherits Window {
 | 命名渲染捕获 | [scene_capture.xr](../examples/puzzle3d/scene_capture.xr) | `play_scene_capture` |
 | 屏幕空间间接光和第二次漫反射 | [screen_indirect.xr](../examples/puzzle3d/screen_indirect.xr) | `play_screen_indirect` |
 | 环境遮蔽、采样档位和深度引导柔化 | [occlusion.xr](../examples/puzzle3d/occlusion.xr) | `play_occlusion` |
+| 对照点光和聚光灯的常量、线性及平方衰减 | [light_falloff.xr](../examples/puzzle3d/light_falloff.xr) | VS Code 预览 |
 | 光照贴图 | [lightmaps.xr](../examples/puzzle3d/lightmaps.xr) | `play_lightmaps` |
 | 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
 | 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |

@@ -877,6 +877,7 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
         Value::Point2D(value) => ("Point2D", json!({"x": value.x.0, "y": value.y.0})),
         Value::Vector2D(value) => ("Vector2D", json!({"x": value.x.0, "y": value.y.0})),
         Value::Transform2D(value) => ("Transform2D", json!(value.coefficients())),
+        Value::Transform3D(value) => ("Transform3D", json!(value.coefficients())),
         Value::Percent(value) => ("Percent", json!(format!("{}%", value.0 * 100.0))),
         Value::Color(value) => ("Color", json!(format!("#{:08x}", value.0))),
         Value::Hit3DList(model) if depth > 0 => {

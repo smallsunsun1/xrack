@@ -12,13 +12,13 @@ pub(crate) use physics::{PhysicsDeclarations, SpatialPhysicsPlan};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use crate::{
-    Color, Component, ItemKind, MountedItem, MountedItemId, Node, Point3D, Quaternion3D,
-    RecordList, RoutedEvent, Value, Vector3D, WeakComponent,
+    Color, Component, GeometryHandle, GeometryTarget, ItemKind, MountedItem, MountedItemId, Node,
+    Point3D, Quaternion3D, RecordList, RoutedEvent, Value, Vector3D, WeakComponent,
 };
 
 use super::{
     EnvironmentProbe, MeshAnimationBlend, MeshAsset, MeshPlayback, ReflectionProbe,
-    ReflectionSource, SceneCameraSettings, SceneModel, TextureAsset3D,
+    ReflectionSource, SceneCameraSettings, SceneModel, TextureAsset3D, Transform3D,
     camera::CameraMatrixCache,
     fog::{FogVolume3D, FogVolumeDefinition},
     hierarchy::{
@@ -149,7 +149,214 @@ fn publish_spatial_panels<T: Component + 'static>(
     }
 }
 
+/// A node's origin, rotation and full affine basis from the prepared scene.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpatialPose {
+    ready: bool,
+    position: Point3D,
+    orientation: Quaternion3D,
+    basis: [Vector3D; 3],
+}
+
+impl Default for SpatialPose {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            position: Point3D::default(),
+            orientation: Quaternion3D::IDENTITY,
+            basis: [
+                Vector3D::new(1.0, 0.0, 0.0),
+                Vector3D::new(0.0, 1.0, 0.0),
+                Vector3D::new(0.0, 0.0, 1.0),
+            ],
+        }
+    }
+}
+
+impl SpatialPose {
+    pub(super) fn new(
+        position: nalgebra::Vector3<f64>,
+        orientation: Quaternion3D,
+        basis: nalgebra::Matrix3<f64>,
+    ) -> Self {
+        Self {
+            ready: true,
+            position: Point3D::new(position.x, position.y, position.z),
+            orientation,
+            basis: std::array::from_fn(|axis| {
+                let vector = basis.column(axis);
+                Vector3D::new(vector.x, vector.y, vector.z)
+            }),
+        }
+    }
+
+    pub fn world_pose_ready(self) -> bool {
+        self.ready
+    }
+    pub fn world_position(self) -> Point3D {
+        self.position
+    }
+    pub fn world_orientation(self) -> Quaternion3D {
+        self.orientation
+    }
+    pub fn world_scale(self) -> Vector3D {
+        let [x, y, z] = self
+            .basis
+            .map(|axis| (axis.x * axis.x + axis.y * axis.y + axis.z * axis.z).sqrt());
+        Vector3D::new(x, y, z)
+    }
+    pub fn world_basis_x(self) -> Vector3D {
+        self.basis[0]
+    }
+    pub fn world_basis_y(self) -> Vector3D {
+        self.basis[1]
+    }
+    pub fn world_basis_z(self) -> Vector3D {
+        self.basis[2]
+    }
+    pub fn forward(self) -> Vector3D {
+        self.orientation.rotate(Vector3D::new(0.0, 0.0, -1.0))
+    }
+    pub fn right(self) -> Vector3D {
+        self.orientation.rotate(Vector3D::new(1.0, 0.0, 0.0))
+    }
+    pub fn up(self) -> Vector3D {
+        self.orientation.rotate(Vector3D::new(0.0, 1.0, 0.0))
+    }
+
+    pub fn world_transform(self) -> Transform3D {
+        let [x, y, z] = self.basis;
+        Transform3D::from_basis(self.position, x, y, z)
+    }
+
+    pub fn map_position_to_world(self, point: Point3D) -> Option<Point3D> {
+        if !self.ready {
+            return None;
+        }
+        let point = self.world_transform().map_point(point);
+        [point.x, point.y, point.z]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(point)
+    }
+
+    pub fn map_position_from_world(self, point: Point3D) -> Option<Point3D> {
+        self.ready
+            .then(|| self.world_transform().unmap_point(point))
+            .flatten()
+    }
+
+    pub fn map_vector_to_world(self, vector: Vector3D) -> Option<Vector3D> {
+        if !self.ready {
+            return None;
+        }
+        let vector = self.world_transform().map_vector(vector);
+        [vector.x, vector.y, vector.z]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(vector)
+    }
+
+    pub fn map_vector_from_world(self, vector: Vector3D) -> Option<Vector3D> {
+        self.ready
+            .then(|| self.world_transform().unmap_vector(vector))
+            .flatten()
+    }
+
+    pub fn map_direction_to_world(self, vector: Vector3D) -> Option<Vector3D> {
+        self.map_direction(self.orientation, vector)
+    }
+
+    pub fn map_direction_from_world(self, vector: Vector3D) -> Option<Vector3D> {
+        self.map_direction(self.orientation.inverse(), vector)
+    }
+
+    fn map_direction(self, rotation: Quaternion3D, vector: Vector3D) -> Option<Vector3D> {
+        if !self.ready {
+            return None;
+        }
+        let direction = rotation.rotate(vector);
+        [direction.x, direction.y, direction.z]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(direction)
+    }
+
+    pub fn map(self, method: &str, inputs: &[Value]) -> Option<Value> {
+        let (value, fallback) = match inputs {
+            [value] => (value, value),
+            [value, fallback] => (value, fallback),
+            _ => return None,
+        };
+        let result = match (method, value, fallback) {
+            ("map-position-to-world", Value::Point3D(value), Value::Point3D(_)) => {
+                self.map_position_to_world(*value).map(Value::from)
+            }
+            ("map-position-from-world", Value::Point3D(value), Value::Point3D(_)) => {
+                self.map_position_from_world(*value).map(Value::from)
+            }
+            ("map-vector-to-world", Value::Vector3D(value), Value::Vector3D(_)) => {
+                self.map_vector_to_world(*value).map(Value::from)
+            }
+            ("map-vector-from-world", Value::Vector3D(value), Value::Vector3D(_)) => {
+                self.map_vector_from_world(*value).map(Value::from)
+            }
+            ("map-direction-to-world", Value::Vector3D(value), Value::Vector3D(_)) => {
+                self.map_direction_to_world(*value).map(Value::from)
+            }
+            ("map-direction-from-world", Value::Vector3D(value), Value::Vector3D(_)) => {
+                self.map_direction_from_world(*value).map(Value::from)
+            }
+            _ => return None,
+        };
+        Some(result.unwrap_or_else(|| fallback.clone()))
+    }
+
+    pub fn read(self, name: &str) -> Option<Value> {
+        Some(match name {
+            "world-pose-ready" => self.world_pose_ready().into(),
+            "world-position" => self.world_position().into(),
+            "world-orientation" => self.world_orientation().into(),
+            "world-transform" => self.world_transform().into(),
+            "world-scale" => self.world_scale().into(),
+            "world-basis-x" => self.world_basis_x().into(),
+            "world-basis-y" => self.world_basis_y().into(),
+            "world-basis-z" => self.world_basis_z().into(),
+            "forward" => self.forward().into(),
+            "right" => self.right().into(),
+            "up" => self.up().into(),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpatialPoseTarget {
+    name: String,
+    row: u32,
+    target: GeometryTarget,
+}
+
 impl Node {
+    #[doc(hidden)]
+    pub fn publish_spatial_poses(&self, mut visit: impl FnMut(&GeometryTarget, &GeometryHandle)) {
+        let Some(targets) = &self.spatial_pose_targets else {
+            return;
+        };
+        let model = match self.properties.get("model") {
+            Some(Value::SceneObjects(scene)) => Some(scene),
+            _ => None,
+        };
+        for target in targets.iter() {
+            if let Some(handle) = target.target.resolve() {
+                let pose =
+                    model.and_then(|scene| scene.spatial_pose_at_row(target.row, &target.name));
+                handle.publish_spatial_pose(pose.unwrap_or_default());
+                visit(&target.target, &handle);
+            }
+        }
+    }
     /// Expand reusable environment values after evaluating local bindings.
     #[doc(hidden)]
     pub fn apply_scene_environment_settings(
@@ -295,21 +502,20 @@ impl Node {
         ),
     ) {
         if !self.children.iter().any(|child| child.kind.is_spatial()) {
+            if self.spatial_pose_targets.is_some() {
+                self.data_mut().spatial_pose_targets = None;
+            }
             return;
         }
-        let mut nodes = Vec::new();
-        let mut attachments = Vec::new();
         let owner = self.mounted_item().map(crate::MountedItem::id);
-        let mut sections = Vec::new();
-        let has_items = collect(
-            &mut self.children,
-            "",
-            owner,
-            &imported,
-            &mut nodes,
-            &mut attachments,
-            &mut sections,
-        );
+        let mut collected = SpatialChildren::default();
+        let has_items = collect(&mut self.children, "", owner, &imported, &mut collected);
+        let SpatialChildren {
+            nodes,
+            attachments,
+            sections,
+            mut pose_targets,
+        } = collected;
         if has_items {
             self.properties.insert("__xr-spatial-ui", Value::Bool(true));
         }
@@ -344,6 +550,13 @@ impl Node {
             ),
             _ => (spatial.clone(), 0),
         };
+        for target in &mut pose_targets {
+            target.row += spatial_offset;
+        }
+        if !pose_targets.is_empty() || self.spatial_pose_targets.is_some() {
+            self.data_mut().spatial_pose_targets =
+                (!pose_targets.is_empty()).then(|| Rc::from(pose_targets));
+        }
         for (parent, child, mounted) in attachments {
             // Resolve against the declarative rows before adding record-model
             // offsets. A same-named record must never capture this binding.
@@ -412,6 +625,7 @@ fn collect_lighting_and_fog(
                 color: child.color("color").unwrap_or(Color(0xffffffff)),
                 ambient_color: child.color("ambient-color").unwrap_or(Color(0x000000ff)),
                 range: number("range", 0.0),
+                falloff: xrack_syntax::builtins::SCENE_LIGHT_FALLOFF_FIELDS.map(scalar),
                 inner_angle: number("inner-angle", 20.0),
                 outer_angle: number("outer-angle", 35.0),
                 casts_shadow: child.boolean("casts-shadow", false),
@@ -523,18 +737,24 @@ fn spatial_fog(child: &Node, name: &str) -> Option<FogVolume3D> {
 
 type SpatialAttachment = (String, Arc<SceneModel>, Option<crate::MountedItem>);
 
+#[derive(Default)]
+struct SpatialChildren {
+    nodes: Vec<SceneNode>,
+    attachments: Vec<SpatialAttachment>,
+    sections: Vec<super::section::SpatialSectionPlane>,
+    pose_targets: Vec<SpatialPoseTarget>,
+}
+
 fn collect(
     children: &mut [Node],
     parent: &str,
     owner: Option<MountedItemId>,
     imported: &impl Fn(&str) -> Option<MeshAsset>,
-    nodes: &mut Vec<SceneNode>,
-    attachments: &mut Vec<SpatialAttachment>,
-    sections: &mut Vec<super::section::SpatialSectionPlane>,
+    collected: &mut SpatialChildren,
 ) -> bool {
     let mut has_items = false;
     for (index, child) in children.iter_mut().enumerate() {
-        if !child.kind.is_spatial() || !child.is_visible() || nodes.len() == MAX_NODES {
+        if !child.kind.is_spatial() || !child.is_visible() || collected.nodes.len() == MAX_NODES {
             continue;
         }
         let name = child.spatial_child_name(parent, index);
@@ -561,21 +781,40 @@ fn collect(
                     Some(Value::Vector3D(normal)) => *normal,
                     _ => Vector3D::default(),
                 };
-                sections.push(super::section::SpatialSectionPlane {
-                    anchor,
-                    row: nodes.len() as u32,
-                    layers: child.int("layers").unwrap_or(-1) as u64,
-                    normal,
-                    color: child.color("cap-color"),
-                    parent_scope: scope == "parent",
-                    root_prefix: 0,
-                });
+                collected
+                    .sections
+                    .push(super::section::SpatialSectionPlane {
+                        anchor,
+                        row: collected.nodes.len() as u32,
+                        layers: child.int("layers").unwrap_or(-1) as u64,
+                        normal,
+                        color: child.color("cap-color"),
+                        parent_scope: scope == "parent",
+                        root_prefix: 0,
+                    });
             }
-            nodes.push(node);
+            let row = collected.nodes.len() as u32;
+            collected
+                .pose_targets
+                .extend(child.geometry_targets().filter_map(|target| {
+                    target
+                        .resolve()
+                        .filter(GeometryHandle::observes_spatial_pose)
+                        .map(|_| SpatialPoseTarget {
+                            name: name.clone(),
+                            row,
+                            target: target.clone(),
+                        })
+                }));
+            collected.nodes.push(node);
             if matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)
                 && let Some(Value::SceneObjects(scene)) = child.properties.get("scene-model")
             {
-                attachments.push((name.clone(), scene.clone(), child.mounted_item().cloned()));
+                collected.attachments.push((
+                    name.clone(),
+                    scene.clone(),
+                    child.mounted_item().cloned(),
+                ));
             }
             // A replacement contributes mesh data to its primary, rather than a scene subtree.
             if child
@@ -590,15 +829,7 @@ fn collect(
             if child.kind == ItemKind::Item2D {
                 has_items = true;
             } else {
-                has_items |= collect(
-                    &mut child.children,
-                    &name,
-                    owner,
-                    imported,
-                    nodes,
-                    attachments,
-                    sections,
-                );
+                has_items |= collect(&mut child.children, &name, owner, imported, collected);
             }
         }
     }
@@ -861,6 +1092,9 @@ fn spatial_node(
         },
         mesh,
         material_variant: child.text("material-variant").unwrap_or_default(),
+        model_blend: super::particles::model_blend::model_blend_from_fields(|name| {
+            child.properties.get(name)
+        }),
         imported_camera_overrides: match child.properties.get("imported-camera-overrides") {
             Some(Value::SpatialImportedCameras(overrides)) => overrides.to_vec(),
             _ => Vec::new(),

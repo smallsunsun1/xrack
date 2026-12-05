@@ -125,6 +125,7 @@ struct Index<'a> {
     action_links: BTreeSet<usize>,
     choice_roles: BTreeMap<(usize, &'a str), String>,
     imported_members: BTreeMap<String, Vec<Member>>,
+    imported_spatial_poses: BTreeSet<String>,
     imported_globals: BTreeSet<String>,
     imported_record: Option<(&'a str, Vec<Member>)>,
 }
@@ -418,6 +419,7 @@ impl<'a> Index<'a> {
             action_links,
             choice_roles: BTreeMap::new(),
             imported_members: BTreeMap::new(),
+            imported_spatial_poses: BTreeSet::new(),
             imported_globals: BTreeSet::new(),
             imported_record: None,
         }
@@ -697,7 +699,33 @@ impl<'a> Index<'a> {
         {
             return Some((ty.clone(), None));
         }
-        builtin_property(kind, name).map(|ty| (ty, None))
+        builtin_property(kind, name)
+            .or_else(|| {
+                self.has_spatial_pose(kind)
+                    .then(|| builtins::scene_node_pose_property(name))
+                    .flatten()
+            })
+            .map(|ty| (ty, None))
+    }
+
+    fn has_spatial_pose(&self, mut kind: &'a str) -> bool {
+        let mut visited = BTreeSet::new();
+        while visited.insert(kind) {
+            if self.imported_spatial_poses.contains(kind) {
+                return true;
+            }
+            if let Some(item) = builtins::ItemKind::from_name(kind) {
+                return builtins::scene_node_pose_owner(item);
+            }
+            let Some(component) = self.declared_component(kind) else {
+                return false;
+            };
+            let Role::Component { base, .. } = self.scopes[component].role else {
+                return false;
+            };
+            kind = base;
+        }
+        false
     }
 
     fn infer_handler_parameters(&mut self, code: &[&Token<'_>]) {
@@ -1836,9 +1864,10 @@ pub(crate) fn complete_with_imports(
                 Role::RecordValue(alias) => Some(alias),
                 _ => None,
             };
-            let (members, globals, fields) = workspace.imported_members(&tokens, record);
+            let (members, globals, spatial, fields) = workspace.imported_members(&tokens, record);
             index.imported_members = members;
             index.imported_globals = globals;
+            index.imported_spatial_poses = spatial;
             index.imported_record = record.zip(fields);
         }
         index.infer_repeat_items(false);
@@ -2716,6 +2745,8 @@ fn suggest<'a>(
                 || kind == "ButtonGroup" && property == "check-state"
                 || xrack_ir::semantic::is_window(kind) && window_status_property(property)
                 || geometry_property(property).is_some()
+                || index.has_spatial_pose(kind)
+                    && builtins::scene_node_pose_property(property).is_some()
                 || table_sort_property(kind, property).is_some()
                 || table_selection_property(kind, property).is_some()
                 || table_history_property(kind, property).is_some()
@@ -3473,6 +3504,11 @@ fn qualified<'a>(
                 PROPERTY, "read-only length",
             );
             items.add("layout-ready", PROPERTY, "read-only bool");
+            if index.has_spatial_pose(kind) {
+                for (property, ty) in builtins::SCENE_NODE_POSE_PROPERTIES {
+                    items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
+                }
+            }
             if kind == "SceneView3D" {
                 for property in builtins::SCENE_TEXTURE_SIZE_PROPERTIES {
                     items.add(
@@ -3506,7 +3542,9 @@ fn qualified<'a>(
             );
             items.add("input-validity", PROPERTY, "read-only InputValidity");
         }
-        for method in catalog::scene_view_methods(kind) {
+        for method in catalog::scene_view_methods(kind)
+            .chain(catalog::spatial_pose_methods(index.has_spatial_pose(kind)))
+        {
             items.add(method.name, FUNCTION, &method.signature());
         }
         let media_methods = catalog::media_methods(kind);
