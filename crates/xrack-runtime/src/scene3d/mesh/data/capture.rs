@@ -74,6 +74,7 @@ impl CaptureMaterial {
         let mesh = (!parts.is_empty()).then(|| {
             geometry.parts = parts;
             geometry.part_centers = centers;
+            geometry.volume_sections.take();
             geometry.pick_tree = OnceLock::new();
             geometry.raster_tree = OnceLock::new();
             let mut data =

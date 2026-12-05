@@ -146,7 +146,8 @@ impl Mesh3D {
             source.materials.clone(),
         )
         .ok()?
-        .with_material_slots(source.material_slots.clone())?;
+        .with_material_slots(source.material_slots.clone())?
+        .with_volume_bases(source.volume_bases.to_vec())?;
         if let Some(heightfield) = &source.heightfield {
             mesh = mesh.attach_heightfield(heightfield.clone())?;
         }

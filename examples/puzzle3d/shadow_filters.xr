@@ -8,7 +8,7 @@ struct ShadowObject {
 struct ShadowLamp {
     kind: string, x: float, y: float, z: float, yaw: float, elevation: float,
     intensity: float, color: color, range: float, inner-angle: float, outer-angle: float,
-    shadow-filter: string, shadow-radius: float, shadow-world-radius: float,
+    shadow-filter: string, shadow-sampling: string, shadow-radius: float, shadow-world-radius: float,
     shadow-strength: float, shadow-bias: float,
 }
 
@@ -19,6 +19,7 @@ export component ShadowFiltersDemo inherits Window {
 
     in-out property <string> light-kind: "directional";
     in-out property <string> filter-mode: "pcf16";
+    in-out property <string> sampling-mode: "fixed";
     in-out property <float> radius: 10.0;
     in-out property <float> world-radius: 0.5;
     in-out property <bool> world-units: false;
@@ -47,7 +48,7 @@ export component ShadowFiltersDemo inherits Window {
         kind: root.light-kind, x: -3, y: 0, z: 3, yaw: -45, elevation: 0,
         intensity: root.light-kind == "directional" ? 2.6 : 60,
         color: root.fill-light ? #ff0000 : #fffafa, range: 10, inner-angle: 18, outer-angle: 35,
-        shadow-filter: root.filter-mode, shadow-radius: root.radius,
+        shadow-filter: root.filter-mode, shadow-sampling: root.sampling-mode, shadow-radius: root.radius,
         shadow-world-radius: root.world-units ? root.world-radius : -1,
         shadow-strength: root.strength, shadow-bias: root.bias,
     };
@@ -86,6 +87,13 @@ export component ShadowFiltersDemo inherits Window {
                     : root.filter-mode == "pcf8" ? "pcf16"
                     : root.filter-mode == "pcf16" ? "pcf32"
                     : root.filter-mode == "pcf32" ? "pcf64" : "hard";
+            }
+        }
+        sampling-button := Button {
+            width <- 105px;
+            text <- root.sampling-mode;
+            clicked => {
+                root.sampling-mode = root.sampling-mode == "fixed" ? "blue-noise" : "fixed";
             }
         }
         Text { text <- "半径"; color <- #e2eaf4; }

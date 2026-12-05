@@ -234,6 +234,12 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
             }
             Default(Value::MeshNode3D(runtime::MeshNode3D::default()))
         }
+        Type::MeshMaterial3D => {
+            if !spelling.is_empty() {
+                return Err("invalid mesh material literal".into());
+            }
+            Default(Value::MeshMaterial3D(runtime::MeshMaterial3D::default()))
+        }
         Type::MeshAsset3D => {
             if !spelling.is_empty() {
                 return Err("invalid mesh asset literal".into());

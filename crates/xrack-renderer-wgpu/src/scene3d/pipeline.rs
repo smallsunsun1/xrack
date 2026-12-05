@@ -27,8 +27,8 @@ use xrack_runtime::{
     scene_effect::{
         CAPTURE_DEPTH_READ, CAPTURE_POSITION, CaptureAttachment, CaptureAttachmentBlend,
         CaptureBlend, CaptureBlendComponent, CaptureBlendFactor, CaptureBlendOp,
-        CaptureDepthCompare, CapturePipelineState, CaptureRenderables, CaptureStencilOp,
-        MATERIAL_DATA_ATTACHMENTS, ShaderTextureKinds, write_volume_interface,
+        CaptureDepthCompare, CapturePipelineState, CaptureRenderables, CaptureShaderConstants,
+        CaptureStencilOp, MATERIAL_DATA_ATTACHMENTS, ShaderTextureKinds, write_volume_interface,
     },
     scene3d::{MeshBlendMode, MeshCullMode, MeshDepthDraw, MeshTopology, MeshVertex},
 };
@@ -41,6 +41,7 @@ use super::wireframe::{self, RasterMode};
 use super::{
     linked_transparency::{self, LinkedSamples},
     screen_lighting::surface_targets,
+    vertex_program::ShaderValues,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,7 @@ pub(super) struct Surface {
     pub tinted_dielectric: bool,
     pub iridescent: bool,
     pub sheen: bool,
+    pub diffuse_transmission: bool,
     pub vertex_colors: bool,
     pub all_white_colors: bool,
     pub packed_vertices: bool,
@@ -443,6 +445,8 @@ pub(super) struct ColorOutput<'a> {
     pub model_particles: bool,
     pub linked_transparency: bool,
     pub debug_material: bool,
+    pub depthless: bool,
+    pub light_ambient: bool,
     pub direct_lighting: bool,
     pub compact_view: bool,
     pub compact_projection: CompactProjection,
@@ -561,7 +565,9 @@ pub(super) const INSTANCE_DATA_LAYOUT: Option<wgpu::VertexBufferLayout<'static>>
 pub(super) struct Pipelines {
     specialize_materials: bool,
     pub capture_augment: Option<Arc<str>>,
+    pub capture_augment_color: bool,
     pub capture_augment_slots: usize,
+    pub capture_shader_constants: CaptureShaderConstants,
     pub globals: wgpu::BindGroupLayout,
     pub compact_material: wgpu::BindGroupLayout,
     augment_globals: [Option<wgpu::BindGroupLayout>; MAX_TEXTURES],
@@ -618,6 +624,7 @@ type VariantKey = (
             bool,
             bool,
             bool,
+            bool,
         ),
         bool,
         bool,
@@ -634,6 +641,7 @@ type VariantKey = (
             bool,
             bool,
             bool,
+            (bool, bool),
             bool,
             BinormalSource,
             MeshTopology,
@@ -662,6 +670,7 @@ struct CustomProgram {
     panorama: bool,
     line_mode: Option<Deformation>,
     module: Option<wgpu::ShaderModule>,
+    constants: (ShaderValues, ShaderValues),
     pipelines: HashMap<VariantKey, wgpu::RenderPipeline>,
 }
 
@@ -679,7 +688,13 @@ impl CustomMaterials {
             Option<Deformation>,
         ),
         key: VariantKey,
-        create: impl Fn(Option<&wgpu::ShaderModule>, bool) -> wgpu::RenderPipeline,
+        settings: &CaptureShaderConstants,
+        create: impl Fn(
+            Option<&wgpu::ShaderModule>,
+            bool,
+            &ShaderValues,
+            &ShaderValues,
+        ) -> wgpu::RenderPipeline,
     ) -> Option<&wgpu::RenderPipeline> {
         const RETAINED_PROGRAMS: usize = 16;
         let load = |augment: Option<(&str, &str)>| {
@@ -701,7 +716,7 @@ impl CustomMaterials {
                 )
             })
         };
-        let index = self.programs.iter().position(|program| {
+        let compatible = |program: &CustomProgram| {
             program.slots == slots
                 && program.augment_slots == augment_slots
                 && program.wireframe == wireframe
@@ -711,7 +726,15 @@ impl CustomMaterials {
                 && program.line_mode == line_mode
                 && program.source.as_ref() == source
                 && program.augment.as_ref() == augment
-        });
+        };
+        let constants = (
+            ShaderValues::resolve(source.map(Arc::as_ref), settings),
+            ShaderValues::resolve(augment.map(Arc::as_ref), settings),
+        );
+        let index = self
+            .programs
+            .iter()
+            .position(|program| compatible(program) && program.constants == constants);
         if index != Some(0) {
             let program = index
                 .and_then(|index| self.programs.remove(index))
@@ -725,7 +748,15 @@ impl CustomMaterials {
                     binormals,
                     panorama,
                     line_mode,
-                    module: load(augment.and_then(|source| capture_augment_parts(source))),
+                    module: self
+                        .programs
+                        .iter()
+                        .find(|program| compatible(program))
+                        .map(|program| program.module.clone())
+                        .unwrap_or_else(|| {
+                            load(augment.and_then(|source| capture_augment_parts(source)))
+                        }),
+                    constants,
                     pipelines: HashMap::new(),
                 });
             self.programs.truncate(RETAINED_PROGRAMS - 1);
@@ -733,9 +764,17 @@ impl CustomMaterials {
         }
         let program = self.programs.front_mut()?;
         Some(program.pipelines.entry(key).or_insert_with(|| {
+            let none = ShaderValues::default();
             let mut build = |module, augmented| {
                 self.builds += 1;
-                checked_material_gpu(device, || create(Some(module), augmented))
+                checked_material_gpu(device, || {
+                    create(
+                        Some(module),
+                        augmented,
+                        &program.constants.0,
+                        &program.constants.1,
+                    )
+                })
             };
             program
                 .module
@@ -746,12 +785,14 @@ impl CustomMaterials {
                     if augment.is_some() && source.is_some() {
                         let module = load(None)?;
                         self.builds += 1;
-                        checked_material_gpu(device, || create(Some(&module), false))
+                        checked_material_gpu(device, || {
+                            create(Some(&module), false, &program.constants.0, &none)
+                        })
                     } else {
                         None
                     }
                 })
-                .unwrap_or_else(|| create(None, false))
+                .unwrap_or_else(|| create(None, false, &none, &none))
         }))
     }
 }
@@ -1410,7 +1451,9 @@ impl Pipelines {
             specialized: HashMap::new(),
             custom: CustomMaterials::default(),
             capture_augment: None,
+            capture_augment_color: false,
             capture_augment_slots: 0,
+            capture_shader_constants: CaptureShaderConstants::default(),
             augment_globals: Default::default(),
             linked_globals: Default::default(),
         }
@@ -1617,10 +1660,12 @@ impl Pipelines {
             )
         });
         let writes_material_data = data_mask != 0;
+        let augment_color = self.capture_augment_color
+            && output.capture_geometry.is_none_or(GeometryOutput::combined);
         let augment = self
             .capture_augment
             .as_ref()
-            .filter(|_| writes_material_data);
+            .filter(|_| writes_material_data || augment_color);
 
         let augment_slots = if augment.is_some() {
             self.capture_augment_slots
@@ -1725,7 +1770,10 @@ impl Pipelines {
             self.shader.get_or_init(|| standard_mesh_shader(device))
         };
         let material_layout = custom.and_then(|program| program.layout);
-        let create = |custom: Option<&wgpu::ShaderModule>, augmented: bool| {
+        let create = |custom: Option<&wgpu::ShaderModule>,
+                      augmented: bool,
+                      material_constants: &ShaderValues,
+                      augment_constants: &ShaderValues| {
             let custom_fragment =
                 custom.filter(|_| augmented || hooks.uses_fragment(writes_material_data));
             let layout = (surface.reflection_map
@@ -1889,6 +1937,10 @@ impl Pipelines {
                     f64::from(augmented && custom_fragment.is_some()),
                 ),
                 (
+                    "CAPTURE_AUGMENT_COLOR",
+                    f64::from(augment_color && augmented && custom_fragment.is_some()),
+                ),
+                (
                     "CAPTURE_MATERIAL_OCCLUSION",
                     f64::from(output.capture_geometry.is_some_and(|geometry| {
                         geometry.has_attachment(CaptureAttachment::EmissiveOcclusion)
@@ -1911,6 +1963,10 @@ impl Pipelines {
                 ("TINTED_DIELECTRIC", f64::from(surface.tinted_dielectric)),
                 ("IRIDESCENT_MATERIAL", f64::from(surface.iridescent)),
                 ("SHEEN_MATERIAL", f64::from(surface.sheen)),
+                (
+                    "DIFFUSE_TRANSMISSION_MATERIAL",
+                    f64::from(surface.diffuse_transmission),
+                ),
                 (
                     "SEPARATE_SURFACE_MAPS",
                     f64::from(surface.separate_surface_maps),
@@ -1946,6 +2002,8 @@ impl Pipelines {
                         |mode| matches!(mode, CaptureBlend::Multiply | CaptureBlend::Screen),
                     ))),
                 ),
+                ("DEPTHLESS_VIEW", f64::from(output.depthless)),
+                ("LIGHT_AMBIENT", f64::from(output.light_ambient)),
                 ("BAKED_LIGHTMAP", f64::from(u8::from(output.lightmapped))),
                 ("DEBUG_MATERIAL", f64::from(u8::from(output.debug_material))),
                 (
@@ -1979,22 +2037,39 @@ impl Pipelines {
                     if output.screen_reflections { 1.0 } else { 0.0 },
                 ),
             ];
-            let linked_constants;
-            let fragment_constants = if linked {
-                linked_constants = constants
+            let has_overrides = !material_constants.is_empty() || !augment_constants.is_empty();
+            let extra_fragments = custom_fragment.is_some() && has_overrides;
+            let additional_fragments;
+            let fragment_constants = if linked || extra_fragments {
+                additional_fragments = constants
                     .into_iter()
-                    .chain([
-                        ("XR_LINKED_REVERSE_DEPTH", f64::from(output.reverse_depth)),
-                        (
-                            "XR_LINKED_EQUAL_DEPTH",
-                            f64::from(
-                                surface.depth_draw == MeshDepthDraw::OpaquePrepass
-                                    && material_prepass,
-                            ),
-                        ),
-                    ])
+                    .chain(
+                        linked
+                            .then_some([
+                                ("XR_LINKED_REVERSE_DEPTH", f64::from(output.reverse_depth)),
+                                (
+                                    "XR_LINKED_EQUAL_DEPTH",
+                                    f64::from(
+                                        surface.depth_draw == MeshDepthDraw::OpaquePrepass
+                                            && material_prepass,
+                                    ),
+                                ),
+                            ])
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .chain(
+                        extra_fragments
+                            .then(|| {
+                                material_constants
+                                    .entries()
+                                    .chain(augment_constants.entries())
+                            })
+                            .into_iter()
+                            .flatten(),
+                    )
                     .collect::<Vec<_>>();
-                linked_constants.as_slice()
+                additional_fragments.as_slice()
             } else {
                 &constants
             };
@@ -2011,6 +2086,18 @@ impl Pipelines {
                     f64::from(u8::from(surface.anisotropy)),
                 ),
             ];
+            let custom_vertex = custom.filter(|_| hooks.vertex);
+            let additional_vertices;
+            let vertex_constants = if custom_vertex.is_some() && has_overrides {
+                additional_vertices = vertex_constants
+                    .into_iter()
+                    .chain(material_constants.entries())
+                    .chain(augment_constants.entries())
+                    .collect::<Vec<_>>();
+                additional_vertices.as_slice()
+            } else {
+                &vertex_constants
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if surface.blend {
                     "XRack 3D blended meshes"
@@ -2037,7 +2124,7 @@ impl Pipelines {
                         })
                 })),
                 vertex: wgpu::VertexState {
-                    module: custom.filter(|_| hooks.vertex).unwrap_or(shader),
+                    module: custom_vertex.unwrap_or(shader),
                     entry_point: Some(
                         match (deformation, surface.vertex_tangents, output.lightmapped) {
                             (Deformation::Rigid, true, _)
@@ -2058,7 +2145,7 @@ impl Pipelines {
                         },
                     ),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &vertex_constants,
+                        constants: vertex_constants,
                         ..Default::default()
                     },
                     buffers: &buffers,
@@ -2191,6 +2278,7 @@ impl Pipelines {
                     surface.tinted_dielectric,
                     surface.iridescent,
                     surface.sheen,
+                    surface.diffuse_transmission,
                 ),
                 vertex_colors,
                 surface.vertex_masks,
@@ -2210,6 +2298,7 @@ impl Pipelines {
                     output.lod_fade,
                     output.encode_srgb,
                     output.debug_material,
+                    (output.depthless, output.light_ambient),
                     linked,
                     surface.binormals,
                     surface.topology,
@@ -2233,11 +2322,20 @@ impl Pipelines {
                     line_mode,
                 ),
                 key.clone(),
+                &self.capture_shader_constants,
                 create,
             )
         {
             return (pipeline, false, false);
         }
+        let default = || {
+            create(
+                None,
+                false,
+                &ShaderValues::default(),
+                &ShaderValues::default(),
+            )
+        };
         let pipeline = if linked
             || !output.sample_count.default_pipeline()
             || surface.unlit_primitive
@@ -2253,6 +2351,7 @@ impl Pipelines {
             || output.capture_geometry.is_some()
             || output.lightmapped
             || output.debug_material
+            || output.light_ambient
             || output.model_particles
             || output.fog != FogMode::Off
             || surface.blend_mode != MeshBlendMode::SourceOver
@@ -2270,20 +2369,19 @@ impl Pipelines {
             || surface.tinted_dielectric
             || surface.iridescent
             || surface.sheen
+            || surface.diffuse_transmission
             || !surface.vertex_colors
             || surface.vertex_masks
             || surface.custom_base_fresnel
             || surface.custom_coat_fresnel
             || surface.anisotropy
         {
-            self.specialized
-                .entry(key)
-                .or_insert_with(|| create(None, false))
+            self.specialized.entry(key).or_insert_with(default)
         } else if output.weighted() {
             self.weighted[mode][surface.index() + 8 * deformation as usize]
-                .get_or_insert_with(|| create(None, false))
+                .get_or_insert_with(default)
         } else {
-            self.variants[mode][index].get_or_insert_with(|| create(None, false))
+            self.variants[mode][index].get_or_insert_with(default)
         };
         (pipeline, false, false)
     }

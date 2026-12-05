@@ -4,8 +4,8 @@ use super::{
     texture_data::TextureData2D,
 };
 use crate::{
-    Color, RecordValue, Value, Vector3D,
-    scene3d::effect::{BufferInput, CaptureRead, ExternalTexture, record_buffer_inputs},
+    Color, MeshMaterial3D, RecordValue, Value, Vector3D,
+    scene3d::effect::{BufferInput, CaptureRequest, ExternalTexture, record_buffer_inputs},
     scene3d::material_shader::{MAX_TEXTURES, MaterialHooks},
     scene3d::{EnvironmentProbe, lighting::linear_color},
 };
@@ -25,6 +25,14 @@ pub enum TextureWrap {
 }
 
 impl TextureWrap {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Clamp => "clamp",
+            Self::Repeat => "repeat",
+            Self::Mirror => "mirror",
+        }
+    }
+
     pub(crate) fn parse(mode: &str) -> Option<Self> {
         match mode {
             "clamp" => Some(Self::Clamp),
@@ -61,6 +69,13 @@ pub enum TextureFilter {
 }
 
 impl TextureFilter {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Linear => "linear",
+        }
+    }
+
     pub(crate) fn parse(mode: &str) -> Self {
         if mode == "nearest" {
             Self::Nearest
@@ -93,7 +108,10 @@ pub struct MeshImage {
 
 #[derive(Debug)]
 enum MeshPixels {
-    Rgba(Arc<Vec<u8>>),
+    Rgba {
+        base: Arc<Vec<u8>>,
+        authored_levels: Option<u32>,
+    },
     Compressed(Box<CompressedPixels>),
     Basis(Box<MeshBasisTexture>),
 }
@@ -116,14 +134,48 @@ impl MeshImage {
     pub(super) fn from_shared_rgba(size: [u32; 2], rgba: Arc<Vec<u8>>) -> Self {
         Self {
             size,
-            pixels: MeshPixels::Rgba(rgba),
+            pixels: MeshPixels::Rgba {
+                base: rgba,
+                authored_levels: None,
+            },
             mips: Default::default(),
         }
     }
 
+    /// A canonical top-down RGBA8 base image followed by authored mip levels.
+    #[doc(hidden)]
+    pub fn from_rgba_levels(size: [u32; 2], count: u32, mut pixels: Vec<u8>) -> Option<Self> {
+        let base_len = Self::byte_len(size)?;
+        if pixels.len() != Self::rgba_levels_len(size, count)? {
+            return None;
+        }
+        let mips = pixels.split_off(base_len).into_boxed_slice();
+        Some(Self {
+            size,
+            pixels: MeshPixels::Rgba {
+                base: Arc::new(pixels),
+                authored_levels: Some(count),
+            },
+            mips: [OnceLock::from(mips), OnceLock::new()],
+        })
+    }
+
+    fn rgba_levels_len(size: [u32; 2], count: u32) -> Option<usize> {
+        let base = Self::byte_len(size)?;
+        if !(1..=size[0].max(size[1]).ilog2() + 1).contains(&count) {
+            return None;
+        }
+        Some(
+            base + mip_extents(size)
+                .take((count - 1) as usize)
+                .map(rgba_len)
+                .sum::<usize>(),
+        )
+    }
+
     pub(super) fn shared_rgba(&self) -> Option<Arc<Vec<u8>>> {
         match &self.pixels {
-            MeshPixels::Rgba(rgba) => Some(rgba.clone()),
+            MeshPixels::Rgba { base, .. } => Some(Arc::clone(base)),
             _ => None,
         }
     }
@@ -160,6 +212,18 @@ impl MeshImage {
 
     #[doc(hidden)]
     pub fn from_basis_ktx2(bytes: &[u8]) -> Result<Self, String> {
+        let image = Self::from_standalone_basis_ktx2(bytes)?;
+        if image
+            .basis()
+            .is_some_and(|texture| !texture.orientation().is_top_left())
+        {
+            return Err("glTF Basis KTX2 requires rd orientation".into());
+        }
+        Ok(image)
+    }
+
+    #[doc(hidden)]
+    pub fn from_standalone_basis_ktx2(bytes: &[u8]) -> Result<Self, String> {
         let texture = MeshBasisTexture::parse(bytes)?;
         Ok(Self {
             size: texture.size(),
@@ -177,7 +241,9 @@ impl MeshImage {
 
     pub fn authored_level_count(&self) -> Option<u32> {
         match &self.pixels {
-            MeshPixels::Rgba(_) => None,
+            MeshPixels::Rgba {
+                authored_levels, ..
+            } => *authored_levels,
             MeshPixels::Compressed(image) => Some(image.blocks.level_count()),
             MeshPixels::Basis(image) => Some(image.level_count()),
         }
@@ -203,13 +269,22 @@ impl MeshImage {
             ));
         }
         if MeshBasisTexture::is_container(bytes) {
-            let image = Self::from_basis_ktx2(bytes).ok()?;
+            let image = Self::from_standalone_basis_ktx2(bytes).ok()?;
             return (image.size() == size).then_some(image);
         }
         let mut decoder = flate2::read::ZlibDecoder::new(bytes);
         let mut flags = [0];
         decoder.read_exact(&mut flags).ok()?;
         let [flags] = flags;
+        if flags == 4 {
+            let mut count = [0];
+            decoder.read_exact(&mut count).ok()?;
+            let count = u32::from(count[0]);
+            let pixels = read_pixels(&mut decoder, Self::rgba_levels_len(size, count)?)?;
+            return (decoder.read(&mut [0]).ok()? == 0)
+                .then(|| Self::from_rgba_levels(size, count, pixels))
+                .flatten();
+        }
         if flags > 3 {
             return None;
         }
@@ -233,7 +308,7 @@ impl MeshImage {
     /// RGBA bytes in top-to-bottom row order. The texture slot determines RGB's encoding.
     pub fn rgba(&self) -> &[u8] {
         match &self.pixels {
-            MeshPixels::Rgba(rgba) => rgba,
+            MeshPixels::Rgba { base, .. } => base,
             MeshPixels::Compressed(image) => image.rgba.get_or_init(|| {
                 image
                     .blocks
@@ -266,6 +341,11 @@ impl MeshImage {
     /// Build each requested interpretation once. Color channels of sRGB maps are
     /// filtered in linear light. Data maps and alpha are averaged as linear values.
     pub fn prepare_mips(&self, color: TextureColorSpace) -> &[u8] {
+        if self.authored_level_count().is_some()
+            && let Some(mips) = self.prepared_mips(color)
+        {
+            return mips;
+        }
         if let Some(blocks) = self.blocks() {
             return self.mips[0]
                 .get_or_init(|| blocks.rgba_levels(blocks.levels().skip(1), self.mip_byte_len()));
@@ -403,7 +483,7 @@ impl TextureTransform {
 pub struct MeshTexture {
     pub image: Arc<MeshImage>,
     pub sampling: TextureSampling,
-    /// Slot in the prepared vertex buffer. The base color map always uses slot zero.
+    /// Texture coordinate slot in the prepared vertex buffer.
     pub uv_slot: u8,
     pub transform: TextureTransform,
 }
@@ -422,6 +502,7 @@ pub struct TextureSampling {
 pub struct SceneItemTexture {
     source: Arc<str>,
     pub sampling: TextureSampling,
+    pub uv_slot: u8,
     pub transform: TextureTransform,
 }
 
@@ -499,6 +580,7 @@ pub struct SceneTexture<'a> {
     pub uv_rotation: f64,
     pub uv_flip_u: bool,
     pub uv_flip_v: bool,
+    pub inherited_uv_transform: Option<TextureTransform>,
 }
 
 impl Default for SceneTexture<'_> {
@@ -522,6 +604,7 @@ impl Default for SceneTexture<'_> {
             uv_rotation: 0.0,
             uv_flip_u: false,
             uv_flip_v: false,
+            inherited_uv_transform: None,
         }
     }
 }
@@ -535,18 +618,14 @@ impl SceneTexture<'_> {
         }
     }
 
-    pub fn prepare(
-        self,
-        base_color: bool,
-        resolve: impl Fn(&str) -> Option<Arc<MeshImage>>,
-    ) -> Option<MeshTexture> {
+    pub fn prepare(self, resolve: impl Fn(&str) -> Option<Arc<MeshImage>>) -> Option<MeshTexture> {
         Some(MeshTexture {
             image: self
                 .data
                 .and_then(TextureData2D::image)
                 .or_else(|| resolve(self.source))?,
             sampling: self.sampling(),
-            uv_slot: u8::from(!base_color && self.uv_set == 1),
+            uv_slot: self.uv_set.clamp(0, 1) as u8,
             transform: self.transform(),
         })
     }
@@ -556,12 +635,13 @@ impl SceneTexture<'_> {
             Arc::new(SceneItemTexture {
                 source: Arc::from(self.source),
                 sampling: self.sampling(),
+                uv_slot: self.uv_set.clamp(0, 1) as u8,
                 transform: self.transform(),
             })
         })
     }
 
-    fn sampling(&self) -> TextureSampling {
+    pub(super) fn sampling(&self) -> TextureSampling {
         let wrap = |mode| TextureWrap::parse(mode).unwrap_or(TextureWrap::Repeat);
         TextureSampling {
             wrap: [wrap(self.wrap_u), wrap(self.wrap_v)],
@@ -573,6 +653,9 @@ impl SceneTexture<'_> {
     }
 
     fn transform(&self) -> TextureTransform {
+        if let Some(transform) = self.inherited_uv_transform {
+            return transform;
+        }
         let angle = if self.uv_rotation.is_finite() {
             self.uv_rotation.rem_euclid(360.0).to_radians()
         } else {
@@ -605,11 +688,26 @@ impl SceneTexture<'_> {
 
     fn from_value(
         value: &Value,
-        base_color: bool,
         resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
     ) -> Option<MeshTexture> {
         SceneTexture::authored(value, SceneTexture::default())?
-            .prepare(base_color, |key| resolve(key)?.into_image())
+            .prepare(|key| resolve(key)?.into_image())
+    }
+
+    #[doc(hidden)]
+    pub fn with_source_settings(mut self, data: &TextureData2D, inherit_transform: bool) -> Self {
+        if let Some(source) = data.source_settings() {
+            let sampling = source.sampling;
+            self.wrap_u = sampling.wrap[0].name();
+            self.wrap_v = sampling.wrap[1].name();
+            self.min_filter = sampling.min_filter.name();
+            self.mag_filter = sampling.mag_filter.name();
+            self.mip_filter = sampling.mip_filter.map_or("none", TextureFilter::name);
+            self.max_anisotropy = i64::from(sampling.max_anisotropy);
+            self.uv_set = i64::from(source.uv_slot);
+            self.inherited_uv_transform = inherit_transform.then_some(source.transform);
+        }
+        self
     }
 
     fn authored<'a>(value: &'a Value, defaults: SceneTexture<'a>) -> Option<SceneTexture<'a>> {
@@ -618,7 +716,7 @@ impl SceneTexture<'_> {
             Value::TextureData2D(data) => {
                 return Some(SceneTexture {
                     data: Some(data),
-                    ..defaults
+                    ..defaults.with_source_settings(data, true)
                 });
             }
             Value::Record(record) => record,
@@ -635,6 +733,15 @@ impl SceneTexture<'_> {
         let data = match record.field("data") {
             Some(Value::TextureData2D(data)) => Some(data),
             _ => defaults.data,
+        };
+        let defaults = match data {
+            Some(data) => {
+                let inherit_transform = !xrack_syntax::builtins::SCENE_TEXTURE_UV_TRANSFORM_FIELDS
+                    .iter()
+                    .any(|field| record.field(field).is_some());
+                defaults.with_source_settings(data, inherit_transform)
+            }
+            None => defaults,
         };
         let source = match string("source") {
             Some(source) => source,
@@ -655,7 +762,7 @@ impl SceneTexture<'_> {
             },
             uv_set: match record.field("uv-set") {
                 Some(Value::Int(i)) => *i,
-                _ => 0,
+                _ => defaults.uv_set,
             },
             uv_scale_u: number("uv-scale-u").unwrap_or(1.0),
             uv_scale_v: number("uv-scale-v").unwrap_or(1.0),
@@ -666,6 +773,7 @@ impl SceneTexture<'_> {
             uv_rotation: number("uv-rotation").unwrap_or(0.0),
             uv_flip_u: matches!(record.field("uv-flip-u"), Some(Value::Bool(true))),
             uv_flip_v: matches!(record.field("uv-flip-v"), Some(Value::Bool(true))),
+            inherited_uv_transform: defaults.inherited_uv_transform,
         })
     }
 }
@@ -679,6 +787,8 @@ pub struct SceneMaterialMaps {
     pub height_map: Option<Option<MeshTexture>>,
     pub sheen_color_map: Option<Option<MeshTexture>>,
     pub sheen_roughness_map: Option<Option<MeshTexture>>,
+    pub diffuse_transmission_map: Option<Option<MeshTexture>>,
+    pub diffuse_transmission_color_map: Option<Option<MeshTexture>>,
     pub iridescence_map: Option<Option<MeshTexture>>,
     pub iridescence_thickness_map: Option<Option<MeshTexture>>,
     pub metallic_roughness_map: Option<Option<MeshTexture>>,
@@ -700,40 +810,47 @@ pub struct SceneMaterialMaps {
 }
 
 impl SceneMaterialMaps {
+    pub(super) fn slot_mut(&mut self, name: &str) -> Option<&mut Option<Option<MeshTexture>>> {
+        Some(match name {
+            "base-color-map" => &mut self.base_color_map,
+            "opacity-map" => &mut self.opacity_map,
+            "height-map" => &mut self.height_map,
+            "sheen-color-map" => &mut self.sheen_color_map,
+            "sheen-roughness-map" => &mut self.sheen_roughness_map,
+            "diffuse-transmission-map" => &mut self.diffuse_transmission_map,
+            "diffuse-transmission-color-map" => &mut self.diffuse_transmission_color_map,
+            "iridescence-map" => &mut self.iridescence_map,
+            "iridescence-thickness-map" => &mut self.iridescence_thickness_map,
+            "metallic-roughness-map" => &mut self.metallic_roughness_map,
+            "metalness-map" => &mut self.metalness_map,
+            "roughness-map" => &mut self.roughness_map,
+            "glossiness-map" => &mut self.glossiness_map,
+            "emissive-map" => &mut self.emissive_map,
+            "occlusion-map" => &mut self.occlusion_map,
+            "normal-map" => &mut self.normal_map,
+            "clearcoat-map" => &mut self.clearcoat_map,
+            "clearcoat-roughness-map" => &mut self.clearcoat_roughness_map,
+            "clearcoat-normal-map" => &mut self.clearcoat_normal_map,
+            "transmission-map" => &mut self.transmission_map,
+            "thickness-map" => &mut self.thickness_map,
+            "anisotropy-map" => &mut self.anisotropy_map,
+            "specular-color-map" => &mut self.specular_color_map,
+            "specular-reflection-map" => &mut self.specular_reflection_map,
+            "specular-map" => &mut self.specular_map,
+            _ => return None,
+        })
+    }
+
     fn from_record(
         record: &RecordValue,
         resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
     ) -> Option<Arc<Self>> {
-        let map = |name| {
-            record
-                .field(name)
-                .map(|value| SceneTexture::from_value(value, name == "base-color-map", resolve))
-        };
-        let maps = Self {
-            base_color_map: map("base-color-map"),
-            opacity_map: map("opacity-map"),
-            height_map: map("height-map"),
-            sheen_color_map: map("sheen-color-map"),
-            sheen_roughness_map: map("sheen-roughness-map"),
-            iridescence_map: map("iridescence-map"),
-            iridescence_thickness_map: map("iridescence-thickness-map"),
-            metallic_roughness_map: map("metallic-roughness-map"),
-            metalness_map: map("metalness-map"),
-            roughness_map: map("roughness-map"),
-            glossiness_map: map("glossiness-map"),
-            emissive_map: map("emissive-map"),
-            occlusion_map: map("occlusion-map"),
-            normal_map: map("normal-map"),
-            clearcoat_map: map("clearcoat-map"),
-            clearcoat_roughness_map: map("clearcoat-roughness-map"),
-            clearcoat_normal_map: map("clearcoat-normal-map"),
-            transmission_map: map("transmission-map"),
-            thickness_map: map("thickness-map"),
-            anisotropy_map: map("anisotropy-map"),
-            specular_color_map: map("specular-color-map"),
-            specular_reflection_map: map("specular-reflection-map"),
-            specular_map: map("specular-map"),
-        };
+        let mut maps = Self::default();
+        for (name, value) in record.fields() {
+            if let Some(slot) = maps.slot_mut(name) {
+                *slot = Some(SceneTexture::from_value(value, resolve));
+            }
+        }
         (maps != Self::default()).then(|| Arc::new(maps))
     }
 }
@@ -956,9 +1073,10 @@ pub enum MaterialChannel {
     Iridescence,
     IridescenceThickness,
     SheenRoughness,
+    DiffuseTransmission,
 }
 
-const CHANNEL_FIELDS: [(&str, TextureChannel); 17] = [
+const CHANNEL_FIELDS: [(&str, TextureChannel); 18] = [
     ("base-color-channel", TextureChannel::Rgb),
     ("emissive-channel", TextureChannel::Rgb),
     ("metalness-channel", TextureChannel::Blue),
@@ -976,6 +1094,7 @@ const CHANNEL_FIELDS: [(&str, TextureChannel); 17] = [
     ("iridescence-channel", TextureChannel::Red),
     ("iridescence-thickness-channel", TextureChannel::Green),
     ("sheen-roughness-channel", TextureChannel::Alpha),
+    ("diffuse-transmission-channel", TextureChannel::Alpha),
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1154,7 +1273,7 @@ impl VertexColorMasks {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshMaterial {
     /// Diameter of point primitives in render-target pixels.
     pub point_size: f32,
@@ -1178,7 +1297,7 @@ pub struct MeshMaterial {
     pub shader: Option<MeshShader>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshShader {
     pub source: Arc<str>,
     pub parameters: [f32; 3],
@@ -1198,7 +1317,7 @@ impl MeshShader {
         [x, y, z, self.displacement]
     }
 
-    pub fn capture_sources(&self, slots: usize) -> impl Iterator<Item = &CaptureRead> {
+    pub fn capture_sources(&self, slots: usize) -> impl Iterator<Item = &CaptureRequest> {
         self.textures
             .iter()
             .take(if MaterialHooks::from_source(&self.source).fragment() {
@@ -1224,7 +1343,7 @@ impl MeshShader {
 }
 
 /// Directional roughness of the base specular lobe.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshAnisotropy {
     pub strength: f32,
     /// Radians in tangent space, counterclockwise from the tangent.
@@ -1322,7 +1441,7 @@ impl MeshWorkflow {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshPbr {
     pub workflow: MeshWorkflow,
     pub anisotropy: Option<Box<MeshAnisotropy>>,
@@ -1337,6 +1456,7 @@ pub struct MeshPbr {
     pub height_map: Option<Box<MeshHeightMap>>,
     pub iridescence: Option<Box<MeshIridescence>>,
     pub sheen: Option<Box<MeshSheen>>,
+    pub diffuse_transmission: Option<Box<MeshDiffuseTransmission>>,
     pub specular_reflection: Option<Box<MeshSpecularReflection>>,
     pub light_probe: Option<Arc<EnvironmentProbe>>,
     pub separate_surface_maps: Option<Box<MeshSurfaceMaps>>,
@@ -1348,8 +1468,43 @@ pub struct MeshPbr {
     pub transmission: Option<Box<MeshTransmission>>,
 }
 
+/// Diffuse light transmitted through a thin surface from its opposite hemisphere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshDiffuseTransmission {
+    pub factor: f32,
+    pub color: [f32; 3],
+    pub factor_texture: Option<MeshTexture>,
+    pub color_texture: Option<MeshTexture>,
+}
+
+impl Default for MeshDiffuseTransmission {
+    fn default() -> Self {
+        Self {
+            factor: 0.0,
+            color: [1.0; 3],
+            factor_texture: None,
+            color_texture: None,
+        }
+    }
+}
+
+impl MeshDiffuseTransmission {
+    #[doc(hidden)]
+    pub fn is_valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.factor)
+            && self
+                .color
+                .into_iter()
+                .all(|value| (0.0..=1.0).contains(&value))
+            && [&self.factor_texture, &self.color_texture]
+                .into_iter()
+                .flatten()
+                .all(MeshTexture::is_valid)
+    }
+}
+
 /// A fabric layer with a linear RGB tint and perceptual roughness.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshSheen {
     pub color: [f32; 3],
     pub roughness: f32,
@@ -1377,7 +1532,7 @@ impl MeshSheen {
 }
 
 /// Dielectric thin film as specified by KHR_materials_iridescence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshIridescence {
     pub factor: f32,
     pub ior: f32,
@@ -1423,7 +1578,7 @@ impl MeshIridescence {
 }
 
 /// Linear height data and the bounded number of steps in its parallax ray.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshHeightMap {
     pub texture: MeshTexture,
     pub amount: f32,
@@ -1443,20 +1598,20 @@ impl MeshHeightMap {
 }
 
 /// A material-owned reflection panorama with an optional live UI source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshSpecularReflection {
     pub image: Option<MeshTexture>,
     pub item: Option<Arc<SceneItemTexture>>,
 }
 
 /// Individual metalness and roughness inputs, each with its own sampler.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshSurfaceMaps {
     pub metalness: Option<MeshTexture>,
     pub roughness: Option<MeshTexture>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshTransmission {
     pub factor: f32,
     pub texture: Option<MeshTexture>,
@@ -1471,7 +1626,7 @@ impl MeshTransmission {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshVolume {
     pub thickness: f32,
     /// Authored thickness is in the prepared XRack model, after static glTF node transforms.
@@ -1499,7 +1654,7 @@ impl MeshVolume {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshDielectric {
     /// glTF uses zero to represent an infinite index of refraction.
     pub ior: f32,
@@ -1548,7 +1703,7 @@ impl MeshDielectric {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshClearcoat {
     pub fresnel: MeshFresnel,
     pub amount: f32,
@@ -1558,7 +1713,7 @@ pub struct MeshClearcoat {
     pub normal_map: Option<MeshNormalMap>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshNormalMap {
     pub texture: MeshTexture,
     pub scale: f32,
@@ -1674,6 +1829,9 @@ impl MeshPbr {
             && self.sheen.as_deref().is_none_or(|sheen| {
                 self.workflow == MeshWorkflow::MetallicRoughness && sheen.is_valid()
             })
+            && self.diffuse_transmission.as_deref().is_none_or(|term| {
+                self.workflow == MeshWorkflow::MetallicRoughness && term.is_valid()
+            })
             && self.iridescence.as_deref().is_none_or(|film| {
                 self.workflow == MeshWorkflow::MetallicRoughness && film.is_valid()
             })
@@ -1744,10 +1902,32 @@ pub struct MeshMaterialSlot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum SlotSelector {
+pub(super) enum SlotSelector {
     Default,
     Index(u32),
     Name(String),
+}
+
+impl SlotSelector {
+    pub(super) fn parse(slot: &str) -> Option<Self> {
+        match slot {
+            "" => None,
+            "#default" => Some(Self::Default),
+            value if value.starts_with("name:") => Some(Self::Name(value[5..].to_owned())),
+            value if value.starts_with('#') => Some(Self::Index(value[1..].parse().ok()?)),
+            value => Some(Self::Name(value.to_owned())),
+        }
+    }
+
+    pub(super) fn matches(&self, slot: Option<&MeshMaterialSlot>, fallback: u32) -> bool {
+        match (self, slot) {
+            (Self::Default, Some(slot)) => slot.source_index.is_none(),
+            (Self::Index(index), Some(slot)) => slot.source_index == Some(*index),
+            (Self::Index(index), None) => *index == fallback,
+            (Self::Name(name), Some(slot)) => slot.name.as_ref() == Some(name),
+            _ => false,
+        }
+    }
 }
 
 #[doc(hidden)]
@@ -1768,12 +1948,12 @@ impl SceneMaterialBinding {
         palette
             .fields()
             .filter_map(|(name, value)| {
-                let Value::Record(record) = value else {
-                    return None;
-                };
-                let style = SceneMaterial::from_record(record, textures, shaders, probes)?;
-                let slot = match record.field("slot") {
-                    Some(Value::String(slot)) => Some(slot.as_str()),
+                let style = SceneMaterial::from_value(value, textures, shaders, probes)?;
+                let slot = match value {
+                    Value::Record(record) => match record.field("slot") {
+                        Some(Value::String(slot)) => Some(slot.as_str()),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 Self::for_field(name, slot, style)
@@ -1782,15 +1962,8 @@ impl SceneMaterialBinding {
     }
 
     pub fn new(slot: &str, style: SceneMaterial) -> Option<Self> {
-        let target = match slot {
-            "" => return None,
-            "#default" => SlotSelector::Default,
-            value if value.starts_with("name:") => SlotSelector::Name(value[5..].to_owned()),
-            value if value.starts_with('#') => SlotSelector::Index(value[1..].parse().ok()?),
-            value => SlotSelector::Name(value.to_owned()),
-        };
         Some(Self {
-            target,
+            target: SlotSelector::parse(slot)?,
             style: style.normalized(),
         })
     }
@@ -1816,13 +1989,7 @@ impl SceneMaterialBinding {
     }
 
     fn matches(&self, slot: Option<&MeshMaterialSlot>, fallback: u32) -> bool {
-        match (&self.target, slot) {
-            (SlotSelector::Default, Some(slot)) => slot.source_index.is_none(),
-            (SlotSelector::Index(index), Some(slot)) => slot.source_index == Some(*index),
-            (SlotSelector::Index(index), None) => *index == fallback,
-            (SlotSelector::Name(name), Some(slot)) => slot.name.as_ref() == Some(name),
-            _ => false,
-        }
+        self.target.matches(slot, fallback)
     }
 }
 
@@ -1865,6 +2032,7 @@ impl SceneAppearance {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneMaterial {
+    pub source_material: Option<MeshMaterial3D>,
     pub point_size: Option<f64>,
     pub line_width: Option<f64>,
     pub base_item: Option<Option<Arc<SceneItemTexture>>>,
@@ -1882,6 +2050,8 @@ pub struct SceneMaterial {
     pub height_amount: Option<f64>,
     pub sheen_color: Option<Color>,
     pub sheen_roughness: Option<f64>,
+    pub diffuse_transmission: Option<f64>,
+    pub diffuse_transmission_color: Option<Color>,
     pub iridescence_factor: Option<f64>,
     pub iridescence_index_of_refraction: Option<f64>,
     pub iridescence_thickness_minimum: Option<f64>,
@@ -1930,6 +2100,28 @@ pub struct SceneMaterial {
 }
 
 impl SceneMaterial {
+    #[doc(hidden)]
+    pub fn from_snapshot(source: MeshMaterial3D) -> Option<Self> {
+        source.valid.then(|| Self {
+            source_material: Some(source),
+            ..Self::default()
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn from_value(
+        value: &Value,
+        textures: &impl Fn(&str) -> Option<TextureAsset3D>,
+        shaders: &impl Fn(&str) -> Option<Arc<str>>,
+        probes: &impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
+    ) -> Option<Self> {
+        match value {
+            Value::Record(record) => Self::from_record(record, textures, shaders, probes),
+            Value::MeshMaterial3D(snapshot) => Self::from_snapshot(snapshot.clone()),
+            _ => None,
+        }
+    }
+
     pub fn alpha(name: &str, cutoff: Option<f64>) -> Option<MeshAlphaMode> {
         match name {
             "default" => Some(MeshAlphaMode::Default),
@@ -1964,6 +2156,10 @@ impl SceneMaterial {
         };
         let alpha_cutoff = number("alpha-cutoff");
         Some(Self {
+            source_material: match record.field("source-material") {
+                Some(Value::MeshMaterial3D(material)) => Some(material.clone()),
+                _ => None,
+            },
             light_probe: match record.field("light-probe") {
                 Some(Value::String(key)) => Some(probes(key)),
                 _ => None,
@@ -2015,6 +2211,8 @@ impl SceneMaterial {
             height_amount: number("height-amount"),
             sheen_color: color("sheen-color"),
             sheen_roughness: number("sheen-roughness"),
+            diffuse_transmission: number("diffuse-transmission"),
+            diffuse_transmission_color: color("diffuse-transmission-color"),
             iridescence_factor: number("iridescence-factor"),
             iridescence_index_of_refraction: number("iridescence-index-of-refraction"),
             iridescence_thickness_minimum: number("iridescence-thickness-minimum"),
@@ -2129,6 +2327,7 @@ impl SceneMaterial {
         self.attenuation_distance = clamp(self.attenuation_distance, 0.0, upper);
         self.dispersion = clamp(self.dispersion, 0.0, upper);
         self.sheen_roughness = clamp(self.sheen_roughness, 0.0, 1.0);
+        self.diffuse_transmission = clamp(self.diffuse_transmission, 0.0, 1.0);
         self.iridescence_factor = clamp(self.iridescence_factor, 0.0, 1.0);
         self.iridescence_index_of_refraction =
             clamp(self.iridescence_index_of_refraction, 1.0, upper);
@@ -2140,6 +2339,11 @@ impl SceneMaterial {
     // Resolve fields before applying them to imported factors. In particular,
     // an emissive-strength override must multiply the final authored color once.
     pub(crate) fn overlay(&mut self, later: &Self) {
+        if let Some(source) = &later.source_material
+            && source.valid
+        {
+            self.source_material = Some(source.clone());
+        }
         if let Some(item) = &later.base_item {
             self.base_item = Some(item.clone());
         }
@@ -2174,6 +2378,8 @@ impl SceneMaterial {
             height_amount,
             sheen_color,
             sheen_roughness,
+            diffuse_transmission,
+            diffuse_transmission_color,
             iridescence_factor,
             iridescence_index_of_refraction,
             iridescence_thickness_minimum,
@@ -2235,6 +2441,8 @@ impl SceneMaterial {
                 height_map,
                 sheen_color_map,
                 sheen_roughness_map,
+                diffuse_transmission_map,
+                diffuse_transmission_color_map,
                 iridescence_map,
                 iridescence_thickness_map,
                 metallic_roughness_map,
@@ -2258,13 +2466,24 @@ impl SceneMaterial {
     }
 
     pub(crate) fn overrides_normal_texture(&self) -> bool {
-        self.maps
-            .as_deref()
-            .is_some_and(|maps| maps.normal_map.is_some() || maps.clearcoat_normal_map.is_some())
+        self.source_material
+            .as_ref()
+            .and_then(MeshMaterial3D::material)
+            .and_then(|material| material.pbr.as_ref())
+            .and_then(MeshPbr::tangent_normal_map)
+            .is_some()
+            || self.maps.as_deref().is_some_and(|maps| {
+                maps.normal_map.is_some() || maps.clearcoat_normal_map.is_some()
+            })
     }
 
     pub(crate) fn prepare(&self, source: &MeshMaterial) -> MeshMaterial {
-        let mut result = source.clone();
+        let mut result = self
+            .source_material
+            .as_ref()
+            .and_then(MeshMaterial3D::material)
+            .unwrap_or(source)
+            .clone();
         if let Some(source) = &self.material_shader {
             let parameters = result
                 .shader
@@ -2302,7 +2521,7 @@ impl SceneMaterial {
         result.point_size = factor(self.point_size, result.point_size, 1.0, f64::from(f32::MAX));
         result.line_width = factor(self.line_width, result.line_width, 1.0, f64::from(f32::MAX));
         result.channels.overlay(self.channels);
-        result.vertex_colors = self.vertex_colors.unwrap_or(source.vertex_colors);
+        result.vertex_colors = self.vertex_colors.unwrap_or(result.vertex_colors);
         result.vertex_masks.overlay(self.vertex_masks);
         let empty = SceneMaterialMaps::default();
         let maps = self.maps.as_deref().unwrap_or(&empty);
@@ -2419,13 +2638,13 @@ impl SceneMaterial {
                     }
                 }
                 MeshWorkflow::SpecularGlossiness => {
-                    let inherited = if previous == pbr.workflow {
-                        1.0 - pbr.roughness
-                    } else {
-                        1.0
-                    };
                     pbr.metallic = 0.0;
-                    pbr.roughness = 1.0 - factor(self.glossiness, inherited, 0.0, 1.0);
+                    if previous != pbr.workflow {
+                        pbr.roughness = 0.0;
+                    }
+                    if let Some(glossiness) = self.glossiness.filter(|value| value.is_finite()) {
+                        pbr.roughness = 1.0 - glossiness.clamp(0.0, 1.0) as f32;
+                    }
                     replace_map(&mut pbr.surface_texture, &maps.glossiness_map);
                 }
             }
@@ -2484,6 +2703,7 @@ impl SceneMaterial {
             self.apply_dielectric(pbr, maps);
             self.apply_iridescence(pbr, maps);
             self.apply_sheen(pbr, maps);
+            self.apply_diffuse_transmission(pbr, maps);
             self.apply_transmission(pbr, maps);
         }
         result
@@ -2534,6 +2754,32 @@ impl SceneMaterial {
         }
         replace_map(&mut dielectric.specular_texture, &maps.specular_map);
         replace_map(&mut dielectric.color_texture, &maps.specular_color_map);
+    }
+
+    fn apply_diffuse_transmission(&self, pbr: &mut MeshPbr, maps: &SceneMaterialMaps) {
+        if pbr.workflow != MeshWorkflow::MetallicRoughness {
+            pbr.diffuse_transmission = None;
+            return;
+        }
+        if self.diffuse_transmission.is_none()
+            && self.diffuse_transmission_color.is_none()
+            && maps.diffuse_transmission_map.is_none()
+            && maps.diffuse_transmission_color_map.is_none()
+        {
+            return;
+        }
+        let term = pbr
+            .diffuse_transmission
+            .get_or_insert_with(Default::default);
+        term.factor = factor(self.diffuse_transmission, term.factor, 0.0, 1.0);
+        if let Some(color) = self.diffuse_transmission_color {
+            term.color = linear_color(color);
+        }
+        replace_map(&mut term.factor_texture, &maps.diffuse_transmission_map);
+        replace_map(
+            &mut term.color_texture,
+            &maps.diffuse_transmission_color_map,
+        );
     }
 
     fn apply_sheen(&self, pbr: &mut MeshPbr, maps: &SceneMaterialMaps) {
@@ -2686,6 +2932,7 @@ impl MeshPbr {
             height_map: None,
             iridescence: None,
             sheen: None,
+            diffuse_transmission: None,
             specular_reflection: None,
             light_probe: None,
             separate_surface_maps: None,
@@ -2700,15 +2947,79 @@ impl MeshPbr {
 }
 
 impl MeshMaterial {
+    /// Update all texture roles when an importer swaps its prepared UV streams.
+    #[doc(hidden)]
+    pub fn swap_texture_uv_slots(&mut self) {
+        let swap = |texture: &mut MeshTexture| texture.uv_slot ^= 1;
+        let apply = |maps: &mut [&mut Option<MeshTexture>]| {
+            maps.iter_mut()
+                .filter_map(|map| map.as_mut())
+                .for_each(swap);
+        };
+        apply(&mut [&mut self.base_texture, &mut self.opacity_texture]);
+        let Some(pbr) = &mut self.pbr else {
+            return;
+        };
+        apply(&mut [
+            &mut pbr.surface_texture,
+            &mut pbr.emissive_texture,
+            &mut pbr.occlusion_texture,
+        ]);
+        if let Some(normal) = &mut pbr.normal_map {
+            swap(&mut normal.texture);
+        }
+        if let Some(height) = &mut pbr.height_map {
+            swap(&mut height.texture);
+        }
+        if let Some(maps) = &mut pbr.separate_surface_maps {
+            apply(&mut [&mut maps.metalness, &mut maps.roughness]);
+        }
+        if let Some(coat) = &mut pbr.clearcoat {
+            apply(&mut [&mut coat.amount_texture, &mut coat.roughness_texture]);
+            if let Some(normal) = &mut coat.normal_map {
+                swap(&mut normal.texture);
+            }
+        }
+        if let Some(anisotropy) = &mut pbr.anisotropy {
+            apply(&mut [&mut anisotropy.texture]);
+        }
+        if let Some(sheen) = &mut pbr.sheen {
+            apply(&mut [&mut sheen.color_texture, &mut sheen.roughness_texture]);
+        }
+        if let Some(film) = &mut pbr.iridescence {
+            apply(&mut [&mut film.factor_texture, &mut film.thickness_texture]);
+        }
+        if let Some(reflection) = &mut pbr.specular_reflection {
+            apply(&mut [&mut reflection.image]);
+        }
+        if let Some(dielectric) = &mut pbr.dielectric {
+            apply(&mut [
+                &mut dielectric.specular_texture,
+                &mut dielectric.color_texture,
+            ]);
+        }
+        if let Some(diffuse) = &mut pbr.diffuse_transmission {
+            apply(&mut [&mut diffuse.factor_texture, &mut diffuse.color_texture]);
+        }
+        if let Some(transmission) = &mut pbr.transmission {
+            apply(&mut [&mut transmission.texture]);
+            if let Some(volume) = &mut transmission.volume {
+                apply(&mut [&mut volume.texture]);
+            }
+        }
+    }
+
     /// Mesh-space optical basis required by a glTF thickness value.
     #[doc(hidden)]
     pub fn volume_inverse(&self, node_inverse: Option<[[f32; 3]; 3]>) -> Option<[[f32; 3]; 3]> {
-        node_inverse.filter(|_| {
-            self.pbr
-                .as_ref()
-                .and_then(MeshPbr::volume)
-                .is_some_and(|volume| !volume.thickness_in_prepared_space)
-        })
+        node_inverse.filter(|_| self.uses_local_volume_basis())
+    }
+
+    pub(in crate::scene3d) fn uses_local_volume_basis(&self) -> bool {
+        self.pbr
+            .as_ref()
+            .and_then(MeshPbr::volume)
+            .is_some_and(|volume| !volume.thickness_in_prepared_space)
     }
 
     pub fn is_blended(&self) -> bool {
@@ -2845,12 +3156,24 @@ impl MeshMaterial {
         }
     }
 
-    fn effective_alpha(&self, uv: [f32; 2], vertex_alpha: f32, tint_alpha: f32) -> f32 {
+    pub(in crate::scene3d) fn base_uv_slot(&self) -> u8 {
+        self.base_item.as_ref().map_or_else(
+            || {
+                self.base_texture
+                    .as_ref()
+                    .map_or(0, |texture| texture.uv_slot)
+            },
+            |item| item.uv_slot,
+        )
+    }
+
+    fn effective_alpha(&self, uv: [[f32; 2]; 2], vertex_alpha: f32, tint_alpha: f32) -> f32 {
         let map = if self.base_item.is_some() {
             // Live UI coverage is GPU-only. CPU picking uses the surface factors.
             1.0
         } else {
-            self.alpha_texture().map_or(1.0, |tex| tex.alpha_at(uv))
+            self.alpha_texture()
+                .map_or(1.0, |tex| tex.alpha_at(uv[usize::from(tex.uv_slot)]))
         };
         let alpha = if self.vertex_colors {
             vertex_alpha
@@ -2885,10 +3208,10 @@ impl MeshMaterial {
         vertex_alpha: f32,
         tint_alpha: f32,
     ) -> bool {
-        self.mapped_opacity(uv) > 0.0 && self.alpha_covers(uv[0], vertex_alpha, tint_alpha)
+        self.mapped_opacity(uv) > 0.0 && self.alpha_covers(uv, vertex_alpha, tint_alpha)
     }
 
-    fn alpha_covers(&self, uv: [f32; 2], vertex_alpha: f32, tint_alpha: f32) -> bool {
+    fn alpha_covers(&self, uv: [[f32; 2]; 2], vertex_alpha: f32, tint_alpha: f32) -> bool {
         match self.effective_alpha_mode() {
             MeshAlphaMode::Default | MeshAlphaMode::Opaque => true,
             MeshAlphaMode::Mask(cutoff) => {
@@ -2916,10 +3239,10 @@ impl MeshMaterial {
                 let opacity = self.mapped_opacity(uv);
                 let coverage = match self.effective_alpha_mode() {
                     MeshAlphaMode::InstanceBlend { .. } => tint_alpha,
-                    MeshAlphaMode::Blend => self.effective_alpha(uv[0], vertex_alpha, tint_alpha),
+                    MeshAlphaMode::Blend => self.effective_alpha(uv, vertex_alpha, tint_alpha),
                     _ => 1.0,
                 };
-                opacity * coverage >= 1.0 && self.alpha_covers(uv[0], vertex_alpha, tint_alpha)
+                opacity * coverage >= 1.0 && self.alpha_covers(uv, vertex_alpha, tint_alpha)
             }
             Some(MeshDepthCoverage::Mask | MeshDepthCoverage::NonzeroAlpha) => {
                 self.covers(uv, vertex_alpha, tint_alpha)
@@ -3050,7 +3373,7 @@ mod material_slot_tests {
             uv_flip_v: true,
             ..SceneTexture::default()
         }
-        .prepare(true, resolve)
+        .prepare(resolve)
         .unwrap();
         for (actual, expected) in [
             (texture.transform.map([0.30, 0.40]), [0.325, 0.65]),
@@ -3065,7 +3388,7 @@ mod material_slot_tests {
             uv_pivot_v: 0.50,
             ..SceneTexture::default()
         }
-        .prepare(true, resolve)
+        .prepare(resolve)
         .unwrap();
         assert_eq!(unchanged.transform, TextureTransform::IDENTITY);
     }
@@ -3083,7 +3406,7 @@ mod material_slot_tests {
             mag_filter: "nearest",
             ..SceneTexture::default()
         }
-        .prepare(false, |_| Some(Arc::clone(&image)));
+        .prepare(|_| Some(Arc::clone(&image)));
         plain.alpha_mode = MeshAlphaMode::Mask(0.5);
         plain.depth_draw_mode = MeshDepthDraw::OpaquePrepass;
         let mut inverted = plain.clone();
@@ -3113,7 +3436,7 @@ mod material_slot_tests {
                 max_anisotropy,
                 ..SceneTexture::default()
             }
-            .prepare(true, |_| Some(Arc::clone(&image)))
+            .prepare(|_| Some(Arc::clone(&image)))
         };
         let mut base = MeshMaterial {
             point_size: 1.0,

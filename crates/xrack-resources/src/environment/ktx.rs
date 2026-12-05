@@ -1,9 +1,9 @@
-//! Decode KTX cubemaps and retain authored KTX2 material texture blocks.
+//! Decode KTX cubemaps and material textures with their authored mip levels.
 
 use std::{borrow::Cow, io::Read, ops::Range, sync::OnceLock};
 
 use flate2::read::ZlibDecoder;
-use xrack_runtime::scene3d::{MeshBlockFormat, MeshImage};
+use xrack_runtime::scene3d::{KtxOrientation, MeshBlockFormat, MeshImage, TextureColorSpace};
 
 const KTX1: &[u8; 12] = b"\xABKTX 11\xBB\r\n\x1A\n";
 const KTX2: &[u8; 12] = b"\xABKTX 20\xBB\r\n\x1A\n";
@@ -128,9 +128,30 @@ pub(super) fn decode_half(bits: u16) -> f32 {
 
 #[derive(Clone, Copy, Default)]
 struct Metadata {
-    orientation: Option<[u8; 2]>,
+    orientation: Option<KtxOrientation>,
     swizzle: Option<[u8; 4]>,
     premultiplied: bool,
+}
+
+impl Metadata {
+    fn adjust(self, mut rgba: [f32; 4]) -> [f32; 4] {
+        if self.premultiplied {
+            let alpha = rgba[3];
+            for value in &mut rgba[..3] {
+                *value = if alpha > 0.0 { *value / alpha } else { 0.0 };
+            }
+        }
+        self.swizzle
+            .unwrap_or(*b"rgba")
+            .map(|channel| match channel {
+                b'r' => rgba[0],
+                b'g' => rgba[1],
+                b'b' => rgba[2],
+                b'a' => rgba[3],
+                b'1' => 1.0,
+                _ => 0.0,
+            })
+    }
 }
 
 fn metadata(mut bytes: &[u8], endian: Endian, version2: bool) -> Result<Metadata, String> {
@@ -147,24 +168,16 @@ fn metadata(mut bytes: &[u8], endian: Endian, version2: bool) -> Result<Metadata
         match key {
             b"KTXorientation" => {
                 let orientation = if version2 {
-                    if value != b"rd" {
-                        return Err("KTX2 textures require rd orientation".into());
-                    }
-                    [b'r', b'd']
+                    KtxOrientation::from_axes(value)
                 } else {
                     match value {
-                        [
-                            b'S',
-                            b'=',
-                            x @ (b'r' | b'l'),
-                            b',',
-                            b'T',
-                            b'=',
-                            y @ (b'u' | b'd'),
-                        ] => [*x, *y],
-                        _ => return Err("unsupported KTX cubemap orientation".into()),
+                        [b'S', b'=', x, b',', b'T', b'=', y] => {
+                            KtxOrientation::from_axes(&[*x, *y])
+                        }
+                        _ => None,
                     }
-                };
+                }
+                .ok_or("invalid KTX texture orientation")?;
                 if result.orientation.replace(orientation).is_some() {
                     return Err("duplicate KTX orientation".into());
                 }
@@ -231,48 +244,32 @@ fn decode_faces(
     metadata: Metadata,
     output: &mut impl FnMut([f32; 4]),
 ) -> Result<(), String> {
-    let [s, t] = metadata.orientation.unwrap_or(*b"rd");
-    let swizzle = metadata.swizzle.unwrap_or(*b"rgba");
+    let orientation = metadata.orientation.unwrap_or_default();
     for face in 0..6 {
         for y in 0..side {
-            let row = if t == b'u' { side - y - 1 } else { y };
+            let row = if orientation.flip_y { side - y - 1 } else { y };
             for x in 0..side {
-                let column = if s == b'l' { side - x - 1 } else { x };
+                let column = if orientation.flip_x { side - x - 1 } else { x };
                 let offset = (face * side + row) * stride + column * format.pixel_size();
-                let mut rgba = range(pixels, offset, format.pixel_size())
+                let rgba = range(pixels, offset, format.pixel_size())
                     .and_then(|texel| format.decode(texel, endian))
-                    .ok_or("invalid cubemap pixel data")?;
-                if metadata.premultiplied {
-                    let alpha = rgba[3].clamp(0.0, 1.0);
-                    for value in &mut rgba[..3] {
-                        *value = if alpha > 0.0 { *value / alpha } else { 0.0 };
-                    }
-                }
-                output(swizzle.map(|channel| match channel {
-                    b'r' => rgba[0],
-                    b'g' => rgba[1],
-                    b'b' => rgba[2],
-                    b'a' => rgba[3],
-                    b'1' => 1.0,
-                    _ => 0.0,
-                }));
+                    .ok_or("invalid KTX cubemap texel")?;
+                output(metadata.adjust(rgba));
             }
         }
     }
     Ok(())
 }
 
-fn version1(
-    bytes: &[u8],
-    all_levels: bool,
-    output: &mut impl FnMut([f32; 4]),
-) -> Result<(usize, usize), String> {
-    let marker = bytes.get(12..16).ok_or("truncated KTX endianness marker")?;
-    let endian = match marker {
-        [1, 2, 3, 4] => Endian::Little,
-        [4, 3, 2, 1] => Endian::Big,
-        _ => return Err("invalid KTX endianness marker".into()),
-    };
+fn ktx1_endian(bytes: &[u8]) -> Result<Endian, String> {
+    match bytes.get(12..16).ok_or("truncated KTX endianness marker")? {
+        [1, 2, 3, 4] => Ok(Endian::Little),
+        [4, 3, 2, 1] => Ok(Endian::Big),
+        _ => Err("invalid KTX endianness marker".into()),
+    }
+}
+
+fn ktx1_format(bytes: &[u8], endian: Endian) -> Result<ColorFormat, String> {
     let field = |offset| endian.word(bytes, offset).ok_or("truncated KTX header");
     let (gl_type, size, gl_format, internal) = (field(16)?, field(20)?, field(24)?, field(28)?);
     let (channels, bgr) = match gl_format {
@@ -303,6 +300,17 @@ fn version1(
     if size as usize != format.scalar_size() {
         return Err("invalid KTX component size".into());
     }
+    Ok(format)
+}
+
+fn version1(
+    bytes: &[u8],
+    all_levels: bool,
+    output: &mut impl FnMut([f32; 4]),
+) -> Result<(usize, usize), String> {
+    let endian = ktx1_endian(bytes)?;
+    let format = ktx1_format(bytes, endian)?;
+    let field = |offset| endian.word(bytes, offset).ok_or("truncated KTX header");
     let (side, levels) = dimensions(
         field(36)?,
         field(40)?,
@@ -419,8 +427,8 @@ impl<'a> Ktx2<'a> {
     fn open(bytes: &'a [u8], levels: usize) -> Result<Self, String> {
         let field = |offset| Self::field(bytes, offset);
         let scheme = field(44)?;
-        if !matches!(scheme, 0 | 3) {
-            return Err("KTX2 textures require uncompressed or ZLIB level data".into());
+        if !matches!(scheme, 0 | 2 | 3) {
+            return Err("KTX2 textures require uncompressed, Zstandard or ZLIB level data".into());
         }
         if Self::quad(bytes, 64)? != 0 || Self::quad(bytes, 72)? != 0 {
             return Err("unexpected KTX2 supercompression global data".into());
@@ -500,15 +508,63 @@ impl<'a> Ktx2<'a> {
             return Ok(Cow::Borrowed(bytes));
         }
         let mut expanded = Vec::with_capacity(expected);
-        ZlibDecoder::new(bytes)
-            .take(expected as u64 + 1)
-            .read_to_end(&mut expanded)
-            .map_err(|error| format!("cannot inflate KTX2 level {index}: {error}"))?;
+        if self.scheme == 2 {
+            inflate_zstandard(bytes, expected, &mut expanded)
+                .map_err(|error| format!("cannot inflate KTX2 Zstandard level {index}: {error}"))?;
+        } else {
+            ZlibDecoder::new(bytes)
+                .take(expected as u64 + 1)
+                .read_to_end(&mut expanded)
+                .map_err(|error| format!("cannot inflate KTX2 ZLIB level {index}: {error}"))?;
+        }
         if expanded.len() != expected {
             return Err("inflated KTX2 level has the wrong size".into());
         }
         Ok(Cow::Owned(expanded))
     }
+}
+
+fn inflate_zstandard(
+    mut bytes: &[u8],
+    expected: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    use ruzstd::frame::{ReadFrameHeaderError, read_frame_header};
+
+    // A window may exceed a small mip's output. Bound it by the largest
+    // supported cubemap level (six faces are already included in MAX_PIXELS).
+    const MAX_WINDOW: u64 = super::MAX_PIXELS as u64 * 4 * size_of::<f32>() as u64;
+    while !bytes.is_empty() {
+        let mut after_header = bytes;
+        let header = match read_frame_header(&mut after_header) {
+            Ok((frame, _)) => frame.header,
+            Err(ReadFrameHeaderError::SkipFrame { length, .. }) => {
+                bytes = after_header
+                    .get(length as usize..)
+                    .ok_or("truncated skippable frame")?;
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        if header.window_size().map_err(|error| error.to_string())? > MAX_WINDOW {
+            return Err("Zstandard window exceeds the KTX2 texture budget".into());
+        }
+        let remaining = expected - output.len();
+        if header.frame_content_size() > remaining as u64 {
+            return Err("Zstandard frame exceeds the declared mip size".into());
+        }
+        let mut decoder =
+            ruzstd::StreamingDecoder::new(bytes).map_err(|error| error.to_string())?;
+        (&mut decoder)
+            .take(remaining as u64 + 1)
+            .read_to_end(output)
+            .map_err(|error| error.to_string())?;
+        if output.len() > expected {
+            return Err("Zstandard data exceeds the declared mip size".into());
+        }
+        bytes = decoder.into_inner();
+    }
+    Ok(())
 }
 
 fn version2(
@@ -531,6 +587,9 @@ fn version2(
     )?;
     let data = Ktx2::open(bytes, levels)?;
     let mut meta = data.meta;
+    if !meta.orientation.unwrap_or_default().is_top_left() {
+        return Err("KTX2 cubemaps require rd orientation".into());
+    }
     meta.premultiplied = dfd_premultiplied(data.descriptor, format)?;
     let pixel_size = format.pixel_size();
     // LCM(pixel size, 4) for the supported tightly packed color formats.
@@ -565,10 +624,227 @@ fn version2(
     Ok((side, levels))
 }
 
-pub(crate) fn decode_ktx2_image(bytes: &[u8]) -> Result<Option<MeshImage>, String> {
-    if !bytes.starts_with(KTX2) {
+/// Read a 2D image, or defer a six-face asset to the cubemap path.
+pub(crate) fn decode_ktx_image(bytes: &[u8]) -> Result<Option<MeshImage>, String> {
+    if bytes.starts_with(KTX1) {
+        return decode_ktx1_image(bytes);
+    }
+    if bytes.starts_with(KTX2) {
+        return decode_ktx2_image(bytes);
+    }
+    Err("missing KTX or KTX2 signature".into())
+}
+
+fn image_dimensions(
+    size: [u32; 2],
+    depth: u32,
+    layers: u32,
+    faces: u32,
+    levels: u32,
+) -> Result<usize, String> {
+    if depth != 0 || layers != 0 || faces != 1 {
+        return Err("expected a non-array KTX 2D texture".into());
+    }
+    let size = xrack_assets::validate_image_size(size)?;
+    if levels > size[0].max(size[1]).ilog2() + 1 {
+        return Err("invalid number of KTX 2D mip levels".into());
+    }
+    Ok(levels.max(1) as usize)
+}
+
+fn level_size(size: [u32; 2], index: usize) -> [u32; 2] {
+    size.map(|side| (side >> index).max(1))
+}
+
+fn decode_color_level(
+    bytes: &[u8],
+    size: [u32; 2],
+    stride: usize,
+    format: ColorFormat,
+    endian: Endian,
+    meta: Metadata,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    let [width, height] = size.map(|axis| axis as usize);
+    let start = out.len();
+    if format.channels == 4
+        && !format.bgr
+        && !meta.premultiplied
+        && meta.swizzle.unwrap_or(*b"rgba") == *b"rgba"
+        && stride == width * 4
+    {
+        out.extend_from_slice(bytes);
+    } else {
+        for row in bytes.chunks_exact(stride).take(height) {
+            for texel in row.chunks_exact(format.pixel_size()).take(width) {
+                let rgba = format.decode(texel, endian).ok_or("invalid KTX 2D texel")?;
+                let rgba = meta.adjust(rgba);
+                for (channel, mut value) in rgba.into_iter().enumerate() {
+                    value = value.clamp(0.0, 1.0);
+                    if format.srgb && channel < 3 {
+                        value = if value <= 0.003_130_8 {
+                            12.92 * value
+                        } else {
+                            1.055 * value.powf(1.0 / 2.4) - 0.055
+                        };
+                    }
+                    out.push((value * 255.0).round() as u8);
+                }
+            }
+        }
+    }
+    meta.orientation
+        .unwrap_or_default()
+        .normalize_rgba8(size, &mut out[start..]);
+    Ok(())
+}
+
+fn finish_color_image(
+    size: [u32; 2],
+    levels: u32,
+    rgba: Vec<u8>,
+) -> Result<Option<MeshImage>, String> {
+    let image = if levels == 0 {
+        MeshImage::new(size, rgba)
+    } else {
+        MeshImage::from_rgba_levels(size, levels, rgba)
+    };
+    image
+        .map(Some)
+        .ok_or_else(|| "invalid KTX RGB or RGBA texture".into())
+}
+
+fn decode_ktx1_image(bytes: &[u8]) -> Result<Option<MeshImage>, String> {
+    let endian = ktx1_endian(bytes)?;
+    let field = |offset| endian.word(bytes, offset).ok_or("truncated KTX header");
+    if field(52)? == 6 {
         return Ok(None);
     }
+    let size = [field(36)?, field(40)?];
+    let count = field(56)?;
+    let levels = image_dimensions(size, field(44)?, field(48)?, field(52)?, count)?;
+    let metadata_size = field(60)? as usize;
+    let meta = metadata(
+        range(bytes, 64, metadata_size).ok_or("truncated KTX metadata")?,
+        endian,
+        false,
+    )?;
+    let mut cursor = 64 + metadata_size;
+    if field(16)? == 0 {
+        if field(20)? != 1 || field(24)? != 0 {
+            return Err("invalid KTX block texture component layout".into());
+        }
+        let (vk_format, base) =
+            ktx1_block_format(field(28)?).ok_or("unsupported KTX 2D block format")?;
+        if field(32)? != base {
+            return Err("invalid KTX block texture base channel format".into());
+        }
+        let format = MeshBlockFormat::from_vulkan(vk_format).ok_or("invalid KTX block mapping")?;
+        let mut blocks = Vec::new();
+        for index in 0..levels {
+            let expected = format.level_bytes(level_size(size, index));
+            let length = field(cursor)? as usize;
+            if length != expected {
+                return Err("KTX block texture mip length does not match its dimensions".into());
+            }
+            cursor += 4;
+            blocks.extend_from_slice(
+                range(bytes, cursor, length).ok_or("truncated KTX block texture mip")?,
+            );
+            cursor += length;
+        }
+        return finish_block_image(size, vk_format, count, blocks, meta);
+    }
+    let format = ktx1_format(bytes, endian)?;
+    if !matches!(format.encoding, Encoding::Byte) {
+        return Err("KTX 2D textures require 8-bit RGB or RGBA components".into());
+    }
+    let mut rgba = Vec::new();
+    for level in 0..levels {
+        let size = level_size(size, level);
+        let stride =
+            align(size[0] as usize * format.pixel_size(), 4).ok_or("invalid KTX image stride")?;
+        let length = field(cursor)? as usize;
+        if length != stride * size[1] as usize {
+            return Err("KTX 2D mip length does not match its dimensions".into());
+        }
+        cursor += 4;
+        let data = range(bytes, cursor, length).ok_or("truncated KTX 2D image")?;
+        decode_color_level(data, size, stride, format, endian, meta, &mut rgba)?;
+        cursor += length;
+    }
+    finish_color_image(size, count, rgba)
+}
+
+/// Match the OpenGL payload formats to the same GPU block layouts used by KTX2.
+fn ktx1_block_format(format: u32) -> Option<(u32, u32)> {
+    const RED: u32 = 0x1903;
+    const RG: u32 = 0x8227;
+    const RGB: u32 = 0x1907;
+    const RGBA: u32 = 0x1908;
+    Some(match format {
+        0x83f0 => (131, RGB),
+        0x8c4c => (132, RGB),
+        0x83f1 => (133, RGBA),
+        0x8c4d => (134, RGBA),
+        0x83f2 => (135, RGBA),
+        0x8c4e => (136, RGBA),
+        0x83f3 => (137, RGBA),
+        0x8c4f => (138, RGBA),
+        0x8dbb => (139, RED),
+        0x8dbd => (141, RG),
+        0x8e8c => (145, RGBA),
+        0x8e8d => (146, RGBA),
+        0x8d64 | 0x9274 => (147, RGB), // ETC2 includes the ETC1 RGB modes.
+        0x9275 => (148, RGB),
+        0x9276 => (149, RGBA),
+        0x9277 => (150, RGBA),
+        0x9278 => (151, RGBA),
+        0x9279 => (152, RGBA),
+        0x93b0..=0x93bd => (157 + 2 * (format - 0x93b0), RGBA),
+        0x93d0..=0x93dd => (158 + 2 * (format - 0x93d0), RGBA),
+        _ => return None,
+    })
+}
+
+fn decode_ktx2_color_image(
+    bytes: &[u8],
+    format: ColorFormat,
+    size: [u32; 2],
+    count: u32,
+    levels: usize,
+) -> Result<Option<MeshImage>, String> {
+    if !matches!(format.encoding, Encoding::Byte) || Ktx2::field(bytes, 16)? != 1 {
+        return Err("KTX2 2D textures require 8-bit RGB or RGBA components".into());
+    }
+    let data = Ktx2::open(bytes, levels)?;
+    let mut meta = data.meta;
+    meta.premultiplied = dfd_premultiplied(data.descriptor, format)?;
+    let pixel_size = format.pixel_size();
+    // Supported LDR formats have three or four bytes per pixel.
+    let alignment = if pixel_size == 4 { 4 } else { 12 };
+    let ranges = data.levels(levels, alignment, |level| {
+        let [width, height] = level_size(size, level);
+        width as usize * height as usize * pixel_size
+    })?;
+    let mut rgba = Vec::new();
+    for (level, range) in ranges.into_iter().enumerate() {
+        let size = level_size(size, level);
+        let data = data.level(level, range)?;
+        decode_color_level(
+            &data,
+            size,
+            size[0] as usize * pixel_size,
+            format,
+            Endian::Little,
+            meta,
+            &mut rgba,
+        )?;
+    }
+    finish_color_image(size, count, rgba)
+}
+
+fn decode_ktx2_image(bytes: &[u8]) -> Result<Option<MeshImage>, String> {
     let field = |offset| Ktx2::field(bytes, offset);
     let faces = field(36)?;
     if faces == 6 {
@@ -576,19 +852,20 @@ pub(crate) fn decode_ktx2_image(bytes: &[u8]) -> Result<Option<MeshImage>, Strin
     }
     let vk_format = field(12)?;
     if vk_format == 0 {
-        return MeshImage::from_basis_ktx2(bytes).map(Some);
+        return MeshImage::from_standalone_basis_ktx2(bytes).map(Some);
+    }
+    let size = [field(20)?, field(24)?];
+    let count = field(40)?;
+    let levels = image_dimensions(size, field(28)?, field(32)?, faces, count)?;
+    if let Some(format) = vulkan_format(vk_format) {
+        return decode_ktx2_color_image(bytes, format, size, count, levels);
     }
     let format =
-        MeshBlockFormat::from_vulkan(vk_format).ok_or("unsupported KTX2 2D block format")?;
-    if field(16)? != 1 || field(28)? != 0 || field(32)? != 0 || faces != 1 {
-        return Err("expected a non-array KTX2 2D block texture".into());
+        MeshBlockFormat::from_vulkan(vk_format).ok_or("unsupported KTX2 2D pixel format")?;
+    if field(16)? != 1 || count == 0 {
+        return Err("KTX2 2D block textures require authored levels".into());
     }
-    let size = xrack_assets::validate_image_size([field(20)?, field(24)?])?;
-    let count = field(40)?;
-    if !(1..=size[0].max(size[1]).ilog2() + 1).contains(&count) {
-        return Err("invalid number of KTX2 block texture mip levels".into());
-    }
-    let data = Ktx2::open(bytes, count as usize)?;
+    let data = Ktx2::open(bytes, levels)?;
     let descriptor = data.descriptor;
     let [width, height] = format.block_size();
     if descriptor[16..20] != [width as u8 - 1, height as u8 - 1, 0, 0]
@@ -598,9 +875,10 @@ pub(crate) fn decode_ktx2_image(bytes: &[u8]) -> Result<Option<MeshImage>, Strin
     {
         return Err("KTX2 descriptor does not match its compressed pixel format".into());
     }
-    if descriptor[15] & 1 != 0 || data.meta.swizzle.is_some_and(|swizzle| swizzle != *b"rgba") {
-        return Err("KTX2 2D block textures require straight alpha and RGBA channel order".into());
-    }
+    let meta = Metadata {
+        premultiplied: descriptor[15] & 1 != 0,
+        ..data.meta
+    };
     let ranges = data.levels(count as usize, format.block_bytes(), |level| {
         format.level_bytes(size.map(|side| (side >> level).max(1)))
     })?;
@@ -608,9 +886,37 @@ pub(crate) fn decode_ktx2_image(bytes: &[u8]) -> Result<Option<MeshImage>, Strin
     for (index, level) in ranges.into_iter().enumerate() {
         bytes.extend_from_slice(&data.level(index, level)?);
     }
-    MeshImage::from_blocks(size, vk_format, count, bytes)
-        .map(Some)
-        .ok_or_else(|| "invalid KTX2 2D block texture".into())
+    finish_block_image(size, vk_format, count, bytes, meta)
+}
+
+fn finish_block_image(
+    size: [u32; 2],
+    vk_format: u32,
+    count: u32,
+    bytes: Vec<u8>,
+    meta: Metadata,
+) -> Result<Option<MeshImage>, String> {
+    if meta.premultiplied || meta.swizzle.is_some_and(|swizzle| swizzle != *b"rgba") {
+        return Err("KTX block textures require straight alpha and RGBA channel order".into());
+    }
+    let levels = count.max(1);
+    let image = MeshImage::from_blocks(size, vk_format, levels, bytes)
+        .ok_or("invalid KTX 2D block texture")?;
+    let orientation = meta.orientation.unwrap_or_default();
+    if orientation.is_top_left() && count != 0 {
+        return Ok(Some(image));
+    }
+    let mut rgba = image.rgba().to_vec();
+    rgba.extend_from_slice(image.prepare_mips(TextureColorSpace::Linear));
+    let mut tail = rgba.as_mut_slice();
+    for index in 0..levels as usize {
+        let size = level_size(size, index);
+        let length = size[0] as usize * size[1] as usize * 4;
+        let (level, remaining) = tail.split_at_mut(length);
+        orientation.normalize_rgba8(size, level);
+        tail = remaining;
+    }
+    finish_color_image(size, count, rgba)
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<(usize, Vec<[f32; 3]>), String> {
@@ -661,6 +967,57 @@ fn decode_levels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ktx1_rgb_rows_and_orientation_preserve_authored_mips() -> Result<(), String> {
+        let entry = b"KTXorientation\0S=l,T=u\0";
+        let padding = (4 - entry.len() % 4) % 4;
+        let mut file = KTX1.to_vec();
+        let header: [u32; 13] = [
+            0x04030201,
+            0x1401,
+            1,
+            0x1907,
+            0x8051,
+            0x1907,
+            3,
+            2,
+            0,
+            0,
+            1,
+            2,
+            (4 + entry.len() + padding) as u32,
+        ];
+        file.extend(header.into_iter().flat_map(u32::to_be_bytes));
+        file.extend((entry.len() as u32).to_be_bytes());
+        file.extend(entry);
+        file.extend(vec![0; padding]);
+        file.extend(24u32.to_be_bytes());
+        file.extend([0, 1, 6, 0, 1, 5, 0, 1, 4, 99, 99, 99]);
+        file.extend([0, 1, 3, 0, 1, 2, 0, 1, 1, 99, 99, 99]);
+        file.extend(4u32.to_be_bytes());
+        file.extend([7, 8, 9, 99]);
+        let image = decode_ktx_image(&file)?.ok_or("missing 2D texture")?;
+        assert_eq!(image.authored_level_count(), Some(2));
+        assert_eq!(
+            image.rgba(),
+            (1..=6).flat_map(|c| [0, 1, c, 255]).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            image.prepare_mips(TextureColorSpace::Linear),
+            [7, 8, 9, 255]
+        );
+        let packed = crate::pack_mesh_image(&image)?;
+        let restored = MeshImage::from_packed([3, 2], &packed).ok_or("invalid AOT texture")?;
+        assert_eq!(restored.rgba(), image.rgba());
+        assert_eq!(restored.authored_level_count(), Some(2));
+        assert_eq!(
+            restored.prepare_mips(TextureColorSpace::Srgb),
+            [7, 8, 9, 255]
+        );
+        assert!(decode_ktx_image(&file[..file.len() - 1]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn ktx_reads_big_endian_half_float_faces_and_padded_rows() {
@@ -759,6 +1116,52 @@ mod tests {
         assert!((pixels[0][2] - 0.21586).abs() < 0.0001);
     }
 
+    fn zstd_raw_frame(data: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, data.len() as u8];
+        frame.extend_from_slice(&((data.len() as u32) << 3 | 1).to_le_bytes()[..3]);
+        frame.extend_from_slice(data);
+        frame
+    }
+
+    #[test]
+    fn zstandard_concatenated_frames_and_oversized_windows() -> Result<(), String> {
+        let mut data = zstd_raw_frame(b"one");
+        data.extend(0x184d2a50u32.to_le_bytes());
+        data.extend(2u32.to_le_bytes());
+        data.extend(b"xx");
+        data.extend(zstd_raw_frame(b"two"));
+        let mut out = Vec::new();
+        inflate_zstandard(&data, 6, &mut out)?;
+        assert_eq!(out, b"onetwo");
+        assert!(inflate_zstandard(&data, 5, &mut Vec::new()).is_err());
+        let window = [0x28, 0xb5, 0x2f, 0xfd, 0, 0xe0, 9, 0, 0, 7];
+        assert!(
+            inflate_zstandard(&window, 1, &mut Vec::new())
+                .unwrap_err()
+                .contains("window")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn zstandard_cubemap_keeps_base_and_authored_levels() -> Result<(), String> {
+        let original = two_level_ktx2();
+        let small = zstd_raw_frame(&original[220..244]);
+        let full = zstd_raw_frame(&original[244..340]);
+        let mut wrapped = original[..220].to_vec();
+        wrapped[44..48].copy_from_slice(&2u32.to_le_bytes());
+        let index = [220 + small.len(), full.len(), 96, 220, small.len(), 24];
+        for (field, value) in index.into_iter().enumerate() {
+            let offset = 80 + field * 8;
+            wrapped[offset..offset + 8].copy_from_slice(&(value as u64).to_le_bytes());
+        }
+        wrapped.extend(small);
+        wrapped.extend(full);
+        assert_eq!(decode_texture(&original)?, decode_texture(&wrapped)?);
+        assert_eq!(decode(&original)?, decode(&wrapped)?);
+        Ok(())
+    }
+
     #[test]
     fn shader_cube_decodes_authored_mips_and_straight_alpha() {
         let mut file = two_level_ktx2();
@@ -799,7 +1202,11 @@ mod tests {
     fn ktx2_reports_invalid_layout_and_unsupported_encoding() {
         let mut file = two_level_ktx2();
         file[44..48].copy_from_slice(&1u32.to_le_bytes());
-        assert!(decode(&file).unwrap_err().contains("uncompressed or ZLIB"));
+        assert!(
+            decode(&file)
+                .unwrap_err()
+                .contains("uncompressed, Zstandard or ZLIB")
+        );
         file[44..48].copy_from_slice(&0u32.to_le_bytes());
         file[80..88].copy_from_slice(&220u64.to_le_bytes());
         assert!(decode(&file).unwrap_err().contains("overlapping"));

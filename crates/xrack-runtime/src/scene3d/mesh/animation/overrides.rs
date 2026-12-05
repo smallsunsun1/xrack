@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion};
+use nalgebra::Matrix3;
 
 use crate::{Quaternion3D, RecordValue, Value, VecModel, Vector3D};
 
@@ -123,23 +123,7 @@ fn mix(current: [f32; 3], target: [f32; 3], weight: f32) -> [f32; 3] {
 
 fn decompose(columns: [[f32; 4]; 4]) -> Option<MeshNodeTransform> {
     let basis = Matrix3::from_fn(|row, column| columns[column][row]);
-    // glTF uses a signed first scale axis when decomposing a reflection.
-    let mut scale = std::array::from_fn(|axis| basis.column(axis).norm());
-    if !usable_scale(scale) {
-        return None;
-    }
-    if basis.determinant() < 0.0 {
-        scale[0] = -scale[0];
-    }
-    let normalized = Matrix3::from_columns(&std::array::from_fn::<_, 3, _>(|axis| {
-        basis.column(axis).into_owned() / scale[axis]
-    }));
-    // Preserve shear instead of discarding it while converting to TRS.
-    if (normalized.transpose() * normalized - Matrix3::identity()).amax() > 1e-4 {
-        return None;
-    }
-    let rotation =
-        UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(normalized));
+    let (rotation, scale) = crate::scene3d::rotation::decompose_rotation_scale(basis)?;
     let [x, y, z, _] = columns[3];
     Some(MeshNodeTransform::Trs {
         translation: [x, y, z],

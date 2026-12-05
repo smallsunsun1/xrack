@@ -3311,8 +3311,7 @@ impl WindowDamageState {
                     !current.root.shares_storage_with(&previous.root)
                         || !Rc::ptr_eq(&current.geometry, &previous.geometry)
                 }));
-        if (renderer.scene3d.animated_capture_history()
-            || renderer.scene3d.extension_redraws.active())
+        if (renderer.scene3d.animated_effects() || renderer.scene3d.extension_redraws.active())
             && !refresh_captures
         {
             self.previous = None;

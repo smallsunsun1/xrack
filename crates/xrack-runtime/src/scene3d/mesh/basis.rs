@@ -2,7 +2,7 @@
 //! native blocks, and CPU consumers can request RGBA without a GPU dependency.
 
 use super::{
-    blocks::{MeshBlockFormat, MeshTextureBlocks},
+    blocks::{KtxOrientation, MeshBlockFormat, MeshTextureBlocks},
     material::{MAX_MESH_TEXTURE_DIMENSION, TextureColorSpace},
 };
 use basisu::{
@@ -31,6 +31,7 @@ pub struct MeshBasisTexture {
     channels: Channels,
     color: TextureColorSpace,
     bt709: bool,
+    orientation: KtxOrientation,
     base_rgba: OnceLock<Box<[u8]>>,
 }
 
@@ -129,7 +130,7 @@ impl MeshBasisTexture {
                 "Basis KTX2 red and red-green images require a linear transfer function".into(),
             );
         }
-        validate_metadata(section(kv_off.into(), kv_len.into())?)?;
+        let orientation = parse_metadata(section(kv_off.into(), kv_len.into())?)?;
         let sgd = section(
             quad(bytes, 64).ok_or("missing KTX2 data offset")?,
             quad(bytes, 72).ok_or("missing KTX2 data length")?,
@@ -195,6 +196,7 @@ impl MeshBasisTexture {
             channels,
             color,
             bt709: dfd[13] == 1,
+            orientation,
             base_rgba: OnceLock::new(),
         })
     }
@@ -205,6 +207,10 @@ impl MeshBasisTexture {
 
     pub fn level_count(&self) -> u32 {
         self.levels
+    }
+
+    pub(super) fn orientation(&self) -> KtxOrientation {
+        self.orientation
     }
 
     pub fn is_uastc(&self) -> bool {
@@ -234,6 +240,7 @@ impl MeshBasisTexture {
                 |error| {
                     tracing::warn!(?error, "cannot decode Basis Universal texture");
                     let size: usize = levels
+                        .clone()
                         .map(|level| {
                             let [w, h] = self.size.map(|side| (side >> level).max(1));
                             (w * h * 4) as usize
@@ -242,6 +249,16 @@ impl MeshBasisTexture {
                     vec![0; size].into_boxed_slice()
                 },
                 |mut bytes| {
+                    if !self.orientation.is_top_left() {
+                        let mut offset = 0;
+                        for level in levels.clone() {
+                            let size = self.size.map(|side| (side >> level).max(1));
+                            let byte_len = size[0] as usize * size[1] as usize * 4;
+                            self.orientation
+                                .normalize_rgba8(size, &mut bytes[offset..offset + byte_len]);
+                            offset += byte_len;
+                        }
+                    }
                     match self.channels {
                         Channels::Red => {
                             for [_, g, b, a] in bytes.as_chunks_mut::<4>().0 {
@@ -261,7 +278,9 @@ impl MeshBasisTexture {
     }
 
     pub fn transcode_blocks(&self, format: MeshBlockFormat) -> Option<MeshTextureBlocks> {
-        if matches!(self.channels, Channels::Red | Channels::RedGreen) {
+        if !self.orientation.is_top_left()
+            || matches!(self.channels, Channels::Red | Channels::RedGreen)
+        {
             return None;
         }
         let (target, vulkan) = match format {
@@ -293,7 +312,8 @@ impl MeshBasisTexture {
     }
 }
 
-fn validate_metadata(mut data: &[u8]) -> Result<(), String> {
+fn parse_metadata(mut data: &[u8]) -> Result<KtxOrientation, String> {
+    let mut orientation = None;
     while !data.is_empty() {
         let len = word(data, 0).ok_or("truncated Basis KTX2 metadata")? as usize;
         let end = len
@@ -309,8 +329,12 @@ fn validate_metadata(mut data: &[u8]) -> Result<(), String> {
         let value = &entry[split + 1..];
         let value = value.strip_suffix(&[0]).unwrap_or(value);
         match &entry[..split] {
-            b"KTXorientation" if value != b"rd" => {
-                return Err("Basis KTX2 requires rd orientation".into());
+            b"KTXorientation" => {
+                let value =
+                    KtxOrientation::from_axes(value).ok_or("invalid Basis KTX2 orientation")?;
+                if orientation.replace(value).is_some() {
+                    return Err("duplicate Basis KTX2 orientation".into());
+                }
             }
             b"KTXswizzle" if value != b"rgba" => {
                 return Err("Basis KTX2 requires RGBA channel order".into());
@@ -324,7 +348,7 @@ fn validate_metadata(mut data: &[u8]) -> Result<(), String> {
             .get(next..)
             .ok_or("truncated Basis KTX2 metadata padding")?;
     }
-    Ok(())
+    Ok(orientation.unwrap_or_default())
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {

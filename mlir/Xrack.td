@@ -40,6 +40,7 @@ def XR_Hit3D : XR_Type<"Hit3D", "hit3d">;
 def XR_Instance3D : XR_Type<"Instance3D", "instance3d">;
 def XR_Bounds3D : XR_Type<"Bounds3D", "bounds3d">;
 def XR_MeshNode3D : XR_Type<"MeshNode3D", "meshnode3d">;
+def XR_MeshMaterial3D : XR_Type<"MeshMaterial3D", "meshmaterial3d">;
 def XR_MeshAsset3D : XR_Type<"MeshAsset3D", "meshasset3d">;
 def XR_TextureData3D : XR_Type<"TextureData3D", "texturedata3d">;
 def XR_TextureData2D : XR_Type<"TextureData2D", "texturedata2d">;
@@ -125,7 +126,7 @@ def XR_DateList : XR_Type<"DateList", "datelist">;
 def XR_Time : XR_Type<"Time", "time">;
 def XR_Font : XR_Type<"Font", "font">;
 def XR_GradientStop : XR_Type<"GradientStop", "gradientstop">;
-def XR_Value : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_String, XR_StyledText, XR_IntList, XR_DateList, XR_StringList, XR_Record, XR_RecordList, XR_Length, XR_Point2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_MeshAsset3D, XR_MeshNode3D, XR_Bounds3D, XR_Hit3DList, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_PhysicsWorld3D, XR_SceneModel3D, XR_Vector2D, XR_Transform2D, XR_Percent, XR_Color,
+def XR_Value : AnyTypeOf<[XR_Int, XR_Float, XR_Bool, XR_String, XR_StyledText, XR_IntList, XR_DateList, XR_StringList, XR_Record, XR_RecordList, XR_Length, XR_Point2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_MeshAsset3D, XR_MeshNode3D, XR_MeshMaterial3D, XR_Bounds3D, XR_Hit3DList, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_PhysicsWorld3D, XR_SceneModel3D, XR_Vector2D, XR_Transform2D, XR_Percent, XR_Color,
                          XR_EventResult, XR_FocusReason, XR_KeyEvent, XR_KeyModifiers, XR_WheelEvent,
                          XR_PointerEvent, XR_PointerEventKind, XR_PointerButton, XR_PointerButtons, XR_TouchPoint, XR_TouchPoints,
                          XR_Brush, XR_Image, XR_LogLevel, XR_ImageFit, XR_ImageTileMode,
@@ -187,7 +188,7 @@ def XR_IfOp : XR_Op<"if", [SingleBlockImplicitTerminator<"EndOp">, NoRegionArgum
 }
 def XR_ForOp : XR_ScopeOp<"for", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
   let arguments = (ins AnyTypeOf<[XR_Int, XR_IntList, XR_DateList, XR_StringList,
-                                 XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_TouchPoints]>:$model,
+                                 XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_TouchPoints, XR_InstanceTable3D]>:$model,
                        StrAttr:$item, StrAttr:$index);
   let hasVerifier = 1;
 }
@@ -260,7 +261,6 @@ def XR_StateTimingOp : XR_Op<"state_timing", [ParentOneOf<["ElementOp", "Instanc
 def XR_RepeatOp : XR_Op<"repeat", [ParentOneOf<["ElementOp", "InstanceOp"]>]> {
   let arguments = (ins AnyTypeOf<[XR_Int, XR_IntList, XR_DateList, XR_StringList, XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_TouchPoints, XR_InstanceTable3D]>:$input, StrAttr:$name,
                        StrAttr:$item, StrAttr:$index);
-  let hasVerifier = 1;
 }
 def XR_ControlLinkOp : XR_Op<"control_link", [HasParent<"ElementOp">]> {
   let arguments = (ins AnyTypeOf<[XR_String, XR_Bool, XR_Float, XR_Int, XR_Date, XR_Time,
@@ -665,7 +665,7 @@ def XR_CastOp : XR_ExpressionOp<"cast", (ins XR_Int:$input), XR_Float>;
 def XR_MathOperand : AnyTypeOf<[XR_Int, XR_Float, XR_Length, XR_Percent]>;
 def XR_MathFunctionOp : XR_ExpressionOp<"math_function", (ins Variadic<XR_MathOperand>:$inputs),
     AnyTypeOf<[XR_MathOperand, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
-def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D]>;
+def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_SurfaceAnchor3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D, XR_MeshMaterial3D]>;
 def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
     (ins Variadic<AnyTypeOf<[XR_GeometryValue, XR_Float, XR_Length, XR_Record, XR_RecordList, XR_SceneModel3D, XR_InstanceTable3D, XR_PhysicsWorld3D, XR_MeshAsset3D, XR_String, XR_Int, XR_IntList, XR_Font, XR_Image, XR_Bool, XR_StringList, XR_TextureData2D, XR_Brush, XR_Color]>>:$inputs),
     AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float, XR_Length, XR_Bool, XR_Color, XR_Brush]>,
@@ -695,11 +695,11 @@ def XR_RotationTrack3DFieldOp : XR_ExpressionOp<"rotation_track3d_field", (ins X
 def XR_TextureData3DFieldOp : XR_ExpressionOp<"texture_data3d_field", (ins XR_TextureData3D:$input),
     AnyTypeOf<[XR_Int, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
 def XR_TextureData2DFieldOp : XR_ExpressionOp<"texture_data2d_field", (ins XR_TextureData2D:$input),
-    AnyTypeOf<[XR_Int, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
+    AnyTypeOf<[XR_Int, XR_Bool, XR_String, XR_Transform2D]>, [Pure]> { let hasVerifier = 1; }
 def XR_InstanceTable3DFieldOp : XR_ExpressionOp<"instance_table3d_field", (ins XR_InstanceTable3D:$input),
     AnyTypeOf<[XR_Int, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
 def XR_Instance3DFieldOp : XR_ExpressionOp<"instance3d_field", (ins XR_Instance3D:$input),
-    AnyTypeOf<[XR_Point3D, XR_Vector3D, XR_Color, XR_Int, XR_Float, XR_Bool, XR_String]>, [Pure]> {
+    AnyTypeOf<[XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Color, XR_Int, XR_Float, XR_Bool, XR_String]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_Hit3DFieldOp : XR_ExpressionOp<"hit3d_field", (ins XR_Hit3D:$input),
@@ -718,6 +718,10 @@ def XR_Bounds3DFieldOp : XR_ExpressionOp<"bounds3d_field", (ins XR_Bounds3D:$inp
 }
 def XR_MeshNode3DFieldOp : XR_ExpressionOp<"mesh_node3d_field", (ins XR_MeshNode3D:$input),
     AnyTypeOf<[XR_Point3D, XR_Vector3D, XR_Bool, XR_String, XR_Int]>, [Pure]> {
+  let hasVerifier = 1;
+}
+def XR_MeshMaterial3DFieldOp : XR_ExpressionOp<"mesh_material3d_field", (ins XR_MeshMaterial3D:$input),
+    AnyTypeOf<[XR_Bool, XR_Int, XR_String, XR_Color, XR_TextureData2D, XR_Float, XR_Vector3D]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_MeshAsset3DFieldOp : XR_ExpressionOp<"mesh_asset3d_field", (ins XR_MeshAsset3D:$input),
@@ -771,8 +775,9 @@ def XR_ModelEditOp : XR_Op<"model_edit", [ParentOneOf<["CallbackOp", "HandlerOp"
   let arguments = (ins XR_Model:$model, Variadic<XR_Value>:$args, StrAttr:$method);
   let hasVerifier = 1;
 }
-def XR_ModelCountOp : XR_ExpressionOp<"model_count", (ins XR_Model:$input), XR_Int, [MemoryEffects<[MemRead]>]>;
-def XR_ModelIsEmptyOp : XR_ExpressionOp<"model_is_empty", (ins XR_Model:$input), XR_Bool, [MemoryEffects<[MemRead]>]>;
+def XR_QueryableModel : AnyTypeOf<[XR_Model, XR_InstanceTable3D]>;
+def XR_ModelCountOp : XR_ExpressionOp<"model_count", (ins XR_QueryableModel:$input), XR_Int, [MemoryEffects<[MemRead]>]>;
+def XR_ModelIsEmptyOp : XR_ExpressionOp<"model_is_empty", (ins XR_QueryableModel:$input), XR_Bool, [MemoryEffects<[MemRead]>]>;
 def XR_ModelSumPrefixOp : XR_ExpressionOp<"model_sum_prefix",
     (ins XR_RecordList:$model, XR_Int:$end, XR_Int:$sign),
     XR_Float, [MemoryEffects<[MemRead]>]>;
@@ -786,8 +791,8 @@ def XR_ModelIndexOfOp : XR_ExpressionOp<"model_index_of",
     (ins XR_RecordList:$model, XR_String:$key),
     XR_Int, [MemoryEffects<[MemRead]>]>;
 def XR_ModelAtOp : XR_ExpressionOp<"model_at",
-    (ins XR_Model:$model, XR_Int:$index, AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D]>:$fallback),
-    AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D]>, [MemoryEffects<[MemRead]>, AllTypesMatch<["fallback", "result"]>]> {
+    (ins XR_QueryableModel:$model, XR_Int:$index, AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_Instance3D]>:$fallback),
+    AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D, XR_Instance3D]>, [MemoryEffects<[MemRead]>, AllTypesMatch<["fallback", "result"]>]> {
   let hasVerifier = 1;
 }
 def XR_FormatFixedOp : XR_ExpressionOp<"format_fixed",

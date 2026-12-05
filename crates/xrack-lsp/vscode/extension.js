@@ -42,7 +42,7 @@ async function activate(context) {
     registerAttach(context);
     registerUiTests(context);
     const command = serverCommand(context);
-    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.xr,xrack-module.json}');
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.xr,*.wgsl,xrack-module.json}');
     context.subscriptions.push(watcher);
     client = new LanguageClient(
         'xrack',

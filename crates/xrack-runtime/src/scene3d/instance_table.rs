@@ -178,22 +178,27 @@ impl InstanceTable3D {
     /// Read a row by its zero-based index in this window. The returned instance
     /// keeps its original source index. Out-of-range reads return an invalid value.
     pub fn instance(&self, index: i64) -> Instance3D {
-        let Some(index) = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.source_index(index))
-        else {
-            return Instance3D::default();
-        };
-        let Some(row) = self.sample_source(index) else {
-            return Instance3D::default();
-        };
-        Instance3D::from_placement(
+        self.row_at(index).unwrap_or_default()
+    }
+
+    /// Read a valid row for read-only model queries, with absence distinct from a fallback.
+    #[doc(hidden)]
+    pub fn row_at(&self, index: i64) -> Option<Instance3D> {
+        let index = self.source_index(usize::try_from(index).ok()?)?;
+        let row = self.sample_source(index)?;
+        Some(Instance3D::from_placement(
             String::new(),
             [-1, -1, index as i64],
             row.tint.apply(Color(0xffffffff)),
             row.transform,
             row.data.unwrap_or_default(),
-        )
+        ))
+    }
+
+    /// Iterate a frozen table without materializing all its rows.
+    #[doc(hidden)]
+    pub fn into_instances(self) -> impl Iterator<Item = Instance3D> {
+        (0..self.count()).map(move |index| self.instance(index))
     }
 
     pub(crate) fn from_model<T>(

@@ -240,6 +240,7 @@ fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
         Type::TextureData3D => ValueType::TextureData3D,
         Type::MeshAsset3D => ValueType::MeshAsset3D,
         Type::MeshNode3D => ValueType::MeshNode3D,
+        Type::MeshMaterial3D => ValueType::MeshMaterial3D,
         Type::Bounds3D => ValueType::Bounds3D,
         Type::WalkResult3D => ValueType::WalkResult3D,
         Type::PhysicsWorld3D => ValueType::PhysicsWorld3D,
@@ -2678,6 +2679,7 @@ impl<'m> Loader<'m> {
             | "xr.bounds3d_field"
             | "xr.mesh_asset3d_field"
             | "xr.mesh_node3d_field"
+            | "xr.mesh_material3d_field"
             | "xr.bounds2d_field"
             | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
@@ -2848,6 +2850,7 @@ fn runtime_default(kind: &ValueType) -> Option<Value> {
         TextureData3D,
         MeshAsset3D,
         MeshNode3D,
+        MeshMaterial3D,
         Bounds3D,
         WalkResult3D,
         PhysicsWorld3D,
@@ -3355,6 +3358,7 @@ const PROPERTIES: &[&str] = &[
     "shadow-map-size",
     "shadow-map-precision",
     "scissor-rect",
+    "depth-test",
     "depth-prepass",
     "debug-wireframe",
     "collision-debug",
@@ -3515,6 +3519,7 @@ const PROPERTIES: &[&str] = &[
     "lens-flare-starburst-map",
     "scene-effect",
     "scene-effect-strength",
+    "scene-effect-uniforms",
     "scene-effect-depth",
     "scene-effect-history-revision",
     "render-extensions",

@@ -12,6 +12,36 @@ struct CaptureDataStage {
 struct CaptureDataInput { capture: string, attachment: string, enabled: bool }
 struct CaptureDataEffect { shader: string, buffers: [CaptureDataInput] }
 
+struct CaptureColorOutput { name: string, format: string }
+struct CaptureNamedStage {
+    name: string, camera: string, renderables: string, combine-attachments: bool,
+    color-attachments: [CaptureColorOutput], augment-shader: string, augment-textures: [CaptureDataInput],
+}
+struct PublishedDataInput { capture: string, attachment: string, item: string }
+struct PublishedDataEffect { shader: string, buffers: [PublishedDataInput] }
+struct PublishedDataStage { name: string, renderables: string, background: color, effects: [PublishedDataEffect] }
+struct PrimaryColorOutput { name: string, format: string, main: bool }
+struct PrimaryBlend { attachment: string, enabled: bool, blend-enabled: bool, write-mask: int }
+struct PrimaryPipeline { target-blends: [PrimaryBlend] }
+struct PrimaryCapture {
+    name: string, renderables: string, background: color, combine-attachments: bool,
+    color-attachments: [PrimaryColorOutput], augment-shader: string, pipeline-state: PrimaryPipeline,
+}
+
+struct SceneShaderConstant { name: string, value: float }
+struct SpecializedMaterial { material-shader: string, shader-displacement: float, unlit: bool, depth-draw-mode: string }
+struct SpecializedPipeline { enabled: bool, depth-write: bool }
+struct SpecializedStage {
+    layers: int, renderables: string, material-mode: string, shader-constants: [SceneShaderConstant],
+    pipeline-state: SpecializedPipeline,
+}
+struct SpecializedCapture {
+    name: string, layers: int, renderables: string, combine-attachments: bool,
+    color-attachments: [PrimaryColorOutput], augment-shader: string, shader-constants: [SceneShaderConstant],
+    subpasses: [SpecializedStage],
+    pipeline-state: SpecializedPipeline,
+}
+
 export component CaptureDataOutputsDemo inherits Window {
     title <- "XRack · 多附件材质数据";
     width <- 240px; height <- 142px; background <- #000;
@@ -67,5 +97,245 @@ export component CaptureDataOutputsDemo inherits Window {
     wide := CheckBox {
         x <- 125px; y <- 104px; width <- 103px; height <- 30px;
         text <- "RGBA32F"; checked <-> root.wide;
+    }
+}
+
+export component CaptureNamedOutputsDemo inherits Window {
+    title: "XRack · Named capture outputs";
+    width: 240px; height: 142px; background: #161923;
+    in-out property <bool> extra: false;
+    in-out property <bool> reversed: false;
+    in-out property <bool> retire-mask: false;
+
+    property <CaptureDataActor> unit: CaptureDataActor {
+        id: "", mesh: "primitive:box", color: #fff,
+        x: 0, y: 0, z: 0, scale-x: 1.25, scale-y: 1.25, scale-z: 1.25,
+        yaw: 0, pitch: 0, roll: 0, camera-kind: "", camera-height: 2,
+        material: CaptureDataMaterial { material-shader: "", unlit: true },
+    };
+    property <CaptureColorOutput> mask <- CaptureColorOutput {
+        name: root.retire-mask ? "retired" : "mask", format: "r16f",
+    };
+    property <CaptureColorOutput> quality: CaptureColorOutput { name: "quality", format: "rg16f" };
+    property <CaptureColorOutput> peak: CaptureColorOutput { name: "peak", format: "r32f" };
+
+    SceneView3D {
+        x: 12px; y: 8px; width: 216px; height: 88px; camera: "eye";
+        cache-rendering: true; render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        scene-color-capture: "data";
+        model <- [CaptureDataActor { id: "eye", mesh: "", z: 5, camera-kind: "orthographic", ..root.unit },
+                  CaptureDataActor { id: "block", ..root.unit }];
+        scene-captures <- [
+            CaptureNamedStage {
+                name: "data", camera: "eye", renderables: "opaque", combine-attachments: true,
+                color-attachments: root.reversed ? [root.quality, root.mask, root.peak] : [root.mask, root.quality, root.peak],
+                augment-shader: @material-shader-url("effects/capture_named_outputs.wgsl"), augment-textures: [],
+            },
+            CaptureNamedStage {
+                name: "filter", camera: "eye", renderables: "opaque", combine-attachments: false,
+                color-attachments: [CaptureColorOutput { name: "filtered", format: "r16f" }],
+                augment-shader: @material-shader-url("effects/capture_named_outputs.wgsl"),
+                augment-textures: [CaptureDataInput { capture: "data", attachment: "mask", enabled: true }],
+            },
+        ];
+        scene-effects <- [CaptureDataEffect {
+            shader: @shader-url("effects/capture_data_display.wgsl"),
+            buffers: [
+                CaptureDataInput { capture: "filter", attachment: "filtered", enabled: true },
+                CaptureDataInput { capture: "data", attachment: "quality", enabled: root.extra },
+                CaptureDataInput { capture: "data", attachment: "peak", enabled: root.extra },
+            ],
+        }];
+    }
+    extra-toggle := Button {
+        x: 8px; y: 104px; width: 69px; height: 30px;
+        text: "Read all"; clicked => { root.extra = !root.extra; }
+    }
+    order-toggle := Button {
+        x: 82px; y: 104px; width: 74px; height: 30px;
+        text: "Swap slots"; clicked => { root.reversed = !root.reversed; }
+    }
+    mask-toggle := Button {
+        x: 161px; y: 104px; width: 71px; height: 30px;
+        text: "Mask name"; clicked => { root.retire-mask = !root.retire-mask; }
+    }
+}
+
+export component CaptureNamedPublicationDemo inherits Window {
+    title: "XRack · Published capture attachments";
+    width: 320px; height: 130px; background: #000;
+    in-out property <bool> reversed: false;
+    in-out property <bool> rename-mask: false;
+    property <CaptureColorOutput> mask <- CaptureColorOutput {
+        name: root.rename-mask ? "inactive" : "mask", format: "r16f",
+    };
+    property <CaptureColorOutput> quality: CaptureColorOutput { name: "quality", format: "r16f" };
+    property <CaptureColorOutput> peak: CaptureColorOutput { name: "peak", format: "r32f" };
+    property <PublishedDataEffect> display-effect: PublishedDataEffect {
+        shader: @shader-url("effects/capture_data_display.wgsl"),
+        buffers: [
+            PublishedDataInput { capture: "capture:inspect/source/surface/mask", attachment: "mask", item: "" },
+            PublishedDataInput { capture: "", attachment: "", item: "capture:inspect/source/surface/quality" },
+            PublishedDataInput { capture: "capture:inspect/source/surface/peak", attachment: "peak", item: "" },
+        ],
+    };
+
+    // Consumers precede the producer in the tree to exercise dependency ordering.
+    Image {
+        width: 80px; height: 80px;
+        texture-input: "capture:inspect/source/surface/mask";
+    }
+    Image {
+        x: 80px; width: 80px; height: 80px;
+        texture-input: "capture:inspect/source/surface/material-data";
+    }
+    SceneView3D {
+        x: 160px; width: 80px; height: 80px; camera: "display-eye"; scene-background: #000;
+        cache-rendering: true; render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        display-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        scene-captures: [PublishedDataStage {
+            name: "color-base", renderables: "none", background: #000, effects: [],
+        }];
+        scene-color-capture: "color-base";
+        scene-effects <- [root.display-effect];
+    }
+    SceneView3D {
+        x: 240px; width: 80px; height: 80px; camera: "consumer-eye";
+        cache-rendering: true; render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        consumer-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        scene-captures <- [PublishedDataStage {
+            name: "combined", renderables: "none", background: #000,
+            effects: [root.display-effect],
+        }];
+        scene-color-capture: "combined";
+    }
+    SceneView3D {
+        width: 80px; height: 80px; camera: "producer-eye"; texture-source: "inspect/source"; texture-only: true;
+        render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        producer-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(1.4, 1.4, 1); }
+        scene-captures <- [CaptureNamedStage {
+            name: "surface", camera: "producer-eye", renderables: "opaque", combine-attachments: true,
+            color-attachments: root.reversed ? [root.quality, root.mask, root.peak] : [root.mask, root.quality, root.peak],
+            augment-shader: @material-shader-url("effects/capture_named_outputs.wgsl"), augment-textures: [],
+        }];
+    }
+    order-toggle := Button {
+        x: 8px; y: 92px; width: 144px; height: 29px;
+        text: "Swap attachments"; clicked => { root.reversed = !root.reversed; }
+    }
+    rename-toggle := Button {
+        x: 164px; y: 92px; width: 144px; height: 29px;
+        text: "Rename mask"; clicked => { root.rename-mask = !root.rename-mask; }
+    }
+}
+
+export component CaptureNamedPrimaryDemo inherits Window {
+    title: "XRack · Named primary color";
+    width: 240px; height: 130px; background: #000;
+    in-out property <bool> red-only: false;
+    in-out property <bool> combine: true;
+    in-out property <bool> rename-primary: false;
+
+    Image {
+        width: 80px; height: 80px;
+        texture-input: "capture:primary/source/paint/beauty";
+    }
+    SceneView3D {
+        x: 80px; width: 80px; height: 80px; camera: "consumer-eye";
+        render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        consumer-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        scene-color-capture: "capture:primary/source/paint/beauty";
+    }
+    Image {
+        x: 160px; width: 80px; height: 80px;
+        texture-input: "capture:primary/source/paint/mask";
+    }
+    SceneView3D {
+        width: 80px; height: 80px; camera: "producer-eye"; texture-source: "primary/source"; texture-only: true;
+        render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        producer-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(1.4, 1.4, 1); }
+        scene-captures <- [PrimaryCapture {
+            name: "paint", renderables: "opaque", background: #004000, combine-attachments: root.combine,
+            color-attachments: [
+                PrimaryColorOutput { name: root.rename-primary ? "retired" : "beauty", format: "rgba16f", main: true },
+                PrimaryColorOutput { name: "mask", format: "r16f", main: false },
+            ],
+            augment-shader: @material-shader-url("effects/capture_named_outputs.wgsl"),
+            pipeline-state: PrimaryPipeline { target-blends: [
+                PrimaryBlend { attachment: "beauty", enabled: root.red-only, blend-enabled: false, write-mask: 1 },
+            ] },
+        }];
+    }
+    mask-toggle := Button {
+        x: 6px; y: 91px; width: 72px; height: 30px;
+        text: "Write red"; clicked => { root.red-only = !root.red-only; }
+    }
+    merge-toggle := Button {
+        x: 84px; y: 91px; width: 72px; height: 30px;
+        text: "MRT"; clicked => { root.combine = !root.combine; }
+    }
+    rename-toggle := Button {
+        x: 162px; y: 91px; width: 72px; height: 30px;
+        text: "Rename"; clicked => { root.rename-primary = !root.rename-primary; }
+    }
+}
+
+export component CaptureShaderConstantsDemo inherits Window {
+    title: "XRack · Pass shader constants";
+    width: 240px; height: 150px; background: #000;
+    in-out property <bool> brighter: false;
+    in-out property <bool> shifted: false;
+    in-out property <bool> combine: true;
+    property <SpecializedMaterial> material: SpecializedMaterial {
+        material-shader: @material-shader-url("effects/capture_constant_material.wgsl"),
+        shader-displacement: 1.0, unlit: true, depth-draw-mode: "opaque-prepass",
+    };
+    property <SpecializedPipeline> pipeline <- SpecializedPipeline { enabled: root.combine, depth-write: true };
+
+    SceneView3D {
+        width: 240px; height: 110px; camera: "eye"; layer-mask: 0;
+        scene-tone-map: none; render-overrides: "disable-internal-passes";
+        scene-color-capture: "paint";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 4; }
+        Model3D { mesh: "primitive:rectangle"; layers: 1; position: Point3D.new(-2.0, 0, 0);
+            scale: Vector3D.new(1.35, 1.5, 1); material <- root.material; }
+        Model3D { mesh: "primitive:rectangle"; layers: 2; position: Point3D.new(1.5, 0, 0);
+            scale: Vector3D.new(1.35, 1.5, 1); material <- root.material; }
+        scene-captures <- [SpecializedCapture {
+            name: "paint", layers: 1, renderables: "opaque", combine-attachments: root.combine,
+            pipeline-state: root.pipeline,
+            color-attachments: [PrimaryColorOutput { name: "shade", format: "rgba16f", main: true }],
+            augment-shader: @material-shader-url("effects/capture_constant_output.wgsl"),
+            shader-constants: [
+                SceneShaderConstant { name: "MATERIAL_RED", value: root.brighter ? 3 : 1 },
+                SceneShaderConstant { name: "MATERIAL_ENABLED", value: 1 },
+                SceneShaderConstant { name: "PASS_GREEN", value: 0.25 },
+            ],
+            subpasses: [SpecializedStage { layers: 2, renderables: "opaque", material-mode: "inherit", pipeline-state: root.pipeline,
+                shader-constants: [
+                    SceneShaderConstant { name: "PASS_GREEN", value: 0.75 },
+                    SceneShaderConstant { name: "PASS_BLUE", value: 1 },
+                    SceneShaderConstant { name: "SHIFT", value: root.shifted ? 0.5 : 0 },
+                ],
+            }],
+        }];
+        scene-effects: [CaptureDataEffect {
+            shader: @shader-url("effects/capture_constant_display.wgsl"),
+            buffers: [CaptureDataInput { capture: "paint", attachment: "depth", enabled: true }],
+        }];
+    }
+    red-toggle := Button {
+        x: 6px; y: 114px; width: 72px; height: 30px;
+        text: "Red level"; clicked => { root.brighter = !root.brighter; }
+    }
+    shift-toggle := Button {
+        x: 84px; y: 114px; width: 72px; height: 30px;
+        text: "Shift"; clicked => { root.shifted = !root.shifted; }
+    }
+    merge-toggle := Button {
+        x: 162px; y: 114px; width: 72px; height: 30px;
+        text: "MRT"; clicked => { root.combine = !root.combine; }
     }
 }

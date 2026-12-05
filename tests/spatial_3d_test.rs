@@ -6291,6 +6291,21 @@ fn composed_scene_placements_preserve_nested_identity_in_both_backends() -> Test
         source_refs.push([left, right]);
     }
     let point = Point2D::new(Length(228.0 - 0.3 * 47.5), Length(114.0));
+    let fallback = xrack_runtime::Point3D::new(-99.0, -99.0, -99.0);
+    assert_eq!(app.invoke_world_position("tile".into()), fallback);
+    assert_eq!(
+        live.invoke("world-position", &[Value::String("tile".into())])?,
+        Some(Value::Point3D(fallback))
+    );
+    let position = app.invoke_world_position(source_refs[0][0].1.clone());
+    assert!((position.x + 0.3).abs() < 1e-6);
+    assert_eq!(
+        live.invoke(
+            "world-position",
+            &[Value::String(source_refs[1][0].1.clone().into())]
+        )?,
+        Some(Value::Point3D(position))
+    );
     let hit = app.invoke_pick_at(point);
     assert!(hit.valid && hit.object_id == "tile");
     assert!((hit.position.x + 0.3).abs() < 1e-5 && hit.position.y.abs() < 1e-5);
@@ -8024,7 +8039,7 @@ fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestRes
     use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{
         LightBakeMode, SceneLight, ShadowFilter, ShadowMapPrecision, ShadowRadius,
-        viewport_lighting,
+        ShadowSamplePattern, viewport_lighting,
     };
 
     const SOURCE: &str = "examples/puzzle3d/spatial_lights.xr";
@@ -8111,6 +8126,17 @@ fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestRes
         "receiver sampling must reuse the existing shadow depths"
     );
     assert_eq!(softer.3, hard.3);
+
+    app.set_sampling("blue-noise".into());
+    instance.set("sampling", Value::String("blue-noise".into()))?;
+    let rotated = render(&mut aot, &mut interpreted)?;
+    assert_eq!(rotated.1[0].shadow.pattern, ShadowSamplePattern::BlueNoise);
+    assert!(
+        softer.0 != rotated.0,
+        "blue noise must change the PCF penumbra"
+    );
+    assert_eq!(rotated.2, softer.2);
+    assert_eq!(rotated.3, softer.3);
 
     app.set_map_size(256);
     instance.set("map-size", Value::Int(256))?;

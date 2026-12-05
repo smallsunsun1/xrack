@@ -170,6 +170,9 @@ export component ComposedPlacementDemo inherits Window {
 
     callback reverse-racks() => { Model.move(root.placements, 0, 1); }
     callback pick-at(point: point2d) -> hit3d => { view.hit(point) }
+    callback world-position(node: string) -> point3d => {
+        Scene3D.node-position(root.scene, node, Point3D.new(-99, -99, -99))
+    }
     callback select-at(point: point2d) => { root.selected = view.pick-node(point); }
 
     loader := Loader3D {

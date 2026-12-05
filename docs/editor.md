@@ -16,6 +16,8 @@ Python 的 `xrack.load_file()` 和 `xrack.stubgen` 支持相同的导入写法�
 
 选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在回调里输入 `self.` 或控件 ID 加点，可查看该对象的属性和方法。按 **Ctrl+Space** 可以随时重新打开补全。
 
+当后处理着色器可以通过 `@shader-url` 确定时，LSP 会把 WGSL 的 `EffectUniforms` 与 .xr 参数记录对照。类型不匹配的诊断标在 .xr 的绑定值上，导入组件中的绑定会跳转到组件源文件。保存引用的 `.wgsl` 文件后，编辑器会重新检查受影响的文档。 [3D 后处理参数](controls.md#sceneview3d)
+
 打开仓库根目录，安装推荐的 Rust Analyzer 和 CodeLLDB 扩展。用 **Terminal → Run Task → Bazel: Generate rust-project.json** 生成本机项目图，或在终端运行：
 
 ```sh

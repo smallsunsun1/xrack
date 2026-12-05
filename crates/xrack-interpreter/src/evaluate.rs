@@ -2782,6 +2782,9 @@ impl Instance {
                 }
                 return Ok(());
             }
+            Value::InstanceTable3D(table) => {
+                Box::new(table.into_instances().map(Value::Instance3D))
+            }
             Value::IntModel(items) => Box::new(items.into_snapshot().into_iter().map(Value::Int)),
             Value::StringModel(items) => {
                 Box::new(items.into_snapshot().into_iter().map(Value::String))
@@ -3333,6 +3336,7 @@ impl Instance {
                     Value::StringModel(rows) => rows.len(),
                     Value::IntList(rows) => rows.len(),
                     Value::IntModel(rows) => rows.len(),
+                    Value::InstanceTable3D(table) => table.len(),
                     Value::Hit3DList(rows) => rows.len(),
                     Value::PhysicsContact3DList(rows) => rows.len(),
                     Value::PhysicsHit3DList(rows) => rows.len(),
@@ -3436,6 +3440,7 @@ impl Instance {
                         .copied()
                         .map(Value::Date),
                     Value::DateModel(rows) => rows.row_at(index).map(Value::Date),
+                    Value::InstanceTable3D(table) => table.row_at(index).map(Value::Instance3D),
                     Value::Hit3DList(rows) => rows.row_at(index).map(Value::Hit3D),
                     Value::PhysicsContact3DList(rows) => {
                         rows.row_at(index).map(Value::PhysicsContact3D)
@@ -4875,24 +4880,19 @@ impl Instance {
                 && matches!(name, "material" | "material-slots")
                 || matches!(node.kind, ItemKind::Path3D | ItemKind::Decal3D) && name == "material"
             {
-                let Value::Record(record) = value else {
-                    return Err(evaluation("expected Model3D material record"));
-                };
-                let assets = &self.program().scene_assets;
-                let textures = |key: &str| assets.textures.get(key).cloned();
-                let shaders = |key: &str| assets.material_shaders.get(key).cloned();
-                let probes = |key: &str| assets.environments.get(key).cloned();
                 let style = if name == "material" {
-                    Value::SpatialMaterial(
-                        xrack_runtime::scene3d::SceneMaterial::from_record(
-                            &record, &textures, &shaders, &probes,
-                        )
-                        .map(Arc::new),
-                    )
+                    Value::SpatialMaterial(self.program().material_style(&value).map(Arc::new))
                 } else {
+                    let Value::Record(record) = value else {
+                        return Err(evaluation("expected a material slots record"));
+                    };
+                    let assets = &self.program().scene_assets;
                     Value::SpatialMaterialSlots(
                         xrack_runtime::scene3d::SceneMaterialBinding::palette_from_record(
-                            &record, &textures, &shaders, &probes,
+                            &record,
+                            &|key| assets.textures.get(key).cloned(),
+                            &|key| assets.material_shaders.get(key).cloned(),
+                            &|key| assets.environments.get(key).cloned(),
                         )
                         .into(),
                     )
@@ -8294,6 +8294,7 @@ impl ValueType {
                 | (Self::TextureData3D, Value::TextureData3D(_))
                 | (Self::MeshAsset3D, Value::MeshAsset3D(_))
                 | (Self::MeshNode3D, Value::MeshNode3D(_))
+                | (Self::MeshMaterial3D, Value::MeshMaterial3D(_))
                 | (Self::Bounds3D, Value::Bounds3D(_))
                 | (Self::WalkResult3D, Value::WalkResult3D(_))
                 | (Self::PhysicsWorld3D, Value::PhysicsWorld3D(_))
@@ -9287,6 +9288,35 @@ fn geometry_function(
         (QuaternionRotate, [Value::Quaternion3D(rotation), Value::Vector3D(vector)]) => {
             rotation.rotate(*vector).into()
         }
+        (MaterialMapNames3D, [Value::MeshMaterial3D(material)]) => {
+            Value::StringModel(material.map_names())
+        }
+        (MaterialMap3D, [Value::MeshMaterial3D(material), Value::String(role)]) => {
+            material.map(role).into()
+        }
+        (
+            MaterialWithMap3D,
+            [
+                Value::MeshMaterial3D(material),
+                Value::String(role),
+                Value::TextureData2D(map),
+            ],
+        ) => material.with_map(role, map).into(),
+        (MaterialWithoutMap3D, [Value::MeshMaterial3D(material), Value::String(role)]) => {
+            material.without_map(role).into()
+        }
+        (CreateMaterial3D, [properties @ Value::Record(_)]) => {
+            xrack_runtime::MeshMaterial3D::from_style(program.material_style(properties)).into()
+        }
+        (
+            MaterialWithProperties3D,
+            [
+                Value::MeshMaterial3D(material),
+                properties @ Value::Record(_),
+            ],
+        ) => material
+            .with_style(program.material_style(properties))
+            .into(),
         (kind, [asset, args @ ..]) if kind.uses_mesh_asset() => {
             let asset = match asset {
                 Value::String(key) => program.scene_assets.meshes.get(key),
@@ -9314,6 +9344,16 @@ fn geometry_function(
                         asset.node_indices(kind)
                     }),
                 ),
+                (MeshMaterial3D, [Value::String(slot)]) => asset
+                    .map_or_else(xrack_runtime::MeshMaterial3D::default, |asset| {
+                        asset.material(slot, "")
+                    })
+                    .into(),
+                (MeshMaterial3D, [Value::String(slot), Value::String(variant)]) => asset
+                    .map_or_else(xrack_runtime::MeshMaterial3D::default, |asset| {
+                        asset.material(slot, variant)
+                    })
+                    .into(),
                 (MeshMaterialSlots3D, []) => Value::StringModel(
                     asset.map_or_else(xrack_runtime::VecModel::default, |asset| {
                         asset.material_slot_selectors("")
@@ -9334,6 +9374,16 @@ fn geometry_function(
                         asset.animation_clip_selectors()
                     }),
                 ),
+                (MeshTextureSelectors3D, []) => Value::StringModel(
+                    asset.map_or_else(xrack_runtime::VecModel::default, |asset| {
+                        asset.texture_selectors()
+                    }),
+                ),
+                (MeshTexture3D, [Value::String(selector)]) => asset
+                    .map_or_else(xrack_runtime::TextureData2D::default, |asset| {
+                        asset.texture(selector)
+                    })
+                    .into(),
                 (MeshAnimationDuration3D, [Value::String(clip)]) => asset
                     .map_or(0.0, |asset| asset.animation_duration(clip))
                     .into(),
@@ -10490,7 +10540,7 @@ fn geometry_function(
             .unwrap_or(*fallback)
             .into(),
         (
-            MapDirection3D,
+            kind @ (MapDirection3D | MapVector3D),
             [
                 model,
                 Value::String(from),
@@ -10498,10 +10548,33 @@ fn geometry_function(
                 Value::Vector3D(direction),
                 Value::Vector3D(fallback),
             ],
-        ) => query_model(model, false)?
-            .map_direction(from, to, *direction)
-            .unwrap_or(*fallback)
-            .into(),
+        ) => {
+            let model = query_model(model, false)?;
+            let mapped = if kind == MapDirection3D {
+                model.map_direction(from, to, *direction)
+            } else {
+                model.map_vector(from, to, *direction)
+            };
+            mapped.unwrap_or(*fallback).into()
+        }
+        (NodePosition3D, [model, Value::String(node), Value::Point3D(fallback)]) => {
+            query_model(model, false)?
+                .node_position(node)
+                .unwrap_or(*fallback)
+                .into()
+        }
+        (NodeOrientation3D, [model, Value::String(node), Value::Quaternion3D(fallback)]) => {
+            query_model(model, false)?
+                .node_orientation(node)
+                .unwrap_or(*fallback)
+                .into()
+        }
+        (NodeScale3D, [model, Value::String(node), Value::Vector3D(fallback)]) => {
+            query_model(model, false)?
+                .node_scale(node)
+                .unwrap_or(*fallback)
+                .into()
+        }
         (
             PickCamera3D,
             [

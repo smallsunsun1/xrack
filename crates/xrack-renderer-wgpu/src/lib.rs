@@ -1389,11 +1389,9 @@ impl Renderer {
             self.canvas_frame_scale = frame.scale;
         }
         self.sync_scene_producers(scene);
-        if self.scene3d.animated_capture_history() {
-            self.retained_layers.invalidate_layers_where(
-                &mut self.canvas,
-                scene3d::contains_animated_capture_history,
-            );
+        if self.scene3d.animated_effects() {
+            self.retained_layers
+                .invalidate_layers_where(&mut self.canvas, scene3d::contains_animated_effects);
         }
         let extension_redraws = &self.scene3d.extension_redraws;
         if extension_redraws.active() {
@@ -1426,7 +1424,7 @@ impl Renderer {
         self.viewport_textures.finish_canvas_frame(&mut self.canvas);
         self.scene3d.finish_frame(result.is_ok());
         self.needs_redraw |= result.is_ok()
-            && (self.scene3d.animated_capture_history() || self.scene3d.extension_redraws.active());
+            && (self.scene3d.animated_effects() || self.scene3d.extension_redraws.active());
         let resources = result
             .as_ref()
             .ok()
@@ -1546,7 +1544,8 @@ impl Renderer {
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-        self.scene3d.begin_frame(scene, gpu_supported);
+        self.scene3d
+            .begin_frame(scene, gpu_supported, self.clock.elapsed());
         self.needs_redraw = false;
         self.poll_viewport_gpu_timing();
         self.viewport_gpu_timing

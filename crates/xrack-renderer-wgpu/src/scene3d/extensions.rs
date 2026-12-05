@@ -18,7 +18,7 @@ pub use xrack_runtime::scene3d::CaptureMaterial as SceneExtensionMaterial;
 
 use super::{
     capture_region::CaptureRegion,
-    color_capture::{CaptureViews, CapturedTexture},
+    color_capture::{CaptureViews, CapturedTexture, capture_view},
     composite_input::CompositeInput,
     effect_history::Owner,
     item_textures::is_published_attachment,
@@ -237,13 +237,16 @@ impl SceneExtensionPrepare<'_> {
                 return Err("scene extension replacement uses the prepared vertex path".into());
             }
             for read in shader.capture_sources(xrack_runtime::material_shader::MAX_TEXTURES) {
-                let declared = self.frame.inputs.iter().any(|(_, input)| input == read);
-                if !declared
-                    || !self
-                        .frame
-                        .captures
-                        .is_some_and(|captures| captures.contains_key(read))
-                {
+                let available = self
+                    .frame
+                    .captures
+                    .and_then(|captures| capture_view(captures, read));
+                if !available.is_some_and(|(_, attachment)| {
+                    self.frame
+                        .inputs
+                        .iter()
+                        .any(|(_, input)| input.name == read.name && input.attachment == attachment)
+                }) {
                     return Err(format!(
                         "scene extension replacement capture {:?} is unavailable",
                         read.name

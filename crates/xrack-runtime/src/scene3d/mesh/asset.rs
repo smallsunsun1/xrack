@@ -76,11 +76,33 @@ impl MeshAsset3D {
             .map_or_else(Vec::new, |asset| asset.mesh_nodes(kind))
     }
 
+    pub fn texture_selectors(&self) -> crate::VecModel<String> {
+        self.asset
+            .as_ref()
+            .map_or_else(crate::VecModel::default, MeshAsset::texture_selectors)
+    }
+
+    pub fn texture(&self, selector: &str) -> super::texture_data::TextureData2D {
+        self.asset
+            .as_ref()
+            .map_or_else(super::texture_data::TextureData2D::default, |asset| {
+                asset.texture(selector)
+            })
+    }
+
     pub fn material_slot_selectors(&self, variant: &str) -> crate::VecModel<String> {
         self.asset
             .as_ref()
             .map_or_else(crate::VecModel::default, |asset| {
                 asset.material_slot_selectors(variant)
+            })
+    }
+
+    pub fn material(&self, slot: &str, variant: &str) -> crate::MeshMaterial3D {
+        self.asset
+            .as_ref()
+            .map_or_else(crate::MeshMaterial3D::default, |asset| {
+                asset.material(slot, variant)
             })
     }
 

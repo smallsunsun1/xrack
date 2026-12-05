@@ -17,7 +17,11 @@ use xrack_runtime::ItemKind;
 use xrack_layout::{Interaction, LayoutNode, Target};
 use xrack_runtime::{
     CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, Node, SceneFeature, SharedNodeIdentity, Value,
-    scene_effect::{CaptureAttachment, CaptureRead, CaptureRenderables},
+    material_shader::{capture_augment_has_output, is_capture_output_identifier},
+    scene_effect::{
+        CaptureAttachment, CaptureOutput as OutputSelector, CaptureRead, CaptureRenderables,
+        CaptureRequest, Captures,
+    },
     scene3d::{Mesh3D, MeshData, MeshMaterial},
 };
 
@@ -145,6 +149,29 @@ fn model_mesh_data(node: &Node) -> impl Iterator<Item = &MeshData> {
 
 pub(super) fn model_item_sources(node: &Node) -> impl Iterator<Item = &str> {
     model_mesh_data(node).flat_map(|mesh| mesh.item_sources().iter().map(String::as_str))
+}
+
+fn model_capture_requests(node: &Node) -> impl Iterator<Item = &CaptureRequest> {
+    model_mesh_data(node).flat_map(|mesh| mesh.capture_sources())
+}
+
+fn effect_capture_requests(node: &Node) -> impl Iterator<Item = &CaptureRequest> {
+    let effects = match node.properties.get("scene-effects") {
+        Some(Value::SceneEffects(effects)) => Some(effects),
+        _ => None,
+    };
+    effects
+        .into_iter()
+        .flat_map(|effects| effects.capture_sources())
+}
+
+pub(super) fn viewport_capture_requests(node: &Node) -> impl Iterator<Item = &CaptureRequest> {
+    effect_capture_requests(node).chain(
+        (!node.scene_internal_passes_disabled())
+            .then(|| model_capture_requests(node))
+            .into_iter()
+            .flatten(),
+    )
 }
 
 pub(super) fn material_item_sources(material: &MeshMaterial) -> impl Iterator<Item = &str> {
@@ -548,6 +575,12 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
     if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
         references.sampled(effects.item_sources());
     }
+    for read in effect_capture_requests(node) {
+        references.capture_request(read, false);
+    }
+    for read in model_capture_requests(node) {
+        references.capture_request(read, true);
+    }
     let mut roots = Vec::new();
     if !node.scene_internal_passes_disabled() {
         extension_item_dependencies(
@@ -565,7 +598,7 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
                     || capture
                         .subpasses
                         .iter()
-                        .any(|pass| pass.override_material.is_some())
+                        .any(|pass| pass.material_override(None).is_some())
                     || capture
                         .inputs
                         .iter()
@@ -573,21 +606,30 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
             })
             || captures
                 .values()
-                .filter_map(|capture| capture.augment.as_ref())
+                .flat_map(|capture| {
+                    active_capture_augments(capture, true)
+                        .chain(active_capture_augments(capture, false))
+                })
                 .any(|augment| {
-                    augment
-                        .item_sources(augment.textures.len())
-                        .next()
-                        .is_some()
+                    augment.item_sources(augment_slots).next().is_some()
+                        || augment
+                            .capture_sources(augment_slots)
+                            .any(is_published_request)
                 })
         {
             roots.extend(super::composite_input::capture_reads(node).iter().cloned());
             if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
-                roots.extend(effects.capture_sources().cloned());
+                roots.extend(
+                    effects
+                        .capture_sources()
+                        .filter_map(|read| read.resolve_sampled(captures)),
+                );
             }
-            roots.extend(
-                model_mesh_data(node).flat_map(|mesh| mesh.capture_sources().iter().cloned()),
-            );
+            roots.extend(model_mesh_data(node).flat_map(|mesh| {
+                mesh.capture_sources()
+                    .iter()
+                    .filter_map(|read| read.resolve_sampled(captures))
+            }));
             if has_particle_instances(node) {
                 // Instance streams resolve their material meshes when sampled.
                 roots.extend(captures.keys().map(|name| CaptureRead {
@@ -641,6 +683,22 @@ impl<'a> TextureReferences<'a> {
                 self.sampled_captures.insert(name);
             }
         }
+    }
+
+    fn capture_request(&mut self, request: &'a CaptureRequest, filtered: bool) -> bool {
+        if !is_published_request(request) {
+            return false;
+        }
+        let name = request.name.as_ref();
+        if filtered {
+            self.sampled([name]);
+        } else {
+            self.names.insert(name);
+        }
+        if request.output == OutputSelector::Builtin(CaptureAttachment::Stencil) {
+            self.stencil_inputs.insert(name);
+        }
+        true
     }
 
     fn extend(&mut self, other: Self) {
@@ -774,38 +832,57 @@ struct OutputRequests<'a> {
     dependencies: BTreeSet<&'a str>,
 }
 
-fn capture_reference(reference: &str) -> Option<(&str, CaptureRead)> {
-    let (source, capture, attachment) = capture_parts(reference)?;
+fn capture_reference(reference: &str) -> Option<(&str, CaptureRequest)> {
+    let (source, capture, label) = capture_parts(reference)?;
+    let output = match published_builtin(label) {
+        Some(attachment) => OutputSelector::Builtin(attachment),
+        None if is_capture_output_identifier(label) => OutputSelector::Named(label.into()),
+        None => return None,
+    };
     Some((
         source,
-        CaptureRead {
+        CaptureRequest {
             name: Arc::from(capture),
-            attachment,
+            output,
         },
     ))
 }
 
-fn capture_parts(reference: &str) -> Option<(&str, &str, CaptureAttachment)> {
+fn capture_parts(reference: &str) -> Option<(&str, &str, &str)> {
     let (path, attachment) = reference
         .strip_prefix(CAPTURE_TEXTURE_PREFIX)?
         .rsplit_once('/')?;
     let (source, capture) = path.rsplit_once('/')?;
-    if source.is_empty() || capture.is_empty() {
+    if source.is_empty() || capture.is_empty() || attachment.is_empty() {
         return None;
     }
-    Some((
-        source,
-        capture,
-        if attachment == "stencil" {
-            CaptureAttachment::Stencil
-        } else {
-            CaptureAttachment::from_texture_name(attachment)?
-        },
-    ))
+    Some((source, capture, attachment))
+}
+
+fn published_builtin(label: &str) -> Option<CaptureAttachment> {
+    if label == "stencil" {
+        Some(CaptureAttachment::Stencil)
+    } else {
+        CaptureAttachment::from_texture_name(label)
+    }
 }
 
 pub(super) fn is_published_attachment(name: &str, attachment: CaptureAttachment) -> bool {
-    capture_parts(name).is_some_and(|(_, _, actual)| actual == attachment)
+    capture_parts(name).is_some_and(|(_, _, label)| match published_builtin(label) {
+        Some(builtin) => builtin == attachment,
+        None => is_capture_output_identifier(label),
+    })
+}
+
+pub(super) fn is_published_request(read: &CaptureRequest) -> bool {
+    capture_parts(&read.name).is_some_and(|(_, _, label)| match &read.output {
+        OutputSelector::Builtin(attachment) => published_builtin(label) == Some(*attachment),
+        OutputSelector::Named(name) => {
+            name.as_ref() == label
+                && published_builtin(label).is_none()
+                && is_capture_output_identifier(label)
+        }
+    })
 }
 
 pub(super) fn published_capture<'a>(
@@ -815,8 +892,32 @@ pub(super) fn published_capture<'a>(
     if !is_published_attachment(&read.name, read.attachment) {
         return None;
     }
+    let (_, _, label) = capture_parts(&read.name)?;
     let (attachment, capture) = items.get(read.name.as_ref())?.capture.as_ref()?;
-    (*attachment == read.attachment).then_some(capture)
+    (*attachment == read.attachment
+        && (published_builtin(label).is_some() || capture.output_name.as_deref() == Some(label)))
+    .then_some(capture)
+}
+
+pub(super) fn published_capture_request<'a>(
+    items: &'a ItemTextureViews,
+    request: &CaptureRequest,
+) -> Option<(CaptureRead, &'a CapturedTexture)> {
+    if !is_published_request(request) {
+        return None;
+    }
+    let attachment = items.get(request.name.as_ref())?.capture.as_ref()?.0;
+    if attachment == CaptureAttachment::Stencil
+        && matches!(request.output, OutputSelector::Named(_))
+    {
+        return None;
+    }
+    let read = CaptureRead {
+        name: request.name.clone(),
+        attachment,
+    };
+    let view = published_capture(items, &read)?;
+    Some((read, view))
 }
 
 fn extension_item_dependencies(
@@ -853,7 +954,13 @@ fn capture_item_dependencies<'a>(
         if read.attachment == CaptureAttachment::Color {
             if let Some(effects) = &capture.effects {
                 references.sampled(effects.item_sources());
-                pending.extend(effects.capture_sources().cloned());
+                add_capture_dependencies(
+                    &mut references,
+                    &mut pending,
+                    captures,
+                    effects.capture_sources(),
+                    false,
+                );
             }
             extension_item_dependencies(&capture.render_extensions, &mut references, &mut pending);
         }
@@ -863,34 +970,93 @@ fn capture_item_dependencies<'a>(
                 if input.attachment == CaptureAttachment::Stencil {
                     references.stencil_inputs.insert(input.name.as_ref());
                 }
-            } else {
-                pending.push(input.clone());
+            } else if let Some(input) = input.resolve_input(captures) {
+                pending.push(input);
             }
         }
         for style in capture.override_material.iter().chain(
             capture
                 .subpasses
                 .iter()
-                .filter_map(|pass| pass.override_material.as_ref()),
+                .filter_map(|pass| pass.material_override(None)),
         ) {
             let material = style.material();
             references.sampled(material_item_sources(material));
             if let Some(shader) = &material.shader {
-                pending.extend(
-                    shader
-                        .capture_sources(xrack_runtime::material_shader::MAX_TEXTURES)
-                        .cloned(),
+                add_capture_dependencies(
+                    &mut references,
+                    &mut pending,
+                    captures,
+                    shader.capture_sources(xrack_runtime::material_shader::MAX_TEXTURES),
+                    true,
                 );
             }
         }
-        if read.attachment.material_data_slot().is_some()
-            && let Some(augment) = &capture.augment
+        if read.attachment == CaptureAttachment::Color
+            || read.attachment.material_data_slot().is_some()
         {
-            references.sampled(augment.item_sources(augment_slots));
-            pending.extend(augment.capture_sources(augment_slots).cloned());
+            for augment in
+                active_capture_augments(capture, read.attachment == CaptureAttachment::Color)
+            {
+                references.sampled(augment.item_sources(augment_slots));
+                add_capture_dependencies(
+                    &mut references,
+                    &mut pending,
+                    captures,
+                    augment.capture_sources(augment_slots),
+                    true,
+                );
+            }
         }
     }
     references
+}
+
+fn add_capture_dependencies<'a>(
+    references: &mut TextureReferences<'a>,
+    pending: &mut Vec<CaptureRead>,
+    captures: &Captures,
+    requests: impl Iterator<Item = &'a CaptureRequest>,
+    filtered: bool,
+) {
+    for request in requests {
+        if !references.capture_request(request, filtered)
+            && let Some(read) = request.resolve_sampled(captures)
+        {
+            pending.push(read);
+        }
+    }
+}
+
+fn active_capture_augments(
+    capture: &xrack_runtime::scene_effect::Capture,
+    color: bool,
+) -> impl Iterator<Item = &xrack_runtime::scene_effect::CaptureAugment> {
+    let stages = capture.subpasses.iter().filter(move |pass| {
+        if color {
+            pass.renderables != CaptureRenderables::None
+        } else {
+            pass.writes_geometry()
+        }
+    });
+    let base_draws = if color {
+        capture.renderables != CaptureRenderables::None
+    } else {
+        capture.renderables.includes(false)
+            && (capture.subpasses.is_empty() || capture.pipeline_state.depth_write != Some(false))
+    };
+    let parent = capture.augment.as_ref().filter(|_| {
+        base_draws
+            || !capture.render_extensions.is_empty()
+            || stages.clone().any(|pass| pass.inherits_augment())
+    });
+    let primary = capture.color_attachments.name(CaptureAttachment::Color);
+    stages
+        .filter_map(|pass| pass.local_augment())
+        .chain(parent)
+        .filter(move |augment| {
+            !color || primary.is_some_and(|name| capture_augment_has_output(&augment.source, name))
+        })
 }
 
 fn prepare_order<'a>(
@@ -907,22 +1073,34 @@ fn prepare_order<'a>(
         }
         let (name, capture) = if sources.contains_key(reference) {
             (reference, None)
-        } else if let Some((name, read)) = capture_reference(reference) {
-            if read.attachment == CaptureAttachment::Stencil
-                && !wanted.stencil_inputs.contains(reference)
-            {
-                continue;
-            }
-            (name, Some(read))
+        } else if let Some((name, request)) = capture_reference(reference) {
+            (name, Some(request))
         } else {
             continue;
         };
         let Some(source) = sources.get(name).and_then(Option::as_ref) else {
             continue;
         };
-        if capture.is_some() && source.node.kind != ItemKind::SceneView3D {
-            continue;
-        }
+        let capture = if let Some(request) = capture {
+            if source.node.kind != ItemKind::SceneView3D {
+                continue;
+            }
+            let Some(Value::SceneCaptures(captures)) = source.node.properties.get("scene-captures")
+            else {
+                continue;
+            };
+            let Some(read) = request.resolve(captures) else {
+                continue;
+            };
+            if read.attachment == CaptureAttachment::Stencil
+                && !wanted.stencil_inputs.contains(reference)
+            {
+                continue;
+            }
+            Some(read)
+        } else {
+            None
+        };
         producers.insert(reference, name);
         let request = requests.entry(name).or_insert_with(|| {
             let dependencies = source_references(source.node, source.layout, augment_slots);
@@ -1336,7 +1514,7 @@ impl Renderer {
                 {
                     let previous = previous_captures.remove(reference);
                     let had_previous = previous.is_some();
-                    let prepared = published.remove(&read).and_then(|raw| {
+                    let prepared = published.get(&read).cloned().and_then(|raw| {
                         outputs::PublishedCapture::prepare(
                             self,
                             raw,

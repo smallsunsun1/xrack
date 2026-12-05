@@ -6,22 +6,25 @@ use std::{
 use xrack_runtime::scene_effect::ShaderTextureKinds;
 
 use xrack_runtime::{
-    Node, Value,
+    Color, Node, RecordValue, Value,
     scene_effect::{
         BufferSampling, BufferSource, CAPTURE_CAMERA_BINDING, CaptureAttachment, Chain, DepthInput,
-        Input, MAX_BUFFERS, OutputFormat, SURFACE_BINDING, SURFACE_CAMERA_BINDING, buffer_bindings,
-        needs_capture_position, needs_surface, shader, source_is_valid,
+        EFFECT_CAMERA_BINDING, EFFECT_UNIFORMS_BINDING, Input, MAX_BUFFERS, OutputFormat,
+        SURFACE_BINDING, SURFACE_CAMERA_BINDING, buffer_bindings, effect_uniform_fields,
+        has_effect_vertex, needs_capture_position, needs_effect_camera, needs_effect_clock,
+        needs_surface, shader, source_is_valid,
     },
-    scene3d::{SceneCamera, TextureFilter},
+    scene3d::{SceneCamera, TextureFilter, linear_color},
+    shader_uniforms::{ShaderUniformField, pack_uniforms},
 };
 
 use crate::GpuPaintContext;
 
 use super::{
     Attachment, DEPTH_FORMAT, HDR_FORMAT, append_floats, attachment_view, buffer,
-    color_capture::{CaptureProjection, CaptureViews, SharedProjectionBuffers},
+    color_capture::{CaptureProjection, CaptureViews, SharedProjectionBuffers, capture_view},
     depth_of_field::FocusDepth,
-    effect_history::{History, Owner},
+    effect_history::{EffectClock, EffectClocks, History, Owner},
     item_textures::{ItemTextureView, sampled_item},
     material::{SharedImages, address, filter},
     postprocess::DisplayLeases,
@@ -35,6 +38,7 @@ struct EffectSettings<'a> {
     surface: bool,
     scale: f64,
     parameters: [f32; 3],
+    uniforms: Option<&'a RecordValue>,
     format: OutputFormat,
 }
 
@@ -52,6 +56,10 @@ impl<'a> EffectSettings<'a> {
             surface: needs_surface(source),
             scale: 1.0,
             parameters: [0.0; 3],
+            uniforms: match node.properties.get("scene-effect-uniforms") {
+                Some(Value::Record(values)) => Some(values),
+                _ => None,
+            },
             format: OutputFormat::default(),
         })
     }
@@ -93,6 +101,10 @@ impl<'a> EffectList<'a> {
         self.passes().any(|pass| pass.surface)
     }
 
+    fn uses_clock(&self) -> bool {
+        self.passes().any(|pass| needs_effect_clock(pass.source))
+    }
+
     fn passes(&self) -> impl Iterator<Item = EffectSettings<'a>> {
         self.single.into_iter().chain(
             self.chain
@@ -105,6 +117,7 @@ impl<'a> EffectList<'a> {
                     surface: needs_surface(&pass.source),
                     scale: pass.scale,
                     parameters: pass.parameters,
+                    uniforms: pass.uniforms.as_ref(),
                     format: pass.format,
                 }),
         )
@@ -212,6 +225,10 @@ pub(crate) fn has_history(node: &Node) -> bool {
         if !chain.history_writers().is_empty())
 }
 
+pub(crate) fn uses_clock(node: &Node) -> bool {
+    EffectList::from_node(node).uses_clock()
+}
+
 #[derive(Default)]
 pub(super) struct EffectStats {
     pub passes: u64,
@@ -229,6 +246,7 @@ pub(super) struct Effects {
     outputs: VecDeque<Attachment>,
     samplers: HashMap<BufferSampling, wgpu::Sampler>,
     pub history: History,
+    pub clocks: EffectClocks,
     pub images: SharedImages,
     pub projections: SharedProjectionBuffers,
     surface: Option<Attachment>,
@@ -255,6 +273,8 @@ struct Pipeline {
 struct Program {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    vertex_count: u32,
+    uniforms: Vec<ShaderUniformField>,
 }
 
 struct PassInputs<'a> {
@@ -264,6 +284,8 @@ struct PassInputs<'a> {
     buffers: &'a [BufferTexture<'a>],
     retained: &'a BTreeMap<usize, (usize, Attachment)>,
     destination: Option<Attachment>,
+    camera: Option<&'a wgpu::Buffer>,
+    clock: EffectClock,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -326,7 +348,11 @@ impl Effects {
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
         original: &wgpu::TextureView,
-        geometry: (Option<&FocusDepth>, Option<&EffectSurface>),
+        (depth, surface, camera): (
+            Option<&FocusDepth>,
+            Option<&EffectSurface>,
+            Option<SceneCamera>,
+        ),
         chain: &EffectList<'_>,
         owner: Option<Owner<'_>>,
         (queue, items, captures): (
@@ -341,6 +367,14 @@ impl Effects {
         if chain.is_empty() {
             return (last, stats);
         }
+        let camera = chain
+            .passes()
+            .any(|pass| needs_effect_camera(pass.source))
+            .then(|| effect_camera_buffer(ctx.device, camera));
+        let clock = owner
+            .filter(|_| chain.uses_clock())
+            .map(|owner| (owner, self.clocks.sample(owner)));
+        let mut advanced_clock = false;
         let mut history = owner
             .zip(chain.chain)
             .and_then(|(owner, chain)| self.history.prepare(owner, ctx.size, chain, self.formats));
@@ -415,18 +449,23 @@ impl Effects {
                             encoding = BufferEncoding::Straight;
                             view.map(Cow::Owned)
                         }
-                        Some(BufferSource::Capture(read)) => {
-                            if read.attachment != CaptureAttachment::Color {
-                                encoding = BufferEncoding::Straight;
-                            }
-                            nearest = read.attachment == CaptureAttachment::Depth;
-                            captures
-                                .and_then(|captures| captures.get(read))
-                                .map(|capture| {
-                                    projection = capture.projection.as_deref();
-                                    Cow::Borrowed(&capture.view)
-                                })
-                        }
+                        Some(BufferSource::Capture(read)) => captures
+                            .and_then(|captures| capture_view(captures, read))
+                            .map(|(capture, attachment)| {
+                                if attachment != CaptureAttachment::Color {
+                                    encoding = BufferEncoding::Straight;
+                                }
+                                nearest = attachment == CaptureAttachment::Depth
+                                    || !capture
+                                        .view
+                                        .texture()
+                                        .format()
+                                        .guaranteed_format_features(ctx.device.features())
+                                        .flags
+                                        .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+                                projection = capture.projection.as_deref();
+                                Cow::Borrowed(&capture.view)
+                            }),
                         Some(BufferSource::Item(name)) => sampled_item(items, name).map(|item| {
                             if let Some((attachment, capture)) = &item.capture
                                 && *attachment != CaptureAttachment::Color
@@ -489,12 +528,16 @@ impl Effects {
                 buffers: &buffers[..count],
                 retained: &retained,
                 destination,
+                clock: clock.map_or(EffectClock::default(), |(_, sample)| sample.clock),
+                camera: camera
+                    .as_ref()
+                    .filter(|_| needs_effect_camera(settings.source)),
             };
             target_capacity = target_capacity.max(retained.len() + 2);
             let rendered = self.render_pass(
                 ctx,
                 inputs,
-                geometry,
+                (depth, surface),
                 settings,
                 pipeline_capacity,
                 &mut stats,
@@ -502,6 +545,7 @@ impl Effects {
             );
             retained.retain(|_, (last_read, _)| *last_read > index);
             if let Some(rendered) = rendered {
+                advanced_clock |= needs_effect_clock(settings.source);
                 if save_history && let Some(history) = &mut history {
                     history.written(index, &rendered);
                 }
@@ -522,6 +566,9 @@ impl Effects {
         }
         if let Some(history) = history {
             self.history.record(history);
+        }
+        if let Some((owner, sample)) = clock.filter(|_| advanced_clock) {
+            self.clocks.record(owner, sample);
         }
         self.outputs.truncate(target_capacity);
         (last, stats)
@@ -669,7 +716,7 @@ impl Effects {
             });
         bytes.extend_from_slice(&mask.to_ne_bytes());
         let [x, y, z] = settings.parameters;
-        append_floats(&mut bytes, [x, y, z, 0.0]);
+        append_floats(&mut bytes, [x, y, z, inputs.clock.elapsed.as_secs_f32()]);
         let encoding = inputs
             .buffers
             .iter()
@@ -686,7 +733,8 @@ impl Effects {
                 bits | (buffer.sampling.anisotropy_bits() << (4 * index))
             });
         bytes.extend_from_slice(&anisotropy.to_ne_bytes());
-        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&inputs.clock.frame.to_ne_bytes());
+        append_floats(&mut bytes, [inputs.clock.delta.as_secs_f32()]);
         let uniform = buffer(
             ctx.device,
             "XRack scene effect frame",
@@ -728,6 +776,38 @@ impl Effects {
                     resource: surface.inverse.as_entire_binding(),
                 },
             ]);
+        }
+        if let Some(camera) = inputs.camera {
+            entries.push(wgpu::BindGroupEntry {
+                binding: EFFECT_CAMERA_BINDING,
+                resource: camera.as_entire_binding(),
+            });
+        }
+        let named_uniforms = if program.uniforms.is_empty() {
+            None
+        } else {
+            let words = pack_uniforms(
+                &program.uniforms, settings.uniforms, effect_linear_rgba, true,
+            )
+            .map_err(|error| tracing::warn!(%error, "XRack disabled a scene effect with invalid uniforms"))
+            .ok()?;
+            let bytes: Vec<_> = words
+                .into_iter()
+                .flatten()
+                .flat_map(u32::to_ne_bytes)
+                .collect();
+            Some(buffer(
+                ctx.device,
+                "XRack scene effect named uniforms",
+                &bytes,
+                wgpu::BufferUsages::UNIFORM,
+            ))
+        };
+        if let Some(named_uniforms) = &named_uniforms {
+            entries.push(wgpu::BindGroupEntry {
+                binding: EFFECT_UNIFORMS_BINDING,
+                resource: named_uniforms.as_entire_binding(),
+            });
         }
         let projections =
             (nearest_buffers != 0 && needs_capture_position(settings.source)).then(|| {
@@ -788,7 +868,7 @@ impl Effects {
         );
         pass.set_pipeline(&program.pipeline);
         pass.set_bind_group(0, &bindings, &[]);
-        pass.draw(0..3, 0..1);
+        pass.draw(0..program.vertex_count, 0..1);
         drop(pass);
         stats.passes += 1;
         stats.pixels += size.into_iter().map(u64::from).product::<u64>();
@@ -802,6 +882,37 @@ impl Effects {
     }
 }
 
+fn effect_camera_buffer(device: &wgpu::Device, camera: Option<SceneCamera>) -> wgpu::Buffer {
+    let matrices = camera.and_then(|camera| camera.effect_matrix_rows());
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let mut bytes = Vec::with_capacity(208);
+    for rows in matrices.unwrap_or([identity; 3]) {
+        for column in 0..4 {
+            append_floats(&mut bytes, rows.map(|row| row[column]));
+        }
+    }
+    append_floats(
+        &mut bytes,
+        [u8::from(matrices.is_some()) as f32, 0.0, 0.0, 0.0],
+    );
+    buffer(
+        device,
+        "XRack scene effect camera",
+        &bytes,
+        wgpu::BufferUsages::UNIFORM,
+    )
+}
+
+fn effect_linear_rgba(color: Color) -> [f32; 4] {
+    let [r, g, b] = linear_color(color);
+    [r, g, b, f32::from(color.0 as u8) / 255.0]
+}
+
 impl Program {
     fn new(
         device: &wgpu::Device,
@@ -811,9 +922,16 @@ impl Program {
         (nearest_buffers, kinds): (u8, ShaderTextureKinds),
         format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
+        let uniforms = effect_uniform_fields(source);
+        let custom_vertex = has_effect_vertex(source);
+        let visibility = if custom_vertex {
+            wgpu::ShaderStages::VERTEX_FRAGMENT
+        } else {
+            wgpu::ShaderStages::FRAGMENT
+        };
         let binding = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty,
             count: None,
         };
@@ -879,6 +997,26 @@ impl Program {
                 },
             ));
         }
+        if needs_effect_camera(source) {
+            entries.push(binding(
+                EFFECT_CAMERA_BINDING,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ));
+        }
+        if !uniforms.is_empty() {
+            entries.push(binding(
+                EFFECT_UNIFORMS_BINDING,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ));
+        }
         entries.extend((0..buffers).flat_map(|index| {
             let (view, sampler) = buffer_bindings(index);
             [
@@ -919,13 +1057,21 @@ impl Program {
                 kinds,
             ))),
         });
+        let vertex_constants = [("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth))];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label,
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &wgsl,
                 entry_point: Some("xr_effect_vertex"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if custom_vertex {
+                        &vertex_constants
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
@@ -944,7 +1090,14 @@ impl Program {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: Default::default(),
+            primitive: wgpu::PrimitiveState {
+                topology: if custom_vertex {
+                    wgpu::PrimitiveTopology::TriangleStrip
+                } else {
+                    wgpu::PrimitiveTopology::TriangleList
+                },
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
@@ -953,6 +1106,11 @@ impl Program {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        Ok(Self { layout, pipeline })
+        Ok(Self {
+            layout,
+            pipeline,
+            vertex_count: if custom_vertex { 4 } else { 3 },
+            uniforms,
+        })
     }
 }

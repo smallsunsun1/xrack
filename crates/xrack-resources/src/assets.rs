@@ -272,7 +272,7 @@ pub fn resolve_assets(
                         let asset = if extension.is_some_and(|ext| {
                             ext.eq_ignore_ascii_case("ktx") || ext.eq_ignore_ascii_case("ktx2")
                         }) {
-                            match crate::environment::decode_ktx2_image(&bytes)
+                            match crate::environment::decode_ktx_image(&bytes)
                                 .map_err(error_at_texture)?
                             {
                                 Some(image) if mipmaps == TextureMipmaps::Authored => {
@@ -421,6 +421,135 @@ pub fn resolve_assets(
     Ok(assets)
 }
 
+#[derive(serde::Deserialize)]
+struct ShaderRecordField {
+    name: String,
+    ty: String,
+}
+
+fn shader_record_fields(
+    declarations: &BTreeMap<&str, &str>,
+    record: &str,
+) -> Result<Vec<ShaderRecordField>, String> {
+    declarations
+        .get(record)
+        .map_or(Ok(Vec::new()), |declaration| {
+            serde_json::from_str(declaration)
+                .map_err(|error| format!("invalid shader uniform record {record}: {error}"))
+        })
+}
+
+struct EffectBindingCheck<'a, 'm> {
+    records: &'a BTreeMap<&'m str, &'m str>,
+    initial: BTreeMap<&'m str, OperationRef<'m>>,
+    kinds: &'a BTreeMap<String, EffectKind>,
+    filename: &'a str,
+}
+
+impl<'m> EffectBindingCheck<'_, 'm> {
+    fn operand(&self, op: OperationRef<'m>, index: usize) -> Option<OperationRef<'m>> {
+        let value = op.operand(index)?.defining_operation()?;
+        if value.name() == "xr.read" && value.attribute("owner").unwrap_or("root") == "root" {
+            self.initial
+                .get(value.attribute("value")?)
+                .copied()
+                .or(Some(value))
+        } else {
+            Some(value)
+        }
+    }
+
+    fn record_field(
+        &self,
+        item: OperationRef<'m>,
+        field: &str,
+    ) -> Result<Option<OperationRef<'m>>, String> {
+        if item.name() != "xr.make_record" {
+            return Ok(None);
+        }
+        let xrack_syntax::ast::Type::Record(name) =
+            item.result(0).ok_or("missing effect record")?.xr_type()?
+        else {
+            return Ok(None);
+        };
+        let fields = shader_record_fields(self.records, &name)?;
+        Ok(fields
+            .iter()
+            .position(|entry| entry.name == field)
+            .and_then(|index| self.operand(item, index)))
+    }
+
+    fn shader(
+        &self,
+        property: &str,
+        shader: OperationRef<'m>,
+        uniforms: Option<OperationRef<'m>>,
+        fragment: bool,
+    ) -> Result<(), String> {
+        if shader.name() != "xr.shader_url" {
+            return Ok(());
+        }
+        let url = shader.attr("value")?;
+        let Some(kind) = self.kinds.get(url) else {
+            return Ok(());
+        };
+        let fields = match (kind, fragment) {
+            (EffectKind::Fragment2D(fields), true) | (EffectKind::Scene(fields), false) => fields,
+            (_, _) => {
+                let entry_point = if fragment { "shade" } else { "scene_effect" };
+                let source = shader.source_file().unwrap_or(self.filename);
+                let span = shader.span();
+                return Err(format!(
+                    "{source}:{}:{}: {property} shader {url:?} requires {entry_point}",
+                    span.line, span.column,
+                ));
+            }
+        };
+        let Some(uniforms) = uniforms else {
+            return Ok(());
+        };
+        let Some(value) = uniforms.result(0) else {
+            return Ok(());
+        };
+        let xrack_syntax::ast::Type::Record(name) = value.xr_type()? else {
+            return Ok(());
+        };
+        for field in shader_record_fields(self.records, &name)? {
+            if let Some(message) = fields
+                .iter()
+                .find_map(|expected| expected.type_mismatch(&field.name, &field.ty))
+            {
+                let source = uniforms.source_file().unwrap_or(self.filename);
+                let span = uniforms.span();
+                let dimension = if fragment { "2D" } else { "3D" };
+                return Err(format!(
+                    "{source}:{}:{}: {dimension} {message}",
+                    span.line, span.column
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn passes(&self, model: OperationRef<'m>) -> Result<(), String> {
+        if model.name() == "xr.record_array" {
+            for index in 0..model.operand_count() {
+                if let Some(pass) = self.operand(model, index)
+                    && let Some(shader) = self.record_field(pass, "shader")?
+                {
+                    self.shader(
+                        "scene-effects",
+                        shader,
+                        self.record_field(pass, "uniforms")?,
+                        false,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn validate_effect_bindings(
     module: &Module,
     kinds: &BTreeMap<String, EffectKind>,
@@ -438,9 +567,8 @@ fn validate_effect_bindings(
         })
         .collect();
     for component in module.operations() {
-        // Colon initialization is lowered to an anonymous once property and
-        // a read of that value in the item's binding.
-        let initial_shaders: BTreeMap<_, _> = component
+        // Colon initialization is lowered to an anonymous once property.
+        let initial = component
             .children()
             .filter_map(|property| {
                 let name = property.attribute("name")?;
@@ -450,82 +578,47 @@ fn validate_effect_bindings(
                 {
                     return None;
                 }
-                let value = property.operand(0)?.defining_operation()?;
-                if value.name() != "xr.shader_url" {
-                    return None;
-                }
-                Some((name, value.attribute("value")?))
+                Some((name, property.operand(0)?.defining_operation()?))
             })
             .collect();
+        let check = EffectBindingCheck {
+            records: &records,
+            initial,
+            kinds,
+            filename,
+        };
         walk(component, &mut |element| {
             if element.name() != "xr.element" {
                 return Ok(());
             }
             let binding = |name| {
-                element
+                let binding = element
                     .children()
-                    .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+                    .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))?;
+                check.operand(binding, 0)
             };
-            let (shader, fragment, entry_point) = if let Some(shader) = binding("fragment-shader") {
-                (shader, true, "shade")
-            } else if let Some(shader) = binding("scene-effect") {
-                (shader, false, "scene_effect")
-            } else {
-                return Ok(());
-            };
-            let Some(value) = shader
-                .operand(0)
-                .and_then(|value| value.defining_operation())
-            else {
-                return Ok(());
-            };
-            let url = match value.name() {
-                "xr.shader_url" => value.attribute("value"),
-                "xr.read" if value.attribute("owner").unwrap_or("root") == "root" => value
-                    .attribute("value")
-                    .and_then(|name| initial_shaders.get(name).copied()),
-                _ => None,
-            };
-            let Some((url, kind)) = url.and_then(|url| kinds.get(url).map(|kind| (url, kind)))
-            else {
-                return Ok(());
-            };
-            if matches!(kind, EffectKind::Fragment2D(_)) != fragment {
-                let source = shader.source_file().unwrap_or(filename);
-                let span = shader.span();
-                let property = shader.attr("name")?;
-                return Err(format!(
-                    "{source}:{}:{}: {property} shader {url:?} requires {entry_point}",
-                    span.line, span.column,
-                ));
+            if let Some(shader) = binding("fragment-shader") {
+                check.shader("fragment-shader", shader, binding("shader-uniforms"), true)?;
             }
-            if let EffectKind::Fragment2D(fields) = kind
-                && let Some(uniforms) = binding("shader-uniforms")
-                && let Some(value) = uniforms.operand(0)
-                && let xrack_syntax::ast::Type::Record(name) = value.xr_type()?
-                && let Some(declaration) = records.get(name.as_ref())
+            if let Some(shader) = binding("scene-effect") {
+                check.shader(
+                    "scene-effect",
+                    shader,
+                    binding("scene-effect-uniforms"),
+                    false,
+                )?;
+            }
+            if let Some(passes) = binding("scene-effects") {
+                check.passes(passes)?;
+            }
+            if let Some(captures) =
+                binding("scene-captures").filter(|value| value.name() == "xr.record_array")
             {
-                #[derive(serde::Deserialize)]
-                struct Field {
-                    name: String,
-                    ty: String,
-                }
-                let record = serde_json::from_str::<Vec<Field>>(declaration)
-                    .map_err(|error| format!("invalid shader uniform record {name}: {error}"))?;
-                for field in record {
-                    if let Some(expected) = fields
-                        .iter()
-                        .find(|expected| field.name.replace('-', "_") == expected.name)
-                        && !xrack_syntax::builtins::SHADER_UNIFORM_TYPES
-                            .iter()
-                            .any(|ty| ty.name() == field.ty && expected.kind.accepts_type(ty))
+                for index in 0..captures.operand_count() {
+                    if let Some(row) = check.operand(captures, index)
+                        && let Some(passes) = check.record_field(row, "effects")?
                     {
-                        let source = uniforms.source_file().unwrap_or(filename);
-                        let span = uniforms.span();
-                        return Err(format!(
-                            "{source}:{}:{}: 2D shader uniform {:?} expects {:?}, got {}",
-                            span.line, span.column, field.name, expected.kind, field.ty,
-                        ));
+                        check.passes(passes)?;
                     }
                 }
             }

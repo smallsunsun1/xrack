@@ -6,7 +6,7 @@ use std::{
 
 use xrack_runtime::{
     Node, PhysicsDebugVertex, Value,
-    scene_effect::CaptureRenderables,
+    scene_effect::{CaptureRenderables, CaptureShaderConstants},
     scene3d::{
         DirectionalShadowSpace, MAX_SCENE_LIGHTS, Mesh3D, PointShadowProjection, SceneCamera,
         SceneLight, SceneObject, SceneVisibility, SectionPlanes, ShadowLight,
@@ -130,6 +130,7 @@ struct CachedAtlas {
     fog_receiver: Option<[[f32; 3]; 8]>,
     sections: SectionPlanes,
     items: ItemTextureVersions,
+    shader_constants: CaptureShaderConstants,
     gpu: Option<RenderedAtlas>,
     cascade_depths: [[f32; 4]; MAX_SHADOW_MAPS],
     cascade_ends: [[f32; MAX_CASCADES]; MAX_SHADOW_MAPS],
@@ -637,6 +638,7 @@ impl Shadows {
         );
         if let Some(index) = self.cache.iter().position(|cached| {
             cached.items == items
+                && cached.shader_constants == *geometry.shader_constants
                 && cached.lights == lights
                 && cached.fog_receiver == fog_receiver
                 && cached.sections.same_clip(&sections)
@@ -683,6 +685,7 @@ impl Shadows {
             }
             let retain = self.cache.iter().position(|cached| {
                 cached.path == path
+                    && cached.shader_constants == *geometry.shader_constants
                     && same_objects(
                         cached.objects.as_ref(),
                         objects,
@@ -727,6 +730,7 @@ impl Shadows {
             fog_receiver,
             sections,
             items,
+            shader_constants: geometry.shader_constants.clone(),
             gpu,
             cascade_depths,
             cascade_ends,
@@ -980,6 +984,7 @@ impl Shadows {
                                 lod_fade: geometry.lod_fade,
                             },
                         ),
+                        geometry.shader_constants,
                     );
                 }
             }
@@ -1001,6 +1006,7 @@ impl Shadows {
                                 section: !sections.is_empty(),
                             },
                         ),
+                        geometry.shader_constants,
                     );
                 }
             }

@@ -18,6 +18,15 @@ struct PassCapture {
     preserve-color: bool, preserve-depth-stencil: bool, attachment-reset-revision: int,
 }
 
+struct MaterialStage {
+    layers: int, renderables: string, material-mode: string, override-material: meshmaterial3d,
+}
+struct MaterialCapture {
+    name: string, layers: int, renderables: string, background: color,
+    override-material: meshmaterial3d, subpasses: [MaterialStage],
+}
+struct MaterialTint { base-color: color }
+
 export component CaptureSubpassesDemo inherits Window {
     title: "XRack · Shared capture attachments";
     width: 160px;
@@ -144,5 +153,74 @@ export component CaptureSubpassesDemo inherits Window {
         x: 107px; y: 157px; width: 48px; height: 27px;
         text: "清历史";
         clicked => { root.attachment-reset-revision += 1; }
+    }
+}
+
+export component CaptureMaterialModes inherits Window {
+    title: "XRack · Capture material modes";
+    width: 320px; height: 190px; resizable: false;
+    background: #202936;
+    in-out property <bool> use-original: true;
+    in-out property <bool> use-override: true;
+    property <meshmaterial3d> original <- Scene3D.material(PassMaterial {
+        enabled: true, unlit: true, base-color: #20cc62, alpha-mode: "opaque",
+    });
+    property <meshmaterial3d> capture-material <- Scene3D.with-material(
+        root.original, MaterialTint { base-color: #f0444a }
+    );
+    property <meshmaterial3d> subpass-material <- Scene3D.with-material(
+        root.original, MaterialTint { base-color: #4587ff }
+    );
+    property <meshmaterial3d> empty;
+
+    SceneView3D {
+        width: 320px; height: 120px;
+        camera: "eye"; layer-mask: 0;
+        scene-tone-map: none;
+        scene-color-capture: "materials";
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 3; }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(-3, 0, 0);
+            layers: 1; material <- root.original;
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(-1, 0, 0);
+            layers: 2; material <- root.original;
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(1, 0, 0);
+            layers: 4; material <- root.original;
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(3, 0, 0);
+            layers: 8; material <- root.original;
+        }
+        scene-captures <- [MaterialCapture {
+            name: "materials", layers: 1, renderables: "opaque", background: #202936,
+            override-material: root.capture-material,
+            subpasses: [
+                MaterialStage { layers: 2, renderables: "opaque",
+                    material-mode: root.use-original ? "original" : "inherit",
+                    override-material: root.use-original ? root.subpass-material : root.empty },
+                MaterialStage { layers: 4, renderables: "opaque", material-mode: "override",
+                    override-material: root.use-override ? root.subpass-material : root.empty },
+                MaterialStage { layers: 8, renderables: "opaque", material-mode: "inherit",
+                    override-material: root.empty },
+            ],
+        }];
+    }
+    Label { x: 6px; y: 116px; width: 68px; text: "Parent"; horizontal-alignment: center; }
+    Label { x: 80px; y: 116px; width: 80px; text: "Original"; horizontal-alignment: center; }
+    Label { x: 158px; y: 116px; width: 84px; text: "Override"; horizontal-alignment: center; }
+    Label { x: 242px; y: 116px; width: 76px; text: "Inherit"; horizontal-alignment: center; }
+    material-source-toggle := Button {
+        x: 8px; y: 148px; width: 140px; height: 30px;
+        text <- root.use-original ? "Inherit capture" : "Use original";
+        clicked => { root.use-original = !root.use-original; }
+    }
+    local-override-toggle := Button {
+        x: 158px; y: 148px; width: 154px; height: 30px;
+        text <- root.use-override ? "Clear local override" : "Restore override";
+        clicked => { root.use-override = !root.use-override; }
     }
 }

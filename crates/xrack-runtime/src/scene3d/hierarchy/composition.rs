@@ -509,6 +509,24 @@ impl SceneComposition {
         })
     }
 
+    pub(super) fn unique_frame(&self, id: &str) -> Result<Option<super::LocatedFrame<'_>>, ()> {
+        let mut result = None;
+        for part in &self.parts {
+            let frame = match part.model.composition() {
+                Some(parts) => parts.unique_frame(id)?,
+                None => part.model.find_frame(id),
+            };
+            if let Some((model, frame, offset)) = frame
+                && result
+                    .replace((model, frame, offset + part.scope_offset))
+                    .is_some()
+            {
+                return Err(());
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn preload_object(&self, mut index: usize) -> Option<&SceneObject> {
         if index >= self.preload_count {
             return None;

@@ -20,6 +20,15 @@ impl Mesh3D {
         }
     }
 
+    pub(in crate::scene3d) fn material_at(&self, vertex: usize) -> Option<&MeshMaterial> {
+        let parts = self.parts();
+        let index = parts.partition_point(|part| part.vertices.end <= vertex);
+        let part = parts
+            .get(index)
+            .filter(|part| part.vertices.contains(&vertex))?;
+        self.materials().get(part.material)
+    }
+
     pub(in crate::scene3d) fn has_triangle_surface(&self) -> bool {
         !matches!(self, Self::Imported(mesh)
             if !mesh.parts.iter().any(|part| part.topology == MeshTopology::Triangles))
@@ -100,6 +109,7 @@ impl Mesh3D {
         let geometry = Arc::new(MeshGeometry {
             parts,
             part_centers,
+            volume_sections: OnceLock::new(),
             pick_tree: OnceLock::new(),
             raster_tree: OnceLock::new(),
             ..(*base.geometry).clone()
@@ -156,6 +166,10 @@ impl Mesh3D {
         let mut mesh = Self::imported_shared(geometry, tangents, parts, source.materials.clone())
             .ok()?
             .with_material_slots(source.material_slots.clone())?;
+        if !source.volume_bases.is_empty() {
+            let bases = source.remap_volume_bases(vertices, mesh.parts())?;
+            mesh = mesh.with_volume_bases(bases)?;
+        }
         if !source.binormals.is_empty() {
             let reordered = vertices
                 .iter()

@@ -2,6 +2,7 @@ component ShadowRig inherits SceneView3D {
     in property <float> strength: 1;
     in property <int> map-size: 128;
     in property <bool> soft: false;
+    in property <string> sampling: "fixed";
     in property <bool> cast: true;
     in property <string> light-scope: "";
 
@@ -32,6 +33,7 @@ component ShadowRig inherits SceneView3D {
         casts-shadow <- root.cast;
         shadow-strength <- root.strength;
         shadow-filter <- root.soft ? "pcf16" : "hard";
+        shadow-sampling <- root.sampling;
         shadow-radius: 3;
         shadow-world-radius: 0.08;
         shadow-bias: 0.001;
@@ -54,6 +56,7 @@ export component SpatialLightsDemo inherits Window {
     in-out property <float> strength: 1;
     in-out property <int> map-size: 128;
     in-out property <bool> soft: false;
+    in-out property <string> sampling: "fixed";
     in-out property <bool> left-active: true;
     in-out property <bool> right-active: false;
     in-out property <string> light-scope: "";
@@ -64,6 +67,7 @@ export component SpatialLightsDemo inherits Window {
         ShadowRig {
             strength <- root.strength;
             soft <- root.soft;
+            sampling <- root.sampling;
             map-size <- root.map-size;
             light-scope <- root.light-scope;
         }

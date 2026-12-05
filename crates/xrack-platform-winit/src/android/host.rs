@@ -74,6 +74,10 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    pub(crate) fn android_app(&self) -> &AndroidApp {
+        &self.app
+    }
+
     pub(crate) fn id(&self) -> WindowId {
         WindowId::dummy()
     }

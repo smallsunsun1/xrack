@@ -6,7 +6,7 @@ use std::{
 
 use xrack_runtime::{
     Node,
-    scene_effect::CaptureRenderables,
+    scene_effect::{CaptureRenderables, CaptureShaderConstants},
     scene3d::{SceneCamera, SceneObject, SceneVisibility},
 };
 
@@ -93,6 +93,7 @@ pub(super) struct OcclusionSource<'a> {
     pub deformation: &'a [Option<DeformationBinding>],
     pub items: &'a ItemTextureViews,
     pub renderables: CaptureRenderables,
+    pub shader_constants: &'a CaptureShaderConstants,
 }
 
 impl OcclusionSource<'_> {
@@ -146,6 +147,7 @@ struct Entry {
     pose_groups: Vec<(u32, wgpu::BindGroup)>,
     items: ItemTextureVersions,
     renderables: CaptureRenderables,
+    shader_constants: CaptureShaderConstants,
     camera: SceneCamera,
     parameters: [f32; 4],
     size: [u32; 2],
@@ -209,6 +211,7 @@ impl AmbientOcclusion {
             entry.size == size
                 && entry.items == items
                 && entry.renderables == source.renderables
+                && entry.shader_constants == *source.shader_constants
                 && entry.camera.same_frustum(&camera)
                 && entry.visibility.as_deref() == source.visibility.map(Arc::as_ref)
                 && (entry.source.as_ptr() == Arc::as_ptr(source.instances)
@@ -259,6 +262,7 @@ impl AmbientOcclusion {
                     .collect(),
                 items,
                 renderables: source.renderables,
+                shader_constants: source.shader_constants.clone(),
                 camera,
                 parameters,
                 size,

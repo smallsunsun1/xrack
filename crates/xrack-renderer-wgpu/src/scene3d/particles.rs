@@ -1257,12 +1257,13 @@ impl ParticlePipelines {
                 .and_then(|image| self.textures.get(device, queue, image));
             let lighting = emitter.lights.as_ref().map(|lights| {
                 let layers = emitter.layers & layer_mask;
+                let node_rank = emitter.node_rank();
                 prepared_lights
-                    .entry((Arc::as_ptr(lights), layers))
+                    .entry((Arc::as_ptr(lights), layers, node_rank))
                     .or_insert_with(|| {
                         self.sprite_lights.get(
                             device,
-                            LightSet::for_particles(draw.node, lights, geometry, layers),
+                            LightSet::for_particles(draw.node, lights, geometry, layers, node_rank),
                             [0; MAX_SCENE_LIGHTS],
                         )
                     })

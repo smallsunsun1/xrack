@@ -175,6 +175,18 @@ impl SceneObject {
         self.describe_surface(position, surface)
     }
 
+    pub(in crate::scene3d) fn surface_uv_at(&self, hit: SurfaceHit, slot: u8) -> [f32; 2] {
+        if hit.topology != MeshTopology::Triangles {
+            return self.raster_uv(hit, slot);
+        }
+        let [a, b, c] = self
+            .vertex_deformation()
+            .material_vertices(hit.vertex, *self.mesh.triangle_at(hit.vertex))
+            .map(|vertex| vertex.texture_coordinates(slot));
+        let [w, u, v] = hit.weights;
+        std::array::from_fn(|axis| a[axis] * w + b[axis] * u + c[axis] * v)
+    }
+
     pub(in crate::scene3d) fn describe_surface(
         &self,
         position: Vector3<f32>,
@@ -200,6 +212,11 @@ impl SceneObject {
         });
         let sign = if surface.back_face { -1.0 } else { 1.0 };
         let world_normal = (self.transform.inverse.transpose() * local_normal).normalize();
+        let slot = self
+            .mesh
+            .material_at(surface.vertex)
+            .map_or(0, MeshMaterial::base_uv_slot);
+        let [uv_a, uv_b, uv_c] = [a, b, c].map(|vertex| vertex.texture_coordinates(slot));
         RayHit {
             object_id: &self.id,
             row_index: self.source_row.map(|row| row.get() - 1),
@@ -210,7 +227,7 @@ impl SceneObject {
             normal: (sign * world_normal).into(),
             local_position: local_position.into(),
             local_normal: (sign * local_normal).into(),
-            uv: std::array::from_fn(|axis| a.uv[axis] * w + b.uv[axis] * u + c.uv[axis] * v),
+            uv: std::array::from_fn(|axis| uv_a[axis] * w + uv_b[axis] * u + uv_c[axis] * v),
         }
     }
 }

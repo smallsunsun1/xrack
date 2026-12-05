@@ -7,7 +7,7 @@ struct Material {
     shader_parameters: vec4<f32>,
     opacity_uv: TextureTransform,
     opacity_sampling: vec4<u32>,
-    // Point diameter and line width.
+    // Point diameter, line width, base texture UV slot, padding.
     primitive_sizes: vec4<f32>,
     // Metallic, roughness, occlusion strength, shading workflow (0 unlit, 1 MR, 2 SG).
     pbr: vec4<f32>,
@@ -54,6 +54,11 @@ struct Material {
     sheen_roughness_uv: TextureTransform,
     sheen_color_sampling: vec4<u32>,
     sheen_roughness_sampling: vec4<u32>,
+    diffuse_transmission_factors: vec4<f32>,
+    diffuse_transmission_color_uv: TextureTransform,
+    diffuse_transmission_factor_uv: TextureTransform,
+    diffuse_transmission_color_sampling: vec4<u32>,
+    diffuse_transmission_factor_sampling: vec4<u32>,
 }
 
 struct VertexInput {
@@ -100,6 +105,7 @@ override CAPTURE_LIT_SURFACE: bool = false;
 override CAPTURE_MATERIAL_DATA: u32 = 0u;
 override CAPTURE_FULL_PRECISION_DATA: u32 = 0u;
 override CAPTURE_AUGMENT: bool = false;
+override CAPTURE_AUGMENT_COLOR: bool = false;
 override CAPTURE_MATERIAL_OCCLUSION: bool = false;
 override USE_VERTEX_COLORS: bool = true;
 override REPLACE_INSTANCE_RGB: bool = false;
@@ -110,7 +116,10 @@ override HEIGHT_MAPPED: bool = false;
 override TINTED_DIELECTRIC: bool = false;
 override IRIDESCENT_MATERIAL: bool = false;
 override SHEEN_MATERIAL: bool = false;
+override DIFFUSE_TRANSMISSION_MATERIAL: bool = false;
 override NO_DEPTH_EFFECTS: bool = false;
+override DEPTHLESS_VIEW: bool = false;
+override LIGHT_AMBIENT: bool = false;
 override LIMIT_BLEND_TINT: bool = false;
 override TANGENT_VERTEX: bool = false;
 // Point and line rendering has no surface parameterization to derive a tangent frame.
@@ -663,8 +672,26 @@ fn scene_light_count() -> u32 {
     return u32(lighting.settings.x);
 }
 
+fn scope_contains(scope: u32, node: u32) -> bool {
+    return scope == 0u || (node >= (scope & 0xffffu) && node <= (scope >> 16u));
+}
+
 fn light_reaches(light: Light, node: u32) -> bool {
-    return GLOBAL_DIRECTIONAL_COUNT != 255u || light.scope == 0u || (node >= (light.scope & 0xffffu) && node <= (light.scope >> 16u));
+    return GLOBAL_DIRECTIONAL_COUNT != 255u || scope_contains(light.scope, node);
+}
+
+fn light_ambient_fill(node: u32) -> vec3<f32> {
+    if !LIGHT_AMBIENT {
+        return vec3(0.0);
+    }
+    var fill = lighting.ambient_fill.color;
+    for (var index = 0u; index < lighting.ambient_fill.scoped_count; index += 1u) {
+        let entry = lighting.scoped_fill[index];
+        if scope_contains(entry.scope, node) {
+            fill += entry.color;
+        }
+    }
+    return fill;
 }
 
 // This is the same axis and sign order used by PointShadowProjection.
@@ -738,6 +765,43 @@ fn shadow_offset(index: u32, taps: u32) -> vec2<f32> {
     let stride = select(1u, 2u, taps == 32u);
     let sign = select(1.0, -1.0, (index & 1u) != 0u);
     return SHADOW_DISK[(index / 2u) * stride] * sign;
+}
+
+// Sixteen rotation phases packed from a toroidal 16x16 void-and-cluster rank
+// tile. Neighbors use decorrelated disk rotations without frame-dependent noise.
+const SHADOW_NOISE = array<u32, 32>(
+    0x9d16c3e7u, 0x3628603eu, 0x2b4a085bu, 0x0fb4cf85u,
+    0x7f8d6f1du, 0x791e2a1cu, 0x4052c492u, 0xa56a469du,
+    0xb9da186du, 0x3e0d8e23u, 0xf16e3fb0u, 0x7b83b0c6u,
+    0x8c27b195u, 0xf25e4795u, 0x049d56e3u, 0xac91af2eu,
+    0xa7f081c8u, 0x047d583cu, 0x95b3ea4bu, 0x5eb31c61u,
+    0xe31c672fu, 0x928fa7e4u, 0x7d84a0d6u, 0x1d504c2bu,
+    0x40f9d3b3u, 0x9b6e9609u, 0x6b527f85u, 0xf2a73f8du,
+    0xfa3c14c0u, 0x741d1b42u, 0x058e7a2au, 0xdc9e5ac7u,
+);
+
+fn shadow_noise_rotation(uv: vec2<f32>, size: u32) -> vec2<f32> {
+    let pixel = vec2<u32>(clamp(uv * f32(size), vec2(0.0), vec2(f32(size - 1u))));
+    let index = (pixel.y & 15u) * 16u + (pixel.x & 15u);
+    let phase = (SHADOW_NOISE[index / 8u] >> (4u * (index & 7u))) & 15u;
+    // The tap patterns are symmetric, so a half turn covers the unique rotations.
+    let angle = f32(phase) * (3.141592654 / 16.0);
+    return vec2(cos(angle), sin(angle));
+}
+
+fn rotate_shadow_offset(offset: vec2<f32>, rotation: vec2<f32>) -> vec2<f32> {
+    return offset.x * rotation + offset.y * vec2(-rotation.y, rotation.x);
+}
+
+fn point_shadow_noise_uv(direction: vec3<f32>) -> vec2<f32> {
+    // Octahedral light-space coordinates keep the pattern independent of cube
+    // face selection. The grid stays attached to the light as the camera moves.
+    let unit = direction / dot(abs(direction), vec3(1.0));
+    var encoded = unit.xy;
+    if unit.z < 0.0 {
+        encoded = (vec2(1.0) - abs(encoded.yx)) * select(vec2(-1.0), vec2(1.0), encoded >= vec2(0.0));
+    }
+    return encoded * 0.5 + vec2(0.5);
 }
 
 fn shadow_coordinate(map: ShadowLight, world: vec3<f32>, face: u32, point: bool, bias: f32) -> ShadowCoordinate {
@@ -823,7 +887,8 @@ fn shadow_compare(coordinate: ShadowCoordinate, hard: bool) -> f32 {
 
 fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, face: u32) -> f32 {
     let coordinate = shadow_coordinate(map, world, face, false, sampling.w);
-    let taps = u32(sampling.z);
+    let filter_flags = u32(sampling.z);
+    let taps = filter_flags & 127u;
     if coordinate.layer < 0 || taps <= 1u || sampling.y == 0.0 {
         return shadow_compare(coordinate, taps == 0u);
     }
@@ -836,15 +901,24 @@ fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>,
         radius = min(-sampling.y * uv_per_world, vec2(1.0));
     }
     var sum = 0.0;
+    if (filter_flags & 128u) == 0u {
+        for (var i = 0u; i < taps; i += 1u) {
+            sum += compare_filtered(coordinate.uv + radius * shadow_offset(i, taps), coordinate.reference, tile);
+        }
+        return sum / f32(taps);
+    }
+    let rotation = shadow_noise_rotation(coordinate.uv, tile.z);
     for (var i = 0u; i < taps; i += 1u) {
-        sum += compare_filtered(coordinate.uv + radius * shadow_offset(i, taps), coordinate.reference, tile);
+        let offset = rotate_shadow_offset(shadow_offset(i, taps), rotation);
+        sum += compare_filtered(coordinate.uv + radius * offset, coordinate.reference, tile);
     }
     return sum / f32(taps);
 }
 
 fn sample_point_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, origin: vec3<f32>) -> f32 {
     let delta = world - origin;
-    let taps = u32(sampling.z);
+    let filter_flags = u32(sampling.z);
+    let taps = filter_flags & 127u;
     if taps <= 1u || sampling.y == 0.0 {
         return shadow_compare(shadow_coordinate(map, world, point_shadow_face(delta), true, sampling.w), taps == 0u);
     }
@@ -854,8 +928,8 @@ fn sample_point_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, 
     }
     let axis = delta / distance;
     let seed = select(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), abs(axis.z) > 0.95);
-    let tangent = normalize(cross(seed, axis));
-    let bitangent = cross(axis, tangent);
+    var tangent = normalize(cross(seed, axis));
+    var bitangent = cross(axis, tangent);
     var depth = 1.0;
     var radius = 2.0 * sampling.y / f32(map.layers[1].z);
     if sampling.y < 0.0 {
@@ -867,6 +941,12 @@ fn sample_point_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, 
         radius = world_radius / scale;
     }
     let scaled_axis = axis * depth;
+    if (filter_flags & 128u) != 0u {
+        let rotation = shadow_noise_rotation(point_shadow_noise_uv(axis), u32(map.layers[1].z));
+        let rotated_tangent = tangent * rotation.x + bitangent * rotation.y;
+        bitangent = bitangent * rotation.x - tangent * rotation.y;
+        tangent = rotated_tangent;
+    }
     // Select the face for each tap. A kernel can span a cube edge even if
     // the center face has no casters and was omitted from the atlas.
     var sum = 0.0;
@@ -1374,6 +1454,7 @@ fn sheen_probe(world: vec3<f32>, direction: vec3<f32>, alpha: f32) -> vec3<f32> 
 }
 
 fn transmission_strength(vertex: VertexOut, uv: UvDerivatives, metallic: f32) -> f32 {
+    if DEPTHLESS_VIEW { return 0.0; }
     var strength = material.transmission.x * vertex_mask(vertex.color, VERTEX_TRANSMISSION);
     if metallic >= 1.0 || strength <= 0.0 {
         return 0.0;
@@ -1584,6 +1665,7 @@ var<private> captured_effect_surface: vec4<f32>;
 var<private> captured_base_color_metalness: vec4<f32>;
 var<private> captured_emissive_occlusion: vec4<f32>;
 var<private> captured_material_data: array<vec4<f32>, 3>;
+var<private> captured_primary_color: vec4<f32>;
 
 fn effect_surface_sample(normal: vec3<f32>, roughness: f32) -> vec4<f32> {
     let squared = dot(normal, normal);
@@ -1615,8 +1697,11 @@ fn capture_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, sur
     captured_base_color_metalness = vec4(surface.base_color, surface.metallic);
     captured_emissive_occlusion = vec4(surface.emissive, occlusion);
     captured_effect_surface = effect_surface_sample(surface.normal, surface.roughness);
-    if CAPTURE_MATERIAL_DATA != 0u {
+    if CAPTURE_MATERIAL_DATA != 0u || CAPTURE_AUGMENT_COLOR {
         let input = material_input(vertex, uv, front_facing, material_view_direction(vertex.world_and_lightmap_v.xyz));
+        if CAPTURE_AUGMENT_COLOR {
+            captured_primary_color = capture_data_value(input, surface, 3u);
+        }
         if (CAPTURE_MATERIAL_DATA & 1u) != 0u {
             captured_material_data[0] = capture_data_value(input, surface, 0u);
         }
@@ -1716,6 +1801,22 @@ fn debug_lighting(color: vec3<f32>) -> SurfaceLight {
     return SurfaceLight(color, vec3(0.0), vec3(0.0), 0.0);
 }
 
+fn sample_diffuse_transmission(vertex: VertexOut, uv: UvDerivatives) -> vec4<f32> {
+    var color = material.diffuse_transmission_factors.rgb;
+    var amount = material.diffuse_transmission_factors.w;
+    let dx = vec4(uv.dx0, uv.dx1);
+    let dy = vec4(uv.dy0, uv.dy1);
+    if material.diffuse_transmission_factor_sampling.w != 0u {
+        amount *= xr_sample_scalar_map(DIFFUSE_TRANSMISSION_MAP, material.diffuse_transmission_factor_uv,
+            material.diffuse_transmission_factor_sampling, vertex.uvs, dx, dy);
+    }
+    if amount > 0.0 && material.diffuse_transmission_color_sampling.w != 0u {
+        color *= xr_sample_packed_map(DIFFUSE_TRANSMISSION_COLOR_MAP, material.diffuse_transmission_color_uv,
+            material.diffuse_transmission_color_sampling, vertex.uvs, dx, dy);
+    }
+    return vec4(color, clamp(amount, 0.0, 1.0));
+}
+
 fn material_emission(vertex: VertexOut, uv: UvDerivatives) -> vec3<f32> {
     var emissive = material.emissive.rgb;
     if MATERIAL_TEXTURE_MAPS && material.map_slots.y >= 0.0 {
@@ -1777,7 +1878,7 @@ fn shade_pbr(
             || globals.material_debug == DEBUG_DIFFUSE || globals.material_debug == DEBUG_SPECULAR) {
         occlusion = surface_occlusion(vertex, uv);
     }
-    if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE {
+    if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE || CAPTURE_AUGMENT_COLOR {
         _ = capture_surface(vertex, uv, front_facing, XrMaterialSurface(albedo, emissive, n, roughness, metallic), occlusion);
     }
     if CAPTURE_EFFECT_SURFACE {
@@ -1815,7 +1916,12 @@ fn shade_pbr(
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let transmission = transmission_strength(vertex, uv, metallic);
     let base_albedo = albedo * (1.0 - metallic);
-    let diffuse_albedo = base_albedo * (1.0 - transmission);
+    var diffuse_transmission = vec4<f32>(0.0);
+    if DIFFUSE_TRANSMISSION_MATERIAL {
+        diffuse_transmission = sample_diffuse_transmission(vertex, uv);
+    }
+    let diffuse_albedo = base_albedo * (1.0 - transmission) * (1.0 - diffuse_transmission.w);
+    let back_albedo = diffuse_transmission.rgb * (diffuse_transmission.w * (1.0 - metallic) * (1.0 - transmission));
     let view_edge = curve_edge(nv, fresnel_edge(nv), material.fresnel, CUSTOM_BASE_FRESNEL);
     var energy = diffuse_energy(dielectric, view_edge);
     var probe_f0 = f0;
@@ -1867,7 +1973,12 @@ fn shade_pbr(
     }
     let constant = (ambient_diffuse * 0.22 + albedo * metallic * 0.065 * sheen_base_scale) * lighting.ambient.rgb;
     let environment_irradiance = environment_diffuse(n);
-    let diffuse_env = environment_irradiance * ambient_diffuse;
+    let fill = light_ambient_fill(vertex.instance_metadata.z & 65535u);
+    var back_ambient = vec3<f32>(0.0);
+    if DIFFUSE_TRANSMISSION_MATERIAL && any(back_albedo > vec3(0.0)) {
+        back_ambient = back_albedo * energy * (environment_diffuse(-n) + lighting.ambient.rgb * 0.22 + fill);
+    }
+    let diffuse_env = (environment_irradiance + fill) * ambient_diffuse + back_ambient;
     var indirect_diffuse = ambient_diffuse * (lighting.ambient.rgb * 0.22) + diffuse_env;
     var lobe = AnisotropicLobe(vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
     var reflection_normal = n;
@@ -1882,7 +1993,7 @@ fn shade_pbr(
     let coat_nv = clamp(dot(coat.normal, v), 0.0, 1.0);
     let ao = screen_ambient_visibility(vertex);
     if XRACK_AMBIENT_PROGRAM {
-        let input = XrAmbientInput(shading, lighting.ambient.rgb * 0.22 + environment_irradiance, occlusion * ao);
+        let input = XrAmbientInput(shading, lighting.ambient.rgb * 0.22 + environment_irradiance + fill, occlusion * ao);
         indirect_diffuse = valid_program_light(scene_ambient(input, indirect_diffuse), indirect_diffuse);
         let ambient_specular = (albedo * metallic * 0.065 * sheen_base_scale) * lighting.ambient.rgb
             + reflection + sheen_indirect;
@@ -1957,18 +2068,22 @@ fn shade_pbr(
         }
         let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
         let l = incident.axis;
-        let nl = clamp(dot(n, l), 0.0, 1.0);
+        let signed_nl = dot(n, l);
+        let nl = clamp(signed_nl, 0.0, 1.0);
+        let back_nl = clamp(-signed_nl, 0.0, 1.0);
+        let back_lit = DIFFUSE_TRANSMISSION_MATERIAL && back_nl > 0.0
+            && nv > 0.0 && !full_diffuse_bake && any(back_albedo > vec3(0.0));
         let coat_nl = clamp(dot(coat.normal, l), 0.0, 1.0);
         let base_lit = nl > 0.0 && nv > 0.0;
         let coat_lit = coat.amount > 0.0 && coat_nl > 0.0 && coat_nv > 0.0;
         let programmable = XRACK_DIRECT_LIGHT_PROGRAM && nv > 0.0 && incident.attenuation > 0.0;
-        if !base_lit && !coat_lit && !programmable {
+        if !base_lit && !coat_lit && !programmable && !back_lit {
             continue;
         }
         // The custom lobe may accept light from behind the normal. Use a
         // finite half vector when the light and eye directions cancel.
         var h = normalize(v + l);
-        if XRACK_DIRECT_LIGHT_PROGRAM && dot(v + l, v + l) <= 1e-12 {
+        if (XRACK_DIRECT_LIGHT_PROGRAM || DIFFUSE_TRANSMISSION_MATERIAL) && dot(v + l, v + l) <= 1e-12 {
             h = n;
         }
         let vh = clamp(dot(v, h), 0.0, 1.0);
@@ -2023,6 +2138,13 @@ fn shade_pbr(
                 standard = XrLightResponse(diffuse, specular_response);
             }
         }
+        if back_lit {
+            let back_response = back_albedo * energy * (back_nl / pi);
+            response += back_response;
+            if DEBUG_MATERIAL {
+                standard.diffuse += back_response;
+            }
+        }
         if coat_lit {
             let nh = clamp(dot(coat.normal, h), 0.0, 1.0);
             let weight = coat.amount * coat_fresnel(vh, edge, coat.fresnel);
@@ -2060,7 +2182,8 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
         }
         return lit;
     }
-    let indirect = (lighting.ambient.rgb * 0.22 + environment_diffuse(normal)) * ambient;
+    let fill = light_ambient_fill(vertex.instance_metadata.z & 65535u);
+    let indirect = (lighting.ambient.rgb * 0.22 + environment_diffuse(normal) + fill) * ambient;
     var irradiance = indirect;
     if SCREEN_INDIRECT_LIGHT {
         record_diffuse(normal, tint * ambient, tint * indirect);
@@ -2302,7 +2425,10 @@ fn plain_surface(vertex: VertexOut, front_facing: bool) -> vec4<f32> {
     // XRack wireframe distance
     var uv: UvDerivatives;
     let mapped_sheen = SHEEN_MATERIAL && (material.sheen_color_sampling.w | material.sheen_roughness_sampling.w) != 0u;
-    if HEIGHT_MAPPED || IRIDESCENT_MATERIAL || mapped_sheen || SEPARATE_SURFACE_MAPS || xr_has_opacity_map(material.channels.w)
+    let mapped_diffuse_transmission = DIFFUSE_TRANSMISSION_MATERIAL &&
+        (material.diffuse_transmission_color_sampling.w | material.diffuse_transmission_factor_sampling.w) != 0u;
+    if HEIGHT_MAPPED || IRIDESCENT_MATERIAL || mapped_sheen || mapped_diffuse_transmission
+        || SEPARATE_SURFACE_MAPS || xr_has_opacity_map(material.channels.w)
         || (DEBUG_MATERIAL && debug_tangent_mode()) || XRACK_MATERIAL_UV_GRADIENTS
         || (CAPTURE_AUGMENT && XRACK_AUGMENT_UV_GRADIENTS)
         || (MATERIAL_TEXTURE_MAPS && material.pbr.w > 0.5 && (any(material.map_slots >= vec4<f32>(0.0)) ||
@@ -2525,11 +2651,13 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
     if LINEAR_INSTANCE_TINT || material.params.y > 0.5 {
         var texel = vec4<f32>(1.0);
         if MATERIAL_TEXTURE_MAPS && material.params.z > 0.5 {
+            let base_slot = material.primitive_sizes.z;
             var base_sample: vec4<f32>;
             if HEIGHT_MAPPED {
-                base_sample = sample_material_map(base_texture, base_sampler, vertex, uv, 0.0, material.base_uv);
+                base_sample = sample_material_map(base_texture, base_sampler, vertex, uv, base_slot, material.base_uv);
             } else {
-                base_sample = sample_base_texture(base_texture, base_sampler, material.base_uv, vertex.uvs.xy);
+                base_sample = sample_base_texture(base_texture, base_sampler, material.base_uv,
+                    base_texture_coordinates(vertex.uvs, base_slot));
             }
             if material.params.z > 1.5 {
                 // Live layers use premultiplied alpha. A mip view decodes
@@ -2541,10 +2669,11 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
                 base_sample = vec4<f32>(straight, base_sample.a);
             }
             texel = color_texel(base_sample, 0u);
-            if ALPHA_COVERAGE && HEIGHT_MAPPED && material.height_sampling.x == 0u && base_texture_uses_alpha(material.channels)
+            if ALPHA_COVERAGE && HEIGHT_MAPPED && material.height_sampling.x == u32(base_slot) && base_texture_uses_alpha(material.channels)
                 && (material.params.x >= 0.0 || (material.params.w > 0.5 && material.params.w < 1.5)) {
                 // Cutout and picking keep their geometric coverage, independent of the view ray.
-                texel.a = sample_base_texture(base_texture, base_sampler, material.base_uv, coverage_uvs.xy).a;
+                texel.a = sample_base_texture(base_texture, base_sampler, material.base_uv,
+                    base_texture_coordinates(coverage_uvs, base_slot)).a;
             }
         }
         let vertex_color = select(vec4<f32>(1.0), vertex.color, USE_VERTEX_COLORS);
@@ -2595,7 +2724,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
             if CUSTOM_MATERIAL {
                 surface = apply_surface_program(vertex, uv, front_facing, surface);
             }
-            if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE {
+            if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE || CAPTURE_AUGMENT_COLOR {
                 let captured = capture_surface(vertex, uv, front_facing, surface, 1.0);
                 if CAPTURE_EFFECT_SURFACE {
                     return captured;
@@ -2611,7 +2740,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
             }
         }
     } else {
-        if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE {
+        if CAPTURE_EFFECT_SURFACE || CAPTURE_LIT_SURFACE || CAPTURE_AUGMENT_COLOR {
             let oriented = select(-normal, normal, front_facing);
             let captured = capture_surface(vertex, uv, front_facing,
                 XrMaterialSurface(srgb_to_linear(vertex.tint.rgb), vec3(0.0), oriented, 1.0, 0.0), 1.0);
@@ -2641,6 +2770,10 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
     }
     if DEBUG_MATERIAL {
         return vec4(min(base, vec3(65000.0)) * alpha, alpha);
+    }
+    if CAPTURE_AUGMENT_COLOR {
+        let output_alpha = clamp(captured_primary_color.a, 0.0, 1.0) * alpha;
+        return vec4(max(captured_primary_color.rgb, vec3(0.0)) * output_alpha, output_alpha);
     }
     if (vertex.instance_metadata.x & 1u) != 0u {
         if SCREEN_REFLECTIONS {

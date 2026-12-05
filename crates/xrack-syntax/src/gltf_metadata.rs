@@ -1,6 +1,9 @@
 //! Lightweight scene asset metadata shared by asset loading and editor completion.
 use serde::Deserialize;
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 pub const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 pub const TEXTURE_WEBP: &str = "EXT_texture_webp";
@@ -26,7 +29,8 @@ pub const ANISOTROPY: &str = "KHR_materials_anisotropy";
 pub const SPECULAR_GLOSSINESS: &str = "KHR_materials_pbrSpecularGlossiness";
 pub const IRIDESCENCE: &str = "KHR_materials_iridescence";
 pub const SHEEN: &str = "KHR_materials_sheen";
-pub const EXTENDED_MATERIALS: [&str; 11] = [
+pub const DIFFUSE_TRANSMISSION: &str = "KHR_materials_diffuse_transmission";
+pub const EXTENDED_MATERIALS: [&str; 12] = [
     SPECULAR_GLOSSINESS,
     CLEARCOAT,
     EMISSIVE_STRENGTH,
@@ -38,6 +42,7 @@ pub const EXTENDED_MATERIALS: [&str; 11] = [
     ANISOTROPY,
     IRIDESCENCE,
     SHEEN,
+    DIFFUSE_TRANSMISSION,
 ];
 
 #[derive(Deserialize)]
@@ -180,6 +185,7 @@ struct GltfLight {
 
 #[derive(Deserialize)]
 struct GltfTexture {
+    name: Option<String>,
     sampler: Option<usize>,
 }
 
@@ -248,6 +254,31 @@ enum MeshExtras {
 }
 
 impl GltfMetadata {
+    /// Selectors use unique, non-reserved texture names or original glTF indices.
+    pub fn texture_selectors(&self) -> Vec<String> {
+        let mut names = BTreeMap::new();
+        for name in self
+            .textures
+            .iter()
+            .filter_map(|texture| texture.name.as_deref())
+        {
+            *names.entry(name).or_insert(0usize) += 1;
+        }
+        self.textures
+            .iter()
+            .enumerate()
+            .map(|(index, texture)| {
+                texture
+                    .name
+                    .as_deref()
+                    .filter(|name| {
+                        !name.is_empty() && !name.starts_with('#') && names.get(name) == Some(&1)
+                    })
+                    .map_or_else(|| format!("#{index}"), str::to_owned)
+            })
+            .collect()
+    }
+
     pub fn primitive_summary(&self) -> GltfPrimitiveSummary {
         let mut summary = GltfPrimitiveSummary::default();
         for primitive in self.meshes.iter().flat_map(|mesh| &mesh.primitives) {
@@ -382,6 +413,70 @@ impl GltfMetadata {
 
     pub fn material_count(&self) -> usize {
         self.materials.len()
+    }
+
+    /// Source selectors used by the active scene in a material variant.
+    pub fn material_slot_selectors(&self, variant: &str) -> Result<Vec<String>, &'static str> {
+        let variant = if let Some(index) = variant.strip_prefix('#') {
+            index.parse::<usize>().ok()
+        } else {
+            let mut matches = self
+                .material_variant_names()
+                .enumerate()
+                .filter(|(_, name)| *name == variant);
+            matches
+                .next()
+                .filter(|_| matches.next().is_none())
+                .map(|(index, _)| index)
+        };
+        let mappings = self.material_variant_mappings()?;
+        let mapping = variant.and_then(|index| mappings.get(index));
+        let nodes = self.scene_node_addresses()?;
+        let meshes: BTreeSet<_> = if nodes.is_empty() && self.scenes.is_empty() {
+            (0..self.meshes.len()).collect()
+        } else {
+            nodes
+                .into_iter()
+                .filter_map(|node| self.nodes[node.source].mesh)
+                .collect()
+        };
+        let mut used = BTreeSet::new();
+        for index in meshes {
+            let Some(mesh) = self.meshes.get(index) else {
+                return Err("invalid glTF mesh index");
+            };
+            for (part, primitive) in mesh.primitives.iter().enumerate() {
+                let mapped = mapping
+                    .and_then(|mapping| mapping.get(&(index, part)))
+                    .copied();
+                used.insert(mapped.or(primitive.material));
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for &index in used.iter().flatten() {
+            if let Some(name) = self.material_name(index) {
+                *counts.entry(name).or_insert(0usize) += 1;
+            }
+        }
+        let mut selectors = Vec::new();
+        for index in used {
+            let Some(index) = index else {
+                selectors.push("#default".into());
+                continue;
+            };
+            selectors.push(format!("#{index}"));
+            if let Some(name) = self
+                .material_name(index)
+                .filter(|name| counts.get(name) == Some(&1))
+            {
+                if name.starts_with('#') || name.starts_with("name:") {
+                    selectors.push(format!("name:{name}"));
+                } else {
+                    selectors.push(name.to_owned());
+                }
+            }
+        }
+        Ok(selectors)
     }
 
     pub fn uses_default_material(&self) -> bool {

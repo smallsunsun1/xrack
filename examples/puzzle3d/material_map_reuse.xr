@@ -1,0 +1,148 @@
+struct ImportedFinish { unlit: bool }
+struct DirectMap { unlit: bool, base-color-map: texturedata2d }
+struct SampledMap { data: texturedata2d, mag-filter: string }
+struct SamplerOnly { enabled: bool, slot: string, base-color-map: SampledMap }
+struct ShiftedMap { data: texturedata2d, uv-offset-u: float }
+struct UvOverride { enabled: bool, slot: string, base-color-map: ShiftedMap }
+struct MapOverrides { sampler: SamplerOnly, shifted: UvOverride }
+
+export component MaterialMapReuse inherits Window {
+    width: 652px; height: 308px; resizable: false;
+    title: "XRack · 材质贴图复用";
+    background: #19263b;
+
+    in property <meshasset3d> external-asset;
+    in-out property <bool> override-uv: false;
+    property <string> asset-key <- @mesh-url("models/material-map-reuse.gltf");
+    property <meshmaterial3d> finish <- root.external-asset.loaded
+        ? Scene3D.mesh-material(root.external-asset, "Stripe finish")
+        : Scene3D.mesh-material(root.asset-key, "Stripe finish");
+    out property <[string]> roles <- Scene3D.material-maps(root.finish);
+    out property <texturedata2d> base-map <- Scene3D.material-map(root.finish, "base-color-map");
+    out property <texturedata2d> emission <- Scene3D.material-map(root.finish, "emissive-map");
+    out property <string> filter <- root.base-map.mag-filter;
+    out property <int> emission-uv <- root.emission.uv-set;
+    out property <transform2d> base-uv <- root.base-map.uv-transform;
+    out property <transform2d> emission-transform <- root.emission.uv-transform;
+
+    SceneView3D {
+        x: 12px; y: 12px; width: 628px; height: 210px;
+        camera: "eye"; scene-background: #101928;
+        ambient-intensity: 0; scene-tone-map: none; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 2.7; }
+        Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.external-asset;
+            position: Point3D.new(-2.65, 0, 0); scale: Vector3D.new(1.9, 1.75, 1);
+            material: ImportedFinish { unlit: true };
+        }
+        Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.external-asset;
+            scale: Vector3D.new(1.9, 1.75, 1);
+            material <- DirectMap { unlit: true, base-color-map: root.base-map };
+        }
+        Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.external-asset;
+            position: Point3D.new(2.65, 0, 0); scale: Vector3D.new(1.9, 1.75, 1);
+            material: ImportedFinish { unlit: true };
+            material-slots <- MapOverrides {
+                sampler: SamplerOnly {
+                    enabled: !root.override-uv, slot: root.finish.slot,
+                    base-color-map: SampledMap { data: root.base-map, mag-filter: "nearest" },
+                },
+                shifted: UvOverride {
+                    enabled: root.override-uv, slot: root.finish.slot,
+                    base-color-map: ShiftedMap { data: root.base-map, uv-offset-u: 0 },
+                },
+            };
+        }
+    }
+    Label { x: 25px; y: 226px; width: 190px; text: "glTF 原始映射"; }
+    Label { x: 231px; y: 226px; width: 190px; text: "复用贴图"; }
+    Label {
+        x: 438px; y: 226px; width: 190px;
+        text <- root.override-uv ? "替换 UV 变换" : "只调整采样器";
+    }
+    Label { x: 25px; y: 261px; width: 393px; text <- "自发光 UV " + root.emission-uv + " · 底色采样 " + root.filter; }
+    uv-toggle := CheckBox {
+        x: 438px; y: 258px; width: 190px; height: 34px;
+        text: "显式覆盖 UV"; checked <-> root.override-uv;
+    }
+}
+
+struct EditableMapFinish { enabled: bool, source-material: meshmaterial3d }
+
+component MaterialMapView inherits Rectangle {
+    in property <string> asset-key;
+    in property <meshasset3d> asset;
+    in property <bool> use-snapshot: false;
+    in property <meshmaterial3d> snapshot;
+    width: 300px; height: 226px;
+
+    SceneView3D {
+        width: 300px; height: 226px;
+        camera: "eye"; scene-background: #101928;
+        ambient-intensity: 0.6; scene-tone-map: none; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 2.7; }
+        Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.asset;
+            scale: Vector3D.new(2, 1.65, 1);
+            material <- EditableMapFinish { enabled: root.use-snapshot, source-material: root.snapshot };
+        }
+    }
+}
+
+export component MaterialMapEditor inherits Window {
+    width: 636px; height: 358px; resizable: false;
+    title: "XRack · 编辑导入材质贴图";
+    background: #19263b;
+
+    in property <meshasset3d> external-asset;
+    in-out property <int> selection: 0;
+    in-out property <string> operation: "";
+    property <string> asset-key <- @mesh-url("models/material-map-reuse.gltf");
+    out property <meshmaterial3d> original <- root.external-asset.loaded
+        ? Scene3D.mesh-material(root.external-asset, "Stripe finish")
+        : Scene3D.mesh-material(root.asset-key, "Stripe finish");
+    property <[string]> roles <- Scene3D.material-maps(root.original);
+    property <string> role <- Model.at(root.roles, root.selection, "");
+    property <texturedata2d> replacement <- TextureData2D.rgba8(1, 1, [241, 112, 42, 255]);
+    out property <meshmaterial3d> edited <- root.operation == "remove"
+        ? Scene3D.without-material-map(root.original, root.role)
+        : root.operation == "replace"
+            ? Scene3D.with-material-map(root.original, root.role, root.replacement)
+            : root.original;
+    out property <[string]> edited-roles <- Scene3D.material-maps(root.edited);
+    property <texturedata2d> edited-map <- Scene3D.material-map(root.edited, root.role);
+    out property <bool> map-present <- root.edited-map.valid;
+
+    MaterialMapView { x: 12px; y: 12px; asset-key <- root.asset-key; asset <- root.external-asset; }
+    MaterialMapView {
+        x: 324px; y: 12px; asset-key <- root.asset-key; asset <- root.external-asset;
+        use-snapshot: true; snapshot <- root.edited;
+    }
+    Label { x: 16px; y: 241px; width: 300px; text: "导入材质"; }
+    Label {
+        x: 328px; y: 241px; width: 300px;
+        text <- !root.map-present ? "选中贴图已移除" : root.operation == "replace" ? "选中贴图已替换" : "复用源材质";
+    }
+    role-picker := ComboBox {
+        x: 16px; y: 293px; width: 280px; height: 37px;
+        model <- root.roles; current-index <-> root.selection;
+        selected(value) => { root.operation = ""; }
+    }
+    remove-button := Button {
+        x: 328px; y: 293px; width: 91px; height: 37px; text: "移除";
+        enabled <- root.role != "";
+        clicked => { root.operation = "remove"; }
+    }
+    replace-button := Button {
+        x: 423px; y: 293px; width: 91px; height: 37px; text: "替换";
+        enabled <- root.role != "";
+        clicked => { root.operation = "replace"; }
+    }
+    reset-button := Button {
+        x: 518px; y: 293px; width: 102px; height: 37px; text: "还原";
+        enabled <- root.operation != "";
+        clicked => { root.operation = ""; }
+    }
+}

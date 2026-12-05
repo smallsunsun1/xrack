@@ -180,9 +180,8 @@ impl Sampling {
                 .clamp(0.0, 1.0);
             (strength > 0.0).then(|| TemporalSettings {
                 strength,
-                motion_vectors: node
-                    .text("temporal-aa-mode")
-                    .is_some_and(|mode| mode == "motion-vectors"),
+                motion_vectors: node.boolean("depth-test", true)
+                    && node.text("temporal-aa-mode") == Some("motion-vectors"),
             })
         } else {
             None

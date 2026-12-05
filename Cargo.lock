@@ -6225,6 +6225,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "xrack-assets",
  "xrack-ir",
  "xrack-parser",
 ]
@@ -6488,6 +6489,7 @@ dependencies = [
  "png",
  "rgb",
  "roxmltree 0.21.2",
+ "ruzstd",
  "serde",
  "serde_json",
  "svgtypes",

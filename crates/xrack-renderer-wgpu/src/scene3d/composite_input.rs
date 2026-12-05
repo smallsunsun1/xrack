@@ -2,7 +2,7 @@ use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::{HashMap, VecDeque};
 
 use xrack_runtime::{
-    Node,
+    Node, Value,
     scene_effect::{CAPTURE_DEPTH_READ, CaptureAttachment, CaptureInputs, CaptureRead},
     scene3d::SceneCamera,
 };
@@ -41,7 +41,11 @@ pub(super) fn capture_reads(node: &Node) -> CaptureInputs {
             reads.depth = read;
         }
     }
-    reads
+    if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
+        reads.resolve(captures)
+    } else {
+        reads
+    }
 }
 
 pub(super) fn capture_input<'a>(

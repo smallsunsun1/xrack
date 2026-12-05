@@ -1,0 +1,69 @@
+struct Finish { unlit: bool, base-color: color, metalness: float, roughness: float }
+struct FillLight {
+    kind: string, x: float, y: float, z: float, yaw: float, elevation: float,
+    intensity: float, color: color, ambient-color: color, range: float,
+    inner-angle: float, outer-angle: float, casts-shadow: bool, scope: string, layers: int,
+}
+
+export component LightAmbientDemo inherits Window {
+    title: "XRack · 逐灯环境补光";
+    width: 476px; height: 256px; resizable: false;
+    background: #172234;
+    in-out property <bool> blue-fill: true;
+    in-out property <bool> red-layer: true;
+    in-out property <bool> swap-scope: false;
+    in-out property <bool> whole-scene: false;
+
+    property <Finish> paper: Finish { unlit: false, base-color: #ffffff, metalness: 0, roughness: 0.92 };
+
+    view := SceneView3D {
+        width: 476px; height: 200px;
+        camera: "eye";
+        scene-background: #101a29; scene-tone-map: none;
+        ambient-intensity: 0;
+        shadows: true;
+        layer-mask <- root.red-layer ? 3 : 1;
+        cache-rendering: true;
+        lights <- [
+            FillLight {
+                kind: "directional", x: 0, y: 0, z: 0, yaw: 0, elevation: 0,
+                intensity: 0, color: #ffffff, ambient-color: #ea5736, range: 0,
+                inner-angle: 20, outer-angle: 35, casts-shadow: true, layers: 2,
+                scope: root.swap-scope ? "left" : "right",
+            },
+        ];
+
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.8; }
+        left := Node3D {
+            position: Point3D.new(-2.25, 0, 0);
+            Model3D { mesh: "primitive:rectangle"; scale: Vector3D.new(1.2, 1.48, 1); material <- root.paper; }
+        }
+        right := Node3D {
+            position: Point3D.new(-0.75, 0, 0);
+            Model3D { mesh: "primitive:rectangle"; scale: Vector3D.new(1.2, 1.48, 1); material <- root.paper; }
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(0.75, 0, 0); scale: Vector3D.new(1.2, 1.48, 1);
+            material <- Finish { metalness: 1, ..root.paper };
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(2.25, 0, 0); scale: Vector3D.new(1.2, 1.48, 1);
+            material <- Finish { unlit: true, base-color: #519889, ..root.paper };
+        }
+        lamp := Light3D {
+            kind: "point"; intensity: 0; range: 0.25; casts-shadow: true;
+            position: Point3D.new(-2.25, 2, 0);
+            scope: "left";
+            ambient-color <- root.blue-fill ? #714af1 : #000000;
+        }
+        Light3D {
+            kind: "directional"; intensity: 0;
+            ambient-color <- root.whole-scene ? #205e40 : #000000;
+        }
+    }
+
+    CheckBox { x: 12px; y: 218px; width: 104px; height: 29px; text: "蓝色补光"; checked <-> root.blue-fill; }
+    CheckBox { x: 120px; y: 218px; width: 104px; height: 29px; text: "红灯图层"; checked <-> root.red-layer; }
+    CheckBox { x: 232px; y: 218px; width: 110px; height: 29px; text: "红灯照左"; checked <-> root.swap-scope; }
+    CheckBox { x: 344px; y: 218px; width: 120px; height: 29px; text: "全场补光"; checked <-> root.whole-scene; }
+}

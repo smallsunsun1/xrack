@@ -29,7 +29,7 @@ use xrack_runtime::scene3d::{
     AnimatedMesh, MAX_ANIMATION_NODES, MAX_IMPORTED_VERTICES, MAX_MORPH_DELTAS, MAX_MORPH_TARGETS,
     Mesh3D, MeshAnimationNode, MeshAsset, MeshCamera, MeshCameraProjection, MeshInfluence,
     MeshInstances, MeshLight, MeshLighting, MeshNodeCatalog, MeshNodeTransform, MeshPart,
-    MeshTangent, MeshTopology, MeshVertex, TextureTransform,
+    MeshTangent, MeshTopology, MeshVertex, MeshVolumeBasis, TextureTransform,
 };
 use xrack_runtime::{MeshNode3D, Point3D, Vector3D};
 use xrack_syntax::gltf_metadata::{
@@ -295,18 +295,6 @@ pub(super) fn load_mesh(
         prepare_mesh(source, &mut materials, &hierarchy, variant, primary)
     };
     let primary = prepare(None, None)?;
-    let primary = if nodes.is_empty() {
-        primary
-    } else {
-        let catalog = MeshNodeCatalog::new(nodes);
-        match primary {
-            MeshAsset::Static(mesh) => MeshAsset::Static(mesh.with_node_catalog(catalog)),
-            MeshAsset::Animated(rig) => MeshAsset::Animated(Arc::new(
-                Arc::unwrap_or_clone(rig).with_node_catalog(catalog),
-            )),
-            asset => asset,
-        }
-    };
     let mut expanded_vertices = 0;
     let mut expanded_deltas = 0;
     let mut alternatives = Vec::with_capacity(variant_mappings.len());
@@ -328,6 +316,19 @@ pub(super) fn load_mesh(
         };
         alternatives.push((name.to_owned(), alternative));
     }
+    let textures = images.texture_catalog(&document, &metadata);
+    let primary = if nodes.is_empty() && textures.is_empty() {
+        primary
+    } else {
+        let catalog = MeshNodeCatalog::new(nodes).with_textures(textures);
+        match primary {
+            MeshAsset::Static(mesh) => MeshAsset::Static(mesh.with_node_catalog(catalog)),
+            MeshAsset::Animated(rig) => MeshAsset::Animated(Arc::new(
+                Arc::unwrap_or_clone(rig).with_node_catalog(catalog),
+            )),
+            asset => asset,
+        }
+    };
     Ok((primary.with_material_variants(alternatives), inputs))
 }
 
@@ -409,6 +410,8 @@ fn prepare_mesh(
         geometry.parts,
         materials,
     )?
+    .with_volume_bases(geometry.volume_bases)
+    .ok_or("invalid glTF volume bases")?
     .with_material_slots(slots.into())
     .ok_or("invalid glTF material slots")?
     .with_lightmap_uv(geometry.lightmap_uv)
@@ -574,6 +577,8 @@ fn animated_mesh(
                 mesh.parts,
                 materials.clone(),
             )?
+            .with_volume_bases(mesh.volume_bases)
+            .ok_or("invalid glTF volume bases")?
             .with_material_slots(slots.clone())
             .ok_or("invalid glTF material slots")?
             .with_lightmap_uv(mesh.lightmap_uv)
@@ -727,6 +732,7 @@ struct MeshGeometry {
     vertices: Vec<MeshVertex>,
     tangents: Vec<MeshTangent>,
     parts: Vec<MeshPart>,
+    volume_bases: Vec<MeshVolumeBasis>,
     lightmap_uv: Vec<[f32; 2]>,
     weights: Option<Vec<MeshInfluence>>,
     morph: Option<MorphData>,
@@ -740,6 +746,13 @@ fn append_mesh(
     materials: &mut Materials<'_>,
     variant: Option<&MaterialVariantMappings>,
 ) -> Result<(), String> {
+    let linear = transform.fixed_view::<3, 3>(0, 0);
+    let identity = linear.is_identity(0.0);
+    let node_inverse = (!identity)
+        .then(|| linear.try_inverse())
+        .flatten()
+        .filter(|matrix| matrix.iter().all(|value| value.is_finite()))
+        .map(|matrix| std::array::from_fn(|row| std::array::from_fn(|col| matrix[(row, col)])));
     for primitive in mesh.primitives() {
         let index = variant.and_then(|mapping| mapping.get(&(mesh.index(), primitive.index())));
         let material = match index {
@@ -779,23 +792,15 @@ fn append_mesh(
             } else if !geometry.tangents.is_empty() {
                 geometry.tangents.resize(end, [0; 4]);
             }
-            let volume_inverse = if lighting != MeshLighting::BaseAndEmission
-                && materials.has_volume(material.index)
-            {
-                let model = transform.fixed_view::<3, 3>(0, 0);
-                if model.is_identity(0.0) {
-                    None
-                } else {
-                    let inverse = model
-                        .try_inverse()
-                        .ok_or("glTF volume requires an invertible node transform")?;
-                    Some(std::array::from_fn(|row| {
-                        std::array::from_fn(|col| inverse[(row, col)])
-                    }))
-                }
-            } else {
-                None
-            };
+            let lit = lighting != MeshLighting::BaseAndEmission;
+            let requires_volume = lit && materials.has_volume(material.index);
+            if requires_volume && !identity && node_inverse.is_none() {
+                return Err("glTF volume requires an invertible node transform".into());
+            }
+            if let Some(inverse) = node_inverse.filter(|_| lit) {
+                MeshVolumeBasis::append(&mut geometry.volume_bases, start..end, inverse);
+            }
+            let volume_inverse = node_inverse.filter(|_| requires_volume);
             if let Some(last) = geometry.parts.last_mut()
                 && last.topology == topology
                 && last.lighting == lighting
@@ -878,10 +883,13 @@ fn append_primitive(
     // Retain authored coordinates so a later material override can use them.
     let mut uv_sets = uv_sets;
     for set in [0, 1] {
-        if !uv_sets.contains(&Some(set))
-            && primitive.get(&Semantic::TexCoords(set)).is_some()
-            && let Some(slot) = uv_sets.iter_mut().find(|slot| slot.is_none())
-        {
+        if uv_sets.contains(&Some(set)) || primitive.get(&Semantic::TexCoords(set)).is_none() {
+            continue;
+        }
+        let usual = set as usize;
+        if uv_sets[usual].is_none() {
+            uv_sets[usual] = Some(set);
+        } else if let Some(slot) = uv_sets.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(set);
         }
     }

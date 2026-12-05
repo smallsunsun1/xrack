@@ -156,6 +156,7 @@ struct SceneAnalysis {
                                        "scene-grid-spacing",
                                        "render-stats-revision",
                                        "scissor-rect",
+                                       "depth-test",
                                        "depth-prepass",
                                        "debug-wireframe",
                                        "shadow-debug-cascades",

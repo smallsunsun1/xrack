@@ -49,6 +49,54 @@ macro_rules! read_member {
     (MeshAsset3D, $input:ident, $member:ident) => {
         $input.$member()
     };
+    (MeshMaterial3D, $input:ident, slot) => {
+        $input.slot.clone()
+    };
+    (MeshMaterial3D, $input:ident, name) => {
+        $input.name.clone()
+    };
+    (MeshMaterial3D, $input:ident, workflow) => {
+        $input.workflow.clone()
+    };
+    (MeshMaterial3D, $input:ident, base_color_map) => {
+        $input.base_color_map.clone()
+    };
+    (MeshMaterial3D, $input:ident, alpha_mode) => {
+        $input.alpha_mode.clone()
+    };
+    (MeshMaterial3D, $input:ident, valid) => {
+        $input.valid
+    };
+    (MeshMaterial3D, $input:ident, source_index) => {
+        $input.source_index
+    };
+    (MeshMaterial3D, $input:ident, base_color) => {
+        $input.base_color
+    };
+    (MeshMaterial3D, $input:ident, opacity) => {
+        $input.opacity
+    };
+    (MeshMaterial3D, $input:ident, alpha_cutoff) => {
+        $input.alpha_cutoff
+    };
+    (MeshMaterial3D, $input:ident, metalness) => {
+        $input.metalness
+    };
+    (MeshMaterial3D, $input:ident, roughness) => {
+        $input.roughness
+    };
+    (MeshMaterial3D, $input:ident, glossiness) => {
+        $input.glossiness
+    };
+    (MeshMaterial3D, $input:ident, emissive_factor) => {
+        $input.emissive_factor
+    };
+    (MeshMaterial3D, $input:ident, double_sided) => {
+        $input.double_sided
+    };
+    (MeshMaterial3D, $input:ident, $member:ident) => {
+        $input.$member()
+    };
     (RotationTrack3D, $input:ident, $member:ident) => {
         $input.$member()
     };
@@ -72,6 +120,15 @@ macro_rules! read_member {
     };
     (Instance3D, $input:ident, object_id) => {
         $input.object_id.clone()
+    };
+    (Instance3D, $input:ident, decomposable) => {
+        $input.decomposable()
+    };
+    (Instance3D, $input:ident, orientation) => {
+        $input.orientation()
+    };
+    (Instance3D, $input:ident, scale) => {
+        $input.scale()
     };
     (RenderStats3D, $input:ident, work) => {
         $input.work.clone()

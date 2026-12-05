@@ -7,6 +7,7 @@ android_library(
         "dev/xrack/platform/XRackAccessibility.java",
         "dev/xrack/platform/XRackActivity.java",
         "dev/xrack/platform/XRackTextInput.java",
+        "dev/xrack/platform/XRackWebView.java",
     ],
     custom_package = "dev.xrack.platform",
     exports_manifest = 1,

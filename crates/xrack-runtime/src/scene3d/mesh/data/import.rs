@@ -83,7 +83,7 @@ impl Mesh3D {
                 || material
                     .base_texture
                     .as_ref()
-                    .is_some_and(|texture| texture.uv_slot != 0 || !texture.transform.is_valid())
+                    .is_some_and(|texture| !texture.is_valid())
                 || material.pbr.as_ref().is_some_and(|pbr| !pbr.is_valid())
         }) {
             return Err("mesh contains an invalid material factor");
@@ -141,6 +141,8 @@ impl Mesh3D {
             }),
             parts,
             part_centers,
+            volume_bases: Arc::from([]),
+            volume_sections: OnceLock::new(),
             lightmap_min_size: 0,
             min,
             max,

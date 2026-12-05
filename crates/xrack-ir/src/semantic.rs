@@ -1817,6 +1817,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "shader-uniforms" if kind == ItemKind::CustomRender => {
             Type::Record("EffectUniforms".into())
         }
+        "scene-effect-uniforms" if kind == ItemKind::SceneView3D => {
+            Type::Record("EffectUniforms".into())
+        }
         "implementation" if kind == ItemKind::CustomItem => Type::String,
         "data" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::String,
         "revision" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::Int,
@@ -1893,6 +1896,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::String
         }
         "shadows"
+        | "depth-test"
         | "depth-prepass"
         | "debug-wireframe"
         | "collision-debug"
@@ -3617,7 +3621,7 @@ fn specialize_row_members(
             })?;
             let row = expression(&repeat.model, scope, caller)?
                 .ty
-                .repeat_item(false)
+                .repeat_item()
                 .ok_or_else(|| Diagnostic {
                     span: repeat.model.span,
                     message: "repeat expects an integer or a list model".into(),
@@ -4033,11 +4037,13 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
             format!("3D model record `{record}` requires a morph-weights record with float fields"),
         );
     }
-    if let Some(ty) = record_field_type(&scope.records, record, "material") {
+    if let Some(ty) = record_field_type(&scope.records, record, "material")
+        && ty != Type::MeshMaterial3D
+    {
         let Type::Record(material) = ty else {
             return fail(
                 value.span,
-                format!("3D model record `{record}` requires material to be a record"),
+                format!("3D model record `{record}` requires a material record or meshmaterial3d"),
             );
         };
         validate_scene_material(value, scope, &material)?;
@@ -4240,11 +4246,14 @@ fn validate_scene_material_slots(value: &ir::Expr, scope: &Scope<'_>, palette: &
         );
     };
     for field in &schema.fields {
+        if field.ty == Type::MeshMaterial3D {
+            continue;
+        }
         let Type::Record(style) = &field.ty else {
             return fail(
                 value.span,
                 format!(
-                    "3D material slot `{}` requires a material record",
+                    "3D material slot `{}` requires a material record or meshmaterial3d",
                     field.name
                 ),
             );
@@ -4364,6 +4373,17 @@ fn validate_shader_texture_inputs(
         }
     }
     Ok(())
+}
+
+fn validate_capture_material(value: &ir::Expr, scope: &Scope<'_>, material: &Type) -> Result<()> {
+    match material {
+        Type::Record(material) => validate_scene_material(value, scope, material),
+        Type::MeshMaterial3D => Ok(()),
+        _ => fail(
+            value.span,
+            "3D capture `override-material` requires a material record or meshmaterial3d",
+        ),
+    }
 }
 
 fn validate_scene_material(value: &ir::Expr, scope: &Scope<'_>, material: &str) -> Result<()> {
@@ -4611,6 +4631,30 @@ fn validate_capture_models(record: &str, scope: &Scope<'_>, span: Span) -> Resul
     )
 }
 
+fn validate_capture_shader_constants(record: &str, scope: &Scope<'_>, span: Span) -> Result<()> {
+    let Some(constants) = record_field_type(&scope.records, record, "shader-constants") else {
+        return Ok(());
+    };
+    validate_scene_record_list_type(
+        &constants,
+        span,
+        scope,
+        "3D capture shader-constants",
+        &[("name", Type::String)],
+        &[("enabled", Type::Bool)],
+    )?;
+    if let Type::RecordList(constant) = constants
+        && record_field_type(&scope.records, &constant, "value")
+            .is_some_and(|value| !matches!(value, Type::Int | Type::Float | Type::Bool))
+    {
+        return fail(
+            span,
+            "3D capture shader-constants `value` requires int, float or bool",
+        );
+    }
+    Ok(())
+}
+
 fn validate_model_selection(
     record: &str,
     scope: &Scope<'_>,
@@ -4633,6 +4677,37 @@ fn validate_model_selection(
     Ok(())
 }
 
+fn validate_shader_uniform_record(
+    ty: &Type,
+    scope: &Scope<'_>,
+    span: Span,
+    property: &str,
+) -> Result<()> {
+    let Type::Record(record) = ty else {
+        return fail(span, format!("{property} requires a record"));
+    };
+    let Some(layout) = scope
+        .records
+        .get(record.as_ref())
+        .filter(|record| record.variants.is_empty())
+    else {
+        return fail(span, format!("{property} requires a struct record"));
+    };
+    for uniform in &layout.fields {
+        if !builtins::SHADER_UNIFORM_TYPES.contains(&uniform.ty) {
+            return fail(
+                span,
+                format!(
+                    "shader uniform `{}` has unsupported type {}",
+                    uniform.name,
+                    uniform.ty.name()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_scene_effect_list(
     ty: &Type,
     span: Span,
@@ -4647,6 +4722,11 @@ fn validate_scene_effect_list(
         builtins::SCENE_EFFECT_FIELDS,
         builtins::SCENE_EFFECT_OPTIONAL_FIELDS,
     )?;
+    if let Type::RecordList(pass) = ty
+        && let Some(uniforms) = record_field_type(&scope.records, pass, "uniforms")
+    {
+        validate_shader_uniform_record(&uniforms, scope, span, "3D effect pass uniforms")?;
+    }
     if let Type::RecordList(pass) = ty
         && let Some(buffers) = record_field_type(&scope.records, pass, "buffers")
         && !matches!(buffers, Type::RecordList(buffer)
@@ -4680,6 +4760,17 @@ fn validate_scene_record_list_type(
     let Type::RecordList(record) = ty else {
         return fail(span, format!("{subject} requires a record list"));
     };
+    validate_scene_record_fields(record, span, scope, subject, fields, optional_fields)
+}
+
+fn validate_scene_record_fields(
+    record: &str,
+    span: Span,
+    scope: &Scope<'_>,
+    subject: &str,
+    fields: &[(&str, Type)],
+    optional_fields: &[(&str, Type)],
+) -> Result<()> {
     for ((name, ty), required) in fields
         .iter()
         .map(|field| (field, true))
@@ -9754,17 +9845,7 @@ fn element<'a>(
                 }
             }
         }
-        let scene_repeater = scope.owners[owner]
-            .parent
-            .as_deref()
-            .is_some_and(|parent| scope.owners[parent].kind == "Repeater3D");
-        let Some(item_type) = model.ty.repeat_item(scene_repeater) else {
-            if model.ty == Type::InstanceTable3D {
-                return fail(
-                    model.span,
-                    "instance tables may only be repeated by Repeater3D",
-                );
-            }
+        let Some(item_type) = model.ty.repeat_item() else {
             return fail(model.span, "repeat expects an integer or a list model");
         };
         let mut template = scope.clone();
@@ -10894,16 +10975,22 @@ fn element<'a>(
                     || matches!(kind, "Path3D" | "Decal3D") && b.name == "material"
                 {
                     let value = expression(&b.value, scope, owner)?;
-                    let Type::Record(record) = &value.ty else {
-                        return fail(
-                            value.span,
-                            format!("{kind} material bindings require a record"),
-                        );
-                    };
-                    if b.name == "material" {
-                        validate_scene_material(&value, scope, record)?;
-                    } else {
-                        validate_scene_material_slots(&value, scope, record)?;
+                    match &value.ty {
+                        Type::MeshMaterial3D if b.name == "material" => {}
+                        Type::Record(record) if b.name == "material" => {
+                            validate_scene_material(&value, scope, record)?;
+                        }
+                        Type::Record(record) => {
+                            validate_scene_material_slots(&value, scope, record)?;
+                        }
+                        _ => {
+                            return fail(
+                                value.span,
+                                format!(
+                                    "{kind} material bindings require a record or a meshmaterial3d material"
+                                ),
+                            );
+                        }
                     }
                     lowered.push(LoweredMember::Binding(ir::Binding {
                         initial: b.initial,
@@ -11287,13 +11374,7 @@ fn element<'a>(
                             && let Some(material) =
                                 record_field_type(&scope.records, capture, "override-material")
                         {
-                            let Type::Record(material) = material else {
-                                return fail(
-                                    value.span,
-                                    "3D scene captures requires a record field named `override-material`",
-                                );
-                            };
-                            validate_scene_material(&value, scope, &material)?;
+                            validate_capture_material(&value, scope, &material)?;
                         }
                         if let Type::RecordList(capture) = &value.ty
                             && let Some(textures) =
@@ -11307,7 +11388,40 @@ fn element<'a>(
                             )?;
                         }
                         if let Type::RecordList(capture) = &value.ty {
+                            if let Some(outputs) =
+                                record_field_type(&scope.records, capture, "color-attachments")
+                            {
+                                validate_scene_record_list_type(
+                                    &outputs,
+                                    value.span,
+                                    scope,
+                                    "3D capture color attachments",
+                                    &[("name", Type::String)],
+                                    &[("format", Type::String), ("main", Type::Bool)],
+                                )?;
+                            }
+                            if let Some(attachment) = record_field_type(
+                                &scope.records,
+                                capture,
+                                "depth-stencil-attachment",
+                            ) {
+                                let Type::Record(record) = attachment else {
+                                    return fail(
+                                        value.span,
+                                        "3D capture depth-stencil-attachment requires a record",
+                                    );
+                                };
+                                validate_scene_record_fields(
+                                    &record,
+                                    value.span,
+                                    scope,
+                                    "3D capture depth-stencil-attachment",
+                                    &[],
+                                    &[("depth-name", Type::String), ("stencil-name", Type::String)],
+                                )?;
+                            }
                             validate_capture_models(capture, scope, value.span)?;
+                            validate_capture_shader_constants(capture, scope, value.span)?;
                             if let Some(state) =
                                 record_field_type(&scope.records, capture, "pipeline-state")
                             {
@@ -11326,6 +11440,19 @@ fn element<'a>(
                                 )?;
                                 if let Type::RecordList(subpass) = subpasses {
                                     validate_capture_models(&subpass, scope, value.span)?;
+                                    validate_capture_shader_constants(&subpass, scope, value.span)?;
+                                    if let Some(textures) = record_field_type(
+                                        &scope.records,
+                                        &subpass,
+                                        "augment-textures",
+                                    ) {
+                                        validate_shader_texture_inputs(
+                                            &value,
+                                            scope,
+                                            &textures,
+                                            "augment-textures",
+                                        )?;
+                                    }
                                     if let Some(state) = record_field_type(
                                         &scope.records,
                                         &subpass,
@@ -11340,13 +11467,7 @@ fn element<'a>(
                                         &subpass,
                                         "override-material",
                                     ) {
-                                        let Type::Record(material) = material else {
-                                            return fail(
-                                                value.span,
-                                                "3D capture subpass override-material requires a record",
-                                            );
-                                        };
-                                        validate_scene_material(&value, scope, &material)?;
+                                        validate_capture_material(&value, scope, &material)?;
                                     }
                                 }
                             }
@@ -11377,33 +11498,18 @@ fn element<'a>(
                     }));
                     continue;
                 }
-                if kind == "CustomRender" && b.name == "shader-uniforms" {
+                if matches!(
+                    (kind, b.name.as_str()),
+                    ("CustomRender", "shader-uniforms") | ("SceneView3D", "scene-effect-uniforms")
+                ) {
                     if b.two_way {
-                        return fail(b.span, "shader-uniforms requires a one-way record binding");
+                        return fail(
+                            b.span,
+                            format!("{} requires a one-way record binding", b.name),
+                        );
                     }
                     let value = expression(&b.value, scope, owner)?;
-                    let Type::Record(record) = &value.ty else {
-                        return fail(b.span, "shader-uniforms requires a record");
-                    };
-                    let Some(layout) = scope
-                        .records
-                        .get(record.as_ref())
-                        .filter(|record| record.variants.is_empty())
-                    else {
-                        return fail(b.span, "shader-uniforms requires a struct record");
-                    };
-                    for uniform in &layout.fields {
-                        if !builtins::SHADER_UNIFORM_TYPES.contains(&uniform.ty) {
-                            return fail(
-                                value.span,
-                                format!(
-                                    "shader uniform `{}` has unsupported type {}",
-                                    uniform.name,
-                                    uniform.ty.name(),
-                                ),
-                            );
-                        }
-                    }
+                    validate_shader_uniform_record(&value.ty, scope, value.span, &b.name)?;
                     lowered.push(LoweredMember::Binding(ir::Binding {
                         initial: b.initial,
                         name: b.name.clone(),
@@ -13305,14 +13411,10 @@ fn statement_block(
                     span,
                 } => {
                     let model = expression(&iteration.model, scope, owner)?;
-                    let item_type = if model.ty == Type::Int {
-                        Type::Int
-                    } else {
-                        model.ty.list_item().ok_or_else(|| Diagnostic {
-                            span: model.span,
-                            message: "for requires a model or an integer count".into(),
-                        })?
-                    };
+                    let item_type = model.ty.repeat_item().ok_or_else(|| Diagnostic {
+                        span: model.span,
+                        message: "for requires a model or an integer count".into(),
+                    })?;
                     if iteration.index.as_ref() == Some(&iteration.item) {
                         return fail(
                             iteration.index_span,
@@ -13448,7 +13550,7 @@ fn default(ty: Type, span: Span) -> ir::Expr {
         );
     }
     let value = match &ty {
-        Type::MeshNode3D => "",
+        Type::MeshNode3D | Type::MeshMaterial3D => "",
         Type::Bounds3D => "",
         Type::Instance3D
         | Type::InstanceTable3D
@@ -14559,6 +14661,18 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 return fail(asset.span, "expected a meshasset3d or asset key");
                             }
                         }
+                        if kind.uses_material_record() {
+                            let Some(properties) = args.last() else {
+                                return fail(span, "3D material properties require a record");
+                            };
+                            let Type::Record(record) = &properties.ty else {
+                                return fail(
+                                    properties.span,
+                                    "3D material properties require a record",
+                                );
+                            };
+                            validate_scene_material(properties, scope, record)?;
+                        }
                         let selector = match kind {
                             builtins::GeometryFunction::MeshNode3D => args.get(1),
                             builtins::GeometryFunction::SceneNode3D => args.get(2),
@@ -14953,6 +15067,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 | Type::Bounds3D
                                 | Type::MeshAsset3D
                                 | Type::MeshNode3D
+                                | Type::MeshMaterial3D
                                 | Type::WalkResult3D
                                 | Type::Vector2D
                         ) =>
@@ -15409,7 +15524,7 @@ fn model_call(
     let mut args = builtin_arguments(call, scope, owner, function)?;
     let Some(row) = args[0]
         .ty
-        .list_item()
+        .readable_model_item()
         .filter(|_| args[0].ty != Type::TouchPoints)
     else {
         return fail(

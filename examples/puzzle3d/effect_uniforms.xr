@@ -1,0 +1,67 @@
+struct ToneSettings {
+    tint: color,
+    gain: float,
+    enabled: bool,
+    lift: int,
+    displacement: vector3d,
+}
+
+struct NamedPass { shader: string, uniforms: ToneSettings }
+struct UniformCapture { name: string, camera: string, effects: [NamedPass] }
+
+export component EffectUniformDemo inherits Window {
+    width: 476px; height: 204px; resizable: false;
+    title: "XRack · 3D 后处理命名参数";
+    background: #101727;
+    in-out property <bool> adjusted: false;
+    in-out property <bool> enabled: true;
+    property <ToneSettings> settings <- ToneSettings {
+        tint: #808080,
+        gain: root.adjusted ? 1.0 : 0.5,
+        enabled: root.enabled,
+        lift: root.adjusted ? 4 : 0,
+        displacement: root.adjusted ? Vector3D.new(0.28, 0, 0.08) : Vector3D.new(0, 0, 0),
+    };
+
+    SceneView3D {
+        x: 10px; y: 12px; width: 144px; height: 132px;
+        scene-background: #00000000; cache-rendering: true;
+        scene-effect: @shader-url("effects/effect_uniforms.wgsl");
+        scene-effect-uniforms <- root.settings;
+    }
+    SceneView3D {
+        x: 166px; y: 12px; width: 144px; height: 132px;
+        scene-background: #00000000; cache-rendering: true;
+        scene-effects <- [NamedPass {
+            shader: @shader-url("effects/effect_uniforms.wgsl"), uniforms: root.settings,
+        }];
+    }
+    SceneView3D {
+        x: 322px; y: 12px; width: 144px; height: 132px;
+        scene-background: #00000000; cache-rendering: true;
+        camera: "capture-lens";
+        capture-lens := Camera3D {
+            position: Point3D.new(0, 0, 5); orthographic-height: 2.5;
+        }
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "color-test";
+        scene-captures <- [UniformCapture {
+            name: "color-test", camera: "capture-lens",
+            effects: [NamedPass {
+                shader: @shader-url("effects/effect_uniforms.wgsl"), uniforms: root.settings,
+            }],
+        }];
+    }
+    change := Button {
+        x: 14px; y: 157px; width: 136px; height: 32px;
+        text: "更新命名参数"; clicked => { root.adjusted = !root.adjusted; }
+    }
+    enable := CheckBox {
+        x: 173px; y: 157px; width: 130px; height: 32px;
+        text: "使用参数颜色"; checked <-> root.enabled;
+    }
+    Text {
+        x: 323px; y: 163px; width: 145px; height: 24px;
+        text: "具名捕获"; color: #dae9fa;
+    }
+}

@@ -1,4 +1,4 @@
-use crate::completion::Workspace;
+use crate::{completion::Workspace, effect_diagnostics};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -13,9 +13,20 @@ pub(crate) struct Analysis {
     pub(crate) diagnostics: BTreeMap<String, Vec<Value>>,
     pub(crate) symbols: Vec<Value>,
     pub(crate) inputs: BTreeMap<PathBuf, Span>,
+    pub(crate) shaders: effect_diagnostics::Shaders,
 }
 
+#[cfg(test)]
 pub(crate) fn analyze(uri: &str, text: &str, workspace: Option<&Workspace<'_>>) -> Analysis {
+    reanalyze(uri, text, workspace, &effect_diagnostics::Shaders::new())
+}
+
+pub(crate) fn reanalyze(
+    uri: &str,
+    text: &str,
+    workspace: Option<&Workspace<'_>>,
+    previous: &effect_diagnostics::Shaders,
+) -> Analysis {
     let source = Source::new(text);
     let document = match xrack_parser::parse(text) {
         Ok(document) => document,
@@ -118,7 +129,15 @@ pub(crate) fn analyze(uri: &str, text: &str, workspace: Option<&Workspace<'_>>) 
         return analysis;
     };
     let document = xrack_ir::declare_handles(&document);
-    if let Err(errors) = xrack_ir::semantic::for_each_component(&document, |_, _| {}) {
+    let mut shaders = workspace.map(|workspace| {
+        effect_diagnostics::Scan::new(workspace, &document.records, &files, previous)
+    });
+    let semantic = xrack_ir::semantic::for_each_component(&document, |_, members| {
+        if let Some(shaders) = &mut shaders {
+            shaders.component(&members);
+        }
+    });
+    if let Err(errors) = semantic {
         for error in errors {
             if let Some((workspace, file)) =
                 workspace.zip(error.span.source.checked_sub(1).and_then(|i| files.get(i)))
@@ -134,6 +153,32 @@ pub(crate) fn analyze(uri: &str, text: &str, workspace: Option<&Workspace<'_>>) 
             }
         }
     } else {
+        if let Some(shaders) = shaders {
+            analysis.inputs.extend(shaders.inputs);
+            analysis.shaders = shaders.shaders;
+            for error in shaders.errors {
+                if let Some((workspace, file)) =
+                    workspace.zip(error.span.source.checked_sub(1).and_then(|i| files.get(i)))
+                {
+                    let import = analysis.inputs.get(file).copied();
+                    analysis.report(
+                        uri,
+                        &source,
+                        workspace,
+                        file,
+                        error,
+                        "shader-uniform",
+                        import,
+                    );
+                } else {
+                    analysis
+                        .diagnostics
+                        .entry(uri.into())
+                        .or_default()
+                        .push(source.diagnostic(error, "shader-uniform"));
+                }
+            }
+        }
         for warning in xrack_ir::semantic::anchor_size_warnings(&document) {
             let file = warning
                 .span

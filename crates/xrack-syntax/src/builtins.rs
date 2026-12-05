@@ -1580,9 +1580,18 @@ operations!(GeometryFunction {
     MeshNodeIndices3D => "mesh-node-indices-3d",
     GridIndices3D => "grid-indices-3d",
     MeshMaterialSlots3D => "mesh-material-slots-3d",
+    MeshMaterial3D => "mesh-material-3d",
+    MaterialMapNames3D => "material-maps-3d",
+    MaterialMap3D => "material-map-3d",
+    MaterialWithMap3D => "with-material-map-3d",
+    MaterialWithoutMap3D => "without-material-map-3d",
+    CreateMaterial3D => "material-3d",
+    MaterialWithProperties3D => "with-material-3d",
     MeshMaterialVariants3D => "mesh-material-variants-3d",
     MeshAnimationClips3D => "mesh-animation-clips-3d",
     MeshAnimationDuration3D => "mesh-animation-duration-3d",
+    MeshTextureSelectors3D => "mesh-textures-3d",
+    MeshTexture3D => "mesh-texture-3d",
     PrepareInstanceTable3D => "prepare-instance-table-3d",
     TextureRgba8 => "texture-rgba8",
     TexturePixel => "texture-pixel",
@@ -1649,6 +1658,10 @@ operations!(GeometryFunction {
     UnprojectCamera3D => "unproject-camera-3d",
     MapPosition3D => "map-position-3d",
     MapDirection3D => "map-direction-3d",
+    MapVector3D => "map-vector-3d",
+    NodePosition3D => "node-position-3d",
+    NodeOrientation3D => "node-orientation-3d",
+    NodeScale3D => "node-scale-3d",
     PathLength3D => "path-length-3d",
     PathPosition3D => "path-position-3d",
     PathTangent3D => "path-tangent-3d",
@@ -1691,10 +1704,17 @@ impl GeometryFunction {
             | Self::CanvasFrameTimestamp
             | Self::CanvasFrameCutoff => Type::Int,
             Self::MeshNode3D | Self::SceneNode3D => Type::MeshNode3D,
+            Self::MeshMaterial3D
+            | Self::MaterialWithMap3D
+            | Self::MaterialWithoutMap3D
+            | Self::CreateMaterial3D
+            | Self::MaterialWithProperties3D => Type::MeshMaterial3D,
             Self::MeshNodeIndices3D | Self::GridIndices3D => Type::IntList,
             Self::MeshMaterialSlots3D
+            | Self::MaterialMapNames3D
             | Self::MeshMaterialVariants3D
-            | Self::MeshAnimationClips3D => Type::StringList,
+            | Self::MeshAnimationClips3D
+            | Self::MeshTextureSelectors3D => Type::StringList,
             Self::MeshAnimationDuration3D
             | Self::PathLength3D
             | Self::VectorDot3D
@@ -1703,6 +1723,8 @@ impl GeometryFunction {
             | Self::RandomInstanceTable3D
             | Self::SliceInstanceTable3D => Type::InstanceTable3D,
             Self::TextureRgba8
+            | Self::MeshTexture3D
+            | Self::MaterialMap3D
             | Self::CanvasReadPixels
             | Self::CanvasReadViewportPixels
             | Self::CanvasImageData
@@ -1721,6 +1743,7 @@ impl GeometryFunction {
             | Self::Unproject3D
             | Self::UnprojectCamera3D
             | Self::MapPosition3D
+            | Self::NodePosition3D
             | Self::PathPosition3D
             | Self::SphereSlide3D
             | Self::SphereWalk3D
@@ -1731,11 +1754,14 @@ impl GeometryFunction {
             Self::CapsuleWalkResult3D | Self::CapsuleWalkWithContacts3D => Type::WalkResult3D,
             Self::Vector3D
             | Self::MapDirection3D
+            | Self::MapVector3D
+            | Self::NodeScale3D
             | Self::PathTangent3D
             | Self::VectorCross3D
             | Self::VectorNormalized3D => Type::Vector3D,
             Self::QuaternionRotate => Type::Vector3D,
-            Self::QuaternionIdentity
+            Self::NodeOrientation3D
+            | Self::QuaternionIdentity
             | Self::QuaternionNew
             | Self::QuaternionAxisAngle
             | Self::QuaternionEuler
@@ -1779,9 +1805,19 @@ impl GeometryFunction {
             Self::MeshNode3D
                 | Self::MeshNodeIndices3D
                 | Self::MeshMaterialSlots3D
+                | Self::MeshMaterial3D
                 | Self::MeshMaterialVariants3D
                 | Self::MeshAnimationClips3D
                 | Self::MeshAnimationDuration3D
+                | Self::MeshTextureSelectors3D
+                | Self::MeshTexture3D
+        )
+    }
+
+    pub const fn uses_material_record(self) -> bool {
+        matches!(
+            self,
+            Self::CreateMaterial3D | Self::MaterialWithProperties3D
         )
     }
 
@@ -1804,6 +1840,10 @@ impl GeometryFunction {
                 | Self::UnprojectCamera3D
                 | Self::MapPosition3D
                 | Self::MapDirection3D
+                | Self::MapVector3D
+                | Self::NodePosition3D
+                | Self::NodeOrientation3D
+                | Self::NodeScale3D
                 | Self::PathLength3D
                 | Self::PathPosition3D
                 | Self::PathTangent3D
@@ -2420,6 +2460,7 @@ pub const SCENE_MATERIAL_CHANNEL_FIELDS: &[(&str, bool)] = &[
     ("iridescence-channel", false),
     ("iridescence-thickness-channel", false),
     ("sheen-roughness-channel", false),
+    ("diffuse-transmission-channel", false),
     ("occlusion-channel", false),
     ("specular-channel", false),
     ("specular-color-channel", true),
@@ -2466,11 +2507,14 @@ pub const SCENE_VERTEX_MASK_CHANNELS: &[(&str, &str)] = &[
 ];
 
 pub const SCENE_MATERIAL_FIELDS: &[(&str, Type)] = &[
+    ("source-material", Type::MeshMaterial3D),
     ("opacity", Type::Float),
     ("invert-opacity-map-value", Type::Bool),
     ("height-amount", Type::Float),
     ("sheen-color", Type::Color),
     ("sheen-roughness", Type::Float),
+    ("diffuse-transmission", Type::Float),
+    ("diffuse-transmission-color", Type::Color),
     ("iridescence-factor", Type::Float),
     ("iridescence-index-of-refraction", Type::Float),
     ("iridescence-thickness-minimum", Type::Float),
@@ -2533,6 +2577,8 @@ pub const SCENE_MATERIAL_MAP_FIELDS: &[&str] = &[
     "iridescence-thickness-map",
     "sheen-color-map",
     "sheen-roughness-map",
+    "diffuse-transmission-map",
+    "diffuse-transmission-color-map",
     "metallic-roughness-map",
     "metalness-map",
     "roughness-map",
@@ -2549,6 +2595,18 @@ pub const SCENE_MATERIAL_MAP_FIELDS: &[&str] = &[
     "specular-reflection-map",
     "thickness-map",
     "anisotropy-map",
+];
+
+pub const SCENE_TEXTURE_UV_TRANSFORM_FIELDS: &[&str] = &[
+    "uv-scale-u",
+    "uv-scale-v",
+    "uv-pivot-u",
+    "uv-pivot-v",
+    "uv-offset-u",
+    "uv-offset-v",
+    "uv-rotation",
+    "uv-flip-u",
+    "uv-flip-v",
 ];
 
 pub const SCENE_TEXTURE_FIELDS: &[(&str, Type)] = &[
@@ -3021,7 +3079,29 @@ pub const SCENE_SCISSOR_FIELDS: &[(&str, Type)] = &[
 pub const SCENE_CAPTURE_SUBPASS_FIELDS: &[(&str, Type)] = &[
     ("layers", Type::Int),
     ("renderables", Type::String),
+    ("material-mode", Type::String),
+    ("augment-shader", Type::String),
+    ("augment-parameters", Type::Vector3D),
     ("enabled", Type::Bool),
+];
+
+pub const SCENE_CAPTURE_MATERIAL_MODES: &[(&str, &str)] = &[
+    (
+        "inherit",
+        "Use the local override or inherit the capture material and augmentation",
+    ),
+    (
+        "original",
+        "Use the model's original material without capture augmentation",
+    ),
+    (
+        "override",
+        "Use the local override without inheriting the capture material or augmentation",
+    ),
+    (
+        "augment",
+        "Use the model's material with the subpass's own augment shader and inputs",
+    ),
 ];
 
 pub const SCENE_MODEL_SELECTION_FIELDS: &[(&str, Type)] = &[
@@ -3096,6 +3176,7 @@ pub const SCENE_CAPTURE_BLENDS: &[(&str, &str)] = &[
 ];
 
 pub const SCENE_CAPTURE_TARGET_BLEND_ATTACHMENTS: &[(&str, &str)] = &[
+    ("color", "Main scene color attachment"),
     ("normal-roughness", "World normal and surface roughness"),
     ("base-color-metalness", "Linear base color and metalness"),
     ("emissive-occlusion", "Linear emissive color and occlusion"),
@@ -3919,6 +4000,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
 /// Viewport properties that can be supplied by a reusable environment.
 pub const SCENE_ENVIRONMENT_FIELDS: &[(&str, Type)] = &[
     ("scene-background", Type::Color),
+    ("depth-test", Type::Bool),
     ("ambient-color", Type::Color),
     ("ambient-intensity", Type::Float),
     ("environment", Type::String),
@@ -4649,9 +4731,11 @@ pub const SCENE_LIGHT_KINDS: &[(&str, &str)] = &[
 ];
 
 pub const SCENE_LIGHT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("ambient-color", Type::Color),
     ("layers", Type::Int),
     ("casts-shadow", Type::Bool),
     ("shadow-filter", Type::String),
+    ("shadow-sampling", Type::String),
     ("shadow-strength", Type::Float),
     ("shadow-radius", Type::Float),
     ("shadow-world-radius", Type::Float),
@@ -4697,6 +4781,17 @@ pub const SCENE_SHADOW_FILTERS: &[(&str, &str)] = &[
     ("pcf64", "Soften the shadow with sixty-four disk samples"),
 ];
 
+pub const SCENE_SHADOW_SAMPLING: &[(&str, &str)] = &[
+    (
+        "fixed",
+        "Use the same PCF kernel orientation at every texel (default)",
+    ),
+    (
+        "blue-noise",
+        "Rotate the PCF kernel with stable blue noise in light space",
+    ),
+];
+
 pub const SCENE_LIGHT_FIELDS: &[(&str, Type)] = &[
     ("kind", Type::String),
     ("x", Type::Float),
@@ -4738,7 +4833,20 @@ const fn geometry(
         GeometryFunction::SceneNode3D => ("Scene3D", "scene-node", "meshnode3d"),
         GeometryFunction::MeshNodeIndices3D => ("Scene3D", "mesh-node-indices", "[int]"),
         GeometryFunction::GridIndices3D => ("Scene3D", "grid-indices", "[int]"),
+        GeometryFunction::MeshMaterial3D => ("Scene3D", "mesh-material", "meshmaterial3d"),
+        GeometryFunction::MaterialMapNames3D => ("Scene3D", "material-maps", "[string]"),
+        GeometryFunction::MaterialMap3D => ("Scene3D", "material-map", "texturedata2d"),
+        GeometryFunction::MaterialWithMap3D => ("Scene3D", "with-material-map", "meshmaterial3d"),
+        GeometryFunction::MaterialWithoutMap3D => {
+            ("Scene3D", "without-material-map", "meshmaterial3d")
+        }
+        GeometryFunction::CreateMaterial3D => ("Scene3D", "material", "meshmaterial3d"),
+        GeometryFunction::MaterialWithProperties3D => {
+            ("Scene3D", "with-material", "meshmaterial3d")
+        }
         GeometryFunction::MeshMaterialSlots3D => ("Scene3D", "mesh-material-slots", "[string]"),
+        GeometryFunction::MeshTextureSelectors3D => ("Scene3D", "mesh-textures", "[string]"),
+        GeometryFunction::MeshTexture3D => ("Scene3D", "mesh-texture", "texturedata2d"),
         GeometryFunction::MeshMaterialVariants3D => {
             ("Scene3D", "mesh-material-variants", "[string]")
         }
@@ -4862,6 +4970,10 @@ const fn geometry(
         GeometryFunction::UnprojectCamera3D => ("Scene3D", "unproject-camera", "point3d"),
         GeometryFunction::MapPosition3D => ("Scene3D", "map-position", "point3d"),
         GeometryFunction::MapDirection3D => ("Scene3D", "map-direction", "vector3d"),
+        GeometryFunction::MapVector3D => ("Scene3D", "map-vector", "vector3d"),
+        GeometryFunction::NodePosition3D => ("Scene3D", "node-position", "point3d"),
+        GeometryFunction::NodeOrientation3D => ("Scene3D", "node-orientation", "quaternion3d"),
+        GeometryFunction::NodeScale3D => ("Scene3D", "node-scale", "vector3d"),
         GeometryFunction::PathLength3D => ("Scene3D", "path-length", "float"),
         GeometryFunction::PathPosition3D => ("Scene3D", "path-position", "point3d"),
         GeometryFunction::PathTangent3D => ("Scene3D", "path-tangent", "vector3d"),
@@ -6193,14 +6305,69 @@ pub const FUNCTIONS: &[Function] = &[
         "Lists material slot selectors for the selected asset layout. An empty or missing variant selector uses the original layout.",
     ),
     geometry(
+        GeometryFunction::MeshMaterial3D,
+        &[
+            Parameter::new("asset: meshasset3d | string"),
+            Parameter::with_type("slot: string", &Type::String),
+            Parameter::optional("variant?: string", &Type::String),
+        ],
+        "Returns the source material selected by unique name, #index or #default. The optional variant selects the material layout. The returned slot can be used in material-slots. Missing or ambiguous material slots return valid false.",
+    ),
+    geometry(
         GeometryFunction::MeshMaterialVariants3D,
         &[Parameter::new("asset: meshasset3d | string")],
         "Lists selectable material variants in source order, using a numeric selector for a duplicate or reserved name.",
     ),
     geometry(
+        GeometryFunction::MaterialMapNames3D,
+        &[Parameter::with_type(
+            "material: meshmaterial3d",
+            &Type::MeshMaterial3D,
+        )],
+        "Lists texture roles present in the selected source material. Pass a role to Scene3D.material-map.",
+    ),
+    geometry(
+        GeometryFunction::MaterialMap3D,
+        &[
+            Parameter::with_type("material: meshmaterial3d", &Type::MeshMaterial3D),
+            Parameter::with_type("role: string", &Type::String),
+        ],
+        "Returns the source image, sampler and prepared UV mapping for a material role such as normal-map. Unknown or missing roles return invalid texture data.",
+    ),
+    geometry(
+        GeometryFunction::MaterialWithMap3D,
+        &[
+            Parameter::with_type("material: meshmaterial3d", &Type::MeshMaterial3D),
+            Parameter::with_type("role: string", &Type::String),
+            Parameter::with_type("map: texturedata2d", &Type::TextureData2D),
+        ],
+        "Returns a material with one texture role replaced. The new texture carries its sampler and UV settings. Unknown roles and invalid textures leave the input material intact.",
+    ),
+    geometry(
+        GeometryFunction::MaterialWithoutMap3D,
+        &[
+            Parameter::with_type("material: meshmaterial3d", &Type::MeshMaterial3D),
+            Parameter::with_type("role: string", &Type::String),
+        ],
+        "Returns a material with the named texture role removed. Its other texture roles and authored factors are inherited from the input.",
+    ),
+    geometry(
         GeometryFunction::MeshAnimationClips3D,
         &[Parameter::new("asset: meshasset3d | string")],
         "Lists animation clip selectors in source order, using original numeric indices for missing or ambiguous names.",
+    ),
+    geometry(
+        GeometryFunction::CreateMaterial3D,
+        &[Parameter::new("properties: record")],
+        "Creates a reusable PBR material from a material property record. Bind the resulting meshmaterial3d directly to a model or a named material slot.",
+    ),
+    geometry(
+        GeometryFunction::MaterialWithProperties3D,
+        &[
+            Parameter::with_type("material: meshmaterial3d", &Type::MeshMaterial3D),
+            Parameter::new("overrides: record"),
+        ],
+        "Returns a new copy of the material with the supplied fields applied. Unspecified fields inherit the source, and enabled: false returns the source material.",
     ),
     geometry(
         GeometryFunction::MeshAnimationDuration3D,
@@ -6209,6 +6376,19 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("clip: string", &Type::String),
         ],
         "Returns the duration of the selected animation in seconds. Missing assets and clips return zero.",
+    ),
+    geometry(
+        GeometryFunction::MeshTextureSelectors3D,
+        &[Parameter::new("asset: meshasset3d | string")],
+        "Lists texture selectors for resident glTF images in source order. Textures sharing an image retain distinct sampler settings.",
+    ),
+    geometry(
+        GeometryFunction::MeshTexture3D,
+        &[
+            Parameter::new("asset: meshasset3d | string"),
+            Parameter::with_type("selector: string", &Type::String),
+        ],
+        "Returns a shared, immutable glTF texture by unique name or original #index. Materials inherit the original sampler unless overridden. Unavailable textures return invalid data.",
     ),
     geometry(
         GeometryFunction::SceneNode3D,
@@ -6818,6 +6998,44 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("fallback: vector3d", &Type::Vector3D),
         ],
         "Converts a direction between scene node IDs using inherited rotations and preserving length. An empty ID denotes world space. Invalid inputs return fallback.",
+    ),
+    geometry(
+        GeometryFunction::MapVector3D,
+        &[
+            SCENE_ENDPOINTS[0],
+            SCENE_ENDPOINTS[1],
+            SCENE_ENDPOINTS[2],
+            Parameter::with_type("vector: vector3d", &Type::Vector3D),
+            Parameter::with_type("fallback: vector3d", &Type::Vector3D),
+        ],
+        "Maps a displacement through the full affine basis, including inherited nonuniform scale, reflections and shear. An empty endpoint is world space. Accepts unique node names and stable references.",
+    ),
+    geometry(
+        GeometryFunction::NodePosition3D,
+        &[
+            SCENE_ENDPOINTS[0],
+            Parameter::with_type("node: string", &Type::String),
+            WORLD_FALLBACK,
+        ],
+        "Returns the world position of the node's local origin, including its pivot. Accepts a unique name or stable reference. Returns fallback if the node cannot be resolved.",
+    ),
+    geometry(
+        GeometryFunction::NodeOrientation3D,
+        &[
+            SCENE_ENDPOINTS[0],
+            Parameter::with_type("node: string", &Type::String),
+            Parameter::with_type("fallback: quaternion3d", &Type::Quaternion3D),
+        ],
+        "Returns the inherited world rotation used by map-direction. Accepts a unique name or stable reference. Returns fallback if the node cannot be resolved.",
+    ),
+    geometry(
+        GeometryFunction::NodeScale3D,
+        &[
+            SCENE_ENDPOINTS[0],
+            Parameter::with_type("node: string", &Type::String),
+            Parameter::with_type("fallback: vector3d", &Type::Vector3D),
+        ],
+        "Returns the lengths of the three world basis vectors. Use map-vector to retain reflection and shear. Returns fallback if the node cannot be resolved.",
     ),
     geometry(
         GeometryFunction::PathLength3D,

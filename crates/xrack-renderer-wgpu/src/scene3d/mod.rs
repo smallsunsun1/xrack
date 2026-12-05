@@ -12,7 +12,7 @@ mod depth_of_field;
 pub(super) mod effect_history;
 pub(super) mod extensions;
 mod fxaa;
-pub(super) use custom_effect::has_history as has_effect_history;
+pub(super) use custom_effect::{has_history as has_effect_history, uses_clock as has_effect_clock};
 mod environment;
 mod fog;
 mod grid;
@@ -78,8 +78,8 @@ use capture_region::CaptureRegion;
 use capture_stencil::{StencilBuffers, StencilPass};
 use color_capture::{
     CaptureInput, CaptureLoads, CaptureMask, CapturePlan, CaptureStage, CaptureViews,
-    ColorCaptures, MaterialSourceModels, SharedProjectionBuffers, capture_scene, geometry_scene,
-    material_sources,
+    ColorCaptures, MaterialSourceModels, SharedProjectionBuffers, capture_scene, capture_view,
+    geometry_scene, material_sources,
 };
 use composite_input::{CompositeInput, CompositeInputs};
 use custom_effect::EffectSurface;
@@ -128,8 +128,9 @@ use wireframe::RasterMode;
 use xrack_runtime::{
     Color, Value,
     scene_effect::{
-        CaptureAttachment, CaptureAugment, CaptureModels, CapturePipelineState, CaptureRead,
-        CaptureRenderables, MATERIAL_DATA_ATTACHMENTS, encode_capture_depth_clear, viewport_models,
+        CaptureAttachment, CaptureAugment, CaptureDepthCompare, CaptureModels,
+        CapturePipelineState, CaptureRead, CaptureRenderables, CaptureShaderConstants,
+        MATERIAL_DATA_ATTACHMENTS, encode_capture_depth_clear, viewport_models,
     },
     scene3d::{
         CaptureMaterial, Mesh3D, MeshCullMode, MeshData, MeshDepthCoverage, MeshDepthDraw,
@@ -498,7 +499,7 @@ pub(super) struct SceneRenderer {
     debug_lines: physics_debug::DebugLineRenderer,
     shadow_cameras: shadow_debug::FrozenCameras,
     color_captures: ColorCaptures,
-    animated_capture_history: bool,
+    animated_effects: bool,
     pub(super) extension_redraws: extensions::ExtensionRedraws,
     capture_effect_input: Option<Attachment>,
     spatial_capture: spatial_capture::PanelDraws,
@@ -568,6 +569,7 @@ enum DrawTarget<'a> {
         stencil: Option<&'a StencilPass>,
         override_material: Option<&'a Arc<CaptureMaterial>>,
         augment: Option<&'a CaptureAugment>,
+        shader_constants: &'a CaptureShaderConstants,
         composite: Option<CompositeInput<'a>>,
         extension: Option<CaptureExtension<'a>>,
         shared: Option<SharedCaptureStage<'a>>,
@@ -732,7 +734,7 @@ impl NamedGeometry<'_> {
 pub(super) struct PreparedCaptures {
     plan: Option<CapturePlan>,
     ready: CaptureViews,
-    animated_history: bool,
+    animated_effects: bool,
     early_extensions: Vec<(Arc<str>, Arc<[String]>)>,
 }
 
@@ -777,6 +779,7 @@ pub(super) struct ReflectionFrame {
 }
 
 struct CaptureContext<'a> {
+    synchronize_clock: bool,
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     encoder: &'a mut wgpu::CommandEncoder,
@@ -785,16 +788,17 @@ struct CaptureContext<'a> {
     panels: &'a [spatial_capture::Panel],
 }
 
-pub(super) fn has_capture_history(node: &Node) -> bool {
+pub(super) fn has_capture_feedback(node: &Node) -> bool {
     matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
         if captures.values().filter_map(|capture| capture.effects.as_ref())
-            .any(|effects| !effects.history_writers().is_empty()))
+            .any(|effects| !effects.history_writers().is_empty() || effects.uses_effect_clock()))
 }
 
-pub(super) fn contains_animated_capture_history(node: &Node) -> bool {
+pub(super) fn contains_animated_effects(node: &Node) -> bool {
     node.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)
-        && (node.boolean("scene-effect-animate", false) && has_capture_history(node)
-            || node.children.iter().any(contains_animated_capture_history))
+        && (node.boolean("scene-effect-animate", false)
+            && (has_effect_history(node) || has_effect_clock(node) || has_capture_feedback(node))
+            || node.children.iter().any(contains_animated_effects))
 }
 
 pub(super) fn has_scene_reflections(node: &Node) -> bool {
@@ -860,6 +864,7 @@ fn material_surface(material: &MeshMaterial, binding: &MaterialBindings) -> Surf
         tinted_dielectric: binding.tinted_dielectric,
         iridescent: binding.iridescent,
         sheen: binding.sheen,
+        diffuse_transmission: binding.diffuse_transmission,
         separate_surface_maps: pbr.is_some_and(|pbr| pbr.separate_surface_maps.is_some()),
         vertex_colors: material.vertex_colors,
         all_white_colors: false,
@@ -1260,13 +1265,13 @@ struct MeshBundleBindings {
 struct OpaqueBundleKey {
     bindings: MeshBundleBindings,
     draws: Vec<OpaqueBundleDraw>,
-    transparent: Option<Vec<TransparentDrawBatch>>,
+    transparent: Option<Vec<SortedMeshBatch>>,
 }
 
 #[derive(PartialEq)]
 struct TransparentBundleKey {
     bindings: MeshBundleBindings,
-    draws: Vec<(TransparentDrawBatch, Option<(Deformation, wgpu::BindGroup)>)>,
+    draws: Vec<(SortedMeshBatch, Option<(Deformation, wgpu::BindGroup)>)>,
 }
 
 #[derive(PartialEq)]
@@ -1281,7 +1286,7 @@ struct OpaqueBundleDraw {
 }
 
 #[derive(Clone, PartialEq)]
-struct TransparentDrawBatch {
+struct SortedMeshBatch {
     instances: Range<u32>,
     mesh: Mesh3D,
     part: usize,
@@ -1440,6 +1445,7 @@ fn builtin_mesh(device: &wgpu::Device, mesh: &Mesh3D, material: MaterialBindings
                 tinted_dielectric: false,
                 iridescent: false,
                 sheen: false,
+                diffuse_transmission: false,
                 vertex_colors: true,
                 all_white_colors: false,
                 packed_vertices: false,
@@ -1640,7 +1646,7 @@ impl MeshCache {
         let items = item_textures::material_item_sources(material).chain(reflected_item);
         let versions: Vec<_> = captures
             .map(|read| {
-                self.materials.captures.get(read).map_or((0, 0), |capture| {
+                capture_view(&self.materials.captures, read).map_or((0, 0), |(capture, _)| {
                     (
                         capture.allocation,
                         capture
@@ -1742,17 +1748,20 @@ impl MeshCache {
                         .capture_sources()
                         .iter()
                         .map(|read| {
-                            materials.captures.get(read).map_or((0, 0), |capture| {
-                                let revision = if positions {
-                                    capture
-                                        .projection
-                                        .as_ref()
-                                        .map_or(0, |projection| projection.revision)
-                                } else {
-                                    0
-                                };
-                                (capture.allocation, revision)
-                            })
+                            capture_view(&materials.captures, read).map_or(
+                                (0, 0),
+                                |(capture, _)| {
+                                    let revision = if positions {
+                                        capture
+                                            .projection
+                                            .as_ref()
+                                            .map_or(0, |projection| projection.revision)
+                                    } else {
+                                        0
+                                    };
+                                    (capture.allocation, revision)
+                                },
+                            )
                         })
                         .chain(data.item_sources().iter().map(|name| {
                             let allocation = materials
@@ -1976,7 +1985,12 @@ impl SceneRenderer {
             .versions(node, device, &self.item_textures)
     }
 
-    pub(super) fn begin_frame(&mut self, root: &Node, gpu_supported: bool) {
+    pub(super) fn begin_frame(
+        &mut self,
+        root: &Node,
+        gpu_supported: bool,
+        now: std::time::Duration,
+    ) {
         self.viewport_collector.begin_frame(gpu_supported);
         let budget = if matches!(
             root.kind,
@@ -1989,8 +2003,9 @@ impl SceneRenderer {
         self.reflections.begin_frame(budget);
         self.shadow_cameras.begin_frame();
         self.color_captures.begin_frame();
-        self.animated_capture_history = false;
+        self.animated_effects = false;
         self.postprocess.effects.history.begin_frame();
+        self.postprocess.effects.clocks.begin_frame(now);
         self.postprocess.effects.images.borrow_mut().prune();
         if let Some(scene) = &mut self.scene {
             scene.environment.begin_frame();
@@ -2019,6 +2034,7 @@ impl SceneRenderer {
         self.color_captures.finish_frame(submitted);
         self.extension_redraws.finish_frame(submitted);
         self.postprocess.effects.history.finish_frame(submitted);
+        self.postprocess.effects.clocks.finish_frame(submitted);
         let images = self.postprocess.effects.images.borrow();
         self.stats.material_mip_levels_uploaded = images.mip_levels_uploaded;
         self.stats.material_block_bytes_uploaded = images.block_bytes_uploaded;
@@ -2049,8 +2065,8 @@ impl SceneRenderer {
         }
     }
 
-    pub(super) fn animated_capture_history(&self) -> bool {
-        self.animated_capture_history
+    pub(super) fn animated_effects(&self) -> bool {
+        self.animated_effects
     }
 
     pub(super) fn finish_uploads(&mut self, encoder: &wgpu::CommandEncoder) {
@@ -2113,9 +2129,12 @@ impl SceneRenderer {
         &mut self,
         owner: effect_history::Owner<'_>,
         node: &Node,
-        feedback: bool,
+        history: bool,
+        animate: bool,
     ) {
-        self.postprocess.effects.history.visit(owner, feedback);
+        self.postprocess.effects.history.visit(owner, history);
+        self.postprocess.effects.clocks.visit(owner);
+        self.animated_effects |= animate;
         self.shadow_cameras
             .visit(owner, node.boolean("shadow-freeze-camera", false));
     }
@@ -2186,12 +2205,12 @@ impl SceneRenderer {
         view: ([u32; 2], [f32; 2], Option<SceneCamera>),
         captures: &mut PreparedCaptures,
     ) -> bool {
-        captures.animated_history
+        captures.animated_effects
             || self
                 .viewport_capture_plan(node, device, view, captures)
                 .stages
                 .iter()
-                .any(CaptureStage::has_effect_history)
+                .any(CaptureStage::has_effect_feedback)
     }
 
     pub(super) fn prepare_view_capture_extensions(
@@ -2238,6 +2257,7 @@ impl SceneRenderer {
         self.draw_color_captures(
             node,
             CaptureContext {
+                synchronize_clock: true,
                 device: ctx.device,
                 queue,
                 encoder: &mut *ctx.encoder,
@@ -2249,8 +2269,17 @@ impl SceneRenderer {
             plan.stages,
             &mut captures.ready,
         );
+        captures
+            .ready
+            .extend(
+                item_textures::viewport_capture_requests(node).filter_map(|request| {
+                    let (read, view) =
+                        item_textures::published_capture_request(&self.item_textures, request)?;
+                    Some((read, view.clone()))
+                }),
+            );
         if !internal_passes {
-            self.draw_custom_pipeline(node, &mut ctx, queue, owner, &captures.ready);
+            self.draw_custom_pipeline(node, &mut ctx, queue, owner, camera, &captures.ready);
             return (None, false);
         }
         extensions::visit_capture_inputs(node.strings("render-extensions"), |_, read| {
@@ -2334,6 +2363,7 @@ impl SceneRenderer {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         owner: effect_history::Owner<'_>,
+        camera: Option<SceneCamera>,
         captures: &CaptureViews,
     ) {
         self.stats.last_texture_size = ctx.size;
@@ -2369,7 +2399,7 @@ impl SceneRenderer {
             ctx,
             queue,
             (&source, None),
-            (None, None, Some(captures)),
+            (None, None, Some(captures), camera),
             (settings, None, None, Some(owner), false),
         );
     }
@@ -2416,9 +2446,10 @@ impl SceneRenderer {
         if stages.is_empty() {
             return false;
         }
-        let animate_history = node.boolean("scene-effect-animate", false);
+        let animate_effects = node.boolean("scene-effect-animate", false);
         let mut animated = false;
         let CaptureContext {
+            synchronize_clock,
             device,
             queue,
             encoder,
@@ -2435,6 +2466,10 @@ impl SceneRenderer {
         let static_probes = cubes.is_none();
         let cubes = cubes.unwrap_or_default();
         let cubes_stamp = cube_revisions(cubes);
+        let definitions = match node.properties.get("scene-captures") {
+            Some(Value::SceneCaptures(definitions)) => Some(definitions),
+            _ => None,
+        };
         for stage in stages {
             let target = stage.target;
             let items = &self.item_textures;
@@ -2505,7 +2540,8 @@ impl SceneRenderer {
                 ..owner
             };
             let history = stage.has_effect_history();
-            let advance_history = history && animate_history;
+            let clocked = stage.has_effect_clock();
+            let advance_effect = (history || clocked) && animate_effects;
             let advance_extension = self.extension_redraws.requested(capture_owner);
             let stencil_input = stage
                 .composition
@@ -2543,19 +2579,22 @@ impl SceneRenderer {
                     },
                     dependencies: inputs
                         .iter()
-                        .map(|(read, capture)| (read.clone(), capture.revision))
+                        .map(|(read, capture)| {
+                            (read.clone(), capture.revision, capture.output_name.clone())
+                        })
                         .collect(),
                     attachments,
                     composition: stage.composition.clone(),
                     subpasses: stage.subpasses.clone(),
+                    shader_constants: stage.shader_constants.clone(),
                     models: stage.models.clone(),
                     attachment_blends: stage.attachment_blends.clone(),
                     renderables: target.renderables,
                     override_material: stage.override_material.clone(),
                     items: stage.item_versions(items, &model_items, particle_instances),
-                    augment: stage.augment.clone(),
+                    augments: stage.augments.clone(),
                     effects: stage.effects.clone(),
-                    effect_history_revision: history.then_some(owner.revision),
+                    effect_revision: (history || clocked).then_some(owner.revision),
                     panels: panel_stamps,
                     extension_versions: extensions.versions(),
                     extension_revision: stage.extension_revision,
@@ -2572,7 +2611,7 @@ impl SceneRenderer {
                         },
                     ),
                 },
-                advance_history || advance_extension,
+                advance_effect || advance_extension || synchronize_clock && clocked,
             );
             if attachments & (1 << CaptureAttachment::Color.index()) != 0
                 && (history || work.render)
@@ -2582,7 +2621,10 @@ impl SceneRenderer {
                     .history
                     .visit(capture_owner, history);
             }
-            animated |= advance_history;
+            if has_color && clocked {
+                self.postprocess.effects.clocks.visit(capture_owner);
+            }
+            animated |= advance_effect;
             self.stats.scene_capture_bytes_allocated += work.allocated_bytes;
             if work.render {
                 let output_view = if target.geometry {
@@ -2711,7 +2753,8 @@ impl SceneRenderer {
                                 renderables: draw.renderables,
                                 models: draw.models,
                                 override_material: draw.material,
-                                augment: stage.augment.as_ref(),
+                                augment: draw.augment,
+                                shader_constants: draw.shader_constants,
                                 pipeline_state: draw.pipeline_state,
                                 region: target.region,
                                 depth_clear: target.depth_clear,
@@ -2774,6 +2817,7 @@ impl SceneRenderer {
                             format: output_view.texture().format(),
                         },
                         &source,
+                        target.raster_camera(),
                         effects,
                         capture_owner,
                         (queue, &self.item_textures, Some(&inputs)),
@@ -2810,11 +2854,16 @@ impl SceneRenderer {
             drop(panel_filters);
             for output in stage.outputs {
                 if let Some(view) = &work.views[output.attachment.index()] {
-                    views.insert(output, view.clone());
+                    let mut view = view.clone();
+                    view.output_name = definitions
+                        .and_then(|definitions| definitions.get(output.name.as_ref()))
+                        .and_then(|capture| capture.output_name(output.attachment))
+                        .cloned();
+                    views.insert(output, view);
                 }
             }
         }
-        self.animated_capture_history |= animated;
+        self.animated_effects |= animated;
         animated
     }
 
@@ -2847,9 +2896,10 @@ impl SceneRenderer {
         });
         let stages = plan.take_dependencies(additional);
         captures.record_extensions(&stages);
-        captures.animated_history |= self.draw_color_captures(
+        captures.animated_effects |= self.draw_color_captures(
             node,
             CaptureContext {
+                synchronize_clock: false,
                 device,
                 queue,
                 encoder,
@@ -2898,9 +2948,11 @@ impl SceneRenderer {
                 requested,
             )
         };
-        let mut plan = matches!(node.properties.get("scene-captures"),
-            Some(Value::SceneCaptures(feeds)) if !feeds.is_empty())
-        .then(|| plan_for(additional));
+        let definitions = match node.properties.get("scene-captures") {
+            Some(Value::SceneCaptures(definitions)) if !definitions.is_empty() => Some(definitions),
+            _ => None,
+        };
+        let mut plan = definitions.map(|_| plan_for(additional));
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
                 device,
@@ -3032,7 +3084,18 @@ impl SceneRenderer {
                     (CaptureRenderables::All, false),
                     MaterialSourceModels::Reflection,
                     has_items.then_some(&mut item_names),
-                );
+                )
+                .iter()
+                .filter_map(|read| {
+                    if item_textures::is_published_request(read) {
+                        Some(item_textures::published_capture_request(&self.item_textures, read)?.0)
+                    } else {
+                        read.builtin_read()
+                            .filter(|read| read.attachment != CaptureAttachment::Stencil)
+                            .or_else(|| read.resolve_sampled(definitions?))
+                    }
+                })
+                .collect();
             }
             feed_names.push(feeds);
             item_inputs.push(
@@ -3054,9 +3117,10 @@ impl SceneRenderer {
             captures.record_extensions(&upstream);
             // Render dependencies first without scene-derived reflections so
             // they cannot feed back into the cubemaps that consume them.
-            captures.animated_history |= self.draw_color_captures(
+            captures.animated_effects |= self.draw_color_captures(
                 node,
                 CaptureContext {
+                    synchronize_clock: false,
                     device,
                     queue,
                     encoder: &mut *encoder,
@@ -3088,7 +3152,13 @@ impl SceneRenderer {
             let layers = *layers;
             let feeds: CaptureViews = feed_names[job]
                 .iter()
-                .filter_map(|name| Some((name.clone(), captures.ready.get(name)?.clone())))
+                .filter_map(|name| {
+                    let view = captures
+                        .ready
+                        .get(name)
+                        .or_else(|| item_textures::published_capture(&self.item_textures, name))?;
+                    Some((name.clone(), view.clone()))
+                })
                 .collect();
             let prepared = reflections.prepare(
                 (device, |retired: &wgpu::TextureView| {
@@ -3363,6 +3433,11 @@ impl SceneRenderer {
             .map(|stage| stage.depth)
             .or(stencil.map(|pass| &pass.view));
         let offscreen = !matches!(kind, DrawTarget::Viewport { .. });
+        let depthless = !offscreen && !node.boolean("depth-test", true);
+        if depthless {
+            pipeline_state.depth_compare = Some(CaptureDepthCompare::Always);
+            pipeline_state.depth_write = Some(false);
+        }
         let viewport_extensions = if !offscreen && inline_origin.is_none() {
             extensions::ViewExtensions::for_names(node.strings("render-extensions"))
         } else {
@@ -3699,6 +3774,9 @@ impl SceneRenderer {
         if !offscreen && matches!(ctx.format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float) {
             post.require_linear_intermediate();
         }
+        if depthless {
+            post.focus = None;
+        }
         let retain_depth = shared.is_some()
             || !panels.is_empty()
             || extensions.needs_depth(offscreen)
@@ -3784,7 +3862,7 @@ impl SceneRenderer {
                     &mut ctx,
                     queue,
                     (source, Some(raster_size)),
-                    (None, None, captures),
+                    (None, None, captures, None),
                     (post, sample, None, owner, retain_display),
                 );
             }
@@ -3847,7 +3925,16 @@ impl SceneRenderer {
             DrawTarget::ColorCapture { augment, .. } => augment,
             _ => None,
         };
+        let default_constants = CaptureShaderConstants::default();
+        let shader_constants = match kind {
+            DrawTarget::ColorCapture {
+                shader_constants, ..
+            } => shader_constants,
+            _ => &default_constants,
+        };
+        scene.pipelines.capture_shader_constants = shader_constants.clone();
         scene.pipelines.capture_augment = augment.map(|augment| augment.source.clone());
+        scene.pipelines.capture_augment_color = augment.is_some_and(|augment| augment.writes_color);
         if let DrawTarget::Reflection(_, _, Some(items), _) = kind {
             scene.meshes.materials.items.clone_from(&items.views);
         } else {
@@ -3971,7 +4058,8 @@ impl SceneRenderer {
                 .as_ref()
                 .is_some_and(|set| set.requires_sorted_transparency(visibility));
         let oit_method = (!offscreen).then(|| node.text("oit-method")).flatten();
-        let force_direct = oit_method == Some("sorted")
+        let force_direct = depthless
+            || oit_method == Some("sorted")
             || pipeline_state.blend.is_some()
             || pipeline_state.depth_write == Some(true)
             || pipeline_state.color_write_mask != 15;
@@ -3989,7 +4077,7 @@ impl SceneRenderer {
                             && particles.is_some_and(ParticleDraw::has_source_over))));
         let direct_models = force_direct && model_transparency;
         let weighted_meshes = weighted && !ordered_material;
-        let sorted_meshes = visible_transparency && !weighted_meshes;
+        let sorted_meshes = !depthless && visible_transparency && !weighted_meshes;
         let (prepasses, scene_depth_prepass) = instances
             .as_ref()
             .filter(|_| stencil.is_none() && pipeline::uses_material_prepass(pipeline_state))
@@ -4004,7 +4092,7 @@ impl SceneRenderer {
             });
         let opaque_prepass = prepasses[0] || scene_depth_prepass;
         let mut effects = ScreenSettings::default();
-        if !offscreen && !debug_material {
+        if !offscreen && !debug_material && !depthless {
             let replacement_surfaces = mesh_draws.iter().any(|draw| {
                 draw.material.as_ref().is_some_and(|replacement| {
                     let material = replacement.material();
@@ -4031,11 +4119,12 @@ impl SceneRenderer {
             .and_then(|(set, objects)| set.visible_transmission(visibility, objects, renderables))
             .into_iter()
             .chain(particles.and_then(|draw| draw.model_transmission(renderables)))
-            .reduce(|a, b| (a.0.max(b.0), a.1 || b.1, a.2 || b.2));
+            .reduce(|a, b| (a.0.max(b.0), a.1 || b.1, a.2 || b.2))
+            .filter(|_| !depthless);
         let needs_volume_depth = visible_transmission.is_some_and(|(_, _, volume)| volume);
         let particle_depth = particles.and_then(|draw| {
             let direct = draw.depth_fade(weighted)?;
-            if named_geometry.is_some() {
+            if named_geometry.is_some() || depthless {
                 return None;
             }
             let opaque_geometry = || {
@@ -4188,6 +4277,8 @@ impl SceneRenderer {
             model_particles: false,
             linked_transparency: false,
             debug_material,
+            depthless,
+            light_ambient: lights.has_light_ambient(),
             direct_lighting: false,
             compact_view: false,
             compact_projection: if !camera.is_orthographic() {
@@ -4362,9 +4453,12 @@ impl SceneRenderer {
                     )
                 })
         };
-        let color_plan = color_plan_for(probe_slots.clone(), true);
+        let color_plan = (!depthless)
+            .then(|| color_plan_for(probe_slots.clone(), true))
+            .flatten();
         let ao = OcclusionSettings::from_node(node).filter(|_| {
-            if !renderables.includes(false)
+            if depthless
+                || !renderables.includes(false)
                 || effects
                     .indirect
                     .is_some_and(|settings| settings.occlusion > 0.0)
@@ -4726,6 +4820,7 @@ impl SceneRenderer {
             deformations: &deformations,
             wire_deformations: wire_deformations.as_deref(),
             lod_fade,
+            shader_constants,
         };
         let ao_frame =
             ao.zip(instances.as_ref())
@@ -4741,6 +4836,7 @@ impl SceneRenderer {
                             deformation: &deformations,
                             items: &scene.meshes.materials.items,
                             renderables,
+                            shader_constants,
                         },
                         raster_camera,
                         settings,
@@ -5042,21 +5138,31 @@ impl SceneRenderer {
             let native = draws
                 .set
                 .color_draws(draws.plan, draws.visibility)
-                .map(|draw| (draw, draws.plan));
+                .map(|draw| (draw.source, draw.compacted, draws.plan));
+            let individually_sorted = depthless
+                .then(|| {
+                    draws
+                        .visibility
+                        .runs(0..draws.objects.len() as u32)
+                        .flatten()
+                })
+                .into_iter()
+                .flatten()
+                .map(|source| (source, false, None));
             let extension = mesh_replays.iter().flat_map(|(draw, plan)| {
                 let plan = plan.as_deref();
                 draws
                     .set
                     .color_draws(plan, &draw.visibility)
-                    .map(move |draw| (draw, plan))
+                    .map(move |draw| (draw.source, draw.compacted, plan))
             });
-            for (draw, plan) in native.chain(extension) {
-                let Some(map) = draws.objects[draw.source as usize].lightmap.as_ref() else {
+            for (source, compacted, plan) in native.chain(individually_sorted).chain(extension) {
+                let Some(map) = draws.objects[source as usize].lightmap.as_ref() else {
                     continue;
                 };
-                let key = (map.identity(), draw.compacted);
+                let key = (map.identity(), compacted);
                 if let std::collections::hash_map::Entry::Vacant(entry) = mapped.entry(key) {
-                    let buffer = if draw.compacted {
+                    let buffer = if compacted {
                         plan.and_then(|plan| plan.compact_lightmaps.as_ref())
                     } else {
                         Some(params)
@@ -5364,8 +5470,10 @@ impl SceneRenderer {
             || extensions
                 .as_ref()
                 .is_some_and(|extensions| extensions.replacements().next().is_some());
-        let background_first =
-            custom_clear || has_composites || offscreen && region != CaptureRegion::Full;
+        let background_first = depthless
+            || custom_clear
+            || has_composites
+            || offscreen && region != CaptureRegion::Full;
         if !load_color && (skybox && !fog_background || fog_background && background_first) {
             if let Some(group) = &sky_bind_group {
                 pass.set_bind_group(0, group, &[]);
@@ -5458,7 +5566,7 @@ impl SceneRenderer {
             output: opaque_output,
             frame: scene.meshes.frame,
         };
-        if let Some(draws) = &draws {
+        if !depthless && let Some(draws) = &draws {
             // Command observation still emits individual commands and reports the same indices.
             let use_bundle = !pass.records_commands();
             let bindings = (opaque_output.compact_view
@@ -5551,12 +5659,12 @@ impl SceneRenderer {
                         (reflections, lightmaps.as_ref()),
                     );
                     if let Some(alpha) = key.and_then(|key| key.transparent.as_deref()) {
-                        draws.paint_transparent_batches(
+                        draws.paint_sorted_batches(
                             (&mut scene.meshes, &mut scene.pipelines),
                             (ctx.device, queue),
                             pass,
                             stats,
-                            (output, &camera, reflections),
+                            (output, &camera, reflections, None),
                             alpha.iter().cloned(),
                         );
                     }
@@ -5595,6 +5703,16 @@ impl SceneRenderer {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.set_bind_group(2, &environment_bindings, &[]);
         }
+        if depthless && let Some(draws) = &draws {
+            draws.paint_sorted_batches(
+                (&mut scene.meshes, &mut scene.pipelines),
+                (ctx.device, queue),
+                &mut pass,
+                &mut self.stats,
+                (output, &camera, reflections, lightmaps.as_ref()),
+                draws.painter_batches(&camera),
+            );
+        }
         if !capturing && surfaces.is_none() && panels.is_empty() {
             if sorted_meshes
                 && !bundled_transparency
@@ -5610,12 +5728,12 @@ impl SceneRenderer {
                     &mut self.stats,
                     |pass, stats, key| {
                         if let Some(key) = key {
-                            draws.paint_transparent_batches(
+                            draws.paint_sorted_batches(
                                 (&mut scene.meshes, &mut scene.pipelines),
                                 (ctx.device, queue),
                                 pass,
                                 stats,
-                                (output, &camera, reflections),
+                                (output, &camera, reflections, None),
                                 key.draws.iter().map(|(batch, _)| batch.clone()),
                             );
                         } else {
@@ -5986,7 +6104,12 @@ impl SceneRenderer {
                 &mut ctx,
                 queue,
                 (source, Some(raster_size)),
-                (focus_depth.as_ref(), effect_surface.as_ref(), captures),
+                (
+                    focus_depth.as_ref(),
+                    effect_surface.as_ref(),
+                    captures,
+                    Some(raster_camera),
+                ),
                 (post, sample, motion.as_ref(), owner, retain_display),
             )
         } else {
@@ -6017,10 +6140,11 @@ impl SceneRenderer {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         source: (&wgpu::TextureView, Option<[u32; 2]>),
-        (depth, surface, captures): (
+        (depth, surface, captures, camera): (
             Option<&FocusDepth>,
             Option<&EffectSurface>,
             Option<&CaptureViews>,
+            Option<SceneCamera>,
         ),
         (settings, sample, motion, owner, retain_display): (
             PostSettings<'_>,
@@ -6034,7 +6158,7 @@ impl SceneRenderer {
             ctx,
             (queue, &self.item_textures, captures),
             source,
-            (depth, surface),
+            (depth, surface, camera),
             (&settings, sample, motion, owner, retain_display),
         );
         self.stats.progressive_aa_samples = self
@@ -6338,6 +6462,7 @@ impl MeshColorDraws<'_> {
                     object.is_reflected(),
                     stage,
                 ),
+                self.geometry.shader_constants,
             );
         }
         total
@@ -6350,6 +6475,7 @@ impl MeshColorDraws<'_> {
         output: ColorOutput<'_>,
     ) -> Option<MeshBundleBindings> {
         if self.plan.is_some()
+            || !self.geometry.shader_constants.is_empty()
             || !self.geometry.offsets.is_empty()
             || self.geometry.instance_data.is_some()
             || self.material_override.is_some()
@@ -6658,12 +6784,12 @@ impl MeshColorDraws<'_> {
         camera: &SceneCamera,
         reflections: ColorEnvironments<'_>,
     ) {
-        self.paint_transparent_batches(
+        self.paint_sorted_batches(
             (meshes, pipelines),
             (device, queue),
             pass,
             stats,
-            (output, camera, reflections),
+            (output, camera, reflections, None),
             self.transparent_batches(output, camera, reflections),
         );
     }
@@ -6673,7 +6799,7 @@ impl MeshColorDraws<'_> {
         output: ColorOutput<'a>,
         camera: &'a SceneCamera,
         reflections: ColorEnvironments<'a>,
-    ) -> impl Iterator<Item = TransparentDrawBatch> + 'a {
+    ) -> impl Iterator<Item = SortedMeshBatch> + 'a {
         let mut draws = self
             .set
             .transparent_draws(
@@ -6717,7 +6843,7 @@ impl MeshColorDraws<'_> {
                     draws.next();
                 }
             }
-            Some(TransparentDrawBatch {
+            Some(SortedMeshBatch {
                 instances: range,
                 mesh: object.mesh.clone(),
                 part: draw.part,
@@ -6726,14 +6852,52 @@ impl MeshColorDraws<'_> {
         })
     }
 
-    fn paint_transparent_batches(
+    fn painter_batches(&self, camera: &SceneCamera) -> impl Iterator<Item = SortedMeshBatch> + '_ {
+        let mut order = Vec::new();
+        for instance in self.visibility.runs(0..self.objects.len() as u32).flatten() {
+            let object = &self.objects[instance as usize];
+            let transform = object.transform_rows();
+            let posed = object.blended_parts();
+            for (part, &center) in object.mesh.part_centers().iter().enumerate() {
+                let [x, y, z] = posed
+                    .binary_search_by_key(&part, |&(index, _)| index)
+                    .map_or(center, |index| posed[index].1);
+                let world = transform.map(|[a, b, c, d]| a * x + b * y + c * z + d);
+                let depth = f64::from(camera.view_depth(world)) + object.depth_bias();
+                if depth.is_finite() {
+                    order.push((depth, instance, part));
+                }
+            }
+        }
+        order.sort_unstable_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        order.into_iter().map(|(_, instance, part)| {
+            let object = &self.objects[instance as usize];
+            SortedMeshBatch {
+                instances: instance..instance + 1,
+                mesh: object.mesh.clone(),
+                part,
+                reflected: object.is_reflected(),
+            }
+        })
+    }
+
+    fn paint_sorted_batches(
         &self,
         (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         pass: &mut RecordedRenderPass<'_>,
         stats: &mut SceneDrawStats,
-        (output, camera, reflections): (ColorOutput, &SceneCamera, ColorEnvironments<'_>),
-        batches: impl IntoIterator<Item = TransparentDrawBatch>,
+        (output, camera, reflections, lightmaps): (
+            ColorOutput,
+            &SceneCamera,
+            ColorEnvironments<'_>,
+            Option<&LightmapBindings<'_>>,
+        ),
+        batches: impl IntoIterator<Item = SortedMeshBatch>,
     ) {
         let mut batches = batches.into_iter().peekable();
         if batches.peek().is_none() {
@@ -6743,6 +6907,7 @@ impl MeshColorDraws<'_> {
         let mut active_mesh = None;
         let mut active = MeshDrawState::default();
         let mut active_environment = reflections.fallback.clone();
+        let mut active_lightmap = None;
         while let Some(first) = batches.next() {
             let kind = &self.objects[first.instances.start as usize].mesh;
             let mesh = meshes.get_for_raster(device, queue, kind, output.raster);
@@ -6769,6 +6934,26 @@ impl MeshColorDraws<'_> {
                 self.geometry
                     .bind_instance_range(pass, &mut bound_instances, source);
                 let part = &mesh.parts[draw.part];
+                if !part.visible {
+                    continue;
+                }
+                let mut lightmapped = false;
+                if let Some(bindings) = lightmaps {
+                    let key = self.objects[source as usize]
+                        .lightmap
+                        .as_ref()
+                        .map(|map| (map.identity(), false));
+                    let mapped = key.and_then(|key| bindings.mapped.get(&key));
+                    lightmapped = mapped.is_some();
+                    if active_lightmap != key {
+                        pass.set_bind_group(0, mapped.unwrap_or(bindings.base), &[]);
+                        active_lightmap = key;
+                    }
+                    if lightmapped {
+                        mesh.bind_lightmap_uv(device, pass, kind);
+                        stats.lightmapped_draws += 1;
+                    }
+                }
                 let deformation = self.geometry.deformation_for(source, output.raster);
                 stats.submit(&draw.instances, &part.vertices);
                 reflections.bind(pass, &mut active_environment, Some(source), &part.material);
@@ -6780,6 +6965,7 @@ impl MeshColorDraws<'_> {
                     (mesh, part, None, None),
                     (draw.instances, deformation),
                     ColorOutput {
+                        lightmapped,
                         reverse_winding: output.reverse_winding ^ draw.reflected,
                         compact_projection: if camera.is_orthographic()
                             && !camera.has_custom_projection()
@@ -6802,6 +6988,9 @@ impl MeshColorDraws<'_> {
                     },
                 );
             }
+        }
+        if let Some(bindings) = lightmaps {
+            pass.set_bind_group(0, bindings.base, &[]);
         }
         reflections.restore(pass, &active_environment);
     }
@@ -6941,7 +7130,9 @@ fn draw_model_particles(
             for part in mesh.parts.iter().filter(|part| part.visible) {
                 let translucent = batch.fading || part.surface.blend;
                 let draw = match output.pass {
-                    ColorPass::Opaque => !translucent && !part.surface.transmission,
+                    ColorPass::Opaque => {
+                        !translucent && (output.depthless || !part.surface.transmission)
+                    }
                     ColorPass::Transmission => !translucent && part.surface.transmission,
                     ColorPass::Transparent | ColorPass::Weighted => translucent,
                 };

@@ -1368,28 +1368,44 @@ impl SceneCamera {
                 self.row(self.right * x + self.up * y + self.forward * depth, offset)
             });
         }
+        self.standard_view_clip_rows().map(|[x, y, depth, offset]| {
+            self.row(self.forward * depth + self.right * x + self.up * y, offset)
+        })
+    }
+
+    /// Matrices for fullscreen effects. View space uses -Z as the forward axis.
+    #[doc(hidden)]
+    pub fn effect_matrix_rows(&self) -> Option<[[[f32; 4]; 4]; 3]> {
+        let view = [
+            self.row(self.right, 0.0),
+            self.row(self.up, 0.0),
+            self.row(-self.forward, 0.0),
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let projection = self
+            .custom_view_clip_rows()
+            .unwrap_or_else(|| self.standard_view_clip_rows())
+            .map(|[x, y, depth, offset]| [x, y, -depth, offset]);
+        Some([view, projection, inverse_rows(projection)?])
+    }
+
+    fn standard_view_clip_rows(&self) -> [[f32; 4]; 4] {
         let [near, far] = [self.settings.near, self.settings.far];
-        let (depth_scale, w) = if self.is_orthographic() {
+        let orthographic = self.is_orthographic();
+        let (depth_scale, w) = if orthographic {
             ((far - near).recip(), [0.0, 0.0, 0.0, 1.0])
         } else if far.is_infinite() {
-            (1.0, self.depth_row())
+            (1.0, [0.0, 0.0, 1.0, 0.0])
         } else {
-            (far / (far - near), self.depth_row())
+            (far / (far - near), [0.0, 0.0, 1.0, 0.0])
         };
         let [sx, sy, dx, dy] = self.clip_lens();
-        let lateral = |axis, scale, shift| {
-            if self.is_orthographic() {
-                self.row(axis * scale, shift)
-            } else {
-                self.row(axis * scale + self.forward * shift, 0.0)
-            }
-        };
         // Form the reversed coefficients directly. Subtracting the *evaluated*
         // forward depth from W would discard the distant depth distinctions.
         let reversed = self.reverse_depth();
         let (forward_scale, depth_offset) = if reversed {
             let (near, far) = (f64::from(near), f64::from(far));
-            if self.is_orthographic() {
+            if orthographic {
                 (-depth_scale, (far / (far - near)) as f32)
             } else if far.is_infinite() {
                 (0.0, near as f32)
@@ -1402,18 +1418,19 @@ impl SceneCamera {
         } else {
             (depth_scale, -near * depth_scale)
         };
-        let mut depth_axis = self.forward * forward_scale;
-        if self.has_oblique_depth() {
-            let [x, y] = self.settings.depth_tilt;
-            let lateral_scale = if reversed { -depth_scale } else { depth_scale };
-            depth_axis += self.right * (x * lateral_scale) + self.up * (y * lateral_scale);
+        let lateral_scale = if reversed { -depth_scale } else { depth_scale };
+        let [x, y] = self.settings.depth_tilt;
+        let depth = [
+            x * lateral_scale,
+            y * lateral_scale,
+            forward_scale,
+            depth_offset,
+        ];
+        if orthographic {
+            [[sx, 0.0, 0.0, dx], [0.0, sy, 0.0, dy], depth, w]
+        } else {
+            [[sx, 0.0, dx, 0.0], [0.0, sy, dy, 0.0], depth, w]
         }
-        [
-            lateral(self.right, sx, dx),
-            lateral(self.up, sy, dy),
-            self.row(depth_axis, depth_offset),
-            w,
-        ]
     }
 
     /// Rows of the clip-to-world transform for reconstruction from depth.

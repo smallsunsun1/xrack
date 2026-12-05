@@ -16,15 +16,15 @@ use std::{
 };
 use xrack_assets::files::{asset_path, local_path, read_asset};
 use xrack_runtime::scene3d::{
-    MeshAlphaMode, MeshAnisotropy, MeshClearcoat, MeshCullMode, MeshDielectric, MeshImage,
-    MeshIridescence, MeshMaterial, MeshMaterialSlot, MeshNormalMap, MeshPbr, MeshSheen,
-    MeshTexture, MeshTransmission, MeshVolume, MeshWorkflow, TextureColorSpace, TextureFilter,
-    TextureSampling, TextureTransform, TextureWrap,
+    MeshAlphaMode, MeshAnisotropy, MeshAssetTexture, MeshClearcoat, MeshCullMode, MeshDielectric,
+    MeshDiffuseTransmission, MeshImage, MeshIridescence, MeshMaterial, MeshMaterialSlot,
+    MeshNormalMap, MeshPbr, MeshSheen, MeshTexture, MeshTransmission, MeshVolume, MeshWorkflow,
+    TextureColorSpace, TextureFilter, TextureSampling, TextureTransform, TextureWrap,
 };
 use xrack_syntax::gltf_metadata::{
-    ANISOTROPY, CLEARCOAT, DISPERSION, EMISSIVE_STRENGTH, EXTENDED_MATERIALS, GltfMetadata, IOR,
-    IRIDESCENCE, SHEEN, SPECULAR, SPECULAR_GLOSSINESS, TEXTURE_BASIS, TEXTURE_TRANSFORM,
-    TEXTURE_WEBP, TRANSMISSION, VOLUME,
+    ANISOTROPY, CLEARCOAT, DIFFUSE_TRANSMISSION, DISPERSION, EMISSIVE_STRENGTH, EXTENDED_MATERIALS,
+    GltfMetadata, IOR, IRIDESCENCE, SHEEN, SPECULAR, SPECULAR_GLOSSINESS, TEXTURE_BASIS,
+    TEXTURE_TRANSFORM, TEXTURE_WEBP, TRANSMISSION, VOLUME,
 };
 
 const MAX_DECODED_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
@@ -131,6 +131,39 @@ pub(super) struct MaterialImages {
     images: BTreeMap<usize, Arc<MeshImage>>,
     decoded_bytes: usize,
     mip_bytes: usize,
+}
+
+impl MaterialImages {
+    pub(super) fn texture_catalog(
+        &self,
+        document: &gltf::Document,
+        metadata: &GltfMetadata,
+    ) -> Vec<MeshAssetTexture> {
+        let selectors = metadata.texture_selectors();
+        document
+            .textures()
+            .filter_map(|texture| {
+                let source_index = texture.index();
+                let source_image = document
+                    .as_json()
+                    .textures
+                    .get(source_index)?
+                    .source
+                    .value();
+                let image = self.images.get(&source_image)?;
+                Some(MeshAssetTexture {
+                    source_index,
+                    selector: selectors.get(source_index)?.clone(),
+                    texture: MeshTexture {
+                        image: Arc::clone(image),
+                        sampling: texture_sampling(&texture),
+                        uv_slot: 0,
+                        transform: TextureTransform::IDENTITY,
+                    },
+                })
+            })
+            .collect()
+    }
 }
 
 pub(super) struct Materials<'a> {
@@ -340,6 +373,9 @@ impl<'a> Materials<'a> {
                 height_map: None,
                 iridescence: self.iridescence(&material, &mut uv_sets)?.map(Box::new),
                 sheen: self.sheen(&material, &mut uv_sets)?.map(Box::new),
+                diffuse_transmission: self
+                    .diffuse_transmission(&material, &mut uv_sets)?
+                    .map(Box::new),
                 emissive_texture,
                 occlusion_texture,
                 normal_map,
@@ -351,25 +387,13 @@ impl<'a> Materials<'a> {
             })
         };
         let index = self.materials.len();
-        let normal_coordinates =
-            shading
-                .as_ref()
-                .and_then(MeshPbr::tangent_normal_map)
-                .map(|normal| {
-                    let slot = normal.texture.uv_slot;
-                    NormalCoordinates {
-                        slot,
-                        overrides_source_set: uv_sets[usize::from(slot)] != authored_normal_uv,
-                        transform: normal.texture.transform,
-                    }
-                });
         let cull_mode =
             if material.double_sided() && shading.as_ref().and_then(MeshPbr::volume).is_none() {
                 MeshCullMode::None
             } else {
                 MeshCullMode::Back
             };
-        self.materials.push(MeshMaterial {
+        let mut prepared = MeshMaterial {
             point_size: 1.0,
             line_width: 1.0,
             opacity: 1.0,
@@ -387,7 +411,26 @@ impl<'a> Materials<'a> {
             base_item: None,
             alpha_mode,
             pbr: shading,
-        });
+        };
+        // Keep TEXCOORD_0 and TEXCOORD_1 in stable slots regardless of
+        // which material map first requested them. Higher sets may be packed.
+        if uv_sets[0] == Some(1) || uv_sets[1] == Some(0) {
+            uv_sets.swap(0, 1);
+            prepared.swap_texture_uv_slots();
+        }
+        let normal_coordinates = prepared
+            .pbr
+            .as_ref()
+            .and_then(MeshPbr::tangent_normal_map)
+            .map(|normal| {
+                let slot = normal.texture.uv_slot;
+                NormalCoordinates {
+                    slot,
+                    overrides_source_set: uv_sets[usize::from(slot)] != authored_normal_uv,
+                    transform: normal.texture.transform,
+                }
+            });
+        self.materials.push(prepared);
         let source_index = key
             .map(u32::try_from)
             .transpose()
@@ -483,6 +526,39 @@ impl<'a> Materials<'a> {
             rotation: term.anisotropy_rotation.rem_euclid(std::f32::consts::TAU),
             texture,
         }))
+    }
+
+    fn diffuse_transmission(
+        &mut self,
+        material: &Material<'_>,
+        uv_sets: &mut [Option<u32>; 2],
+    ) -> Result<Option<MeshDiffuseTransmission>, String> {
+        let Some(values) = extension::<DiffuseTransmission>(material, DIFFUSE_TRANSMISSION)? else {
+            return Ok(None);
+        };
+        if material.extension_value(SPECULAR_GLOSSINESS).is_some() {
+            return Err(
+                "glTF KHR_materials_diffuse_transmission requires a metallic-roughness material"
+                    .into(),
+            );
+        }
+        let mut term = MeshDiffuseTransmission {
+            factor: values.diffuse_transmission_factor,
+            color: values.diffuse_transmission_color_factor,
+            ..Default::default()
+        };
+        if !term.is_valid() {
+            return Err("glTF diffuse transmission factor and color must be in 0..=1".into());
+        }
+        term.factor_texture = values
+            .diffuse_transmission_texture
+            .map(|info| self.texture_info(info, uv_sets, TextureColorSpace::Linear))
+            .transpose()?;
+        term.color_texture = values
+            .diffuse_transmission_color_texture
+            .map(|info| self.texture_info(info, uv_sets, TextureColorSpace::Srgb))
+            .transpose()?;
+        Ok(Some(term))
     }
 
     fn sheen(
@@ -711,23 +787,7 @@ impl<'a> Materials<'a> {
             .or_else(|| uv_sets.iter().position(Option::is_none))
             .ok_or("glTF material uses more than two texture coordinate sets")?;
         uv_sets[slot] = Some(tex_coords);
-        let sampler = texture.sampler();
-        let (min_filter, mip_filter) = match sampler.min_filter() {
-            Some(MinFilter::Nearest) => (TextureFilter::Nearest, None),
-            Some(MinFilter::Linear) => (TextureFilter::Linear, None),
-            Some(MinFilter::NearestMipmapNearest) => {
-                (TextureFilter::Nearest, Some(TextureFilter::Nearest))
-            }
-            Some(MinFilter::LinearMipmapNearest) => {
-                (TextureFilter::Linear, Some(TextureFilter::Nearest))
-            }
-            Some(MinFilter::NearestMipmapLinear) => {
-                (TextureFilter::Nearest, Some(TextureFilter::Linear))
-            }
-            Some(MinFilter::LinearMipmapLinear) | None => {
-                (TextureFilter::Linear, Some(TextureFilter::Linear))
-            }
-        };
+        let sampling = texture_sampling(&texture);
         let image = self.image(texture.source())?;
         if let Some(basis) = image.basis()
             && !basis.matches_gltf_color(color)
@@ -738,7 +798,7 @@ impl<'a> Materials<'a> {
             ));
         }
         if image.authored_level_count().is_none()
-            && mip_filter.is_some()
+            && sampling.mip_filter.is_some()
             && image.size() != [1, 1]
             && image.prepared_mips(color).is_none()
         {
@@ -752,16 +812,7 @@ impl<'a> Materials<'a> {
         }
         Ok(MeshTexture {
             image,
-            sampling: TextureSampling {
-                wrap: [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())],
-                min_filter,
-                mip_filter,
-                max_anisotropy: 1,
-                mag_filter: match sampler.mag_filter() {
-                    Some(MagFilter::Nearest) => TextureFilter::Nearest,
-                    _ => TextureFilter::Linear,
-                },
-            },
+            sampling,
             uv_slot: slot as u8,
             transform,
         })
@@ -814,6 +865,36 @@ impl<'a> Materials<'a> {
         let pixels = Arc::new(pixels);
         self.images.images.insert(index, pixels.clone());
         Ok(pixels)
+    }
+}
+
+fn texture_sampling(texture: &gltf::Texture<'_>) -> TextureSampling {
+    let sampler = texture.sampler();
+    let (min_filter, mip_filter) = match sampler.min_filter() {
+        Some(MinFilter::Nearest) => (TextureFilter::Nearest, None),
+        Some(MinFilter::Linear) => (TextureFilter::Linear, None),
+        Some(MinFilter::NearestMipmapNearest) => {
+            (TextureFilter::Nearest, Some(TextureFilter::Nearest))
+        }
+        Some(MinFilter::LinearMipmapNearest) => {
+            (TextureFilter::Linear, Some(TextureFilter::Nearest))
+        }
+        Some(MinFilter::NearestMipmapLinear) => {
+            (TextureFilter::Nearest, Some(TextureFilter::Linear))
+        }
+        Some(MinFilter::LinearMipmapLinear) | None => {
+            (TextureFilter::Linear, Some(TextureFilter::Linear))
+        }
+    };
+    TextureSampling {
+        wrap: [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())],
+        min_filter,
+        mip_filter,
+        max_anisotropy: 1,
+        mag_filter: match sampler.mag_filter() {
+            Some(MagFilter::Nearest) => TextureFilter::Nearest,
+            _ => TextureFilter::Linear,
+        },
     }
 }
 
@@ -980,6 +1061,26 @@ impl Default for Specular {
             color: [1.0; 3],
             texture: None,
             color_texture: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DiffuseTransmission {
+    diffuse_transmission_factor: f32,
+    diffuse_transmission_color_factor: [f32; 3],
+    diffuse_transmission_texture: Option<TextureInfo>,
+    diffuse_transmission_color_texture: Option<TextureInfo>,
+}
+
+impl Default for DiffuseTransmission {
+    fn default() -> Self {
+        Self {
+            diffuse_transmission_factor: 0.0,
+            diffuse_transmission_color_factor: [1.0; 3],
+            diffuse_transmission_texture: None,
+            diffuse_transmission_color_texture: None,
         }
     }
 }
@@ -1157,6 +1258,14 @@ pub fn pack_mesh_image(image: &MeshImage) -> Result<Vec<u8>, String> {
         return Ok(blocks.pack());
     }
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    if let Some(count) = image.authored_level_count() {
+        encoder
+            .write_all(&[4, count as u8])
+            .and_then(|()| encoder.write_all(image.rgba()))
+            .and_then(|()| encoder.write_all(image.prepare_mips(TextureColorSpace::Linear)))
+            .map_err(|error| error.to_string())?;
+        return encoder.finish().map_err(|error| error.to_string());
+    }
     let levels = TextureColorSpace::ALL.map(|color| image.prepared_mips(color));
     let flags = u8::from(levels[0].is_some()) | (u8::from(levels[1].is_some()) << 1);
     encoder

@@ -9,6 +9,16 @@ struct Light {
     scope: u32,
 }
 
+struct ScopedAmbient {
+    color: vec3<f32>,
+    scope: u32,
+}
+
+struct AmbientFill {
+    color: vec3<f32>,
+    scoped_count: u32,
+}
+
 struct Lighting {
     ambient: vec4<f32>,
     // Active light count and explicit light list flag.
@@ -16,6 +26,8 @@ struct Lighting {
     lights: array<Light, 16>,
     // Strength, signed radius (negative for world units), taps and bias.
     shadow_sampling: array<vec4<f32>, 4>,
+    ambient_fill: AmbientFill,
+    scoped_fill: array<ScopedAmbient, 16>,
 }
 
 struct IncidentLight {

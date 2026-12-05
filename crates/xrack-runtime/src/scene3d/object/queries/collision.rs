@@ -226,18 +226,23 @@ impl SceneObject {
                 closest = inspect(vertex, closest);
             }
         }
-        let (_, contact, triangle, inside) = best?;
+        let (vertex, contact, triangle, inside) = best?;
         let local_position = triangle
             .iter()
             .zip(contact.weights)
             .fold(Vector3::zeros(), |sum, (point, weight)| {
                 sum + Vector3::from(point.position.map(f64::from)) * weight
             });
+        let slot = self
+            .mesh
+            .material_at(vertex)
+            .map_or(0, |material| material.base_uv_slot());
+        let triangle = pose.material_vertices(vertex, triangle);
         let uv = std::array::from_fn(|axis| {
             triangle
                 .iter()
                 .zip(contact.weights)
-                .map(|(point, weight)| f64::from(point.uv[axis]) * weight)
+                .map(|(point, weight)| f64::from(point.texture_coordinates(slot)[axis]) * weight)
                 .sum()
         });
         let local_normal = (linear.transpose() * contact.normal)

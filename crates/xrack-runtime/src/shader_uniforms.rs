@@ -47,6 +47,15 @@ pub struct ShaderUniformField {
     pub kind: ShaderUniformType,
 }
 
+impl ShaderUniformField {
+    /// Report incompatible record fields using the same name and type rules as GPU packing.
+    pub fn type_mismatch(&self, name: &str, ty: &str) -> Option<String> {
+        (name.replace('-', "_") == self.name
+            && !xrack_syntax::ast::Type::parse(ty).is_some_and(|ty| self.kind.accepts_type(&ty)))
+        .then(|| format!("shader uniform {name:?} expects {:?}, got {ty}", self.kind))
+    }
+}
+
 pub fn pack_uniforms(
     fields: &[ShaderUniformField],
     values: Option<&RecordValue>,

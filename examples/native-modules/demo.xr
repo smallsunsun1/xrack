@@ -56,7 +56,7 @@ export component BrowserDemo inherits Window {
     header := Text {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
         y <- 12px; height <- 24px;
-        text <- "XRack + WebKit";
+        text <- "XRack WebView";
         color <- #ffffff;
     }
     browser-slot := Rectangle {

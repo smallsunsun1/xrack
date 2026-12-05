@@ -133,6 +133,15 @@ impl Mesh3D {
         }
     }
 
+    /// Model-space bounds centers of all draw parts, in source order.
+    #[doc(hidden)]
+    pub fn part_centers(&self) -> &[[f32; 3]] {
+        match self {
+            Self::Imported(mesh) => &mesh.part_centers,
+            Self::Box | Self::Sphere => &[[0.0; 3]],
+        }
+    }
+
     /// Model-space bounds centers of the blend parts, in source order.
     pub fn blended_parts(&self) -> &[(usize, [f32; 3])] {
         match self {

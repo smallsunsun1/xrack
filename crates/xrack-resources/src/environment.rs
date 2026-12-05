@@ -1,7 +1,7 @@
 //! Decode Radiance environment images and prefilter them in linear light.
 mod cube_mipmaps;
 mod ktx;
-pub(crate) use ktx::decode_ktx2_image;
+pub(crate) use ktx::decode_ktx_image;
 
 use crate::assets::read_asset;
 use flate2::{Compression, write::ZlibEncoder};

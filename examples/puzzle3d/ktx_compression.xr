@@ -1,0 +1,50 @@
+struct Sampler { source: string, min-filter: string, mag-filter: string, mip-filter: string }
+struct Style { unlit: bool, base-color-map: Sampler }
+
+export component KtxCompressionDemo inherits Window {
+    width: 448px; height: 278px; resizable: false;
+    title: "XRack · KTX 压缩封装";
+    background: #182537;
+    in-out property <bool> minify: false;
+    in-out property <bool> rgba: false;
+    property <float> span <- root.minify ? 0.026 : 1.55;
+    property <Sampler> sampling: Sampler {
+        source: @texture-url("models/ktx-orientation-reference.png"),
+        min-filter: "nearest", mag-filter: "nearest", mip-filter: "nearest",
+    };
+
+    SceneView3D {
+        width: 448px; height: 214px;
+        scene-background: #101a28; scene-tone-map: none; camera: "eye"; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 4); orthographic-height: 2.8; }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(-1.9, 0, 0);
+            scale <- Vector3D.new(root.span, root.span, 1);
+            material <- Style { unlit: true, base-color-map: root.sampling };
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; scale <- Vector3D.new(root.span, root.span, 1);
+            material <- Style {
+                unlit: true,
+                base-color-map: Sampler { source: @texture-url("models/legacy-bc3.ktx"), ..root.sampling },
+            };
+        }
+        Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(1.9, 0, 0);
+            scale <- Vector3D.new(root.span, root.span, 1);
+            material <- Style {
+                unlit: true,
+                base-color-map: Sampler {
+                    source: root.rgba ? @texture-url("models/zstandard-rgba.ktx2")
+                        : @texture-url("models/zstandard-bc3.ktx2"),
+                    ..root.sampling
+                },
+            };
+        }
+    }
+    Label { x: 48px; y: 217px; width: 96px; height: 24px; text: "PNG 参考"; }
+    Label { x: 172px; y: 217px; width: 114px; height: 24px; text: "KTX 1 · BC3"; }
+    Label { x: 300px; y: 217px; width: 148px; height: 24px; text <- root.rgba ? "Zstd · RGBA8" : "Zstd · BC3"; }
+    CheckBox { x: 15px; y: 245px; width: 195px; height: 26px; text: "查看文件中的 mip"; checked <-> root.minify; }
+    CheckBox { x: 230px; y: 245px; width: 201px; height: 26px; text: "切换到 RGBA8"; checked <-> root.rgba; }
+}

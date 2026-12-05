@@ -6,16 +6,48 @@ use std::{
 };
 
 use xrack_runtime::material_shader::{
-    INTERFACE, MaterialHooks, VALIDATION_TEXTURES, VERTEX_APPLICATION,
+    INTERFACE, MaterialHooks, VALIDATION_TEXTURES, VERTEX_APPLICATION, shader_overrides,
 };
-use xrack_runtime::scene_effect::CAPTURE_POSITION;
+use xrack_runtime::scene_effect::{CAPTURE_POSITION, CaptureShaderConstants};
 
 use super::deform::shader_source;
 
 struct Program<K> {
     source: Arc<str>,
+    constants: ShaderValues,
     module: Option<wgpu::ShaderModule>,
     variants: HashMap<K, wgpu::RenderPipeline>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct ShaderValues(Vec<(Arc<str>, u64)>);
+
+impl ShaderValues {
+    pub fn resolve(source: Option<&str>, constants: &CaptureShaderConstants) -> Self {
+        if constants.is_empty() {
+            return Self::default();
+        }
+        Self(
+            source
+                .into_iter()
+                .flat_map(shader_overrides)
+                .filter_map(|definition| {
+                    let value = definition.convert(constants.get(definition.name)?)?;
+                    Some((Arc::from(definition.key), value.to_bits()))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_ref(), f64::from_bits(*value)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 pub(super) struct VertexPipelines<K> {
@@ -43,23 +75,44 @@ impl<K: Eq + Hash> VertexPipelines<K> {
         key: K,
         create: impl Fn(&wgpu::ShaderModule) -> wgpu::RenderPipeline,
     ) -> &wgpu::RenderPipeline {
+        self.get_with_constants(
+            device,
+            source,
+            &CaptureShaderConstants::default(),
+            key,
+            |module, _| create(module),
+        )
+    }
+
+    pub fn get_with_constants(
+        &mut self,
+        device: &wgpu::Device,
+        source: Option<&Arc<str>>,
+        constants: &CaptureShaderConstants,
+        key: K,
+        create: impl Fn(&wgpu::ShaderModule, &ShaderValues) -> wgpu::RenderPipeline,
+    ) -> &wgpu::RenderPipeline {
         if let Some(source) = source {
+            let constants = ShaderValues::resolve(Some(source), constants);
             let index = self
                 .programs
                 .iter()
-                .position(|program| program.source == *source);
+                .position(|program| program.source == *source && program.constants == constants);
             if index != Some(0) {
                 let program = index.and_then(|index| self.programs.remove(index)).unwrap_or_else(|| {
-                    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                    let module = module(device, source, &self.source);
-                    let module = match pollster::block_on(scope.pop()) {
-                        Some(error) => {
-                            tracing::warn!(%error, "XRack disabled an invalid vertex program in an auxiliary pass");
-                            None
-                        }
-                        None => Some(module),
-                    };
-                    Program { source: source.clone(), module, variants: HashMap::new() }
+                    let module = self.programs.iter().find(|program| program.source == *source)
+                        .map(|program| program.module.clone()).unwrap_or_else(|| {
+                            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                            let module = module(device, source, &self.source);
+                            match pollster::block_on(scope.pop()) {
+                                Some(error) => {
+                                    tracing::warn!(%error, "XRack disabled an invalid vertex program in an auxiliary pass");
+                                    None
+                                }
+                                None => Some(module),
+                            }
+                        });
+                    Program { source: source.clone(), constants, module, variants: HashMap::new() }
                 });
                 self.programs.truncate(15);
                 self.programs.push_front(program);
@@ -67,13 +120,13 @@ impl<K: Eq + Hash> VertexPipelines<K> {
             if let Some(program) = self.programs.front_mut() {
                 return program.variants.entry(key).or_insert_with(|| {
                     let Some(module) = &program.module else {
-                        return create(&self.module);
+                        return create(&self.module, &ShaderValues::default());
                     };
                     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                    let pipeline = create(module);
+                    let pipeline = create(module, &program.constants);
                     if let Some(error) = pollster::block_on(scope.pop()) {
                         tracing::warn!(%error, "XRack fell back to undeformed geometry in an auxiliary pass");
-                        create(&self.module)
+                        create(&self.module, &ShaderValues::default())
                     } else {
                         pipeline
                     }
@@ -82,7 +135,7 @@ impl<K: Eq + Hash> VertexPipelines<K> {
         }
         self.variants
             .entry(key)
-            .or_insert_with(|| create(&self.module))
+            .or_insert_with(|| create(&self.module, &ShaderValues::default()))
     }
 }
 

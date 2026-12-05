@@ -1,4 +1,7 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_shared_library", "rust_static_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 xr_ui_library(
@@ -36,4 +39,72 @@ rust_test(
         "//crates/xrack-testing:xrack_testing",
         "@crates//:unicode-segmentation",
     ],
+)
+
+
+_MOBILE_DEPS = [
+    ":native_modules_ui",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+]
+
+rust_shared_library(
+    name = "webview_android",
+    srcs = ["mobile.rs"],
+    crate_root = "mobile.rs",
+    edition = "2024",
+    target_compatible_with = ["@platforms//os:android"],
+    deps = _MOBILE_DEPS,
+)
+
+android_binary(
+    name = "webview_apk",
+    manifest = "AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [
+        ":webview_android",
+        "//crates/xrack-platform-winit/android:activity",
+    ],
+)
+
+rust_static_library(
+    name = "webview_ios",
+    srcs = ["mobile.rs"],
+    crate_root = "mobile.rs",
+    edition = "2024",
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = _MOBILE_DEPS,
+)
+
+cc_library(
+    name = "webview_ios_start",
+    srcs = ["//examples/ios:start.c"],
+    linkopts = [
+        "-framework UIKit",
+        "-framework WebKit",
+        "-framework UniformTypeIdentifiers",
+        "-framework Foundation",
+        "-framework CoreFoundation",
+        "-framework CoreGraphics",
+        "-framework CoreText",
+        "-framework ImageIO",
+        "-framework Metal",
+        "-framework PhotosUI",
+        "-framework QuartzCore",
+        "-liconv",
+        "-lobjc",
+    ],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = [":webview_ios"],
+)
+
+ios_application(
+    name = "webview_simulator",
+    bundle_id = "dev.xrack.webview-demo",
+    bundle_name = "XRack WebView",
+    families = ["iphone", "ipad"],
+    infoplists = ["Info.plist"],
+    minimum_os_version = "18.2",
+    tags = ["manual"],
+    deps = [":webview_ios_start"],
 )

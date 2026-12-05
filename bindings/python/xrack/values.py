@@ -60,6 +60,7 @@ from ._native import (
     TextureData2D,
     TextureData3D,
     MeshAsset3D,
+    MeshMaterial3D,
     MeshNode3D,
     Bounds2D,
     Bounds3D,
@@ -159,6 +160,7 @@ __all__ = [
     "TextureData2D",
     "TextureData3D",
     "MeshAsset3D",
+    "MeshMaterial3D",
     "MeshNode3D",
     "Bounds2D",
     "Bounds3D",
@@ -263,6 +265,7 @@ Value: TypeAlias = (
     | TextureData2D
     | TextureData3D
     | MeshAsset3D
+    | MeshMaterial3D
     | MeshNode3D
     | Bounds2D
     | Bounds3D

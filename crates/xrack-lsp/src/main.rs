@@ -2,6 +2,7 @@ mod analysis;
 mod catalog;
 mod completion;
 mod editor_tokens;
+mod effect_diagnostics;
 mod formatting;
 mod protocol;
 mod server_events;
@@ -607,7 +608,7 @@ fn refresh_analyses(
             );
             (
                 uri.clone(),
-                analysis::analyze(uri, &doc.text, workspace.as_ref()),
+                analysis::reanalyze(uri, &doc.text, workspace.as_ref(), &doc.analysis.shaders),
             )
         })
         .collect();

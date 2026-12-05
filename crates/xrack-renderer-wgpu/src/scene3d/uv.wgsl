@@ -25,6 +25,10 @@ fn texture_anisotropy(transform: TextureTransform) -> u32 {
     return 1u + (u32(transform.v.w) >> 1u);
 }
 
+fn base_texture_coordinates(uvs: vec4<f32>, slot: f32) -> vec2<f32> {
+    return select(uvs.xy, uvs.zw, slot >= 0.5);
+}
+
 fn sample_base_texture(image: texture_2d<f32>, filtering: sampler,
                        transform: TextureTransform, uv: vec2<f32>) -> vec4<f32> {
     let at = texture_uv(transform, uv);
@@ -49,6 +53,7 @@ fn coverage_vertex_alpha(channels: vec4<u32>, vertex_alpha: f32) -> f32 {
 // image uses the inline headers and any later image starts at a word offset.
 struct PackedPixels {
     dimensions: vec4<u32>,
+    extra: vec4<u32>,
     offsets: array<u32, 16>,
     words: array<u32>,
 }
@@ -60,6 +65,8 @@ const IRIDESCENCE_MAP: u32 = 3u;
 const IRIDESCENCE_THICKNESS_MAP: u32 = 4u;
 const SHEEN_COLOR_MAP: u32 = 5u;
 const SHEEN_ROUGHNESS_MAP: u32 = 6u;
+const DIFFUSE_TRANSMISSION_COLOR_MAP: u32 = 7u;
+const DIFFUSE_TRANSMISSION_MAP: u32 = 8u;
 @group(1) @binding(34) var<storage, read> opacity_pixels: PackedPixels;
 @group(1) @binding(35) var<storage, read> metalness_pixels: PackedPixels;
 @group(1) @binding(36) var<storage, read> roughness_pixels: PackedPixels;
@@ -78,6 +85,16 @@ fn xr_packed_size(map: u32) -> vec2<u32> {
             if extra == 0u { return roughness_pixels.dimensions.xy; }
             return vec2(roughness_pixels.words[extra], roughness_pixels.words[extra + 1u]);
         }
+        case DIFFUSE_TRANSMISSION_COLOR_MAP: {
+            let offset = opacity_pixels.extra.x;
+            if offset == 0u { return opacity_pixels.dimensions.xy; }
+            return vec2(opacity_pixels.words[offset], opacity_pixels.words[offset + 1u]);
+        }
+        case DIFFUSE_TRANSMISSION_MAP: {
+            let offset = roughness_pixels.extra.x;
+            if offset == 0u { return roughness_pixels.dimensions.xy; }
+            return vec2(roughness_pixels.words[offset], roughness_pixels.words[offset + 1u]);
+        }
         default: { return opacity_pixels.dimensions.xy; }
     }
 }
@@ -89,12 +106,22 @@ fn xr_packed_offset(map: u32, level: u32) -> u32 {
         case IRIDESCENCE_MAP, SHEEN_COLOR_MAP: {
             let extra = select(metalness_pixels.dimensions.z, metalness_pixels.dimensions.w, map == SHEEN_COLOR_MAP);
             if extra == 0u { return metalness_pixels.offsets[level]; }
-            return extra + 20u + metalness_pixels.words[extra + 4u + level];
+            return extra + 24u + metalness_pixels.words[extra + 8u + level];
         }
         case IRIDESCENCE_THICKNESS_MAP, SHEEN_ROUGHNESS_MAP: {
             let extra = select(roughness_pixels.dimensions.z, roughness_pixels.dimensions.w, map == SHEEN_ROUGHNESS_MAP);
             if extra == 0u { return roughness_pixels.offsets[level]; }
-            return extra + 20u + roughness_pixels.words[extra + 4u + level];
+            return extra + 24u + roughness_pixels.words[extra + 8u + level];
+        }
+        case DIFFUSE_TRANSMISSION_COLOR_MAP: {
+            let offset = opacity_pixels.extra.x;
+            if offset == 0u { return opacity_pixels.offsets[level]; }
+            return offset + 24u + opacity_pixels.words[offset + 8u + level];
+        }
+        case DIFFUSE_TRANSMISSION_MAP: {
+            let offset = roughness_pixels.extra.x;
+            if offset == 0u { return roughness_pixels.offsets[level]; }
+            return offset + 24u + roughness_pixels.words[offset + 8u + level];
         }
         default: { return opacity_pixels.offsets[level]; }
     }
@@ -103,7 +130,7 @@ fn xr_packed_offset(map: u32, level: u32) -> u32 {
 fn xr_packed_word(map: u32, index: u32) -> u32 {
     switch map {
         case METALNESS_MAP, IRIDESCENCE_MAP, SHEEN_COLOR_MAP: { return metalness_pixels.words[index]; }
-        case ROUGHNESS_MAP, IRIDESCENCE_THICKNESS_MAP, SHEEN_ROUGHNESS_MAP: { return roughness_pixels.words[index]; }
+        case ROUGHNESS_MAP, IRIDESCENCE_THICKNESS_MAP, SHEEN_ROUGHNESS_MAP, DIFFUSE_TRANSMISSION_MAP: { return roughness_pixels.words[index]; }
         default: { return opacity_pixels.words[index]; }
     }
 }
@@ -129,7 +156,7 @@ fn xr_packed_texel(map: u32, at: vec2<i32>, size: vec2<u32>, wrap: vec2<u32>, of
     let x = xr_scalar_address(at.x, i32(size.x), wrap.x);
     let y = xr_scalar_address(at.y, i32(size.y), wrap.y);
     let index = y * size.x + x;
-    if map == SHEEN_COLOR_MAP {
+    if map == SHEEN_COLOR_MAP || map == DIFFUSE_TRANSMISSION_COLOR_MAP {
         let byte_index = index * 3u;
         let word_index = offset + (byte_index >> 2u);
         let shift = 8u * (byte_index & 3u);
@@ -256,7 +283,7 @@ fn xr_height_mip(header: vec4<u32>, level: u32) -> HeightMip {
     if header.z == 0u {
         return HeightMip(size, opacity_pixels.offsets[level]);
     }
-    return HeightMip(size, header.z + 20u + opacity_pixels.words[header.z + 4u + level]);
+    return HeightMip(size, header.z + 24u + opacity_pixels.words[header.z + 8u + level]);
 }
 
 fn xr_height_filter(header: vec4<u32>, footprint: f32, flags: u32, max_level: u32) -> HeightFilter {

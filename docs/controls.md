@@ -1640,9 +1640,60 @@ importer := MeshLoader3D {
 
 `Scene3D.mesh-material-slots(asset, variant?)` 返回所选材质布局的槽选择器，可直接写回 `material-slots`。同名槽使用源索引 `#n` 区分，隐式材质使用 `#default`。省略或给出无效变体时读取原始材质布局。
 
+`Scene3D.mesh-material(asset, slot, variant?)` 返回 `meshmaterial3d`。它提供 `valid`、`name`、`source-index`、`slot`、`workflow`、`base-color`、`base-color-map`、`opacity`、`alpha-mode`、`alpha-cutoff`、`metalness`、`roughness`、`glossiness`、`emissive-factor` 和 `double-sided`。支持唯一名称、`#n` 和 `#default`。以 `#` 或 `name:` 开头的名称用 `name:` 前缀引用。找不到槽位、资产还未加载或名称有歧义时返回 `valid: false`。隐式槽的 `source-index` 为 `-1`。
+
+`base-color` 是用于 UI 色板的 sRGB 颜色，`emissive-factor` 是包含源强度的线性 RGB。`base-color-map` 共享源图像、采样器和 UV 映射，可以绑定到材质的贴图字段。`workflow` 可为 `metallic-roughness`、`specular-glossiness` 或 `unlit`。用返回的 `slot` 给具体 `Model3D.material-slots` 指定覆盖，读取的快照仍反映源材质。Python 和 Rust 宿主可调用 `asset.material(slot, variant)`，Python 的变体参数可省略。
+
+在 VS Code 预览中打开 `MaterialInspector`，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --inspector`。示例支持切换变体、选择槽位、试色、调粗糙度和还原。VS Code 可根据已知模型路径补全槽位，已有字面量变体时会使用相应布局。 [材质检查器示例](../examples/puzzle3d/material_inspector.xr)
+
+#### 复用导入光学材质
+
+`meshmaterial3d` 也能读取 `index-of-refraction`、`transmission`、`thickness`、`attenuation-color`、`attenuation-distance`、`dispersion`、`clearcoat`、`clearcoat-roughness`、`normal-strength`、`clearcoat-normal-strength`、`occlusion-amount`、`specular-amount`、`specular-tint`、`specular-color`、`anisotropy-strength`、`anisotropy-rotation`、`sheen-color`、`sheen-roughness`、`diffuse-transmission`、`diffuse-transmission-color`、`iridescence-factor`、`iridescence-index-of-refraction`、`iridescence-thickness-minimum` 和 `iridescence-thickness-maximum`。各向异性旋转用度，薄膜厚度用纳米。衰减距离为 0 表示无距离衰减，颜色字段提供 sRGB 色板。Rust 和 Python 也可读取这些属性。
+
+在 `material` 或 `material-slots` 的记录中声明 `source-material: meshmaterial3d`，即可把快照用作材质基础。引擎共享原图像并保留线性参数、贴图映射和光学设置。记录中填写的材质字段随后覆盖相应参数。无效快照会沿用目标原材质。复用时采用接收网格的 UV 与光学坐标。glTF 接收模型会保留烘焙前的节点缩放，即使原材质是不透明漆面，或使用自动 LOD。普通漆面继续使用原有合批，启用基于 glTF 局部空间的体积厚度时才按需要拆分绘制段。其他没有原始光学坐标的接收网格使用准备后的网格坐标。
+
+```xr
+struct ImportedGlass { source-material: meshmaterial3d, roughness: float }
+
+Model3D {
+    mesh: "primitive:box";
+    material <- ImportedGlass { source-material: root.glass, roughness: 0.38 };
+}
+```
+
+在 VS Code 打开 `OpticalMaterialTransfer`，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --optics`，可以比较原始玻璃、应用到变体的快照和单独提高粗糙度的效果。 [光学材质示例](../examples/puzzle3d/optical_material_transfer.xr)
+
+`Scene3D.material(properties)` 用材质记录创建独立的 `meshmaterial3d`，默认采用金属度和粗糙度工作流。`Scene3D.with-material(material, overrides)` 返回应用了指定字段的新快照，记录中省略的字段从源材质继承。`enabled: false` 返回源快照。记录通用的颜色、光学参数、采样设置和纹理资源语法均可使用。
+
+`meshmaterial3d` 可以直接赋给 `Model3D.material`、场景模型记录中的 `material`，或放进材质槽记录。槽记录可以用 `slot-0`、`default-slot` 或原始槽名称选择接收位置。Python 对应的 `MeshMaterial3D.from_record(record)` 和 `material.with_record(record)` 接受材质参数和内存贴图。命名的纹理、着色器和探针资源由加载它们的 `.xr` 程序解析。
+
+在 VS Code 打开 `MaterialPropertiesEditor`，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --material-properties`，可同时调节两个模型的粗糙度、透射和清漆，也可切换为程序创建的材质。 [材质参数编辑示例](../examples/puzzle3d/optical_material_transfer.xr)
+
+`CrossModelOpticalTransfer` 使用两个独立 glTF 文件，对照玻璃材质应用到同一批漆面绘制里的薄、普通和厚三个节点的效果。可用“远景 LOD”检查简化网格，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --cross-model-optics`。
+
 `Scene3D.mesh-material-variants(asset)` 和 `Scene3D.mesh-animation-clips(asset)` 按源顺序列出变体和动画。优先使用唯一名称，缺名、重名或保留格式的名称使用 `#n`。返回值可直接用于 `material-variant` 和 `animation`。`Scene3D.mesh-animation-duration(asset, clip)` 返回片段秒数，找不到时返回 0。
 
 这些函数接受 `MeshLoader3D.asset`、宿主传入的 `meshasset3d` 或 `@mesh-url` 生成的键。目录从已导入的资产缓存，返回独立的可编辑列表。VS Code 可在已知资源的变体和动画参数中补全选择器。Python 可通过资产的 `material_slots()`、`material_variants()`、`animation_clips()` 和 `animation_duration()` 读取。可在预览中选择 `MeshCatalogDemo`，或运行 `bazel run //examples/puzzle3d:play_gpu_instancing -- --catalog`。 [目录示例](../examples/puzzle3d/gpu_instancing.xr)
+
+#### 查询和复用 glTF 纹理
+
+`Scene3D.mesh-textures(asset)` 返回导入资产的纹理选择器列表，沿用 glTF 源顺序。可传 `MeshLoader3D.asset`、宿主提供的 `meshasset3d` 或 `@mesh-url(...)`。无名、重名和以 `#` 开头的名称使用原始纹理编号，例如 `"#2"`。同一张图像的多个采样器仍是独立条目。目录共享已由场景或材质变体加载的图像。
+
+`Scene3D.mesh-texture(asset, selector)` 返回 `texturedata2d`，可直接用于材质贴图。它共享资产中的图像，并保留原纹理的缩小、放大、mip 和寻址设置。也可把它放进贴图记录的 `data` 字段，再覆盖采样参数或指定新模型的 UV 变换。源材质的颜色通道和 UV 变换由新材质自己决定。找不到选择器或图像未加载时返回无效纹理数据。
+
+`Scene3D.material-maps(material)` 列出 `meshmaterial3d` 中实际使用的贴图角色。`Scene3D.material-map(material, role)` 返回指定角色的 `texturedata2d`，例如 `"normal-map"`、`"emissive-map"` 或 `"metallic-roughness-map"`。角色名与材质贴图字段一致。打包的金属度和粗糙度贴图以 `metallic-roughness-map` 返回。查不到角色时返回无效纹理。Rust 和 Python 可用 `material.map_names()` 和 `material.map(role)`。
+
+`Scene3D.with-material-map(material, role, map)` 和 `Scene3D.without-material-map(material, role)` 返回一份只替换或移除指定贴图角色的材质快照，可直接传给 `source-material`。替换时沿用新贴图的图像、采样器和 UV 映射。缺失的移除目标、未知角色和无效的替换贴图会返回输入快照。清除独立金属度或粗糙度贴图时，该通道按材质规则读取有效的打包贴图。Rust 和 Python 对应方法为 `with_map` 和 `without_map`。VS Code 为角色字符串提供补全。
+
+打开 `MaterialMapEditor` 或运行 `bazel run //examples/puzzle3d:play_material_variants -- --map-editor`，可以选择贴图角色，对比移除、替换和还原的效果。 [贴图编辑示例](../examples/puzzle3d/material_map_reuse.xr)
+
+从材质取得的贴图保留该次绑定的 UV 映射。`uv-set` 指准备好网格上的 UV 槽，`uv-transform` 是作用于归一化 UV 的 `transform2d`。可查看 `wrap-u`、`wrap-v`、`min-filter`、`mag-filter`、`mip-filter` 和 `max-anisotropy`。直接赋给材质字段或在记录中通过 `data` 单独覆盖采样器时，会沿用原来的 UV 映射。显式填写 UV 变换字段时按记录重新计算变换，也可以单独用 `uv-set: 0` 或 `uv-set: 1` 选择坐标，包括 `base-color-map` 和 `base-item`。底色、裁切测试、拾取和交互贴图的输入使用一致的 UV。
+
+glTF 的 `TEXCOORD_0` 与 `TEXCOORD_1` 各自对应同编号的 UV 槽。这样跨模型复用贴图和切换材质变体时，仍能采样对应坐标。参与材质的更高编号 UV 集按可用槽打包，复用到另一网格时双方应提供兼容的准备后 UV。用 VS Code 打开 `StableUvSlots`，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --uv-slots`，可以比较跨模型裁切贴图和实时面板的 UV 两侧及拾取结果。 [UV 槽示例](../examples/puzzle3d/stable_uv_slots.xr)
+
+VS Code 会补全贴图角色和贴图数据的 UV、采样字段。运行 `bazel run //examples/puzzle3d:play_material_variants -- --maps`，可对照原始映射、直接复用和显式覆盖的结果。 [材质贴图复用示例](../examples/puzzle3d/material_map_reuse.xr)
+
+VS Code 会在已知 glTF 路径时为第二个参数补全名称与编号。Rust 和 Python 的 `MeshAsset3D` 均可通过 `texture_selectors` 和 `texture` 查询。运行 `bazel run //examples/puzzle3d:play_gpu_instancing -- --textures`，可以把同一张双色图以最近邻或线性模式绑定到右侧的新模型。左侧使用 glTF 原始材质。 [纹理目录示例](../examples/puzzle3d/texture_catalog.xr)
 
 #### 3D 包围盒与自动构图
 
@@ -1971,7 +2022,7 @@ ruler := SceneMeasure3D {
 
 `view.pick(point)` 返回最近命中的对象 ID。 `view.hit(point)` 返回 `hit3d`，其中包含世界位置和行号。 `view.hit-all(point)` 返回按距离排序的命中列表。另有 `hit-row(point, row)`、`hit-subset(point, rows)`、`hit-instance(point, row, mesh-node, instance)`，以及返回行索引的 `pick-in-rect(start, end)`。拾取使用视口当前的图层掩码、裁剪面和 LOD。点和矩形的坐标相对于视口左上角。
 
-当视口启用 `texture-input: true` 时，`view.hit-item(point: point2d) -> hit3d` 可查询该像素命中的交互贴图或已开启 `controller-input` 的 `Item2D`。结果的 `item-source: string` 是 `texture-source` 名称或面板的稳定来源标识，`item-position: point2d` 是相对源面板左上角的逻辑像素。贴图坐标计入 UV 旋转、翻转和平铺。遮挡、视口裁剪、禁用和重名来源遵循同一套输入规则。无可用来源时 `valid` 为 false。普通 `hit` 等几何查询的两个输入字段分别为空字符串和零坐标。 [交互贴图示例](../examples/puzzle3d/item_texture.xr)
+当视口启用 `texture-input: true` 时，`view.hit-item(point: point2d) -> hit3d` 可查询该像素命中的交互贴图或已开启 `controller-input` 的 `Item2D`。结果的 `item-source: string` 是 `texture-source` 名称或面板的稳定来源标识，`item-position: point2d` 是相对源面板左上角的逻辑像素。贴图坐标计入 `base-item.uv-set` 及其 UV 旋转、翻转和平铺。遮挡、视口裁剪、禁用和重名来源遵循同一套输入规则。无可用来源时 `valid` 为 false。普通 `hit` 等几何查询的两个输入字段分别为空字符串和零坐标。 [交互贴图示例](../examples/puzzle3d/item_texture.xr)
 
 从游戏角色、工具或其他任意世界坐标发起查询时，可以调用以下方法。它们使用该视口布局完成后的模型姿态、图层掩码、LOD 和实例可见距离，结果中的行号仍指向主场景记录。射线起点、方向、距离和半径均在世界空间，视口像素裁剪和相机近远裁剪面不限制这组查询。
 
@@ -2016,6 +2067,14 @@ ruler := SceneMeasure3D {
 `SceneView3D.scene-grid: true` 在世界 XZ 平面绘制地面参考网格，默认关闭。`scene-grid-height` 是平面的世界 Y 坐标，默认 0。`scene-grid-spacing` 是线间距，默认 1，必须为有限正数，有效绘制范围为 0.0001 到 1000000。`scene-grid-color` 接受带透明度的颜色。`scene-grid-axes` 默认开启，用红色和蓝色区分 X、Z 轴。
 
 网格使用视口相机和深度测试，前景几何可遮挡网格线。线条变密时逐渐淡出。透视、正交、反向深度、视口裁剪和抗锯齿沿用视口设置。网格只写入视口颜色，不生成网格顶点、拾取对象或碰撞体，也不写入命名捕获和反射探针。关闭网格时不会创建或提交网格管线。静止视口仍可复用缓存纹理。 [地面网格示例](../examples/puzzle3d/ground_grid.xr)
+
+#### 按画序绘制的视口
+
+`SceneView3D.depth-test: bool` 默认开启。关闭后，主视口的模型子网格统一按相机深度从远到近绘制，包括不透明、遮罩及混合材质。深度相同时按场景行与材质分段的顺序绘制。每个实例使用自己的位置，`Model3D.depth-bias` 可将子网格或实例的排序键推远或拉近。该设置也可放进 `environment-settings`，供多个视口共享。
+
+画序模式适合各自独立的平面和需要明确叠层顺序的 3D 图形。交叉或相互穿插的网格仍需深度测试来正确遮挡。关闭主视口深度测试后，深度预通道、顺序无关透明、屏幕空间反射、间接光、环境遮蔽、景深、粒子软边深度淡出和屏幕空间玻璃折射不参与主画面。基于运动向量的时域抗锯齿回落到普通的帧混合。阴影图、具名捕获、反射探针及几何拾取使用各自的规则。场景内 2D 面板和粒子保留各自的绘制阶段。
+
+运行 `bazel run //examples/puzzle3d:play_material_depth -- --depth-sort` 可比较三个重叠面板。保留排序偏移时关闭深度测试，后方蓝色面板和半透明红色面板会覆盖前方绿色面板。 [画序示例](../examples/puzzle3d/depth_sort.xr)
 
 #### 不透明深度预通道
 
@@ -2074,6 +2133,14 @@ struct SurfaceStyle {
 | `transmission`、`index-of-refraction` | `float`，范围分别为 0 到 1 和 1 到 3。透射使用视口当前的背景和深度，导入模型的厚度或体积参数继续生效。 |
 
 材质调整属于绘制更新。网格、蒙皮和已有的贴图可以在参数变化时留在 GPU 上。只改变粗糙度、清漆或底色 RGB 时，阴影图可继续复用。 [声明式材质示例](../examples/puzzle3d/authored_material.xr)
+
+#### 薄片漫透射
+
+材质记录可用 `diffuse-transmission: float` 控制纸张或叶片的背光透射，范围 0 到 1，默认 0。增大强度时，部分漫反射能量转为另一半球的漫透射，镜面反射保持自己的菲涅耳响应。`diffuse-transmission-color: color` 控制透射后的颜色，默认白色。
+
+`diffuse-transmission-map` 以线性值调节强度，默认读取 A 通道，可用 `diffuse-transmission-channel` 选择 R、G、B 或 A。`diffuse-transmission-color-map` 使用 sRGB 的 RGB 通道乘以透射颜色。两张贴图可分别设置 UV、寻址与过滤，和已有材质贴图共享三组打包缓冲。材质按自身的 alpha 模式写深度、投影并参与拾取。
+
+glTF 导入读取候选扩展 `KHR_materials_diffuse_transmission`，包括强度、颜色、两张贴图和纹理变换。该扩展使用金属度与粗糙度工作流。运行 `bazel run //examples/puzzle3d:play_material_sheen -- --diffuse-transmission` 可对照左侧的 .xr 材质与右侧的 glTF 材质，切换灯光方向和 .xr 的遮罩通道。 [薄片漫透射示例](../examples/puzzle3d/diffuse_transmission.xr)
 
 #### 镜面光泽工作流
 
@@ -2225,6 +2292,12 @@ glTF 的 `COLOR_0` 默认与材质底色相乘，顶点 alpha 也参与 `"mask"`
 
 `Scene3D.table-instance(table: instancetable3d, index: int) -> instance3d` 直接读取表里的零基行。结果的 `origin` 和 `axis-x/y/z` 使用表的局部坐标，包含负缩放和剪切，颜色和 `data-x` 到 `data-w` 来自该行。原始行用 `instance-index` 标识，`row-index` 和 `mesh-node-index` 为 `-1`。未加载、空表或越界索引返回 `valid: false`。该函数可在构造场景前使用，场景的实例区间设置只控制实际放置。Rust 和 Python 提供 `InstanceTable3D.instance(index)`。 [查询原始行示例](../examples/puzzle3d/file_instances.xr)
 
+#### 将实例表绑定到普通列表
+
+`instancetable3d` 可直接作为 `for` 循环和 `ListView` 的只读模型。虚拟列表按需读取可见的 `instance3d` 行，同一份表可以同时为 3D 模型提供放置数据。普通回调循环及 `Model.count`、`Model.is-empty`、`Model.at` 也接受实例表。`Model.at` 越界时返回调用方给出的备用实例。实例表以切片共享原表，行内的 `instance-index` 沿用源编号。
+
+行的 `origin`、`color` 和 `data-x/y/z/w` 提供位置、颜色及自定义值。可用 `decomposable` 检查仿射基能否分解为旋转与有符号缩放。能分解时，`orientation` 和 `scale` 返回这两项。含剪切的实例仍可用 `axis-x/y/z` 读取完整仿射基。该情况下 `orientation` 返回单位旋转，`scale` 返回零。运行 `bazel run //examples/puzzle3d:play_instance_repeater -- --model` 可对照列表行和 GPU 实例。 [2D 列表与 3D 实例示例](../examples/puzzle3d/instance_model.xr)
+
 #### 从文件加载实例表
 
 `@instance-table-url("models/table.xml")` 返回可共享的 `instancetable3d`。把它绑定到模型记录的 `instance-table`，多个模型即可引用同一份表。该值提供 `loaded: bool` 和 `count: int`，Python 也可通过 `InstanceTable3D` 读取。表优先于种子生成设置，加载成功的空表生成零个实例。模型行可用 `instance-start-index: int` 选择零基起始行，默认 0，负值按 0 处理。`instance-count-override: int` 从起始行限制数量，省略或传入负数时用到表尾。起点超出表尾或数量为 0 时没有选中的实例。
@@ -2350,11 +2423,15 @@ struct Palette {
 
 路径以其声明的 `.xr` 文件为基准。在 Bazel 的 `assets` 中分别声明六个文件。同组六面的两种写法共用一张纹理。VS Code 会补全完整的 `%p` 文件组，显式列表可逐面跳转，`%p` 跳到正 X 面。 [六面反射示例](../examples/puzzle3d/reflection_cubemap.xr)
 
-`@texture-url("models/tile.ktx2")` 也接受带原生 GPU 压缩块的二维贴图。支持 BC1、BC2、BC3、BC4、BC5、BC7 的非有符号 LDR 格式，以及 ETC2 RGB/RGB-A1/RGBA8 和 ASTC LDR。容器使用原始块或 ZLIB，二维坐标沿右、下方向，Alpha 保持直通。作者提供的 mip 层会原样保留，设置 `mip-filter: "nearest"` 或 `"linear"` 后可用于缩小采样。
+二维 KTX 和 KTX2 可作为普通材质贴图。8 位 RGB/RGBA 色彩图按 `KTXorientation` 转成左上角原点，并保留文件自带的 mip 层。KTX2 支持 Zstandard 和 ZLIB 封装，二维贴图和立方体贴图都按各 mip 独立解包。文件声明生成 mip 时沿用普通纹理的按需过滤。缩小时可用 `mip-filter: "nearest"` 或 `"linear"` 采样已有层级。
 
-AOT 嵌入校验后的压缩块。设备支持对应格式和块对齐条件时直接上传压缩数据，其他设备按需解码成 RGBA。需要访问像素的功能（例如 CPU 射线拾取的透明度采样）也可按需读取解码结果。常规材质贴图与着色器输入共用上传缓存。 [压缩贴图示例](../examples/puzzle3d/block_textures.xr) · [KTX2 规范](https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html)
+二维 KTX 和 KTX2 支持 BC1、BC2、BC3、BC4、BC5、BC7 的非有符号 LDR 格式，以及 ETC2 RGB/RGB-A1/RGBA8 和 ASTC LDR。KTX1 的 ETC1 RGB 也可通过 ETC2 路径读取。朝向为 `rd` 且设备支持格式时直接上传符合块对齐要求的压缩数据。需要校正朝向时，将各级解码后规范化成 RGBA8，CPU 拾取和 GPU 着色读取相同方向。 [压缩贴图示例](../examples/puzzle3d/block_textures.xr) · [KTX2 规范](https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html)
 
-`@texture-url` 也可以直接引用 Basis KTX2。AOT 嵌入原始资源，解释器直接读取同一格式。首次绘制时按设备能力转码成 ASTC、BC7 或 ETC2，后续绘制复用 GPU 贴图。UASTC 数据贴图在缺少 ASTC 和 BC7 时用 RGBA 保留精度。CPU 侧只有在需要透明度采样、烘焙或 GPU 回退时才解码像素。 [Basis 贴图示例](../examples/puzzle3d/basis_textures.xr)
+运行 `bazel run //examples/puzzle3d:play_cube_environment -- --texture-2d` 可对照 PNG、KTX 和 KTX2 的方向，切换 BC3，并缩小模型查看文件中预先制作的紫色 mip。VS Code 悬停资源路径时显示尺寸、二维贴图或立方体类型、mip 层数以及压缩方式。 [二维 KTX 示例](../examples/puzzle3d/ktx_orientation.xr)
+
+运行 `bazel run //examples/puzzle3d:play_cube_environment -- --compression` 可对照 KTX1 BC3、Zstandard 封装的 KTX2 BC3 和 KTX2 RGBA8。Zstandard 在导入时展开包裹层；标准朝向的 BC3 仍可将原有 GPU 块上传。 [压缩封装示例](../examples/puzzle3d/ktx_compression.xr)
+
+`@texture-url` 也可以直接引用 Basis KTX2。AOT 嵌入原始资源，解释器直接读取同一格式。首次绘制时按设备能力转码成 ASTC、BC7 或 ETC2，后续绘制复用 GPU 贴图。UASTC 数据贴图在缺少 ASTC 和 BC7 时用 RGBA 保留精度。独立 Basis 贴图可按元数据校正朝向；glTF 的 `KHR_texture_basisu` 使用规范规定的 `rd` 朝向。CPU 侧只有在需要透明度采样、烘焙或 GPU 回退时才解码像素。 [Basis 贴图示例](../examples/puzzle3d/basis_textures.xr)
 
 在材质记录中可以声明下面任意一种贴图字段。每个字段可以直接接收 `string` 资源键，也可以使用具备 `source: string` 的自定义记录。省略字段时继承 glTF 上的贴图。空资源键清除该贴图。
 
@@ -2454,6 +2531,10 @@ property <texturedata2d> palette: TextureData2D.rgba8(2, 1, [240, 30, 60, 255, 0
 给生产者 `SceneView3D` 设置 `texture-source: "surface-view"` 后，可用 `capture:surface-view/surface/depth` 引用 `scene-captures` 中 `surface` 的深度。`Image.texture-input`、其他视口的材质 `base-item` 和着色器及后处理的 `item` 均可使用这个名称。编辑器会依次补全同一组件内的生产视口、捕获名和附件。视口源名可包含 `/`，捕获名使用单个路径段。
 
 支持 `color`、`depth`、`normal-roughness`、`base-color-metalness`、`emissive-occlusion` 和三个 `material-data` 附件。颜色和可过滤的材质附件直接共享捕获纹理。通用材质采样需要时，渲染器会在 GPU 上生成可过滤副本。后处理继续读取原始数据附件，可用 `scene_buffer_world_position` 通过生产相机的逆投影重建世界坐标。`Image` 将深度显示为灰度，将带符号的法向量映射到 RGB。
+
+`color-attachments` 声明的名字也能用作最后一个路径段，例如 `capture:inspect/source/surface/mask`。普通图片用 `texture-input`，材质和后处理可用 `item` 或使用完整 `capture` 路径并写 `attachment: "mask"`。具名路径会跟随生产者的附件声明；同一个物理附件可以同时通过名字和 `material-data` 等槽位来读取。运行 `bazel run //examples/puzzle3d:play_capture_data_outputs -- --published` 可验证图片、其他视口及下游捕获的读取效果。 [具名发布示例](../examples/puzzle3d/capture_data_outputs.xr)
+
+捕获记录的 `depth-stencil-attachment` 可声明可选的 `depth-name: string` 和 `stencil-name: string`，例如 `surface_depth` 与 `surface_stencil`。深度别名可供 `attachment` 采样和世界坐标重建，也可用于 `depth-source: "shape/surface_depth"`。模板别名用于 `stencil-source: "shape/surface_stencil"` 的硬件测试。跨视口时使用完整路径，如 `capture:depth/source/shape/surface_stencil`。编译器按类型验证记录，编辑器分别补全深度和模板。重名时优先使用颜色附件声明，深度和模板互相重名时优先使用深度。 [读写验证示例](../tests/published_capture.xr)
 
 浏览多个附件时，渲染器将请求加入生产视口同一份捕获计划，继续使用已有的多附件合并与缓存。设置 `texture-only: true` 且只有附件被引用时，可以只执行捕获通道。跨视口读取遵循现有的依赖顺序和循环引用回退规则。视口内部可用原有的 `scene-color-capture`、`scene-depth-capture` 和效果 `capture` 输入消费自己的捕获。 [双后端示例](../tests/published_capture.xr)
 
@@ -3149,11 +3230,41 @@ SceneView3D {
 | `scene_size()` | 效果输出纹理的像素宽高。 |
 | `scene_input_size()` | 当前通道读入的颜色纹理像素宽高。 |
 | `scene_original_color(uv)` | 自定义效果开始前的线性 RGBA。 |
+| `scene_effect_frame()` | 从 0 开始的视口效果帧序号，类型为 `u32`。 |
+| `scene_effect_time()`、`scene_effect_delta_time()` | 从首次采样起的经过时间与距离上次采样的间隔，单位为秒。 |
 | `scene_effect_parameters()` | 当前通道的三个浮点参数，默认全为 0。 |
+| `scene_has_camera()` | 当前渲染阶段是否提供可逆的相机投影。 |
+| `scene_view_matrix()` | 世界坐标到相机坐标的 `mat4x4<f32>` 矩阵。相机前方为局部 −Z。 |
+| `scene_projection_matrix()`、`scene_inverse_projection_matrix()` | 相机坐标和齐次裁剪坐标之间的投影矩阵与逆矩阵。 |
 
 未申请几何数据时，`scene_depth` 返回 1。`scene-effect-strength` 默认是 1，取值限制在 0 到 1，设为 0 时跳过效果。相同着色器和深度模式共享 GPU 管线。 [全息轮廓示例](../examples/puzzle3d/custom_effect.xr) · [WGSL](../examples/puzzle3d/effects/hologram.wgsl)
 
 编译器从 `scene_effect` 出发检查 WGSL 调用链。调用 `scene_surface` 的效果共享一遍按需执行的表面捕获。该缓冲用当前相机在渲染栅格上单采样，屏蔽透明、透射和禁用深度的材质，保留 Alpha 裁切。法线和粗糙度来自材质求值，深度包含蒙皮、形变和顶点程序的结果。同一通道调用 `scene_depth` 时读取匹配的捕获深度。效果缩小分辨率后仍通过视口 UV 读取表面。无表面时 `valid` 为 false、深度为 1。 [表面检查示例](../examples/puzzle3d/effect_surface.xr) · [WGSL 检查函数](../examples/puzzle3d/effects/effect_surface_inspect.wgsl)
+
+在 WGSL 中用 `scene_projection_matrix() * scene_view_matrix() * vec4(world, 1.0)` 把世界点投影到裁剪空间。除以 `w` 后，NDC 的 Y 轴向上，深度范围为 0 到 1。矩阵使用本阶段绘制所用的镜头，包含反向深度、自定义投影、捕获中的视口映射和时域采样偏移。主视口效果读取主相机，具名捕获里的效果读取捕获相机。采样其他捕获的深度时，用 `scene_buffer_world_position(index, uv)` 按深度生产相机重建世界坐标。没有可用相机时 `scene_has_camera()` 返回 `false`，矩阵为单位矩阵。只读矩阵不需要生成深度或材质附件。可运行 `bazel run //examples/puzzle3d:play_custom_camera -- --effect-camera`，查看两个相机各自投影的十字标记。 [相机效果示例](../examples/puzzle3d/effect_camera.xr) · [WGSL](../examples/puzzle3d/effects/effect_camera.wgsl)
+
+需要控制效果四边形的位置或传递逐顶点数据时，可在同一 WGSL 文件中定义顶点函数。它接收默认的齐次裁剪位置与 0–1 UV，返回自定义的 `XrEffectVertex`。结构体必须保留 `@builtin(position) position: vec4<f32>`，可用 WGSL 的 `@location` 和 `@interpolate` 添加插值字段。此时片元函数接收该结构体。
+
+```wgsl
+struct XrEffectVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) sample_uv: vec2<f32>,
+}
+
+fn scene_effect_vertex(position: vec4<f32>, uv: vec2<f32>) -> XrEffectVertex {
+    return XrEffectVertex(position, vec2(1.0 - uv.x, uv.y));
+}
+
+fn scene_effect(vertex: XrEffectVertex) -> vec4<f32> {
+    return scene_color(vertex.sample_uv);
+}
+```
+
+顶点函数可读取尺寸、效果参数、相机矩阵和可在 WGSL 顶点阶段采样的输入。效果输出中，四边形未覆盖的区域为透明。只定义 `scene_effect(uv: vec2<f32>)` 时沿用全屏绘制。两种写法都可用于视口、具名捕获和多通道效果。运行 `bazel run //examples/puzzle3d:play_custom_effect -- --effect-vertex`，可移动左边画面的四边形，对照右边由另一相机绘制的捕获。 [顶点效果示例](../examples/puzzle3d/effect_vertex.xr) · [WGSL](../examples/puzzle3d/effects/effect_vertex.wgsl)
+
+WGSL 可声明 `EffectUniforms` 结构体并用 `effect_uniforms()` 读取按名称绑定的参数。单效果用 `scene-effect-uniforms`，效果链和具名捕获用各通道的 `uniforms` 字段。两处均接受任意记录类型，WGSL 的下划线对应 .xr 字段名中的连字符。支持布尔、整数、浮点、点、向量、颜色、四元数及 `transform2d`，颜色通道转换为线性 RGB，保留原来的 alpha。未提供的字段为零。编译器和 VS Code 能静态确定对应着色器时会诊断类型不匹配。修改 .xr 绑定或保存被引用的 .wgsl 后，编辑器会重新检查。对于动态选择的着色器，渲染时检查类型并跳过错误的通道。更新参数可复用现有着色器管线，顶点与片元函数都能读取同一组参数。 [命名参数示例](../examples/puzzle3d/effect_uniforms.xr) · [WGSL](../examples/puzzle3d/effects/effect_uniforms.wgsl)
+
+效果时钟按视口保存。一帧中，主视口和执行中的具名捕获共享帧序号、时间及间隔。顶点和片元函数都可读取。每次成功提交的效果帧只推进一次，复用视口缓存时沿用已有画面。设置 `scene-effect-animate: true` 会为实际绘制的时间效果请求连续帧，即使效果只读取帧序号而不使用历史纹理。切换 `scene-effect-history-revision` 后，下一次绘制从零开始。保留的时钟状态与视口身份绑定，长时间未参与渲染时可回收。运行 `bazel run //examples/puzzle3d:play_custom_effect -- --effect-clock` 可对照主视口、具名捕获和独立视口。 [效果时钟示例](../examples/puzzle3d/effect_clock.xr)
 
 `scene-effects` 接收记录列表，按列表顺序执行。首通道的 `scene_color` 读取场景，后续通道读取上一个实际执行的输出。记录名可自定义，`shader: string` 必填。可选的 `strength: float` 和 `depth: bool` 对应单效果的混合强度和深度开关，`parameters: vector3d` 将绑定值传给 WGSL。`scale: float` 默认为 1，限制在 0.25 到 1，按视口纹理宽高缩放并向上取整。强度为 0 的记录会跳过。视口绑定 `scene-effects` 时，以此列表决定执行内容。
 
@@ -3326,7 +3437,14 @@ SceneView3D {
 
 **在同一捕获上执行多个绘制阶段**
 
-捕获记录可声明 `subpasses: [record]`。先绘制父捕获，再按列表顺序执行最多 32 条子通道。设父级的 `renderables: "none"` 可让父级只初始化目标或导入上游数据。每个子通道可声明 `layers: int`、`renderables: string`、`pipeline-state: record`、`override-material: record` 和 `enabled: bool`，沿用同名父字段的类型约定。省略图层或覆盖材质时继承父级，子通道的管线状态按自身配置。
+捕获记录可声明 `subpasses: [record]`。先绘制父捕获，再按列表顺序执行最多 32 条子通道。设父级的 `renderables: "none"` 可让父级只初始化目标或导入上游数据。每个子通道可声明 `layers: int`、`renderables: string`、`pipeline-state: record`、`override-material`、`material-mode: string` 和 `enabled: bool`。省略图层时继承父级，管线状态按各子通道自身配置。
+
+| `material-mode` | 子通道的材质来源 |
+| --- | --- |
+| `inherit` | 优先使用局部 `override-material`，其次使用父级覆盖材质，最后使用模型材质。沿用父级的 `augment-shader`。省略字段或传入其他值时采用这个模式。 |
+| `original` | 直接使用模型材质，忽略捕获覆盖材质和父级 `augment-shader`。 |
+| `override` | 只读取局部 `override-material`，省略、禁用或传入空快照时回退到模型材质。跳过父级的 `augment-shader`。 |
+| `augment` | 基于模型原材质求值，再用子通道的 `augment-shader` 生成数据附件。每个子通道拥有自己的 `augment-parameters` 和 `augment-textures`。 |
 
 各阶段共享父捕获的相机、视口、裁剪和颜色、深度、模板附件。默认在首个阶段清除附件，后续阶段直接加载前面留下的像素和遮罩。后处理及 mip 生成读取所有阶段完成后的颜色。命名的深度和表面数据取自允许写入深度的不透明阶段，供后续通道继续读取。捕获输入稳定时复用整组输出，修改阶段状态时复用已有附件分配。Rust 的 `scene_capture_subpasses` 统计实际执行的附加阶段。 [共享深度与模板示例](../examples/puzzle3d/capture_subpasses.xr)
 
@@ -3389,7 +3507,7 @@ SceneView3D {
 
 **覆盖捕获阶段的材质**
 
-捕获记录可声明 `override-material`。这个记录接受模型材质的字段，包括基础色、透明模式、贴图、`material-shader` 和 `shader-textures`。省略该记录或将其中的 `enabled` 设为 `false` 时使用场景材质。启用覆盖后，从默认材质开始应用记录字段。
+父捕获和子通道的 `override-material` 都接受材质记录或 `meshmaterial3d`。记录从默认材质开始应用字段，支持基础色、透明模式、贴图、`material-shader` 和 `shader-textures`。可以直接传入 `Scene3D.material(...)`、`Scene3D.mesh-material(...)` 或 `Scene3D.with-material(...)` 返回的快照。运行 `bazel run //examples/puzzle3d:play_capture_subpasses -- --materials` 可观察有效覆盖、原材质与继承三种效果。 [材质模式示例](../examples/puzzle3d/capture_subpasses.xr)
 
 捕获先按图层和原材质筛选子网格，再应用覆盖记录。例如，`renderables: "transparent"` 可以选中透明子网格，随后用不透明材质绘制遮罩。绘制继续使用原顶点流、骨骼和形变数据。覆盖材质自己的透明模式与深度设置决定颜色阶段如何提交。几何附件按覆盖后的不透明表面生成。自定义片元着色器可以通过 `shader-textures` 引用其他命名捕获，引擎仅调度该阶段实际使用的材质输入。
 
@@ -3504,9 +3622,19 @@ fn scene_material_data(input: XrMaterialInput, surface: XrMaterialSurface) -> ve
 
 引擎只运行被读取的槽位。颜色和数据满足合并条件且设备容量足够时，共用一次几何绘制。超出附件数量或每样本字节预算时，按所需槽位拆分捕获。实际采用 32 位浮点的槽位可以保存超出半精度范围的有限值。 [三附件示例](../examples/puzzle3d/capture_data_outputs.xr)
 
+捕获也可以通过 `color-attachments: [record]` 声明具名数据输出。每条记录包含 `name: string` 和可选的 `format: string`，如 `name: "edge_mask", format: "r16f"`。名字使用 ASCII WGSL 标识符。前三个有效且互异的名字按声明顺序占用三个数据槽。捕获的后处理、模型材质和增补着色器可通过 `capture: "feed", attachment: "edge_mask"` 读取。未找到名字时该输入不可用。同一份数据也可以通过对应的 `material-data`、`material-data-1` 或 `material-data-2` 读取。
+
+增补 WGSL 文件可为每个输出定义 `fn scene_capture_output_edge_mask(input: XrMaterialInput, surface: XrMaterialSurface) -> vec4<f32>`。渲染器按声明的名字链接对应函数。一个文件可以定义多个具名函数，也可单独使用索引式 `scene_capture_augment`。具名函数和采样引用随名字绑定，交换数据槽顺序时仍读取对应数据。运行 `bazel run //examples/puzzle3d:play_capture_data_outputs -- --named` 可查看命名输出、格式和跨捕获采样。 [具名附件示例](../examples/puzzle3d/capture_data_outputs.xr)
+
+在 `color-attachments` 的一行设置 `main: true` 可命名主颜色，例如 `name: "beauty", format: "rgba16f", main: true`。采用第一个有效的主颜色声明，主颜色占用原有的 `color` 附件，命名数据仍可使用三个独立槽位。可以把这个名字用于采样、跨视口发布和 `scene-color-capture` 的发布路径。若着色器定义 `scene_capture_output_beauty`，它返回线性直通 RGBA，渲染器按原材质的覆盖率预乘后写入主颜色。无对应函数时沿用模型着色。运行 `bazel run //examples/puzzle3d:play_capture_data_outputs -- --primary` 可比较写入掩码及 MRT 与拆分捕获。 [主颜色附件示例](../examples/puzzle3d/capture_data_outputs.xr)
+
 捕获记录还可以设置 `augment-shader: @material-shader-url("effects/augment_capture.wgsl");`，从独立的 WGSL 文件提供 `scene_capture_augment(input: XrMaterialInput, surface: XrMaterialSurface, index: u32) -> vec4<f32>`。它读取实例、坐标和已经完成贴图与表面求值的材质，生成当前捕获的数据附件。模型的颜色、覆盖率、顶点位移和光照沿用原材质。原材质和扩展可各自声明辅助函数与类型，编译器会隔离扩展的名称。按设备预算合并绘制时，扩展与原材质共用同一次几何绘制。纯颜色捕获跳过扩展。
 
 捕获记录的 `augment-parameters: vector3d` 将三个可绑定的值传给 WGSL 的 `capture_augment_parameters()`，默认零向量。它使用当前捕获的 uniform，模型自己的参数仍通过 `input.parameters` 读取。改变捕获参数时复用现有管线和附件。使用相同着色器但参数不同的捕获分别生成数据，参数和其他输入都相同时可共享捕获。 [捕获扩展示例](../examples/puzzle3d/capture_augment.xr)
+
+捕获及 `subpasses` 可用 `shader-constants: [record]` 为 WGSL `override` 提供编译期值。记录含 `name: string`、可选 `value` 和 `enabled: bool`。`value` 可用 `bool`、`int` 或 `float`，省略时取 `1`。数值按声明的 WGSL 类型转换，布尔值对应 `0` 或 `1`。每个列表读取前 32 条记录，同名取最后一个启用的有效值。子通道继承父通道的常量并可逐项覆盖。模型材质和增补着色器分别按自己声明的名字接收常量，其余 `override` 沿用 WGSL 声明的默认值。相同的有效常量值可复用已编译的管线。运行 `bazel run //examples/puzzle3d:play_capture_data_outputs -- --constants` 可比较两个通道的着色和顶点位移。 [编译参数示例](../examples/puzzle3d/capture_data_outputs.xr)
+
+设子通道的 `material-mode` 为 `"augment"` 后，`augment-shader: string`、`augment-parameters: vector3d` 与 `augment-textures: [record]` 沿用捕获记录的类型和 WGSL 接口。子通道读取自己配置的采样输入，并按设备和材质的采样器预算分配槽位。使用同一附件的子通道按绘制顺序写入各自覆盖的像素。着色器为空时由原材质输出数据。运行 `bazel run //examples/puzzle3d:play_augment_texture_inputs -- --subpasses`，打开 **Data** 可比较两个独立着色器的输出。 [子通道扩展示例](../examples/puzzle3d/augment_texture_inputs.xr)
 
 捕获记录也可声明 `augment-textures` 记录列表。各项可以用 `capture` 与 `attachment` 选择上游附件，用 `item` 引用窗口中的命名纹理，或者用 `texture: @texture-url(...)` 引用资源。WGSL 通过 `capture_augment_texture(index, uv)` 按索引读取，采样可设置 `filter`、`wrap-u`、`wrap-v` 与文件的 `color-space`。`capture_augment_has_texture` 和 `capture_augment_texture_size` 查询可用性与像素尺寸。深度输入按最近像素采样，`capture_augment_texture_world_position(index, uv)` 用该捕获的相机矩阵反投影。
 
@@ -3578,6 +3706,10 @@ scene-color-capture: "glow";
 自定义颜色混合按绘制顺序直接写入目标，适用于模型、精灵和粒子。运行 `bazel run //examples/puzzle3d:play_capture_composite`，打开 **Offscreen** 后点击 **Blend** 可以对比材质和自定义混合。
 
 用 `pipeline-state.target-blends` 可以给命名数据附件分别设置混合方程和写入掩码。每行的 `attachment: string` 可取 `"normal-roughness"`、`"base-color-metalness"`、`"emissive-occlusion"`、`"material-data"`、`"material-data-1"` 或 `"material-data-2"`。每行支持上表中除 `constant` 以外的字段。同一阶段的附件共用 `pipeline-state.blend-constant: color`，省略时回退到主颜色的 `target-blend.constant`，默认透明黑。同一附件采用最后一条启用的记录。父捕获与各个 `subpasses` 阶段可以分别设置，合并或拆分绘制时均按附件名称应用。 [命名附件混合示例](../examples/puzzle3d/capture_attachment_blends.xr)
+
+`attachment` 也接受父捕获在 `color-attachments` 中声明的名字。父捕获和各子通道都用这份声明解析名字，调整槽位顺序后，混合方程和写入掩码仍作用于原来的具名附件。具名引用和底层槽位引用若命中同一附件，也按记录顺序应用最后一条启用的配置。运行 `bazel run //examples/puzzle3d:play_capture_attachment_blends -- --named` 可以切换混合、子通道、槽位顺序和 MRT。 [具名配置示例](../examples/puzzle3d/capture_attachment_blends.xr)
+
+`target-blends` 可通过 `"color"` 或 `main: true` 声明的名字指定主颜色。匹配的最后一行替换该阶段的 `target-blend` 方程和掩码，`pipeline-state.color-write: false` 仍可关闭整个主颜色的写入。
 
 **跨帧效果纹理**
 
@@ -3663,7 +3795,7 @@ glTF 相机可通过场景行 ID 加选择器引用，例如 `camera: "rig/Hero"
 
 如果还需要命中点的信息，使用 `Scene3D.hit(objects, yaw, pitch, distance, viewport, pointer)` 或 `Scene3D.hit-camera(objects, camera, viewport, pointer)`。两个函数按视口当前裁剪面返回最近的可见表面。`Scene3D.ray-hit(objects, origin, direction, max-distance)` 可从任意世界位置发射射线，其中 `origin` 用 `Point3D.new` 构造，`direction` 用 `Vector3D.new` 构造。方向会归一化，最大距离和结果距离均用世界单位。
 
-`hit3d` 的 `valid` 表示是否命中。命中匿名网格时 `valid` 仍为真，`object-id` 为空。`position` 和 `normal` 使用世界坐标，`local-position` 和 `local-normal` 使用网格坐标，形变和蒙皮会参与计算。法线按命中三角形的顶点法线插值，双面材质从背面命中时反转。`u` 和 `v` 是插值后的第一组纹理坐标，未提供 UV 时默认为零。`distance` 是从射线起点到命中点的距离。透视拾取从相机位置出发，正交拾取从相机平面上对应指针的位置出发。
+`hit3d` 的 `valid` 表示是否命中。命中匿名网格时 `valid` 仍为真，`object-id` 为空。`position` 和 `normal` 使用世界坐标，`local-position` 和 `local-normal` 使用网格坐标，形变和蒙皮会参与计算。法线按命中三角形的顶点法线插值，双面材质从背面命中时反转。`u` 和 `v` 是底色贴图或实时面板所选 UV 槽的插值坐标，取值在贴图变换之前。材质没有底色贴图时使用槽 0，未提供 UV 时默认为零。`distance` 是从射线起点到命中点的距离。透视拾取从相机位置出发，正交拾取从相机平面上对应指针的位置出发。
 
 无效射线、无效相机或未命中会返回 `valid: false` 的结果。遮挡、透明裁剪和背面判定与 ID 拾取共用同一套逻辑。多个实例共享刚性导入网格时，可复用网格的三角形包围盒树；正在变形的网格使用当前姿态的三角面。
 
@@ -3682,6 +3814,8 @@ glTF 相机可通过场景行 ID 加选择器引用，例如 `camera: "rig/Hero"
 `Scene3D.map-position(model, from, to, position, fallback)` 在两个具名场景行之间转换 `point3d`，包含父级变换、缩放和枢轴。`Scene3D.map-direction(model, from, to, direction, fallback)` 转换 `vector3d`，使用节点及父级的旋转并保持向量长度。空 ID 表示世界空间。两个函数接受控制 `SceneView3D.model` 的同一记录列表，也支持作为挂点的空网格行。
 
 查询使用声明的场景行变换，隐藏的节点仍可作为挂点。缺失或重名的节点、无效父级链和非有限坐标返回指定的 `fallback`。可以把挂点的位置和发射方向转换到世界空间后传给 `Scene3D.ray-hit`。 [节点坐标示例](../examples/puzzle3d/node_mapping.xr)
+
+`Scene3D.node-position(model, node, fallback)` 返回局部原点的世界位置，包括枢轴偏移。`Scene3D.node-orientation(model, node, fallback)` 返回与 `map-direction` 一致的世界旋转。`Scene3D.node-scale(model, node, fallback)` 返回世界仿射基向量的长度。用 `Scene3D.map-vector(model, from, to, vector, fallback)` 转换位移，保留缩放、镜像和剪切。将三个局部单位向量映射到世界空间即可取得完整的三个基向量。所有接口都支持唯一名称和稳定节点引用，重名时可用引用区分。示例里青色标记显示旋转后的方向，紫色标记显示应用完整仿射变换后的位移。 [节点坐标示例](../examples/puzzle3d/node_mapping.xr)
 
 `Scene3D.sphere-cast(objects, origin, direction, max-distance, radius, layer-mask?)` 沿归一化方向连续移动球体，返回第一个 `hit3d` 接触。距离是球心移动量，`position` 是碰撞面上的接触点，`normal` 是用于分离的几何法线。球体可以接触物体的面、棱或顶点。起始位置已经穿入时返回距离 0。起点刚好相切时，沿表面或远离表面的运动可以继续。扫掠途中相切的接触仍会报告，可通过法线判断运动方向。
 
@@ -3741,6 +3875,10 @@ struct SceneLight3D {
 
 带作用域的灯跳过实时阴影图和体积雾光散射。离线烘焙的直接光按相同子树过滤受光表面与投影物体，反弹光仍可以传播到子树之外。使用混合烘焙时，可给该灯设置 `bake-mode: "all"` 来烘焙直接光和阴影。只换 `scope` 会更新灯光缓冲，保持实例缓冲和绘制批次复用。 [灯光作用域示例](../examples/puzzle3d/light_scope.xr)
 
+在 `Light3D` 或灯光记录中设置 `ambient-color: color` 可给单盏灯增加环境补光，默认黑色。补光以线性 RGB 相加，跟随灯的显隐、图层以及 `scope`，照亮范围内的漫反射材质。补光颜色独立于直射光的 `color`、`intensity`、距离、光锥和阴影。将 `intensity` 设为 0 可以只保留补光，此时该灯也无需阴影图。视口的常量环境光与逐灯补光可以叠加。
+
+补光与环境漫反射共用材质遮蔽和自定义环境着色入口。烘焙光照按照灯的 `bake-mode` 和烘焙模式取样。精灵和拖尾可通过 `particle-lights` 使用逐灯补光，作用域按发射器所属节点判定。运行 `bazel run //examples/puzzle3d:play_light_scope -- --ambient` 可验证蓝色声明式点光、红色记录式方向光及不受漫反射补光影响的纯金属和 unlit 材质。 [逐灯补光示例](../examples/puzzle3d/light_ambient.xr)
+
 灯光记录的可选 `parent: string` 将方向光、点光或聚光灯挂到模型里的节点。点光和聚光灯的局部位置继承父变换。方向光和聚光灯的照射方向继承旋转，光照范围仍以世界单位计。隐藏父节点、无效父引用或灯光行上的 `visible: false` 会停用该光源。移动灯光时，在同一视口的阴影图布局和投影物体保持一致的情况下，可以保留未变化的深度层。
 
 导入 glTF 的 `KHR_lights_punctual` 时，方向光、点光和聚光灯保留线性 RGB、强度、范围和聚光锥。灯光位置跟随节点和动画，方向取旋转，节点缩放只作用于灯光的位置。只包含灯光和动画的 glTF 也可以作为场景行引用。隐藏源行或父节点会隐藏它的灯光。 [导入布光示例](../examples/puzzle3d/punctual_lights.xr)
@@ -3764,6 +3902,8 @@ struct SceneLight3D {
 当窗口纹理或命名捕获通过 `base-item` 提供透明遮罩时，更新该输入只刷新采样它的阴影图块。环境光遮蔽也会根据深度通道采样的纹理更新遮挡结果。不透明材质更新颜色贴图时，可复用已有深度与阴影。 [实时遮罩用例](../tests/published_capture.xr)
 
 每盏灯的记录可用 `shadow-filter: string` 选择 `"hard"`、`"bilinear"`、`"pcf4"`、`"pcf8"`、`"pcf16"`、`"pcf32"` 或 `"pcf64"`。默认 `"bilinear"` 插值相邻深度比较结果。`"hard"` 比较一个深度像素，PCF 模式按名称执行 4 到 64 次过滤采样。32 和 64 次采样使用同样覆盖整块软边的圆盘分布。点光源按每个采样方向选立方体面，软边可跨面连续过滤。
+
+`Light3D` 和灯光记录都支持 `shadow-sampling: string`。默认 `"fixed"` 在所有接收点使用同一个采样盘方向。`"blue-noise"` 按光照空间的纹素旋转 PCF 采样盘，将软边上的规则条纹打散。采样数量和软边半径由过滤方式和半径决定。方向光、聚光灯和点光源均支持此设置，切换时可沿用已有深度图。硬阴影、双线性过滤和零半径沿用各自的单次比较。
 
 `shadow-radius: float` 以深度图像素为单位控制 PCF 半径，默认 2，范围 0 到 16。可用非负的 `shadow-world-radius: float` 改用世界单位。在方向光的各级联和聚光灯的接收深度处，渲染器使用实际的光投影换算半径。点光沿接收点所在射线的切平面构造采样圆盘。增大阴影分辨率时，世界单位的软边宽度更稳定。把当前半径设为 0 会使用单次双线性比较。省略世界半径或设为负值时使用像素半径。`shadow-strength: float` 控制遮挡量，默认 1，范围 0 到 1，设为 0 时跳过阴影采样。灯光记录的 `shadow-bias: float` 可以覆盖视口的偏移量，有效范围 0 到 0.05。过滤方式、半径、强度和接收偏移都在采样时生效，可继续复用已有深度图。 [阴影过滤示例](../examples/puzzle3d/shadow_filters.xr)
 
@@ -3859,7 +3999,7 @@ WGSL 可以用 `sky_texture(index, uv)`、`sky_cubemap(index, direction)` 和 `s
     -Y
 ```
 
-`@environment-url` 也接受 `.ktx` 和 `.ktx2` 立方体贴图。每面必须是同尺寸的正方形，按 `+X -X +Y -Y +Z -Z` 存储。支持 RGB/RGBA 的 8 位线性或 sRGB、浮点 16/32 位以及 RGB9E5；KTX2 支持未压缩的像素或 ZLIB 封装。sRGB 通道先转为线性光，KTX 中声明的轴方向会映射到场景采样方向。XRack 用基础层生成自己的粗糙度 mip。
+`@environment-url` 也接受 `.ktx` 和 `.ktx2` 立方体贴图。每面必须是同尺寸的正方形，按 `+X -X +Y -Y +Z -Z` 存储。支持 RGB/RGBA 的 8 位线性或 sRGB、浮点 16/32 位以及 RGB9E5；KTX2 支持未压缩的像素，以及 Zstandard 或 ZLIB 封装。sRGB 通道先转为线性光，KTX 中声明的轴方向会映射到场景采样方向。XRack 用基础层生成自己的粗糙度 mip。
 
 KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybox-source` 或局部反射探针的 `source`。运行 `bazel run //examples/puzzle3d:play_cube_environment`，或选择 `CubeEnvironmentDemo` 的预览，可切换同一组六面的 KTX 和 KTX2 编码，并独立观察 IBL 与局部反射。 [KTX 环境示例](../examples/puzzle3d/cube_environment.xr)
 

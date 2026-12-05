@@ -5,6 +5,33 @@ use std::sync::Arc;
 
 use crate::{Point3D, VecModel, Vector3D};
 
+/// Extract rotation and signed scale from a basis without shear.
+pub(crate) fn decompose_rotation_scale(
+    basis: Matrix3<f32>,
+) -> Option<(UnitQuaternion<f32>, [f32; 3])> {
+    // glTF uses a signed first scale axis when decomposing a reflection.
+    let mut scale = std::array::from_fn(|axis| basis.column(axis).norm());
+    if scale
+        .iter()
+        .any(|value| !value.is_finite() || value.abs() <= 1e-8)
+    {
+        return None;
+    }
+    if basis.determinant() < 0.0 {
+        scale[0] = -scale[0];
+    }
+    let normalized = Matrix3::from_columns(&std::array::from_fn::<_, 3, _>(|axis| {
+        basis.column(axis).into_owned() / scale[axis]
+    }));
+    // Preserve shear instead of discarding it while converting to TRS.
+    if (normalized.transpose() * normalized - Matrix3::identity()).amax() > 1e-4 {
+        return None;
+    }
+    let rotation =
+        UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(normalized));
+    Some((rotation, scale))
+}
+
 /// A snapshot of strictly increasing rotation keys in seconds.
 #[derive(Clone, Debug, Default)]
 pub struct RotationTrack3D(Arc<[(f64, Quaternion3D)]>);
@@ -210,7 +237,7 @@ impl Quaternion3D {
         UnitQuaternion::new_unchecked(Quaternion::new(w, x, y, z))
     }
 
-    fn from_unit(unit: UnitQuaternion<f64>) -> Self {
+    pub(super) fn from_unit(unit: UnitQuaternion<f64>) -> Self {
         let [x, y, z, w]: [f64; 4] = unit.into_inner().coords.into();
         // Antipodal quaternions describe the same rotation. Store one sign.
         let negative = [w, x, y, z]

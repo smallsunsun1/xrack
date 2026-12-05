@@ -254,42 +254,42 @@ pub(crate) fn query(
         return Value::Null;
     };
     if method == "textDocument/definition"
-        && let Some(target) =
-            super::imports::scene_light_scope_definition(&source, &tokens, cursor, uri)
-                .or_else(|| super::imports::capture_model_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::input_capture_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::lod_camera_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::lod_model_definition(&source, &tokens, cursor, uri))
-                .or_else(|| {
-                    super::imports::spatial_instance_reference_definition(
-                        &source, &tokens, cursor, uri,
-                    )
-                })
-                .or_else(|| {
-                    super::imports::scene_attachment_definition(&source, &tokens, cursor, uri)
-                })
-                .or_else(|| {
-                    super::imports::scene_particle_emitter_definition(&source, &tokens, cursor, uri)
-                })
-                .or_else(|| {
-                    super::imports::model_blend_node_definition(&source, &tokens, cursor, uri)
-                })
-                .or_else(|| {
-                    super::imports::reflection_plane_definition(&source, &tokens, cursor, uri)
-                })
-                .or_else(|| super::imports::decal_target_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::path_target_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::look_at_node_definition(&source, &tokens, cursor, uri))
-                .or_else(|| super::imports::skin_joint_definition(&source, &tokens, cursor, uri))
-                .or_else(|| {
-                    super::imports::particle_scene_shape_definition(&source, &tokens, cursor, uri)
-                })
+        && let Some(target) = workspace
+            .and_then(|workspace| {
+                super::imports::capture_constant_definition(&tokens, cursor, workspace)
+            })
+            .or_else(|| super::imports::scene_light_scope_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::capture_model_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::input_capture_definition(&source, &tokens, cursor, uri))
+            .or_else(|| {
+                super::imports::published_capture_output_definition(&source, &tokens, cursor, uri)
+            })
+            .or_else(|| super::imports::capture_output_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::lod_camera_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::lod_model_definition(&source, &tokens, cursor, uri))
+            .or_else(|| {
+                super::imports::spatial_instance_reference_definition(&source, &tokens, cursor, uri)
+            })
+            .or_else(|| super::imports::scene_attachment_definition(&source, &tokens, cursor, uri))
+            .or_else(|| {
+                super::imports::scene_particle_emitter_definition(&source, &tokens, cursor, uri)
+            })
+            .or_else(|| super::imports::model_blend_node_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::reflection_plane_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::decal_target_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::path_target_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::look_at_node_definition(&source, &tokens, cursor, uri))
+            .or_else(|| super::imports::skin_joint_definition(&source, &tokens, cursor, uri))
+            .or_else(|| {
+                super::imports::particle_scene_shape_definition(&source, &tokens, cursor, uri)
+            })
     {
         return target;
     }
     if method == "textDocument/hover"
         && let Some(hint) = workspace.and_then(|workspace| {
             super::imports::mesh_asset_hover(&source, &tokens, cursor, workspace)
+                .or_else(|| super::imports::ktx_texture_hover(&source, &tokens, cursor, workspace))
         })
     {
         return hint;

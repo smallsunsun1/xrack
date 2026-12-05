@@ -12,11 +12,14 @@ mod packed;
 mod shape;
 mod spatial;
 mod topology;
+mod volume;
 
 pub use attributes::MeshHeightField;
 pub use capture::CaptureMaterial;
 pub(in crate::scene3d) use generated::Primitive;
+pub(in crate::scene3d::mesh) use materials::default_mesh_material;
 pub use shape::Mesh3D;
+pub use volume::MeshVolumeBasis;
 
 use crate::scene3d::{ModelBlendPose, pick::PickTree, screen_pick::RasterTree};
 use std::sync::{Arc, OnceLock};
@@ -45,6 +48,10 @@ pub struct MeshVertex {
 
 impl MeshVertex {
     pub const STRIDE: usize = 56;
+
+    pub(in crate::scene3d) fn texture_coordinates(self, slot: u8) -> [f32; 2] {
+        if slot == 1 { self.uv1 } else { self.uv }
+    }
 }
 
 #[doc(hidden)]
@@ -71,6 +78,8 @@ pub struct MeshGeometry {
     streams: Arc<MeshVertexStreams>,
     parts: Vec<MeshPart>,
     part_centers: Vec<[f32; 3]>,
+    volume_bases: Arc<[MeshVolumeBasis]>,
+    volume_sections: OnceLock<volume::VolumeSections>,
     lightmap_min_size: u32,
     min: [f32; 3],
     max: [f32; 3],
@@ -104,7 +113,7 @@ pub struct MeshData {
     uses_base_items: bool,
     has_material_probe: bool,
     item_sources: Box<[String]>,
-    capture_sources: Box<[crate::scene3d::effect::CaptureRead]>,
+    capture_sources: Box<[crate::scene3d::effect::CaptureRequest]>,
     capture_positions: bool,
     shader_displacement: f32,
     blended_parts: Vec<(usize, [f32; 3])>,

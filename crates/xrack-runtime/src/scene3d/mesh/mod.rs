@@ -14,6 +14,7 @@ pub(super) mod geometry;
 pub(crate) mod indices;
 pub(crate) mod loader;
 pub(crate) mod material;
+pub(crate) mod material_snapshot;
 pub(crate) mod morph;
 pub(crate) mod nodes;
 pub(crate) mod parametric;

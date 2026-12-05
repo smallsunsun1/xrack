@@ -53,7 +53,7 @@ impl MeshData {
     }
 
     #[doc(hidden)]
-    pub fn capture_sources(&self) -> &[crate::scene3d::effect::CaptureRead] {
+    pub fn capture_sources(&self) -> &[crate::scene3d::effect::CaptureRequest] {
         &self.capture_sources
     }
 
@@ -67,6 +67,7 @@ impl MeshData {
         materials: Arc<[MeshMaterial]>,
         authored: Option<Arc<SceneAppearance>>,
     ) -> Self {
+        let geometry = geometry.with_material_volume_sections(&materials);
         let mut blended_parts = Vec::new();
         let mut transmission_blur = None::<f32>;
         let mut has_opaque_parts = geometry.parts.is_empty();
@@ -174,7 +175,13 @@ impl MeshData {
                         && shader
                             .capture_sources(crate::scene3d::material_shader::MAX_TEXTURES)
                             .any(|read| {
-                                read.attachment == crate::scene3d::effect::CaptureAttachment::Depth
+                                matches!(
+                                    read.output,
+                                    crate::scene3d::effect::CaptureOutput::Named(_)
+                                        | crate::scene3d::effect::CaptureOutput::Builtin(
+                                            crate::scene3d::effect::CaptureAttachment::Depth,
+                                        )
+                                )
                             })
                 }),
             capture_sources: materials
@@ -215,7 +222,7 @@ impl MeshData {
     }
 }
 
-pub(super) fn default_mesh_material() -> MeshMaterial {
+pub(in crate::scene3d::mesh) fn default_mesh_material() -> MeshMaterial {
     MeshMaterial {
         point_size: 1.0,
         line_width: 1.0,

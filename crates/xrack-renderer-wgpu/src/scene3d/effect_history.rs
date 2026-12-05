@@ -1,5 +1,5 @@
 //! Viewport-local double buffers published only after a successful frame.
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use xrack_runtime::{RowKey, scene_effect::Chain};
 
 use super::{
@@ -49,30 +49,22 @@ impl Version {
     }
 }
 
-struct View {
+struct ViewKey {
     path: Vec<usize>,
     generation: u64,
     scope: [Option<RowKey>; 2],
     id: Option<String>,
     capture: Option<String>,
-    frame: u64,
-    current: Option<Version>,
-    pending: Option<Version>,
-    retire: bool,
 }
 
-impl View {
-    fn new(owner: Owner<'_>, frame: u64) -> Self {
+impl ViewKey {
+    fn new(owner: Owner<'_>) -> Self {
         Self {
             path: owner.path.to_vec(),
             generation: owner.generation,
             scope: owner.scope,
             id: owner.id.map(str::to_owned),
             capture: owner.capture.map(str::to_owned),
-            frame,
-            current: None,
-            pending: None,
-            retire: false,
         }
     }
 
@@ -82,6 +74,26 @@ impl View {
             && self.scope == owner.scope
             && self.id.as_deref() == owner.id
             && self.capture.as_deref() == owner.capture
+    }
+}
+
+struct View {
+    key: ViewKey,
+    frame: u64,
+    current: Option<Version>,
+    pending: Option<Version>,
+    retire: bool,
+}
+
+impl View {
+    fn new(owner: Owner<'_>, frame: u64) -> Self {
+        Self {
+            key: ViewKey::new(owner),
+            frame,
+            current: None,
+            pending: None,
+            retire: false,
+        }
     }
 
     fn bytes(&self) -> u64 {
@@ -104,7 +116,7 @@ impl History {
     }
 
     pub fn visit(&mut self, owner: Owner<'_>, active: bool) {
-        if let Some(view) = self.views.iter_mut().find(|view| view.matches(owner)) {
+        if let Some(view) = self.views.iter_mut().find(|view| view.key.matches(owner)) {
             view.frame = self.frame;
             view.retire = !active;
         }
@@ -138,7 +150,7 @@ impl History {
         if chain.history_writers().is_empty() {
             return None;
         }
-        let index = self.views.iter().position(|view| view.matches(owner));
+        let index = self.views.iter().position(|view| view.key.matches(owner));
         let mut view = index
             .and_then(|index| self.views.remove(index))
             .unwrap_or_else(|| View::new(owner, self.frame));
@@ -290,5 +302,173 @@ impl Frame<'_> {
             read: output.clone(),
             spare,
         });
+    }
+}
+
+/// All effects owned by a viewport use the same sample, including named captures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct EffectClock {
+    pub frame: u32,
+    pub elapsed: Duration,
+    pub delta: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ClockSample {
+    pub clock: EffectClock,
+    start: Duration,
+    at: Duration,
+    revision: i64,
+}
+
+struct ViewClock {
+    key: ViewKey,
+    visited: u64,
+    committed: Option<ClockSample>,
+    pending: Option<ClockSample>,
+}
+
+#[derive(Default)]
+pub(super) struct EffectClocks {
+    now: Duration,
+    sequence: u64,
+    views: Vec<ViewClock>,
+}
+
+impl EffectClocks {
+    pub fn begin_frame(&mut self, now: Duration) {
+        self.now = now;
+        self.sequence = self.sequence.wrapping_add(1);
+        self.views
+            .retain(|view| self.sequence.wrapping_sub(view.visited) <= IDLE_FRAMES);
+    }
+
+    pub fn visit(&mut self, mut owner: Owner<'_>) {
+        owner.capture = None;
+        if let Some(view) = self.views.iter_mut().find(|view| view.key.matches(owner)) {
+            view.visited = self.sequence;
+        }
+    }
+
+    pub fn sample(&self, mut owner: Owner<'_>) -> ClockSample {
+        owner.capture = None;
+        let view = self.views.iter().find(|view| view.key.matches(owner));
+        if let Some(pending) = view.and_then(|view| view.pending)
+            && pending.revision == owner.revision
+        {
+            return pending;
+        }
+        let previous = view
+            .and_then(|view| view.committed)
+            .filter(|sample| sample.revision == owner.revision);
+        let start = previous.map_or(self.now, |sample| sample.start);
+        ClockSample {
+            clock: EffectClock {
+                frame: previous.map_or(0, |sample| sample.clock.frame.wrapping_add(1)),
+                elapsed: self.now.saturating_sub(start),
+                delta: previous.map_or(Duration::ZERO, |sample| self.now.saturating_sub(sample.at)),
+            },
+            start,
+            at: self.now,
+            revision: owner.revision,
+        }
+    }
+
+    pub fn record(&mut self, mut owner: Owner<'_>, sample: ClockSample) {
+        owner.capture = None;
+        if let Some(view) = self.views.iter_mut().find(|view| view.key.matches(owner)) {
+            view.visited = self.sequence;
+            view.pending = Some(sample);
+        } else {
+            self.views.push(ViewClock {
+                key: ViewKey::new(owner),
+                visited: self.sequence,
+                committed: None,
+                pending: Some(sample),
+            });
+        }
+    }
+
+    pub fn finish_frame(&mut self, submitted: bool) {
+        self.views.retain_mut(|view| {
+            let pending = view.pending.take();
+            if submitted && pending.is_some() {
+                view.committed = pending;
+            }
+            view.committed.is_some()
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner() -> Owner<'static> {
+        Owner {
+            path: &[0, 1],
+            generation: 1,
+            scope: [None, None],
+            id: Some("view"),
+            capture: None,
+            logical_size: [200.0, 100.0],
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn clock_shares_the_committed_timeline_across_passes_and_captures() {
+        let mut clocks = EffectClocks::default();
+        let viewport = owner();
+        let capture = Owner {
+            capture: Some("data"),
+            ..viewport
+        };
+        let now = |milliseconds| Duration::from_millis(milliseconds);
+
+        clocks.begin_frame(now(100));
+        let first = clocks.sample(capture);
+        assert_eq!(first.clock, EffectClock::default());
+        clocks.record(capture, first);
+        assert_eq!(clocks.sample(viewport).clock, first.clock);
+        clocks.finish_frame(true);
+
+        clocks.begin_frame(now(125));
+        let failed = clocks.sample(viewport);
+        assert_eq!(failed.clock.frame, 1);
+        clocks.record(viewport, failed);
+        clocks.finish_frame(false);
+
+        clocks.begin_frame(now(145));
+        let next = clocks.sample(capture);
+        assert_eq!(next.clock.frame, 1);
+        assert_eq!(next.clock.elapsed, now(45));
+        assert_eq!(next.clock.delta, now(45));
+        clocks.record(capture, next);
+        clocks.finish_frame(true);
+
+        clocks.begin_frame(now(152));
+        let later = clocks.sample(viewport);
+        assert_eq!(later.clock.elapsed, now(52));
+        assert_eq!(later.clock.delta, now(7));
+        assert_eq!(later.clock.frame, 2);
+        assert_eq!(
+            clocks
+                .sample(Owner {
+                    revision: 1,
+                    ..viewport
+                })
+                .clock,
+            EffectClock::default()
+        );
+        assert_eq!(
+            clocks
+                .sample(Owner {
+                    path: &[0, 2],
+                    ..viewport
+                })
+                .clock,
+            EffectClock::default()
+        );
     }
 }

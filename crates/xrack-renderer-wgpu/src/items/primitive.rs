@@ -900,7 +900,8 @@ impl Renderer {
                 crate::scene3d::prepare_inline_geometry(node, &camera, target.format())
         {
             let recording = self.scene3d.begin_viewport_recording(node);
-            self.scene3d.visit_viewport(effect_owner, node, false);
+            self.scene3d
+                .visit_viewport(effect_owner, node, false, false);
             self.viewport_textures
                 .clear_disabled_temporal((path, self.scene_generation, scope), Sampling::default());
             fill_rect(&mut self.canvas, content, &Paint::color(color(background)));
@@ -1022,9 +1023,9 @@ impl Renderer {
                 &recording.commands,
             )
         });
-        let feedback = crate::scene3d::has_effect_history(node);
+        let history = crate::scene3d::has_effect_history(node);
+        let feedback = history || crate::scene3d::has_effect_clock(node);
         let animate_feedback = feedback && node.boolean("scene-effect-animate", false);
-        self.needs_redraw |= animate_feedback;
         let internal_passes = !node.scene_internal_passes_disabled();
         let original_node = node;
         let prepared_sky = if internal_passes
@@ -1095,8 +1096,8 @@ impl Renderer {
                 true
             }
         };
-        let capture_history = crate::scene3d::has_capture_history(node);
-        let animate_captures = capture_history
+        let capture_feedback = crate::scene3d::has_capture_feedback(node);
+        let animate_captures = capture_feedback
             && node.boolean("scene-effect-animate", false)
             && self.scene3d.animate_view_captures(
                 node,
@@ -1105,12 +1106,13 @@ impl Renderer {
                 &mut reflections.captures,
             );
         let cubes = reflections.cubes;
-        self.scene3d.visit_viewport(effect_owner, node, feedback);
+        self.scene3d
+            .visit_viewport(effect_owner, node, history, animate_feedback);
         let sampling = camera
             .filter(|_| internal_passes)
             .map_or_else(Sampling::default, |_| Sampling::from_node(node))
             .with_feedback(
-                feedback || capture_history,
+                feedback || capture_feedback,
                 animate_feedback || animate_captures,
             );
         let owner = (
@@ -1174,7 +1176,7 @@ impl Renderer {
         };
         let (output, sample) = match cached {
             Some(ViewTexture::Ready(output)) => {
-                if capture_history {
+                if capture_feedback {
                     self.scene3d.keep_view_capture_history(effect_owner, node);
                 }
                 self.scene3d.stats.viewport_cache_hits =

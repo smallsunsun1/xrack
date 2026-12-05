@@ -185,6 +185,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::CustomRender
                     && name == "shader-uniforms"
                     && matches!(actual, Type::Record(_))
+                || matches!(
+                    kind,
+                    ItemKind::Model3D | ItemKind::Path3D | ItemKind::Decal3D
+                ) && name == "material"
+                    && actual == Type::MeshMaterial3D
                 || kind == ItemKind::Path3D
                     && (name == "path-points" && matches!(actual, Type::RecordList(_))
                         || name == "material" && matches!(actual, Type::Record(_)))
@@ -231,6 +236,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                             | "skybox-sky"
                             | "scissor-rect"
                             | "render-models"
+                            | "scene-effect-uniforms"
                     )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D

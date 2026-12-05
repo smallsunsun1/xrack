@@ -18,8 +18,8 @@ use xrack_runtime::scene3d::{
 
 use super::{
     buffer,
-    color_capture::{CaptureViews, SharedProjectionBuffers},
-    item_textures::{ItemTextureViews, sampled_item},
+    color_capture::{CaptureViews, SharedProjectionBuffers, capture_view},
+    item_textures::{ItemTextureViews, published_capture_request, sampled_item},
 };
 
 pub(super) const MATERIAL_TEXTURES: u32 = 10;
@@ -174,6 +174,7 @@ pub(super) struct MaterialBindings {
     pub tinted_dielectric: bool,
     pub iridescent: bool,
     pub sheen: bool,
+    pub diffuse_transmission: bool,
     pub reflection_map: Option<(wgpu::TextureView, wgpu::Sampler)>,
     pub light_probe: Option<Arc<xrack_runtime::scene3d::EnvironmentProbe>>,
     shader: Option<(Arc<str>, usize)>,
@@ -304,10 +305,10 @@ struct UploadedVolume {
 
 type PackedInput<'a> = (&'a MeshTexture, TextureChannel);
 type PackedMapKey = (usize, u8, bool);
-type PackedBindingKey = ([Option<PackedMapKey>; 3], bool);
+type PackedBindingKey = ([Option<PackedMapKey>; 4], bool);
 
 struct UploadedMaps {
-    owners: [Option<Weak<MeshImage>>; 3],
+    owners: [Option<Weak<MeshImage>>; 4],
     buffer: wgpu::Buffer,
 }
 
@@ -369,7 +370,7 @@ impl Images {
     fn packed_map(
         &mut self,
         device: &wgpu::Device,
-        inputs: [Option<PackedInput<'_>>; 3],
+        inputs: [Option<PackedInput<'_>>; 4],
         height_range: bool,
     ) -> Option<wgpu::Buffer> {
         let key = inputs.map(|input| {
@@ -395,7 +396,8 @@ impl Images {
                             // The base header stores companion offsets relative to its first texel.
                             // The opacity/height binding uses the last word for the height range.
                             let offset = ((bytes.len() - PACKED_HEADER_BYTES) / 4) as u32;
-                            let header_word = 4 + 4 * slot;
+                            // The fourth map uses extra.x, leaving the height range intact.
+                            let header_word = if slot == 3 { 16 } else { 4 + 4 * slot };
                             bytes[header_word..header_word + 4]
                                 .copy_from_slice(&offset.to_le_bytes());
                         }
@@ -706,8 +708,8 @@ impl Images {
     }
 }
 
-// Four header words, sixteen level offsets, then packed texels.
-const PACKED_HEADER_BYTES: usize = 80;
+// Two vec4 headers, sixteen level offsets, then packed texels.
+const PACKED_HEADER_BYTES: usize = 96;
 
 fn append_packed_map(
     bytes: &mut Vec<u8>,
@@ -737,7 +739,7 @@ fn append_packed_map(
     }));
     for (level, rgba) in levels.enumerate() {
         let offset = ((bytes.len() - end_header) / 4) as u32;
-        let header = start + 16 + level * 4;
+        let header = start + 32 + level * 4;
         bytes[header..header + 4].copy_from_slice(&offset.to_le_bytes());
         let pixels = bytes.len();
         if channel == TextureChannel::Rgb {
@@ -763,7 +765,7 @@ fn append_packed_map(
         bytes.resize(bytes.len().next_multiple_of(4), 0);
         uploaded += u64::from(level != 0);
     }
-    bytes.resize(bytes.len().max(start + 96), 0);
+    bytes.resize(bytes.len().max(start + PACKED_HEADER_BYTES + 16), 0);
     uploaded
 }
 
@@ -827,7 +829,7 @@ impl Materials {
             empty_scalar_map: buffer(
                 device,
                 "XRack 3D empty scalar map",
-                &[0; 96],
+                &[0; PACKED_HEADER_BYTES + 16],
                 wgpu::BufferUsages::STORAGE,
             ),
             images,
@@ -866,6 +868,11 @@ impl Materials {
         let sheen = pbr
             .and_then(|pbr| pbr.sheen.as_deref())
             .filter(|sheen| sheen.is_active());
+        let diffuse_transmission = pbr
+            .and_then(|pbr| pbr.diffuse_transmission.as_deref())
+            .filter(|term| term.factor > 0.0);
+        let diffuse_color_map = diffuse_transmission.and_then(|term| term.color_texture.as_ref());
+        let diffuse_factor_map = diffuse_transmission.and_then(|term| term.factor_texture.as_ref());
         let sheen_color_map = sheen.and_then(|sheen| sheen.color_texture.as_ref());
         let sheen_roughness_map = sheen
             .filter(|sheen| sheen.roughness > 0.0)
@@ -953,6 +960,10 @@ impl Materials {
         let item_kind = item
             .as_ref()
             .map(|(_, view)| if view.linear_premultiplied { 3.0 } else { 2.0 });
+        let base_uv_slot = item.as_ref().map_or_else(
+            || base_texture.map_or(0, |texture| texture.uv_slot),
+            |(item, _)| item.uv_slot,
+        );
         let live_transform = item.map(|(item, view)| {
             let mut sampling = item.sampling;
             if view.base_view.is_none() {
@@ -1048,12 +1059,35 @@ impl Materials {
                 .zip(material)
                 .map(|(map, style)| (map, style.channels.channel(MaterialChannel::SheenRoughness))),
         ];
+        // RGB uses the opacity/height buffer. The scalar shares the
+        // roughness buffer to keep each binding below the portable size limit.
+        let diffuse_maps = [
+            diffuse_color_map.map(|map| (map, TextureChannel::Rgb)),
+            None,
+            diffuse_factor_map.zip(material).map(|(map, style)| {
+                (
+                    map,
+                    style.channels.channel(MaterialChannel::DiffuseTransmission),
+                )
+            }),
+        ];
         let scalar_buffers = std::array::from_fn::<_, 3, _>(|slot| {
             self.images.borrow_mut().packed_map(
                 device,
-                [primary_maps[slot], companion_maps[slot], sheen_maps[slot]],
+                [
+                    primary_maps[slot],
+                    companion_maps[slot],
+                    sheen_maps[slot],
+                    diffuse_maps[slot],
+                ],
                 slot == 0 && height.is_some(),
             )
+        });
+        let (diffuse_color_uv, diffuse_color_sampling) = scalar_sampler(diffuse_color_map);
+        let (diffuse_factor_uv, diffuse_factor_sampling) = scalar_sampler(diffuse_factor_map);
+        let diffuse_factors = diffuse_transmission.map_or([0.0; 4], |term| {
+            let [r, g, b] = term.color;
+            [r, g, b, term.factor]
         });
         let (sheen_color_uv, sheen_color_sampling) = scalar_sampler(sheen_color_map);
         let (sheen_roughness_uv, sheen_roughness_sampling) = scalar_sampler(sheen_roughness_map);
@@ -1155,7 +1189,7 @@ impl Materials {
             .chain([
                 material.map_or(1.0, |value| value.point_size),
                 material.map_or(1.0, |value| value.line_width),
-                0.0,
+                f32::from(base_uv_slot),
                 0.0,
             ])
             .chain(factors)
@@ -1227,6 +1261,11 @@ impl Materials {
             .chain(sheen_roughness_uv)
             .chain(sheen_color_sampling.map(f32::from_bits))
             .chain(sheen_roughness_sampling.map(f32::from_bits))
+            .chain(diffuse_factors)
+            .chain(diffuse_color_uv)
+            .chain(diffuse_factor_uv)
+            .chain(diffuse_color_sampling.map(f32::from_bits))
+            .chain(diffuse_factor_sampling.map(f32::from_bits))
             .flat_map(f32::to_ne_bytes)
             .collect();
         let texture_maps = item_kind.is_some()
@@ -1245,6 +1284,8 @@ impl Materials {
                 sheen_roughness_map,
                 film_factor,
                 film_thickness,
+                diffuse_color_map,
+                diffuse_factor_map,
             ]
             .into_iter()
             .any(|map| map.is_some())
@@ -1392,6 +1433,7 @@ impl Materials {
             tinted_dielectric: tinted.is_some(),
             iridescent: film.is_some(),
             sheen: sheen.is_some(),
+            diffuse_transmission: diffuse_transmission.is_some(),
             reflection_map,
             light_probe: pbr.and_then(|pbr| pbr.light_probe.clone()),
             shader: shader.map(|shader| (shader.source.clone(), slots)),
@@ -1543,16 +1585,24 @@ impl Materials {
                         )
                     }
                     Some(ExternalTexture::Capture(read))
-                        if let Some(capture) = self.captures.get(read) =>
+                        if let Some((capture, attachment)) = capture_view(&self.captures, read) =>
                     {
-                        if read.attachment == CaptureAttachment::Depth {
+                        if attachment == CaptureAttachment::Depth {
                             sampling.min_filter = TextureFilter::Nearest;
                             sampling.mag_filter = TextureFilter::Nearest;
                             sampling.max_anisotropy = 1;
                         }
+                        let published = published_capture_request(&self.items, read)
+                            .filter(|(resolved, raw)| {
+                                resolved.attachment == attachment
+                                    && raw.allocation == capture.allocation
+                                    && raw.revision == capture.revision
+                            })
+                            .and_then(|_| sampled_item(&self.items, &read.name));
                         (
-                            capture.view.clone(),
-                            match read.attachment {
+                            published
+                                .map_or_else(|| capture.view.clone(), |view| view.view.clone()),
+                            match attachment {
                                 CaptureAttachment::Color => 1,
                                 CaptureAttachment::Depth => 3,
                                 _ => 0,
@@ -1581,7 +1631,7 @@ impl Materials {
                 let ExternalTexture::Capture(read) = texture.external_texture()? else {
                     return None;
                 };
-                self.captures.get(read)?.projection.as_deref()
+                capture_view(&self.captures, read)?.0.projection.as_deref()
             }),
         )
     }

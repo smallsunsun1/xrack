@@ -63,7 +63,7 @@ pub fn generate(asset: MeshAsset) -> MeshAsset {
 }
 
 struct PreparedMesh<'a> {
-    parts: Vec<Option<PreparedPart>>,
+    sections: Vec<(usize, &'a MeshPart, Option<PreparedPart>)>,
     motion: Motion<'a>,
 }
 
@@ -92,23 +92,23 @@ impl<'a> PreparedMesh<'a> {
         if !motion.can_sample() {
             return None;
         }
-        let parts = mesh
-            .parts()
-            .iter()
-            .map(|part| {
-                (part.topology == MeshTopology::Triangles
+        let sections = mesh
+            .volume_lod_parts()
+            .map(|(part_index, part)| {
+                let simplified = (part.topology == MeshTopology::Triangles
                     && part.vertices.len() >= MIN_TRIANGLES * 3)
-                    .then(|| PreparedPart::new(mesh, part, min, scale, &motion))
+                    .then(|| PreparedPart::new(mesh, part, min, scale, &motion));
+                (part_index, part, simplified)
             })
             .collect();
-        Some(Self { parts, motion })
+        Some(Self { sections, motion })
     }
 
     fn level(&self, mesh: &Mesh3D, ratio: f32, error: f32) -> Option<(Mesh3D, f32)> {
         let mut vertices = Vec::new();
-        let mut parts = Vec::new();
+        let mut parts: Vec<MeshPart> = Vec::with_capacity(mesh.parts().len());
         let mut result_error = 0.0_f32;
-        for (original, prepared) in mesh.parts().iter().zip(&self.parts) {
+        for (index, section, prepared) in &self.sections {
             let start = vertices.len();
             if let Some((indices, error)) = prepared
                 .as_ref()
@@ -117,15 +117,16 @@ impl<'a> PreparedMesh<'a> {
                 vertices.extend(indices);
                 result_error = result_error.max(error);
             } else {
-                vertices.extend(original.vertices.clone());
+                vertices.extend(section.vertices.clone());
             }
-            parts.push(MeshPart {
-                lighting: original.lighting,
-                topology: original.topology,
-                vertices: start..vertices.len(),
-                material: original.material,
-                volume_inverse: original.volume_inverse,
-            });
+            if *index == parts.len() {
+                parts.push(MeshPart {
+                    vertices: start..vertices.len(),
+                    ..mesh.parts()[*index].clone()
+                });
+            } else {
+                parts[*index].vertices.end = vertices.len();
+            }
         }
         if vertices.len() == mesh.vertices().len() {
             return None;

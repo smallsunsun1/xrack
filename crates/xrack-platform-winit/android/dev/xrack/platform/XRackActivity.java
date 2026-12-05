@@ -15,6 +15,62 @@ public class XRackActivity extends NativeActivity {
     private PendingIntent shareCallback;
     private XRackTextInput textInput;
     private XRackAccessibility accessibility;
+    private final android.util.LongSparseArray<XRackWebView> webViews = new android.util.LongSparseArray<>();
+
+    native void webViewEvent(long token, int kind, String message);
+
+    private void mountWebView(long token, String url, String origin) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                webViewEvent(token, 1, "The Android activity is closing");
+                return;
+            }
+            try {
+                XRackWebView child = new XRackWebView(this, token, origin);
+                webViews.put(token, child);
+                addContentView(child, new android.widget.FrameLayout.LayoutParams(1, 1));
+                child.loadUrl(url);
+                webViewEvent(token, 0, "");
+            } catch (RuntimeException error) {
+                removeWebView(token);
+                webViewEvent(token, 1, error.toString());
+            }
+        });
+    }
+
+    private void navigateWebView(long token, String url) {
+        runOnUiThread(() -> {
+            XRackWebView child = webViews.get(token);
+            if (child != null) { child.loadUrl(url); }
+        });
+    }
+
+    private void evaluateWebView(long token, String script) {
+        runOnUiThread(() -> {
+            XRackWebView child = webViews.get(token);
+            if (child != null) { child.evaluateJavascript(script, null); }
+        });
+    }
+
+    private void placeWebView(long token, int x, int y, int width, int height, boolean visible) {
+        runOnUiThread(() -> {
+            XRackWebView child = webViews.get(token);
+            if (child != null) { child.place(x, y, width, height, visible); }
+        });
+    }
+
+    private void unmountWebView(long token) {
+        runOnUiThread(() -> removeWebView(token));
+    }
+
+    private void removeWebView(long token) {
+        XRackWebView child = webViews.get(token);
+        if (child != null) {
+            webViews.remove(token);
+            child.dispose();
+        }
+    }
+
 
     native void editText(long token, long epoch, long serial, int kind,
             String value, String preedit, int start, int end, int anchorStart, int anchorEnd);
@@ -201,6 +257,11 @@ public class XRackActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        while (webViews.size() != 0) {
+            long token = webViews.keyAt(0);
+            removeWebView(token);
+            webViewEvent(token, 3, "");
+        }
         complete(pending, -1, "The Android activity was closed.");
         super.onDestroy();
     }

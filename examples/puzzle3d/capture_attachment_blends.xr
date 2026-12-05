@@ -20,6 +20,17 @@ struct AttachmentActor {
     material: AttachmentMaterial, camera-kind: string, camera-height: float,
 }
 
+struct BlendColorOutput { name: string, format: string }
+struct NamedBlendStage {
+    layers: int, renderables: string, enabled: bool, material-mode: string,
+    pipeline-state: AttachmentState,
+}
+struct NamedBlendCapture {
+    name: string, renderables: string, layers: int, combine-attachments: bool,
+    color-attachments: [BlendColorOutput], augment-shader: string,
+    pipeline-state: AttachmentState, subpasses: [NamedBlendStage],
+}
+
 export component CaptureAttachmentBlendDemo inherits Window {
     title: "XRack · Per-attachment blending";
     width: 160px;
@@ -95,5 +106,85 @@ export component CaptureAttachmentBlendDemo inherits Window {
         x: 107px; y: 125px; width: 48px; height: 27px;
         text <- root.combine ? "合并" : "分开";
         clicked => { root.combine = !root.combine; }
+    }
+}
+
+export component CaptureNamedBlendDemo inherits Window {
+    title: "XRack · Named blend targets";
+    width: 208px; height: 158px; background: #202936;
+    in-out property <bool> mix: false;
+    in-out property <bool> staged: false;
+    in-out property <bool> swapped: false;
+    in-out property <bool> combine: true;
+    property <AttachmentActor> unit: AttachmentActor {
+        id: "", mesh: "primitive:rectangle", x: 0, y: 0, z: 0,
+        scale-x: 2, scale-y: 2, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, layers: 1, camera-kind: "", camera-height: 4,
+        material: AttachmentMaterial { unlit: true },
+    };
+    property <AttachmentBlend> replace-weight: AttachmentBlend {
+        attachment: "weight", enabled: true, blend-enabled: false,
+        write-mask: 1, source-color: "one", destination-color: "zero",
+    };
+    property <AttachmentBlend> add-weight <- AttachmentBlend {
+        enabled: root.mix, blend-enabled: true, destination-color: "one", ..root.replace-weight
+    };
+    property <AttachmentBlend> protect-mask <- AttachmentBlend {
+        attachment: "mask", enabled: root.mix, blend-enabled: false,
+        write-mask: 0, source-color: "one", destination-color: "zero",
+    };
+    property <AttachmentState> base-state <- AttachmentState {
+        depth-compare: "always", depth-write: true,
+        target-blends: [root.replace-weight, root.add-weight,
+            AttachmentBlend { enabled: root.mix && !root.staged, ..root.protect-mask }],
+    };
+    property <AttachmentState> overlay-state <- AttachmentState {
+        depth-compare: "always", depth-write: true,
+        target-blends: [root.add-weight, root.protect-mask],
+    };
+
+    SceneView3D {
+        width: 208px; height: 120px; camera: "eye";
+        layer-mask: 0; scene-tone-map: none; render-overrides: "disable-internal-passes";
+        scene-color-capture: "mix";
+        model <- [
+            AttachmentActor { id: "eye", mesh: "", z: 8, camera-kind: "orthographic", ..root.unit },
+            AttachmentActor { id: "warm", z: -0.3, color: #804010, ..root.unit },
+            AttachmentActor { id: "cool", z: 0.3, layers: 2, color: #2080c0, ..root.unit },
+        ];
+        scene-captures <- [NamedBlendCapture {
+            name: "mix", renderables: "opaque", layers: root.staged ? 1 : 3,
+            combine-attachments: root.combine, pipeline-state: root.base-state,
+            color-attachments: root.swapped ? [
+                BlendColorOutput { name: "mask", format: "rg16f" },
+                BlendColorOutput { name: "weight", format: "r16f" },
+            ] : [
+                BlendColorOutput { name: "weight", format: "r16f" },
+                BlendColorOutput { name: "mask", format: "rg16f" },
+            ],
+            augment-shader: @material-shader-url("effects/capture_named_blends.wgsl"),
+            subpasses: [NamedBlendStage { layers: 2, renderables: "opaque", enabled: root.staged,
+                material-mode: "inherit", pipeline-state: root.overlay-state }],
+        }];
+        scene-effects <- [DisplayPass {
+            shader: @shader-url("effects/capture_data_display.wgsl"),
+            buffers: [BufferRef { capture: "mix", attachment: "weight" }, BufferRef { capture: "mix", attachment: "mask" }],
+        }];
+    }
+    mix-toggle := Button {
+        x: 5px; y: 125px; width: 45px; height: 27px;
+        text: "Mix"; clicked => { root.mix = !root.mix; }
+    }
+    stage-toggle := Button {
+        x: 55px; y: 125px; width: 45px; height: 27px;
+        text: "Stages"; clicked => { root.staged = !root.staged; }
+    }
+    slots-toggle := Button {
+        x: 105px; y: 125px; width: 45px; height: 27px;
+        text: "Swap"; clicked => { root.swapped = !root.swapped; }
+    }
+    merge-toggle := Button {
+        x: 155px; y: 125px; width: 48px; height: 27px;
+        text: "MRT"; clicked => { root.combine = !root.combine; }
     }
 }

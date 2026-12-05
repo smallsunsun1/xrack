@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, ops::Range, path::Path, sync::Arc};
 use xrack_runtime::material_shader::{
-    CAPTURE_AUGMENT_ENTRY, CAPTURE_AUGMENT_PREFIX, EMPTY_AUGMENT_TEXTURES, INTERFACE,
-    MaterialHooks, VALIDATION_AUGMENT_INPUTS, VALIDATION_ENTRY, VALIDATION_TEXTURES,
-    VALIDATION_VERTEX_ENTRY, VERTEX_APPLICATION, prepare_capture_augment,
+    CAPTURE_AUGMENT_ENTRY, CAPTURE_AUGMENT_PREFIX, CAPTURE_OUTPUT_HOOK, EMPTY_AUGMENT_TEXTURES,
+    INTERFACE, MaterialHooks, SHADER_OVERRIDE_HEADER, VALIDATION_AUGMENT_INPUTS, VALIDATION_ENTRY,
+    VALIDATION_TEXTURES, VALIDATION_VERTEX_ENTRY, VERTEX_APPLICATION, is_capture_output_identifier,
+    prepare_capture_augment_with_outputs,
 };
 use xrack_runtime::scene_effect::CAPTURE_POSITION;
 
@@ -34,7 +35,28 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
             .find(|(_, function)| function.name.as_deref() == Some(name))
             .map(|(handle, _)| handle)
     };
-    let augment = find("scene_capture_augment").is_some();
+    let indexed_augment = find("scene_capture_augment").is_some();
+    let outputs: Vec<_> = module
+        .functions
+        .iter()
+        .filter_map(|(_, function)| function.name.as_deref()?.strip_prefix(CAPTURE_OUTPUT_HOOK))
+        .collect();
+    if outputs
+        .iter()
+        .any(|name| !is_capture_output_identifier(name))
+    {
+        return Err(
+            "capture output hooks require a non-empty ASCII identifier after scene_capture_output_"
+                .into(),
+        );
+    }
+    if indexed_augment && !outputs.is_empty() {
+        return Err(
+            "use either scene_capture_augment or scene_capture_output_ hooks in a capture shader"
+                .into(),
+        );
+    }
+    let augment = indexed_augment || !outputs.is_empty();
     let tokens = if augment || source.contains(CAPTURE_AUGMENT_PREFIX) {
         wgsl_tokens(&source)
     } else {
@@ -60,7 +82,12 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
         {
             return Err("a capture augment shader must define scene_capture_augment separately from model material hooks".into());
         }
-        return load_augment(&source, &tokens);
+        return load_augment(
+            &source,
+            &tokens,
+            &outputs,
+            &override_metadata(&module, true),
+        );
     }
     let vertex = find("scene_vertex");
     let hooks = MaterialHooks {
@@ -93,7 +120,11 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     if !hooks.fragment() && !hooks.vertex {
         return Err("material shader must define scene_material, scene_vertex, scene_light, scene_ambient, scene_material_data or scene_material_data_at".into());
     }
-    let prepared = hooks.prepare(&source);
+    let mut prepared = hooks.prepare(&source);
+    let metadata = override_metadata(&module, false);
+    if let Some(end) = prepared.find('\n') {
+        prepared.insert_str(end + 1, metadata_prefix(&source, &metadata));
+    }
     let wgsl = format!(
         "{prepared}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_TEXTURES}\n{VERTEX_APPLICATION}\n{VALIDATION_ENTRY}\n{VALIDATION_VERTEX_ENTRY}"
     );
@@ -126,7 +157,56 @@ pub(super) fn load(path: &Path) -> Result<Arc<str>, String> {
     Ok(prepared.into())
 }
 
-fn load_augment(source: &str, ranges: &[Range<usize>]) -> Result<Arc<str>, String> {
+fn override_metadata(module: &naga::Module, augment: bool) -> String {
+    use std::fmt::Write;
+    let mut metadata = String::new();
+    for (_, definition) in module.overrides.iter() {
+        let Some(name) = definition.name.as_deref() else {
+            continue;
+        };
+        let naga::TypeInner::Scalar(scalar) = module.types[definition.ty].inner else {
+            continue;
+        };
+        let kind = match (scalar.kind, scalar.width) {
+            (naga::ScalarKind::Bool, _) => "bool",
+            (naga::ScalarKind::Sint, 4) => "i32",
+            (naga::ScalarKind::Uint, 4) => "u32",
+            (naga::ScalarKind::Float, 4) => "f32",
+            (naga::ScalarKind::Float, 2) => "f16",
+            _ => continue,
+        };
+        if augment {
+            let _ = writeln!(
+                metadata,
+                "{SHADER_OVERRIDE_HEADER}{name} {CAPTURE_AUGMENT_PREFIX}{name} {kind}"
+            );
+        } else if let Some(id) = definition.id {
+            let _ = writeln!(metadata, "{SHADER_OVERRIDE_HEADER}{name} {id} {kind}");
+        } else {
+            let _ = writeln!(metadata, "{SHADER_OVERRIDE_HEADER}{name} {name} {kind}");
+        }
+    }
+    // A blank line separates generated metadata from user-authored comments.
+    if !metadata.is_empty() {
+        metadata.push('\n');
+    }
+    metadata
+}
+
+fn metadata_prefix<'a>(source: &str, metadata: &'a str) -> &'a str {
+    if metadata.is_empty() && source.starts_with(SHADER_OVERRIDE_HEADER) {
+        "\n"
+    } else {
+        metadata
+    }
+}
+
+fn load_augment(
+    source: &str,
+    ranges: &[Range<usize>],
+    outputs: &[&str],
+    metadata: &str,
+) -> Result<Arc<str>, String> {
     let tokens: Vec<_> = ranges.iter().map(|range| &source[range.clone()]).collect();
     let mut names = BTreeSet::new();
     let mut depth = 0usize;
@@ -172,12 +252,21 @@ fn load_augment(source: &str, ranges: &[Range<usize>]) -> Result<Arc<str>, Strin
     let mut last = directives;
     let mut depth = 0usize;
     let mut in_struct = false;
-    for (i, range) in ranges
-        .iter()
-        .enumerate()
-        .filter(|(_, range)| range.start >= directives)
-    {
+    for (i, range) in ranges.iter().enumerate() {
+        if range.start < last {
+            continue;
+        }
         let token = tokens[i];
+        // The linked material and augment share one WGSL module. Its IDs
+        // belong to the material; augment overrides use their scoped names.
+        if depth == 0
+            && tokens.get(i..i + 3) == Some(&["@", "id", "("])
+            && let Some(close) = attribute_end(&tokens, i + 2)
+        {
+            body.push_str(&source[last..range.start]);
+            last = ranges[close].end;
+            continue;
+        }
         if depth == 0 && token == "struct" {
             in_struct = true;
         }
@@ -201,19 +290,59 @@ fn load_augment(source: &str, ranges: &[Range<usize>]) -> Result<Arc<str>, Strin
     body.push_str(&source[last..]);
 
     let directives = &source[..directives];
+    let calls = if outputs.is_empty() {
+        format!("return {CAPTURE_AUGMENT_ENTRY}(input, surface, 0u);")
+    } else {
+        let checks: String = outputs
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                format!("let value_{index}: vec4<f32> = {CAPTURE_AUGMENT_PREFIX}{CAPTURE_OUTPUT_HOOK}{name}(input, surface);\n")
+            })
+            .collect();
+        format!("{checks}return vec4(0.0);")
+    };
     let wgsl = format!(
         "{directives}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_AUGMENT_INPUTS}\n{EMPTY_AUGMENT_TEXTURES}\n{body}\n
         @fragment fn xr_capture_check(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{
             let input = XrMaterialInput(at.xy, at.xy, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), at.xyz, vec3(0.0, 0.0, 1.0),
                 vec4(1.0), vec3(0.0), true, vec4(0.0), 0u, vec4(1.0));
             let surface = XrMaterialSurface(vec3(1.0), vec3(0.0), vec3(0.0, 0.0, 1.0), 0.5, 0.0);
-            return {CAPTURE_AUGMENT_ENTRY}(input, surface, 0u);
+            {calls}
         }}"
     );
     let module =
         parse(&wgsl).map_err(|error| format!("invalid capture augment shader\n{error}"))?;
     crate::scene_effect::validate(&module, &wgsl)?;
-    Ok(prepare_capture_augment(directives, &body).into())
+    let prefix = metadata_prefix(
+        if directives.is_empty() {
+            &body
+        } else {
+            directives
+        },
+        metadata,
+    );
+    Ok(
+        prepare_capture_augment_with_outputs(&format!("{prefix}{directives}"), &body, outputs)
+            .into(),
+    )
+}
+
+fn attribute_end(tokens: &[&str], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match *token {
+            "(" => depth += 1,
+            ")" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // Naga has already parsed this source. Keep tokens and source ranges so user

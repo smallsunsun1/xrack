@@ -759,6 +759,103 @@ fn shadow_guides_use_cached_projections_and_frozen_cascade_selection() -> TestRe
 }
 
 #[test]
+fn diffuse_transmission_backlights_authored_and_gltf_surfaces_in_both_backends() -> TestResult {
+    use diffuse_transmission_ui::DiffuseTransmissionDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/diffuse_transmission.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("DiffuseTransmissionDemo")?;
+    let app = DiffuseTransmissionDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(instance.clone()));
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing thin diffuse material example")?;
+    let mut draw = || -> TestResult<_> {
+        let image = aot.render(&mut gpu)?;
+        assert!(
+            image == interpreter.render(&mut preview_gpu)?,
+            "AOT and interpreter diffuse transmission"
+        );
+        let image = xrack_assets::decode_png(image)?;
+        let sample = |x| {
+            let index = (110 * image.size[0] as usize + x) * 4;
+            [
+                image.rgba[index],
+                image.rgba[index + 1],
+                image.rgba[index + 2],
+                image.rgba[index + 3],
+            ]
+        };
+        Ok((
+            [110, 164, 316, 370].map(sample),
+            [&gpu, &preview_gpu].map(|renderer| renderer.scene_draw_stats().transmission_captures),
+            [&gpu, &preview_gpu].map(Renderer::scene_mesh_uploads),
+        ))
+    };
+    let (back, captures, mesh_uploads) = draw()?;
+    let [masked, lit, imported_masked, imported_lit] = back;
+    assert!(lit[0] > masked[0].saturating_add(45), "{back:?}");
+    assert!(
+        imported_lit[0] > imported_masked[0].saturating_add(45),
+        "{back:?}"
+    );
+    assert!(lit[0] > lit[1] && lit[1] > lit[2], "{back:?}");
+    assert!(
+        lit.into_iter()
+            .zip(imported_lit)
+            .all(|(a, b)| a.abs_diff(b) <= 3),
+        "{back:?}"
+    );
+    assert_eq!(
+        captures,
+        [0, 0],
+        "diffuse transmission uses light instead of a background capture"
+    );
+
+    app.set_enabled(false);
+    instance.set("enabled", Value::Bool(false))?;
+    let (disabled, reused, uploads) = draw()?;
+    assert!(lit[0] > disabled[1][0].saturating_add(45), "{disabled:?}");
+    assert_eq!(disabled[3], imported_lit);
+    assert_eq!((reused, uploads), (captures, mesh_uploads));
+
+    app.set_enabled(true);
+    instance.set("enabled", Value::Bool(true))?;
+    app.set_red_mask(true);
+    instance.set("red-mask", Value::Bool(true))?;
+    let (red, reused, uploads) = draw()?;
+    assert!(red[0][0] > red[1][0].saturating_add(45), "{red:?}");
+    assert_eq!(red[3], imported_lit);
+    assert_eq!((reused, uploads), (captures, mesh_uploads));
+
+    app.set_red_mask(false);
+    instance.set("red-mask", Value::Bool(false))?;
+    app.set_backlit(false);
+    instance.set("backlit", Value::Bool(false))?;
+    let (front, reused, uploads) = draw()?;
+    assert!(front[0][0] > front[1][0].saturating_add(32), "{front:?}");
+    assert!(front[2][0] > front[3][0].saturating_add(32), "{front:?}");
+    assert_eq!((reused, uploads), (captures, mesh_uploads));
+    Ok(())
+}
+
+#[test]
 fn sheen_layers_and_gltf_maps_match_between_aot_and_interpreter() -> TestResult {
     use material_sheen_ui::MaterialSheenDemo;
     const SOURCE: &str = "examples/puzzle3d/material_sheen.xr";
@@ -1725,6 +1822,98 @@ fn per_light_shadow_projections_match_and_preserve_other_atlas_layers() -> TestR
         );
         assert_eq!(updated[1..], cached[1..], "{kind}");
     }
+    Ok(())
+}
+
+#[test]
+fn per_light_ambient_respects_layers_scope_and_diffuse_materials_in_both_backends() -> TestResult {
+    use light_ambient_ui::LightAmbientDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/light_ambient.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("LightAmbientDemo")?;
+    let generated = LightAmbientDemo::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing ambient light component")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "ambient light backend mismatch"
+        );
+        let image = xrack_assets::decode_png(png)?;
+        let samples = [77, 184, 292, 399].map(|x| {
+            let offset = (image.size[0] as usize * 100 + x) * 4;
+            [
+                image.rgba[offset],
+                image.rgba[offset + 1],
+                image.rgba[offset + 2],
+            ]
+        });
+        Ok((samples, gpu.scene_mesh_uploads(), gpu.scene_shadow_passes()))
+    };
+
+    let (original, uploads, shadow_passes) = draw()?;
+    assert!(
+        original[0][2] > 180 && original[0][2] > original[0][0],
+        "{original:?}"
+    );
+    assert!(
+        original[1][0] > 180 && original[1][0] > original[1][2],
+        "{original:?}"
+    );
+    assert_eq!(original[2], [0; 3], "metal has no diffuse lobe");
+    assert_eq!(shadow_passes, 0, "ambient-only lights need no maps");
+
+    app.set_red_layer(false);
+    dynamic.set("red-layer", Value::Bool(false))?;
+    let (without_red, reused, _) = draw()?;
+    assert_eq!(without_red, [original[0], [0; 3], [0; 3], original[3]]);
+    assert_eq!(reused, uploads);
+
+    app.set_red_layer(true);
+    dynamic.set("red-layer", Value::Bool(true))?;
+    app.set_swap_scope(true);
+    dynamic.set("swap-scope", Value::Bool(true))?;
+    let (merged, reused, _) = draw()?;
+    assert!(merged[0][0] > original[0][0].saturating_add(50));
+    assert_eq!(merged[1], [0; 3]);
+    assert_eq!(reused, uploads);
+
+    app.set_blue_fill(false);
+    dynamic.set("blue-fill", Value::Bool(false))?;
+    assert_eq!(draw()?.0, [original[1], [0; 3], [0; 3], original[3]]);
+
+    app.set_whole_scene(true);
+    dynamic.set("whole-scene", Value::Bool(true))?;
+    let (combined, reused, shadow_passes) = draw()?;
+    assert!(combined[0][1] > original[1][1]);
+    assert!(combined[1][1] > 50);
+    assert_eq!(combined[2..], original[2..]);
+    assert_eq!(reused, uploads);
+    assert_eq!(shadow_passes, 0);
     Ok(())
 }
 
@@ -12503,6 +12692,106 @@ fn capture_augment_textures_resolve_dependencies_and_refresh_only_consumers() ->
 }
 
 #[test]
+fn capture_subpasses_augment_independently_in_aot_and_interpreter() -> TestResult {
+    use augment_texture_inputs_ui::CaptureSubpassAugmentDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/augment_texture_inputs.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureSubpassAugmentDemo")?;
+    let native = CaptureSubpassAugmentDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let available = gpu
+        .device
+        .limits()
+        .max_sampled_textures_per_shader_stage
+        .saturating_sub(13);
+    let mut app = weak.upgrade().ok_or("missing subpass augmentation demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let pixels: [[u8; 4]; 2] = [188, 249].map(|x| {
+            let offset = (image.size[0] as usize * 56 + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        });
+        let stats = |gpu: &Renderer| {
+            let stats = gpu.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.item_texture_captures,
+                stats.mesh_vertex_bytes_uploaded,
+                stats.custom_material_pipeline_builds,
+            ]
+        };
+        let work = stats(&gpu);
+        assert_eq!(work, stats(&other));
+        Ok((pixels, work))
+    };
+
+    let (color, color_work) = frame()?;
+    assert_eq!(color[0], color[1]);
+    assert_eq!(color_work[1], 0);
+    assert_eq!(color_work[3], 0);
+    app.set_dim_blue(true);
+    dynamic.set("dim-blue", true.into())?;
+    assert_eq!(frame()?, (color, color_work));
+    if available < 2 {
+        return Ok(());
+    }
+
+    app.set_read_data(true);
+    dynamic.set("read-data", true.into())?;
+    let (augmented, augmented_work) = frame()?;
+    assert_eq!(augmented[0], [255, 255, 0, 255]);
+    assert!(
+        augmented[1][2] > 120 && augmented[1][2] < 160,
+        "{augmented:?}"
+    );
+    assert_eq!(augmented_work[1], 1);
+    assert_eq!(frame()?, (augmented, augmented_work));
+
+    app.set_dim_red(true);
+    dynamic.set("dim-red", true.into())?;
+    let (dimmed, dimmed_work) = frame()?;
+    assert_eq!(dimmed, [[128, 255, 0, 255], augmented[1]]);
+    assert_eq!(dimmed_work[0], augmented_work[0] + 2);
+    assert_eq!(dimmed_work[1..], augmented_work[1..]);
+
+    app.set_dim_blue(false);
+    dynamic.set("dim-blue", false.into())?;
+    let (adjusted, adjusted_work) = frame()?;
+    assert_eq!(adjusted[0], dimmed[0]);
+    assert_eq!(adjusted[1][2], 255);
+    assert_eq!(adjusted_work[0], dimmed_work[0] + 1);
+    assert_eq!(adjusted_work[1..], dimmed_work[1..]);
+
+    app.set_use_first(false);
+    dynamic.set("use-first", false.into())?;
+    let (original, original_work) = frame()?;
+    assert_ne!(original[0], adjusted[0]);
+    assert_eq!(original[1], adjusted[1]);
+    app.set_dim_red(false);
+    dynamic.set("dim-red", false.into())?;
+    assert_eq!(frame()?, (original, original_work));
+    Ok(())
+}
+
+#[test]
 fn capture_augmentation_preserves_model_shading_and_is_demand_driven() -> TestResult {
     use capture_augment_ui::CaptureAugmentDemo;
 
@@ -12627,6 +12916,329 @@ fn capture_augmentation_preserves_model_shading_and_is_demand_driven() -> TestRe
     );
     assert_eq!(built_in_work[1], color_work[1] + 1);
     assert_eq!(frame()?.1, built_in_work);
+    Ok(())
+}
+
+#[test]
+fn capture_shader_constants_specialize_material_and_augment_per_stage() -> TestResult {
+    use capture_data_outputs_ui::CaptureShaderConstantsDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_data_outputs.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureShaderConstantsDemo")?;
+    let native = CaptureShaderConstantsDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing capture shader constants demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let pixels: [[u8; 4]; 3] = [65, 167, 206].map(|x| {
+            let offset = (image.size[0] as usize * 55 + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        });
+        let counters = |renderer: &Renderer| {
+            let stats = renderer.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.scene_capture_mrt_passes,
+                stats.custom_material_pipeline_builds,
+                stats.material_depth_prepass_draws,
+            ]
+        };
+        let work = counters(&gpu);
+        assert_eq!(work, counters(&other));
+        Ok((pixels, work))
+    };
+
+    let (first, mrt) = frame()?;
+    assert_eq!(
+        first,
+        [[137, 137, 99, 255], [137, 225, 188, 255], [0, 0, 0, 255]]
+    );
+    assert!(mrt[1] > 0, "initial pass uses MRT");
+    assert_eq!(frame()?, (first, mrt));
+
+    app.set_brighter(true);
+    dynamic.set("brighter", true.into())?;
+    let (brighter, _) = frame()?;
+    assert_eq!(
+        brighter,
+        [[225, 137, 99, 255], [225, 225, 188, 255], first[2]]
+    );
+
+    app.set_shifted(true);
+    dynamic.set("shifted", true.into())?;
+    let (shifted, merged) = frame()?;
+    assert_eq!(shifted, [brighter[0], brighter[1], brighter[1]]);
+    assert!(merged[1] > mrt[1]);
+    assert_eq!(frame()?, (shifted, merged));
+
+    app.set_combine(false);
+    dynamic.set("combine", false.into())?;
+    let (separate, split) = frame()?;
+    assert_eq!(separate, shifted);
+    assert_eq!(split[1], merged[1]);
+    assert!(
+        split[3] > merged[3],
+        "separate pass uses specialized vertex depth prepass"
+    );
+    assert_eq!(frame()?, (separate, split));
+
+    app.set_combine(true);
+    app.set_brighter(false);
+    app.set_shifted(false);
+    dynamic.set("combine", true.into())?;
+    dynamic.set("brighter", false.into())?;
+    dynamic.set("shifted", false.into())?;
+    let (restored, reused) = frame()?;
+    assert_eq!(restored, first);
+    assert!(reused[1] > split[1]);
+    assert_eq!(reused[2], split[2], "restore reuses specialized pipelines");
+    Ok(())
+}
+
+#[test]
+fn named_primary_color_supports_shader_writes_blending_and_publication() -> TestResult {
+    use capture_data_outputs_ui::CaptureNamedPrimaryDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_data_outputs.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureNamedPrimaryDemo")?;
+    let native = CaptureNamedPrimaryDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing primary attachment demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let pixels: [[u8; 4]; 3] = [40, 120, 200].map(|x| {
+            let offset = (image.size[0] as usize * 40 + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        });
+        let counts = |renderer: &Renderer| {
+            let stats = renderer.scene_draw_stats();
+            [stats.scene_capture_passes, stats.scene_capture_mrt_passes]
+        };
+        let work = counts(&gpu);
+        assert_eq!(work, counts(&other));
+        Ok((pixels, work))
+    };
+    let (original, start) = frame()?;
+    assert_eq!(original[..2], [[137, 188, 0, 255]; 2]);
+    assert_eq!(original[2], [128, 0, 0, 255]);
+    assert!(
+        start[1] > 0,
+        "primary color and data must share an MRT pass"
+    );
+    assert_eq!(frame()?, (original, start));
+
+    app.set_red_only(true);
+    dynamic.set("red-only", true.into())?;
+    let (masked, joined) = frame()?;
+    assert_eq!(masked[..2], [[137, 64, 0, 255]; 2]);
+    assert_eq!(masked[2], original[2]);
+    assert!(joined[1] > start[1]);
+
+    app.set_combine(false);
+    dynamic.set("combine", false.into())?;
+    let (split, separate) = frame()?;
+    assert_eq!(split, masked);
+    assert_eq!(separate[1], joined[1]);
+    assert_eq!(separate[0] - joined[0], 2);
+    assert_eq!(frame()?, (split, separate));
+
+    app.set_rename_primary(true);
+    dynamic.set("rename-primary", true.into())?;
+    let (missing, _) = frame()?;
+    assert_eq!(missing[..2], [[0, 0, 0, 255]; 2]);
+    assert_eq!(missing[2], original[2]);
+    app.set_rename_primary(false);
+    dynamic.set("rename-primary", false.into())?;
+    assert_eq!(frame()?.0, masked);
+    Ok(())
+}
+
+#[test]
+fn published_named_attachments_feed_images_and_other_capture_passes() -> TestResult {
+    use capture_data_outputs_ui::CaptureNamedPublicationDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_data_outputs.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureNamedPublicationDemo")?;
+    let native = CaptureNamedPublicationDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let full_precision = output_format_supported(&gpu, wgpu::TextureFormat::R32Float, false);
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing published color attachment demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let pixels: [[u8; 4]; 4] = [40, 120, 200, 280].map(|x| {
+            let offset = (image.size[0] as usize * 40 + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        });
+        let counts = |gpu: &Renderer| {
+            let stats = gpu.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.scene_capture_feedback_edges,
+            ]
+        };
+        let work = counts(&gpu);
+        assert_eq!(work, counts(&other));
+        Ok((pixels, work))
+    };
+    let (initial, work) = frame()?;
+    let peak = if full_precision { 225 } else { 188 };
+    assert_eq!(
+        initial[0], initial[1],
+        "named and indexed paths share the same output"
+    );
+    assert!(initial[0][0] > 100);
+    assert_eq!(initial[2..], [[188, 225, peak, 255]; 2]);
+    assert_eq!(frame()?, (initial, work));
+
+    app.set_reversed(true);
+    dynamic.set("reversed", true.into())?;
+    let (moved, moved_work) = frame()?;
+    assert_eq!(moved[0], initial[0]);
+    assert!(moved[1][0] > initial[1][0]);
+    assert_eq!(moved[2..], initial[2..]);
+    assert_eq!(moved_work[1], 0);
+    assert_eq!(frame()?, (moved, moved_work));
+
+    app.set_rename_mask(true);
+    dynamic.set("rename-mask", true.into())?;
+    let (missing, _) = frame()?;
+    assert_eq!(missing[0], [0, 0, 0, 255]);
+    assert_eq!(missing[1], moved[1]);
+    assert_eq!(missing[2..], [[0, 225, peak, 255]; 2]);
+    app.set_rename_mask(false);
+    dynamic.set("rename-mask", false.into())?;
+    assert_eq!(frame()?.0, moved);
+    Ok(())
+}
+
+#[test]
+fn capture_color_attachments_route_named_shader_outputs_in_both_backends() -> TestResult {
+    use capture_data_outputs_ui::CaptureNamedOutputsDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_data_outputs.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureNamedOutputsDemo")?;
+    let native = CaptureNamedOutputsDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let full_precision = output_format_supported(&gpu, wgpu::TextureFormat::R32Float, false);
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing named color attachment demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let offset = (image.size[0] as usize * 52 + 120) * 4;
+        let pixel: [u8; 4] = image.rgba[offset..offset + 4].try_into()?;
+        let counts = |gpu: &Renderer| {
+            let stats = gpu.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.scene_capture_bytes_allocated,
+                stats.scene_capture_feedback_edges,
+            ]
+        };
+        let work = counts(&gpu);
+        assert_eq!(work, counts(&other));
+        Ok((pixel, work))
+    };
+    let (one, initial) = frame()?;
+    assert_eq!(one, [137, 0, 0, 255]);
+    assert_eq!(frame()?, (one, initial));
+
+    app.set_extra(true);
+    dynamic.set("extra", true.into())?;
+    let (all, expanded) = frame()?;
+    assert_eq!(all, [137, 225, if full_precision { 225 } else { 188 }, 255]);
+    assert!(expanded[1] > initial[1]);
+
+    app.set_reversed(true);
+    dynamic.set("reversed", true.into())?;
+    let (reversed, stable) = frame()?;
+    assert_eq!(reversed, all);
+    assert_eq!(stable[2], 0);
+    assert_eq!(frame()?, (reversed, stable));
+
+    app.set_retire_mask(true);
+    dynamic.set("retire-mask", true.into())?;
+    let (renamed, _) = frame()?;
+    assert_eq!(renamed, [0, all[1], all[2], 255]);
+    app.set_retire_mask(false);
+    dynamic.set("retire-mask", false.into())?;
+    assert_eq!(frame()?.0, all);
     Ok(())
 }
 
@@ -13946,6 +14558,21 @@ fn custom_matrices_match_projection_picking_and_gpu_effects_in_both_backends() -
             assert_eq!(camera.is_orthographic(), parallel);
             assert_eq!(camera.reverses_winding(), app.get_mirrored());
             let clip = camera.clip_position([0.9, 0.5, 5.0]);
+            let [view_matrix, projection, inverse_projection] = camera
+                .effect_matrix_rows()
+                .ok_or("missing effect matrices")?;
+            let multiply = |rows: [[f32; 4]; 4], input: [f32; 4]| {
+                rows.map(|row| row.into_iter().zip(input).map(|(a, b)| a * b).sum::<f32>())
+            };
+            let view_position = multiply(view_matrix, [0.9, 0.5, 5.0, 1.0]);
+            let transformed = multiply(projection, view_position);
+            for (actual, expected) in transformed.into_iter().zip(clip) {
+                close(f64::from(actual), f64::from(expected));
+            }
+            let reconstructed = multiply(inverse_projection, transformed);
+            for (actual, expected) in reconstructed.into_iter().zip(view_position) {
+                close(f64::from(actual), f64::from(expected));
+            }
             let expected_depth = if app.get_device_reversed() {
                 1.0 - z / w
             } else {
@@ -14019,6 +14646,70 @@ fn custom_matrices_match_projection_picking_and_gpu_effects_in_both_backends() -
         assert_ne!(with_effects, mirrored);
         assert_eq!(uploads, after);
     }
+    Ok(())
+}
+
+#[test]
+fn scene_effect_matrices_follow_view_and_capture_cameras_in_both_backends() -> TestResult {
+    use effect_camera_ui::EffectCameraDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/effect_camera.xr";
+    let text = std::fs::read_to_string(SOURCE)?;
+    let preview = xrack_compiler::prepare_preview(&text, SOURCE, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("EffectCameraDemo")?;
+    let app = EffectCameraDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = weak.upgrade().ok_or("missing camera effect example")?;
+    let mut render = || -> TestResult<Vec<u8>> {
+        let png = aot.render(&mut renderer)?.to_vec();
+        assert_eq!(png.as_slice(), interpreter.render(&mut renderer)?);
+        Ok(xrack_assets::decode_png(&png)?.rgba)
+    };
+    let color = |pixels: &[u8], x: usize, y: usize| {
+        let start = (y * 420 + x) * 4;
+        [pixels[start], pixels[start + 1], pixels[start + 2]]
+    };
+    let green = |[r, g, b]: [u8; 3]| g > 160 && r < 20 && b < 20;
+    let cyan = |[r, g, b]: [u8; 3]| g > 160 && r < 20 && b > 160;
+    let first = render()?;
+    assert!(green(color(&first, 60, 2)), "main camera matrix roundtrip");
+    assert!(
+        green(color(&first, 360, 2)),
+        "named camera matrix roundtrip"
+    );
+    assert!(cyan(color(&first, 143, 100)), "projected main origin");
+    assert!(cyan(color(&first, 348, 100)), "projected capture origin");
+
+    app.set_eye_x(0.35);
+    dynamic.set("eye-x", Value::Float(0.35))?;
+    let shifted = render()?;
+    assert!(green(color(&shifted, 60, 2)));
+    assert!(cyan(color(&shifted, 180, 100)));
+    assert!(!cyan(color(&shifted, 143, 100)));
+    assert!(cyan(color(&shifted, 348, 100)));
+
+    app.set_perspective(true);
+    dynamic.set("perspective", Value::Bool(true))?;
+    app.set_reversed_depth(true);
+    dynamic.set("reversed-depth", Value::Bool(true))?;
+    let perspective = render()?;
+    assert!(
+        green(color(&perspective, 60, 2)),
+        "reverse depth perspective inverse"
+    );
+    assert!(
+        green(color(&perspective, 360, 2)),
+        "capture keeps its own lens"
+    );
+    assert!(cyan(color(&perspective, 348, 100)));
     Ok(())
 }
 
@@ -25896,6 +26587,202 @@ fn gltf_webp_and_direct_texture_match_png_with_alpha_and_mips() -> TestResult {
 }
 
 #[test]
+fn ktx1_gpu_blocks_and_ktx2_zstandard_match_in_both_backends() -> TestResult {
+    use ktx_compression_ui::KtxCompressionDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/ktx_compression.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("KtxCompressionDemo")?;
+    let generated = KtxCompressionDemo::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing KTX compression demo")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let bc = gpu
+        .device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let mut render = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "compressed KTX backend mismatch"
+        );
+        Ok((
+            xrack_assets::decode_png(png)?,
+            gpu.scene_draw_stats().material_block_bytes_uploaded,
+        ))
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| -> [u8; 3] {
+        let index = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[index],
+            image.rgba[index + 1],
+            image.rgba[index + 2],
+        ]
+    };
+    let (base, uploads) = render()?;
+    assert_eq!(uploads, if bc { 160 } else { 0 });
+    // Nearest sampling makes all four normalized colors exact for both formats.
+    let expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+    for center in [79, 224, 369] {
+        let actual = [
+            (center - 26, 82),
+            (center + 26, 82),
+            (center - 26, 132),
+            (center + 26, 132),
+        ]
+        .map(|(x, y)| pixel(&base, x, y));
+        assert_eq!(actual, expected);
+    }
+    app.set_minify(true);
+    dynamic.set("minify", Value::Bool(true))?;
+    let (tiny, reused) = render()?;
+    assert_eq!(reused, uploads);
+    assert_eq!(pixel(&tiny, 224, 107), [255, 0, 255]);
+    assert_eq!(pixel(&tiny, 369, 107), [255, 0, 255]);
+
+    app.set_rgba(true);
+    dynamic.set("rgba", Value::Bool(true))?;
+    let (rgba, reused) = render()?;
+    assert_eq!(reused, uploads);
+    assert_eq!(pixel(&rgba, 369, 107), [255, 0, 255]);
+    Ok(())
+}
+
+#[test]
+fn ktx_2d_orientation_and_authored_mips_match_in_both_backends() -> TestResult {
+    use ktx_orientation_ui::KtxOrientationDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/ktx_orientation.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("KtxOrientationDemo")?;
+    let generated = KtxOrientationDemo::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing KTX orientation demo")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "KTX backend mismatch"
+        );
+        Ok(xrack_assets::decode_png(png)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| -> [u8; 3] {
+        let index = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[index],
+            image.rgba[index + 1],
+            image.rgba[index + 2],
+        ]
+    };
+    for block in [false, true] {
+        app.set_minify(false);
+        dynamic.set("minify", Value::Bool(false))?;
+        app.set_block(block);
+        dynamic.set("block", Value::Bool(block))?;
+        let normal = render()?;
+        for center in [79, 224, 369] {
+            let samples = [
+                (center - 26, 82),
+                (center + 26, 82),
+                (center - 26, 132),
+                (center + 26, 132),
+            ]
+            .map(|(x, y)| pixel(&normal, x, y));
+            assert_eq!(
+                samples,
+                [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]],
+                "block={block}, center={center}",
+            );
+        }
+        app.set_minify(true);
+        dynamic.set("minify", Value::Bool(true))?;
+        let mip = render()?;
+        assert_eq!(pixel(&mip, 224, 107), [255, 0, 255], "KTX 1 authored mip");
+        assert_eq!(pixel(&mip, 369, 107), [255, 0, 255], "KTX 2 authored mip");
+        assert_ne!(pixel(&mip, 79, 107), [255, 0, 255], "PNG generated mip");
+    }
+
+    use xrack_runtime::scene3d::{MeshBlockFormat, MeshImage, TextureColorSpace};
+    let original = std::fs::read("examples/puzzle3d/models/basis-card-uastc.ktx2")?;
+    let oriented = std::fs::read("examples/puzzle3d/models/oriented-basis.ktx2")?;
+    assert!(MeshImage::from_basis_ktx2(&oriented).is_err());
+    let original = MeshImage::from_basis_ktx2(&original)?;
+    let oriented = MeshImage::from_standalone_basis_ktx2(&oriented)?;
+    let stride = original.size()[0] as usize * 4;
+    assert!(
+        original
+            .rgba()
+            .chunks_exact(stride)
+            .rev()
+            .eq(oriented.rgba().chunks_exact(stride))
+    );
+    let basis = oriented.basis().ok_or("missing Basis texture")?;
+    assert!(basis.transcode_blocks(MeshBlockFormat::Bc7).is_none());
+    let original_mips = original.prepare_mips(TextureColorSpace::Srgb);
+    let mut oriented_mips = oriented.prepare_mips(TextureColorSpace::Srgb);
+    let mut original_mips = original_mips;
+    for [width, height] in original.mip_extents() {
+        let stride = width as usize * 4;
+        let length = stride * height as usize;
+        let (source, remainder) = original_mips.split_at(length);
+        original_mips = remainder;
+        let (destination, remainder) = oriented_mips.split_at(length);
+        oriented_mips = remainder;
+        assert!(
+            source
+                .chunks_exact(stride)
+                .rev()
+                .eq(destination.chunks_exact(stride))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ktx2_material_blocks_keep_the_authored_mips_in_both_backends() -> TestResult {
     use block_textures_ui::BlockTextureDemo;
     use wgpu::Features;
@@ -29173,6 +30060,13 @@ fn per_light_shadow_sampling_reuses_depth_and_filters_across_point_faces() -> Te
         dynamic.set("filter-mode", Value::String("bilinear".into()))?;
         let (bilinear, reused) = draw()?;
         assert_eq!(reused, passes);
+        app.set_sampling_mode("blue-noise".into());
+        dynamic.set("sampling-mode", Value::String("blue-noise".into()))?;
+        let (bilinear_noisy, reused) = draw()?;
+        assert!(bilinear_noisy == bilinear, "{kind}, bilinear");
+        assert_eq!(reused, passes);
+        app.set_sampling_mode("fixed".into());
+        dynamic.set("sampling-mode", Value::String("fixed".into()))?;
 
         let mut previous = bilinear.clone();
         for mode in ["pcf4", "pcf8", "pcf16", "pcf32", "pcf64"] {
@@ -29196,6 +30090,19 @@ fn per_light_shadow_sampling_reuses_depth_and_filters_across_point_faces() -> Te
                 let [a, b] = [soft[CENTER - 4], soft[CENTER]];
                 assert!(a.abs_diff(b) < 8 && a > 70 && b > 70, "{a}, {b}");
             }
+            app.set_sampling_mode("blue-noise".into());
+            dynamic.set("sampling-mode", Value::String("blue-noise".into()))?;
+            let (rotated, reused) = draw()?;
+            assert_eq!(reused, passes, "{kind}, {mode}, blue noise");
+            assert!(rotated != soft, "{kind}, {mode} must rotate the PCF kernel");
+            let (stable, reused) = draw()?;
+            assert_eq!(reused, passes);
+            assert!(stable == rotated, "{kind}, {mode}, stable rotation");
+            app.set_sampling_mode("fixed".into());
+            dynamic.set("sampling-mode", Value::String("fixed".into()))?;
+            let (restored, reused) = draw()?;
+            assert_eq!(reused, passes);
+            assert!(restored == soft, "{kind}, {mode}, restored");
             previous = soft;
         }
         app.set_radius(0.0);
@@ -32077,6 +32984,136 @@ fn raycast_reports_world_distance_and_respects_the_rotated_mesh() -> TestResult 
 }
 
 #[test]
+fn material_inspector_edits_only_the_selected_imported_slot_in_both_backends() -> TestResult {
+    use material_inspector_ui::MaterialInspector;
+    use xrack_renderer_wgpu::RenderDevice;
+    use xrack_runtime::{Color, MeshMaterial3D};
+
+    const SOURCE: &str = "examples/puzzle3d/material_inspector.xr";
+    const ASSET: &str = "examples/puzzle3d/models/material-variants.gltf";
+    let loaded = xrack_scene_import::load_mesh_file(ASSET, Default::default())?.asset;
+    let original = loaded.material("Body finish", "");
+    assert!(original.valid);
+    assert_eq!(original.name, "Body finish");
+    assert_eq!(original.slot, "#2");
+    assert_eq!(original.source_index, 2);
+    assert_eq!(original.workflow, "metallic-roughness");
+    assert_eq!(original.base_color, Color(0xe29365ff));
+    assert!(original.roughness == 0.5 && (original.metalness - 0.22).abs() < 1e-7);
+    assert!(!original.base_color_map.is_valid());
+    assert_eq!(original, loaded.material("#2", "unknown variant"));
+    assert!(!loaded.material("Unused", "").valid);
+    assert!(!loaded.material("Body finish", "Copper").valid);
+    assert!(loaded.material("#default", "").valid);
+    assert_eq!(loaded.material("#default", "").source_index, -1);
+    let cutout = loaded.material("Open shell", "Cutout");
+    assert!(cutout.valid && cutout.alpha_mode == "mask");
+    assert_eq!(cutout.alpha_cutoff, 0.5);
+    assert_eq!(cutout.base_color, Color(0xffffff00));
+    let atlas = loaded.material("Atlas right", "UV1");
+    assert!(atlas.base_color_map.is_valid());
+    assert_eq!(atlas.base_color_map.rgba(), loaded.texture("#0").rgba());
+    assert_eq!(
+        atlas.base_color_map.mag_filter(),
+        loaded.texture("#0").mag_filter()
+    );
+    assert_eq!(atlas.base_color_map.uv_set(), 1);
+
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("MaterialInspector")?;
+    let generated = MaterialInspector::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing material inspector")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let image = xrack_assets::decode_png(png)?;
+        let pixels = image.rgba.as_chunks::<4>().0;
+        let samples = [90, 209, 328].map(|x| pixels[174 * image.size[0] as usize + x]);
+        assert_ne!(
+            samples[0], samples[1],
+            "fixture has separately colored panels"
+        );
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((samples, gpu.scene_mesh_uploads()))
+    };
+    let assert_source = |expected: &MeshMaterial3D| -> TestResult {
+        assert_eq!(
+            dynamic.get("source")?,
+            Value::MeshMaterial3D(expected.clone())
+        );
+        Ok(())
+    };
+    assert_eq!(app.get_source(), original);
+    assert_source(&original)?;
+    let (before, uploads) = render("embedded original")?;
+
+    app.set_edited(true);
+    dynamic.set("edited", true.into())?;
+    let (edited, after_uploads) = render("patch selected body")?;
+    assert_ne!(edited[0], before[0]);
+    assert_eq!(edited[1..], before[1..]);
+    assert_eq!(after_uploads, uploads);
+    assert_eq!(app.get_source(), original);
+    assert_source(&original)?;
+
+    app.set_edited(false);
+    dynamic.set("edited", false.into())?;
+    assert_eq!(render("reset material")?, (before, uploads));
+
+    app.set_variant("Copper".into());
+    dynamic.set("variant", "Copper".to_owned().into())?;
+    let copper = loaded.material("Copper shell", "Copper");
+    assert_eq!(app.get_source(), copper);
+    assert_source(&copper)?;
+    let (variant, variant_uploads) = render("select copper variant")?;
+    assert_ne!(variant[0], before[0]);
+    assert_eq!(variant[1..], before[1..]);
+    assert_eq!(variant_uploads, uploads);
+
+    app.set_external_asset(loaded.clone());
+    dynamic.set("external-asset", loaded.into())?;
+    assert_eq!(app.get_source(), copper);
+    assert_source(&copper)?;
+    assert_eq!(render("host supplied asset")?.0, variant);
+
+    app.set_variant("UV1".into());
+    dynamic.set("variant", "UV1".to_owned().into())?;
+    assert_eq!(app.get_source(), atlas);
+    assert_source(&atlas)?;
+    assert!(app.get_has_texture());
+    assert_eq!(dynamic.get("has-texture")?, true.into());
+    render("variant with texture")?;
+
+    app.set_selection(-1);
+    dynamic.set("selection", (-1i64).into())?;
+    assert_eq!(app.get_source(), MeshMaterial3D::default());
+    assert_source(&MeshMaterial3D::default())?;
+    Ok(())
+}
+
+#[test]
 fn gltf_material_variants_keep_rendering_and_picking_in_sync() -> TestResult {
     use material_variants_ui::MaterialVariantsDemo;
 
@@ -32168,11 +33205,815 @@ fn gltf_material_variants_keep_rendering_and_picking_in_sync() -> TestResult {
         "the source mesh retains TEXCOORD_0"
     );
     assert_eq!(
-        uv1.counters[0],
-        uv0.counters[0] + 1,
-        "a different base UV slot uses its own stream"
+        uv1.counters[0], uv0.counters[0],
+        "changing the base UV slot preserves the vertex streams"
     );
     assert_eq!(render("UV0", false)?.counters[0], uv1.counters[0]);
+    Ok(())
+}
+
+#[test]
+fn base_and_live_maps_hold_their_uv_slots_across_meshes_in_both_backends() -> TestResult {
+    use stable_uv_slots_ui::StableUvSlots;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/stable_uv_slots.xr";
+    const UV1: &str = "examples/puzzle3d/models/uv1-mask-source.gltf";
+    const UV0: &str = "examples/puzzle3d/models/uv0-mask-receiver.gltf";
+    let imported = |path| xrack_scene_import::load_mesh_file(path, Default::default());
+    let source = imported(UV1)?.asset;
+    let receiver = imported(UV0)?.asset;
+    assert_eq!(source.material("UV1 mask", "").base_color_map.uv_set(), 1);
+    assert_eq!(
+        receiver
+            .material("UV0 receiver", "")
+            .base_color_map
+            .uv_set(),
+        0
+    );
+    assert_eq!(
+        source.asset().ok_or("missing source")?.geometry_meshes()[0].vertices(),
+        receiver
+            .asset()
+            .ok_or("missing receiver")?
+            .geometry_meshes()[0]
+            .vertices(),
+        "base texture selection does not repack the two geometry streams"
+    );
+
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("StableUvSlots")?;
+    let generated = StableUvSlots::new();
+    let mut app = generated.as_weak().upgrade().ok_or("missing UV demo")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let frame = xrack_assets::decode_png(png)?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.size[0] as usize;
+        let samples = [90, 150, 296, 356, 502, 562].map(|x| pixels[117 * width + x]);
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((samples, gpu.scene_mesh_uploads()))
+    };
+    let assert_hits = |app: &StableUvSlots, left: &str, right: &str| -> TestResult {
+        assert_eq!(app.get_left_hit(), left);
+        assert_eq!(app.get_right_hit(), right);
+        assert_eq!(dynamic.get("left-hit")?, left.to_owned().into());
+        assert_eq!(dynamic.get("right-hit")?, right.to_owned().into());
+        assert_eq!(app.get_live_hit().item_source(), "live-uv-test");
+        assert_eq!(
+            dynamic.get("live-position")?,
+            app.get_live_position().into()
+        );
+        Ok(())
+    };
+    let (uv1, uploads) = render("UV1 source and receiver")?;
+    assert_eq!(app.get_source_uv(), 1);
+    assert_eq!(dynamic.get("source-uv")?, 1_i64.into());
+    assert_eq!(uv1[..2], uv1[2..4], "{uv1:?}");
+    assert!(
+        uv1[1][1] > 175 && uv1[1][2] > 210 && uv1[0] != uv1[1],
+        "{uv1:?}"
+    );
+    assert!(uv1[4][1] > uv1[4][0] && uv1[5][0] > uv1[5][1], "{uv1:?}");
+    assert_hits(&app, "", "receiver-panel")?;
+    let from_uv1 = app.get_live_position().x.0;
+    assert!(from_uv1 > 60.0, "{from_uv1}");
+
+    app.set_uv_one(false);
+    dynamic.set("uv-one", false.into())?;
+    let (uv0, reused) = render("explicit UV0, same image and vertices")?;
+    assert_eq!(uv0[..2], uv1[..2]);
+    assert_eq!(uv0[2..4], [uv1[3], uv1[2]]);
+    assert_eq!(uv0[4..], [uv1[5], uv1[4]]);
+    assert_eq!(reused, uploads);
+    assert_hits(&app, "receiver-panel", "")?;
+    let from_uv0 = app.get_live_position().x.0;
+    assert!(
+        from_uv0 < 40.0 && (from_uv0 + from_uv1 - 100.0).abs() < 0.01,
+        "{from_uv0}, {from_uv1}"
+    );
+
+    app.set_uv_one(true);
+    dynamic.set("uv-one", true.into())?;
+    assert_eq!(render("restore UV1")?, (uv1, uploads));
+    Ok(())
+}
+
+#[test]
+fn cross_model_glass_uses_the_receiving_nodes_optical_bases_and_lod() -> TestResult {
+    use optical_material_transfer_ui::CrossModelOpticalTransfer;
+    use xrack_renderer_wgpu::RenderDevice;
+    use xrack_runtime::scene3d::{MeshAsset, MeshImportOptions};
+
+    const SOURCE: &str = "examples/puzzle3d/optical_material_transfer.xr";
+    const PAINTED: &str = "examples/puzzle3d/models/cross-model-painted.gltf";
+    let painted = xrack_scene_import::load_mesh_file(
+        PAINTED,
+        MeshImportOptions {
+            automatic_lod: true,
+            ..Default::default()
+        },
+    )?
+    .asset;
+    let Some(MeshAsset::Lods(lods)) = painted.asset() else {
+        return Err("painted fixture must generate automatic LODs".into());
+    };
+    let parts = |mesh: &Mesh3D| -> TestResult {
+        assert_eq!(mesh.parts().len(), 1, "ordinary opaque draws stay batched");
+        assert!(mesh.parts()[0].volume_inverse.is_none());
+        assert_eq!(
+            mesh.volume_bases().len(),
+            2,
+            "the identity node needs no stored matrix"
+        );
+        let sections: Vec<_> = mesh
+            .volume_lod_parts()
+            .map(|(_, part)| part.volume_inverse)
+            .collect();
+        assert_eq!(sections.len(), 3);
+        assert!(sections[0].is_some() && sections[1].is_none() && sections[2].is_some());
+        assert!((sections[0].ok_or("missing thin basis")?[2][2] - 1.0 / 0.55).abs() < 1e-6);
+        assert!((sections[2].ok_or("missing thick basis")?[2][2] - 1.0 / 1.55).abs() < 1e-6);
+        Ok(())
+    };
+    for mesh in lods.primary().geometry_meshes() {
+        parts(mesh)?;
+    }
+    assert!(!lods.levels().is_empty());
+    for lod in lods.levels() {
+        for mesh in &lod.meshes {
+            parts(mesh)?;
+        }
+    }
+    assert_eq!(painted.material("Opaque receiver", "").transmission(), 0.0);
+
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CrossModelOpticalTransfer")?;
+    let generated = CrossModelOpticalTransfer::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing cross-model optics demo")?;
+    let mut compiled = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = compiled.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let frame = xrack_assets::decode_png(png)?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.size[0] as usize;
+        let panes = [12, 338].map(|x| {
+            (30..220)
+                .flat_map(|y| {
+                    let start = y * width + x + 16;
+                    pixels[start..start + 278].iter().copied()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((panes, gpu.scene_mesh_uploads()))
+    };
+    let (glass, uploads) = render("near, independent assets")?;
+    assert!(
+        glass[0] == glass[1],
+        "copied glass matches all three source nodes"
+    );
+    assert!(uploads > 0);
+
+    app.set_apply_source(false);
+    dynamic.set("apply-source", false.into())?;
+    let (opaque, opaque_uploads) = render("restore the original opaque receiver")?;
+    assert!(opaque[0] == glass[0] && opaque[1] != glass[1]);
+    assert_eq!(opaque_uploads, uploads);
+
+    app.set_apply_source(true);
+    dynamic.set("apply-source", true.into())?;
+    assert!(render("apply glass again")?.0 == glass);
+
+    app.set_distant(true);
+    dynamic.set("distant", true.into())?;
+    let (distant, distant_uploads) = render("distant, simplified meshes")?;
+    assert!(distant[0] == distant[1] && distant != glass);
+    assert!(
+        distant_uploads > uploads,
+        "far view selects new LOD geometry"
+    );
+
+    app.set_external_asset(painted.clone());
+    dynamic.set("external-asset", painted.into())?;
+    assert!(render("distant, runtime loaded receiver")?.0 == distant);
+    Ok(())
+}
+
+#[test]
+fn material_records_create_and_edit_snapshots_shared_by_named_slots_and_scene_rows() -> TestResult {
+    use optical_material_transfer_ui::MaterialPropertiesEditor;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/optical_material_transfer.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, inputs) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    assert!(
+        inputs
+            .iter()
+            .any(|path| path.ends_with("texture-catalog-stripes.png"))
+    );
+    let dynamic = program.create("MaterialPropertiesEditor")?;
+    let generated = MaterialPropertiesEditor::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing material editor")?;
+    let mut compiled = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = compiled.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let frame = xrack_assets::decode_png(png)?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.size[0] as usize;
+        let sample = [119, 345, 571].map(|x| pixels[117 * width + x]);
+        assert_eq!(
+            sample[1], sample[2],
+            "named slot and scene row agree in {stage}"
+        );
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((sample, gpu.scene_mesh_uploads()))
+    };
+
+    let original = app.get_original();
+    assert!(original.valid);
+    assert_eq!(app.get_edited(), original);
+    assert_eq!(dynamic.get("edited")?, original.clone().into());
+    let authored = app.get_authored();
+    assert!(authored.valid && authored.slot.is_empty());
+    assert!(authored.base_color_map.is_valid());
+    let Value::MeshMaterial3D(interpreted_material) = dynamic.get("authored")? else {
+        return Err("missing authored snapshot".into());
+    };
+    assert_eq!(
+        interpreted_material.base_color_map.rgba(),
+        authored.base_color_map.rgba()
+    );
+    assert_eq!(interpreted_material.roughness, authored.roughness);
+    let (before, uploads) = render("original, slot, and scene model")?;
+    assert_eq!(before, [before[0]; 3]);
+    assert!(uploads > 0);
+
+    app.set_roughness(0.625);
+    app.set_transmission(0.5);
+    app.set_clearcoat(0.25);
+    dynamic.set("roughness", 0.625.into())?;
+    dynamic.set("transmission", 0.5.into())?;
+    dynamic.set("clearcoat", 0.25.into())?;
+    let edited = app.get_edited();
+    assert_eq!(edited.slot, original.slot);
+    assert_eq!(edited.name, original.name);
+    assert_eq!(edited.roughness, 0.625);
+    assert_eq!(edited.transmission(), 0.5);
+    assert_eq!(edited.clearcoat(), 0.25);
+    assert_eq!(edited.thickness(), original.thickness());
+    assert_eq!(edited.index_of_refraction(), original.index_of_refraction());
+    assert_eq!(dynamic.get("edited")?, edited.into());
+    assert_eq!(app.get_original(), original);
+    let (changed, changed_uploads) = render("apply the same sparse edit in two models")?;
+    assert_eq!(changed[0], before[0]);
+    assert_ne!(changed[1], before[1]);
+    assert_eq!(changed_uploads, uploads);
+
+    app.set_apply_edits(false);
+    dynamic.set("apply-edits", false.into())?;
+    assert_eq!(dynamic.get("edited")?, original.into());
+    assert_eq!(
+        render("disabled property record inherits")?,
+        (before, uploads)
+    );
+
+    app.set_use_authored(true);
+    dynamic.set("use-authored", true.into())?;
+    let (painted, painted_uploads) = render("material created without a source mesh")?;
+    assert_eq!(painted[0], before[0]);
+    assert_ne!(painted[1], before[1]);
+    assert_ne!(painted[1], changed[1]);
+    assert_eq!(painted_uploads, uploads);
+    Ok(())
+}
+
+#[test]
+fn imported_optical_material_can_replace_a_variant_and_keep_sparse_edits() -> TestResult {
+    use optical_material_transfer_ui::OpticalMaterialTransfer;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/optical_material_transfer.xr";
+    const ASSET: &str = "examples/puzzle3d/models/optical-material-transfer.gltf";
+    let asset = xrack_scene_import::load_mesh_file(ASSET, Default::default())?.asset;
+    let glass = asset.material("Optical glass", "");
+    assert!(glass.valid);
+    assert_eq!(glass.clearcoat(), 0.625);
+    assert_eq!(glass.clearcoat_roughness(), 0.25);
+    assert_eq!(glass.specular_amount(), 0.75);
+    assert_eq!(glass.transmission(), 0.875);
+    assert_eq!(glass.index_of_refraction(), 1.375);
+    assert_eq!(glass.thickness(), 0.75);
+    assert_eq!(glass.attenuation_distance(), 1.5);
+    assert_eq!(glass.dispersion(), 0.25);
+    assert_eq!(glass.anisotropy_strength(), 0.25);
+    assert!((glass.anisotropy_rotation() - 0.5f64.to_degrees()).abs() < 1e-6);
+    assert_eq!(glass.iridescence_thickness_minimum(), 120.0);
+    assert_eq!(glass.iridescence_thickness_maximum(), 350.0);
+    assert_eq!(glass.sheen_roughness(), 0.375);
+    assert_eq!(glass.diffuse_transmission(), 0.125);
+    let factory = asset.material("Factory finish", "Factory");
+    assert!(factory.valid);
+    assert_eq!(factory.transmission(), 0.0);
+    assert_eq!(factory.index_of_refraction(), 1.5);
+
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("OpticalMaterialTransfer")?;
+    let generated = OpticalMaterialTransfer::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing material transfer demo")?;
+    let mut compiled = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let assert_optics = |app: &OpticalMaterialTransfer| -> TestResult {
+        assert_eq!(app.get_glass(), glass);
+        assert_eq!(dynamic.get("glass")?, glass.clone().into());
+        for (field, compiled, expected) in [
+            ("ior", app.get_ior(), glass.index_of_refraction()),
+            ("transmission", app.get_transmission(), glass.transmission()),
+            ("thickness", app.get_thickness(), glass.thickness()),
+            ("clearcoat", app.get_clearcoat(), glass.clearcoat()),
+        ] {
+            assert_eq!(compiled, expected, "{field}");
+            assert_eq!(dynamic.get(field)?, expected.into(), "{field}");
+        }
+        assert_eq!(app.get_attenuation(), glass.attenuation_color());
+        assert_eq!(
+            dynamic.get("attenuation")?,
+            glass.attenuation_color().into()
+        );
+        Ok(())
+    };
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = compiled.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let frame = xrack_assets::decode_png(png)?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.size[0] as usize;
+        let panes = [12, 338].map(|x| {
+            (30..220)
+                .flat_map(|y| {
+                    let start = y * width + x + 16;
+                    pixels[start..start + 278].iter().copied()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((panes, gpu.scene_mesh_uploads()))
+    };
+    assert_optics(&app)?;
+    let (reference, uploads) = render("source material on receiving variant")?;
+    assert!(
+        reference[0] == reference[1],
+        "the opaque variant must reproduce source glass"
+    );
+    assert!(uploads > 0);
+
+    app.set_frosted(true);
+    dynamic.set("frosted", true.into())?;
+    let (frosted, frost_uploads) = render("only roughness overridden")?;
+    assert!(frosted[0] == reference[0] && frosted[1] != reference[1]);
+    assert_eq!(frost_uploads, uploads);
+    assert_optics(&app)?;
+
+    app.set_apply_source(false);
+    dynamic.set("apply-source", false.into())?;
+    let (factory, factory_uploads) = render("original receiving paint")?;
+    assert!(factory[0] == reference[0] && factory[1] != frosted[1] && factory[1] != reference[1]);
+    assert_eq!(factory_uploads, uploads);
+
+    app.set_frosted(false);
+    dynamic.set("frosted", false.into())?;
+    app.set_apply_source(true);
+    dynamic.set("apply-source", true.into())?;
+    assert!(render("source material restored")?.0 == reference);
+
+    app.set_external_asset(asset.clone());
+    dynamic.set("external-asset", asset.into())?;
+    assert_optics(&app)?;
+    assert!(render("source material from host asset")?.0 == reference);
+    Ok(())
+}
+
+#[test]
+fn imported_material_maps_reuse_uv_transforms_in_both_backends() -> TestResult {
+    use material_map_reuse_ui::MaterialMapReuse;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/material_map_reuse.xr";
+    const ASSET: &str = "examples/puzzle3d/models/material-map-reuse.gltf";
+    let loaded = xrack_scene_import::load_mesh_file(ASSET, Default::default())?.asset;
+    let finish = loaded.material("Stripe finish", "");
+    let roles = [
+        "base-color-map",
+        "metallic-roughness-map",
+        "emissive-map",
+        "clearcoat-map",
+    ];
+    assert_eq!(finish.map_names().snapshot(), roles);
+    assert!(!finish.map("roughness-map").is_valid());
+    assert!(loaded.material("missing", "").map_names().is_empty());
+    let base = finish.map("base-color-map");
+    assert_eq!(finish.base_color_map, base);
+    assert_eq!(base.rgba(), loaded.texture("Stripe atlas").rgba());
+    assert_ne!(base, loaded.texture("Stripe atlas"));
+    assert_eq!(base.wrap_u(), "clamp");
+    assert_eq!(base.min_filter(), "nearest");
+    assert_eq!(base.mag_filter(), "nearest");
+    assert_eq!(base.mip_filter(), "none");
+    assert_eq!(base.uv_set(), 0);
+    assert_eq!(
+        base.uv_transform().coefficients(),
+        [0.25, 0.0, 0.0, 1.0, 0.75, 0.0]
+    );
+    let emission = finish.map("emissive-map");
+    assert_eq!(emission.uv_set(), 1);
+    assert_eq!(emission.mag_filter(), "linear");
+    assert_eq!(
+        emission.uv_transform().coefficients(),
+        [0.5, 0.0, 0.0, 0.5, 0.125, 0.25]
+    );
+    assert_eq!(finish.map("clearcoat-map").uv_set(), 1);
+
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("MaterialMapReuse")?;
+    let generated = MaterialMapReuse::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing material map demo")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let image = xrack_assets::decode_png(png)?;
+        let pixels = image.rgba.as_chunks::<4>().0;
+        let samples = [90, 296, 502].map(|x| pixels[117 * image.size[0] as usize + x]);
+        let counts = |renderer: &Renderer| {
+            [
+                renderer.scene_mesh_uploads(),
+                renderer.scene_draw_stats().scene_image_uploads,
+            ]
+        };
+        assert_eq!(counts(&gpu), counts(&preview_gpu));
+        Ok((samples, counts(&gpu)))
+    };
+    assert_eq!(app.get_roles(), roles);
+    assert_eq!(
+        dynamic.get("roles")?,
+        roles.map(str::to_owned).to_vec().into()
+    );
+    assert_eq!(app.get_filter(), "nearest");
+    assert_eq!(dynamic.get("filter")?, app.get_filter().into());
+    assert_eq!(app.get_emission_uv(), 1);
+    assert_eq!(dynamic.get("emission-uv")?, 1i64.into());
+    assert_eq!(app.get_base_uv(), base.uv_transform());
+    assert_eq!(dynamic.get("base-uv")?, base.uv_transform().into());
+    assert_eq!(app.get_emission_transform(), emission.uv_transform());
+    assert_eq!(
+        dynamic.get("emission-transform")?,
+        emission.uv_transform().into()
+    );
+
+    let (before, uploads) = render("imported and rebound maps")?;
+    assert_eq!(before, [before[0]; 3], "{before:?}");
+    assert!(before[0][2] > 220 && before[0][0] < 60, "{before:?}");
+    app.set_override_uv(true);
+    dynamic.set("override-uv", true.into())?;
+    let (overridden, reused) = render("explicit offset replaces the inherited transform")?;
+    assert_eq!(overridden[..2], before[..2]);
+    assert!(
+        overridden[2][0] > 220 && overridden[2][2] < 80,
+        "{overridden:?}"
+    );
+    assert_eq!(reused, uploads, "UV edits keep the same mesh and image");
+
+    app.set_external_asset(loaded.clone());
+    dynamic.set("external-asset", loaded.into())?;
+    assert_eq!(app.get_base_map(), base);
+    assert_eq!(dynamic.get("emission")?, emission.into());
+    assert_eq!(render("host asset")?.0, overridden);
+    app.set_override_uv(false);
+    dynamic.set("override-uv", false.into())?;
+    assert_eq!(render("restore source mapping")?.0, before);
+    Ok(())
+}
+
+#[test]
+fn imported_material_map_edits_preserve_other_roles_in_both_backends() -> TestResult {
+    use material_map_reuse_ui::MaterialMapEditor;
+    use xrack_renderer_wgpu::RenderDevice;
+    use xrack_runtime::TextureData2D;
+
+    const SOURCE: &str = "examples/puzzle3d/material_map_reuse.xr";
+    const ASSET: &str = "examples/puzzle3d/models/material-map-reuse.gltf";
+    let asset = xrack_scene_import::load_mesh_file(ASSET, Default::default())?.asset;
+    let original = asset.material("Stripe finish", "");
+    let original_roles = [
+        "base-color-map",
+        "metallic-roughness-map",
+        "emissive-map",
+        "clearcoat-map",
+    ];
+    let cleared_roles = ["metallic-roughness-map", "emissive-map", "clearcoat-map"];
+    assert_eq!(original.map_names().snapshot(), original_roles);
+    let removed = original.without_map("base-color-map");
+    assert_eq!(removed.map_names().snapshot(), cleared_roles);
+    assert!(!removed.base_color_map.is_valid());
+    assert!(original.base_color_map.is_valid());
+    assert_eq!(removed.slot, original.slot);
+    assert_eq!(removed.base_color, original.base_color);
+    assert_eq!(removed.clearcoat(), original.clearcoat());
+    assert_eq!(removed.roughness, original.roughness);
+    for role in cleared_roles {
+        assert_eq!(removed.map(role), original.map(role), "{role}");
+    }
+    let emission = original.map("emissive-map");
+    let rebound = removed.with_map("base-color-map", &emission);
+    assert_eq!(rebound.base_color_map, emission);
+    assert_eq!(rebound.base_color_map.uv_set(), 1);
+    assert_eq!(rebound.map_names().snapshot(), original_roles);
+    assert_eq!(
+        original.with_map("base-color-map", &TextureData2D::default()),
+        original
+    );
+    assert_eq!(rebound.with_map("unknown-role", &emission), rebound);
+
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("MaterialMapEditor")?;
+    let generated = MaterialMapEditor::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing material map editor")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut render = |stage: &str| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?, "{stage}");
+        let frame = xrack_assets::decode_png(png)?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.size[0] as usize;
+        let samples = [162, 474].map(|x| pixels[124 * width + x]);
+        assert_eq!(gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads());
+        Ok((samples, gpu.scene_mesh_uploads()))
+    };
+    let assert_editor = |app: &MaterialMapEditor, roles: &[&str], available: bool| -> TestResult {
+        assert_eq!(app.get_edited_roles().as_slice(), roles);
+        assert_eq!(
+            dynamic.get("edited-roles")?,
+            roles
+                .iter()
+                .map(|role| (*role).to_owned())
+                .collect::<Vec<_>>()
+                .into()
+        );
+        assert_eq!(app.get_map_present(), available);
+        assert_eq!(dynamic.get("map-present")?, available.into());
+        Ok(())
+    };
+    let (before, uploads) = render("unmodified source reuse")?;
+    assert_eq!(before[0], before[1]);
+    assert_editor(&app, &original_roles, true)?;
+
+    app.set_operation("remove".into());
+    dynamic.set("operation", "remove".to_owned().into())?;
+    assert_editor(&app, &cleared_roles, false)?;
+    let (cleared, clear_uploads) = render("remove just base color")?;
+    assert_eq!(cleared[0], before[0]);
+    assert_ne!(cleared[1], before[1]);
+    assert_eq!(clear_uploads, uploads);
+
+    app.set_operation("replace".into());
+    dynamic.set("operation", "replace".to_owned().into())?;
+    assert_editor(&app, &original_roles, true)?;
+    let (replaced, replace_uploads) = render("replace with generated pixels")?;
+    assert_eq!(replaced[0], before[0]);
+    assert_ne!(replaced[1], cleared[1]);
+    assert_ne!(replaced[1], before[1]);
+    assert_eq!(replace_uploads, uploads);
+
+    app.set_operation(String::new());
+    dynamic.set("operation", String::new().into())?;
+    assert_eq!(render("reset to original")?, (before, uploads));
+    assert_editor(&app, &original_roles, true)?;
+
+    app.set_external_asset(asset.clone());
+    dynamic.set("external-asset", asset.into())?;
+    app.set_operation("remove".into());
+    dynamic.set("operation", "remove".to_owned().into())?;
+    assert_eq!(app.get_edited(), removed);
+    assert_eq!(dynamic.get("edited")?, removed.into());
+    assert_eq!(render("host-supplied asset")?.0, cleared);
+    Ok(())
+}
+
+#[test]
+fn mesh_texture_catalog_preserves_image_and_sampler_in_both_backends() -> TestResult {
+    use texture_catalog_ui::TextureCatalogDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/texture_catalog.xr";
+    const ASSET: &str = "examples/puzzle3d/models/texture-catalog-panel.gltf";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("TextureCatalogDemo")?;
+    let generated = TextureCatalogDemo::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing texture catalog component")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut draw = |stage: &str| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        let interpreted_png = interpreted.render(&mut preview_gpu)?;
+        let image = xrack_assets::decode_png(png)?;
+        if png != interpreted_png {
+            let preview = xrack_assets::decode_png(interpreted_png)?;
+            let first = image
+                .rgba
+                .chunks_exact(4)
+                .zip(preview.rgba.chunks_exact(4))
+                .enumerate()
+                .find(|(_, (compiled, dynamic))| compiled != dynamic);
+            let first = first.map(|(pixel, (compiled, dynamic))| {
+                let width = image.size[0] as usize;
+                (pixel % width, pixel / width, compiled, dynamic)
+            });
+            if let Some(path) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+                let path = std::path::PathBuf::from(path);
+                std::fs::write(path.join("texture-catalog-aot.png"), png)?;
+                std::fs::write(
+                    path.join("texture-catalog-interpreter.png"),
+                    interpreted_png,
+                )?;
+            }
+            return Err(format!("texture catalog backend mismatch in {stage}: {first:?}").into());
+        }
+        let samples = [110, 142, 305, 337].map(|x| {
+            let offset = (image.size[0] as usize * 107 + x) * 4;
+            [
+                image.rgba[offset],
+                image.rgba[offset + 1],
+                image.rgba[offset + 2],
+            ]
+        });
+        Ok((samples, gpu.scene_draw_stats().scene_image_uploads))
+    };
+
+    let selectors = ["stripes", "soft-stripes", "#2", "#3"];
+    assert_eq!(app.get_texture_names(), selectors);
+    assert_eq!(
+        dynamic.get("texture-names")?,
+        Value::StringList(selectors.map(str::to_owned).into())
+    );
+    let (nearest, uploads) = draw("nearest")?;
+    assert_eq!(nearest[..2], nearest[2..]);
+    assert!(nearest[0][0] > 220 && nearest[1][2] > 220, "{nearest:?}");
+    assert_eq!(uploads, 1, "material and catalog share the same AOT image");
+
+    app.set_soft(true);
+    dynamic.set("soft", Value::Bool(true))?;
+    let (linear, reused) = draw("linear")?;
+    assert_eq!(linear[..2], nearest[..2]);
+    assert!(
+        linear[2][2] > nearest[2][2].saturating_add(25),
+        "{linear:?}"
+    );
+    assert!(
+        linear[3][0] > nearest[3][0].saturating_add(25),
+        "{linear:?}"
+    );
+    assert_eq!(reused, uploads);
+
+    let loaded = xrack_scene_import::load_mesh_file(ASSET, Default::default())?.asset;
+    assert_eq!(loaded.texture_selectors().snapshot(), selectors);
+    assert!(!loaded.texture("duplicate").is_valid());
+    assert!(!loaded.texture("unloaded").is_valid());
+    assert_eq!(
+        loaded.texture("#2").rgba(),
+        loaded.texture("stripes").rgba()
+    );
+    assert_ne!(loaded.texture("stripes"), loaded.texture("soft-stripes"));
+    dynamic.set("external-asset", Value::MeshAsset3D(loaded.clone()))?;
+    app.set_external_asset(loaded);
+    assert_eq!(draw("supplied asset")?.0, linear);
     Ok(())
 }
 
@@ -34530,6 +36371,94 @@ fn material_blend_modes_match_linear_compositing_in_both_backends() -> TestResul
     })?;
     assert_color(pixel, expected("screen", 1.0, false));
     assert_eq!(picked, "overlay");
+    Ok(())
+}
+
+#[test]
+fn depthless_viewport_sorts_opaque_and_blended_parts_in_both_backends() -> TestResult {
+    use depth_sort_ui::DepthSortDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/depth_sort.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("DepthSortDemo")?;
+    let generated = DepthSortDemo::new();
+    let mut app = generated
+        .as_weak()
+        .upgrade()
+        .ok_or("missing depth sort component")?;
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut preview_gpu) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "depth sort backend mismatch"
+        );
+        let image = xrack_assets::decode_png(png)?;
+        let samples = [170, 245].map(|x| {
+            let offset = (image.size[0] as usize * 100 + x) * 4;
+            [
+                image.rgba[offset],
+                image.rgba[offset + 1],
+                image.rgba[offset + 2],
+            ]
+        });
+        Ok((samples, gpu.scene_draw_stats(), gpu.scene_mesh_uploads()))
+    };
+
+    let (with_depth, depth_stats, uploads) = draw()?;
+    assert_eq!(with_depth[0], with_depth[1]);
+    assert!(
+        with_depth[0][1] > with_depth[0][0].saturating_add(100),
+        "{with_depth:?}"
+    );
+    assert!(depth_stats.material_depth_prepass_draws > 0);
+    assert!(depth_stats.transparency_composites > 0);
+
+    app.set_test_depth(false);
+    dynamic.set("test-depth", Value::Bool(false))?;
+    let (sorted, sorted_stats, sorted_uploads) = draw()?;
+    assert!(sorted[0][2] > sorted[0][1].saturating_add(60), "{sorted:?}");
+    assert!(sorted[1][0] > sorted[0][0].saturating_add(90), "{sorted:?}");
+    assert!(sorted[1][2] < sorted[0][2], "{sorted:?}");
+    assert_eq!(
+        sorted_stats.material_depth_prepass_draws,
+        depth_stats.material_depth_prepass_draws
+    );
+    assert_eq!(
+        sorted_stats.transparency_composites,
+        depth_stats.transparency_composites
+    );
+    assert_eq!(sorted_uploads, uploads);
+
+    app.set_sort_bias(false);
+    dynamic.set("sort-bias", Value::Bool(false))?;
+    assert_eq!(draw()?.0, with_depth);
+    app.set_sort_bias(true);
+    dynamic.set("sort-bias", Value::Bool(true))?;
+    assert_eq!(draw()?.0, sorted);
+
+    app.set_test_depth(true);
+    dynamic.set("test-depth", Value::Bool(true))?;
+    assert_eq!(draw()?.0, with_depth);
     Ok(())
 }
 
@@ -38220,6 +40149,10 @@ fn scene_node_coordinate_mapping_matches_backends_and_layout() -> TestResult {
             ("aim-world", app.get_aim_world()),
             ("aim-relative", app.get_aim_relative()),
             ("aim-round-trip", app.get_aim_round_trip()),
+            ("socket-scale", app.get_socket_scale()),
+            ("displacement-world", app.get_displacement_world()),
+            ("displacement-relative", app.get_displacement_relative()),
+            ("displacement-round-trip", app.get_displacement_round_trip()),
         ] {
             assert_eq!(dynamic.get(name)?, Value::Vector3D(direction));
         }
@@ -38230,20 +40163,56 @@ fn scene_node_coordinate_mapping_matches_backends_and_layout() -> TestResult {
             [point.x, point.y, point.z],
             [0.65 + length * cos, 0.1125, -length * sin],
         );
+        let (child_sin, child_cos) = 30.0_f64.to_radians().sin_cos();
+        let world = app.get_displacement_world();
+        let dx = 1.65 * child_sin * stretch;
+        let dz = 1.65 * child_cos * 0.65;
+        close(
+            [world.x, world.y, world.z],
+            [dx * cos + dz * sin, 0.0, -dx * sin + dz * cos],
+        );
+        let scale = app.get_socket_scale();
+        close(
+            [scale.x, scale.y, scale.z],
+            [
+                (stretch * child_cos).hypot(0.65 * child_sin),
+                0.45,
+                (stretch * child_sin).hypot(0.65 * child_cos),
+            ],
+        );
         let heading = app.get_aim_world();
         let (sin, cos) = (yaw + 30.0).to_radians().sin_cos();
         close(
             [heading.x, heading.y, heading.z],
             [1.65 * sin, 0.0, 1.65 * cos],
         );
+        let orientation = app.get_socket_orientation();
+        assert_eq!(
+            dynamic.get("socket-orientation")?,
+            Value::Quaternion3D(orientation)
+        );
+        let rotated = orientation.rotate(Vector3D::new(0.0, 0.0, 1.65));
+        close(
+            [rotated.x, rotated.y, rotated.z],
+            [heading.x, heading.y, heading.z],
+        );
         if target == "absent" {
             assert_eq!(app.get_socket_relative(), Point3D::new(-99.0, -99.0, -99.0));
             assert_eq!(app.get_aim_relative(), Vector3D::new(-99.0, -99.0, -99.0));
+            assert_eq!(
+                app.get_displacement_relative(),
+                Vector3D::new(-99.0, -99.0, -99.0)
+            );
         } else {
             let round_trip = app.get_round_trip();
             close([round_trip.x, round_trip.y, round_trip.z], [0.0; 3]);
             let aim = app.get_aim_round_trip();
             close([aim.x, aim.y, aim.z], [0.0, 0.0, 1.65]);
+            let displacement = app.get_displacement_round_trip();
+            close(
+                [displacement.x, displacement.y, displacement.z],
+                [0.0, 0.0, 1.65],
+            );
         }
         let png = aot.render(&mut gpu)?.to_vec();
         assert_eq!(png.as_slice(), interpreted.render(&mut gpu)?);
@@ -38257,6 +40226,7 @@ fn scene_node_coordinate_mapping_matches_backends_and_layout() -> TestResult {
     let hidden = render(62.0, 2.5, false, "")?;
     assert!(scaled != hidden);
     let _ = render(62.0, 2.5, false, "absent")?;
+    let _ = render(30.0, -1.5, true, "dock")?;
     Ok(())
 }
 
@@ -40695,6 +42665,198 @@ fn custom_scene_effect_reads_depth_and_reuses_pipelines_in_both_backends() -> Te
 }
 
 #[test]
+fn programmable_effect_vertices_clip_and_interpolate_in_both_backends() -> TestResult {
+    use effect_vertex_ui::EffectVertexDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/effect_vertex.xr";
+    const ROW_BYTES: usize = 440 * 4;
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("EffectVertexDemo")?;
+    let app = EffectVertexDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing programmable effect example")?;
+    let mut render = || -> TestResult<(Vec<u8>, u64)> {
+        let image = aot.render(&mut renderer)?.to_vec();
+        assert_eq!(image.as_slice(), interpreter.render(&mut renderer)?);
+        Ok((
+            xrack_assets::decode_png(&image)?.rgba,
+            renderer.scene_draw_stats().custom_effect_pipelines,
+        ))
+    };
+    let color = |pixels: &[u8], x: usize, y: usize| {
+        let start = y * ROW_BYTES + x * 4;
+        [pixels[start], pixels[start + 1], pixels[start + 2]]
+    };
+    let blue = |[r, g, b]: [u8; 3]| b > r.saturating_add(35) && b > g.saturating_add(35);
+    let red = |[r, g, b]: [u8; 3]| r > b.saturating_add(35) && r > g.saturating_add(35);
+
+    let (initial, pipelines) = render()?;
+    let background = color(&initial, 4, 68);
+    assert_eq!(color(&initial, 22, 68), background);
+    assert_eq!(color(&initial, 62, 24), background);
+    assert!(blue(color(&initial, 62, 68)), "left vertex tint");
+    assert!(red(color(&initial, 156, 68)), "right vertex tint");
+    assert!(blue(color(&initial, 270, 68)), "named capture vertex tint");
+    assert!(
+        red(color(&initial, 356, 68)),
+        "named capture interpolates the tint"
+    );
+
+    app.set_offset(0.28);
+    dynamic.set("offset", Value::Float(0.28))?;
+    let (moved, reused) = render()?;
+    assert_eq!(color(&moved, 62, 68), background);
+    assert!(blue(color(&moved, 90, 68)), "shifted vertex position");
+    assert!(
+        red(color(&moved, 184, 68)),
+        "right edge moved with the pass"
+    );
+    for y in 12..192 {
+        let row = y * ROW_BYTES;
+        let capture = row + 230 * 4..row + 430 * 4;
+        assert_eq!(moved[capture.clone()], initial[capture]);
+    }
+    assert_eq!(
+        pipelines, reused,
+        "changing uniforms reuses the effect pipelines"
+    );
+    Ok(())
+}
+
+#[test]
+fn named_effect_uniforms_match_in_single_chain_and_capture_passes() -> TestResult {
+    use effect_uniforms_ui::EffectUniformDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/effect_uniforms.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("EffectUniformDemo")?;
+    let app = EffectUniformDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing named effect uniforms fixture")?;
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render(&mut renderer)?.to_vec();
+        assert!(
+            png.as_slice() == interpreter.render(&mut renderer)?,
+            "shader uniforms differ between backends"
+        );
+        Ok((
+            xrack_assets::decode_png(&png)?.rgba,
+            renderer.scene_draw_stats().custom_effect_pipelines,
+        ))
+    };
+    let pixel = |rgba: &[u8], x: usize| {
+        let i = (476 * 64 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let (before, pipelines) = draw()?;
+    assert!(pipelines > 0);
+    let background = pixel(&before, 4);
+    for x in [80, 236, 392] {
+        let [r, g, b] = pixel(&before, x);
+        assert!(
+            (89..=96).contains(&r) && r.abs_diff(g) <= 1 && r.abs_diff(b) <= 1,
+            "linear half-intensity #808080 with missing field zero at {x}: {r}, {g}, {b}"
+        );
+    }
+
+    app.set_adjusted(true);
+    dynamic.set("adjusted", Value::Bool(true))?;
+    let (updated, reused) = draw()?;
+    assert_eq!(reused, pipelines);
+    for x in [80, 236, 392] {
+        let [r, g, b] = pixel(&updated, x);
+        assert!(
+            r > b && b > g && (126..=130).contains(&g),
+            "named int and vector fields at {x}: {r}, {g}, {b}"
+        );
+    }
+    for x in [38, 194, 350] {
+        assert_ne!(pixel(&before, x), background);
+        assert_eq!(
+            pixel(&updated, x),
+            background,
+            "vertex uniforms moved the quad at {x}"
+        );
+    }
+
+    app.set_enabled(false);
+    dynamic.set("enabled", Value::Bool(false))?;
+    let (disabled, reused) = draw()?;
+    assert_eq!(reused, pipelines);
+    for x in [80, 236, 392] {
+        let [r, g, b] = pixel(&disabled, x);
+        assert!(b > g && g > r, "bool named uniform at {x}: {r}, {g}, {b}");
+    }
+    Ok(())
+}
+
+#[test]
+fn named_effect_uniforms_validate_resolved_shader_types() -> TestResult {
+    const SOURCE: &str = "examples/puzzle3d/effect_uniforms.xr";
+    for bindings in [
+        r#"scene-effect: @shader-url("effects/effect_uniforms.wgsl");
+           scene-effect-uniforms: Wrong { gain: true };"#,
+        r#"scene-effects: [Pass { shader: @shader-url("effects/effect_uniforms.wgsl"),
+                                  uniforms: Wrong { gain: true } }];"#,
+        r#"scene-color-capture: "filtered";
+           scene-captures: [Capture { name: "filtered", effects: [
+               Pass { shader: @shader-url("effects/effect_uniforms.wgsl"),
+                      uniforms: Wrong { gain: true } }
+           ] }];"#,
+    ] {
+        let source = format!(
+            r#"struct Wrong {{ gain: bool }}
+               struct Pass {{ shader: string, uniforms: Wrong }}
+               struct Capture {{ name: string, effects: [Pass] }}
+               export component BadUniform inherits Window {{ SceneView3D {{ {bindings} }} }}"#
+        );
+        let preview = xrack_compiler::prepare_preview(&source, SOURCE, Default::default())?;
+        let Err(error) = xrack_interpreter::Program::from_module_with_file_resources(
+            &preview.module,
+            SOURCE,
+            None,
+        ) else {
+            return Err(format!("a mismatched shader uniform compiled for {bindings}").into());
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(r#"3D shader uniform "gain" expects Float, got bool"#),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn scene_effect_chain_reuses_half_resolution_targets_and_composites_the_original() -> TestResult {
     use effect_chain_ui::EffectChainDemo;
     use xrack_renderer_wgpu::SceneDrawStats;
@@ -40906,6 +43068,95 @@ fn named_effect_buffers_survive_intervening_passes_and_release_after_the_last_re
         fallback.custom_effect_pipelines,
         initial.custom_effect_pipelines
     );
+    Ok(())
+}
+
+#[test]
+fn scene_effect_clock_synchronizes_captures_and_resets_in_both_backends() -> TestResult {
+    use effect_clock_ui::EffectClockDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/effect_clock.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("EffectClockDemo")?;
+    let app = EffectClockDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+    let mut app = weak.upgrade().ok_or("missing effect clock fixture")?;
+    let mut draw = || -> TestResult<([u8; 3], u64, bool)> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "effect frame pixels differ between backends"
+        );
+        assert_eq!(gpu.needs_redraw(), preview_gpu.needs_redraw());
+        let image = xrack_assets::decode_png(png)?;
+        let red = [65, 240, 367].map(|x| {
+            let offset = (70 * image.size[0] as usize + x) * 4;
+            assert!(
+                image.rgba[offset + 1] > 100,
+                "invalid elapsed and delta at pixel {x}"
+            );
+            image.rgba[offset]
+        });
+        assert!(
+            red[0].abs_diff(red[1]) <= 2,
+            "capture and viewport clocks diverged: {red:?}"
+        );
+        Ok((
+            red,
+            gpu.scene_draw_stats().custom_effect_passes,
+            gpu.needs_redraw(),
+        ))
+    };
+
+    let (initial, passes, redraw) = draw()?;
+    assert!(!redraw);
+    assert_eq!(
+        draw()?,
+        (initial, passes, false),
+        "cached views keep the last clock sample"
+    );
+
+    app.set_running(true);
+    dynamic.set("running", Value::Bool(true))?;
+    let (first, _, redraw) = draw()?;
+    assert!(
+        redraw,
+        "clock effects schedule a frame without a history buffer"
+    );
+    assert!(first[0] > initial[0]);
+    let (second, _, redraw) = draw()?;
+    assert!(redraw && second[0] > first[0]);
+    assert_eq!(
+        second[2], initial[2],
+        "local frame counts don't leak into another viewport"
+    );
+
+    app.set_running(false);
+    dynamic.set("running", Value::Bool(false))?;
+    let (paused, passes, redraw) = draw()?;
+    assert!(!redraw);
+    assert_eq!(draw()?, (paused, passes, false));
+
+    app.set_revision(1);
+    dynamic.set("revision", Value::Int(1))?;
+    let (reset, _, redraw) = draw()?;
+    assert_eq!(reset, initial);
+    assert!(!redraw);
     Ok(())
 }
 
@@ -46067,6 +48318,103 @@ fn component_repeater_keeps_scene_identity_through_model_edits() -> TestResult {
 }
 
 #[test]
+fn instance_tables_drive_virtual_ui_lists_and_gpu_instances_in_both_backends() -> TestResult {
+    use instance_model_ui::InstanceModelDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/instance_model.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("InstanceModelDemo")?;
+    let native = InstanceModelDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut interpreter_gpu = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing instance list example")?;
+
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut interpreter_gpu)?);
+    assert_eq!(app.get_count(), 24);
+    assert_eq!(dynamic.get("count")?, Value::Int(24));
+    for scene in [&aot, &interpreted] {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing instance list frame")?;
+        let list = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("list"))
+            .ok_or("missing virtual instance list")?;
+        assert_eq!(list.list.map(|metrics| metrics.row_count), Some(24));
+        assert!(!list.children.is_empty() && list.children.len() < 24);
+    }
+    assert_eq!(app.get_first(), 0);
+    assert_eq!(dynamic.get("first")?, Value::Int(0));
+    let center = |x, y| Point { x, y };
+    aot.click(center(75.0, 264.0));
+    interpreted.click(center(75.0, 264.0));
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut interpreter_gpu)?);
+    assert_eq!(app.get_first(), 6);
+    assert_eq!(dynamic.get("first")?, Value::Int(6));
+    aot.click(center(376.0, 30.0));
+    interpreted.click(center(376.0, 30.0));
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut interpreter_gpu)?);
+    assert_eq!(app.get_selected(), 6);
+    assert_eq!(dynamic.get("selected")?, Value::Int(6));
+
+    aot.click(center(195.0, 264.0));
+    interpreted.click(center(195.0, 264.0));
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut interpreter_gpu)?);
+    assert_eq!(app.get_counted(), 24);
+    assert_eq!(dynamic.get("counted")?, Value::Int(24));
+    app.set_start(96);
+    dynamic.set("start", Value::Int(96))?;
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut interpreter_gpu)?);
+    assert!(app.get_empty());
+    assert_eq!(app.get_first(), -1);
+    assert_eq!(dynamic.get("empty")?, Value::Bool(true));
+    assert_eq!(dynamic.get("first")?, Value::Int(-1));
+    Ok(())
+}
+
+#[test]
+fn instance_table_orientation_and_scale_preserve_reflections_and_reject_shear() -> TestResult {
+    use xrack_runtime::{InstanceTable3D, Quaternion3D, Vector3D};
+
+    // A packed table stores three affine rows, linear RGBA, and four custom fields.
+    let sample = |shear: f32| -> TestResult<_> {
+        let floats = [
+            -2.0, shear, 0.0, 1.0, 0.0, 3.0, 0.0, 2.0, 0.0, 0.0, 4.0, 3.0, 1.0, 1.0, 1.0, 1.0, 0.0,
+            0.0, 0.0, 0.0,
+        ];
+        let bytes: Vec<_> = floats.into_iter().flat_map(f32::to_le_bytes).collect();
+        Ok(InstanceTable3D::from_packed(&bytes)
+            .ok_or("invalid packed table")?
+            .instance(0))
+    };
+    let mirrored = sample(0.0)?;
+    assert!(mirrored.decomposable());
+    assert_eq!(mirrored.orientation(), Quaternion3D::IDENTITY);
+    assert_eq!(mirrored.scale(), Vector3D::new(-2.0, 3.0, 4.0));
+
+    let sheared = sample(0.5)?;
+    assert!(sheared.valid);
+    assert!(!sheared.decomposable());
+    assert_eq!(sheared.axis_y, Vector3D::new(0.5, 3.0, 0.0));
+    assert_eq!(sheared.orientation(), Quaternion3D::IDENTITY);
+    assert_eq!(sheared.scale(), Vector3D::default());
+    Ok(())
+}
+
+#[test]
 fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> TestResult {
     use instance_repeater_ui::InstanceRepeaterDemo;
     use std::sync::Arc;
@@ -46129,13 +48477,22 @@ fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> Tes
         }
         near(model.instance([0, -1, -1]).axis_x.x, -0.9);
         near(model.instance([2, -1, -1]).axis_x.x, -0.9);
-        near(
+        assert!(
             model
                 .map_position("marker", "", Point3D::default())
-                .ok_or("missing nested frame")?
-                .x,
-            -1.95,
+                .is_none()
         );
+        for (row, x) in [(1, -1.95), (3, 0.45)] {
+            let marker = model.node_reference(row);
+            assert!(!marker.is_empty());
+            near(
+                model
+                    .map_position(&marker, "", Point3D::default())
+                    .ok_or("missing scoped nested frame")?
+                    .x,
+                x,
+            );
+        }
         let hit = ray_hit_model(
             model,
             Point3D::new(0.45, 0.0, 4.0),
@@ -46193,6 +48550,81 @@ fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> Tes
     assert_eq!(interpreted.get("station-count")?, Value::Int(0));
     assert_eq!(app.get_removals(), 4);
     assert_eq!(interpreted.get("removals")?, Value::Int(4));
+    Ok(())
+}
+
+#[test]
+fn capture_subpasses_select_material_snapshots_across_backends() -> TestResult {
+    use capture_subpasses_ui::CaptureMaterialModes;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_subpasses.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("CaptureMaterialModes")?;
+    let native = CaptureMaterialModes::new();
+    let weak = native.as_weak();
+    let mut native_scene = PreviewScene::new(Box::new(native));
+    let mut dynamic_scene = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing capture material modes demo")?;
+
+    let mut frame = || -> TestResult<_> {
+        let image = native_scene.render(&mut gpu)?;
+        assert_eq!(image, dynamic_scene.render(&mut other)?);
+        let image = xrack_assets::decode_png(image)?;
+        let samples = [40, 120, 200, 280].map(|x| {
+            let offset = (60 * image.size[0] as usize + x) * 4;
+            let rgba = &image.rgba[offset..offset + 4];
+            assert_eq!(rgba[3], 255);
+            // A strong dominant channel distinguishes the original and both overrides.
+            rgba[..3].iter().position(|channel| *channel > 175)
+        });
+        let stats = gpu.scene_draw_stats();
+        assert_eq!(
+            stats.scene_capture_subpasses,
+            other.scene_draw_stats().scene_capture_subpasses
+        );
+        Ok((samples, stats))
+    };
+    let (initial, stats) = frame()?;
+    assert_eq!(initial, [Some(0), Some(1), Some(2), Some(0)]);
+    assert_eq!(stats.scene_capture_passes, 1);
+    assert_eq!(stats.scene_capture_subpasses, 3);
+    let (stable, reused) = frame()?;
+    assert_eq!(stable, initial);
+    assert_eq!(reused.scene_capture_passes, stats.scene_capture_passes);
+    assert_eq!(
+        reused.scene_capture_subpasses,
+        stats.scene_capture_subpasses
+    );
+
+    app.set_use_original(false);
+    dynamic.set("use-original", Value::Bool(false))?;
+    app.set_use_override(false);
+    dynamic.set("use-override", Value::Bool(false))?;
+    let (changed, after) = frame()?;
+    assert_eq!(changed, [Some(0), Some(0), Some(1), Some(0)]);
+    assert_eq!(after.scene_capture_passes, stats.scene_capture_passes + 1);
+    assert_eq!(
+        after.scene_capture_bytes_allocated,
+        stats.scene_capture_bytes_allocated
+    );
+    assert_eq!(
+        after.mesh_vertex_bytes_uploaded,
+        stats.mesh_vertex_bytes_uploaded
+    );
     Ok(())
 }
 
@@ -46447,6 +48879,86 @@ fn named_capture_loads_selected_attachments_across_frames() -> TestResult {
     app.set_attachment_reset_revision(2);
     interpreted.set("attachment-reset-revision", Value::Int(2))?;
     assert_eq!(frame()?.0, [background; 3], "reset clears retained stencil");
+    Ok(())
+}
+
+#[test]
+fn named_attachment_blends_ignore_physical_slot_order_in_both_backends() -> TestResult {
+    use capture_attachment_blends_ui::CaptureNamedBlendDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_attachment_blends.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureNamedBlendDemo")?;
+    let native = CaptureNamedBlendDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing named blend demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let offset = (image.size[0] as usize * 60 + 104) * 4;
+        let pixel: [u8; 4] = image.rgba[offset..offset + 4].try_into()?;
+        let counts = |renderer: &Renderer| {
+            let stats = renderer.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.scene_capture_bytes_allocated,
+                stats.scene_capture_mrt_passes,
+            ]
+        };
+        let work = counts(&gpu);
+        assert_eq!(work, counts(&other));
+        Ok((pixel, work))
+    };
+    let (replacement, _) = frame()?;
+    assert_eq!(replacement, [32, 128, 0, 255]);
+
+    app.set_mix(true);
+    dynamic.set("mix", true.into())?;
+    let (mixed, _) = frame()?;
+    assert!((131..=133).contains(&mixed[0]), "{mixed:?}");
+    assert_eq!(mixed[1..], [0, 0, 255]);
+
+    app.set_swapped(true);
+    dynamic.set("swapped", true.into())?;
+    let (swapped, work) = frame()?;
+    assert_eq!(swapped, mixed);
+    assert_eq!(frame()?, (swapped, work));
+
+    app.set_staged(true);
+    dynamic.set("staged", true.into())?;
+    let (staged, _) = frame()?;
+    assert_eq!(staged, [mixed[0], 64, 0, 255]);
+    app.set_swapped(false);
+    dynamic.set("swapped", false.into())?;
+    let (reordered, mrt) = frame()?;
+    assert_eq!(reordered, staged);
+    assert!(mrt[2] > work[2]);
+
+    app.set_combine(false);
+    dynamic.set("combine", false.into())?;
+    let (separate, split) = frame()?;
+    assert_eq!(separate, staged);
+    assert_eq!(split[2], mrt[2]);
+    assert_eq!(split[0] - mrt[0], 2);
+    app.set_mix(false);
+    dynamic.set("mix", false.into())?;
+    assert_eq!(frame()?.0, replacement);
     Ok(())
 }
 

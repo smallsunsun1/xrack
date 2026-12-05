@@ -14318,6 +14318,7 @@ fn scene_light_settings_are_typed_in_source_and_mlir() {
     let raw = lower(source, "scene-light-settings.xr");
     for (field, ty) in [
         ("scope", "string"),
+        ("ambient-color", "color"),
         ("shadow-map-far", "float"),
         ("shadow-map-size", "int"),
         ("shadow-map-precision", "string"),
@@ -14391,6 +14392,7 @@ fn viewport_flags_are_typed_and_only_affect_paint() {
         export component App inherits Window {
             in-out property <bool> inspect: true;
             SceneView3D {
+                depth-test <- root.inspect;
                 depth-prepass <- root.inspect;
                 debug-wireframe <- root.inspect;
                 shadow-debug-cascades <- root.inspect;
@@ -14403,6 +14405,7 @@ fn viewport_flags_are_typed_and_only_affect_paint() {
         .expect("verify shadow debug flags")
         .to_mlir();
     for name in [
+        "depth-test",
         "depth-prepass",
         "debug-wireframe",
         "shadow-debug-cascades",
@@ -14965,18 +14968,34 @@ fn repeater_3d_requires_a_public_typed_component_scene() {
 }
 
 #[test]
-fn only_scene_repeaters_accept_instance_tables() {
-    let invalid = r#"
+fn instance_tables_support_read_only_models_and_both_repeater_types() {
+    let source = r#"
         export component App inherits Window {
-            property <instancetable3d> table;
-            for entry in root.table: Rectangle {}
+            in-out property <instancetable3d> table;
+            out property <int> count <- Model.count(root.table);
+            out property <bool> empty <- Model.is-empty(root.table);
+            out property <instance3d> first <- Model.at(root.table, 0, Scene3D.table-instance(root.table, -1));
+            out property <int> traversed: 0;
+            callback inspect-table();
+            inspect-table => { for row[index] in root.table { root.traversed = index + (row.decomposable ? 1 : 0); } }
+            ListView {
+                row-height: 24px;
+                for entry in root.table: Text { text <- entry.instance-index + " · " + entry.orientation.w; }
+            }
         }
     "#;
-    let diagnostic = compile(invalid, "instance_repeater.xr")
+    let compiled = compile(source, "instance_model.xr");
+    assert!(compiled.is_ok(), "{:?}", compiled.err());
+
+    let invalid = source.replace(
+        "for row[index] in root.table { root.traversed = index + (row.decomposable ? 1 : 0); }",
+        "Model.clear(root.table);",
+    );
+    let diagnostic = compile(&invalid, "instance_model.xr")
         .err()
-        .expect("instance tables are spatial models");
+        .expect("immutable instance tables reject model edits");
     assert!(
-        diagnostic.contains("instance tables may only be repeated by Repeater3D"),
+        diagnostic.contains("model edit requires an int, string, or record list"),
         "{diagnostic}"
     );
 }

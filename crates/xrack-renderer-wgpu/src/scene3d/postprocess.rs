@@ -5,7 +5,10 @@ use std::{
 };
 
 use crate::{GpuPaintContext, transient_textures::create_render_texture};
-use xrack_runtime::{Color, Node, SceneToneMap, Value, scene3d::linear_color};
+use xrack_runtime::{
+    Color, Node, SceneToneMap, Value,
+    scene3d::{SceneCamera, linear_color},
+};
 
 use super::{
     Attachment, COLOR_FORMAT, HDR_FORMAT, append_floats, attachment_view,
@@ -278,6 +281,7 @@ impl PostProcess {
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
         source: &wgpu::TextureView,
+        camera: SceneCamera,
         chain: &xrack_runtime::scene_effect::Chain,
         owner: Owner<'_>,
         inputs: (
@@ -293,7 +297,7 @@ impl PostProcess {
         let (result, work) = self.effects.render(
             ctx,
             source,
-            (None, None),
+            (None, None, Some(camera)),
             &EffectList::from_chain(chain),
             Some(owner),
             inputs,
@@ -370,7 +374,11 @@ impl PostProcess {
             Option<&CaptureViews>,
         ),
         (source, raster_size): (&wgpu::TextureView, Option<[u32; 2]>),
-        (depth, surface): (Option<&FocusDepth>, Option<&EffectSurface>),
+        (depth, surface, camera): (
+            Option<&FocusDepth>,
+            Option<&EffectSurface>,
+            Option<SceneCamera>,
+        ),
         (settings, sample, motion, owner, retain_display): (
             &PostSettings<'_>,
             Option<&AaSample>,
@@ -458,7 +466,7 @@ impl PostProcess {
         let (effect_output, effect_stats) = self.effects.render(
             ctx,
             source,
-            (depth, surface),
+            (depth, surface, camera),
             &settings.effects,
             owner,
             (queue, items, captures),

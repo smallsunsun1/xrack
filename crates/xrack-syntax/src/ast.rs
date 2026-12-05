@@ -271,6 +271,7 @@ pub enum Type {
     TextureData3D,
     MeshAsset3D,
     MeshNode3D,
+    MeshMaterial3D,
     Bounds3D,
     WalkResult3D,
     PhysicsWorld3D,
@@ -347,12 +348,18 @@ pub enum Type {
 }
 
 impl Type {
-    pub fn repeat_item(&self, scene_repeater: bool) -> Option<Self> {
+    pub fn repeat_item(&self) -> Option<Self> {
         match self {
             Self::Int => Some(Self::Int),
-            Self::InstanceTable3D if scene_repeater => Some(Self::Instance3D),
-            model => model.list_item(),
+            model => model.readable_model_item(),
         }
+    }
+
+    pub fn readable_model_item(&self) -> Option<Self> {
+        if *self == Self::InstanceTable3D {
+            return Some(Self::Instance3D);
+        }
+        self.list_item()
     }
 
     pub fn input_field(&self, field: &str) -> Option<Self> {
@@ -380,6 +387,7 @@ impl Type {
             | Self::TextureData3D
             | Self::MeshAsset3D
             | Self::MeshNode3D
+            | Self::MeshMaterial3D
             | Self::Bounds3D
             | Self::WalkResult3D
             | Self::Vector2D
@@ -433,6 +441,7 @@ impl Type {
             Self::TextureData3D => "texturedata3d",
             Self::MeshAsset3D => "meshasset3d",
             Self::MeshNode3D => "meshnode3d",
+            Self::MeshMaterial3D => "meshmaterial3d",
             Self::Bounds3D => "bounds3d",
             Self::WalkResult3D => "walkresult3d",
             Self::PhysicsWorld3D => "physicsworld3d",
@@ -541,6 +550,7 @@ impl Type {
             "texturedata3d" | "TextureData3D" => Self::TextureData3D,
             "meshasset3d" | "MeshAsset3D" => Self::MeshAsset3D,
             "meshnode3d" | "MeshNode3D" => Self::MeshNode3D,
+            "meshmaterial3d" | "MeshMaterial3D" => Self::MeshMaterial3D,
             "bounds3d" | "Bounds3D" => Self::Bounds3D,
             "walkresult3d" | "WalkResult3D" => Self::WalkResult3D,
             "physicsworld3d" | "PhysicsWorld3D" => Self::PhysicsWorld3D,

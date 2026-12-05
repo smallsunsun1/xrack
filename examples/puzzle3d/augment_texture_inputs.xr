@@ -14,6 +14,16 @@ struct AugmentTextureCapture {
 struct AugmentTextureRead { capture: string, attachment: string, enabled: bool }
 struct AugmentTextureEffect { shader: string, buffers: [AugmentTextureRead] }
 
+struct AugmentTextureStage {
+    layers: int, renderables: string, material-mode: string,
+    augment-shader: string, augment-parameters: vector3d, augment-textures: [AugmentTextureInput],
+}
+struct AugmentTextureStack {
+    name: string, renderables: string, background: color,
+    combine-attachments: bool, subpasses: [AugmentTextureStage],
+}
+struct AugmentNeutralMaterial { unlit: bool, base-color: color }
+
 export component AugmentTextureInputsDemo inherits Window {
     title <- "XRack · 捕获扩展纹理";
     width <- 300px; height <- 151px; background <- #000;
@@ -90,5 +100,83 @@ export component AugmentTextureInputsDemo inherits Window {
     cycle := CheckBox {
         x <- 225px; y <- 112px; width <- 69px; height <- 29px;
         text <- "循环"; checked <-> root.cycle;
+    }
+}
+
+export component CaptureSubpassAugmentDemo inherits Window {
+    title: "XRack · Independent capture augmentation";
+    width: 300px; height: 151px; background: #161923;
+    in-out property <bool> read-data: false;
+    in-out property <bool> use-first: true;
+    in-out property <bool> dim-red: false;
+    in-out property <bool> dim-blue: false;
+    property <meshmaterial3d> neutral <- Scene3D.material(AugmentNeutralMaterial {
+        unlit: true, base-color: #444,
+    });
+    property <AugmentTextureInput> empty: AugmentTextureInput {
+        capture: "", attachment: "color", item: "", texture: "", filter: "nearest",
+    };
+
+    Rectangle {
+        width: 32px; height: 32px; texture-source: "subpass-swatch"; texture-only: true;
+        background: #0f0;
+    }
+    SceneView3D {
+        x: 8px; y: 8px; width: 284px; height: 96px;
+        camera: "eye"; scene-tone-map: none; cache-rendering: true;
+        render-overrides: "disable-internal-passes"; scene-color-capture: "stack";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2; }
+        Model3D {
+            mesh: "primitive:box"; layers: 1; position: Point3D.new(0.8, 0, 0);
+            scale: Vector3D.new(0.86, 1.1, 0.5); material <- root.neutral;
+        }
+        Model3D {
+            mesh: "primitive:box"; layers: 2; position: Point3D.new(2.1, 0, 0);
+            scale: Vector3D.new(0.86, 1.1, 0.5); material <- root.neutral;
+        }
+        scene-captures <- [
+            AugmentTextureStack { name: "red-feed", renderables: "none", combine-attachments: false,
+                background: root.dim-red ? #800000 : #f00, subpasses: [] },
+            AugmentTextureStack { name: "blue-feed", renderables: "none", combine-attachments: false,
+                background: #00f, subpasses: [] },
+            AugmentTextureStack { name: "stack", renderables: "none", combine-attachments: true,
+                background: #161923, subpasses: [
+                    AugmentTextureStage { layers: 1, renderables: "opaque",
+                        material-mode: root.use-first ? "augment" : "original",
+                        augment-shader: @material-shader-url("effects/augment_inputs.wgsl"),
+                        augment-parameters: Vector3D.new(0, 0, 0),
+                        augment-textures: [
+                            AugmentTextureInput { capture: "red-feed", ..root.empty },
+                            AugmentTextureInput { item: "subpass-swatch", ..root.empty },
+                        ],
+                    },
+                    AugmentTextureStage { layers: 2, renderables: "opaque", material-mode: "augment",
+                        augment-shader: @material-shader-url("effects/augment_subpass.wgsl"),
+                        augment-parameters: Vector3D.new(root.dim-blue ? 0.25 : 1, 0, 0),
+                        augment-textures: [AugmentTextureInput { capture: "blue-feed", ..root.empty }],
+                    },
+                ],
+            },
+        ];
+        scene-effects <- [AugmentTextureEffect {
+            shader: @shader-url("effects/augment_display.wgsl"),
+            buffers: [AugmentTextureRead { capture: "stack", attachment: "material-data", enabled: root.read-data }],
+        }];
+    }
+    data-toggle := Button {
+        x: 8px; y: 112px; width: 68px; height: 29px;
+        text: "Data"; clicked => { root.read-data = !root.read-data; }
+    }
+    first-toggle := Button {
+        x: 80px; y: 112px; width: 68px; height: 29px;
+        text: "First mode"; clicked => { root.use-first = !root.use-first; }
+    }
+    feed-toggle := Button {
+        x: 152px; y: 112px; width: 68px; height: 29px;
+        text: "Red input"; clicked => { root.dim-red = !root.dim-red; }
+    }
+    param-toggle := Button {
+        x: 224px; y: 112px; width: 68px; height: 29px;
+        text: "Blue gain"; clicked => { root.dim-blue = !root.dim-blue; }
     }
 }

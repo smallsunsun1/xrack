@@ -14,6 +14,7 @@ pub const MAX_SCENE_LIGHTS: usize = 16;
 pub struct SceneLight {
     pub source: SceneLightSource,
     pub radiance: [f32; 3],
+    pub ambient: [f32; 3],
     pub casts_shadow: bool,
     pub shadow: ShadowSampling,
     pub shadow_projection: ShadowProjectionSettings,
@@ -105,10 +106,18 @@ pub enum ShadowRadius {
     World(f32),
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ShadowSamplePattern {
+    #[default]
+    Fixed,
+    BlueNoise,
+}
+
 /// Receiver-side settings. Shadow map projection and depth caching are independent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowSampling {
     pub filter: ShadowFilter,
+    pub pattern: ShadowSamplePattern,
     pub strength: f32,
     pub radius: ShadowRadius,
     pub bias: Option<f32>,
@@ -118,6 +127,7 @@ impl Default for ShadowSampling {
     fn default() -> Self {
         Self {
             filter: ShadowFilter::Bilinear,
+            pattern: ShadowSamplePattern::Fixed,
             strength: Self::DEFAULT_STRENGTH as f32,
             radius: ShadowRadius::Texels(Self::DEFAULT_RADIUS as f32),
             bias: None,
@@ -131,6 +141,7 @@ impl ShadowSampling {
 
     fn prepare(
         filter: &str,
+        pattern: &str,
         strength: f64,
         radius: f64,
         world_radius: Option<f64>,
@@ -148,6 +159,10 @@ impl ShadowSampling {
                 "pcf32" => ShadowFilter::Pcf32,
                 "pcf64" => ShadowFilter::Pcf64,
                 _ => default.filter,
+            },
+            pattern: match pattern {
+                "blue-noise" => ShadowSamplePattern::BlueNoise,
+                _ => default.pattern,
             },
             strength: bounded(strength, 1.0).unwrap_or(default.strength),
             radius: world_radius
@@ -308,11 +323,13 @@ pub struct SceneLightDefinition<'a> {
     pub elevation: f64,
     pub intensity: f64,
     pub color: Color,
+    pub ambient_color: Color,
     pub range: f64,
     pub inner_angle: f64,
     pub outer_angle: f64,
     pub casts_shadow: bool,
     pub shadow_filter: &'a str,
+    pub shadow_sampling: &'a str,
     pub shadow_strength: f64,
     pub shadow_radius: f64,
     pub shadow_world_radius: Option<f64>,
@@ -325,11 +342,12 @@ pub struct SceneLightDefinition<'a> {
 impl SceneLightDefinition<'_> {
     pub fn prepare(self) -> Option<SceneLight> {
         let intensity = self.intensity as f32;
-        if !intensity.is_finite() || intensity <= 0.0 {
+        if !intensity.is_finite() || intensity < 0.0 {
             return None;
         }
         let radiance = linear_color(self.color).map(|channel| channel * intensity);
-        if radiance == [0.0; 3] {
+        let ambient = linear_color(self.ambient_color);
+        if radiance == [0.0; 3] && ambient == [0.0; 3] {
             return None;
         }
         let orientation = || {
@@ -389,9 +407,11 @@ impl SceneLightDefinition<'_> {
         Some(SceneLight {
             source,
             radiance,
-            casts_shadow: self.casts_shadow,
+            ambient,
+            casts_shadow: self.casts_shadow && radiance != [0.0; 3],
             shadow: ShadowSampling::prepare(
                 self.shadow_filter,
+                self.shadow_sampling,
                 self.shadow_strength,
                 self.shadow_radius,
                 self.shadow_world_radius,
@@ -492,6 +512,7 @@ impl SceneLight {
     pub(crate) fn is_valid(self) -> bool {
         self.radiance
             .into_iter()
+            .chain(self.ambient)
             .all(|value| value.is_finite() && value >= 0.0)
             && match self.source {
                 SceneLightSource::Directional { toward_light } => {
@@ -665,11 +686,16 @@ pub fn record_lights(list: &RecordList) -> Arc<SceneLightModel> {
             elevation: number("elevation")?,
             intensity: number("intensity")?,
             color: *color,
+            ambient_color: match row.field("ambient-color") {
+                Some(Value::Color(color)) => *color,
+                _ => Color(0x000000ff),
+            },
             range: number("range")?,
             inner_angle: number("inner-angle")?,
             outer_angle: number("outer-angle")?,
             casts_shadow: row.field("casts-shadow") != Some(&Value::Bool(false)),
             shadow_filter: text("shadow-filter"),
+            shadow_sampling: text("shadow-sampling"),
             shadow_strength: number("shadow-strength").unwrap_or(ShadowSampling::DEFAULT_STRENGTH),
             shadow_radius: number("shadow-radius").unwrap_or(ShadowSampling::DEFAULT_RADIUS),
             shadow_world_radius: number("shadow-world-radius"),
@@ -1203,6 +1229,7 @@ pub fn viewport_lighting_for_geometry(
             toward_light: fallback_direction,
         },
         radiance: [2.4; 3],
+        ambient: [0.0; 3],
         casts_shadow: true,
         shadow: ShadowSampling::default(),
         shadow_projection: ShadowProjectionSettings::default(),

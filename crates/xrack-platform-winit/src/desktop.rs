@@ -649,21 +649,13 @@ impl DesktopWindow {
 impl DesktopWindow {
     /// Queue a native webpage mount at a named XRack layout element.
     pub fn attach_web_view(&self, options: crate::WebViewOptions) -> Result<crate::WebView, String> {
-        #[cfg(target_os = "macos")]
-        {
-            let events = self
-                .desktop
-                .0
-                .upgrade()
-                .ok_or("the XRack desktop is closed")?
-                .events(self.key);
-            crate::web_view::attach(events, options)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = options;
-            Err(crate::web_view::unavailable())
-        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        crate::web_view::attach(events, options)
     }
 
     /// Queue a close request for the window's close handler.

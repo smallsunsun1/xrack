@@ -2,7 +2,7 @@ use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use xrack_runtime::{
-    scene_effect::CaptureRenderables,
+    scene_effect::{CaptureRenderables, CaptureShaderConstants},
     scene3d::{MeshCullMode, MeshDepthCoverage, MeshDepthDraw, MeshTopology},
 };
 
@@ -179,6 +179,7 @@ impl DepthPipelines {
             bool,
             DepthPass,
         ),
+        shader_constants: &CaptureShaderConstants,
     ) -> u64 {
         mesh.bind_geometry(pass);
         let mode = deformation.map_or(Deformation::Rigid, |binding| binding.mode);
@@ -282,7 +283,7 @@ impl DepthPipelines {
                 program: program.map(|source| Arc::as_ptr(source) as *const () as usize),
             };
             if *active != Some(key) {
-                pass.set_pipeline(self.get(device, variant, program));
+                pass.set_pipeline(self.get(device, variant, program, shader_constants));
                 *active = Some(key);
             }
             mesh.bind_deformation(pass, deformation, part.surface.wide_lines);
@@ -298,6 +299,7 @@ impl DepthPipelines {
         device: &wgpu::Device,
         variant: DepthVariant,
         program: Option<&Arc<str>>,
+        shader_constants: &CaptureShaderConstants,
     ) -> &wgpu::RenderPipeline {
         let DepthVariant {
             wide_points,
@@ -326,92 +328,121 @@ impl DepthPipelines {
         } else {
             &mut self.pipelines
         };
-        pipelines.get(device, program, variant, |module| {
-            let skinned_buffers = [
-                GEOMETRY_LAYOUTS[0].clone(),
-                GEOMETRY_LAYOUTS[1].clone(),
-                None,
-                SKIN_LAYOUT.filter(|_| mode.skin()),
-                INSTANCE_DATA_LAYOUT,
-            ];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("XRack 3D depth-only mesh pipeline"),
-                layout: Some(&self.layouts[mode.pipeline_index(wide_lines)]),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(match (fragment, mode, particle) {
-                        (false, _, true) => "vertex_particle_opaque",
-                        (true, _, true) => "vertex_particle_mask",
-                        (false, Deformation::Rigid, false) => "vertex_opaque",
-                        (true, Deformation::Rigid, false) => "vertex_mask",
-                        (false, Deformation::Skin, false) => "vertex_skin_opaque",
-                        (true, Deformation::Skin, false) => "vertex_skin_mask",
-                        (false, Deformation::Morph, false) => "vertex_morph_opaque",
-                        (true, Deformation::Morph, false) => "vertex_morph_mask",
-                        (false, Deformation::SkinMorph, false) => "vertex_skin_morph_opaque",
-                        (true, Deformation::SkinMorph, false) => "vertex_skin_morph_mask",
-                    }),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("WIDE_POINTS", f64::from(wide_points))],
-                        ..Default::default()
-                    },
-                    buffers: &skinned_buffers,
-                },
-                fragment: fragment.then_some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fragment_mask"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[
-                            ("DEPTH_TEST_MATERIAL", f64::from(mask)),
-                            ("DEPTH_LOD_FADE", f64::from(lod_fade)),
-                            (
-                                "DEPTH_ALPHA",
-                                match coverage {
-                                    MeshDepthCoverage::Opaque | MeshDepthCoverage::Mask => 0.0,
-                                    MeshDepthCoverage::NonzeroAlpha => 1.0,
-                                    MeshDepthCoverage::OpaqueAlpha => 2.0,
-                                },
-                            ),
-                        ],
-                        ..Default::default()
-                    },
-                    targets: &[],
-                }),
-                primitive: mesh_primitive(
-                    topology,
-                    wide_points || wide_lines,
-                    Default::default(),
-                    reverse_winding,
-                    cull,
-                ),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: self.format,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(orient_depth_compare(
-                        wgpu::CompareFunction::Less,
-                        reverse_depth,
-                    )),
-                    stencil: Default::default(),
-                    // Seed depth just behind the surface, so the color pass can
-                    // keep its strict comparison and still decide equal-depth ties.
-                    bias: if !wide_points && !wide_lines && topology != MeshTopology::Triangles {
-                        Default::default()
-                    } else if conservative {
-                        wgpu::DepthBiasState {
-                            constant: if reverse_depth { -2 } else { 2 },
+        pipelines.get_with_constants(
+            device,
+            program,
+            shader_constants,
+            variant,
+            |module, values| {
+                let skinned_buffers = [
+                    GEOMETRY_LAYOUTS[0].clone(),
+                    GEOMETRY_LAYOUTS[1].clone(),
+                    None,
+                    SKIN_LAYOUT.filter(|_| mode.skin()),
+                    INSTANCE_DATA_LAYOUT,
+                ];
+                let vertex = [("WIDE_POINTS", f64::from(wide_points))];
+                let fragment_options = [
+                    ("DEPTH_TEST_MATERIAL", f64::from(mask)),
+                    ("DEPTH_LOD_FADE", f64::from(lod_fade)),
+                    (
+                        "DEPTH_ALPHA",
+                        match coverage {
+                            MeshDepthCoverage::Opaque | MeshDepthCoverage::Mask => 0.0,
+                            MeshDepthCoverage::NonzeroAlpha => 1.0,
+                            MeshDepthCoverage::OpaqueAlpha => 2.0,
+                        },
+                    ),
+                ];
+                let specialized_vertex;
+                let vertex_constants = if values.is_empty() {
+                    &vertex[..]
+                } else {
+                    specialized_vertex = vertex
+                        .into_iter()
+                        .chain(values.entries())
+                        .collect::<Vec<_>>();
+                    &specialized_vertex
+                };
+                let specialized_fragment;
+                let fragment_constants = if !fragment || values.is_empty() {
+                    &fragment_options[..]
+                } else {
+                    specialized_fragment = fragment_options
+                        .into_iter()
+                        .chain(values.entries())
+                        .collect::<Vec<_>>();
+                    &specialized_fragment
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("XRack 3D depth-only mesh pipeline"),
+                    layout: Some(&self.layouts[mode.pipeline_index(wide_lines)]),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some(match (fragment, mode, particle) {
+                            (false, _, true) => "vertex_particle_opaque",
+                            (true, _, true) => "vertex_particle_mask",
+                            (false, Deformation::Rigid, false) => "vertex_opaque",
+                            (true, Deformation::Rigid, false) => "vertex_mask",
+                            (false, Deformation::Skin, false) => "vertex_skin_opaque",
+                            (true, Deformation::Skin, false) => "vertex_skin_mask",
+                            (false, Deformation::Morph, false) => "vertex_morph_opaque",
+                            (true, Deformation::Morph, false) => "vertex_morph_mask",
+                            (false, Deformation::SkinMorph, false) => "vertex_skin_morph_opaque",
+                            (true, Deformation::SkinMorph, false) => "vertex_skin_morph_mask",
+                        }),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: vertex_constants,
                             ..Default::default()
-                        }
-                    } else {
-                        self.bias
+                        },
+                        buffers: &skinned_buffers,
                     },
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: sample_count.get(),
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            })
-        })
+                    fragment: fragment.then_some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fragment_mask"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: fragment_constants,
+                            ..Default::default()
+                        },
+                        targets: &[],
+                    }),
+                    primitive: mesh_primitive(
+                        topology,
+                        wide_points || wide_lines,
+                        Default::default(),
+                        reverse_winding,
+                        cull,
+                    ),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: self.format,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(orient_depth_compare(
+                            wgpu::CompareFunction::Less,
+                            reverse_depth,
+                        )),
+                        stencil: Default::default(),
+                        // Seed depth just behind the surface, so the color pass can
+                        // keep its strict comparison and still decide equal-depth ties.
+                        bias: if !wide_points && !wide_lines && topology != MeshTopology::Triangles
+                        {
+                            Default::default()
+                        } else if conservative {
+                            wgpu::DepthBiasState {
+                                constant: if reverse_depth { -2 } else { 2 },
+                                ..Default::default()
+                            }
+                        } else {
+                            self.bias
+                        },
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: sample_count.get(),
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+            },
+        )
     }
 }

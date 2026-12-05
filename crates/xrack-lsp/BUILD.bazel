@@ -11,6 +11,7 @@ rust_binary(
         "src/completion/symbols.rs",
         "src/completion/workspace_index.rs",
         "src/editor_tokens.rs",
+        "src/effect_diagnostics.rs",
         "src/formatting.rs",
         "src/main.rs",
         "src/protocol.rs",
@@ -20,6 +21,7 @@ rust_binary(
     edition = "2024",
     visibility = ["//tools:__pkg__"],
     deps = [
+        "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-ir:xrack_ir",
         "//crates/xrack-parser:xrack_parser",
         "@crates//:serde",

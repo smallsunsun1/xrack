@@ -1,0 +1,231 @@
+struct ImportedOptics { enabled: bool, slot: string, source-material: meshmaterial3d }
+struct FrostedOptics { enabled: bool, slot: string, roughness: float }
+struct OpticalOverrides { imported: ImportedOptics, frosted: FrostedOptics }
+
+struct MaterialPropertyEdits { enabled: bool, roughness: float, transmission: float, clearcoat: float }
+struct AuthoredFinish { base-color: color, base-color-map: string, roughness: float, metalness: float }
+struct MaterialPreviewSlots { slot-0: meshmaterial3d }
+struct MaterialPreviewRow {
+    id: string, mesh: string, material: meshmaterial3d,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+    camera-kind: string, camera-height: float,
+}
+
+component MaterialPreviewPane inherits Rectangle {
+    in property <string> surface-key;
+    in property <meshmaterial3d> direct;
+    in property <MaterialPreviewSlots> slots;
+    width: 214px; height: 210px;
+
+    SceneView3D {
+        width: 214px; height: 210px;
+        camera: "eye"; ambient-intensity: 0.35;
+        scene-background: #101928; scene-tone-map: none; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 9); orthographic-height: 4.5; }
+        Model3D {
+            mesh: @mesh-url("models/dispersion-stripes.gltf");
+            position: Point3D.new(0, 0, -4); scale: Vector3D.new(5.1, 2.3, 1);
+        }
+        Model3D { mesh <- root.surface-key; material <- root.direct; material-slots <- root.slots; }
+    }
+}
+
+export component MaterialPropertiesEditor inherits Window {
+    width: 690px; height: 354px; resizable: false;
+    title: "XRack · 材质参数快照";
+    background: #19263b;
+
+    in-out property <bool> apply-edits: true;
+    in-out property <bool> use-authored: false;
+    in-out property <float> roughness: 0.125;
+    in-out property <float> transmission: 0.875;
+    in-out property <float> clearcoat: 0.625;
+    property <string> surface-key <- @mesh-url("models/optical-material-transfer.gltf");
+    out property <meshmaterial3d> original <- Scene3D.mesh-material(root.surface-key, "Optical glass");
+    out property <meshmaterial3d> authored <- Scene3D.material(AuthoredFinish {
+        base-color: #e78a50, base-color-map: @texture-url("models/texture-catalog-stripes.png"),
+        roughness: 0.4, metalness: 0.2,
+    });
+    out property <meshmaterial3d> edited <- Scene3D.with-material(root.original, MaterialPropertyEdits {
+        enabled: root.apply-edits, roughness: root.roughness, transmission: root.transmission, clearcoat: root.clearcoat,
+    });
+    property <meshmaterial3d> chosen <- root.use-authored ? root.authored : root.edited;
+    property <meshmaterial3d> empty;
+    property <MaterialPreviewRow> defaults: MaterialPreviewRow {
+        id: "", mesh: "", material: root.empty, x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, camera-kind: "", camera-height: 4.5,
+        yaw: 0, pitch: 0, roll: 0, color: #fff,
+    };
+    property <scenemodel3d> prepared <- Scene3D.prepare([
+        MaterialPreviewRow { id: "eye", z: 9, camera-kind: "orthographic", ..root.defaults },
+        MaterialPreviewRow {
+            id: "background", mesh: @mesh-url("models/dispersion-stripes.gltf"),
+            z: -4, scale-x: 5.1, scale-y: 2.3, ..root.defaults,
+        },
+        MaterialPreviewRow { id: "surface", mesh: root.surface-key, material: root.chosen, ..root.defaults },
+    ]);
+
+    MaterialPreviewPane { x: 12px; y: 12px; surface-key <- root.surface-key; direct <- root.original; }
+    MaterialPreviewPane {
+        x: 238px; y: 12px; surface-key <- root.surface-key;
+        slots <- MaterialPreviewSlots { slot-0: root.chosen };
+    }
+    SceneView3D {
+        x: 464px; y: 12px; width: 214px; height: 210px;
+        model <- root.prepared; camera: "eye"; ambient-intensity: 0.35;
+        scene-background: #101928; scene-tone-map: none; cache-rendering: true;
+    }
+    Label { x: 16px; y: 224px; width: 210px; text: "导入材质"; }
+    Label { x: 242px; y: 224px; width: 210px; text: "材质槽"; }
+    Label { x: 468px; y: 224px; width: 210px; text: "场景模型"; }
+    Label { x: 16px; y: 255px; width: 198px; text: "粗糙度"; }
+    Label { x: 242px; y: 255px; width: 198px; text: "透射"; }
+    Label { x: 468px; y: 255px; width: 198px; text: "清漆"; }
+    Slider {
+        x: 16px; y: 275px; width: 192px; height: 28px;
+        minimum: 0; maximum: 1; step: 0.025; value <-> root.roughness; enabled <- root.apply-edits && !root.use-authored;
+    }
+    Slider {
+        x: 242px; y: 275px; width: 192px; height: 28px;
+        minimum: 0; maximum: 1; step: 0.025; value <-> root.transmission; enabled <- root.apply-edits && !root.use-authored;
+    }
+    Slider {
+        x: 468px; y: 275px; width: 192px; height: 28px;
+        minimum: 0; maximum: 1; step: 0.025; value <-> root.clearcoat; enabled <- root.apply-edits && !root.use-authored;
+    }
+    CheckBox {
+        x: 16px; y: 312px; width: 180px; height: 30px;
+        text: "应用参数修改"; checked <-> root.apply-edits; enabled <- !root.use-authored;
+    }
+    CheckBox {
+        x: 242px; y: 312px; width: 220px; height: 30px;
+        text: "切换到程序创建的材质"; checked <-> root.use-authored;
+    }
+}
+
+component OpticalPane inherits Rectangle {
+    in property <length> pane-width: 310px;
+    in property <length> pane-height: 244px;
+    in property <float> view-height: 4.5;
+    in property <string> mesh-key;
+    in property <meshasset3d> asset;
+    in property <string> variant;
+    in property <OpticalOverrides> overrides;
+    width <- root.pane-width; height <- root.pane-height;
+
+    SceneView3D {
+        width <- root.pane-width; height <- root.pane-height;
+        camera: "eye"; ambient-intensity: 0.35;
+        scene-background: #101928; scene-tone-map: none; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 9); orthographic-height <- root.view-height; }
+        background-stripes := Model3D {
+            mesh: @mesh-url("models/dispersion-stripes.gltf");
+            position: Point3D.new(0, 0, -4); scale: Vector3D.new(5.1, 2.3, 1);
+        }
+        surface := Model3D {
+            mesh <- root.mesh-key; mesh-asset <- root.asset;
+            material-variant <- root.variant;
+            material-slots <- root.overrides;
+        }
+    }
+}
+
+export component CrossModelOpticalTransfer inherits Window {
+    width: 660px; height: 369px; resizable: false;
+    title: "XRack · 跨模型玻璃材质";
+    background: #19263b;
+
+    in property <meshasset3d> external-asset;
+    in-out property <bool> apply-source: true;
+    in-out property <bool> distant: false;
+    property <float> view-height <- root.distant ? 16 : 4.5;
+    property <string> glass-key <- @mesh-url("models/cross-model-glass.gltf", auto-lod);
+    property <string> painted-key <- @mesh-url("models/cross-model-painted.gltf", auto-lod);
+    out property <meshmaterial3d> glass <- Scene3D.mesh-material(root.glass-key, "Optical glass");
+
+    reference := OpticalPane {
+        x: 12px; y: 12px;
+        mesh-key <- root.glass-key; view-height <- root.view-height;
+    }
+    receiver := OpticalPane {
+        x: 338px; y: 12px;
+        mesh-key <- root.painted-key; asset <- root.external-asset;
+        view-height <- root.view-height;
+        overrides <- OpticalOverrides {
+            imported: ImportedOptics {
+                enabled: root.apply-source, slot: "Opaque receiver", source-material: root.glass,
+            },
+            frosted: FrostedOptics { enabled: false, slot: "", roughness: 0 },
+        };
+    }
+    Label { x: 16px; y: 263px; width: 300px; text: "原生玻璃模型"; }
+    Label {
+        x: 342px; y: 263px; width: 300px;
+        text <- root.apply-source ? "独立模型 · 已复用玻璃" : "独立模型 · 原始漆面";
+    }
+    Label { x: 16px; y: 298px; width: 309px; text: "从左到右：薄、原尺寸、厚"; }
+    apply-toggle := CheckBox {
+        x: 342px; y: 295px; width: 140px; height: 44px; text: "应用源材质";
+        checked <-> root.apply-source;
+    }
+    distance-toggle := CheckBox {
+        x: 492px; y: 295px; width: 143px; height: 44px; text: "远景 LOD";
+        checked <-> root.distant;
+    }
+}
+
+export component OpticalMaterialTransfer inherits Window {
+    width: 660px; height: 369px; resizable: false;
+    title: "XRack · 导入光学材质";
+    background: #19263b;
+
+    in property <meshasset3d> external-asset;
+    in-out property <bool> apply-source: true;
+    in-out property <bool> frosted: false;
+    property <string> asset-key <- @mesh-url("models/optical-material-transfer.gltf");
+    out property <meshmaterial3d> glass <- root.external-asset.loaded
+        ? Scene3D.mesh-material(root.external-asset, "Optical glass")
+        : Scene3D.mesh-material(root.asset-key, "Optical glass");
+    out property <float> ior <- root.glass.index-of-refraction;
+    out property <float> transmission <- root.glass.transmission;
+    out property <float> thickness <- root.glass.thickness;
+    out property <float> clearcoat <- root.glass.clearcoat;
+    out property <color> attenuation <- root.glass.attenuation-color;
+
+    reference := OpticalPane {
+        x: 12px; y: 12px;
+        mesh-key <- root.asset-key; asset <- root.external-asset;
+    }
+    receiver := OpticalPane {
+        x: 338px; y: 12px;
+        mesh-key <- root.asset-key; asset <- root.external-asset; variant: "Factory";
+        overrides <- OpticalOverrides {
+            imported: ImportedOptics {
+                enabled: root.apply-source, slot: "Factory finish", source-material: root.glass,
+            },
+            frosted: FrostedOptics {
+                enabled: root.apply-source && root.frosted, slot: "Factory finish", roughness: 0.625,
+            },
+        };
+    }
+    Label { x: 16px; y: 263px; width: 300px; text: "glTF 原始材质"; }
+    Label { x: 342px; y: 263px; width: 300px; text <- root.apply-source ? "复用导入材质" : "原有漆面"; }
+    Rectangle { x: 19px; y: 301px; width: 22px; height: 22px; border-radius: 5px; background <- root.attenuation; }
+    Text {
+        x: 49px; y: 302px; color: #e1edfa;
+        text <- "折射率 " + root.ior + " · 透射 " + root.transmission;
+    }
+    Text {
+        x: 49px; y: 328px; color: #b8cae3;
+        text <- "厚度 " + root.thickness + " · 清漆 " + root.clearcoat;
+    }
+    apply-toggle := CheckBox {
+        x: 342px; y: 295px; width: 140px; height: 44px; text: "应用源材质";
+        checked <-> root.apply-source;
+    }
+    frost-toggle := CheckBox {
+        x: 492px; y: 295px; width: 143px; height: 44px; text: "提高粗糙度";
+        checked <-> root.frosted; enabled <- root.apply-source;
+    }
+}

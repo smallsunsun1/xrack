@@ -1,0 +1,49 @@
+struct ClockInput { capture: string }
+struct ClockPass { shader: string, buffers: [ClockInput] }
+struct ClockCapture { name: string, camera: string, effects: [ClockPass] }
+
+export component EffectClockDemo inherits Window {
+    width: 446px; height: 220px; resizable: false;
+    title: "XRack · 后处理时钟";
+    background: #101b2d;
+    in-out property <bool> running: false;
+    in-out property <int> revision: 0;
+    property <string> shader: @shader-url("effects/effect_clock.wgsl");
+
+    scene := SceneView3D {
+        x: 12px; y: 12px; width: 300px; height: 144px;
+        camera: "clock-lens";
+        cache-rendering: true;
+        scene-effect-animate <- root.running;
+        scene-effect-history-revision <- root.revision;
+        clock-lens := Camera3D {
+            position: Point3D.new(0, 0, 4); orthographic-height: 2.5;
+        }
+        scene-captures <- [ClockCapture {
+            name: "sample", camera: "clock-lens",
+            effects: [ClockPass { shader: root.shader, buffers: [] }],
+        }];
+        scene-effects <- [ClockPass {
+            shader: root.shader, buffers: [ClockInput { capture: "sample" }],
+        }];
+    }
+    independent := SceneView3D {
+        x: 326px; y: 12px; width: 108px; height: 144px;
+        cache-rendering: true;
+        scene-effect <- root.shader;
+    }
+    toggle := Button {
+        x: 12px; y: 171px; width: 128px; height: 32px;
+        text <- root.running ? "暂停" : "播放";
+        clicked => { root.running = !root.running; }
+    }
+    reset := Button {
+        x: 152px; y: 171px; width: 128px; height: 32px;
+        text: "重置时钟";
+        clicked => { root.revision = root.revision + 1; }
+    }
+    Text {
+        x: 325px; y: 177px; width: 109px; height: 21px;
+        text: "独立视口"; color: #e9f3ff;
+    }
+}

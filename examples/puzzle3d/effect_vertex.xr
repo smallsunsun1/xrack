@@ -1,0 +1,61 @@
+struct VertexPass { shader: string, parameters: vector3d }
+struct VertexCapture { name: string, camera: string, effects: [VertexPass] }
+
+export component EffectVertexDemo inherits Window {
+    width: 440px; height: 242px; resizable: false;
+    title: "XRack · 后处理顶点着色器";
+    background: #101727;
+    in-out property <float> offset: 0;
+    property <string> program: @shader-url("effects/effect_vertex.wgsl");
+
+    SceneView3D {
+        x: 10px; y: 12px; width: 200px; height: 180px;
+        camera: "main-lens";
+        scene-background: #14284090;
+        cache-rendering: true;
+        main-lens := Camera3D {
+            position: Point3D.new(0, 0, 5); orthographic-height: 2.6;
+        }
+        Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(-0.48, 0.03, 0);
+            scale: Vector3D.new(0.56, 0.72, 0.5);
+            color: #face73;
+        }
+        scene-effects <- [VertexPass {
+            shader: root.program, parameters: Vector3D.new(root.offset, 0, 0),
+        }];
+    }
+    SceneView3D {
+        x: 230px; y: 12px; width: 200px; height: 180px;
+        camera: "capture-lens";
+        scene-background: #14284090;
+        cache-rendering: true;
+        capture-lens := Camera3D {
+            position: Point3D.new(1, 0, 5); orthographic-height: 2.6;
+        }
+        Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(0.5, 0.03, 0);
+            scale: Vector3D.new(0.56, 0.72, 0.5);
+            color: #face73;
+        }
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "vertex-stage";
+        scene-captures <- [VertexCapture {
+            name: "vertex-stage", camera: "capture-lens",
+            effects: [VertexPass {
+                shader: root.program, parameters: Vector3D.new(0, 0, 0),
+            }],
+        }];
+    }
+    translate := Button {
+        x: 14px; y: 200px; width: 150px; height: 32px;
+        text: "移动后处理四边形";
+        clicked => { root.offset = root.offset == 0 ? 0.28 : 0; }
+    }
+    Text {
+        x: 240px; y: 207px; width: 186px; height: 24px;
+        text: "具名捕获 · 独立相机"; color: #dbebfa;
+    }
+}

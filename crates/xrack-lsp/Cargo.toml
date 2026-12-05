@@ -10,5 +10,6 @@ publish = false
 serde.workspace = true
 tempfile = "3.27"
 serde_json.workspace = true
+xrack-assets.workspace = true
 xrack-ir.workspace = true
 xrack-parser.workspace = true

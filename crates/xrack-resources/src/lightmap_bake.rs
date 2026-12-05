@@ -933,6 +933,10 @@ impl BakeLighting<'_> {
             if layers == 0 || !light.scope.contains(surface.lighting_index) {
                 continue;
             }
+            result += Vector3::from(light.ambient);
+            if light.radiance == [0.0; 3] {
+                continue;
+            }
             let Some((direction, distance, intensity)) =
                 incident(light.source, position, self.distance)
             else {
@@ -1131,6 +1135,7 @@ mod tests {
                 height_map: None,
                 iridescence: None,
                 sheen: None,
+                diffuse_transmission: None,
                 workflow: Default::default(),
                 emissive_texture: None,
                 occlusion_texture: None,
@@ -1198,6 +1203,7 @@ mod tests {
                 toward_light: [0.0, 0.0, 1.0],
             },
             radiance: [PI, 0.0, 0.0],
+            ambient: [0.0; 3],
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1279,6 +1285,7 @@ mod tests {
                 toward_light: [0.0, 0.0, 1.0],
             },
             radiance: [PI; 3],
+            ambient: [0.0; 3],
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1326,6 +1333,7 @@ mod tests {
                 toward_light: [0.0, 0.0, 1.0],
             },
             radiance: [PI; 3],
+            ambient: [0.0; 3],
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),
@@ -1846,6 +1854,7 @@ mod tests {
                         inverse_range_squared: 0.0,
                     },
                     radiance,
+                    ambient: [0.0; 3],
                     bake_mode,
                     casts_shadow: true,
                     shadow: Default::default(),

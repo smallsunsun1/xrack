@@ -117,6 +117,7 @@ impl Light {
         Ok(SceneLight {
             source,
             radiance: self.color.map(|channel| channel * self.intensity),
+            ambient: [0.0; 3],
             casts_shadow: true,
             shadow: Default::default(),
             shadow_projection: Default::default(),

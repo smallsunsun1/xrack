@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 96;
+pub const CODEGEN_ABI_VERSION: u32 = 113;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -309,6 +309,7 @@ pub use scene3d::hierarchy::delegate_events::{SceneDelegateCommit, SceneDelegate
 pub use scene3d::mesh::loader::{
     MeshLoader3D, mesh_loader_deadline, poll_mesh_loaders, register_mesh_importer,
 };
+pub use scene3d::mesh::material_snapshot::{MeshMaterial3D, MeshMaterial3DData};
 pub use scene3d::mesh::nodes::MeshNode3D;
 #[doc(hidden)]
 pub use scene3d::physics::{
@@ -1894,6 +1895,7 @@ pub enum Value {
     TextureData2D(TextureData2D),
     TextureData3D(TextureData3D),
     MeshNode3D(MeshNode3D),
+    MeshMaterial3D(MeshMaterial3D),
     Bounds3D(Bounds3D),
     WalkResult3D(WalkResult3D),
     PhysicsWorld3D(PhysicsWorld3D),
@@ -2045,6 +2047,7 @@ value_from!(MeshAsset3D, MeshAsset3D);
 value_from!(TextureData2D, TextureData2D);
 value_from!(TextureData3D, TextureData3D);
 value_from!(MeshNode3D, MeshNode3D);
+value_from!(MeshMaterial3D, MeshMaterial3D);
 value_from!(Bounds3D, Bounds3D);
 value_from!(WalkResult3D, WalkResult3D);
 value_from!(PhysicsWorld3D, PhysicsWorld3D);
@@ -3076,6 +3079,7 @@ impl Node {
                 | "shadow-map-size"
                 | "shadow-map-precision"
                 | "scissor-rect"
+                | "depth-test"
                 | "depth-prepass"
                 | "debug-wireframe"
                 | "shadow-debug-cascades"
@@ -3246,6 +3250,7 @@ impl Node {
                 | "lens-flare-starburst-map"
                 | "scene-effect"
                 | "scene-effect-strength"
+                | "scene-effect-uniforms"
                 | "scene-effect-depth"
                 | "scene-effect-history-revision"
                 | "render-extensions"

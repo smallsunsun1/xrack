@@ -56,11 +56,12 @@ rust_binary(
 AUGMENT_TEXTURE_ASSETS = [
     "effects/augment_display.wgsl",
     "effects/augment_inputs.wgsl",
+    "effects/augment_subpass.wgsl",
     "models/augment-input-swatch.png",
 ]
 
 exports_files(
-    ["augment_texture_inputs.xr", "effects/augment_inputs.wgsl", "models/augment-input-swatch.png"],
+    ["augment_texture_inputs.xr", "effects/augment_inputs.wgsl", "effects/augment_subpass.wgsl", "models/augment-input-swatch.png"],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -112,6 +113,10 @@ rust_binary(
 CAPTURE_DATA_ASSETS = [
     "effects/capture_data_display.wgsl",
     "effects/capture_data_outputs.wgsl",
+    "effects/capture_named_outputs.wgsl",
+    "effects/capture_constant_material.wgsl",
+    "effects/capture_constant_output.wgsl",
+    "effects/capture_constant_display.wgsl",
 ]
 
 exports_files(
@@ -372,12 +377,28 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+DIFFUSE_TRANSMISSION_ASSETS = [
+    "models/diffuse-transmission-mask.png",
+    "models/diffuse-transmission-panel.gltf",
+    "models/diffuse-transmission-tint.png",
+]
+
+exports_files(["diffuse_transmission.xr"] + DIFFUSE_TRANSMISSION_ASSETS, visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "diffuse_transmission_ui",
+    src = "diffuse_transmission.xr",
+    assets = DIFFUSE_TRANSMISSION_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_material_sheen",
     srcs = ["play_material_sheen.rs"],
     edition = "2024",
     deps = [
         ":material_sheen_ui",
+        ":diffuse_transmission_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -1637,6 +1658,8 @@ exports_files(["oblique_camera.xr"], visibility = ["//tests:__pkg__"])
 
 exports_files(["custom_camera.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["effect_camera.xr", "effects/effect_camera.wgsl"], visibility = ["//tests:__pkg__"])
+
 exports_files(["reverse_depth.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
@@ -1661,12 +1684,20 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+xr_ui_library(
+    name = "effect_camera_ui",
+    src = "effect_camera.xr",
+    assets = ["effects/effect_camera.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_custom_camera",
     srcs = ["play_custom_camera.rs"],
     edition = "2024",
     deps = [
         ":custom_camera_ui",
+        ":effect_camera_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -2173,11 +2204,20 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+exports_files(["light_ambient.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "light_ambient_ui",
+    src = "light_ambient.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_light_scope",
     srcs = ["play_light_scope.rs"],
     edition = "2024",
     deps = [
+        ":light_ambient_ui",
         ":light_scope_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
@@ -2298,6 +2338,54 @@ rust_binary(
 exports_files(["material_variants.xr", "models/material-variants.gltf"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
+    name = "material_inspector_ui",
+    src = "material_inspector.xr",
+    assets = ["models/material-variants.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+exports_files(["material_inspector.xr"], visibility = ["//tests:__pkg__"])
+
+MATERIAL_MAP_ASSETS = ["models/material-map-reuse.gltf", "models/texture-catalog-stripes.png"]
+
+exports_files(["material_map_reuse.xr", "models/material-map-reuse.gltf"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "material_map_reuse_ui",
+    src = "material_map_reuse.xr",
+    assets = MATERIAL_MAP_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+OPTICAL_TRANSFER_MODELS = [
+    "models/cross-model-glass.gltf",
+    "models/cross-model-painted.gltf",
+    "models/optical-material-transfer.gltf",
+]
+
+UV_SLOT_ASSETS = ["models/uv0-mask-receiver.gltf", "models/uv1-mask-source.gltf"]
+
+exports_files(["stable_uv_slots.xr"] + UV_SLOT_ASSETS, visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "stable_uv_slots_ui",
+    src = "stable_uv_slots.xr",
+    assets = UV_SLOT_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+OPTICAL_TRANSFER_ASSETS = OPTICAL_TRANSFER_MODELS + ["models/dispersion-stripes.gltf"]
+
+exports_files(["optical_material_transfer.xr"] + OPTICAL_TRANSFER_MODELS, visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "optical_material_transfer_ui",
+    src = "optical_material_transfer.xr",
+    assets = OPTICAL_TRANSFER_ASSETS + ["models/texture-catalog-stripes.png"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
     name = "material_variants_ui",
     src = "material_variants.xr",
     assets = ["models/material-variants.gltf"],
@@ -2307,9 +2395,20 @@ xr_ui_library(
 rust_binary(
     name = "play_material_variants",
     srcs = ["play_material_variants.rs"],
+    data = [
+        "material_inspector.xr",
+        "material_map_reuse.xr",
+        "models/material-variants.gltf",
+        "optical_material_transfer.xr",
+        "stable_uv_slots.xr",
+    ] + MATERIAL_MAP_ASSETS + OPTICAL_TRANSFER_ASSETS + UV_SLOT_ASSETS,
     edition = "2024",
     deps = [
+        ":material_inspector_ui",
+        ":material_map_reuse_ui",
         ":material_variants_ui",
+        ":optical_material_transfer_ui",
+        ":stable_uv_slots_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -2323,13 +2422,28 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+TEXTURE_CATALOG_ASSETS = [
+    "models/texture-catalog-panel.gltf",
+    "models/texture-catalog-stripes.png",
+]
+
+exports_files(["texture_catalog.xr"] + TEXTURE_CATALOG_ASSETS, visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "texture_catalog_ui",
+    src = "texture_catalog.xr",
+    assets = TEXTURE_CATALOG_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_gpu_instancing",
     srcs = ["play_gpu_instancing.rs"],
-    data = ["models/gpu-instances.gltf"],
+    data = ["models/gpu-instances.gltf", "texture_catalog.xr"] + TEXTURE_CATALOG_ASSETS,
     edition = "2024",
     deps = [
         ":gpu_instancing_ui",
+        ":texture_catalog_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -2564,11 +2678,20 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+exports_files(["depth_sort.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "depth_sort_ui",
+    src = "depth_sort.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_material_depth",
     srcs = ["play_material_depth.rs"],
     edition = "2024",
     deps = [
+        ":depth_sort_ui",
         ":material_depth_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
@@ -2881,12 +3004,52 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+KTX_ORIENTATION_ASSETS = [
+    "models/ktx-orientation-reference.png",
+    "models/oriented-color.ktx",
+    "models/oriented-color.ktx2",
+    "models/oriented-block.ktx2",
+]
+
+exports_files(
+    ["ktx_orientation.xr", "models/oriented-basis.ktx2"] + KTX_ORIENTATION_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "ktx_orientation_ui",
+    src = "ktx_orientation.xr",
+    assets = KTX_ORIENTATION_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+KTX_COMPRESSION_ASSETS = [
+    "models/ktx-orientation-reference.png",
+    "models/legacy-bc3.ktx",
+    "models/zstandard-bc3.ktx2",
+    "models/zstandard-rgba.ktx2",
+]
+
+exports_files(
+    ["ktx_compression.xr", "models/legacy-bc3.ktx", "models/zstandard-bc3.ktx2", "models/zstandard-rgba.ktx2"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "ktx_compression_ui",
+    src = "ktx_compression.xr",
+    assets = KTX_COMPRESSION_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_cube_environment",
     srcs = ["play_cube_environment.rs"],
     edition = "2024",
     deps = [
         ":cube_environment_ui",
+        ":ktx_compression_ui",
+        ":ktx_orientation_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -3460,7 +3623,16 @@ rust_binary(
 )
 
 exports_files(
-    ["custom_effect.xr", "effects/hologram.wgsl"],
+    [
+        "custom_effect.xr",
+        "effect_clock.xr",
+        "effect_uniforms.xr",
+        "effect_vertex.xr",
+        "effects/effect_clock.wgsl",
+        "effects/effect_uniforms.wgsl",
+        "effects/effect_vertex.wgsl",
+        "effects/hologram.wgsl",
+    ],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -3471,12 +3643,36 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+xr_ui_library(
+    name = "effect_vertex_ui",
+    src = "effect_vertex.xr",
+    assets = ["effects/effect_vertex.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "effect_uniforms_ui",
+    src = "effect_uniforms.xr",
+    assets = ["effects/effect_uniforms.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "effect_clock_ui",
+    src = "effect_clock.xr",
+    assets = ["effects/effect_clock.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
 rust_binary(
     name = "play_custom_effect",
     srcs = ["play_custom_effect.rs"],
     edition = "2024",
     deps = [
         ":custom_effect_ui",
+        ":effect_clock_ui",
+        ":effect_uniforms_ui",
+        ":effect_vertex_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -4526,6 +4722,14 @@ rust_binary(
 
 exports_files(["instance_repeater.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["instance_model.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "instance_model_ui",
+    src = "instance_model.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
 xr_ui_library(
     name = "instance_repeater_ui",
     src = "instance_repeater.xr",
@@ -4537,6 +4741,7 @@ rust_binary(
     srcs = ["play_instance_repeater.rs"],
     edition = "2024",
     deps = [
+        ":instance_model_ui",
         ":instance_repeater_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
@@ -4561,14 +4766,14 @@ rust_binary(
 )
 
 exports_files(
-    ["capture_attachment_blends.xr", "effects/capture_attachment_blends.wgsl"],
+    ["capture_attachment_blends.xr", "effects/capture_attachment_blends.wgsl", "effects/capture_named_blends.wgsl"],
     visibility = ["//tests:__pkg__"],
 )
 
 xr_ui_library(
     name = "capture_attachment_blends_ui",
     src = "capture_attachment_blends.xr",
-    assets = ["effects/capture_attachment_blends.wgsl"],
+    assets = ["effects/capture_attachment_blends.wgsl", "effects/capture_data_display.wgsl", "effects/capture_named_blends.wgsl"],
     visibility = ["//tests:__pkg__"],
 )
 

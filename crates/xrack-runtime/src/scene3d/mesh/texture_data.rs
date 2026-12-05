@@ -7,10 +7,10 @@ use std::{
 };
 
 use super::material::{
-    MAX_MESH_TEXTURE_DIMENSION, MeshImage, TextureColorSpace, mip_color_decode, mip_encode,
-    mip_extents,
+    MAX_MESH_TEXTURE_DIMENSION, MeshImage, MeshTexture, SceneTexture, TextureColorSpace,
+    TextureFilter, TextureSampling, TextureTransform, mip_color_decode, mip_encode, mip_extents,
 };
-use crate::VecModel;
+use crate::{Transform2D, VecModel};
 
 type SnapshotCache<const D: usize, T> = RefCell<VecDeque<(((u64, u64), [u32; D]), Weak<T>)>>;
 
@@ -62,9 +62,80 @@ fn copy_model_bytes(pixels: &VecModel<i64>, count: usize) -> Option<Vec<u8>> {
 
 /// A snapshot of top-to-bottom RGBA8 pixels with straight alpha.
 #[derive(Clone, Default)]
-pub struct TextureData2D(Option<Arc<MeshImage>>);
+pub struct TextureData2D(Option<Arc<MeshImage>>, Option<Arc<TextureSourceSettings>>);
+
+#[derive(Debug, PartialEq)]
+pub(super) struct TextureSourceSettings {
+    pub sampling: TextureSampling,
+    pub uv_slot: u8,
+    pub transform: TextureTransform,
+}
 
 impl TextureData2D {
+    pub(super) fn from_mesh_texture(texture: &MeshTexture) -> Self {
+        Self(
+            Some(Arc::clone(&texture.image)),
+            Some(Arc::new(TextureSourceSettings {
+                sampling: texture.sampling,
+                uv_slot: texture.uv_slot,
+                transform: texture.transform,
+            })),
+        )
+    }
+
+    pub(super) fn source_settings(&self) -> Option<&TextureSourceSettings> {
+        self.1.as_deref()
+    }
+
+    fn sampling(&self) -> TextureSampling {
+        self.source_settings().map_or_else(
+            || SceneTexture::default().sampling(),
+            |source| source.sampling,
+        )
+    }
+
+    pub fn wrap_u(&self) -> String {
+        self.sampling().wrap[0].name().into()
+    }
+
+    pub fn wrap_v(&self) -> String {
+        self.sampling().wrap[1].name().into()
+    }
+
+    pub fn min_filter(&self) -> String {
+        self.sampling().min_filter.name().into()
+    }
+
+    pub fn mag_filter(&self) -> String {
+        self.sampling().mag_filter.name().into()
+    }
+
+    pub fn mip_filter(&self) -> String {
+        self.sampling()
+            .mip_filter
+            .map_or("none", TextureFilter::name)
+            .into()
+    }
+
+    pub fn max_anisotropy(&self) -> i64 {
+        i64::from(self.sampling().max_anisotropy)
+    }
+
+    /// The prepared mesh UV slot. Imported assets may repack the original glTF sets.
+    pub fn uv_set(&self) -> i64 {
+        self.source_settings()
+            .map_or(0, |source| i64::from(source.uv_slot))
+    }
+
+    /// The transform applied to the texture's normalized UV coordinates.
+    pub fn uv_transform(&self) -> Transform2D {
+        let [[a, c, x], [b, d, y]] = self
+            .source_settings()
+            .map_or(TextureTransform::IDENTITY, |source| source.transform)
+            .rows;
+        Transform2D::from_coefficients([a, b, c, d, x, y].map(f64::from))
+    }
+
     /// RGBA8 snapshots must fit within a signed 32-bit byte length.
     pub const MAX_PIXELS: u32 = i32::MAX as u32 / 4;
 
@@ -88,7 +159,7 @@ impl TextureData2D {
             return Self::default();
         }
         pixels.resize(len, 0);
-        Self(Some(Arc::new(MeshImage::from_rgba(size, pixels))))
+        Self(Some(Arc::new(MeshImage::from_rgba(size, pixels))), None)
     }
 
     pub fn from_rgba8(width: i64, height: i64, pixels: Vec<u8>) -> Self {
@@ -97,6 +168,7 @@ impl TextureData2D {
                 .filter(|size| Self::byte_len(*size) == pixels.len())
                 .map(|size| MeshImage::from_rgba(size, pixels))
                 .map(Arc::new),
+            None,
         )
     }
 
@@ -117,6 +189,7 @@ impl TextureData2D {
                 .ok()
                 .map(|pixels| MeshImage::from_rgba(size, pixels))
                 .map(Arc::new),
+            None,
         )
     }
 
@@ -125,13 +198,16 @@ impl TextureData2D {
             return Self::default();
         };
         let count = Self::byte_len(size);
-        Self(snapshot(&TEXTURES, size, count, pixels, |pixels| {
-            let bytes = match pixels.packed_bytes() {
-                Some(bytes) => bytes?,
-                None => Arc::new(copy_model_bytes(pixels, count)?),
-            };
-            Some(MeshImage::from_shared_rgba(size, bytes))
-        }))
+        Self(
+            snapshot(&TEXTURES, size, count, pixels, |pixels| {
+                let bytes = match pixels.packed_bytes() {
+                    Some(bytes) => bytes?,
+                    None => Arc::new(copy_model_bytes(pixels, count)?),
+                };
+                Some(MeshImage::from_shared_rgba(size, bytes))
+            }),
+            None,
+        )
     }
 
     fn dimensions(width: i64, height: i64) -> Option<[u32; 2]> {
@@ -192,8 +268,10 @@ impl TextureData2D {
             return crate::Color(0);
         }
         let offset = (y as usize * width as usize + x as usize) * 4;
-        image.rgba()[offset..offset + 4]
-            .try_into()
+        image
+            .rgba()
+            .get(offset..offset + 4)
+            .and_then(|pixel| pixel.try_into().ok())
             .map_or(crate::Color(0), |pixel| {
                 crate::Color(u32::from_be_bytes(pixel))
             })
@@ -212,7 +290,7 @@ impl TextureData2D {
 impl PartialEq for TextureData2D {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right) && self.1 == other.1,
             (None, None) => true,
             _ => false,
         }

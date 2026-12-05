@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use xrack_runtime::scene_effect::CaptureShaderConstants;
 use xrack_runtime::scene3d::{
     JointPalette, MAX_MORPH_TARGETS, MAX_SKIN_JOINTS, Mesh3D, MeshGeometry, MeshInfluence,
     MorphWeights, SceneObject,
@@ -141,6 +142,7 @@ pub(super) struct GeometryBindings<'a> {
     pub deformations: &'a [Option<DeformationBinding>],
     pub wire_deformations: Option<&'a [Option<DeformationBinding>]>,
     pub lod_fade: bool,
+    pub shader_constants: &'a CaptureShaderConstants,
 }
 
 impl GeometryBindings<'_> {

@@ -9,6 +9,8 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(glob(["*.mobileprovision"], allow_empty = True), visibility = ["//visibility:private"])
 
+exports_files(["start.c"], visibility = ["//examples/native-modules:__pkg__"])
+
 filegroup(name = "no_provisioning_profile")
 
 label_flag(
@@ -34,6 +36,7 @@ _IOS_DEVICE_CONSTRAINTS = [
 
 _IOS_LINKOPTS = [
     "-framework UIKit",
+    "-framework WebKit",
     "-framework UniformTypeIdentifiers",
     "-framework Foundation",
     "-framework CoreFoundation",

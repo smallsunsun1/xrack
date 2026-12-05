@@ -1,5 +1,50 @@
 //! KTX2 GPU blocks and on-demand CPU pixels for unsupported devices and samplers.
 
+/// A two-dimensional KTX image's logical origin.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KtxOrientation {
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl KtxOrientation {
+    pub fn from_axes(axes: &[u8]) -> Option<Self> {
+        let [x @ (b'r' | b'l'), y @ (b'd' | b'u')] = axes else {
+            return None;
+        };
+        Some(Self {
+            flip_x: *x == b'l',
+            flip_y: *y == b'u',
+        })
+    }
+
+    pub fn is_top_left(self) -> bool {
+        !self.flip_x && !self.flip_y
+    }
+
+    pub fn normalize_rgba8(self, [width, height]: [u32; 2], rgba: &mut [u8]) {
+        let width = width as usize;
+        let height = height as usize;
+        let stride = width * 4;
+        if rgba.len() != stride * height || stride == 0 {
+            return;
+        }
+        if self.flip_y {
+            for y in 0..height / 2 {
+                let (before, after) = rgba.split_at_mut((height - y - 1) * stride);
+                before[y * stride..(y + 1) * stride].swap_with_slice(&mut after[..stride]);
+            }
+        }
+        if self.flip_x {
+            for row in rgba.chunks_exact_mut(stride) {
+                let pixels = row.as_chunks_mut::<4>().0;
+                pixels.reverse();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeshBlockFormat {
     Bc1Rgb,

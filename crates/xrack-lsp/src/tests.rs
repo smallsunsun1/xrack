@@ -153,6 +153,46 @@ fn completes_renderables_in_a_capture_subpass() {
 }
 
 #[test]
+fn completes_material_modes_in_a_capture_subpass() {
+    let items = complete_at(
+        r#"component Demo inherits Window { SceneView3D { scene-captures: [Feed { subpasses: [Segment { material-mode: "|" }] }]; } }"#,
+    );
+    for mode in ["inherit", "original", "override", "augment"] {
+        assert!(items.iter().any(|item| item["label"] == mode), "{items:?}");
+    }
+}
+
+#[test]
+fn subpass_augment_input_completes_and_navigates_to_a_local_capture() {
+    let source = r#"
+        component App inherits Window {
+            SceneView3D {
+                scene-captures: [
+                    Feed { name: "scene-input" },
+                    Feed { name: "scene-disabled", enabled: false },
+                    Feed { name: "scene-consumer", subpasses: [Pass {
+                        material-mode: "augment", augment-textures: [Input { capture: "scene-in|put" }],
+                    }] },
+                ];
+            }
+            SceneView3D { scene-captures: [Feed { name: "scene-other" }]; }
+        }
+    "#;
+    let items = complete_at(&source.replace("scene-in|put", "scene-|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "scene-input");
+    let expected = source.replace("scene-in|put", "scene-input").replacen(
+        "name: \"scene-input\"",
+        "name: \"|scene-input\"",
+        1,
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        location_at(URI, &expected, "scene-input")
+    );
+}
+
+#[test]
 fn capture_model_references_complete_and_navigate_inside_subpasses() {
     let marker = r#"
         component Demo inherits Window {
@@ -258,6 +298,50 @@ fn capture_attachment_blends_complete_attachment_names_and_factors() {
         r#"component App inherits Window { SceneView3D { scene-captures: [Feed { pipeline-state: State { target-blends: [Blend { attachment: "dep|" }] } }]; } }"#,
     );
     assert!(items.iter().all(|item| item["label"] != "depth"));
+}
+
+#[test]
+fn named_target_blends_follow_capture_and_bound_subpass_outputs() {
+    let inline = r#"
+        component App inherits Window {
+            SceneView3D {
+                scene-captures: [Feed {
+                    color-attachments: root.swap ? [Output { name: "layer_mask" }, Output { name: "layer_weight" }]
+                        : [Output { name: "layer_weight" }, Output { name: "layer_mask" }],
+                    pipeline-state: State { target-blends: [Blend { attachment: "layer_|" }] },
+                }];
+            }
+        }
+    "#;
+    let items = complete_at(inline);
+    let labels: Vec<_> = items
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["layer_mask", "layer_weight"]);
+
+    let bound = r#"
+        component App inherits Window {
+            property <State> overlay: State { target-blends: [Blend { attachment: "layer_wei|ght" }] };
+            SceneView3D { scene-captures: [
+                Feed { name: "left", color-attachments: [Output { name: "layer_weight" }],
+                    subpasses: root.staged ? [Subpass { pipeline-state: root.overlay }] : [] },
+                Feed { name: "right", color-attachments: [Output { name: "layer_mask" }] },
+            ]; }
+        }
+    "#;
+    let items = complete_at(&bound.replace("layer_wei|ght", "layer_|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "layer_weight");
+    let expected = bound.replace("layer_wei|ght", "layer_weight").replacen(
+        "name: \"layer_weight\"",
+        "name: \"|layer_weight\"",
+        1,
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, bound, None),
+        location_at(URI, &expected, "layer_weight")
+    );
 }
 
 #[test]
@@ -5077,6 +5161,7 @@ fn light3d_completes_lighting_settings_and_scoped_paths() {
     for (member, expected) in [
         (r#"kind: "sp|";"#, "spot"),
         (r#"shadow-filter <- "pcf1|";"#, "pcf16"),
+        (r#"shadow-sampling: "blu|";"#, "blue-noise"),
         (r#"shadow-map-precision: "in|";"#, "inherit"),
         (r#"bake-mode: "ind|"#, "indirect"),
     ] {
@@ -5090,6 +5175,7 @@ fn light3d_completes_lighting_settings_and_scoped_paths() {
     let properties = complete_at("component Scene inherits SceneView3D { Light3D { | } }");
     for (property, ty) in [
         ("scope", "string"),
+        ("ambient-color", "color"),
         ("shadow-strength", "float"),
         ("shadow-map-size", "int"),
         ("shadow-lock-texels", "bool"),
@@ -5838,7 +5924,7 @@ fn reflection_probe_time_slicing_completes_inside_probe_records() {
 #[test]
 fn shadow_filter_completes_in_scene_light_records() {
     let source = r#"
-        struct Lamp { shadow-filter: string, shadow-radius: float, shadow-strength: float, shadow-world-radius: float }
+        struct Lamp { ambient-color: color, shadow-filter: string, shadow-sampling: string, shadow-radius: float, shadow-strength: float, shadow-world-radius: float }
         component App inherits Window {
             SceneView3D { lights <- [Lamp { shadow-filter: "pcf|" }]; }
         }
@@ -5847,12 +5933,25 @@ fn shadow_filter_completes_in_scene_light_records() {
     for name in ["pcf4", "pcf8", "pcf16", "pcf32", "pcf64"] {
         assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
     }
+    let ambient = complete_at(&source.replace("shadow-filter: \"pcf|\"", "ambient-c|"));
+    assert!(
+        ambient
+            .iter()
+            .any(|item| item["label"] == "ambient-color" && item["detail"] == "color"),
+        "{ambient:?}"
+    );
     let fields = complete_at(&source.replace("shadow-filter: \"pcf|\"", "shadow-r|"));
     assert!(
         fields
             .iter()
             .any(|item| item["label"] == "shadow-radius" && item["detail"] == "float"),
         "{fields:?}"
+    );
+    let sampling =
+        complete_at(&source.replace("shadow-filter: \"pcf|\"", "shadow-sampling: \"blu|\""));
+    assert!(
+        sampling.iter().any(|item| item["label"] == "blue-noise"),
+        "{sampling:?}"
     );
     let fields = complete_at(&source.replace("shadow-filter: \"pcf|\"", "shadow-w|"));
     assert!(
@@ -5907,16 +6006,18 @@ fn viewport_scissor_completes_property_and_rect_fields() {
 }
 
 #[test]
-fn depth_prepass_completes_as_a_viewport_boolean() {
-    let items = complete_at("component App inherits Window { SceneView3D { depth-pre| } }");
-    assert!(
-        items
-            .iter()
-            .any(|item| item["label"] == "depth-prepass" && item["detail"] == "bool"),
-        "{items:?}"
-    );
-    let outside = complete_at("component App inherits Window { Rectangle { depth-pre| } }");
-    assert!(outside.iter().all(|item| item["label"] != "depth-prepass"));
+fn depth_controls_complete_as_viewport_booleans() {
+    let items = complete_at("component App inherits Window { SceneView3D { depth-| } }");
+    let outside = complete_at("component App inherits Window { Rectangle { depth-| } }");
+    for name in ["depth-test", "depth-prepass"] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == "bool"),
+            "{items:?}"
+        );
+        assert!(outside.iter().all(|item| item["label"] != name));
+    }
 }
 
 #[test]
@@ -8696,7 +8797,7 @@ fn material_slot_selector_completion_uses_the_enclosing_mesh() {
 
 #[test]
 fn authored_texture_maps_complete_wrapping_and_sampler_filtering() {
-    let source = r#"struct Map { source: string, wrap-u: string, mip-filter: string }
+    let source = r#"struct Map { source: string, wrap-u: string, mip-filter: string, uv-set: int }
         struct Material { base-color-map: Map }
         component App inherits Window {
             property <Material> style: Material { base-color-map: Map { PREFIX } };
@@ -8723,7 +8824,13 @@ fn authored_texture_maps_complete_wrapping_and_sampler_filtering() {
             filtering.iter().any(|item| item["label"] == "none"),
             "{field}"
         );
+        let uv = complete_at(&source.replace("PREFIX", "uv-set: |"));
+        assert!(uv.iter().any(|item| item["label"] == "0"), "{field}");
+        assert!(uv.iter().any(|item| item["label"] == "1"), "{field}");
     }
+    let live = source.replace("base-color-map", "base-item");
+    let uv = complete_at(&live.replace("PREFIX", "uv-set: 1|"));
+    assert_eq!(uv[0]["textEdit"]["newText"], "1");
     let expression = "component App inherits Window { property <string> map: @texture-url(";
     let help = completion::signature_help(expression, (0, expression.len()), None);
     assert_eq!(
@@ -9320,6 +9427,61 @@ fn host_mesh_asset_type_completes_and_is_checked_as_a_scene_field() {
 }
 
 #[test]
+fn ktx_asset_hover_distinguishes_2d_images_from_cubemaps() {
+    let root = workspace_fixture("ktx-asset-hover");
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (name, resource, version, faces, expected) in [
+        (
+            "card.ktx",
+            "@texture-url",
+            1,
+            1,
+            "KTX 2D texture · 16 × 16 · 3 authored mip levels · GPU blocks",
+        ),
+        (
+            "room.ktx2",
+            "@environment-url",
+            2,
+            6,
+            "KTX2 cubemap · 16 × 16 · 3 authored mip levels · Zstandard",
+        ),
+    ] {
+        let mut bytes = [0; 64];
+        let (signature, offsets) = if version == 1 {
+            bytes[12..16].copy_from_slice(&[4, 3, 2, 1]);
+            (b"\xABKTX 11\xBB\r\n\x1A\n", [36, 40, 52, 56])
+        } else {
+            bytes[12..16].copy_from_slice(&37u32.to_le_bytes());
+            bytes[44..48].copy_from_slice(&2u32.to_le_bytes());
+            (b"\xABKTX 20\xBB\r\n\x1A\n", [20, 24, 36, 40])
+        };
+        bytes[..12].copy_from_slice(signature);
+        for (offset, value) in offsets.into_iter().zip([16u32, 16, faces, 3]) {
+            let word = if version == 1 {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            bytes[offset..offset + 4].copy_from_slice(&word);
+        }
+        std::fs::write(root.join(name), bytes).unwrap();
+        let syntax = format!(
+            "component App inherits Window {{ property <string> source: {resource}(\"{name}\"); }}"
+        );
+        let position = analysis::Source::new(&syntax).coordinates(syntax.find(name).unwrap());
+        let hover = completion::query(
+            "textDocument/hover",
+            &uri,
+            &syntax,
+            Some(position),
+            Some(&workspace),
+        );
+        assert_eq!(hover["contents"]["value"], expected);
+    }
+}
+
+#[test]
 fn obj_asset_links_hover_and_material_slot_completion() {
     let root = workspace_fixture("obj-hover");
     let uri = workspace_file_uri(&root.join("app.xr"));
@@ -9731,7 +9893,17 @@ fn builtin_signatures_work_in_incomplete_buffers_and_diagnostics_cover_function_
         if call == "@shader-url(" {
             let help = hint["signatures"][0]["documentation"]["value"].to_string();
             assert!(
-                help.contains("scene_surface") && help.contains("scene_buffer_world_position"),
+                help.contains("scene_effect_vertex")
+                    && help.contains("XrEffectVertex")
+                    && help.contains("effect_uniforms")
+                    && help.contains("scene_effect_frame")
+                    && help.contains("scene_effect_delta_time")
+                    && help.contains("scene-effect-uniforms")
+                    && help.contains("scene_surface")
+                    && help.contains("scene_buffer_world_position")
+                    && help.contains("scene_view_matrix")
+                    && help.contains("scene_projection_matrix")
+                    && help.contains("scene_inverse_projection_matrix"),
                 "{help}"
             );
         }
@@ -12587,11 +12759,12 @@ fn model_lookup_completes_with_a_literal_field_path() {
 }
 
 #[test]
-fn mesh_catalog_completes_variant_and_clip_query_arguments() {
+fn mesh_catalog_completes_variant_clip_and_texture_selectors() {
     let dir = workspace_fixture("mesh-catalog-selectors");
     std::fs::write(
         dir.join("catalog.gltf"),
         r#"{"asset":{"version":"2.0"},"animations":[{"name":"Slide"}],
+        "textures":[{"name":"coat\"Gloss"},{"name":"Repeated"},{"name":"Repeated"}],
         "extensions":{"KHR_materials_variants":{"variants":[{"name":"Blue"}]}}}"#,
     )
     .unwrap();
@@ -12610,6 +12783,19 @@ fn mesh_catalog_completes_variant_and_clip_query_arguments() {
             property <float> duration: Scene3D.mesh-animation-duration(importer.asset, "Sli|");
             }"#,
             "Slide",
+        ),
+        (
+            r#"component App inherits Window {
+            importer := MeshLoader3D { source: "catalog.gltf"; }
+            property <texturedata2d> map: Scene3D.mesh-texture(importer.asset, "co|");
+            }"#,
+            "coat\"Gloss",
+        ),
+        (
+            r##"component App inherits Window {
+            property <texturedata2d> map: Scene3D.mesh-texture(@mesh-url("catalog.gltf"), "#2|");
+            }"##,
+            "#2",
         ),
     ] {
         let cursor = source.find('|').unwrap();
@@ -15165,6 +15351,149 @@ fn scene_effect_texture_inputs_complete_panel_names_and_color_space() {
 }
 
 #[test]
+fn scene_effect_named_uniform_property_completes() {
+    let completions =
+        complete_at("component Demo inherits Window { SceneView3D { scene-effect-uni| } }");
+    assert!(
+        completions
+            .iter()
+            .any(|item| item["label"] == "scene-effect-uniforms"),
+        "{completions:?}"
+    );
+}
+
+#[test]
+fn effect_shader_uniform_diagnostics_cover_single_chain_and_capture_bindings() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("effect.xr");
+    let shader = root.path().join("typed.wgsl");
+    std::fs::write(
+        &shader,
+        "struct EffectUniforms { tone_gain: f32 }\nfn scene_effect(uv: vec2<f32>) -> vec4<f32> { return vec4(effect_uniforms().tone_gain); }",
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&entry);
+    for layout in [
+        "scene-effect <- root.program; scene-effect-uniforms: Settings { tone-gain: true };",
+        "scene-effects <- root.passes;",
+        r#"scene-color-capture: "feed";
+           scene-captures: [Capture { name: "feed", effects: root.passes }];"#,
+    ] {
+        let text = format!(
+            r#"struct Settings {{ tone-gain: bool }}
+               struct Pass {{ shader: string, uniforms: Settings }}
+               struct Capture {{ name: string, effects: [Pass] }}
+               export component Demo inherits Window {{
+                   property <string> program <- @shader-url("typed.wgsl");
+                   property <[Pass]> passes <- [Pass {{
+                       shader: root.program, uniforms: Settings {{ tone-gain: true }}
+                   }}];
+                   SceneView3D {{ {layout} }}
+               }}"#
+        );
+        let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+        let report = analysis::analyze(&uri, &text, Some(&workspace));
+        let messages = &report.diagnostics[&uri];
+        assert_eq!(messages.len(), 1, "{layout}: {messages:?}");
+        let error = &messages[0];
+        assert_eq!(error["code"], "shader-uniform");
+        assert_eq!(
+            error["message"],
+            r#"3D shader uniform "tone-gain" expects Float, got bool"#
+        );
+        let value = text.rfind("true").unwrap();
+        let (line, column) = analysis::Source::new(&text).coordinates(value);
+        assert_eq!(
+            error["range"]["start"],
+            json!({"line": line, "character": column})
+        );
+        assert!(report.inputs.contains_key(&shader.canonicalize().unwrap()));
+    }
+}
+
+#[test]
+fn effect_shader_uniform_diagnostics_follow_imports_and_refresh_after_shader_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path();
+    let entry = base.join("main.xr");
+    let panel = base.join("fx/panel.xr");
+    let shader = base.join("fx/typed.wgsl");
+    std::fs::create_dir_all(panel.parent().unwrap()).unwrap();
+
+    let bad = r#"struct Settings { gain: bool }
+        export component Panel inherits Window {
+            SceneView3D {
+                scene-effect: @shader-url("typed.wgsl");
+                scene-effect-uniforms: Settings { gain: true };
+            }
+        }"#;
+    let stale_disk = bad
+        .replace("gain: bool", "gain: float")
+        .replace("gain: true", "gain: 1.0");
+    std::fs::write(&panel, stale_disk).unwrap();
+    let wgsl = "struct EffectUniforms { gain: f32 }\nfn scene_effect(uv: vec2<f32>) -> vec4<f32> { return vec4(1.0); }";
+    std::fs::write(&shader, wgsl).unwrap();
+
+    let uri = workspace_file_uri(&entry);
+    let panel_uri = workspace_file_uri(&panel);
+    let workspace =
+        completion::Workspace::new(&uri, [(panel_uri.as_str(), bad)].into_iter()).unwrap();
+    let source = r#"import { Panel } from "fx/panel.xr"; export component Demo inherits Panel {}"#;
+    let before = analysis::analyze(&uri, source, Some(&workspace));
+    assert!(
+        before.diagnostics[&panel_uri][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"shader uniform "gain" expects Float, got bool"#)
+    );
+    assert_eq!(
+        before.diagnostics[&uri][0]["relatedInformation"][0]["location"]["uri"],
+        panel_uri
+    );
+
+    let unchanged = analysis::reanalyze(&uri, source, Some(&workspace), &before.shaders);
+    let key = shader.canonicalize().unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &before.shaders[&key],
+        &unchanged.shaders[&key]
+    ));
+    std::fs::write(&shader, wgsl.replace("gain: f32", "gain: bool")).unwrap();
+    let corrected = analysis::reanalyze(&uri, source, Some(&workspace), &unchanged.shaders);
+    assert!(
+        corrected.diagnostics.is_empty(),
+        "{:?}",
+        corrected.diagnostics
+    );
+    assert!(corrected.inputs.contains_key(&key));
+}
+
+#[test]
+fn ordinary_list_repeater_completes_instance_table_roles() {
+    let source = r#"
+        component App inherits Window {
+            property <instancetable3d> table;
+            ListView {
+                for row[index] in root.table: Text { text <- row.| }
+            }
+        }
+    "#;
+    let items = complete_at(source);
+    for field in [
+        "origin",
+        "orientation",
+        "scale",
+        "color",
+        "data-x",
+        "instance-index",
+    ] {
+        assert!(
+            items.iter().any(|item| item["label"] == field),
+            "{field}: {items:?}"
+        );
+    }
+}
+
+#[test]
 fn material_shader_inputs_complete_panel_names_and_sampling() {
     let layout = r#"
         struct TextureInput { item: string, texture: string, filter: string, color-space: string }
@@ -15353,6 +15682,235 @@ fn shader_texture_capture_completion_uses_the_owning_viewport() {
     );
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["label"], "source-main");
+}
+
+#[test]
+fn capture_shader_constants_complete_and_navigate_in_unsaved_wgsl() {
+    let uri = "file:///xrack/main.xr";
+    let shader_uri = "file:///xrack/passes.wgsl";
+    let material_uri = "file:///xrack/material.wgsl";
+    let shader = "@id(17) override PASS_GAIN: f32 = 1.0;\n// override PASS_COMMENT: f32 = 0.0;";
+    let material = "override MATERIAL_SHIFT: f32 = 0.0;";
+    let workspace = completion::Workspace::new(
+        uri,
+        [(shader_uri, shader), (material_uri, material)].into_iter(),
+    )
+    .unwrap();
+    let source = r#"
+        component Demo inherits Window {
+            property <Material> paint: Material { material-shader: @material-shader-url("material.wgsl") };
+            SceneView3D {
+                Node3D { Model3D { material <- root.paint; } }
+                scene-captures: [Feed {
+                augment-shader: @material-shader-url("passes.wgsl"),
+                subpasses: [Part { shader-constants: [Constant { name: "PASS_|GAIN", value: 2 }] }],
+            }]; }
+        }
+    "#;
+    let items = complete_in(source, Some(&workspace));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "PASS_GAIN");
+    assert_eq!(
+        request_at("textDocument/definition", uri, source, Some(&workspace)),
+        location_at(
+            shader_uri,
+            &shader.replacen("PASS_GAIN", "|PASS_GAIN", 1),
+            "PASS_GAIN"
+        )
+    );
+    let source = source.replace("PASS_|GAIN", "MATERIAL_|SHIFT");
+    let items = complete_in(&source, Some(&workspace));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "MATERIAL_SHIFT");
+    assert_eq!(
+        request_at("textDocument/definition", uri, &source, Some(&workspace)),
+        location_at(
+            material_uri,
+            &material.replacen("MATERIAL_SHIFT", "|MATERIAL_SHIFT", 1),
+            "MATERIAL_SHIFT"
+        )
+    );
+}
+
+#[test]
+fn named_depth_and_stencil_completions_respect_attachment_type() {
+    let source = r#"
+        component App inherits Window {
+            property <Names> outputs: Names {
+                depth-name: root.renamed ? "hidden_depth" : "surface_depth", stencil-name: "surface_stencil",
+            };
+            SceneView3D {
+                texture-source: "render/source";
+                scene-captures: [Feed { name: "shape", depth-stencil-attachment: root.outputs },
+                    Feed { name: "paint", FIELD: "REF" }];
+            }
+            SceneView3D {
+                scene-depth-capture: "capture:render/source/shape/surface_depth";
+                scene-captures: [Feed { name: "remote", stencil-source: "REMOTE" }];
+            }
+        }
+    "#;
+    for (field, reference, expected) in [
+        ("depth-source", "shape/surface_|", "shape/surface_depth"),
+        ("stencil-source", "shape/surface_|", "shape/surface_stencil"),
+    ] {
+        let items = complete_at(&source.replace("FIELD", field).replace("REF", reference));
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["label"], expected);
+    }
+    let remote = source
+        .replace("FIELD", "depth-source")
+        .replace("REF", "shape")
+        .replace("REMOTE", "capture:render/source/shape/surface_|");
+    let items = complete_at(&remote);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0]["label"],
+        "capture:render/source/shape/surface_stencil"
+    );
+    let local = source
+        .replace("FIELD", "stencil-source")
+        .replace("REF", "shape/surface_st|encil");
+    let declaration = local
+        .replace("surface_st|encil", "surface_stencil")
+        .replacen(
+            "stencil-name: \"surface_stencil\"",
+            "stencil-name: \"|surface_stencil\"",
+            1,
+        );
+    assert_eq!(
+        request_at("textDocument/definition", URI, &local, None),
+        location_at(URI, &declaration, "surface_stencil")
+    );
+
+    let depth = source
+        .replace("FIELD", "depth-source")
+        .replace("REF", "shape")
+        .replace(
+            "capture:render/source/shape/surface_depth",
+            "capture:render/source/shape/surface_|",
+        );
+    let items = complete_at(&depth);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0]["label"],
+        "capture:render/source/shape/surface_depth"
+    );
+}
+
+#[test]
+fn published_primary_color_alias_completes_in_color_only_inputs() {
+    let source = r#"
+        component App inherits Window {
+            SceneView3D { scene-color-capture: "capture:feed/paint/out_|lit"; }
+            SceneView3D {
+                texture-source: "feed";
+                scene-captures: [Capture { name: "paint", color-attachments: [
+                    Output { name: "out_lit", main: true },
+                    Output { name: "out_mask", main: false },
+                ] }];
+            }
+        }
+    "#;
+    let items = complete_at(&source.replace("out_|lit", "out_|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "capture:feed/paint/out_lit");
+    let expected = source.replace("out_|lit", "out_lit").replacen(
+        "name: \"out_lit\"",
+        "name: \"|out_lit\"",
+        1,
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        location_at(URI, &expected, "out_lit")
+    );
+}
+
+#[test]
+fn published_color_attachment_paths_complete_and_navigate_to_the_producer() {
+    let source = r#"
+        component App inherits Window {
+            Image { texture-input: "capture:studio/source/main/edge_|mask"; }
+            SceneView3D {
+                scene-effects: [Effect { buffers: [Input {
+                    capture: "capture:studio/source/main/edge_mask", attachment: "edge_mask",
+                }] }];
+            }
+            SceneView3D {
+                texture-source: "studio/source";
+                scene-captures: [Feed { name: "main", color-attachments: [Target { name: "edge_mask", format: "r16f" }] }];
+            }
+            SceneView3D {
+                texture-source: "studio/other";
+                scene-captures: [Feed { name: "main", color-attachments: [Target { name: "edge_other", format: "r16f" }] }];
+            }
+        }
+    "#;
+    let items = complete_at(&source.replace("edge_|mask", "edge_|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "capture:studio/source/main/edge_mask");
+    let expected = source.replace("edge_|mask", "edge_mask").replacen(
+        "name: \"edge_mask\"",
+        "name: \"|edge_mask\"",
+        1,
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        location_at(URI, &expected, "edge_mask")
+    );
+
+    let typed_path = source.replace("edge_|mask", "edge_mask").replace(
+        "capture: \"capture:studio/source/main/edge_mask\"",
+        "capture: \"capture:studio/source/main/edge_|mask\"",
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, &typed_path, None),
+        location_at(URI, &expected, "edge_mask")
+    );
+    let attachment = source
+        .replace("edge_|mask", "edge_mask")
+        .replace("attachment: \"edge_mask\"", "attachment: \"edge_|\"");
+    let items = complete_at(&attachment);
+    assert!(
+        items.iter().any(|item| item["label"] == "edge_mask"),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn named_color_attachment_completes_and_navigates_inside_its_capture() {
+    let source = r#"
+        component App inherits Window {
+            SceneView3D {
+                scene-captures: [
+                    Feed { name: "main", color-attachments: [Target { name: "edge_mask", format: "r16f" }] },
+                    Feed { name: "other", color-attachments: [Target { name: "edge_depth", format: "r16f" }] },
+                ];
+                scene-effects: [Effect { buffers: [Input { capture: "main", attachment: "edge_|mask" }] }];
+            }
+        }
+    "#;
+    let items = complete_at(&source.replace("edge_|mask", "edge_|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "edge_mask");
+    let expected = source.replace("edge_|mask", "edge_mask").replacen(
+        "name: \"edge_mask\"",
+        "name: \"|edge_mask\"",
+        1,
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        location_at(URI, &expected, "edge_mask")
+    );
+    let formats = complete_at(&source.replace("edge_|mask", "edge_mask").replacen(
+        "format: \"r16f\"",
+        "format: \"rg16|\"",
+        1,
+    ));
+    assert!(
+        formats.iter().any(|item| item["label"] == "rg16f"),
+        "{formats:?}"
+    );
 }
 
 #[test]
@@ -16324,6 +16882,42 @@ fn scene_view_queries_complete_and_report_argument_types() {
 }
 
 #[test]
+fn world_transform_queries_complete_and_show_their_geometry_types() {
+    for (method, result, parameters) in [
+        (
+            "node-position",
+            "point3d",
+            "node: string, fallback: point3d",
+        ),
+        (
+            "node-orientation",
+            "quaternion3d",
+            "node: string, fallback: quaternion3d",
+        ),
+        ("node-scale", "vector3d", "node: string, fallback: vector3d"),
+        (
+            "map-vector",
+            "vector3d",
+            "from: string, to: string, vector: vector3d, fallback: vector3d",
+        ),
+    ] {
+        let before =
+            format!("component App inherits Window {{ property <{result}> value: Scene3D.");
+        let completion = complete_at(&format!("{before}|; }}"));
+        assert!(
+            completion.iter().any(|item| item["label"] == method),
+            "{method}"
+        );
+        let call = format!("{before}{method}(");
+        let signature = completion::signature_help(&call, (0, call.len()), None);
+        assert_eq!(
+            signature["signatures"][0]["label"],
+            format!("Scene3D.{method}(objects: [record] | scenemodel3d, {parameters}) -> {result}")
+        );
+    }
+}
+
+#[test]
 fn point_visibility_query_has_a_typed_editor_signature() {
     let source = "component App inherits Window { view := SceneView3D {} out property <bool> lit <- view.point-visible(Point3D.new(0,0,0), 0.01); }";
     assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
@@ -16820,6 +17414,154 @@ fn imported_override_completion_filters_node_roles_and_preserves_ambiguity() {
         .filter_map(|item| item["label"].as_str())
         .collect();
     assert_eq!(names, ["rig/#4", "rig/Hero"]);
+}
+
+#[test]
+fn imported_optical_material_fields_complete() {
+    for (prefix, expected) in [
+        ("index-of-", "index-of-refraction"),
+        ("transm", "transmission"),
+        ("attenuation-", "attenuation-distance"),
+        ("clearcoat-", "clearcoat-roughness"),
+        ("iridescence-thickness-", "iridescence-thickness-maximum"),
+    ] {
+        let source = format!(
+            "component Demo inherits Window {{ in property <meshmaterial3d> glass; property <float> value <- root.glass.{prefix}"
+        );
+        let items = completion::complete(&source, 0, source.len(), None);
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+}
+
+#[test]
+fn reusable_material_calls_show_signatures_and_typed_record_fields() {
+    let marked = r#"struct Finish { roughness: float, clearcoat: float }
+        component App inherits Window {
+            property <meshmaterial3d> source <- Scene3D.material(Finish { roughness: 0.4, clearcoat: 0.2 });
+            property <meshmaterial3d> edited <- Scene3D.with-material(root.source, Finish { rou| });
+        }"#;
+    let complete = complete_at(marked);
+    assert!(
+        complete.iter().any(|item| item["label"] == "roughness"),
+        "{complete:?}"
+    );
+    let prefix = "component App inherits Window { property <meshmaterial3d> edited <- Scene3D.with-material(";
+    let help = completion::signature_help(prefix, (0, prefix.len()), None);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Scene3D.with-material(material: meshmaterial3d, overrides: record) -> meshmaterial3d"
+    );
+    let items = complete_at(
+        "component App inherits Window { property <meshmaterial3d> created <- Scene3D.mater| }",
+    );
+    assert!(items.iter().any(|item| item["label"] == "material"));
+}
+
+#[test]
+fn imported_material_map_roles_and_uv_metadata_complete() {
+    for (marked, required) in [
+        (
+            r#"Scene3D.material-map(root.finish, "clear|")"#,
+            &["clearcoat-map", "clearcoat-normal-map"][..],
+        ),
+        (
+            r#"Scene3D.with-material-map(root.finish, "clear|", root.atlas)"#,
+            &["clearcoat-map", "clearcoat-normal-map"],
+        ),
+        (
+            r#"Scene3D.without-material-map(root.finish, "diffuse-transmission|")"#,
+            &["diffuse-transmission-map", "diffuse-transmission-color-map"],
+        ),
+        ("root.atlas.uv-|", &["uv-set", "uv-transform"]),
+        ("root.atlas.mag-|", &["mag-filter"]),
+    ] {
+        let text = format!(
+            r#"component App inherits Window {{
+            in property <meshmaterial3d> finish;
+            in property <texturedata2d> atlas;
+            property <texturedata2d> output <- {marked};
+        }}"#
+        );
+        let index = text.find('|').unwrap();
+        let clean = text.replace('|', "");
+        let (line, column) = analysis::Source::new(&clean).coordinates(index);
+        let items = completion::complete(&clean, line, column, None);
+        for label in required {
+            assert!(
+                items.iter().any(|item| item["label"] == *label),
+                "{marked}: {items:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn imported_material_completion_uses_the_selected_layout_and_snapshot_type() {
+    let root = workspace_fixture("gltf-material-inspector");
+    std::fs::write(root.join("fixture.gltf"), r##"{
+        "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0},{"mesh":1}],
+        "materials":[{"name":"Body"},{"name":"Copper shell"},{"name":"Twin"},{"name":"Twin"},{"name":"#paint"},{"name":"Unused"}],
+        "meshes":[
+            {"primitives":[
+                {"material":0,"extensions":{"KHR_materials_variants":{"mappings":[{"material":1,"variants":[0]}]}}},
+                {"material":2},{"material":3},{"material":4},{}
+            ]},
+            {"primitives":[{"material":5}]}
+        ],
+        "extensions":{"KHR_materials_variants":{"variants":[{"name":"Copper"}]}}
+    }"##).unwrap();
+    std::fs::write(
+        root.join("mesh-only.gltf"),
+        r#"{"materials":[{"name":"Standalone"}],"meshes":[{"primitives":[{"material":0}]}]}"#,
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let complete = |expression: &str| {
+        let text = format!(
+            r#"component App inherits Window {{
+            importer := MeshLoader3D {{ source: "fixture.gltf"; }}
+            property <meshmaterial3d> material <- {expression};
+        }}"#
+        );
+        let index = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        let (line, column) = analysis::Source::new(&text).coordinates(index);
+        completion::complete(&text, line, column, Some(&workspace))
+            .into_iter()
+            .filter_map(|item| item["label"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let original = complete(r#"Scene3D.mesh-material(@mesh-url("fixture.gltf"), "|")"#);
+    for value in ["#default", "Body", "#0", "#2", "#3", "name:#paint"] {
+        assert!(original.iter().any(|label| label == value), "{original:?}");
+    }
+    for value in ["Copper shell", "Twin", "Unused"] {
+        assert!(!original.iter().any(|label| label == value), "{original:?}");
+    }
+    let mesh_only = complete(r#"Scene3D.mesh-material(@mesh-url("mesh-only.gltf"), "Stand|")"#);
+    assert_eq!(mesh_only, ["Standalone"]);
+    let variant = complete(r#"Scene3D.mesh-material(importer.asset, "|", "Copper")"#);
+    assert!(
+        variant.iter().any(|label| label == "Copper shell"),
+        "{variant:?}"
+    );
+    assert!(!variant.iter().any(|label| label == "Body"), "{variant:?}");
+    let variant_selectors = complete(r##"Scene3D.mesh-material(importer.asset, "#1", "Cop|")"##);
+    assert_eq!(variant_selectors, ["Copper"]);
+    let fields = complete("root.material.base-|");
+    assert!(
+        fields.iter().any(|label| label == "base-color-map"),
+        "{fields:?}"
+    );
+    let function = complete("Scene3D.mesh-mat|");
+    assert!(
+        function.iter().any(|label| label == "mesh-material"),
+        "{function:?}"
+    );
 }
 
 #[test]

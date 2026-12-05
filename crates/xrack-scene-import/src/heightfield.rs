@@ -142,6 +142,7 @@ fn decode(bytes: &[u8]) -> Result<Mesh3D, String> {
                 height_map: None,
                 iridescence: None,
                 sheen: None,
+                diffuse_transmission: None,
                 workflow: Default::default(),
                 emissive_texture: None,
                 occlusion_texture: None,

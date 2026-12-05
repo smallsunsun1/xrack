@@ -177,8 +177,6 @@ struct WindowState {
     file_drop: Option<file_drop::FileDropBridge>,
     #[cfg(target_os = "macos")]
     resize_drag: Option<window_chrome::ResizeDrag>,
-    #[cfg(target_os = "macos")]
-    web_views: web_view::NativeViews,
     owner: WindowOwner,
     window: Arc<Window>,
     #[cfg(target_os = "android")]
@@ -445,8 +443,6 @@ impl WindowState {
             file_drop: None,
             #[cfg(target_os = "macos")]
             resize_drag: None,
-            #[cfg(target_os = "macos")]
-            web_views: web_view::NativeViews::default(),
             owner,
             window,
             #[cfg(target_os = "android")]
@@ -586,7 +582,6 @@ impl WindowState {
 
 pub(crate) enum UserEvent {
     PollTasks,
-    #[cfg(target_os = "macos")]
     WebView(web_view::Command),
     Clipboard(ClipboardReply),
     #[cfg(target_os = "ios")]
@@ -970,6 +965,7 @@ struct Application<C> {
     android_keyboard: android::keyboard::Keyboard,
     list_ime_focus: Option<xrack_layout::Target>,
     inspection_press: bool,
+    web_views: web_view::NativeViews,
     state: Option<WindowState>,
     error: Option<String>,
     tasks: Rc<LocalExecutor>,
@@ -1040,6 +1036,7 @@ impl<C: Component> Application<C> {
             android_keyboard: android::keyboard::Keyboard::default(),
             list_ime_focus: None,
             inspection_press: false,
+            web_views: web_view::NativeViews::default(),
             state: None,
             error: None,
             tasks,
@@ -1054,16 +1051,19 @@ impl<C: Component> Application<C> {
     fn process_user_event(&mut self, event: UserEvent) {
         let processed = match event {
             UserEvent::PollTasks => self.tasks.poll_ready(),
-            #[cfg(target_os = "macos")]
             UserEvent::WebView(command) => {
-                if let Some(state) = &mut self.state {
-                    state.web_views.command(&state.window, command);
+                let window = self.state.as_ref().map(|state| state.window.as_ref());
+                self.web_views.command(window, command);
+                if let Some(window) = window {
                     if let Some(layout) = self.frame.layout() {
-                        state.web_views.sync(self.frame.scene(), layout, &self.input);
+                        self.web_views.sync(
+                            self.frame.scene(),
+                            layout,
+                            &self.input,
+                            window.scale_factor(),
+                        );
                     }
-                    state.window.request_redraw();
-                } else {
-                    command.unavailable();
+                    window.request_redraw();
                 }
                 false
             }
@@ -2594,9 +2594,8 @@ impl<C: Component> Application<C> {
         if self.scroll_requests.is_empty() {
             self.viewport_observers.sync_frame(&frame);
         }
-        #[cfg(target_os = "macos")]
-        if let Some(state) = &mut self.state {
-            state.web_views.sync(scene, layout, &self.input);
+        if let Some(state) = &self.state {
+            self.web_views.sync(scene, layout, &self.input, state.window.scale_factor());
         }
         let previous = self.frame.replace(frame);
         self.flush_swipe_events(Some(&previous));
@@ -8597,6 +8596,7 @@ impl<C: Component> HostedWindow for Application<C> {
         let scheme = android_color_scheme(&state.android_app).unwrap_or_default();
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let scheme = color_scheme(state.window.theme());
+        self.web_views.resume(&state.window);
         self.state = Some(state);
         let _canvas = self.canvas_callback_scope();
         #[cfg(not(target_os = "ios"))]
@@ -8613,6 +8613,7 @@ impl<C: Component> HostedWindow for Application<C> {
         Ok(id)
     }
     fn suspend(&mut self) {
+        self.web_views.suspend();
         #[cfg(target_os = "android")]
         {
             self.modifiers = self.android_keyboard.clear();
@@ -8762,6 +8763,8 @@ impl<C: Component> HostedWindow for Application<C> {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         if let Some(state) = &mut self.state {
+            #[cfg(target_os = "linux")]
+            self.web_views.pump();
             self.component
                 .publish_window_status(state.sample_window_status());
             if state.renderer.viewport_gpu_timing_pending() {
@@ -8908,6 +8911,10 @@ impl<C: Component> HostedWindow for Application<C> {
         [
             deadline,
             window_deadline,
+            #[cfg(target_os = "linux")]
+            self.web_views
+                .has_views()
+                .then_some(now + Duration::from_millis(16)),
             xrack_runtime::mesh_loader_deadline(now),
             self.state
                 .as_ref()
@@ -8956,6 +8963,13 @@ impl<C: Component> Application<C> {
     }
 
     fn window_event_at(&mut self, id: WindowId, event: WindowEvent, at: Instant) {
+        #[cfg(target_os = "windows")]
+        if matches!(event, WindowEvent::Moved(_))
+            && let Some(state) = &self.state
+            && state.window.id() == id
+        {
+            self.web_views.parent_moved();
+        }
         let _canvas = self.canvas_callback_scope();
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();

@@ -148,6 +148,15 @@ pub struct Program {
 }
 
 impl Program {
+    fn material_style(&self, value: &Value) -> Option<xrack_runtime::scene3d::SceneMaterial> {
+        xrack_runtime::scene3d::SceneMaterial::from_value(
+            value,
+            &|key| self.scene_assets.textures.get(key).cloned(),
+            &|key| self.scene_assets.material_shaders.get(key).cloned(),
+            &|key| self.scene_assets.environments.get(key).cloned(),
+        )
+    }
+
     fn prepare_scene(
         &self,
         model: &xrack_runtime::RecordList,
@@ -419,6 +428,7 @@ pub enum ValueType {
     TextureData3D,
     MeshAsset3D,
     MeshNode3D,
+    MeshMaterial3D,
     Bounds3D,
     WalkResult3D,
     PhysicsWorld3D,

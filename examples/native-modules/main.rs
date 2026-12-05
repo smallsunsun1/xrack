@@ -187,8 +187,8 @@ fn browser(url: String) -> Result<(), String> {
     })
 }
 
-#[cfg(target_os = "macos")]
-fn web_check() -> Result<(), String> {
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn web_check(use_interpreter: bool) -> Result<(), String> {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -217,17 +217,21 @@ fn web_check() -> Result<(), String> {
                 }
             }
             let body = if request.starts_with("GET /frame ") {
-                r#"<script>webkit.messageHandlers.xrack.postMessage("iframe")</script>"#
+                r#"<script>
+                    const send = window.xrackPostMessage
+                        ?? window.webkit?.messageHandlers?.xrack?.postMessage.bind(window.webkit.messageHandlers.xrack)
+                        ?? window.chrome?.webview?.postMessage.bind(window.chrome.webview);
+                    if (send) send("iframe");
+                    </script>"#
             } else {
                 r#"<!doctype html><meta charset="utf-8"><title>XRack native WebView</title>
                     <iframe src="/frame"></iframe>
                     <script>
-                    window.addEventListener("xrack", (event) => {
-                        webkit.messageHandlers.xrack.postMessage("reply:" + event.data)
-                    });
-                    window.addEventListener("load", () => {
-                        webkit.messageHandlers.xrack.postMessage("ready")
-                    });
+                    const send = window.xrackPostMessage
+                        ?? window.webkit?.messageHandlers?.xrack?.postMessage.bind(window.webkit.messageHandlers.xrack)
+                        ?? window.chrome?.webview?.postMessage.bind(window.chrome.webview);
+                    window.addEventListener("xrack", (event) => send("reply:" + event.data));
+                    window.addEventListener("load", () => send("ready"));
                     </script>"#
             };
             let _ = write!(
@@ -241,12 +245,10 @@ fn web_check() -> Result<(), String> {
     let outcome = Rc::new(RefCell::new(None));
     let report = outcome.clone();
     run_desktop(move |desktop| {
-        let mut ui = BrowserDemo::new();
-        ui.set_watch_page(true);
         let browser = Rc::new(RefCell::new(None::<(DesktopWindow, WebView)>));
         let state = browser.clone();
         let start = Instant::now();
-        ui.on_poll_page(move || {
+        let poll = move || {
             if report.borrow().is_some() {
                 return;
             }
@@ -274,8 +276,26 @@ fn web_check() -> Result<(), String> {
                 *report.borrow_mut() = Some(result);
                 let _ = window.close();
             }
-        });
-        let window = desktop.open(ui)?;
+        };
+        let window = if use_interpreter {
+            let ui = interpreted("BrowserDemo")?;
+            ui.set("watch-page", true.into())
+                .map_err(|err| err.to_string())?;
+            ui.on(
+                "poll-page",
+                Rc::new(move |_| {
+                    poll();
+                    Ok(None)
+                }),
+            )
+            .map_err(|err| err.to_string())?;
+            desktop.open(ui)?
+        } else {
+            let mut ui = BrowserDemo::new();
+            ui.set_watch_page(true);
+            ui.on_poll_page(poll);
+            desktop.open(ui)?
+        };
         let web = window.attach_web_view(WebViewOptions {
             anchor: "browser-slot".into(),
             url,
@@ -287,7 +307,7 @@ fn web_check() -> Result<(), String> {
     outcome
         .take()
         .ok_or("WebView window closed before the round trip")??;
-    println!("WKWebView exchanged Unicode messages and ignored the iframe");
+    println!("WebView exchanged Unicode messages and ignored the iframe");
     Ok(())
 }
 
@@ -296,10 +316,13 @@ fn main() -> Result<(), String> {
     match args.next().as_deref() {
         None => run(document_ui()),
         Some("--embedded-check") => embedded_check(),
-        #[cfg(target_os = "macos")]
-        Some("--web-check") => web_check(),
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Some("--web-check") => web_check(args.next().as_deref() == Some("--interpret")),
         Some("--web") => browser(args.next().ok_or("pass a URL to --web")?),
-        Some(_) => Err("usage: native_modules [--embedded-check | --web URL | --web-check]".into()),
+        Some(_) => Err(
+            "usage: native_modules [--embedded-check | --web URL | --web-check [--interpret]]"
+                .into(),
+        ),
     }
 }
 

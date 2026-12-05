@@ -1,3 +1,7 @@
 fn main() -> Result<(), String> {
-    xrack_platform_winit::run(capture_subpasses_ui::CaptureSubpassesDemo::new())
+    if std::env::args_os().any(|arg| arg == "--materials") {
+        xrack_platform_winit::run(capture_subpasses_ui::CaptureMaterialModes::new())
+    } else {
+        xrack_platform_winit::run(capture_subpasses_ui::CaptureSubpassesDemo::new())
+    }
 }

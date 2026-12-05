@@ -5,6 +5,8 @@ pub use canvas_stroke::{CanvasStrokeContour, CanvasStrokeRun, clip_canvas_stroke
 #[doc(hidden)]
 pub mod files;
 #[doc(hidden)]
+pub mod scene_effect;
+#[doc(hidden)]
 pub mod shader2d;
 #[doc(hidden)]
 pub mod shader_uniforms;

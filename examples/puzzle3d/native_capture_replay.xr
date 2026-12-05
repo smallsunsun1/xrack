@@ -57,7 +57,7 @@ export component NativeCaptureReplayDemo inherits Window {
             shader: @shader-url("effects/native_capture_replay.wgsl"),
             buffers: [
                 ReplayInput { capture: "inspection", attachment: "color", filter: "nearest" },
-                ReplayInput { capture: "inspection", attachment: "base-metalness", filter: "nearest" },
+                ReplayInput { capture: "inspection", attachment: "base-color-metalness", filter: "nearest" },
                 ReplayInput { capture: "inspection", attachment: "depth", filter: "nearest" },
                 ReplayInput { capture: "inspection", attachment: "normal-roughness", filter: "nearest" },
             ],

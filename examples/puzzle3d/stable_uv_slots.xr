@@ -1,0 +1,68 @@
+struct MeshFinish { source-material: meshmaterial3d, depth-draw-mode: string }
+struct UvSelection { data: texturedata2d, uv-set: int }
+struct MapSlotPatch { enabled: bool, slot: string, base-color-map: UvSelection }
+struct UvSlotPalette { receiver: MapSlotPatch }
+struct LiveMap { source: string, uv-set: int, mag-filter: string }
+struct LiveFinish { base-item: LiveMap, unlit: bool }
+
+export component StableUvSlots inherits Window {
+    width: 652px; height: 310px; resizable: false;
+    title: "XRack · 稳定的纹理坐标";
+    background: #19263b;
+
+    in-out property <bool> uv-one: true;
+    property <string> source-key <- @mesh-url("models/uv1-mask-source.gltf");
+    property <string> receiver-key <- @mesh-url("models/uv0-mask-receiver.gltf");
+    property <meshmaterial3d> finish <- Scene3D.mesh-material(root.source-key, "UV1 mask");
+    property <texturedata2d> source-map <- root.finish.base-color-map;
+    out property <int> source-uv <- root.source-map.uv-set;
+    property <hit3d> left-sample <- viewport.hit(Point2D.new(284px, 105px));
+    property <hit3d> right-sample <- viewport.hit(Point2D.new(344px, 105px));
+    out property <string> left-hit <- root.left-sample.object-id;
+    out property <string> right-hit <- root.right-sample.object-id;
+    out property <hit3d> live-hit <- viewport.hit-item(Point2D.new(490px, 105px));
+    out property <point2d> live-position <- root.live-hit.item-position;
+
+    Rectangle {
+        width: 100px; height: 100px; texture-source: "live-uv-test"; texture-only: true;
+        background: #e05d42;
+        Rectangle { x: 50px; width: 50px; height: 100px; background: #80d76a; }
+        TouchArea { width: 100px; height: 100px; }
+    }
+    viewport := SceneView3D {
+        x: 12px; y: 12px; width: 628px; height: 210px;
+        camera: "eye"; scene-background: #101928;
+        ambient-intensity: 0; scene-tone-map: none;
+        depth-prepass: true; texture-input: true; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 2.7; }
+        source-panel := Model3D {
+            mesh <- root.source-key;
+            position: Point3D.new(-2.65, 0, 0); scale: Vector3D.new(1.9, 1.75, 1);
+        }
+        receiver-panel := Model3D {
+            mesh <- root.receiver-key; scale: Vector3D.new(1.9, 1.75, 1);
+            material <- MeshFinish { source-material: root.finish, depth-draw-mode: "opaque-prepass" };
+            material-slots <- UvSlotPalette {
+                receiver: MapSlotPatch {
+                    enabled: !root.uv-one, slot: "UV0 receiver",
+                    base-color-map: UvSelection { data: root.source-map, uv-set: 0 },
+                },
+            };
+        }
+        live-panel := Model3D {
+            mesh <- root.receiver-key;
+            position: Point3D.new(2.65, 0, 0); scale: Vector3D.new(1.9, 1.75, 1);
+            material <- LiveFinish {
+                base-item: LiveMap { source: "live-uv-test", uv-set: root.uv-one ? 1 : 0, mag-filter: "nearest" },
+                unlit: true,
+            };
+        }
+    }
+    Label { x: 25px; y: 228px; width: 190px; text <- "源模型 · UV " + root.source-uv; }
+    Label { x: 231px; y: 228px; width: 190px; text: "独立模型 · 复用裁切材质"; }
+    Label { x: 438px; y: 228px; width: 190px; text: "实时面板 · 同步拾取"; }
+    uv-toggle := CheckBox {
+        x: 230px; y: 264px; width: 380px; height: 30px;
+        text: "复用材质和实时面板使用 UV 1"; checked <-> root.uv-one;
+    }
+}

@@ -1566,6 +1566,97 @@ fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
 }
 
 #[test]
+fn named_depth_stencil_routes_local_and_published_inputs() -> Result<(), Box<dyn std::error::Error>>
+{
+    use published_capture_ui::NamedDepthStencilProbe;
+    use xrack_renderer_wgpu::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("NamedDepthStencilProbe")?;
+    let mut app = NamedDepthStencilProbe::new();
+    let input = Interaction::default();
+    let counts = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [
+            stats.scene_capture_passes,
+            stats.scene_capture_stencil_reuses,
+            stats.scene_capture_stencil_copies,
+        ]
+    };
+    let mut compare = |app: &NamedDepthStencilProbe| -> Result<_, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 384, 90, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 384, 90, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        assert_eq!(counts(&aot), counts(&interpreted));
+        Ok((generated, counts(&aot)))
+    };
+
+    let background = [17, 34, 51, 255];
+    let black = [0, 0, 0, 255];
+    let paint = [255, 204, 0, 255];
+    let (initial, work) = compare(&app)?;
+    let gray = pixel(&initial, 24, 24);
+    assert!(
+        gray[0] > 0 && gray[0] < 255 && gray[0] == gray[1] && gray[1] == gray[2],
+        "{gray:?}"
+    );
+    for x in [72, 120] {
+        assert_eq!(pixel(&initial, x, 24), [0, 255, 0, 255]);
+    }
+    for x in [168, 216] {
+        assert_eq!(pixel(&initial, x, 24), paint);
+        assert_eq!(pixel(&initial, x + 14, 24), black);
+    }
+    for x in [264, 312] {
+        assert_eq!(pixel(&initial, x, 24), black);
+        assert_eq!(pixel(&initial, x + 14, 24), paint);
+    }
+    assert_eq!(pixel(&initial, 360, 24), background);
+    assert_eq!(work[1..], [2, 0]);
+    let (retained, retained_work) = compare(&app)?;
+    assert_eq!(retained.rgba, initial.rgba);
+    assert_eq!(retained_work, work);
+
+    app.set_rename_depth(true);
+    instance.set("rename-depth", Value::Bool(true))?;
+    let (missing_depth, _) = compare(&app)?;
+    assert_eq!(pixel(&missing_depth, 24, 24), background);
+    for x in [72, 120] {
+        assert_eq!(pixel(&missing_depth, x, 24), black);
+    }
+    for x in [168, 216, 264, 312] {
+        assert_eq!(pixel(&missing_depth, x, 24), paint);
+    }
+
+    app.set_rename_stencil(true);
+    instance.set("rename-stencil", Value::Bool(true))?;
+    let (missing_stencil, _) = compare(&app)?;
+    for x in [168, 216] {
+        assert_eq!(pixel(&missing_stencil, x, 24), black);
+    }
+    assert_eq!(pixel(&missing_stencil, 360, 24), background);
+    app.set_rename_depth(false);
+    app.set_rename_stencil(false);
+    instance.set("rename-depth", Value::Bool(false))?;
+    instance.set("rename-stencil", Value::Bool(false))?;
+    assert_eq!(compare(&app)?.0.rgba, initial.rgba);
+    Ok(())
+}
+
+#[test]
 fn published_stencil_is_reused_for_reads_and_copied_for_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CrossViewStencilProbe;

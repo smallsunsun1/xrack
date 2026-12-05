@@ -1,0 +1,66 @@
+struct MatrixFeed { capture: string }
+struct MatrixPass {
+    shader: string, parameters: vector3d, buffers: [MatrixFeed],
+}
+struct MatrixCapture { name: string, camera: string, scale: float, effects: [MatrixPass] }
+
+export component EffectCameraDemo inherits Window {
+    width: 420px; height: 246px; resizable: false;
+    title: "XRack · 后处理相机矩阵";
+    background: #122131;
+    in-out property <float> eye-x: 0.8;
+    in-out property <bool> perspective: false;
+    in-out property <bool> reversed-depth: false;
+    property <string> effect <- @shader-url("effects/effect_camera.wgsl");
+
+    view := SceneView3D {
+        width: 420px; height: 200px;
+        camera: "main-eye";
+        scene-background: #192a42;
+        ambient-intensity: 0.6;
+        cache-rendering: true;
+
+        main-eye := Camera3D {
+            position <- Point3D.new(root.eye-x, 0, 5);
+            camera-kind <- root.perspective ? "perspective" : "orthographic";
+            orthographic-height: 2.4;
+            camera-reverse-depth <- root.reversed-depth;
+        }
+        capture-eye := Camera3D {
+            position: Point3D.new(-0.8, 0, 5);
+            orthographic-height: 2.4;
+        }
+        target := Model3D {
+            color: #db863f;
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.65, 0.65, 0.65);
+        }
+        scene-captures <- [
+            MatrixCapture {
+                name: "second-camera", camera: "capture-eye", scale: 0.5,
+                effects: [MatrixPass {
+                    shader: root.effect, parameters: Vector3D.new(-0.8, 5, 1), buffers: [],
+                }],
+            },
+        ];
+        scene-effects <- [
+            MatrixPass {
+                shader: root.effect, parameters: Vector3D.new(root.eye-x, 5, root.perspective ? 5 : 1),
+                buffers: [MatrixFeed { capture: "second-camera" }],
+            },
+        ];
+    }
+    shift := Button {
+        x: 8px; y: 208px; width: 112px; height: 30px;
+        text: "移动主相机";
+        clicked => { root.eye-x = root.eye-x > 0.5 ? 0.35 : 0.8; }
+    }
+    lens := CheckBox {
+        x: 129px; y: 208px; width: 114px; height: 30px;
+        text: "透视"; checked <-> root.perspective;
+    }
+    reverse := CheckBox {
+        x: 250px; y: 208px; width: 150px; height: 30px;
+        text: "反向深度"; checked <-> root.reversed-depth;
+    }
+}

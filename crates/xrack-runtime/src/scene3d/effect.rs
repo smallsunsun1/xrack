@@ -3,6 +3,7 @@ use crate::{
     Color, Node, RecordList, Value, VecModel, Vector3D,
     scene3d::mesh::material::{MeshImage, TextureColorSpace, TextureFilter, TextureWrap},
     scene3d::{CubeTexture3D, TextureAsset3D, TextureData2D, TextureData3D, VolumeImage3D},
+    shader_uniforms::{ShaderUniformField, ShaderUniformType, uniform_interface},
 };
 use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 
@@ -13,8 +14,26 @@ pub const FIRST_BUFFER_BINDING: u32 = 5;
 pub const SURFACE_BINDING: u32 = FIRST_BUFFER_BINDING + 2 * MAX_BUFFERS as u32;
 pub const SURFACE_CAMERA_BINDING: u32 = SURFACE_BINDING + 1;
 pub const CAPTURE_CAMERA_BINDING: u32 = SURFACE_CAMERA_BINDING + 1;
+pub const EFFECT_CAMERA_BINDING: u32 = CAPTURE_CAMERA_BINDING + 1;
+pub const EFFECT_UNIFORMS_BINDING: u32 = EFFECT_CAMERA_BINDING + 1;
+pub const EFFECT_UNIFORM_SLOT_LIMIT: usize = 1024;
+const EFFECT_UNIFORM_HEADER: &str = "// XRack effect uniform fields: ";
 pub const SURFACE_HEADER: &str = "// XRack effect needs opaque surfaces\n";
 pub const CAPTURE_POSITION_HEADER: &str = "// XRack effect needs capture projection\n";
+pub const EFFECT_CAMERA_HEADER: &str = "// XRack effect needs camera matrices\n";
+pub const EFFECT_CLOCK_HEADER: &str = "// XRack effect needs frame timing\n";
+pub const EFFECT_CLOCK_FUNCTIONS: &[&str] = &[
+    "scene_effect_frame",
+    "scene_effect_time",
+    "scene_effect_delta_time",
+];
+pub const EFFECT_VERTEX_HEADER: &str = "// XRack effect has a vertex function\n";
+pub const EFFECT_CAMERA_FUNCTIONS: &[&str] = &[
+    "scene_has_camera",
+    "scene_view_matrix",
+    "scene_projection_matrix",
+    "scene_inverse_projection_matrix",
+];
 
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -172,11 +191,101 @@ fn without_surface_header(source: &str) -> &str {
     source.strip_prefix(SURFACE_HEADER).unwrap_or(source)
 }
 
-fn without_headers(source: &str) -> &str {
+fn without_capture_position_header(source: &str) -> &str {
     let source = without_surface_header(source);
     source
         .strip_prefix(CAPTURE_POSITION_HEADER)
         .unwrap_or(source)
+}
+
+fn without_effect_camera_header(source: &str) -> &str {
+    let source = without_capture_position_header(source);
+    source.strip_prefix(EFFECT_CAMERA_HEADER).unwrap_or(source)
+}
+
+pub fn needs_effect_clock(source: &str) -> bool {
+    without_effect_camera_header(source).starts_with(EFFECT_CLOCK_HEADER)
+}
+
+fn without_effect_clock_header(source: &str) -> &str {
+    let source = without_effect_camera_header(source);
+    source.strip_prefix(EFFECT_CLOCK_HEADER).unwrap_or(source)
+}
+
+fn without_effect_vertex_header(source: &str) -> &str {
+    let source = without_effect_clock_header(source);
+    source.strip_prefix(EFFECT_VERTEX_HEADER).unwrap_or(source)
+}
+
+fn uniform_header(source: &str) -> Option<(&str, &str)> {
+    without_effect_vertex_header(source)
+        .strip_prefix(EFFECT_UNIFORM_HEADER)?
+        .split_once('\n')
+}
+
+fn without_headers(source: &str) -> &str {
+    uniform_header(source).map_or_else(
+        || without_effect_vertex_header(source),
+        |(_, shader)| shader,
+    )
+}
+
+const UNIFORM_TYPES: [(&str, ShaderUniformType); 8] = {
+    use ShaderUniformType::*;
+    [
+        ("bool", Bool),
+        ("i32", Int),
+        ("u32", Uint),
+        ("f32", Float),
+        ("vec2", Vec2),
+        ("vec3", Vec3),
+        ("vec4", Vec4),
+        ("mat3", Mat3),
+    ]
+};
+
+/// Keep the schema with the validated shader through AOT serialization and preview.
+#[doc(hidden)]
+pub fn write_effect_uniforms_header(result: &mut String, fields: &[ShaderUniformField]) {
+    if fields.is_empty() {
+        return;
+    }
+    result.push_str(EFFECT_UNIFORM_HEADER);
+    for field in fields {
+        if let Some((kind, _)) = UNIFORM_TYPES.iter().find(|(_, kind)| *kind == field.kind) {
+            let _ = write!(result, "{}:{kind} ", field.name);
+        }
+    }
+    result.push('\n');
+}
+
+#[doc(hidden)]
+pub fn effect_uniform_fields(source: &str) -> Vec<ShaderUniformField> {
+    let Some((header, _)) = uniform_header(source) else {
+        return Vec::new();
+    };
+    let mut slots = 0;
+    header
+        .split_whitespace()
+        .map(|field| {
+            let (name, kind) = field.split_once(':')?;
+            let (_, kind) = UNIFORM_TYPES.iter().find(|(tag, _)| tag == &kind)?;
+            slots += kind.slots();
+            (slots <= EFFECT_UNIFORM_SLOT_LIMIT).then(|| ShaderUniformField {
+                name: name.into(),
+                kind: *kind,
+            })
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+pub fn has_effect_vertex(source: &str) -> bool {
+    without_effect_clock_header(source).starts_with(EFFECT_VERTEX_HEADER)
+}
+
+pub fn needs_effect_camera(source: &str) -> bool {
+    without_capture_position_header(source).starts_with(EFFECT_CAMERA_HEADER)
 }
 
 pub fn source_is_valid(source: &str) -> bool {
@@ -270,9 +379,25 @@ pub struct CaptureAugment {
     pub source: Arc<str>,
     pub parameters: [f32; 3],
     pub textures: Vec<BufferInput>,
+    pub writes_color: bool,
 }
 
 impl CaptureAugment {
+    fn new(
+        source: Option<Arc<str>>,
+        parameters: Vector3D,
+        textures: Vec<BufferInput>,
+    ) -> Option<Self> {
+        let source = source?;
+        crate::scene3d::material_shader::capture_augment_parts(&source)?;
+        Some(Self {
+            source,
+            parameters: shader_parameters(parameters),
+            textures,
+            writes_color: false,
+        })
+    }
+
     pub fn item_sources(&self, slots: usize) -> impl Iterator<Item = &str> {
         self.textures.iter().take(slots).filter_map(|input| {
             if let Some(ExternalTexture::Item(name)) = input.external_texture() {
@@ -283,7 +408,7 @@ impl CaptureAugment {
         })
     }
 
-    pub fn capture_sources(&self, slots: usize) -> impl Iterator<Item = &CaptureRead> {
+    pub fn capture_sources(&self, slots: usize) -> impl Iterator<Item = &CaptureRequest> {
         self.textures.iter().take(slots).filter_map(|input| {
             if let Some(ExternalTexture::Capture(read)) = input.external_texture() {
                 Some(read)
@@ -403,6 +528,16 @@ pub fn viewport_models(view: &crate::Node) -> Option<&CaptureModels> {
     }
 }
 
+/// How a capture subpass selects materials on shared attachments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureMaterialMode {
+    #[default]
+    Inherit,
+    Original,
+    Override,
+    Augment,
+}
+
 /// An additional draw stage using its parent capture's attachments and projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptureSubpass {
@@ -412,6 +547,9 @@ pub struct CaptureSubpass {
     pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
     pub models: Option<CaptureModels>,
     pub override_material: Option<Arc<crate::scene3d::CaptureMaterial>>,
+    pub material_mode: CaptureMaterialMode,
+    pub shader_constants: CaptureShaderConstants,
+    augment: Option<CaptureAugment>,
 }
 
 impl CaptureSubpass {
@@ -430,8 +568,141 @@ impl CaptureSubpass {
             attachment_blends,
             models,
             override_material: override_material.map(crate::scene3d::CaptureMaterial::new),
+            material_mode: CaptureMaterialMode::default(),
+            shader_constants: CaptureShaderConstants::default(),
+            augment: None,
         }
     }
+
+    #[doc(hidden)]
+    pub fn with_material_mode(mut self, mode: &str) -> Self {
+        self.material_mode = match mode {
+            "original" => CaptureMaterialMode::Original,
+            "override" => CaptureMaterialMode::Override,
+            "augment" => CaptureMaterialMode::Augment,
+            _ => CaptureMaterialMode::Inherit,
+        };
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_augment(
+        mut self,
+        source: Option<Arc<str>>,
+        parameters: Vector3D,
+        textures: Vec<BufferInput>,
+    ) -> Self {
+        self.augment = CaptureAugment::new(source, parameters, textures);
+        self
+    }
+
+    pub fn local_augment(&self) -> Option<&CaptureAugment> {
+        self.augment
+            .as_ref()
+            .filter(|_| self.material_mode == CaptureMaterialMode::Augment)
+    }
+
+    pub fn writes_geometry(&self) -> bool {
+        self.renderables.includes(false) && self.pipeline_state.depth_write != Some(false)
+    }
+
+    // The renderer compares effective augmentation inputs separately from draw state.
+    #[doc(hidden)]
+    pub fn same_draw_configuration(&self, other: &Self) -> bool {
+        self.layers == other.layers
+            && self.renderables == other.renderables
+            && self.pipeline_state == other.pipeline_state
+            && self.attachment_blends == other.attachment_blends
+            && self.models == other.models
+            && self.material_override(None) == other.material_override(None)
+            && self.material_mode == other.material_mode
+            && self.shader_constants == other.shader_constants
+    }
+
+    pub fn material_override<'a>(
+        &'a self,
+        parent: Option<&'a Arc<crate::scene3d::CaptureMaterial>>,
+    ) -> Option<&'a Arc<crate::scene3d::CaptureMaterial>> {
+        match self.material_mode {
+            CaptureMaterialMode::Inherit => self.override_material.as_ref().or(parent),
+            CaptureMaterialMode::Original | CaptureMaterialMode::Augment => None,
+            CaptureMaterialMode::Override => self.override_material.as_ref(),
+        }
+    }
+
+    pub fn inherits_augment(&self) -> bool {
+        self.material_mode == CaptureMaterialMode::Inherit
+    }
+
+    #[doc(hidden)]
+    pub fn with_shader_constants(mut self, constants: CaptureShaderConstants) -> Self {
+        self.shader_constants = constants;
+        self
+    }
+}
+
+/// Values supplied to declared WGSL overrides for a single capture draw.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CaptureShaderConstants(Arc<[(Arc<str>, u64)]>);
+
+impl CaptureShaderConstants {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, name: &str) -> Option<f64> {
+        let at = self
+            .0
+            .binary_search_by(|(key, _)| key.as_ref().cmp(name))
+            .ok()?;
+        Some(f64::from_bits(self.0[at].1))
+    }
+
+    fn inherit(&mut self, parent: &Self) {
+        if self.is_empty() {
+            *self = parent.clone();
+        } else if !parent.is_empty() {
+            let values: BTreeMap<_, _> = parent.0.iter().chain(self.0.iter()).cloned().collect();
+            self.0 = values.into_iter().collect();
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn model_capture_shader_constants<T: Clone>(
+    model: crate::VecModel<T>,
+    mut project: impl FnMut(T) -> Option<(String, f64)>,
+) -> CaptureShaderConstants {
+    let values: BTreeMap<_, _> = model
+        .into_rows(32)
+        .filter_map(|row| {
+            let (name, value) = project(row?)?;
+            (!name.is_empty() && value.is_finite())
+                .then(|| (Arc::<str>::from(name), value.to_bits()))
+        })
+        .collect();
+    CaptureShaderConstants(values.into_iter().collect())
+}
+
+fn record_capture_shader_constants(row: &crate::RecordValue) -> CaptureShaderConstants {
+    let Some(Value::RecordList(constants)) = row.field("shader-constants") else {
+        return CaptureShaderConstants::default();
+    };
+    model_capture_shader_constants(constants.model().clone(), |row| {
+        if row.field("enabled") == Some(&Value::Bool(false)) {
+            return None;
+        }
+        let Value::String(name) = row.field("name")? else {
+            return None;
+        };
+        let value = match row.field("value") {
+            Some(Value::Int(value)) => *value as f64,
+            Some(Value::Float(value)) => *value,
+            Some(Value::Bool(value)) => f64::from(*value),
+            _ => 1.0,
+        };
+        Some((name.to_string(), value))
+    })
 }
 
 #[doc(hidden)]
@@ -469,6 +740,8 @@ pub struct Capture {
     pub color_format: OutputFormat,
     pub mipmaps: bool,
     pub material_data_formats: [OutputFormat; MATERIAL_DATA_ATTACHMENTS.len()],
+    pub color_attachments: CaptureColorAttachments,
+    pub depth_stencil_attachment: CaptureDepthStencilAttachment,
     pub combine_attachments: bool,
     pub skybox: Option<bool>,
     pub retention: CaptureRetention,
@@ -478,6 +751,7 @@ pub struct Capture {
     pub renderables: CaptureRenderables,
     pub models: CaptureModels,
     pub subpasses: Arc<[CaptureSubpass]>,
+    pub shader_constants: CaptureShaderConstants,
     pub override_material: Option<Arc<crate::scene3d::CaptureMaterial>>,
     pub augment: Option<CaptureAugment>,
     pub effects: Option<Arc<Chain>>,
@@ -489,6 +763,24 @@ pub struct Capture {
 }
 
 impl Capture {
+    pub fn output_name(&self, attachment: CaptureAttachment) -> Option<&Arc<str>> {
+        match attachment {
+            CaptureAttachment::Depth => self.depth_stencil_attachment.depth.as_ref(),
+            CaptureAttachment::Stencil => self.depth_stencil_attachment.stencil.as_ref(),
+            _ => self.color_attachments.name(attachment),
+        }
+    }
+
+    fn output_attachment(&self, name: &str) -> Option<CaptureAttachment> {
+        if self.depth_stencil_attachment.depth.as_deref() == Some(name) {
+            Some(CaptureAttachment::Depth)
+        } else if self.depth_stencil_attachment.stencil.as_deref() == Some(name) {
+            Some(CaptureAttachment::Stencil)
+        } else {
+            self.color_attachments.attachment(name)
+        }
+    }
+
     #[doc(hidden)]
     pub fn uses_view_camera(
         &self,
@@ -560,6 +852,8 @@ pub struct CaptureDefinition<'a> {
     pub color_format: OutputFormat,
     pub mipmaps: bool,
     pub material_data_formats: [OutputFormat; MATERIAL_DATA_ATTACHMENTS.len()],
+    pub color_attachments: CaptureColorAttachments,
+    pub depth_stencil_attachment: CaptureDepthStencilAttachment,
     pub combine_attachments: bool,
     pub skybox: Option<bool>,
     pub retention: CaptureRetention,
@@ -572,6 +866,7 @@ pub struct CaptureDefinition<'a> {
     pub renderables: &'a str,
     pub models: CaptureModels,
     pub subpasses: Arc<[CaptureSubpass]>,
+    pub shader_constants: CaptureShaderConstants,
     pub override_material: Option<crate::scene3d::SceneMaterial>,
     pub augment_shader: Option<Arc<str>>,
     pub augment_parameters: Vector3D,
@@ -585,8 +880,28 @@ pub struct CaptureDefinition<'a> {
 }
 
 impl CaptureDefinition<'_> {
-    pub fn prepare(self) -> Option<(String, Capture)> {
+    pub fn prepare(mut self) -> Option<(String, Capture)> {
         (self.enabled && !self.name.is_empty()).then(|| {
+            if !self.shader_constants.is_empty() {
+                for subpass in Arc::make_mut(&mut self.subpasses) {
+                    subpass.shader_constants.inherit(&self.shader_constants);
+                }
+            }
+            let depth_stencil_attachment = self
+                .depth_stencil_attachment
+                .without_conflicts(&self.color_attachments);
+            let mut material_data_formats = self.material_data_formats;
+            for (index, format) in self
+                .color_attachments
+                .data
+                .iter()
+                .map(|output| output.format)
+                .enumerate()
+            {
+                if let Some(format) = format {
+                    material_data_formats[index] = format;
+                }
+            }
             (
                 self.name.to_owned(),
                 Capture {
@@ -595,9 +910,16 @@ impl CaptureDefinition<'_> {
                     layers: self.layers,
                     scale: effect_scale(self.scale),
                     background: self.background,
-                    color_format: self.color_format,
+                    color_format: self
+                        .color_attachments
+                        .main
+                        .as_ref()
+                        .and_then(|output| output.format)
+                        .unwrap_or(self.color_format),
                     mipmaps: self.mipmaps,
-                    material_data_formats: self.material_data_formats,
+                    material_data_formats,
+                    color_attachments: self.color_attachments,
+                    depth_stencil_attachment,
                     combine_attachments: self.combine_attachments,
                     skybox: self.skybox,
                     retention: self.retention,
@@ -615,17 +937,15 @@ impl CaptureDefinition<'_> {
                     renderables: CaptureRenderables::parse(self.renderables),
                     models: self.models,
                     subpasses: self.subpasses,
+                    shader_constants: self.shader_constants,
                     override_material: self
                         .override_material
                         .map(crate::scene3d::CaptureMaterial::new),
-                    augment: self.augment_shader.and_then(|source| {
-                        crate::scene3d::material_shader::capture_augment_parts(&source)?;
-                        Some(CaptureAugment {
-                            source,
-                            parameters: shader_parameters(self.augment_parameters),
-                            textures: self.augment_textures,
-                        })
-                    }),
+                    augment: CaptureAugment::new(
+                        self.augment_shader,
+                        self.augment_parameters,
+                        self.augment_textures,
+                    ),
                     effects: self.effects.filter(|effects| !effects.passes().is_empty()),
                     render_extensions: self.render_extensions,
                     render_extension_revision: self.render_extension_revision,
@@ -715,6 +1035,199 @@ pub struct CaptureRead {
     pub attachment: CaptureAttachment,
 }
 
+impl CaptureRead {
+    /// Resolve a typed local path such as `pass/view_depth`, or keep a bare
+    /// capture name or a published window path for the existing lookup.
+    pub fn resolve_input(&self, captures: &Captures) -> Option<Self> {
+        if self.name.starts_with(crate::CAPTURE_TEXTURE_PREFIX)
+            || captures.contains_key(self.name.as_ref())
+        {
+            return Some(self.clone());
+        }
+        let Some((capture, output)) = self.name.rsplit_once('/') else {
+            return Some(self.clone());
+        };
+        (captures.get(capture)?.output_attachment(output)? == self.attachment).then(|| Self {
+            name: capture.into(),
+            attachment: self.attachment,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum CaptureOutput {
+    Builtin(CaptureAttachment),
+    Named(Arc<str>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct CaptureRequest {
+    pub name: Arc<str>,
+    pub output: CaptureOutput,
+}
+
+impl CaptureRequest {
+    pub fn builtin_read(&self) -> Option<CaptureRead> {
+        let CaptureOutput::Builtin(attachment) = self.output else {
+            return None;
+        };
+        Some(CaptureRead {
+            name: self.name.clone(),
+            attachment,
+        })
+    }
+
+    pub fn resolve(&self, captures: &Captures) -> Option<CaptureRead> {
+        let attachment = match &self.output {
+            CaptureOutput::Builtin(attachment) => *attachment,
+            CaptureOutput::Named(output) => captures
+                .get(self.name.as_ref())?
+                .output_attachment(output)?,
+        };
+        Some(CaptureRead {
+            name: self.name.clone(),
+            attachment,
+        })
+    }
+
+    pub fn resolve_sampled(&self, captures: &Captures) -> Option<CaptureRead> {
+        self.resolve(captures)
+            .filter(|read| read.attachment != CaptureAttachment::Stencil)
+    }
+}
+
+impl From<CaptureRead> for CaptureRequest {
+    fn from(read: CaptureRead) -> Self {
+        Self {
+            name: read.name,
+            output: CaptureOutput::Builtin(read.attachment),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureColorAttachment {
+    name: Arc<str>,
+    format: Option<OutputFormat>,
+    main: bool,
+}
+
+impl CaptureColorAttachment {
+    #[doc(hidden)]
+    pub fn new(name: &str, format: &str) -> Option<Self> {
+        if !crate::material_shader::is_capture_output_identifier(name)
+            || CaptureAttachment::from_texture_name(name).is_some()
+            || name == "stencil"
+        {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            format: (!format.is_empty()).then(|| OutputFormat::parse(format)),
+            main: false,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn with_main(mut self, main: bool) -> Self {
+        self.main = main;
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureColorAttachments {
+    main: Option<CaptureColorAttachment>,
+    data: Arc<[CaptureColorAttachment]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureDepthStencilAttachment {
+    depth: Option<Arc<str>>,
+    stencil: Option<Arc<str>>,
+}
+
+impl CaptureDepthStencilAttachment {
+    #[doc(hidden)]
+    pub fn new(depth: &str, stencil: &str) -> Self {
+        let name = |name: &str| {
+            (crate::material_shader::is_capture_output_identifier(name)
+                && CaptureAttachment::from_texture_name(name).is_none()
+                && name != "stencil")
+                .then(|| Arc::from(name))
+        };
+        Self {
+            depth: name(depth),
+            stencil: (depth != stencil).then(|| name(stencil)).flatten(),
+        }
+    }
+
+    fn without_conflicts(self, colors: &CaptureColorAttachments) -> Self {
+        Self {
+            depth: self.depth.filter(|name| colors.attachment(name).is_none()),
+            stencil: self
+                .stencil
+                .filter(|name| colors.attachment(name).is_none()),
+        }
+    }
+}
+
+impl CaptureColorAttachments {
+    pub fn name(&self, attachment: CaptureAttachment) -> Option<&Arc<str>> {
+        if attachment == CaptureAttachment::Color {
+            self.main.as_ref().map(|output| &output.name)
+        } else {
+            self.data
+                .get(attachment.material_data_slot()?)
+                .map(|output| &output.name)
+        }
+    }
+
+    fn attachment(&self, name: &str) -> Option<CaptureAttachment> {
+        if self
+            .main
+            .as_ref()
+            .is_some_and(|output| output.name.as_ref() == name)
+        {
+            return Some(CaptureAttachment::Color);
+        }
+        self.data
+            .iter()
+            .position(|output| output.name.as_ref() == name)
+            .map(|index| MATERIAL_DATA_ATTACHMENTS[index])
+    }
+}
+
+#[doc(hidden)]
+pub fn model_capture_color_attachments<T: Clone>(
+    model: crate::VecModel<T>,
+    mut project: impl FnMut(T) -> Option<CaptureColorAttachment>,
+) -> CaptureColorAttachments {
+    let mut main: Option<CaptureColorAttachment> = None;
+    let mut data = Vec::<CaptureColorAttachment>::new();
+    for output in model.into_rows(32).flatten().filter_map(&mut project) {
+        if main
+            .as_ref()
+            .is_some_and(|previous| previous.name == output.name)
+            || data.iter().any(|previous| previous.name == output.name)
+        {
+            continue;
+        }
+        if output.main {
+            main.get_or_insert(output);
+        } else if data.len() < MATERIAL_DATA_ATTACHMENTS.len() {
+            data.push(output);
+        }
+        if main.is_some() && data.len() == MATERIAL_DATA_ATTACHMENTS.len() {
+            break;
+        }
+    }
+    CaptureColorAttachments {
+        main,
+        data: data.into(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CaptureInputs {
     pub color: Option<CaptureRead>,
@@ -742,6 +1255,15 @@ impl CaptureInputs {
             .iter()
             .chain(self.depth.iter())
             .chain(self.stencil.iter())
+    }
+
+    pub fn resolve(&self, captures: &Captures) -> Self {
+        let resolve = |read: &Option<CaptureRead>| read.as_ref()?.resolve_input(captures);
+        Self {
+            color: resolve(&self.color),
+            depth: resolve(&self.depth),
+            stencil: resolve(&self.stencil),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1080,9 +1602,27 @@ pub struct CaptureAttachmentBlend {
 impl CaptureAttachmentBlend {
     pub fn new(attachment: &str, target: CaptureTargetBlend) -> Option<Self> {
         let attachment = CaptureAttachment::from_texture_name(attachment)?;
+        if attachment == CaptureAttachment::Color {
+            return None;
+        }
+        Self::for_attachment(attachment, target)
+    }
+
+    #[doc(hidden)]
+    pub fn for_output(
+        outputs: &CaptureColorAttachments,
+        attachment: &str,
+        target: CaptureTargetBlend,
+    ) -> Option<Self> {
+        let attachment = CaptureAttachment::from_texture_name(attachment)
+            .or_else(|| outputs.attachment(attachment))?;
+        Self::for_attachment(attachment, target)
+    }
+
+    fn for_attachment(attachment: CaptureAttachment, target: CaptureTargetBlend) -> Option<Self> {
         if matches!(
             attachment,
-            CaptureAttachment::Color | CaptureAttachment::Depth | CaptureAttachment::Stencil
+            CaptureAttachment::Depth | CaptureAttachment::Stencil
         ) {
             return None;
         }
@@ -1101,6 +1641,32 @@ impl CaptureAttachmentBlend {
         matches!(self.blend, CaptureBlend::Custom { color, alpha } if color.uses_constant() || alpha.uses_constant())
             && self.write_mask != 0
     }
+}
+
+/// Route the main color rule to the ordinary color pipeline, preserving the
+/// legacy target's shared blend constant and leaving the auxiliary rules intact.
+#[doc(hidden)]
+pub fn split_capture_color_blend(
+    targets: Arc<[CaptureAttachmentBlend]>,
+    fallback: Option<CaptureTargetBlend>,
+) -> (Option<CaptureTargetBlend>, Arc<[CaptureAttachmentBlend]>) {
+    let Some(main) = targets
+        .iter()
+        .find(|target| target.attachment == CaptureAttachment::Color)
+    else {
+        return (fallback, targets);
+    };
+    let color = CaptureTargetBlend {
+        blend: main.blend,
+        write_mask: main.write_mask,
+        constant: fallback.and_then(|target| target.constant),
+    };
+    let auxiliary = targets
+        .iter()
+        .copied()
+        .filter(|target| target.attachment != CaptureAttachment::Color)
+        .collect();
+    (Some(color), auxiliary)
 }
 
 #[doc(hidden)]
@@ -1173,6 +1739,7 @@ impl CapturePipelineState {
 
     fn from_record(
         record: &crate::RecordValue,
+        outputs: &CaptureColorAttachments,
     ) -> (Self, CaptureRasterSettings, Arc<[CaptureAttachmentBlend]>) {
         let boolean = |field| match record.field(field) {
             Some(Value::Bool(value)) => Some(*value),
@@ -1189,6 +1756,28 @@ impl CapturePipelineState {
             Some(Value::Record(rect)) => CaptureRect::from_record(rect),
             _ => None,
         };
+        let targets = match record.field("target-blends") {
+            Some(Value::RecordList(records)) => {
+                model_attachment_blends(records.model().clone(), |row| {
+                    let Value::String(attachment) = row.field("attachment")? else {
+                        return None;
+                    };
+                    CaptureAttachmentBlend::for_output(
+                        outputs,
+                        attachment,
+                        CaptureTargetBlend::from_record(&row)?,
+                    )
+                })
+            }
+            _ => Arc::default(),
+        };
+        let (color, attachments) = split_capture_color_blend(
+            targets,
+            match record.field("target-blend") {
+                Some(Value::Record(target)) => CaptureTargetBlend::from_record(target),
+                _ => None,
+            },
+        );
         (
             Self::new(
                 boolean("depth-test"),
@@ -1204,10 +1793,7 @@ impl CapturePipelineState {
                 },
                 boolean("color-write") != Some(false),
             )
-            .with_target_blend(match record.field("target-blend") {
-                Some(Value::Record(target)) => CaptureTargetBlend::from_record(target),
-                _ => None,
-            })
+            .with_target_blend(color)
             .with_blend_constant(match record.field("blend-constant") {
                 Some(Value::Color(constant)) => Some(*constant),
                 _ => None,
@@ -1217,20 +1803,7 @@ impl CapturePipelineState {
                 viewport: rect("viewport"),
                 scissor: rect("scissor"),
             },
-            match record.field("target-blends") {
-                Some(Value::RecordList(records)) => {
-                    model_attachment_blends(records.model().clone(), |row| {
-                        let Value::String(attachment) = row.field("attachment")? else {
-                            return None;
-                        };
-                        CaptureAttachmentBlend::new(
-                            attachment,
-                            CaptureTargetBlend::from_record(&row)?,
-                        )
-                    })
-                }
-                _ => Arc::default(),
-            },
+            attachments,
         )
     }
 }
@@ -1400,14 +1973,33 @@ pub fn record_captures(
     probes: impl Fn(&str) -> Option<Arc<crate::scene3d::EnvironmentProbe>>,
 ) -> Arc<Captures> {
     model_captures(model.model().clone(), |row| {
+        let color_attachments = match row.field("color-attachments") {
+            Some(Value::RecordList(outputs)) => {
+                model_capture_color_attachments(outputs.model().clone(), |output| {
+                    let field = |name| match output.field(name) {
+                        Some(Value::String(value)) => value.as_str(),
+                        _ => "",
+                    };
+                    Some(
+                        CaptureColorAttachment::new(field("name"), field("format"))?
+                            .with_main(output.field("main") == Some(&Value::Bool(true))),
+                    )
+                })
+            }
+            _ => CaptureColorAttachments::default(),
+        };
         let (pipeline_state, raster, attachment_blends) = match row.field("pipeline-state") {
-            Some(Value::Record(state)) => CapturePipelineState::from_record(state),
+            Some(Value::Record(state)) => {
+                CapturePipelineState::from_record(state, &color_attachments)
+            }
             _ => Default::default(),
         };
         let text = |field| match row.field(field) {
             Some(Value::String(value)) => value.as_str(),
             _ => "",
         };
+        let (augment_shader, augment_parameters, augment_textures) =
+            record_capture_augment(&row, &shaders, &textures);
         CaptureDefinition {
             name: text("name"),
             camera: text("camera"),
@@ -1428,6 +2020,16 @@ pub fn record_captures(
             mipmaps: row.field("mipmaps") == Some(&Value::Bool(true)),
             material_data_formats: MATERIAL_DATA_FORMAT_FIELDS
                 .map(|name| OutputFormat::parse(text(name))),
+            depth_stencil_attachment: match row.field("depth-stencil-attachment") {
+                Some(Value::Record(attachment)) => {
+                    let field = |name| match attachment.field(name) {
+                        Some(Value::String(value)) => value.as_str(),
+                        _ => "",
+                    };
+                    CaptureDepthStencilAttachment::new(field("depth-name"), field("stencil-name"))
+                }
+                _ => CaptureDepthStencilAttachment::default(),
+            },
             combine_attachments: row.field("combine-attachments") == Some(&Value::Bool(true)),
             skybox: match row.field("skybox") {
                 Some(Value::Bool(value)) => Some(*value),
@@ -1470,48 +2072,47 @@ pub fn record_captures(
                             _ => "",
                         };
                         let (state, _, target_blends) = match pass.field("pipeline-state") {
-                            Some(Value::Record(state)) => CapturePipelineState::from_record(state),
+                            Some(Value::Record(state)) => {
+                                CapturePipelineState::from_record(state, &color_attachments)
+                            }
                             _ => Default::default(),
                         };
-                        let material = match pass.field("override-material") {
-                            Some(Value::Record(material)) => {
-                                crate::scene3d::SceneMaterial::from_record(
-                                    material, &textures, &shaders, &probes,
-                                )
-                            }
-                            _ => None,
+                        let mode = match pass.field("material-mode") {
+                            Some(Value::String(mode)) => mode,
+                            _ => "",
                         };
-                        Some(CaptureSubpass::new(
-                            layers,
-                            renderables,
-                            state,
-                            target_blends,
-                            CaptureModels::from_row(&pass),
-                            material,
-                        ))
+                        let material = pass.field("override-material").and_then(|value| {
+                            crate::scene3d::SceneMaterial::from_value(
+                                value, &textures, &shaders, &probes,
+                            )
+                        });
+                        let (shader, parameters, inputs) =
+                            record_capture_augment(&pass, &shaders, &textures);
+                        Some(
+                            CaptureSubpass::new(
+                                layers,
+                                renderables,
+                                state,
+                                target_blends,
+                                CaptureModels::from_row(&pass),
+                                material,
+                            )
+                            .with_material_mode(mode)
+                            .with_shader_constants(record_capture_shader_constants(&pass))
+                            .with_augment(shader, parameters, inputs),
+                        )
                     })
                 }
                 _ => Arc::default(),
             },
-            override_material: match row.field("override-material") {
-                Some(Value::Record(material)) => crate::scene3d::SceneMaterial::from_record(
-                    material, &textures, &shaders, &probes,
-                ),
-                _ => None,
-            },
-            augment_shader: shaders(text("augment-shader")),
-            augment_parameters: match row.field("augment-parameters") {
-                Some(Value::Vector3D(parameters)) => *parameters,
-                _ => Vector3D::default(),
-            },
-            augment_textures: match row.field("augment-textures") {
-                Some(Value::RecordList(textures_model)) => record_buffer_inputs(
-                    textures_model,
-                    crate::scene3d::material_shader::MAX_TEXTURES,
-                    &textures,
-                ),
-                _ => Vec::new(),
-            },
+            shader_constants: record_capture_shader_constants(&row),
+            color_attachments,
+            override_material: row.field("override-material").and_then(|value| {
+                crate::scene3d::SceneMaterial::from_value(value, &textures, &shaders, &probes)
+            }),
+            augment_shader,
+            augment_parameters,
+            augment_textures,
             effects: match row.field("effects") {
                 Some(Value::RecordList(effects)) => Some(record_passes(effects, &textures)),
                 _ => None,
@@ -1531,6 +2132,30 @@ pub fn record_captures(
         }
         .prepare()
     })
+}
+
+fn record_capture_augment(
+    row: &crate::RecordValue,
+    shaders: &impl Fn(&str) -> Option<Arc<str>>,
+    textures: &impl Fn(&str) -> Option<TextureAsset3D>,
+) -> (Option<Arc<str>>, Vector3D, Vec<BufferInput>) {
+    let shader = match row.field("augment-shader") {
+        Some(Value::String(name)) => shaders(name),
+        _ => None,
+    };
+    let parameters = match row.field("augment-parameters") {
+        Some(Value::Vector3D(parameters)) => *parameters,
+        _ => Vector3D::default(),
+    };
+    let inputs = match row.field("augment-textures") {
+        Some(Value::RecordList(inputs)) if shader.is_some() => record_buffer_inputs(
+            inputs,
+            crate::scene3d::material_shader::MAX_TEXTURES,
+            textures,
+        ),
+        _ => Vec::new(),
+    };
+    (shader, parameters, inputs)
 }
 
 fn shader_parameters(parameters: Vector3D) -> [f32; 3] {
@@ -1657,6 +2282,7 @@ pub struct Pass {
     pub depth: bool,
     pub scale: f64,
     pub parameters: [f32; 3],
+    pub uniforms: Option<crate::RecordValue>,
     pub format: OutputFormat,
     output: String,
     input: String,
@@ -1682,6 +2308,7 @@ impl Pass {
             depth,
             scale: effect_scale(scale),
             parameters: shader_parameters(parameters),
+            uniforms: None,
             format: OutputFormat::default(),
             output: String::new(),
             input: String::new(),
@@ -1700,6 +2327,11 @@ impl Pass {
         self.output = output;
         self.input = input;
         self.buffers = buffers;
+        self
+    }
+
+    pub fn with_uniforms(mut self, uniforms: crate::RecordValue) -> Self {
+        self.uniforms = Some(uniforms);
         self
     }
 
@@ -1729,7 +2361,7 @@ pub enum ExternalTexture<'a> {
     Cubemap(&'a Arc<CubeTexture3D>),
     Volume(&'a EffectVolume),
     Item(&'a str),
-    Capture(&'a CaptureRead),
+    Capture(&'a CaptureRequest),
 }
 
 impl BufferInput {
@@ -1752,7 +2384,7 @@ enum BufferInputSource {
     Cubemap(Arc<CubeTexture3D>),
     Volume(EffectVolume),
     Item(Arc<str>),
-    Capture(CaptureRead),
+    Capture(CaptureRequest),
     Unavailable,
 }
 
@@ -1810,6 +2442,31 @@ pub struct BufferInputDefinition<'a> {
 
 impl BufferInputDefinition<'_> {
     pub fn prepare(self, resolve: impl FnOnce(&str) -> Option<TextureAsset3D>) -> BufferInput {
+        let attachment = CaptureOutput::Builtin(self.attachment);
+        self.prepare_input(attachment, resolve)
+    }
+
+    #[doc(hidden)]
+    pub fn prepare_with_capture_output(
+        self,
+        output: &str,
+        resolve: impl FnOnce(&str) -> Option<TextureAsset3D>,
+    ) -> BufferInput {
+        let attachment = if output.is_empty() || self.capture.is_empty() {
+            CaptureOutput::Builtin(self.attachment)
+        } else if let Some(attachment) = CaptureAttachment::from_texture_name(output) {
+            CaptureOutput::Builtin(attachment)
+        } else {
+            CaptureOutput::Named(output.into())
+        };
+        self.prepare_input(attachment, resolve)
+    }
+
+    fn prepare_input(
+        self,
+        attachment: CaptureOutput,
+        resolve: impl FnOnce(&str) -> Option<TextureAsset3D>,
+    ) -> BufferInput {
         let color = if self.color_space == "linear" {
             TextureColorSpace::Linear
         } else {
@@ -1818,9 +2475,9 @@ impl BufferInputDefinition<'_> {
         let source = if !self.enabled {
             BufferInputSource::Unavailable
         } else if !self.capture.is_empty() {
-            BufferInputSource::Capture(CaptureRead {
+            BufferInputSource::Capture(CaptureRequest {
                 name: self.capture.into(),
-                attachment: self.attachment,
+                output: attachment,
             })
         } else if let Some(source) = self.data.and_then(|data| data.prepare(color)) {
             source
@@ -1869,7 +2526,7 @@ pub enum BufferSource {
     Cubemap(Arc<CubeTexture3D>),
     Volume(EffectVolume),
     Item(Arc<str>),
-    Capture(CaptureRead),
+    Capture(CaptureRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1975,11 +2632,17 @@ impl Chain {
         self.routes.get(index)
     }
 
+    pub fn uses_effect_clock(&self) -> bool {
+        self.passes()
+            .iter()
+            .any(|pass| needs_effect_clock(&pass.source))
+    }
+
     pub fn history_writers(&self) -> &[usize] {
         &self.history_writers
     }
 
-    pub fn capture_sources(&self) -> impl Iterator<Item = &CaptureRead> {
+    pub fn capture_sources(&self) -> impl Iterator<Item = &CaptureRequest> {
         self.routes
             .iter()
             .flat_map(|route| route.buffers.iter())
@@ -2115,7 +2778,7 @@ fn record_inputs(
                     _ => 1,
                 }),
         }
-        .prepare(resolve)
+        .prepare_with_capture_output(text("attachment"), resolve)
     })
 }
 
@@ -2152,6 +2815,10 @@ pub fn record_passes(
             }
             _ => Vec::new(),
         };
+        let pass = match row.field("uniforms") {
+            Some(Value::Record(values)) => pass.with_uniforms(values.clone()),
+            _ => pass,
+        };
         Some(
             pass.with_buffers(text("output"), text("input"), buffers)
                 .with_history(row.field("history") == Some(&Value::Bool(true)))
@@ -2169,6 +2836,24 @@ pub enum DepthInput {
 }
 
 pub fn shader(
+    source: &str,
+    depth: DepthInput,
+    buffers: usize,
+    nearest_buffers: u8,
+    kinds: ShaderTextureKinds,
+) -> String {
+    let mut module = shader_interface(source, depth, buffers, nearest_buffers, kinds);
+    module.push_str(if has_effect_vertex(source) {
+        PROGRAMMABLE_INTERFACE
+    } else {
+        FULLSCREEN_INTERFACE
+    });
+    module
+}
+
+/// Compose the functions and resource declarations before selecting entry points.
+#[doc(hidden)]
+pub fn shader_interface(
     source: &str,
     depth: DepthInput,
     buffers: usize,
@@ -2203,8 +2888,17 @@ fn scene_depth(uv: vec2<f32>) -> f32 {
         }
     };
     let positions = needs_capture_position(source) && nearest_buffers != 0;
+    let camera = needs_effect_camera(source);
+    let uniforms = effect_uniform_fields(source);
     let source = without_headers(source);
     let mut shader = format!("{source}\n{INTERFACE}\n{depth}\n{CAPTURE_POSITION}\n");
+    shader.push_str(&uniform_interface(
+        &uniforms,
+        EFFECT_UNIFORMS_BINDING,
+        "xr_effect_named_uniforms",
+        "effect_uniforms",
+        "EffectUniforms",
+    ));
     let buffers = buffers.min(MAX_BUFFERS);
     if buffers != 0 {
         shader.push_str(crate::scene3d::material_shader::TEXTURE_FOOTPRINT);
@@ -2215,6 +2909,15 @@ fn scene_depth(uv: vec2<f32>) -> f32 {
         buffers,
         if positions { nearest_buffers } else { 0 },
     );
+    if camera {
+        let _ = writeln!(
+            shader,
+            "@group(0) @binding({EFFECT_CAMERA_BINDING}) var<uniform> xr_effect_camera: XrEffectCamera;"
+        );
+        shader.push_str(EFFECT_CAMERA_INTERFACE);
+    } else {
+        shader.push_str(EFFECT_CAMERA_FALLBACK);
+    }
     shader.push_str(SURFACE_TYPE);
     if surface {
         let _ = writeln!(
@@ -2408,6 +3111,32 @@ fn scene_surface(uv: vec2<f32>) -> XrEffectSurface {
 }
 "#;
 
+const EFFECT_CAMERA_INTERFACE: &str = r#"
+struct XrEffectCamera {
+    view: mat4x4<f32>,
+    projection: mat4x4<f32>,
+    inverse_projection: mat4x4<f32>,
+    available: vec4<f32>,
+}
+
+fn scene_has_camera() -> bool { return xr_effect_camera.available.x > 0.0; }
+fn scene_view_matrix() -> mat4x4<f32> { return xr_effect_camera.view; }
+fn scene_projection_matrix() -> mat4x4<f32> { return xr_effect_camera.projection; }
+fn scene_inverse_projection_matrix() -> mat4x4<f32> { return xr_effect_camera.inverse_projection; }
+"#;
+
+const EFFECT_CAMERA_FALLBACK: &str = r#"
+fn xr_effect_identity_matrix() -> mat4x4<f32> {
+    return mat4x4<f32>(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0, 1.0, 0.0, 0.0),
+        vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+}
+
+fn scene_has_camera() -> bool { return false; }
+fn scene_view_matrix() -> mat4x4<f32> { return xr_effect_identity_matrix(); }
+fn scene_projection_matrix() -> mat4x4<f32> { return xr_effect_identity_matrix(); }
+fn scene_inverse_projection_matrix() -> mat4x4<f32> { return xr_effect_identity_matrix(); }
+"#;
+
 const INTERFACE: &str = r#"
 override XR_EFFECT_DATA: bool = false;
 override XR_EFFECT_REVERSE_DEPTH: bool = false;
@@ -2416,9 +3145,12 @@ struct XrEffectUniform {
     size: vec2<f32>,
     strength: f32,
     buffers: u32,
-    parameters: vec4<f32>,
+    parameters: vec3<f32>,
+    elapsed: f32,
     encoding: u32,
     anisotropy: u32,
+    frame: u32,
+    delta: f32,
 }
 
 @group(0) @binding(0) var xr_effect_color: texture_2d<f32>;
@@ -2443,7 +3175,19 @@ fn scene_input_size() -> vec2<f32> {
 }
 
 fn scene_effect_parameters() -> vec3<f32> {
-    return xr_effect_uniform.parameters.xyz;
+    return xr_effect_uniform.parameters;
+}
+
+fn scene_effect_frame() -> u32 {
+    return xr_effect_uniform.frame;
+}
+
+fn scene_effect_time() -> f32 {
+    return xr_effect_uniform.elapsed;
+}
+
+fn scene_effect_delta_time() -> f32 {
+    return xr_effect_uniform.delta;
 }
 
 fn xr_effect_straight_color(rgba: vec4<f32>) -> vec4<f32> {
@@ -2474,14 +3218,8 @@ fn xr_effect_pixel(uv: vec2<f32>, dimensions: vec2<u32>) -> vec2<i32> {
     return clamp(vec2<i32>(uv * vec2<f32>(dimensions)), vec2(0), last);
 }
 
-@vertex fn xr_effect_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let vertex = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0))[index];
-    return vec4(vertex, 0.0, 1.0);
-}
-
-@fragment fn xr_effect_fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn xr_effect_output(position: vec4<f32>, filtered: vec4<f32>) -> vec4<f32> {
     let uv = position.xy / scene_size();
-    let filtered = scene_effect(uv);
     let alpha = clamp(filtered.a, 0.0, 1.0);
     let output = select(
         vec4(max(filtered.rgb, vec3(0.0)) * alpha, alpha), filtered, XR_EFFECT_DATA
@@ -2496,6 +3234,29 @@ fn xr_effect_pixel(uv: vec2<f32>, dimensions: vec2<u32>) -> vec2<i32> {
         input = textureSampleLevel(xr_effect_color, xr_effect_sampler, uv, 0.0);
     }
     return mix(input, output, xr_effect_uniform.strength);
+}
+"#;
+
+const FULLSCREEN_INTERFACE: &str = r#"
+@vertex fn xr_effect_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let vertex = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0))[index];
+    return vec4(vertex, 0.0, 1.0);
+}
+
+@fragment fn xr_effect_fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return xr_effect_output(position, scene_effect(position.xy / scene_size()));
+}
+"#;
+
+const PROGRAMMABLE_INTERFACE: &str = r#"
+@vertex fn xr_effect_vertex(@builtin(vertex_index) index: u32) -> XrEffectVertex {
+    let uv = vec2(f32(index & 1u), f32(index >> 1u));
+    let position = vec4(uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+    return scene_effect_vertex(position, uv);
+}
+
+@fragment fn xr_effect_fragment(vertex: XrEffectVertex) -> @location(0) vec4<f32> {
+    return xr_effect_output(vertex.position, scene_effect(vertex));
 }
 "#;
 

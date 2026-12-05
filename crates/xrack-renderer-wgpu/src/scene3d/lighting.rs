@@ -3,7 +3,7 @@ use xrack_runtime::{
     Node,
     scene3d::{
         LightBakeMode, MAX_SCENE_LIGHTS, SceneGeometry, SceneLight, SceneLightModel,
-        SceneLightSource, SceneModel, ShadowRadius, viewport_ambient,
+        SceneLightSource, SceneModel, ShadowRadius, ShadowSamplePattern, viewport_ambient,
         viewport_lighting_for_geometry,
     },
 };
@@ -35,6 +35,7 @@ impl PartialEq for LightSet {
                 .all(|((a, b), slot)| {
                     a.source == b.source
                         && a.radiance == b.radiance
+                        && a.ambient == b.ambient
                         && a.scope == b.scope
                         && a.bake_mode == b.bake_mode
                         && (slot == 0 || a.shadow == b.shadow)
@@ -44,7 +45,11 @@ impl PartialEq for LightSet {
 
 impl LightSet {
     pub(super) fn has_ambient(&self) -> bool {
-        self.ambient.iter().any(|&channel| channel > 0.0)
+        self.ambient != [0.0; 3] || self.has_light_ambient()
+    }
+
+    pub(super) fn has_light_ambient(&self) -> bool {
+        self.lights().iter().any(|light| light.ambient != [0.0; 3])
     }
 
     pub(super) fn from_node(
@@ -73,6 +78,7 @@ impl LightSet {
         lights: &SceneLightModel,
         geometry: Option<&SceneGeometry>,
         layers: u64,
+        node_rank: u16,
     ) -> Self {
         let model = match node.properties.get("model") {
             Some(xrack_runtime::Value::SceneObjects(model)) => Some(model.as_ref()),
@@ -80,23 +86,29 @@ impl LightSet {
         };
         let mut lights = lights.resolve_view(model, geometry, layers);
         let mut ambient = viewport_ambient(node);
-        if lights
-            .iter()
-            .any(|light| matches!(light.source, SceneLightSource::Directional { .. }))
-        {
+        if lights.iter().any(|light| {
+            light.ambient != [0.0; 3]
+                || matches!(light.source, SceneLightSource::Directional { .. })
+        }) {
             lights = lights
                 .iter()
                 .copied()
-                .filter(|light| {
+                .filter_map(|mut light| {
+                    if light.scope.contains(node_rank) {
+                        for (channel, fill) in ambient.iter_mut().zip(light.ambient) {
+                            *channel += fill;
+                        }
+                    }
+                    light.ambient = [0.0; 3];
                     // Directional illumination of a sprite is uniform. Only
                     // punctual lights need evaluation along its trajectory.
                     if matches!(light.source, SceneLightSource::Directional { .. }) {
                         for (channel, radiance) in ambient.iter_mut().zip(light.radiance) {
                             *channel += radiance;
                         }
-                        return false;
+                        return None;
                     }
-                    true
+                    (light.radiance != [0.0; 3]).then_some(light)
                 })
                 .collect();
         }
@@ -116,10 +128,14 @@ impl LightSet {
 
     fn encode(&self) -> Vec<u8> {
         let lights = self.lights();
-        // Two vec4 header rows, four per light, then one per shadow slot.
+        // Keep the native light and shadow slots stable. The fill table follows them.
         let lights_end = 32 + MAX_SCENE_LIGHTS * 64;
-        let mut bytes = Vec::with_capacity(lights_end + MAX_SHADOW_MAPS * 16);
+        let mut bytes =
+            Vec::with_capacity(lights_end + 16 * (MAX_SHADOW_MAPS + 1 + MAX_SCENE_LIGHTS));
         let mut sampling = [[0.0; 4]; MAX_SHADOW_MAPS];
+        let mut ambient_fill = [0.0; 3];
+        let mut scoped_fill = [([0.0; 3], 0u32); MAX_SCENE_LIGHTS];
+        let mut scoped_count = 0usize;
         let [r, g, b] = self.ambient;
         append_floats(&mut bytes, [r, g, b, 0.0]);
         append_floats(
@@ -132,8 +148,24 @@ impl LightSet {
             ],
         );
         for (light, slot) in lights.iter().zip(self.shadow_slots) {
+            if light.ambient != [0.0; 3] {
+                let scope = light.scope.packed();
+                if scope == 0 {
+                    for (channel, fill) in ambient_fill.iter_mut().zip(light.ambient) {
+                        *channel += fill;
+                    }
+                } else {
+                    scoped_fill[scoped_count] = (light.ambient, scope);
+                    scoped_count += 1;
+                }
+            }
             if slot != 0 {
                 let shadow = light.shadow;
+                let taps = shadow.filter.taps();
+                // Bit 7 selects the PCF rotation in scene.wgsl.
+                let filter = taps
+                    | (u32::from(taps > 1 && shadow.pattern == ShadowSamplePattern::BlueNoise)
+                        << 7);
                 sampling[usize::from(slot - 1)] = [
                     shadow.strength,
                     // A negative radius denotes world units. Zero is a single filtered tap.
@@ -141,7 +173,7 @@ impl LightSet {
                         ShadowRadius::Texels(value) => value,
                         ShadowRadius::World(value) => -value,
                     },
-                    shadow.filter.taps() as f32,
+                    filter as f32,
                     shadow.bias.unwrap_or(self.shadow_bias),
                 ];
             }
@@ -182,6 +214,12 @@ impl LightSet {
         }
         bytes.resize(lights_end, 0);
         append_floats(&mut bytes, sampling.into_iter().flatten());
+        append_floats(&mut bytes, ambient_fill);
+        bytes.extend_from_slice(&(scoped_count as u32).to_ne_bytes());
+        for (fill, scope) in scoped_fill {
+            append_floats(&mut bytes, fill);
+            bytes.extend_from_slice(&scope.to_ne_bytes());
+        }
         bytes
     }
 }

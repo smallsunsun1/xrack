@@ -45,6 +45,8 @@ mod surface;
 pub use section::{MAX_SECTION_PLANES, SectionPlanes};
 pub(crate) mod visibility;
 
+use crate::Quaternion3D;
+
 pub use crate::scene3d::camera::{
     CAMERA_MATRIX_FIELDS, MeasurePoint3D, MeasuredPoint3D, PREVIEW_CAMERA_FIT,
     PREVIEW_CAMERA_ORBIT, PREVIEW_CAMERA_PAN, Point3D, PreviewCameraNavigation, ProjectedPoint3D,
@@ -86,8 +88,8 @@ pub use crate::scene3d::lighting::{
     DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, MAX_SCENE_LIGHTS,
     PointShadowProjection, SceneLight, SceneLightDefinition, SceneLightModel, SceneLightScope,
     SceneLightSource, ShadowFilter, ShadowLight, ShadowMapPrecision, ShadowProjectionSettings,
-    ShadowRadius, ShadowSampling, linear_color, model_lights, record_lights, shadow_clip_corners,
-    viewport_ambient,
+    ShadowRadius, ShadowSamplePattern, ShadowSampling, linear_color, model_lights, record_lights,
+    shadow_clip_corners, viewport_ambient,
 };
 pub use crate::scene3d::mesh::animation::{
     AnimatedMesh, ImportedCameraOverride, MAX_ANIMATION_KEYS, MAX_ANIMATION_NODES,
@@ -99,14 +101,14 @@ pub use crate::scene3d::mesh::animation::{
 };
 pub use crate::scene3d::mesh::asset::{MeshAsset3D, MeshImportOptions, mesh_resource_key};
 pub use crate::scene3d::mesh::basis::MeshBasisTexture;
-pub use crate::scene3d::mesh::blocks::{MeshBlockFormat, MeshTextureBlocks};
+pub use crate::scene3d::mesh::blocks::{KtxOrientation, MeshBlockFormat, MeshTextureBlocks};
 pub use crate::scene3d::mesh::cubemap::{CubeTexture3D, TextureAsset3D};
 pub use crate::scene3d::mesh::indices::{MeshDrawIndices, MeshIndexElements};
 pub use crate::scene3d::mesh::material::{
     MAX_MESH_TEXTURE_DIMENSION, MaterialChannel, MaterialChannels, MeshAlphaMode, MeshAnisotropy,
     MeshBlendMode, MeshClearcoat, MeshCullMode, MeshDepthCoverage, MeshDepthDraw, MeshDielectric,
-    MeshFresnel, MeshHeightMap, MeshImage, MeshIridescence, MeshLighting, MeshMaterial,
-    MeshMaterialSlot, MeshNormalMap, MeshPart, MeshPbr, MeshShader, MeshSheen,
+    MeshDiffuseTransmission, MeshFresnel, MeshHeightMap, MeshImage, MeshIridescence, MeshLighting,
+    MeshMaterial, MeshMaterialSlot, MeshNormalMap, MeshPart, MeshPbr, MeshShader, MeshSheen,
     MeshSpecularReflection, MeshSurfaceMaps, MeshTexture, MeshTopology, MeshTransmission,
     MeshVolume, MeshWorkflow, RefractionChannels, SceneItemTexture, SceneMaterial,
     SceneMaterialBinding, SceneMaterialMaps, SceneTexture, TextureChannel, TextureColorSpace,
@@ -116,7 +118,9 @@ pub use crate::scene3d::mesh::material::{
 pub use crate::scene3d::mesh::morph::{
     MAX_MORPH_DELTAS, MAX_MORPH_TARGETS, MorphDelta, MorphGeometry, MorphWeights,
 };
-pub use crate::scene3d::mesh::nodes::{MeshNodeCatalog, prepare_imported_node_overrides};
+pub use crate::scene3d::mesh::nodes::{
+    MeshAssetTexture, MeshNodeCatalog, prepare_imported_node_overrides,
+};
 pub use crate::scene3d::mesh::skin::{
     JointPalette, JointRows, MAX_SKIN_JOINTS, MeshInfluence, MeshSkin, MeshSkinJoint,
     SKIN_INFLUENCES, SceneSkinJoint, prepare_scene_skin_joints,
@@ -173,7 +177,7 @@ pub use crate::scene3d::mesh::parametric::SceneParametricGeometry;
 
 pub use mesh::data::{
     CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshData, MeshGeometry, MeshHeightField,
-    MeshTangent, MeshVertex, MeshVertexStreams,
+    MeshTangent, MeshVertex, MeshVertexStreams, MeshVolumeBasis,
 };
 pub use mesh::geometry::PreparedGeometry;
 pub use mesh::text::SceneTextFonts;
@@ -274,6 +278,34 @@ mod vector_tests {
 pub struct Instance3D(Option<Arc<Instance3DData>>);
 
 impl Instance3D {
+    fn rotation_scale(&self) -> Option<(Quaternion3D, Vector3D)> {
+        let basis = nalgebra::Matrix3::from_columns(
+            &[self.axis_x, self.axis_y, self.axis_z]
+                .map(|axis| Vector3::new(axis.x as f32, axis.y as f32, axis.z as f32)),
+        );
+        let (rotation, scale) = rotation::decompose_rotation_scale(basis)?;
+        let [x, y, z, w] = [rotation.i, rotation.j, rotation.k, rotation.w].map(f64::from);
+        let [sx, sy, sz] = scale.map(f64::from);
+        Some((Quaternion3D::new(x, y, z, w), Vector3D::new(sx, sy, sz)))
+    }
+
+    /// Whether rotation and signed scale can exactly represent this placement.
+    pub fn decomposable(&self) -> bool {
+        self.rotation_scale().is_some()
+    }
+
+    /// Rotation of a decomposable placement. Invalid or sheared bases return identity.
+    pub fn orientation(&self) -> Quaternion3D {
+        self.rotation_scale()
+            .map_or_else(Quaternion3D::default, |(rotation, _)| rotation)
+    }
+
+    /// Signed scale of a decomposable placement. Invalid or sheared bases return zero.
+    pub fn scale(&self) -> Vector3D {
+        self.rotation_scale()
+            .map_or_else(Vector3D::default, |(_, scale)| scale)
+    }
+
     pub(crate) fn from_placement(
         object_id: String,
         [row_index, mesh_node_index, instance_index]: [i64; 3],
@@ -1502,26 +1534,13 @@ impl<'a> SceneRay<'a> {
                 self.surface_hit(object, max)
             })?;
         let object = &geometry[index];
-        let parts = object.mesh.parts();
-        let index = parts.partition_point(|part| part.vertices.end <= hit.vertex);
-        let material = parts
-            .get(index)
-            .and_then(|part| object.mesh.materials().get(part.material));
+        let material = object.mesh.material_at(hit.vertex);
         Some(material.and_then(|material| {
             let item = material
                 .base_item
                 .as_ref()
                 .filter(|_| object.is_pickable())?;
-            let uv = if hit.topology != MeshTopology::Triangles {
-                object.raster_uv(hit)
-            } else {
-                let tri = &object.mesh.vertices()[hit.vertex..hit.vertex + 3];
-                std::array::from_fn(|axis| {
-                    tri[0].uv[axis] * hit.weights[0]
-                        + tri[1].uv[axis] * hit.weights[1]
-                        + tri[2].uv[axis] * hit.weights[2]
-                })
-            };
+            let uv = object.surface_uv_at(hit, item.uv_slot);
             let (uv, tile) = item.project(uv)?;
             Some(ItemSurfaceHit {
                 object,

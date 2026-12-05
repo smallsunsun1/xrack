@@ -1,0 +1,75 @@
+struct TableSeed {
+    count: int, seed: int,
+    position-min: vector3d, position-max: vector3d, grid-spacing: vector3d,
+    scale-min: vector3d, rotation-min: vector3d, rotation-max: vector3d,
+    color-min: color, color-max: color,
+}
+
+export component InstanceModelDemo inherits Window {
+    width: 526px; height: 292px; resizable: false;
+    title: "XRack · 3D 实例列表";
+    background: #152137;
+    in-out property <int> start: 0;
+    in-out property <int> selected: 0;
+    out property <int> count <- Model.count(root.visible-table);
+    out property <bool> empty <- Model.is-empty(root.visible-table);
+    property <instance3d> first-row <- Model.at(root.visible-table, 0, root.missing);
+    out property <int> first <- root.first-row.instance-index;
+    out property <int> counted: 0;
+    property <instancetable3d> table <- Scene3D.random-instance-table(TableSeed {
+        count: 96, seed: 39,
+        position-min: Vector3D.new(-5.5, -3.5, 0),
+        position-max: Vector3D.new(5.5, 3.5, 0),
+        grid-spacing: Vector3D.new(1, 1, 0),
+        scale-min: Vector3D.new(0.52, 0.52, 0.52),
+        rotation-min: Vector3D.new(0, 0, -25), rotation-max: Vector3D.new(0, 0, 25),
+        color-min: #44a3e0, color-max: #e8b562,
+    });
+    property <instancetable3d> visible-table <- Scene3D.slice-instance-table(root.table, root.start, 24);
+    property <instance3d> missing <- Scene3D.table-instance(root.table, -1);
+    property <instance3d> selection <- Model.at(root.table, root.selected, root.missing);
+
+    scene := SceneView3D {
+        x: 10px; y: 10px; width: 300px; height: 226px;
+        camera: "lens"; cache-rendering: true; scene-background: #233853;
+        lens := Camera3D {
+            position: Point3D.new(0, 0, 12);
+            orthographic-height: 8.4;
+        }
+        slots := Model3D {
+            mesh: "primitive:box"; instance-table <- root.visible-table;
+            color: #ffffff;
+        }
+        marker := Model3D {
+            mesh: "primitive:sphere"; pickable: false;
+            visible <- root.selection.valid;
+            position <- Point3D.new(root.selection.origin.x, root.selection.origin.y, 0.42);
+            scale: Vector3D.new(0.27, 0.27, 0.27); color: #fff2a6;
+        }
+    }
+    list := ListView {
+        x: 324px; y: 10px; width: 192px; height: 226px;
+        row-height: 44px;
+        for entry[index] in root.visible-table: ItemDelegate {
+            text <- "实例 " + entry.instance-index + " · " + entry.scale.x;
+            clicked => { root.selected = entry.instance-index; }
+        }
+    }
+    advance := Button {
+        x: 10px; y: 249px; width: 110px; height: 30px;
+        text: "移动实例窗口";
+        clicked => { root.start = root.start < 72 ? root.start + 6 : 0; }
+    }
+    count-rows := Button {
+        x: 132px; y: 249px; width: 110px; height: 30px;
+        text: "遍历可读行";
+        clicked => {
+            root.counted = 0;
+            for row in root.visible-table { root.counted = root.counted + (row.valid ? 1 : 0); }
+        }
+    }
+    Text {
+        x: 252px; y: 255px; width: 260px; height: 22px; color: #e3eefc;
+        text <- "选中 " + root.selected + " · 首行 " + root.first + " · 已遍历 " + root.counted;
+    }
+}

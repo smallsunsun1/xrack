@@ -50,8 +50,54 @@ impl PartialEq for MeshAsset {
 }
 
 impl MeshAsset {
+    pub fn texture_selectors(&self) -> crate::VecModel<String> {
+        self.node_catalog()
+            .map_or_else(crate::VecModel::default, |catalog| {
+                catalog
+                    .textures()
+                    .iter()
+                    .map(|entry| entry.selector.clone())
+                    .collect::<Vec<_>>()
+                    .into()
+            })
+    }
+
+    pub fn texture(&self, selector: &str) -> super::texture_data::TextureData2D {
+        let Some(catalog) = self.node_catalog() else {
+            return super::texture_data::TextureData2D::default();
+        };
+        let entry = if let Some(index) = selector.strip_prefix('#') {
+            index.parse::<usize>().ok().and_then(|index| {
+                catalog
+                    .textures()
+                    .iter()
+                    .find(|entry| entry.source_index == index)
+            })
+        } else {
+            catalog
+                .textures()
+                .iter()
+                .find(|entry| entry.selector == selector)
+        };
+        entry.map_or_else(super::texture_data::TextureData2D::default, |entry| {
+            super::texture_data::TextureData2D::from_mesh_texture(&entry.texture)
+        })
+    }
+
     pub fn material_slot_selectors(&self, variant: &str) -> crate::VecModel<String> {
         self.material_slot_catalog(variant).to_vec().into()
+    }
+
+    pub fn material(&self, slot: &str, variant: &str) -> crate::MeshMaterial3D {
+        match self {
+            Self::Lods(lods) => lods.primary().material(slot, variant),
+            Self::Variants(variants) => variants.select(variant).material(slot, ""),
+            _ => crate::MeshMaterial3D::find(
+                self.geometry_meshes(),
+                self.material_slot_catalog(""),
+                slot,
+            ),
+        }
     }
 
     fn material_slot_catalog(&self, variant: &str) -> &[String] {

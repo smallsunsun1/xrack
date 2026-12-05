@@ -64,7 +64,7 @@ impl SceneObject {
                     .sum()
             })
         };
-        let uv = interpolate_uv(0);
+        let uv = [interpolate_uv(0), interpolate_uv(1)];
         let rgba = std::array::from_fn::<_, 4, _>(|channel| {
             vertices
                 .iter()
@@ -78,7 +78,7 @@ impl SceneObject {
         let mut diffuse = color.component_mul(&tint);
         let mut emission = Vector3::zeros();
         if let Some(material) = material {
-            if !material.depth_covers([uv, interpolate_uv(1)], alpha, self.tint_alpha()) {
+            if !material.depth_covers(uv, alpha, self.tint_alpha()) {
                 return None;
             }
             if !material.vertex_colors {
@@ -87,10 +87,10 @@ impl SceneObject {
             let [r, g, b, _] = material.base_color;
             diffuse.component_mul_assign(&Vector3::new(r, g, b));
             if let Some(texture) = &material.base_texture {
-                diffuse.component_mul_assign(&Vector3::from(
-                    texture
-                        .channel_color(uv, material.channels.channel(MaterialChannel::BaseColor)),
-                ));
+                diffuse.component_mul_assign(&Vector3::from(texture.channel_color(
+                    uv[usize::from(texture.uv_slot)],
+                    material.channels.channel(MaterialChannel::BaseColor),
+                )));
             }
             if let Some(pbr) = &material.pbr {
                 if pbr.workflow == MeshWorkflow::SpecularGlossiness {
@@ -101,14 +101,14 @@ impl SceneObject {
                         weight *= dielectric.specular;
                         if let Some(map) = &dielectric.color_texture {
                             let tint = map.channel_color(
-                                interpolate_uv(map.uv_slot),
+                                uv[usize::from(map.uv_slot)],
                                 material.channels.channel(MaterialChannel::SpecularColor),
                             );
                             specular = std::array::from_fn(|index| specular[index] * tint[index]);
                         }
                         if let Some(map) = &dielectric.specular_texture {
                             weight *= map.scalar_at(
-                                interpolate_uv(map.uv_slot),
+                                uv[usize::from(map.uv_slot)],
                                 material.channels.channel(MaterialChannel::Specular),
                             );
                         }
@@ -120,7 +120,7 @@ impl SceneObject {
                         * material.vertex_masks.metalness(rgba)
                         * pbr.metalness_texture().map_or(1.0, |map| {
                             map.scalar_at(
-                                interpolate_uv(map.uv_slot),
+                                uv[usize::from(map.uv_slot)],
                                 material.channels.channel(MaterialChannel::Metalness),
                             )
                         });
@@ -129,7 +129,7 @@ impl SceneObject {
                 emission = Vector3::from(pbr.emissive);
                 if let Some(map) = &pbr.emissive_texture {
                     emission.component_mul_assign(&Vector3::from(map.channel_color(
-                        interpolate_uv(map.uv_slot),
+                        uv[usize::from(map.uv_slot)],
                         material.channels.channel(MaterialChannel::Emissive),
                     )));
                 }

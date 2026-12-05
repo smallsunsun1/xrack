@@ -1,0 +1,43 @@
+struct SourceMaterial { unlit: bool }
+struct SampleMaterial { unlit: bool, base-color-map: texturedata2d }
+
+export component TextureCatalogDemo inherits Window {
+    width: 448px; height: 298px; resizable: false;
+    title: "XRack · glTF 纹理目录";
+    background: #182335;
+    in property <meshasset3d> external-asset;
+    in-out property <bool> soft: false;
+    in-out property <bool> load-file: false;
+    property <string> asset-key <- @mesh-url("models/texture-catalog-panel.gltf");
+    property <meshasset3d> loaded <- root.external-asset.loaded ? root.external-asset : importer.asset;
+    property <string> texture-name <- root.soft ? "soft-stripes" : "stripes";
+    out property <[string]> texture-names <- root.loaded.loaded ? Scene3D.mesh-textures(root.loaded) : Scene3D.mesh-textures(root.asset-key);
+    out property <texturedata2d> sampled <- root.loaded.loaded
+        ? Scene3D.mesh-texture(root.loaded, root.texture-name)
+        : Scene3D.mesh-texture(root.asset-key, root.texture-name);
+
+    importer := MeshLoader3D { source: "models/texture-catalog-panel.gltf"; active <- root.load-file; }
+
+    SceneView3D {
+        width: 448px; height: 214px;
+        camera: "eye"; scene-background: #101928;
+        ambient-intensity: 0; scene-tone-map: none; cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.8; }
+        source-panel := Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.loaded;
+            position: Point3D.new(-1.28, 0, 0);
+            scale: Vector3D.new(1.8, 1.65, 1);
+            material: SourceMaterial { unlit: true };
+        }
+        catalog-panel := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(1.28, 0, 0);
+            scale: Vector3D.new(1.8, 1.65, 1);
+            material <- SampleMaterial { unlit: true, base-color-map: root.sampled };
+        }
+    }
+    Label { x: 14px; y: 218px; width: 170px; height: 24px; text: "源模型纹理"; }
+    Label { x: 236px; y: 218px; width: 196px; height: 24px; text <- root.texture-name; }
+    CheckBox { x: 14px; y: 254px; width: 192px; height: 30px; text: "运行时加载 glTF"; checked <-> root.load-file; }
+    CheckBox { x: 236px; y: 254px; width: 200px; height: 30px; text: "使用线性采样器"; checked <-> root.soft; }
+}

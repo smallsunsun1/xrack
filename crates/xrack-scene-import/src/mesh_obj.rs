@@ -544,6 +544,7 @@ impl MaterialLoader<'_> {
             height_map: None,
             iridescence: None,
             sheen: None,
+            diffuse_transmission: None,
             emissive_texture: None,
             occlusion_texture: None,
             normal_map: None,

@@ -202,6 +202,13 @@ impl<'a> Workspace<'a> {
         fs::read_to_string(path).ok().map(Cow::Owned)
     }
 
+    pub(crate) fn load_effect_shader(&self, path: &Path) -> Result<Cow<'_, str>, String> {
+        if let Some(&(_, text)) = self.open.get(path) {
+            return Ok(Cow::Borrowed(text));
+        }
+        xrack_assets::scene_effect::load_source(path, "shader effect").map(Cow::Owned)
+    }
+
     pub(crate) fn uri(&self, path: &Path) -> Option<String> {
         if let Some(&(uri, _)) = self.open.get(path) {
             return Some(uri.into());
@@ -937,24 +944,34 @@ fn gltf_selector_items(
     } else {
         (metadata.animation_selectors(), "glTF animation clip")
     };
+    Some(asset_selector_items(
+        source, literal, cursor, selectors, detail,
+    ))
+}
+
+fn asset_selector_items(
+    source: &Source<'_>,
+    literal: &Token<'_>,
+    cursor: usize,
+    selectors: Vec<String>,
+    detail: &str,
+) -> Vec<Value> {
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
         literal.range.start + 1,
         literal.range.end - usize::from(literal.quoted()),
     );
-    Some(
-        selectors
-            .into_iter()
-            .filter(|label| label.starts_with(prefix))
-            .map(|label| {
-                let replacement = json!(label).to_string();
-                json!({
-                    "label": label, "kind": 12, "detail": detail,
-                    "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]},
-                })
+    selectors
+        .into_iter()
+        .filter(|label| label.starts_with(prefix))
+        .map(|label| {
+            let replacement = json!(label).to_string();
+            json!({
+                "label": label, "kind": 12, "detail": detail,
+                "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]},
             })
-            .collect(),
-    )
+        })
+        .collect()
 }
 
 fn enclosing_block(tokens: &[Token<'_>], before: usize) -> Option<usize> {
@@ -1312,6 +1329,13 @@ fn scene_rows(
                 return None;
             }
         }
+        if !complete
+            && matches!(property, "color-attachments" | "subpasses")
+            && let Some((left, right)) = scene_conditional_arms(tokens, expression)
+        {
+            pending.extend([right, left]);
+            continue;
+        }
         match tokens.get(expression).map(|token| token.text) {
             Some("[") => rows
                 .get_or_insert_with(Vec::new)
@@ -1354,6 +1378,40 @@ fn scene_rows(
         }
     }
     rows
+}
+
+fn scene_conditional_arms(tokens: &[Token<'_>], start: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut nested = 0usize;
+    let mut first = None;
+    for (index, token) in tokens
+        .iter()
+        .enumerate()
+        .skip(start)
+        .filter(|(_, token)| token.code())
+    {
+        match token.text {
+            "[" | "(" | "{" => depth += 1,
+            "]" | ")" | "}" if depth == 0 => break,
+            "]" | ")" | "}" => depth -= 1,
+            "," | ";" if depth == 0 => break,
+            "?" if depth == 0 => {
+                if first.is_none() {
+                    first = Some(index + 1);
+                } else {
+                    nested += 1;
+                }
+            }
+            ":" if depth == 0 && first.is_some() => {
+                if nested == 0 {
+                    return Some((first?, index + 1));
+                }
+                nested -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn scene_expression_end(tokens: &[Token<'_>], start: usize) -> Option<usize> {
@@ -3334,6 +3392,425 @@ fn shader_capture_view(tokens: &[Token<'_>], mut open: usize) -> Option<usize> {
     view
 }
 
+fn capture_output_declarations<'a>(
+    tokens: &'a [Token<'a>],
+    field: usize,
+) -> Option<Vec<&'a Token<'a>>> {
+    if in_named_record_list(tokens, field, "target-blends") {
+        let row = enclosing_block(tokens, field)?;
+        let state = enclosing_block(tokens, enclosing_array(tokens, row)?)?;
+        let mut names = BTreeSet::new();
+        return Some(
+            tokens
+                .windows(2)
+                .enumerate()
+                .filter_map(|(i, pair)| {
+                    (pair[0].text == "SceneView3D" && pair[1].text == "{").then_some(i + 1)
+                })
+                .flat_map(|view| {
+                    scene_view_rows(tokens, view, "scene-captures")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(move |&capture| {
+                            capture_pipeline_record(tokens, view, capture) == Some(state)
+                                || scene_view_rows(tokens, capture, "subpasses")
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|pass| {
+                                        capture_pipeline_record(tokens, view, pass) == Some(state)
+                                    })
+                        })
+                })
+                .flat_map(|capture| named_output_tokens(tokens, capture))
+                .filter(|name| names.insert(name.range.start))
+                .collect(),
+        );
+    }
+    if !in_shader_texture_inputs(tokens, field) {
+        return None;
+    }
+    let input = enclosing_block(tokens, field)?;
+    let capture = scene_row_string(tokens, input, "capture")?;
+    if let Some((producer, capture, output)) = published_capture_path(&capture) {
+        let row = published_capture_row(tokens, tokens[field].range.start, producer, capture)?;
+        return Some(
+            named_attachment_tokens(tokens, row, None)
+                .filter(|name| {
+                    serde_json::from_str::<String>(name.text).is_ok_and(|name| name == output)
+                })
+                .collect(),
+        );
+    }
+    let view = shader_capture_view(tokens, input)?;
+    let row = named_capture_row(tokens, view, &capture)?;
+    Some(named_attachment_tokens(tokens, row, None).collect())
+}
+
+fn capture_constant_context<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<(usize, &'a Token<'a>)> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let field = end.checked_sub(3)?;
+    let [name, colon, literal] = tokens.get(field..end)? else {
+        return None;
+    };
+    if name.text != "name"
+        || !matches!(colon.text, ":" | "<-")
+        || !literal.text.starts_with('"')
+        || !literal.blocks_completion(cursor)
+        || !in_named_record_list(tokens, field, "shader-constants")
+    {
+        return None;
+    }
+    let stage = enclosing_block(
+        tokens,
+        enclosing_array(tokens, enclosing_block(tokens, field)?)?,
+    )?;
+    Some((stage, literal))
+}
+
+fn capture_override_locations(
+    tokens: &[Token<'_>],
+    stage: usize,
+    workspace: &Workspace<'_>,
+) -> Vec<(String, PathBuf, Range<usize>)> {
+    let mut owners = vec![stage];
+    if let Some(list) = enclosing_array(tokens, stage)
+        && list
+            .checked_sub(2)
+            .and_then(|index| tokens.get(index))
+            .is_some_and(|field| field.text == "subpasses")
+        && let Some(parent) = enclosing_block(tokens, list)
+    {
+        owners.push(parent);
+    }
+    let view = shader_capture_view(tokens, stage);
+    let shaders = owners.into_iter().flat_map(|owner| {
+        let augment = literal_field_value(tokens, owner, "augment-shader");
+        let material =
+            capture_record_field(tokens, view.unwrap_or(owner), owner, "override-material")
+                .and_then(|record| literal_field_value(tokens, record, "material-shader"));
+        augment.into_iter().chain(material)
+    });
+    let model_shaders = view.into_iter().flat_map(|view| {
+        let end = delimited_expression_end(tokens, view).unwrap_or(tokens.len());
+        let nodes = tokens[view + 1..end]
+            .windows(2)
+            .enumerate()
+            .map(|(index, pair)| (view + index + 2, pair))
+            .filter_map(|(open, pair)| {
+                (pair[0].text == "Model3D"
+                    && pair[1].text == "{"
+                    && enclosing_spatial_view(tokens, open) == Some(view))
+                .then_some(open)
+            });
+        scene_view_rows(tokens, view, "model")
+            .unwrap_or_default()
+            .into_iter()
+            .chain(nodes)
+            .filter_map(move |row| capture_record_field(tokens, view, row, "material"))
+            .filter_map(|material| literal_field_value(tokens, material, "material-shader"))
+    });
+    let paths: BTreeSet<_> = shaders
+        .chain(model_shaders)
+        .filter_map(|asset| {
+            let [function, open, literal] = tokens.get(asset..asset + 3)? else {
+                return None;
+            };
+            if function.text != "@material-shader-url" || open.text != "(" {
+                return None;
+            }
+            let name = serde_json::from_str::<String>(literal.text).ok()?;
+            Some(normalize(&workspace.entry.parent()?.join(name)))
+        })
+        .collect();
+    paths
+        .into_iter()
+        .flat_map(|path| {
+            let Some(shader) = workspace.load(&path) else {
+                return Vec::new();
+            };
+            let tokens = editor_tokens::scan(&shader);
+            tokens
+                .windows(2)
+                .filter_map(|pair| {
+                    (pair[0].text == "override" && name(pair[1].text))
+                        .then(|| (pair[1].text.to_owned(), path.clone(), pair[1].range.clone()))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub(super) fn capture_constant_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    workspace: &Workspace<'_>,
+) -> Option<Vec<Value>> {
+    let (stage, literal) = capture_constant_context(tokens, cursor)?;
+    let prefix = &literal.text[1..cursor - literal.range.start];
+    let range = source.range(
+        literal.range.start + 1,
+        literal.range.end - usize::from(literal.quoted()),
+    );
+    let names: BTreeSet<_> = capture_override_locations(tokens, stage, workspace)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .filter(|name| name.starts_with(prefix))
+        .collect();
+    Some(
+        names
+            .into_iter()
+            .map(|name| {
+                json!({"label": name, "kind": 21, "detail": "WGSL pipeline override",
+        "textEdit": {"range": range, "newText": name}})
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn capture_constant_definition(
+    tokens: &[Token<'_>],
+    cursor: usize,
+    workspace: &Workspace<'_>,
+) -> Option<Value> {
+    let (stage, literal) = capture_constant_context(tokens, cursor)?;
+    let name = serde_json::from_str::<String>(literal.text).ok()?;
+    let mut targets: Vec<_> = capture_override_locations(tokens, stage, workspace).into_iter()
+        .filter(|(candidate, _, _)| *candidate == name)
+        .filter_map(|(_, path, range)| {
+            let text = workspace.load(&path)?;
+            Some(json!({"uri": workspace.uri(&path)?, "range": Source::new(&text).range(range.start, range.end)}))
+        }).collect();
+    if targets.len() > 1 {
+        Some(json!(targets))
+    } else {
+        targets.pop()
+    }
+}
+
+fn capture_pipeline_record(tokens: &[Token<'_>], view: usize, row: usize) -> Option<usize> {
+    capture_record_field(tokens, view, row, "pipeline-state")
+}
+
+fn capture_record_field(
+    tokens: &[Token<'_>],
+    view: usize,
+    row: usize,
+    field: &str,
+) -> Option<usize> {
+    let mut value = literal_field_value(tokens, row, field)?;
+    let mut visited = BTreeSet::new();
+    while visited.insert(value) {
+        if tokens.get(value + 1)?.text == "{" {
+            return Some(value + 1);
+        }
+        let [root, dot, field] = tokens.get(value..value + 3)? else {
+            return None;
+        };
+        if root.text != "root" || dot.text != "." {
+            return None;
+        }
+        value = component_scene_field(tokens, view, field.text)?;
+    }
+    None
+}
+
+fn named_output_tokens<'a>(
+    tokens: &'a [Token<'a>],
+    row: usize,
+) -> impl Iterator<Item = &'a Token<'a>> {
+    scene_view_rows(tokens, row, "color-attachments")
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|row| attachment_name_tokens(tokens, row, "name"))
+}
+
+fn attachment_name_tokens<'a>(
+    tokens: &'a [Token<'a>],
+    row: usize,
+    field: &str,
+) -> impl Iterator<Item = &'a Token<'a>> {
+    let mut pending: Vec<_> = literal_field_value(tokens, row, field)
+        .into_iter()
+        .collect();
+    let mut names = Vec::new();
+    while let Some(value) = pending.pop() {
+        if let Some(token) = tokens
+            .get(value)
+            .filter(|token| token.quoted() && token.text.len() > 2)
+        {
+            names.push(token);
+        } else if let Some((left, right)) = scene_conditional_arms(tokens, value) {
+            pending.extend([right, left]);
+        }
+    }
+    names.into_iter()
+}
+
+fn named_attachment_tokens<'a>(
+    tokens: &'a [Token<'a>],
+    row: usize,
+    expected: Option<&str>,
+) -> impl Iterator<Item = &'a Token<'a>> {
+    let colors = scene_view_rows(tokens, row, "color-attachments")
+        .into_iter()
+        .flatten()
+        .filter(move |&output| {
+            expected.is_none()
+                || expected == Some("color")
+                    && scene_row_field(tokens, output, "main")
+                        .is_some_and(|main| main.text == "true")
+        })
+        .flat_map(|output| attachment_name_tokens(tokens, output, "name"));
+    let depth_stencil = capture_record_field(tokens, row, row, "depth-stencil-attachment")
+        .into_iter()
+        .flat_map(move |record| {
+            [("depth-name", "depth"), ("stencil-name", "stencil")]
+                .into_iter()
+                .filter(move |&(_, attachment)| {
+                    expected.map_or(attachment != "stencil", |expected| expected == attachment)
+                })
+                .flat_map(move |(name, _)| attachment_name_tokens(tokens, record, name))
+        });
+    colors.chain(depth_stencil)
+}
+
+fn named_capture_row(tokens: &[Token<'_>], view: usize, capture: &str) -> Option<usize> {
+    scene_view_rows(tokens, view, "scene-captures")?
+        .into_iter()
+        .rev()
+        .find(|&row| {
+            scene_row_string(tokens, row, "name").as_deref() == Some(capture)
+                && scene_row_field(tokens, row, "enabled").is_none_or(|value| value.text != "false")
+        })
+}
+
+fn capture_input_attachment(field: &str) -> Option<&'static str> {
+    match field {
+        "scene-color-capture" | "color-source" => Some("color"),
+        "scene-depth-capture" | "depth-source" => Some("depth"),
+        "stencil-source" => Some("stencil"),
+        _ => None,
+    }
+}
+
+fn published_capture_path(reference: &str) -> Option<(&str, &str, &str)> {
+    let (path, output) = reference
+        .strip_prefix(xrack_parser::builtins::CAPTURE_TEXTURE_PREFIX)?
+        .rsplit_once('/')?;
+    let (producer, capture) = path.rsplit_once('/')?;
+    Some((producer, capture, output))
+}
+
+fn published_capture_row(
+    tokens: &[Token<'_>],
+    origin: usize,
+    producer: &str,
+    capture: &str,
+) -> Option<usize> {
+    let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
+    let index = Index::new(&code, tokens.last()?.range.end);
+    let component = index.component(index.scope_at(origin))?;
+    let mut views = tokens.windows(3).enumerate().filter_map(|(field, prefix)| {
+        let [key, colon, value] = prefix else {
+            return None;
+        };
+        if key.text != "texture-source"
+            || !matches!(colon.text, ":" | "<-")
+            || !serde_json::from_str::<String>(value.text).is_ok_and(|name| name == producer)
+        {
+            return None;
+        }
+        let scope = index.scope_at(key.range.start);
+        (index.component(scope) == Some(component)
+            && matches!(
+                index.scopes[scope].role,
+                Role::Element {
+                    kind: "SceneView3D",
+                    ..
+                }
+            ))
+        .then(|| enclosing_block(tokens, field))?
+    });
+    let view = views.next()?;
+    if views.next().is_some() {
+        return None;
+    }
+    named_capture_row(tokens, view, capture)
+}
+
+pub(super) fn published_capture_output_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    let (field_index, field, literal) = scene_item_texture_literal(tokens, cursor)?;
+    if !literal.quoted() || cursor <= literal.range.start + literal.text.rfind('/')? {
+        return None;
+    }
+    let reference = serde_json::from_str::<String>(literal.text).ok()?;
+    let expected = capture_input_attachment(field.text);
+    let (row, output) =
+        if let Some((producer, capture, output)) = published_capture_path(&reference) {
+            (
+                published_capture_row(tokens, literal.range.start, producer, capture)?,
+                output,
+            )
+        } else {
+            let _ = expected?;
+            let (capture, output) = reference.rsplit_once('/')?;
+            let input = enclosing_block(tokens, field_index)?;
+            let view = if field.text.starts_with("scene-") {
+                input
+            } else {
+                shader_capture_view(tokens, input)?
+            };
+            (named_capture_row(tokens, view, capture)?, output)
+        };
+    let declaration = named_attachment_tokens(tokens, row, expected)
+        .find(|name| serde_json::from_str::<String>(name.text).is_ok_and(|name| name == output))?;
+    Some(
+        json!({"uri": uri, "range": source.range(declaration.range.start + 1, declaration.range.end - 1)}),
+    )
+}
+
+pub(super) fn capture_output_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let field = end.checked_sub(3)?;
+    let [name, colon, literal] = tokens.get(field..end)? else {
+        return None;
+    };
+    if name.text != "attachment"
+        || !matches!(colon.text, ":" | "<-")
+        || !literal.quoted()
+        || !literal.blocks_completion(cursor)
+    {
+        return None;
+    }
+    let output = serde_json::from_str::<String>(literal.text).ok()?;
+    let mut targets: Vec<_> = capture_output_declarations(tokens, field)?
+        .into_iter()
+        .filter(|name| {
+            serde_json::from_str::<String>(name.text).is_ok_and(|value| value == output)
+        })
+        .map(|declaration| json!({"uri": uri, "range": source.range(declaration.range.start + 1, declaration.range.end - 1)}))
+        .collect();
+    if targets.len() > 1 {
+        Some(json!(targets))
+    } else {
+        targets.pop()
+    }
+}
+
 fn scene_capture_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
@@ -3394,13 +3871,56 @@ fn input_capture_reference<'a>(
     .then_some((view, literal))
 }
 
+fn augment_capture_context(tokens: &[Token<'_>], field: usize) -> Option<(usize, usize)> {
+    let textures = enclosing_array(tokens, enclosing_block(tokens, field)?)?;
+    let [name, colon] = tokens.get(textures.checked_sub(2)?..textures)? else {
+        return None;
+    };
+    if name.text != "augment-textures" || !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    let mut capture = enclosing_block(tokens, textures)?;
+    if in_named_record_list(tokens, textures, "subpasses") {
+        capture = enclosing_block(tokens, enclosing_array(tokens, capture)?)?;
+    }
+    let captures = enclosing_array(tokens, capture)?;
+    let [name, colon] = tokens.get(captures.checked_sub(2)?..captures)? else {
+        return None;
+    };
+    if name.text != "scene-captures" || !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    Some((enclosing_block(tokens, captures)?, capture))
+}
+
+fn augment_capture_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<(usize, &'a Token<'a>)> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let field = end.checked_sub(3)?;
+    let [name, colon, literal] = tokens.get(field..end)? else {
+        return None;
+    };
+    if name.text != "capture"
+        || !matches!(colon.text, ":" | "<-")
+        || !literal.quoted()
+        || !literal.blocks_completion(cursor)
+    {
+        return None;
+    }
+    let (view, _) = augment_capture_context(tokens, field)?;
+    Some((view, literal))
+}
+
 pub(super) fn input_capture_definition(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
-    let (view, literal) = input_capture_reference(tokens, cursor)?;
+    let (view, literal) = input_capture_reference(tokens, cursor)
+        .or_else(|| augment_capture_reference(tokens, cursor))?;
     let name = serde_json::from_str::<String>(literal.text).ok()?;
     let declaration = literal_scene_rows(tokens, view, "scene-captures")
         .into_iter()
@@ -3474,12 +3994,7 @@ pub(super) fn scene_effect_buffer_values(
         && let Some(textures) = enclosing_array(tokens, row)
         && binding_array(textures, "augment-textures")
     {
-        let capture = enclosing_block(tokens, textures)?;
-        let captures = enclosing_array(tokens, capture)?;
-        if !binding_array(captures, "scene-captures") {
-            return None;
-        }
-        let view = enclosing_block(tokens, captures)?;
+        let (view, capture) = augment_capture_context(tokens, field)?;
         return scene_capture_values(source, tokens, view, literal, cursor, Some(capture));
     }
     let pass = if kind != "input" {
@@ -3567,13 +4082,11 @@ pub(super) fn scene_effect_buffer_values(
     )
 }
 
-pub(super) fn scene_item_texture_values(
-    source: &Source<'_>,
-    tokens: &[Token<'_>],
+fn scene_item_texture_literal<'a>(
+    tokens: &'a [Token<'a>],
     cursor: usize,
-    text_len: usize,
-) -> Option<Vec<Value>> {
-    let (field_index, field, literal) = tokens
+) -> Option<(usize, &'a Token<'a>, &'a Token<'a>)> {
+    tokens
         .windows(3)
         .enumerate()
         .find_map(|(index, window)| {
@@ -3597,7 +4110,12 @@ pub(super) fn scene_item_texture_values(
                             matches!(prefix[0].text, "base-item" | "specular-reflection-item")
                                 && matches!(prefix[1].text, ":" | "<-")
                         })
-                || field.text == "item" && in_shader_texture_inputs(tokens, index))
+                || (field.text == "item"
+                    || field.text == "capture"
+                        && literal.text.strip_prefix('"').is_some_and(|text| {
+                            text.starts_with(xrack_parser::builtins::CAPTURE_TEXTURE_PREFIX)
+                        }))
+                    && in_shader_texture_inputs(tokens, index))
                 && matches!(colon.text, ":" | "<-")
                 && literal.text.starts_with('"')
                 && literal.blocks_completion(cursor))
@@ -3617,13 +4135,17 @@ pub(super) fn scene_item_texture_values(
                 field,
                 literal,
             ))
-        })?;
-    let attachment = match field.text {
-        "scene-color-capture" | "color-source" => Some("color"),
-        "scene-depth-capture" | "depth-source" => Some("depth"),
-        "stencil-source" => Some("stencil"),
-        _ => None,
-    };
+        })
+}
+
+pub(super) fn scene_item_texture_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    text_len: usize,
+) -> Option<Vec<Value>> {
+    let (field_index, field, literal) = scene_item_texture_literal(tokens, cursor)?;
+    let attachment = capture_input_attachment(field.text);
     let consumer = if attachment.is_some() {
         let row = enclosing_block(tokens, field_index)?;
         let view = if matches!(
@@ -3749,6 +4271,15 @@ pub(super) fn scene_item_texture_values(
                             );
                         }
                     }
+                    for output in named_attachment_tokens(tokens, row, attachment)
+                        .filter_map(|output| serde_json::from_str::<String>(output.text).ok())
+                        .filter(|output| output.starts_with(partial))
+                    {
+                        choices.insert(
+                            format!("{capture_prefix}{producer_path}{pass_path}{output}"),
+                            "Published named attachment",
+                        );
+                    }
                 } else if pass_path.starts_with(capture_path) {
                     choices.insert(
                         format!("{capture_prefix}{producer_path}{pass_path}"),
@@ -3769,6 +4300,21 @@ pub(super) fn scene_item_texture_values(
         );
     }
     if let Some(kind) = attachment {
+        if let Some((capture, partial)) = prefix.rsplit_once('/') {
+            let row = named_capture_row(tokens, consumer?, capture)?;
+            return Some(
+                named_attachment_tokens(tokens, row, Some(kind))
+                    .filter_map(|output| serde_json::from_str::<String>(output.text).ok())
+                    .filter(|output| output.starts_with(partial))
+                    .map(|output| {
+                        let name = format!("{capture}/{output}");
+                        let escaped = json!(name).to_string();
+                        json!({"label": name, "kind": 12, "detail": "Named attachment",
+                        "textEdit": {"range": range, "newText": &escaped[1..escaped.len() - 1]}})
+                    })
+                    .collect(),
+            );
+        }
         let mut items = scene_effect_buffer_values(source, tokens, cursor).unwrap_or_default();
         if !prefix.is_empty() && capture_prefix.starts_with(prefix) {
             items.push(json!({"label": capture_prefix, "kind": 12, "detail": format!("Published capture {kind}"),
@@ -4266,6 +4812,60 @@ fn joint_endpoint_options(
     )
 }
 
+pub(super) fn scene_uv_slots(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let number = |token: &&Token<'_>| {
+        token.range.start <= cursor
+            && cursor <= token.range.end
+            && !token.text.is_empty()
+            && token.text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let typed = end
+        .checked_sub(1)
+        .and_then(|index| tokens.get(index))
+        .filter(number);
+    let field_end = end - usize::from(typed.is_some());
+    let field_index = field_end.checked_sub(2)?;
+    let [field, colon] = tokens.get(field_index..field_end)? else {
+        return None;
+    };
+    if field.text != "uv-set" || !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    let material_fields = xrack_parser::builtins::SCENE_MATERIAL_MAP_FIELDS
+        .iter()
+        .copied();
+    if !material_fields
+        .chain(["base-item"])
+        .any(|name| in_named_record(tokens, field_index, name))
+    {
+        return None;
+    }
+    let prefix = typed.map_or("", |token| &token.text[..cursor - token.range.start]);
+    let range = typed
+        .or_else(|| tokens.get(end).filter(number))
+        .map_or_else(
+            || source.range(cursor, cursor),
+            |token| source.range(token.range.start, token.range.end),
+        );
+    Some(
+        ["0", "1"]
+            .into_iter()
+            .filter(|slot| slot.starts_with(prefix))
+            .map(|slot| {
+                json!({
+                    "label": slot, "kind": 12, "detail": format!("Texture coordinate set {slot}"),
+                    "textEdit": { "range": range, "newText": slot },
+                })
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn scene_string_options(
     source: &Source<'_>,
     tokens: &[Token<'_>],
@@ -4339,6 +4939,9 @@ pub(super) fn scene_string_options(
         }
         "depth-compare" => xrack_parser::builtins::SCENE_CAPTURE_DEPTH_COMPARES,
         "polygon-mode" => xrack_parser::builtins::SCENE_CAPTURE_POLYGON_MODES,
+        "material-mode" if in_named_record_list(tokens, end - 3, "subpasses") => {
+            xrack_parser::builtins::SCENE_CAPTURE_MATERIAL_MODES
+        }
         "depth-draw-mode" => xrack_parser::builtins::SCENE_DEPTH_DRAW_MODES,
         "cull-mode" => xrack_parser::builtins::SCENE_CULL_MODES,
         "wrap-u" | "wrap-v" | "wrap-w" => xrack_parser::builtins::SCENE_TEXTURE_WRAP,
@@ -4371,6 +4974,9 @@ pub(super) fn scene_string_options(
         | "material-data-format"
         | "material-data-1-format"
         | "material-data-2-format" => xrack_parser::builtins::SCENE_EFFECT_FORMATS,
+        "format" if in_named_record_list(tokens, end - 3, "color-attachments") => {
+            xrack_parser::builtins::SCENE_EFFECT_FORMATS
+        }
         "mip-filter" => xrack_parser::builtins::SCENE_TEXTURE_MIPS,
         "refresh-mode" => xrack_parser::builtins::REFLECTION_REFRESH_MODES,
         "time-slicing" => xrack_parser::builtins::REFLECTION_TIME_SLICING,
@@ -4392,6 +4998,7 @@ pub(super) fn scene_string_options(
             xrack_parser::builtins::SCENE_LIGHT_KINDS
         }
         "shadow-filter" => xrack_parser::builtins::SCENE_SHADOW_FILTERS,
+        "shadow-sampling" => xrack_parser::builtins::SCENE_SHADOW_SAMPLING,
         "bake-mode" => xrack_parser::builtins::SCENE_LIGHT_BAKE_MODES,
         "lightmap-mode" => xrack_parser::builtins::LIGHTMAP_MODES,
         "bake-role" => xrack_parser::builtins::SCENE_BAKE_ROLES,
@@ -4513,7 +5120,7 @@ pub(super) fn scene_string_options(
     } else if direct_light
         && matches!(
             field.text,
-            "kind" | "shadow-filter" | "shadow-map-precision" | "bake-mode"
+            "kind" | "shadow-filter" | "shadow-sampling" | "shadow-map-precision" | "bake-mode"
         )
     {
         true
@@ -4610,10 +5217,22 @@ pub(super) fn scene_string_options(
         literal.range.start + 1,
         literal.range.end - usize::from(literal.quoted()),
     );
+    let named_outputs: BTreeSet<_> = (field.text == "attachment")
+        .then(|| capture_output_declarations(tokens, end - 3))
+        .flatten()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| serde_json::from_str::<String>(name.text).ok())
+        .collect();
     Some(
         options
             .iter()
             .copied()
+            .chain(
+                named_outputs
+                    .iter()
+                    .map(|name| (name.as_str(), "Named capture color attachment")),
+            )
             .filter(|(kind, _)| physics != Some(PhysicsFunction::AddTrigger) || *kind != "mesh")
             .chain(
                 physics
@@ -4771,6 +5390,86 @@ fn heightfield_description(asset: &str, workspace: &Workspace<'_>) -> Option<Str
     Some(format!(
         "PNG heightfield · {width} × {height} samples · {depth}-bit grayscale\n\nImage columns map to +X and rows to +Z. Black is Y = 0 and white is Y = 1 before the model transform."
     ))
+}
+
+pub(super) fn ktx_texture_hover(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    workspace: &Workspace<'_>,
+) -> Option<Value> {
+    let (url, path) = tokens.windows(4).find_map(|tokens| {
+        let [url, open, path, close] = tokens else {
+            return None;
+        };
+        (matches!(url.text, "@texture-url" | "@environment-url")
+            && open.text == "("
+            && path.quoted()
+            && matches!(close.text, ")" | ",")
+            && (url.range.contains(&cursor) || path.range.contains(&cursor)))
+        .then_some((url, path))
+    })?;
+    let asset: String = serde_json::from_str(path.text).ok()?;
+    let relative = Path::new(&asset);
+    if relative.is_absolute()
+        || asset.contains(':')
+        || !matches_asset_extension(relative, &["ktx", "ktx2"])
+    {
+        return None;
+    }
+    let file = workspace.entry.parent()?.join(relative);
+    if !fs::metadata(&file).ok()?.is_file() {
+        return None;
+    }
+    let mut header = [0; 64];
+    fs::File::open(file).ok()?.read_exact(&mut header).ok()?;
+    let (format, [width, height, faces, levels], big_endian) = match &header[..12] {
+        b"\xABKTX 11\xBB\r\n\x1A\n" => {
+            let big_endian = match &header[12..16] {
+                [1, 2, 3, 4] => false,
+                [4, 3, 2, 1] => true,
+                _ => return None,
+            };
+            ("KTX", [36, 40, 52, 56], big_endian)
+        }
+        b"\xABKTX 20\xBB\r\n\x1A\n" => ("KTX2", [20, 24, 36, 40], false),
+        _ => return None,
+    };
+    let field = |offset: usize| {
+        let bytes = header.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if big_endian {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        })
+    };
+    let (width, height, faces, levels) =
+        (field(width)?, field(height)?, field(faces)?, field(levels)?);
+    let kind = match faces {
+        1 => "2D texture",
+        6 => "cubemap",
+        _ => return None,
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mips = match levels {
+        0 => "base level · mip generation requested".to_owned(),
+        1 => "1 authored mip level".to_owned(),
+        _ => format!("{levels} authored mip levels"),
+    };
+    let compression = match (format, field(12), field(44)) {
+        ("KTX", _, _) if field(16) == Some(0) => " · GPU blocks",
+        ("KTX2", Some(0), Some(2)) => " · Basis Universal + Zstandard",
+        ("KTX2", Some(0), _) => " · Basis Universal",
+        ("KTX2", _, Some(2)) => " · Zstandard",
+        ("KTX2", _, Some(3)) => " · ZLIB",
+        _ => "",
+    };
+    Some(json!({
+        "contents": {"kind":"plaintext","value": format!("{format} {kind} · {width} × {height} · {mips}{compression}")},
+        "range": source.range(url.range.start, path.range.end),
+    }))
 }
 
 pub(super) fn mesh_asset_hover(
@@ -5352,53 +6051,79 @@ pub(super) fn mesh_asset_query_values(
     cursor: usize,
     workspace: Option<&Workspace<'_>>,
 ) -> Option<Vec<Value>> {
-    let (query, method, comma, literal) =
-        tokens
-            .windows(4)
-            .enumerate()
-            .rev()
-            .find_map(|(index, window)| {
-                let [namespace, dot, method, open] = window else {
-                    return None;
-                };
-                if namespace.text != "Scene3D"
-                    || dot.text != "."
-                    || !matches!(
-                        method.text,
-                        "mesh-node"
-                            | "mesh-node-indices"
-                            | "mesh-material-slots"
-                            | "mesh-animation-duration"
-                    )
-                    || open.text != "("
-                    || open.range.end > cursor
-                {
+    let (query, method, asset_comma, argument, literal) = tokens
+        .windows(4)
+        .enumerate()
+        .rev()
+        .find_map(|(index, window)| {
+            let [namespace, dot, method, open] = window else {
+                return None;
+            };
+            if namespace.text != "Scene3D"
+                || dot.text != "."
+                || !matches!(
+                    method.text,
+                    "mesh-node"
+                        | "material-map"
+                        | "with-material-map"
+                        | "without-material-map"
+                        | "mesh-node-indices"
+                        | "mesh-material-slots"
+                        | "mesh-material"
+                        | "mesh-animation-duration"
+                        | "mesh-texture"
+                )
+                || open.text != "("
+                || open.range.end > cursor
+            {
+                return None;
+            }
+            let mut depth = 0usize;
+            let mut commas = None;
+            for (offset, token) in tokens[index + 4..].iter().enumerate() {
+                if token.range.start >= cursor {
                     return None;
                 }
-                let mut depth = 0usize;
-                for (offset, token) in tokens[index + 4..].iter().enumerate() {
-                    if token.range.start >= cursor {
-                        return None;
-                    }
-                    if !token.code() {
-                        continue;
-                    }
-                    match token.text {
-                        "(" | "[" | "{" => depth += 1,
-                        ")" | "]" | "}" if depth == 0 => return None,
-                        ")" | "]" | "}" => depth -= 1,
-                        "," if depth == 0 => {
-                            let comma = index + 4 + offset;
-                            let literal = tokens.get(comma + 1)?;
-                            return (literal.text.starts_with('"')
-                                && literal.blocks_completion(cursor))
-                            .then_some((index, method.text, comma, literal));
+                if !token.code() {
+                    continue;
+                }
+                match token.text {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" if depth == 0 => return None,
+                    ")" | "]" | "}" => depth -= 1,
+                    "," if depth == 0 => {
+                        let comma = index + 4 + offset;
+                        let literal = tokens.get(comma + 1)?;
+                        if literal.text.starts_with('"') && literal.blocks_completion(cursor) {
+                            let (asset_comma, argument) =
+                                commas.map_or((comma, 1), |first| (first, 2));
+                            return Some((index, method.text, asset_comma, argument, literal));
                         }
-                        _ => {}
+                        if method.text != "mesh-material" || commas.is_some() {
+                            return None;
+                        }
+                        commas = Some(comma);
                     }
+                    _ => {}
                 }
-                None
-            })?;
+            }
+            None
+        })?;
+    if matches!(
+        method,
+        "material-map" | "with-material-map" | "without-material-map"
+    ) {
+        return Some(asset_selector_items(
+            source,
+            literal,
+            cursor,
+            xrack_parser::builtins::SCENE_MATERIAL_MAP_FIELDS
+                .iter()
+                .map(|role| (*role).to_owned())
+                .collect(),
+            "3D material texture role",
+        ));
+    }
     if method == "mesh-node-indices" {
         let prefix = &literal.text[1..cursor - literal.range.start];
         let range = source.range(
@@ -5418,7 +6143,7 @@ pub(super) fn mesh_asset_query_values(
                 .collect(),
         );
     }
-    let arguments: Vec<_> = tokens[query + 4..comma]
+    let arguments: Vec<_> = tokens[query + 4..asset_comma]
         .iter()
         .filter(|token| token.code() || token.quoted())
         .collect();
@@ -5428,8 +6153,65 @@ pub(super) fn mesh_asset_query_values(
         "mesh-material-slots" => {
             gltf_selector_items(source, literal, cursor, &path, workspace, true)
         }
+        "mesh-material" if argument == 2 => {
+            gltf_selector_items(source, literal, cursor, &path, workspace, true)
+        }
+        "mesh-material" => {
+            let selectors = if matches_asset_extension(Path::new(&path), &[OBJ_EXTENSION]) {
+                obj_metadata(&path, workspace)?
+                    .slots()
+                    .flat_map(|(selector, name)| {
+                        [
+                            Some(selector.into_owned()),
+                            name.map(|name| {
+                                if name.starts_with('#') || name.starts_with("name:") {
+                                    format!("name:{name}")
+                                } else {
+                                    name.to_owned()
+                                }
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten()
+                    })
+                    .collect()
+            } else {
+                let variant = match tokens.get(asset_comma + 2..asset_comma + 4) {
+                    Some([comma, variant]) if comma.text == "," => {
+                        serde_json::from_str::<String>(variant.text).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                };
+                scene_metadata(&path, workspace)?
+                    .material_slot_selectors(&variant)
+                    .ok()?
+            };
+            Some(asset_selector_items(
+                source,
+                literal,
+                cursor,
+                selectors,
+                "Source material slot",
+            ))
+        }
         "mesh-animation-duration" => {
             gltf_selector_items(source, literal, cursor, &path, workspace, false)
+        }
+        "mesh-texture" => {
+            let metadata = scene_metadata(&path, workspace)?;
+            let mut selectors = metadata.texture_selectors();
+            if literal.text.starts_with("\"#") {
+                selectors = (0..selectors.len())
+                    .map(|index| format!("#{index}"))
+                    .collect();
+            }
+            Some(asset_selector_items(
+                source,
+                literal,
+                cursor,
+                selectors,
+                "glTF texture",
+            ))
         }
         _ => mesh_node_selector_items(
             source,

@@ -158,7 +158,7 @@ iOS 把非空的 `PageIndicator` 公开成一个无障碍元素，读出当前�
 
 聚焦 `ListView`、`StandardListView` 或 `GridView` 后可直接键入文本查找下一条前缀匹配项。记录模型先按可见性过滤，再按显示顺序查找。设置 `typeahead-field: "alias";` 可指定用于匹配的常量字符串字段，并默认启用。字符串列表及使用 `text-role` 的标准列表可用 `typeahead-enabled: true;` 启用，`false` 暂停查找。连续键入可细化前缀，重复键入同一字母可在匹配项间循环。输入法提交后才查找，匹配的离屏项会滚入视口。配置 `row-key-field` 的视图继续以业务键更新选中项。运行 `bazel run //examples/list:list -- --typeahead` 试用按名称和别名定位。
 
-`ListView` 接收一个 `for` 模板，支持整数计数、`[string]` 和命名记录列表，最多寻址 100 万行。固定的 `row-height` 决定滚动位置与行索引，只有与视口相交的行才会生成。`current-index` 可双向绑定，鼠标选择和键盘方向键、Home、End、PageUp、PageDown 会更新索引。选择按位置解释，插入或删除行后仍使用当前索引。
+`ListView` 接收一个 `for` 模板，支持整数计数、`[string]`、命名记录列表和只读的 `instancetable3d`，最多寻址 100 万行。固定的 `row-height` 决定滚动位置与行索引，只有与视口相交的行才会生成。`current-index` 可双向绑定，鼠标选择和键盘方向键、Home、End、PageUp、PageDown 会更新索引。选择按位置解释，插入或删除行后仍使用当前索引。
 
 `ListView`、`GridView` 和 `StandardListView` 支持 `row-visible-field: "flags.shown";`。布尔字段为 `false` 的记录退出视图，网格用剩下的记录重新排列。视图的 `current-index` 和滚动命令使用显示索引，`for entry[source]` 中的 `source` 仍是源模型索引。编辑和行组件状态按记录标识定位，开启 `preserve-scroll-anchor` 时可在隐藏视口前的记录后保持锚点。运行 `bazel run //examples/list:list -- --visibility` 体验三个共享模型的视图。
 

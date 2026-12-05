@@ -58,15 +58,25 @@ impl Default for MeshNode3D {
     }
 }
 
-/// Shared node data and indices. Geometry, LOD and material selection use their
+/// A texture declared by an asset whose image is resident in the prepared asset.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshAssetTexture {
+    pub source_index: usize,
+    pub selector: String,
+    pub texture: crate::scene3d::MeshTexture,
+}
+
+/// Shared asset metadata and node indices. Geometry, LOD and material selection use their
 /// own GPU-facing representations.
 #[doc(hidden)]
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshNodeCatalog {
     nodes: Vec<MeshNode3D>,
     names: BTreeMap<String, Option<usize>>,
     paths: BTreeMap<String, Option<usize>>,
     sources: BTreeMap<i64, usize>,
+    textures: Vec<MeshAssetTexture>,
 }
 
 impl MeshNodeCatalog {
@@ -90,7 +100,19 @@ impl MeshNodeCatalog {
             names,
             paths,
             sources,
+            textures: Vec::new(),
         })
+    }
+
+    #[doc(hidden)]
+    pub fn with_textures(mut self: Arc<Self>, textures: Vec<MeshAssetTexture>) -> Arc<Self> {
+        Arc::make_mut(&mut self).textures = textures;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn textures(&self) -> &[MeshAssetTexture] {
+        &self.textures
     }
 
     pub(crate) fn resolve_overrides<T>(

@@ -39,6 +39,13 @@ struct CrossViewStencilPass {
     background: color, pipeline-state: CrossViewStencilPipeline,
 }
 
+struct DepthStencilNames { depth-name: string, stencil-name: string }
+struct NamedDepthStencilPass {
+    name: string, layers: int, renderables: string, background: color,
+    depth-stencil-attachment: DepthStencilNames, depth-source: string, stencil-source: string,
+    pipeline-state: CrossViewStencilPipeline, effects: [CaptureEffectPass],
+}
+
 struct CaptureEffectInput { name: string, capture: string, attachment: string, item: string }
 struct CaptureEffectPass { shader: string, output: string, scale: float, buffers: [CaptureEffectInput] }
 struct CaptureEffectStage {
@@ -613,5 +620,95 @@ export component NativeCaptureInputProbe inherits Window {
     SceneView3D {
         x: 64px; width: 32px; height: 32px; cache-rendering: true;
         scene-background: #335577;
+    }
+}
+
+export component NamedDepthStencilProbe inherits Window {
+    title: "XRack · Named depth and stencil";
+    width: 384px; height: 90px; background: #112233;
+    in-out property <bool> rename-depth: false;
+    in-out property <bool> rename-stencil: false;
+    property <DepthChainActor> unit: DepthChainActor {
+        id: "panel", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 3, scale-y: 3, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ffcc00, layers: 2,
+        camera-kind: "", camera-height: 4, camera-near: 0.1, camera-far: 8, camera-reverse-depth: false,
+    };
+    property <DepthChainActor> eye: DepthChainActor { id: "eye", mesh: "", z: 4, camera-kind: "orthographic", ..root.unit };
+    property <CrossViewStencilPipeline> paint: CrossViewStencilPipeline {
+        color-write: true, stencil: CrossViewStencil { reference: 0, write-mask: 0, compare: "always", pass: "keep" },
+    };
+    property <CrossViewStencilPipeline> test-mask: CrossViewStencilPipeline {
+        color-write: true, stencil: CrossViewStencil { reference: 7, write-mask: 0, compare: "equal", pass: "keep" },
+    };
+    property <NamedDepthStencilPass> stage: NamedDepthStencilPass {
+        name: "", layers: 2, renderables: "opaque", background: #000,
+        depth-stencil-attachment: DepthStencilNames { depth-name: "", stencil-name: "" },
+        depth-source: "", stencil-source: "", pipeline-state: root.paint, effects: [],
+    };
+
+    Image { width: 48px; height: 48px; texture-input: "capture:depth/source/shape/surface_depth"; }
+    Image { x: 48px; width: 48px; height: 48px; texture-input: "capture:depth/source/sample/color"; }
+    SceneView3D {
+        x: 96px; width: 48px; height: 48px; camera: "eye";
+        model <- [root.eye]; render-overrides: "disable-internal-passes"; scene-tone-map: none;
+        scene-effects: [CaptureEffectPass {
+            shader: @shader-url("published_capture_depth.wgsl"), output: "", scale: 1,
+            buffers: [CaptureEffectInput { capture: "capture:depth/source/shape/surface_depth", attachment: "surface_depth", name: "", item: "" }],
+        }];
+    }
+    Image { x: 144px; width: 48px; height: 48px; texture-input: "capture:depth/source/local-mask/color"; }
+    Image { x: 192px; width: 48px; height: 48px; texture-input: "capture:depth/receiver/remote-mask/color"; }
+    Image { x: 240px; width: 48px; height: 48px; texture-input: "capture:depth/source/local-depth/color"; }
+    Image { x: 288px; width: 48px; height: 48px; texture-input: "capture:depth/receiver/remote-depth/color"; }
+    Image { x: 336px; width: 48px; height: 48px; texture-input: "capture:depth/source/shape/surface_stencil"; }
+
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "depth/receiver"; texture-only: true;
+        camera: "eye"; shadows: false; scene-tone-map: none; model <- [root.eye, root.unit];
+        scene-captures <- [
+            NamedDepthStencilPass { name: "remote-mask", stencil-source: "capture:depth/source/shape/surface_stencil", pipeline-state: root.test-mask, ..root.stage },
+            NamedDepthStencilPass { name: "remote-depth", depth-source: "capture:depth/source/shape/surface_depth", ..root.stage },
+        ];
+    }
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "depth/source"; texture-only: true;
+        camera: "eye"; shadows: false; scene-tone-map: none;
+        model <- [root.eye, root.unit, DepthChainActor {
+            id: "occluder", z: 1, scale-x: 1.0, scale-y: 1.4, layers: 1, ..root.unit
+        }];
+        scene-captures <- [
+            NamedDepthStencilPass {
+                name: "shape", layers: 1,
+                depth-stencil-attachment: DepthStencilNames {
+                    depth-name: root.rename-depth ? "unused_depth" : "surface_depth",
+                    stencil-name: root.rename-stencil ? "unused_stencil" : "surface_stencil",
+                },
+                pipeline-state: CrossViewStencilPipeline {
+                    color-write: false,
+                    stencil: CrossViewStencil { reference: 7, write-mask: 255, compare: "always", pass: "replace" },
+                },
+                ..root.stage
+            },
+            NamedDepthStencilPass {
+                name: "sample", renderables: "none",
+                effects: [CaptureEffectPass {
+                    shader: @shader-url("published_capture_depth.wgsl"), output: "", scale: 1,
+                    buffers: [CaptureEffectInput { capture: "shape", attachment: "surface_depth", name: "", item: "" }],
+                }],
+                ..root.stage
+            },
+            NamedDepthStencilPass { name: "local-mask", stencil-source: "shape/surface_stencil", pipeline-state: root.test-mask, ..root.stage },
+            NamedDepthStencilPass { name: "local-depth", depth-source: "shape/surface_depth", ..root.stage },
+        ];
+    }
+    depth-toggle := Button {
+        x: 8px; y: 56px; width: 170px; height: 27px;
+        text: "Rename depth"; clicked => { root.rename-depth = !root.rename-depth; }
+    }
+    stencil-toggle := Button {
+        x: 193px; y: 56px; width: 183px; height: 27px;
+        text: "Rename stencil"; clicked => { root.rename-stencil = !root.rename-stencil; }
     }
 }

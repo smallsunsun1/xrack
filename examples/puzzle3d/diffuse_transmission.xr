@@ -1,0 +1,82 @@
+struct PaperMap {
+    source: string,
+    wrap-u: string,
+    wrap-v: string,
+    mag-filter: string,
+    min-filter: string,
+    mip-filter: string,
+}
+
+struct PaperMaterial {
+    unlit: bool,
+    base-color: color,
+    roughness: float,
+    diffuse-transmission: float,
+    diffuse-transmission-map: PaperMap,
+    diffuse-transmission-color-map: PaperMap,
+    diffuse-transmission-channel: string,
+}
+
+export component DiffuseTransmissionDemo inherits Window {
+    width: 480px; height: 278px; resizable: false;
+    title: "XRack · 薄片漫透射";
+    background: #172133;
+    in-out property <bool> backlit: true;
+    in-out property <bool> enabled: true;
+    in-out property <bool> red-mask: false;
+    property <PaperMap> paper-sampling: PaperMap {
+        source: "", wrap-u: "clamp", wrap-v: "clamp",
+        mag-filter: "nearest", min-filter: "nearest", mip-filter: "none",
+    };
+
+    SceneView3D {
+        width: 480px; height: 220px;
+        camera: "lens";
+        scene-background: #111b2e; ambient-intensity: 0;
+        cache-rendering: true;
+        lens := Camera3D {
+            position: Point3D.new(0, 0, 4);
+            orthographic-height: 2.6;
+        }
+        light := Light3D {
+            kind: "directional";
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.backlit ? 180 : 0, 0));
+            intensity: 2.4;
+            casts-shadow: false;
+        }
+        authored := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(-1.22, 0, 0);
+            scale: Vector3D.new(1.7, 1.6, 1);
+            material <- PaperMaterial {
+                unlit: false, base-color: #ffffff, roughness: 0.92,
+                diffuse-transmission: root.enabled ? 1.0 : 0.0,
+                diffuse-transmission-map: PaperMap {
+                    source: @texture-url("models/diffuse-transmission-mask.png"), ..root.paper-sampling
+                },
+                diffuse-transmission-color-map: PaperMap {
+                    source: @texture-url("models/diffuse-transmission-tint.png"), ..root.paper-sampling
+                },
+                diffuse-transmission-channel: root.red-mask ? "r" : "a",
+            };
+        }
+        imported := Model3D {
+            mesh: @mesh-url("models/diffuse-transmission-panel.gltf");
+            position: Point3D.new(1.22, 0, 0);
+            scale: Vector3D.new(1.7, 1.6, 1);
+        }
+    }
+    lamp := Button {
+        x: 12px; y: 233px; width: 137px; height: 32px;
+        text <- root.backlit ? "切换到正面光" : "切换到背光";
+        clicked => { root.backlit = !root.backlit; }
+    }
+    toggle := CheckBox {
+        x: 162px; y: 233px; width: 130px; height: 32px;
+        text: ".xr 漫透射"; checked <-> root.enabled;
+    }
+    mask := CheckBox {
+        x: 315px; y: 233px; width: 145px; height: 32px;
+        text: "使用 R 通道遮罩"; checked <-> root.red-mask;
+    }
+}

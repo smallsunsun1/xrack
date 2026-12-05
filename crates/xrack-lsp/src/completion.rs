@@ -665,14 +665,7 @@ impl<'a> Index<'a> {
                 _ => None,
             };
             if let Some((ty, file)) = ty {
-                let scene_repeater = matches!(
-                    self.scopes[parent].role,
-                    Role::Element {
-                        kind: "Repeater3D",
-                        ..
-                    }
-                );
-                let item_type = ty.repeat_item(scene_repeater);
+                let item_type = ty.repeat_item();
                 if let Some(item_type) = item_type
                     && let Some(item) = self.scopes[i].members.first_mut()
                 {
@@ -1659,8 +1652,16 @@ pub(crate) fn complete_with_imports(
     if let Some(items) = asset_options(text, &source, &tokens, cursor) {
         return items;
     }
+    if let Some(items) = workspace
+        .and_then(|workspace| imports::capture_constant_values(&source, &tokens, cursor, workspace))
+    {
+        return items;
+    }
     if let Some(kinds) = imports::scene_string_options(&source, &tokens, cursor, text.len()) {
         return kinds;
+    }
+    if let Some(slots) = imports::scene_uv_slots(&source, &tokens, cursor) {
+        return slots;
     }
     if let Some(models) = imports::capture_model_values(&source, &tokens, cursor) {
         return models;

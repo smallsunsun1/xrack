@@ -1,5 +1,7 @@
 //! Interface shared by the material shader validator and 3D render passes.
 
+use std::sync::Arc;
+
 pub fn resource_key(path: &str) -> String {
     format!("material-shader:{path}")
 }
@@ -7,6 +9,58 @@ pub fn resource_key(path: &str) -> String {
 const CAPTURE_AUGMENT_HEADER: &str = "// XRack capture augment: ";
 pub const CAPTURE_AUGMENT_PREFIX: &str = "xrack_augment_";
 pub const CAPTURE_AUGMENT_ENTRY: &str = "xrack_augment_scene_capture_augment";
+pub const CAPTURE_OUTPUT_HOOK: &str = "scene_capture_output_";
+#[doc(hidden)]
+pub const SHADER_OVERRIDE_HEADER: &str = "// XRack shader override: ";
+
+pub struct ShaderOverride<'a> {
+    pub name: &'a str,
+    pub key: &'a str,
+    kind: &'a str,
+}
+
+impl ShaderOverride<'_> {
+    pub fn convert(&self, value: f64) -> Option<f64> {
+        match self.kind {
+            "bool" if value == 0.0 || value == 1.0 => Some(value),
+            "i32"
+                if value.fract() == 0.0
+                    && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) =>
+            {
+                Some(value)
+            }
+            "u32" if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) => {
+                Some(value)
+            }
+            "f32" if (value as f32).is_finite() => Some(f64::from(value as f32)),
+            "f16" if value.abs() <= 65504.0 => Some(value),
+            _ => None,
+        }
+    }
+}
+
+pub fn shader_overrides(source: &str) -> impl Iterator<Item = ShaderOverride<'_>> {
+    source
+        .lines()
+        .skip(1)
+        .map_while(|line| line.strip_prefix(SHADER_OVERRIDE_HEADER))
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            Some(ShaderOverride {
+                name: fields.next()?,
+                key: fields.next()?,
+                kind: fields.next()?,
+            })
+        })
+}
+
+pub fn is_capture_output_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
 
 pub const VALIDATION_AUGMENT_INPUTS: &str = r#"
 fn capture_augment_parameters() -> vec3<f32> { return vec3(0.0); }
@@ -27,8 +81,21 @@ fn capture_augment_texture_world_position(index: u32, uv: vec2<f32>) -> XrCaptur
 "#;
 
 pub fn prepare_capture_augment(directives: &str, body: &str) -> String {
+    prepare_capture_augment_with_outputs(directives, body, &[])
+}
+
+pub fn prepare_capture_augment_with_outputs(
+    directives: &str,
+    body: &str,
+    outputs: &[&str],
+) -> String {
+    let names = if outputs.is_empty() {
+        String::new()
+    } else {
+        format!("|{}", outputs.join(","))
+    };
     format!(
-        "{CAPTURE_AUGMENT_HEADER}{}\n{directives}{body}\nconst XRACK_AUGMENT_UV_GRADIENTS: bool = {};\n",
+        "{CAPTURE_AUGMENT_HEADER}{}{names}\n{directives}{body}\nconst XRACK_AUGMENT_UV_GRADIENTS: bool = {};\n",
         directives.len(),
         uses_uv_gradients(body)
     )
@@ -38,7 +105,48 @@ pub fn capture_augment_parts(source: &str) -> Option<(&str, &str)> {
     let (length, wgsl) = source
         .strip_prefix(CAPTURE_AUGMENT_HEADER)?
         .split_once('\n')?;
+    let length = length.split('|').next()?;
     wgsl.split_at_checked(length.parse().ok()?)
+}
+
+pub fn capture_augment_has_output(source: &str, output: &str) -> bool {
+    source
+        .strip_prefix(CAPTURE_AUGMENT_HEADER)
+        .and_then(|source| source.split_once('\n'))
+        .and_then(|(header, _)| header.split_once('|'))
+        .is_some_and(|(_, names)| names.split(',').any(|name| name == output))
+}
+
+/// Link named WGSL hooks to the physical color slots of this capture.
+pub fn link_capture_outputs<'a>(
+    source: &Arc<str>,
+    attachments: impl IntoIterator<Item = Option<&'a str>>,
+) -> Arc<str> {
+    use std::fmt::Write;
+    let Some((header, wgsl)) = source
+        .strip_prefix(CAPTURE_AUGMENT_HEADER)
+        .and_then(|source| source.split_once('\n'))
+    else {
+        return source.clone();
+    };
+    let Some((length, names)) = header.split_once('|') else {
+        return source.clone();
+    };
+    let mut linked = format!(
+        "{CAPTURE_AUGMENT_HEADER}{length}\n{wgsl}\nfn {CAPTURE_AUGMENT_ENTRY}(input: XrMaterialInput, surface: XrMaterialSurface, index: u32) -> vec4<f32> {{\n switch index {{\n"
+    );
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        if let Some(name) = attachment.filter(|name| {
+            is_capture_output_identifier(name) && names.split(',').any(|hook| hook == *name)
+        }) {
+            let _ = writeln!(
+                linked,
+                "case {index}u: {{ return {CAPTURE_AUGMENT_PREFIX}{CAPTURE_OUTPUT_HOOK}{name}(input, surface); }}"
+            );
+        }
+    }
+    linked.push_str("default: { return vec4(0.0); }\n }\n}\n");
+    linked.into()
 }
 
 fn uses_uv_gradients(source: &str) -> bool {

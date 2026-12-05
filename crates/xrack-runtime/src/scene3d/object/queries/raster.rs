@@ -179,10 +179,11 @@ impl SceneObject {
         }
     }
 
-    pub(in crate::scene3d) fn raster_uv(&self, hit: SurfaceHit) -> [f32; 2] {
+    pub(in crate::scene3d) fn raster_uv(&self, hit: SurfaceHit, slot: u8) -> [f32; 2] {
         let [a, b] =
             self.raster_material_vertices(&self.vertex_deformation(), hit.topology, hit.vertex);
-        std::array::from_fn(|i| a.uv[i] * hit.weights[0] + b.uv[i] * hit.weights[1])
+        let [a, b] = [a, b].map(|vertex| vertex.texture_coordinates(slot));
+        std::array::from_fn(|i| a[i] * hit.weights[0] + b[i] * hit.weights[1])
     }
 
     pub(super) fn describe_raster(&self, hit: SurfaceHit) -> RayHit<'_> {
@@ -195,6 +196,11 @@ impl SceneObject {
         let normal = interpolate(a.normal, b.normal)
             .try_normalize(1e-12)
             .unwrap_or_else(|| Vector3::from(a.normal).normalize());
+        let slot = self
+            .mesh
+            .material_at(hit.vertex)
+            .map_or(0, MeshMaterial::base_uv_slot);
+        let [uv_a, uv_b] = [a, b].map(|vertex| vertex.texture_coordinates(slot));
         RayHit {
             object_id: &self.id,
             row_index: self.source_row.map(|row| row.get() - 1),
@@ -207,7 +213,7 @@ impl SceneObject {
                 .into(),
             local_position: local.into(),
             local_normal: normal.into(),
-            uv: std::array::from_fn(|i| a.uv[i] * hit.weights[0] + b.uv[i] * hit.weights[1]),
+            uv: std::array::from_fn(|i| uv_a[i] * hit.weights[0] + uv_b[i] * hit.weights[1]),
         }
     }
 }

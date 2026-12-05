@@ -1,0 +1,82 @@
+struct InspectorMaterialPatch { enabled: bool, slot: string, base-color: color, roughness: float }
+struct InspectorPalette { selection: InspectorMaterialPatch }
+
+export component MaterialInspector inherits Window {
+    title: "XRack · 导入材质检查器";
+    width: 650px; height: 348px; resizable: false;
+    background: #19263b;
+
+    in property <meshasset3d> external-asset;
+    in-out property <string> variant: "";
+    in-out property <int> selection: 2;
+    in-out property <bool> edited: false;
+    in-out property <float> edited-roughness: 0.35;
+    in-out property <bool> load-file: false;
+    property <string> asset-key <- @mesh-url("models/material-variants.gltf");
+    property <meshasset3d> loaded <- root.external-asset.loaded ? root.external-asset : importer.asset;
+    out property <[string]> slots <- root.loaded.loaded
+        ? Scene3D.mesh-material-slots(root.loaded, root.variant)
+        : Scene3D.mesh-material-slots(root.asset-key, root.variant);
+    property <string> selector <- Model.at(root.slots, root.selection, "");
+    out property <meshmaterial3d> source <- root.loaded.loaded
+        ? Scene3D.mesh-material(root.loaded, root.selector, root.variant)
+        : Scene3D.mesh-material(root.asset-key, root.selector, root.variant);
+    out property <bool> has-texture <- root.source.base-color-map.valid;
+
+    importer := MeshLoader3D { source: "models/material-variants.gltf"; active <- root.load-file; }
+
+    SceneView3D {
+        x: 12px; y: 12px; width: 394px; height: 324px;
+        camera: "eye"; scene-background: #101928;
+        ambient-intensity: 0.45; light-yaw: -22; light-elevation: 39;
+        cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6.1; }
+        model := Model3D {
+            mesh <- root.asset-key; mesh-asset <- root.loaded;
+            material-variant <- root.variant;
+            material-slots <- InspectorPalette {
+                selection: InspectorMaterialPatch {
+                    enabled: root.edited && root.source.valid,
+                    slot: root.source.slot,
+                    base-color: #22e6b3,
+                    roughness: root.edited-roughness,
+                },
+            };
+        }
+    }
+    Text { x: 426px; y: 17px; text: "导入材质"; font-size: 23px; color: #f0f5ff; }
+    slot-picker := ComboBox {
+        x: 426px; y: 54px; width: 208px; height: 36px;
+        model <- root.slots; current-index <-> root.selection;
+        selected(value) => { root.edited = false; }
+    }
+    Rectangle { x: 427px; y: 104px; width: 30px; height: 30px; border-radius: 6px; background <- root.source.base-color; }
+    Text { x: 469px; y: 104px; text <- root.source.name == "" ? root.source.slot : root.source.name; color: #f0f5ff; }
+    Text { x: 469px; y: 124px; text <- root.source.workflow; font-size: 12px; color: #9fb5d3; }
+    Text { x: 426px; y: 154px; text <- "原始粗糙度 " + root.source.roughness; color: #b9cfea; }
+    edit-button := Button {
+        x: 426px; y: 181px; width: 102px; height: 36px; text: "试色";
+        enabled <- root.source.valid;
+        clicked => { root.edited-roughness = root.source.roughness; root.edited = true; }
+    }
+    reset-button := Button {
+        x: 535px; y: 181px; width: 99px; height: 36px; text: "还原";
+        enabled <- root.edited;
+        clicked => { root.edited = false; }
+    }
+    roughness-slider := Slider {
+        x: 426px; y: 222px; width: 208px; height: 26px;
+        minimum: 0; maximum: 1; step: 0.01; value <-> root.edited-roughness;
+        enabled <- root.edited;
+    }
+    variant-button := Button {
+        x: 426px; y: 256px; width: 208px; height: 36px;
+        text <- root.variant == "" ? "切换到 Copper" : "切换到原始布局";
+        clicked => { root.edited = false; root.variant = root.variant == "" ? "Copper" : ""; }
+    }
+    CheckBox {
+        x: 426px; y: 300px; width: 208px; height: 32px;
+        text <- root.loaded.loaded ? "运行时 glTF 已加载" : "运行时加载 glTF";
+        checked <-> root.load-file;
+    }
+}

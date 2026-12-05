@@ -165,7 +165,8 @@ fn rejects_material_depth(vertex: MaskVertex) -> bool {
     var surface = material.base.a * coverage_vertex_alpha(material.channels, vertex.alpha.x);
     if material.params.z > 0.5 && base_texture_uses_alpha(material.channels)
         && (material.params.w < 1.5 || material.params.x >= 0.0) {
-        surface *= sample_base_texture(base_texture, base_sampler, material.base_uv, vertex.uv.xy).a;
+        surface *= sample_base_texture(base_texture, base_sampler, material.base_uv,
+            base_texture_coordinates(vertex.uv, material.primitive_sizes.z)).a;
     }
     let has_map = xr_has_opacity_map(material.channels.w);
     var opacity = xr_scalar_opacity(material.channels.w);

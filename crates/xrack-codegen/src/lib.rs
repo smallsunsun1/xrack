@@ -66,7 +66,8 @@ fn project_scene_texture(
     let member = ident(&field.name);
     if field.ty == Type::TextureData2D {
         return Some(quote!(::xrack_runtime::scene3d::SceneTexture {
-            data: ::core::option::Option::Some(&__style.#member), ..#defaults
+            data: ::core::option::Option::Some(&__style.#member),
+            ..(#defaults).with_source_settings(&__style.#member, true)
         }));
     }
     let Type::Record(record) = &field.ty else {
@@ -75,6 +76,14 @@ fn project_scene_texture(
         }));
     };
     let schema = records.get(record.as_ref())?;
+    let defaults = if schema.iter().any(|field| field.name == "data") {
+        let inherit_transform = !schema.iter().any(|field| {
+            xrack_syntax::builtins::SCENE_TEXTURE_UV_TRANSFORM_FIELDS.contains(&field.name.as_str())
+        });
+        quote!((#defaults).with_source_settings(&__texture.data, #inherit_transform))
+    } else {
+        defaults
+    };
     let fields = xrack_syntax::builtins::SCENE_TEXTURE_FIELDS
         .iter()
         .filter(|(name, _)| schema.iter().any(|field| field.name == *name))
@@ -103,11 +112,13 @@ fn project_scene_maps(
         .filter_map(|name| {
             let field = fields.iter().find(|field| field.name == *name)?;
             let member = ident(name);
-            let base_color = *name == "base-color-map";
-            let sampler =
-                project_scene_texture(field, records, quote!(::core::default::Default::default()))?;
+            let sampler = project_scene_texture(
+                field,
+                records,
+                quote!(::xrack_runtime::scene3d::SceneTexture::default()),
+            )?;
             Some(quote!(#member: ::core::option::Option::Some(
-                #sampler.prepare(#base_color, |key| __xr_texture(key)?.into_image())
+                #sampler.prepare(|key| __xr_texture(key)?.into_image())
             )))
         })
         .collect::<Vec<_>>();
@@ -177,6 +188,7 @@ fn project_scene_material(
             match name {
                 "material-shader" => quote!(#field: ::core::option::Option::Some(__xr_material_shader(&__style.#field))),
                 "light-probe" => quote!(#field: ::core::option::Option::Some(__xr_environment(&__style.#field))),
+                "source-material" => quote!(#field: ::core::option::Option::Some(__style.#field.clone())),
                 _ => quote!(#field: ::core::option::Option::Some(__style.#field)),
             }
         });
@@ -268,19 +280,17 @@ fn project_scene_material_slots(
     let bindings = fields
         .into_iter()
         .filter_map(|field| {
-            let Type::Record(style) = &field.ty else {
-                return None;
-            };
-            let schema = records.get(style.as_ref())?;
             let label = &field.name;
             let member = ident(label);
             let reference = quote!(&#owner.#member);
-            let slot = if schema.iter().any(|field| field.name == "slot") {
+            let has_slot = matches!(&field.ty, Type::Record(record) if records.get(record.as_ref())
+                .is_some_and(|fields| fields.iter().any(|field| field.name == "slot")));
+            let slot = if has_slot {
                 quote!(::core::option::Option::Some(#owner.#member.slot.as_str()))
             } else {
                 quote!(::core::option::Option::None)
             };
-            let prepared = project_scene_material(reference, schema, records);
+            let prepared = project_scene_material_value(reference, &field.ty, records)?;
             Some(quote!((#prepared).and_then(|style| {
                 ::xrack_runtime::scene3d::SceneMaterialBinding::for_field(#label, #slot, style)
             })))
@@ -290,6 +300,26 @@ fn project_scene_material_slots(
         quote!(::std::vec::Vec::new())
     } else {
         quote!([#(#bindings),*].into_iter().flatten().collect())
+    }
+}
+
+fn project_scene_material_value(
+    input: TokenStream,
+    ty: &Type,
+    records: &BTreeMap<&str, Vec<Parameter>>,
+) -> Option<TokenStream> {
+    match ty {
+        Type::Record(record) => Some(project_scene_material(
+            input,
+            records.get(record.as_ref())?,
+            records,
+        )),
+        Type::MeshMaterial3D => Some(
+            quote!(::xrack_runtime::scene3d::SceneMaterial::from_snapshot(
+                ::core::clone::Clone::clone(#input)
+            )),
+        ),
+        _ => None,
     }
 }
 
@@ -816,10 +846,13 @@ fn project_scene_objects(
     let material = if cameras_only {
         quote!(::core::option::Option::None)
     } else {
-        scene_schema(fields, records, "material").map_or_else(
-            || quote!(::core::option::Option::None),
-            |style| project_scene_material(quote!(&object.material), style, records),
-        )
+        fields
+            .iter()
+            .find(|field| field.name == "material")
+            .and_then(|field| {
+                project_scene_material_value(quote!(&object.material), &field.ty, records)
+            })
+            .unwrap_or_else(|| quote!(::core::option::Option::None))
     };
     let material_slots = if cameras_only {
         quote!(::std::vec::Vec::new())
@@ -1339,7 +1372,7 @@ fn project_texture_inputs(
             data: #data,
             item: &(#item),
             capture: &(#capture),
-            attachment: ::xrack_runtime::scene_effect::CaptureAttachment::parse(&(#attachment)),
+            attachment: ::xrack_runtime::scene_effect::CaptureAttachment::Color,
             color_space: &(#space),
             enabled: #enabled,
             sampling: ::xrack_runtime::scene_effect::BufferSampling::new(
@@ -1348,7 +1381,7 @@ fn project_texture_inputs(
                 .with_wrap_w(&(#wrap_w))
                 .with_mip_filter(&(#mip_filter))
                 .with_max_anisotropy(#max_anisotropy),
-        }.prepare(__xr_texture)
+        }.prepare_with_capture_output(&(#attachment), __xr_texture)
     ))
 }
 
@@ -1364,26 +1397,8 @@ fn project_scene_captures(
     let stencil_source = field("stencil-source", quote!(""));
     let stencil_clear = field("stencil-clear", quote!(0));
     let renderables = field("renderables", quote!("all"));
-    let augment_shader = if fields.iter().any(|field| field.name == "augment-shader") {
-        quote!(__xr_material_shader(&capture.augment_shader))
-    } else {
-        quote!(::core::option::Option::None)
-    };
-    let augment_parameters = field(
-        "augment-parameters",
-        quote!(::xrack_runtime::Vector3D::default()),
-    );
-    let augment_textures = fields
-        .iter()
-        .find(|field| field.name == "augment-textures")
-        .and_then(|field| match &field.ty {
-            Type::RecordList(record) => records.get(record.as_ref()),
-            _ => None,
-        })
-        .map_or_else(
-            || quote!(::std::vec::Vec::new()),
-            |fields| project_buffer_inputs(&quote!(capture.augment_textures), fields, false),
-        );
+    let (augment_shader, augment_parameters, augment_textures) =
+        project_capture_augment(fields, records, "capture");
     let effects = fields
         .iter()
         .find(|field| field.name == "effects")
@@ -1403,17 +1418,16 @@ fn project_scene_captures(
     let override_material = fields
         .iter()
         .find(|field| field.name == "override-material")
-        .and_then(|field| match &field.ty {
-            Type::Record(record) => records.get(record.as_ref()),
-            _ => None,
+        .and_then(|field| {
+            project_scene_material_value(quote!(&capture.override_material), &field.ty, records)
         })
-        .map_or_else(
-            || quote!(::core::option::Option::None),
-            |schema| project_scene_material(quote!(&capture.override_material), schema, records),
-        );
-    let pipeline_state = project_capture_pipeline(fields, records, quote!(capture));
+        .unwrap_or_else(|| quote!(::core::option::Option::None));
+    let capture_outputs = quote!(&__xr_capture_outputs);
+    let pipeline_state =
+        project_capture_pipeline(fields, records, quote!(capture), &capture_outputs);
     let models = project_capture_models(fields, records, quote!(capture));
-    let subpasses = project_capture_subpasses(fields, records);
+    let subpasses = project_capture_subpasses(fields, records, &capture_outputs);
+    let shader_constants = project_capture_shader_constants(fields, records, quote!(capture));
     let scale = field("scale", quote!(1.0));
     let reflection_plane = field("reflection-plane", quote!(""));
     let background = field("background", quote!(::xrack_runtime::Color(0)));
@@ -1421,6 +1435,37 @@ fn project_scene_captures(
     let mipmaps = field("mipmaps", quote!(false));
     let data_formats = xrack_runtime::scene_effect::MATERIAL_DATA_FORMAT_FIELDS
         .map(|name| field(name, quote!("rgba16f")));
+    let color_attachments = fields.iter().find_map(|field| match &field.ty {
+        Type::RecordList(record) if field.name == "color-attachments" => records.get(record.as_ref()),
+        _ => None,
+    }).map_or_else(
+        || quote!(::xrack_runtime::scene_effect::CaptureColorAttachments::default()),
+        |schema| {
+            let format = scene_field(schema, "format", "output", quote!(""));
+            let main = scene_field(schema, "main", "output", quote!(false));
+            quote!(::xrack_runtime::scene_effect::model_capture_color_attachments(
+                capture.color_attachments,
+                |output| ::core::option::Option::Some(
+                    ::xrack_runtime::scene_effect::CaptureColorAttachment::new(&output.name, &(#format))?
+                        .with_main(#main),
+                ),
+            ))
+        },
+    );
+    let depth_stencil_attachment = fields.iter().find_map(|field| match &field.ty {
+        Type::Record(record) if field.name == "depth-stencil-attachment" => records.get(record.as_ref()),
+        _ => None,
+    }).map_or_else(
+        || quote!(::xrack_runtime::scene_effect::CaptureDepthStencilAttachment::default()),
+        |schema| {
+            let depth = scene_field(schema, "depth-name", "output", quote!(""));
+            let stencil = scene_field(schema, "stencil-name", "output", quote!(""));
+            quote!({
+                let output = &capture.depth_stencil_attachment;
+                ::xrack_runtime::scene_effect::CaptureDepthStencilAttachment::new(&(#depth), &(#stencil))
+            })
+        },
+    );
     let combine_attachments = field("combine-attachments", quote!(false));
     let skybox = if fields.iter().any(|field| field.name == "skybox") {
         quote!(::core::option::Option::Some(capture.skybox))
@@ -1444,6 +1489,7 @@ fn project_scene_captures(
     };
     quote! {
         ::xrack_runtime::scene_effect::model_captures(#model, |capture| {
+            let __xr_capture_outputs = #color_attachments;
             let (pipeline_state, raster, attachment_blends) = #pipeline_state;
             ::xrack_runtime::scene_effect::CaptureDefinition {
                 name: &capture.name, camera: &(#camera), layers: #layers,
@@ -1462,6 +1508,9 @@ fn project_scene_captures(
                 color_source: &(#color_source), depth_source: &(#depth_source),
                 stencil_source: &(#stencil_source), stencil_clear: #stencil_clear,
                 renderables: &(#renderables), models: (#models).unwrap_or_default(), subpasses: #subpasses,
+                shader_constants: #shader_constants,
+                color_attachments: __xr_capture_outputs,
+                depth_stencil_attachment: #depth_stencil_attachment,
                 override_material: #override_material,
                 augment_shader: #augment_shader,
                 augment_parameters: #augment_parameters,
@@ -1523,6 +1572,7 @@ fn project_capture_pipeline(
     fields: &[Parameter],
     records: &BTreeMap<&str, Vec<Parameter>>,
     owner: TokenStream,
+    outputs: &TokenStream,
 ) -> TokenStream {
     fields
         .iter()
@@ -1532,7 +1582,13 @@ fn project_capture_pipeline(
             _ => None,
         })
         .map_or_else(
-            || quote!(::core::default::Default::default()),
+            || {
+                quote!((
+                    ::xrack_runtime::scene_effect::CapturePipelineState::default(),
+                    ::xrack_runtime::scene_effect::CaptureRasterSettings::default(),
+                    ::std::sync::Arc::default(),
+                ))
+            },
             |schema| {
                 let state = |name, default| scene_field(schema, name, "__state", default);
                 let optional_bool = |name| {
@@ -1553,7 +1609,7 @@ fn project_capture_pipeline(
                 let scissor = project_capture_rect(schema, records, "scissor");
                 let stencil = project_capture_stencil(schema, records);
                 let target_blend = project_capture_target_blend(schema, records);
-                let attachment_blends = project_attachment_blends(schema, records);
+                let attachment_blends = project_attachment_blends(schema, records, outputs);
                 let constant = if schema.iter().any(|field| field.name == "blend-constant") {
                     quote!(::core::option::Option::Some(__state.blend_constant))
                 } else {
@@ -1564,16 +1620,17 @@ fn project_capture_pipeline(
                 quote!({
                     let __state = #owner.pipeline_state;
                     if #enabled {
+                        let (__color_blend, __aux_blends) = ::xrack_runtime::scene_effect::split_capture_color_blend(#attachment_blends, #target_blend);
                         (
                             ::xrack_runtime::scene_effect::CapturePipelineState::new(
                                 #depth_test, #depth_write, &(#depth_compare), &(#cull), &(#blend),
                             ).with_stencil(#stencil, #color_write)
-                                .with_target_blend(#target_blend).with_blend_constant(#constant).with_polygon_mode(&(#polygon_mode)),
+                                .with_target_blend(__color_blend).with_blend_constant(#constant).with_polygon_mode(&(#polygon_mode)),
                             ::xrack_runtime::scene_effect::CaptureRasterSettings {
                                 viewport: #viewport,
                                 scissor: #scissor,
                             },
-                            #attachment_blends,
+                            __aux_blends,
                         )
                     } else {
                         ::core::default::Default::default()
@@ -1583,9 +1640,42 @@ fn project_capture_pipeline(
         )
 }
 
+fn project_capture_augment(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+    owner: &str,
+) -> (TokenStream, TokenStream, TokenStream) {
+    let name = ident(owner);
+    let shader = if fields.iter().any(|field| field.name == "augment-shader") {
+        quote!(__xr_material_shader(&#name.augment_shader))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+    let parameters = scene_field(
+        fields,
+        "augment-parameters",
+        owner,
+        quote!(::xrack_runtime::Vector3D::default()),
+    );
+    let textures = fields
+        .iter()
+        .find_map(|field| match &field.ty {
+            Type::RecordList(record) if field.name == "augment-textures" => {
+                records.get(record.as_ref())
+            }
+            _ => None,
+        })
+        .map_or_else(
+            || quote!(::std::vec::Vec::new()),
+            |fields| project_buffer_inputs(&quote!(#name.augment_textures), fields, false),
+        );
+    (shader, parameters, textures)
+}
+
 fn project_capture_subpasses(
     fields: &[Parameter],
     records: &BTreeMap<&str, Vec<Parameter>>,
+    outputs: &TokenStream,
 ) -> TokenStream {
     let Some(schema) = fields
         .iter()
@@ -1603,26 +1693,64 @@ fn project_capture_subpasses(
     } else {
         quote!(::core::option::Option::None)
     };
-    let state = project_capture_pipeline(schema, records, quote!(subpass));
+    let state = project_capture_pipeline(schema, records, quote!(subpass), outputs);
+    let shader_constants = project_capture_shader_constants(schema, records, quote!(subpass));
     let models = project_capture_models(schema, records, quote!(subpass));
     let renderables = field("renderables", quote!("all"));
+    let mode = field("material-mode", quote!("inherit"));
+    let augment = schema
+        .iter()
+        .any(|field| field.name == "augment-shader")
+        .then(|| {
+            let (shader, parameters, textures) =
+                project_capture_augment(schema, records, "subpass");
+            quote!(.with_augment(#shader, #parameters, #textures))
+        });
     let enabled = field("enabled", quote!(true));
     let material = schema
         .iter()
         .find(|field| field.name == "override-material")
-        .and_then(|field| match &field.ty {
-            Type::Record(record) => records.get(record.as_ref()),
-            _ => None,
+        .and_then(|field| {
+            project_scene_material_value(quote!(&subpass.override_material), &field.ty, records)
         })
-        .map_or_else(
-            || quote!(::core::option::Option::None),
-            |fields| project_scene_material(quote!(&subpass.override_material), fields, records),
-        );
+        .unwrap_or_else(|| quote!(::core::option::Option::None));
     quote!(::xrack_runtime::scene_effect::model_capture_subpasses(capture.subpasses, |subpass| {
         (#enabled).then(|| {
             let (state, _, blends) = #state;
             ::xrack_runtime::scene_effect::CaptureSubpass::new(#layers, &(#renderables), state, blends, #models, #material)
+                .with_material_mode(&(#mode))
+                .with_shader_constants(#shader_constants)
+                #augment
         })
+    }))
+}
+
+fn project_capture_shader_constants(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+    owner: TokenStream,
+) -> TokenStream {
+    let Some(schema) = fields.iter().find_map(|field| match &field.ty {
+        Type::RecordList(record) if field.name == "shader-constants" => {
+            records.get(record.as_ref())
+        }
+        _ => None,
+    }) else {
+        return quote!(::xrack_runtime::scene_effect::CaptureShaderConstants::default());
+    };
+    let enabled = scene_field(schema, "enabled", "constant", quote!(true));
+    let value = match schema
+        .iter()
+        .find(|field| field.name == "value")
+        .map(|field| &field.ty)
+    {
+        Some(Type::Bool) => quote!(::core::primitive::f64::from(constant.value)),
+        Some(Type::Int) => quote!(constant.value as ::core::primitive::f64),
+        Some(Type::Float) => quote!(constant.value),
+        _ => quote!(1.0),
+    };
+    quote!(::xrack_runtime::scene_effect::model_capture_shader_constants(#owner.shader_constants, |constant| {
+        (#enabled).then(|| (constant.name.to_string(), #value))
     }))
 }
 
@@ -1704,6 +1832,7 @@ fn project_capture_target_blend(
 fn project_attachment_blends(
     schema: &[Parameter],
     records: &BTreeMap<&str, Vec<Parameter>>,
+    outputs: &TokenStream,
 ) -> TokenStream {
     let Some(fields) = schema
         .iter()
@@ -1717,7 +1846,7 @@ fn project_attachment_blends(
     };
     let blend = project_target_blend_value(fields);
     quote!(::xrack_runtime::scene_effect::model_attachment_blends(__state.target_blends, |__blend| {
-        ::xrack_runtime::scene_effect::CaptureAttachmentBlend::new(&__blend.attachment, (#blend)?)
+        ::xrack_runtime::scene_effect::CaptureAttachmentBlend::for_output(#outputs, &__blend.attachment, (#blend)?)
     }))
 }
 
@@ -1738,6 +1867,24 @@ fn project_target_blend_value(fields: &[Parameter]) -> TokenStream {
     })
 }
 
+fn project_shader_uniform_record(
+    record: &str,
+    fields: &[Parameter],
+    value: &TokenStream,
+) -> TokenStream {
+    let fields = fields.iter().map(|field| {
+        let name = &field.name;
+        let member = ident(name);
+        quote!((::std::string::String::from(#name), ::xrack_runtime::Value::from(__uniforms.#member)))
+    });
+    quote!({
+        let __uniforms = #value;
+        ::xrack_runtime::RecordValue::new(
+            #record, ::std::collections::BTreeMap::from([#(#fields),*])
+        )
+    })
+}
+
 fn project_scene_effects(
     model: &TokenStream,
     fields: &[Parameter],
@@ -1750,6 +1897,17 @@ fn project_scene_effects(
     let parameters = field("parameters", quote!(::xrack_runtime::Vector3D::default()));
     let history = field("history", quote!(false));
     let format = field("output-format", quote!("rgba16f"));
+    let add_uniforms = if let Some(Type::Record(record)) = fields
+        .iter()
+        .find(|field| field.name == "uniforms")
+        .map(|field| &field.ty)
+        && let Some(fields) = records.get(record.as_ref())
+    {
+        let uniforms = project_shader_uniform_record(record, fields, &quote!(pass.uniforms));
+        quote!(.map(|effect| effect.with_uniforms(#uniforms)))
+    } else {
+        TokenStream::new()
+    };
     let add_buffers = if fields
         .iter()
         .any(|item| matches!(item.name.as_str(), "input" | "output" | "buffers"))
@@ -1773,6 +1931,7 @@ fn project_scene_effects(
     quote! {
         ::xrack_runtime::scene_effect::model_passes(#model, |pass| {
             ::xrack_runtime::scene_effect::Pass::new(pass.shader, #strength, #depth, #scale, #parameters)
+                #add_uniforms
                 #add_buffers
                 .map(|effect| effect.with_history(#history).with_output_format(&(#format)))
         })
@@ -1862,8 +2021,15 @@ fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream
 }
 
 fn project_scene_lights(model: &TokenStream, fields: &[Parameter]) -> TokenStream {
+    let ambient = scene_field(
+        fields,
+        "ambient-color",
+        "light",
+        quote!(::xrack_runtime::Color(0x000000ff)),
+    );
     let casts = scene_field(fields, "casts-shadow", "light", quote!(true));
     let filter = scene_field(fields, "shadow-filter", "light", quote!("bilinear"));
+    let sampling = scene_field(fields, "shadow-sampling", "light", quote!("fixed"));
     let bake_mode = scene_field(fields, "bake-mode", "light", quote!("disabled"));
     let strength = scene_field(
         fields,
@@ -1926,11 +2092,13 @@ fn project_scene_lights(model: &TokenStream, fields: &[Parameter]) -> TokenStrea
                 elevation: light.elevation,
                 intensity: light.intensity,
                 color: light.color,
+                ambient_color: #ambient,
                 range: light.range,
                 inner_angle: light.inner_angle,
                 outer_angle: light.outer_angle,
                 casts_shadow: #casts,
                 shadow_filter: &(#filter),
+                shadow_sampling: &(#sampling),
                 shadow_strength: #strength,
                 shadow_radius: #radius,
                 shadow_world_radius: #world_radius,
@@ -1990,6 +2158,7 @@ fn ty(t: &Type) -> TokenStream {
         Type::TextureData3D => quote!(::xrack_runtime::TextureData3D),
         Type::MeshAsset3D => quote!(::xrack_runtime::MeshAsset3D),
         Type::MeshNode3D => quote!(::xrack_runtime::MeshNode3D),
+        Type::MeshMaterial3D => quote!(::xrack_runtime::MeshMaterial3D),
         Type::Bounds3D => quote!(::xrack_runtime::Bounds3D),
         Type::WalkResult3D => quote!(::xrack_runtime::WalkResult3D),
         Type::PhysicsWorld3D => quote!(::xrack_runtime::PhysicsWorld3D),
@@ -3780,7 +3949,7 @@ impl<'a> Generator<'a> {
         }
         if let Some(repeat) = children(element, "xr.repeat").next() {
             let model = value_type(self.operand(repeat, 0)?)?;
-            if model.repeat_item(true).is_none() {
+            if model.repeat_item().is_none() {
                 return Err("repeat requires a supported model".into());
             }
             let key = element_key(element)?;
@@ -4673,6 +4842,7 @@ impl<'a> Generator<'a> {
             | "xr.bounds3d_field"
             | "xr.mesh_asset3d_field"
             | "xr.mesh_node3d_field"
+            | "xr.mesh_material3d_field"
             | "xr.bounds2d_field"
             | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
@@ -4699,10 +4869,37 @@ impl<'a> Generator<'a> {
                     && value == "object-id"
                 {
                     quote!((#record).#field.clone())
+                } else if op.name() == "xr.instance3d_field"
+                    && matches!(value, "decomposable" | "orientation" | "scale")
+                {
+                    quote!((#record).#field())
                 } else if op.name() == "xr.mesh_node3d_field" && value == "valid" {
                     quote!((#record).valid())
                 } else if op.name() == "xr.mesh_node3d_field" && matches!(value, "name" | "path") {
                     quote!((#record).#field.clone())
+                } else if op.name() == "xr.mesh_material3d_field"
+                    && matches!(
+                        value,
+                        "slot" | "name" | "workflow" | "alpha-mode" | "base-color-map"
+                    )
+                {
+                    quote!((#record).#field.clone())
+                } else if op.name() == "xr.mesh_material3d_field"
+                    && !matches!(
+                        value,
+                        "valid"
+                            | "source-index"
+                            | "base-color"
+                            | "opacity"
+                            | "alpha-cutoff"
+                            | "metalness"
+                            | "roughness"
+                            | "glossiness"
+                            | "emissive-factor"
+                            | "double-sided"
+                    )
+                {
+                    quote!((#record).#field())
                 } else if op.name() == "xr.render_stats3d_field"
                     && matches!(value, "work" | "graphics-backend")
                 {
@@ -5555,6 +5752,43 @@ impl<'a> Generator<'a> {
                         ))
                     }
                     (QuaternionSample, [track, time]) => quote!((#track).sample(#time)),
+                    (MaterialMapNames3D, [material]) => quote!((#material).map_names()),
+                    (MaterialMap3D, [material, role]) => quote!((#material).map(&(#role))),
+                    (MaterialWithMap3D, [material, role, map]) => {
+                        quote!((#material).with_map(&(#role), &(#map)))
+                    }
+                    (MaterialWithoutMap3D, [material, role]) => {
+                        quote!((#material).without_map(&(#role)))
+                    }
+                    (CreateMaterial3D | MaterialWithProperties3D, [base @ .., properties]) => {
+                        let ty = value_type(self.operand(op, base.len())?)?;
+                        let style =
+                            project_scene_material_value(quote!(&(#properties)), &ty, self.records)
+                                .ok_or("missing 3D material property record")?;
+                        match base {
+                            [] => quote!(::xrack_runtime::MeshMaterial3D::from_style(#style)),
+                            [material] => quote!((#material).with_style(#style)),
+                            _ => return Err("invalid 3D material property arguments".into()),
+                        }
+                    }
+                    (MeshMaterial3D, [asset, slot, variant @ ..]) => {
+                        let variant = variant
+                            .first()
+                            .map_or_else(|| quote!(""), |value| quote!(&(#value)));
+                        if value_type(self.operand(op, 0)?)? == Type::String {
+                            quote!({
+                                let __key = #asset;
+                                let __slot = &(#slot);
+                                let __variant = #variant;
+                                __xr_scene_mesh(&__key).map_or_else(
+                                    ::core::default::Default::default,
+                                    |asset| asset.material(__slot, __variant),
+                                )
+                            })
+                        } else {
+                            quote!((#asset).material(&(#slot), #variant))
+                        }
+                    }
                     (kind, [asset, selector @ ..]) if kind.uses_mesh_asset() => {
                         let static_key = value_type(self.operand(op, 0)?)? == Type::String;
                         let optional = |fallback| {
@@ -5578,6 +5812,10 @@ impl<'a> Generator<'a> {
                                 (quote!(material_variant_selectors), None)
                             }
                             (MeshAnimationClips3D, []) => (quote!(animation_clip_selectors), None),
+                            (MeshTextureSelectors3D, []) => (quote!(texture_selectors), None),
+                            (MeshTexture3D, [selector]) => {
+                                (quote!(texture), Some(quote!(&(#selector))))
+                            }
                             (MeshAnimationDuration3D, [clip]) => {
                                 (quote!(animation_duration), Some(quote!(&(#clip))))
                             }
@@ -6154,16 +6392,28 @@ impl<'a> Generator<'a> {
                         quote!(::xrack_runtime::scene3d::unproject_camera(&#objects, &(#camera), #viewport, #point, #depth, #fallback))
                     }
                     (
-                        kind @ (MapPosition3D | MapDirection3D),
+                        kind @ (MapPosition3D | MapDirection3D | MapVector3D),
                         [model, from, to, value, fallback],
                     ) => {
                         let objects = query_model(model, true)?;
-                        let method = if kind == MapPosition3D {
-                            quote!(map_position)
-                        } else {
-                            quote!(map_direction)
+                        let method = match kind {
+                            MapPosition3D => quote!(map_position),
+                            MapDirection3D => quote!(map_direction),
+                            _ => quote!(map_vector),
                         };
                         quote!((#objects).#method(&(#from), &(#to), #value).unwrap_or(#fallback))
+                    }
+                    (
+                        kind @ (NodePosition3D | NodeOrientation3D | NodeScale3D),
+                        [model, node, fallback],
+                    ) => {
+                        let objects = query_model(model, true)?;
+                        let method = match kind {
+                            NodePosition3D => quote!(node_position),
+                            NodeOrientation3D => quote!(node_orientation),
+                            _ => quote!(node_scale),
+                        };
+                        quote!((#objects).#method(&(#node)).unwrap_or(#fallback))
                     }
                     (PathLength3D, [model, path]) => {
                         quote!((#model).path_length(&(#path)))
@@ -6882,6 +7132,8 @@ impl<'a> Generator<'a> {
                     let values = expression(model)?;
                     let values = if model_type == Type::Int {
                         quote!(0..(#values))
+                    } else if model_type == Type::InstanceTable3D {
+                        quote!((#values).into_instances())
                     } else {
                         let model_type = ty(&model_type);
                         quote!({
@@ -12293,17 +12545,20 @@ impl<'a> Generator<'a> {
                 }
                 (Ok(ItemKind::Model3D), "material" | "material-slots")
                 | (Ok(ItemKind::Path3D | ItemKind::Decal3D), "material") => {
-                    let Some(Type::Record(record)) = operand_type(binding) else {
-                        return Err("missing Model3D material record".into());
-                    };
-                    let fields = self
-                        .records
-                        .get(record.as_ref())
-                        .ok_or("unknown Model3D material record")?;
+                    let ty = operand_type(binding).ok_or("missing 3D material binding type")?;
                     if key == "material" {
-                        let style = project_scene_material(quote!(&(#value)), fields, self.records);
+                        let style =
+                            project_scene_material_value(quote!(&(#value)), &ty, self.records)
+                                .ok_or("invalid 3D material binding type")?;
                         quote!(::xrack_runtime::Value::SpatialMaterial((#style).map(::std::sync::Arc::new)))
                     } else {
+                        let Type::Record(record) = ty else {
+                            return Err("missing Model3D material slots record".into());
+                        };
+                        let fields = self
+                            .records
+                            .get(record.as_ref())
+                            .ok_or("unknown Model3D material slots record")?;
                         let slots =
                             project_scene_material_slots(fields, self.records, quote!(__palette));
                         quote!({
@@ -12497,26 +12752,17 @@ impl<'a> Generator<'a> {
                         project_scene_captures(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneCaptures(#captures))
                 }
-                (Ok(ItemKind::CustomRender), "shader-uniforms") => {
+                (Ok(ItemKind::CustomRender), "shader-uniforms")
+                | (Ok(ItemKind::SceneView3D), "scene-effect-uniforms") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
-                        return Err("missing 2D shader uniform record type".into());
+                        return Err("missing shader uniform record type".into());
                     };
                     let fields = self
                         .records
                         .get(record.as_ref())
-                        .ok_or("unknown 2D shader uniform record")?;
-                    let fields = fields.iter().map(|field| {
-                        let name = &field.name;
-                        let member = ident(name);
-                        quote!((::std::string::String::from(#name), ::xrack_runtime::Value::from(__uniforms.#member)))
-                    });
-                    let record = record.as_ref();
-                    quote!({
-                        let __uniforms = #value;
-                        ::xrack_runtime::Value::Record(::xrack_runtime::RecordValue::new(
-                            #record, ::std::collections::BTreeMap::from([#(#fields),*])
-                        ))
-                    })
+                        .ok_or("unknown shader uniform record")?;
+                    let uniforms = project_shader_uniform_record(&record, fields, &value);
+                    quote!(::xrack_runtime::Value::Record(#uniforms))
                 }
                 (Ok(ItemKind::SceneView3D), "render-models") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
@@ -16341,7 +16587,7 @@ impl<'a> Generator<'a> {
         if let Some(repeat) = repeat {
             let model = value_type(self.operand(repeat, 0)?)?;
             let item_ty = ty(&model
-                .repeat_item(true)
+                .repeat_item()
                 .ok_or("invalid repeated callback model")?);
             context.extend(quote!(, __context: &::xrack_runtime::RowContext<#item_ty>));
             for (name, access) in [("item", quote!(item)), ("index", quote!(index))] {
@@ -19541,6 +19787,7 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
                 .is_some_and(|kind| {
                     kind.uses_scene_model()
                         || kind.uses_mesh_asset()
+                        || kind.uses_material_record()
                         || matches!(
                             kind,
                             GeometryFunction::PrepareInstanceTable3D
@@ -19775,10 +20022,9 @@ impl MeshEmitter {
                         .map(|mesh| self.mesh(mesh))
                         .collect::<Result<Vec<_>, _>>()?;
                     let catalog = rig.node_catalog().map(|catalog| {
-                        let packed = Literal::byte_string(&catalog.packed());
-                        quote!(.and_then(|rig| ::xrack_runtime::scene3d::MeshNodeCatalog::from_packed(#packed)
-                            .map(|catalog| rig.with_node_catalog(catalog))))
-                    });
+                        let catalog = embed_mesh_catalog(catalog, &mut self.images, &mut self.declarations)?;
+                        Ok::<_, String>(quote!(.and_then(|rig| (#catalog).map(|catalog| rig.with_node_catalog(catalog)))))
+                    }).transpose()?;
                     let nodes = rig.nodes().iter().map(embed_animation_node);
                     let clips = rig.clips().iter().map(embed_animation_clip);
                     let skins = rig.skins().iter().map(embed_mesh_skin);
@@ -20051,6 +20297,20 @@ fn embed_mesh_geometry(
                 } else {
                     quote!(::core::option::Option::None)
                 };
+                let diffuse_transmission = if let Some(term) = pbr.diffuse_transmission.as_deref() {
+                    let factor = term.factor;
+                    let [r, g, b] = term.color;
+                    let factor_texture = embed_optional_mesh_texture(&term.factor_texture, images, declarations)?;
+                    let color_texture = embed_optional_mesh_texture(&term.color_texture, images, declarations)?;
+                    quote!(::core::option::Option::Some(::std::boxed::Box::new(
+                        ::xrack_runtime::scene3d::MeshDiffuseTransmission {
+                            factor: #factor, color: [#r, #g, #b],
+                            factor_texture: #factor_texture, color_texture: #color_texture,
+                        }
+                    )))
+                } else {
+                    quote!(::core::option::Option::None)
+                };
                 let iridescence = if let Some(film) = pbr.iridescence.as_deref() {
                     let strength = film.factor;
                     let ior = film.ior;
@@ -20193,6 +20453,7 @@ fn embed_mesh_geometry(
                     height_map: #height_map,
                     iridescence: #iridescence,
                     sheen: #sheen,
+                    diffuse_transmission: #diffuse_transmission,
                     specular_reflection: #specular_reflection,
                     light_probe: ::core::option::Option::None,
                     emissive_texture: #emissive_texture,
@@ -20253,6 +20514,24 @@ fn embed_mesh_geometry(
     let prepared = quote!(::xrack_runtime::scene3d::Mesh3D::from_packed(
         #bytes, #tangents, ::std::vec![#(#parts),*], ::std::vec![#(#materials),*],
     ));
+    let prepared = if mesh.volume_bases().is_empty() {
+        prepared
+    } else {
+        let mut bytes = Vec::with_capacity(44 * mesh.volume_bases().len());
+        for basis in mesh.volume_bases() {
+            bytes.extend((basis.vertices.start as u32).to_le_bytes());
+            bytes.extend((basis.vertices.end as u32).to_le_bytes());
+            bytes.extend(
+                basis
+                    .inverse
+                    .into_iter()
+                    .flatten()
+                    .flat_map(f32::to_le_bytes),
+            );
+        }
+        let bytes = Literal::byte_string(&bytes);
+        quote!((#prepared).and_then(|mesh| mesh.with_packed_volume_bases(#bytes)))
+    };
     let prepared = if mesh.material_slots().is_empty() {
         prepared
     } else {
@@ -20317,9 +20596,8 @@ fn embed_mesh_geometry(
         prepared
     };
     let prepared = if let Some(catalog) = mesh.node_catalog() {
-        let packed = Literal::byte_string(&catalog.packed());
-        quote!((#prepared).and_then(|mesh| ::xrack_runtime::scene3d::MeshNodeCatalog::from_packed(#packed)
-            .map(|catalog| mesh.with_node_catalog(catalog))))
+        let catalog = embed_mesh_catalog(catalog, images, declarations)?;
+        quote!((#prepared).and_then(|mesh| (#catalog).map(|catalog| mesh.with_node_catalog(catalog))))
     } else {
         prepared
     };
@@ -20337,6 +20615,36 @@ fn embed_mesh_geometry(
             ::std::sync::LazyLock::new(|| #prepared);
     });
     Ok(entry.insert(name).clone())
+}
+
+fn embed_mesh_catalog(
+    catalog: &xrack_runtime::scene3d::MeshNodeCatalog,
+    images: &mut BTreeMap<usize, Ident>,
+    declarations: &mut TokenStream,
+) -> Result<TokenStream, String> {
+    let packed = Literal::byte_string(&catalog.packed());
+    let base = quote!(::xrack_runtime::scene3d::MeshNodeCatalog::from_packed(#packed));
+    if catalog.textures().is_empty() {
+        return Ok(base);
+    }
+    let entries = catalog
+        .textures()
+        .iter()
+        .map(|entry| {
+            let source_index = entry.source_index;
+            let selector = &entry.selector;
+            let texture = embed_mesh_texture(&entry.texture, images, declarations)?;
+            Ok(quote!(::xrack_runtime::scene3d::MeshAssetTexture {
+                source_index: #source_index,
+                selector: ::std::string::String::from(#selector),
+                texture: (#texture)?,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(quote!({
+        let catalog = (#base)?;
+        ::core::option::Option::Some(catalog.with_textures(::std::vec![#(#entries),*]))
+    }))
 }
 
 fn embed_mesh_camera(camera: &xrack_runtime::scene3d::MeshCamera) -> TokenStream {
@@ -20380,6 +20688,7 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
     use xrack_runtime::scene3d::SceneLightSource;
     let node = mount.node;
     let [r, g, b] = mount.light.radiance;
+    let [ambient_r, ambient_g, ambient_b] = mount.light.ambient;
     let casts_shadow = mount.light.casts_shadow;
     let layers = mount.light.layers;
     let source = match mount.light.source {
@@ -20410,7 +20719,9 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
     quote!(::xrack_runtime::scene3d::MeshLight {
         node: #node,
         light: ::xrack_runtime::scene3d::SceneLight {
-            source: #source, radiance: [#r, #g, #b], casts_shadow: #casts_shadow, layers: #layers,
+            source: #source, radiance: [#r, #g, #b],
+            ambient: [#ambient_r, #ambient_g, #ambient_b],
+            casts_shadow: #casts_shadow, layers: #layers,
             shadow: ::core::default::Default::default(),
             shadow_projection: ::core::default::Default::default(),
             bake_mode: ::core::default::Default::default(),
@@ -20673,7 +20984,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 96,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 113,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

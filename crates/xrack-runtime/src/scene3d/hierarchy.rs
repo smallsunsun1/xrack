@@ -4638,6 +4638,45 @@ impl SceneModel {
         finite_coordinates(direction).map(|[x, y, z]| Vector3D::new(x, y, z))
     }
 
+    /// Convert a displacement using the complete affine basis of each endpoint.
+    pub fn map_vector(&self, from: &str, to: &str, vector: Vector3D) -> Option<Vector3D> {
+        let (source, destination) = self.mapping_endpoints(from, to)?;
+        let mut vector = Vector3::new(vector.x, vector.y, vector.z);
+        if from != to {
+            if let Some((_, source, _)) = source {
+                vector = source.linear.cast::<f64>() * vector;
+            }
+            if let Some((_, destination, _)) = destination {
+                vector = destination.inverse.cast::<f64>() * vector;
+            }
+        }
+        finite_coordinates(vector).map(|[x, y, z]| Vector3D::new(x, y, z))
+    }
+
+    /// World-space position of the node's local origin, including its pivot.
+    pub fn node_position(&self, id: &str) -> Option<Point3D> {
+        let (_, frame, _) = self.mapping_frame(id)?;
+        finite_coordinates(frame.origin.cast()).map(|[x, y, z]| Point3D::new(x, y, z))
+    }
+
+    /// Inherited rotation in world space, as used by direction mapping.
+    pub fn node_orientation(&self, id: &str) -> Option<Quaternion3D> {
+        let (scene, frame, _) = self.mapping_frame(id)?;
+        Some(Quaternion3D::from_unit(scene.node_rotation(frame)))
+    }
+
+    /// Lengths of the node's three world basis vectors.
+    pub fn node_scale(&self, id: &str) -> Option<Vector3D> {
+        let (_, frame, _) = self.mapping_frame(id)?;
+        let basis = frame.linear.cast::<f64>();
+        finite_coordinates(Vector3::new(
+            basis.column(0).norm(),
+            basis.column(1).norm(),
+            basis.column(2).norm(),
+        ))
+        .map(|[x, y, z]| Vector3D::new(x, y, z))
+    }
+
     /// Approximate world-space arc length of the named or stably referenced path.
     pub fn path_length(&self, path: &str) -> f64 {
         self.prepared_path(path)
@@ -4699,10 +4738,20 @@ impl SceneModel {
             if id.is_empty() {
                 Some(None)
             } else {
-                self.find_frame(id).map(Some)
+                self.mapping_frame(id).map(Some)
             }
         };
         Some((resolve(from)?, resolve(to)?))
+    }
+
+    fn mapping_frame(&self, id: &str) -> Option<LocatedFrame<'_>> {
+        if let Some(parts) = self.composition()
+            && !id.starts_with(NODE_REFERENCE_PREFIX)
+        {
+            parts.unique_frame(id).ok().flatten()
+        } else {
+            self.find_frame(id)
+        }
     }
 
     fn find_frame(&self, id: &str) -> Option<LocatedFrame<'_>> {
@@ -6570,11 +6619,9 @@ pub(super) fn prepare_record_scene(
                 ],
                 instancing_lod_factor: number(SceneNodeField::InstancingLodFactor).unwrap_or(-1.0),
                 material: match (renderables, field(SceneNodeField::Material)) {
-                    (true, Some(Value::Record(style))) => {
-                        crate::scene3d::SceneMaterial::from_record(
-                            style, &textures, &shaders, &probes,
-                        )
-                    }
+                    (true, Some(style)) => crate::scene3d::SceneMaterial::from_value(
+                        style, &textures, &shaders, &probes,
+                    ),
                     _ => None,
                 },
                 material_slots: match (renderables, field(SceneNodeField::MaterialSlots)) {

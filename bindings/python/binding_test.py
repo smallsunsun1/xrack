@@ -212,12 +212,41 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(anchor.position, xrack.Point3D(0, 0, 0))
             self.assertFalse(ui.get("available"))
 
+    def test_material_snapshots_can_be_created_and_patched_from_records(self) -> None:
+        image = xrack.TextureData2D.rgba8(1, 1, bytes([128, 64, 32, 255]))
+        material = xrack.MeshMaterial3D.from_record(
+            xrack.Record("Finish", {"base-color-map": image, "roughness": 0.25, "clearcoat": 0.375})
+        )
+        self.assertTrue(material.valid)
+        self.assertEqual(material.slot, "")
+        self.assertEqual(material.roughness, 0.25)
+        self.assertTrue(material.base_color_map.valid)
+        edited = material.with_record(xrack.Record("Edit", {"roughness": 0.75}))
+        self.assertEqual(edited.roughness, 0.75)
+        self.assertEqual(edited.clearcoat, 0.375)
+        self.assertEqual(edited.base_color_map, material.base_color_map)
+        self.assertEqual(
+            edited.with_record(xrack.Record("Disabled", {"enabled": False, "roughness": 0.0})),
+            edited,
+        )
+        with self.assertRaisesRegex(ValueError, "named material resources"):
+            material.with_record(
+                xrack.Record("Unresolved", {"base-color-map": "texture:missing.png"})
+            )
+
     def test_runtime_mesh_asset_round_trip(self) -> None:
         source = """
             export component App inherits Window {
                 in property <meshasset3d> loaded;
+                in property <texturedata2d> incoming;
+                in-out property <meshmaterial3d> forwarded;
                 out property <bounds3d> bounds <- root.loaded.bounds;
                 out property <meshnode3d> absent <- Scene3D.mesh-node(root.loaded, 0);
+                out property <meshmaterial3d> material <- Scene3D.mesh-material(root.loaded, "#default");
+                out property <[string]> maps <- Scene3D.material-maps(root.material);
+                out property <texturedata2d> texture <- Scene3D.material-map(root.material, "base-color-map");
+                out property <meshmaterial3d> edited <- Scene3D.with-material-map(root.material, "base-color-map", root.incoming);
+                out property <meshmaterial3d> cleared <- Scene3D.without-material-map(root.edited, "base-color-map");
             }
         """
         with tempfile.TemporaryDirectory() as directory:
@@ -238,6 +267,40 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(ui.get("bounds"), prepared.bounds)
             self.assertFalse(xrack.Bounds3D().valid)
             self.assertFalse(prepared.node_at(0).valid)
+            material: xrack.MeshMaterial3D = prepared.material("#default")
+            self.assertTrue(material.valid)
+            self.assertEqual(material.slot, "#default")
+            self.assertEqual(material.source_index, -1)
+            self.assertEqual(material.index_of_refraction, 1.5)
+            self.assertEqual(material.transmission, 0)
+            self.assertEqual(material.clearcoat, 0)
+            self.assertEqual(material.attenuation_distance, 0)
+            self.assertFalse(material.base_color_map.valid)
+            self.assertEqual(ui.get("material"), material)
+            self.assertEqual(material.map_names(), [])
+            self.assertEqual(ui.get("maps"), [])
+            texture: xrack.TextureData2D = material.map("base-color-map")
+            self.assertFalse(texture.valid)
+            self.assertEqual(ui.get("texture"), texture)
+            self.assertEqual(texture.uv_set, 0)
+            self.assertEqual(texture.uv_transform, xrack.Transform2D())
+            self.assertEqual(texture.mag_filter, "linear")
+            self.assertEqual(ui.get("edited"), material)
+            incoming = xrack.TextureData2D.rgba8(1, 1, bytes([128, 64, 32, 255]))
+            edited = material.with_map("base-color-map", incoming)
+            self.assertEqual(edited.map_names(), ["base-color-map"])
+            self.assertTrue(edited.base_color_map.valid)
+            self.assertFalse(material.base_color_map.valid)
+            self.assertEqual(edited.with_map("unknown-role", incoming), edited)
+            self.assertEqual(edited.with_map("base-color-map", texture), edited)
+            self.assertEqual(edited.without_map("base-color-map"), material)
+            ui.set("incoming", incoming)
+            self.assertEqual(ui.get("edited"), edited)
+            self.assertEqual(ui.get("cleared"), material)
+            self.assertEqual(ui.get("forwarded"), xrack.MeshMaterial3D())
+            ui.set("forwarded", material)
+            self.assertEqual(ui.get("forwarded"), material)
+            self.assertFalse(prepared.material("missing").valid)
             self.assertEqual(ui.get("absent"), xrack.MeshNode3D())
             self.assertEqual(xrack.SceneModel3D().node("missing", "Pivot"), xrack.MeshNode3D())
             self.assertFalse(xrack.SceneModel3D().node_at("missing", 0).valid)
@@ -1045,6 +1108,8 @@ class BindingTest(unittest.TestCase):
         asset = xrack.MeshAsset3D()
         self.assertEqual(asset.material_slots(), [])
         self.assertEqual(asset.material_variants(), [])
+        self.assertEqual(asset.texture_selectors(), [])
+        self.assertFalse(asset.texture("missing").valid)
         self.assertEqual(asset.animation_clips(), [])
         self.assertEqual(asset.animation_duration("Slide"), 0.0)
 

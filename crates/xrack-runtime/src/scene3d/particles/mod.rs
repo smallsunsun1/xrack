@@ -850,6 +850,11 @@ impl ParticleEmitter {
         geometry.is_none_or(|geometry| geometry.node_visible(self.node_rank))
     }
 
+    #[doc(hidden)]
+    pub fn node_rank(&self) -> u16 {
+        self.node_rank
+    }
+
     pub fn particle_group(&self) -> Option<&str> {
         self.group.as_deref()
     }

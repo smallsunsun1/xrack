@@ -26,13 +26,32 @@ bazel run //examples/native-modules:native_modules
 
 ## 应用内 WebView
 
-在 macOS 上通过 `DesktopWindow::attach_web_view(WebViewOptions { … })` 将系统 WKWebView 放在具名的 `.xr` 矩形上。浏览器使用 AppKit 的鼠标和键盘响应链。边界根据每帧布局更新，在 XRack 菜单或弹层打开时隐藏。锚点使用完整可见的无变换矩形。
+通过 Rust 的 `DesktopWindow::attach_web_view(WebViewOptions { … })`，把原生网页视图放在具名的 `.xr` 矩形上。锚点使用完整可见的无变换矩形。宿主随布局更新边界，在 XRack 菜单或弹层打开时隐藏对应视图。持有句柄可以保持挂载，释放句柄会移除视图。移动端窗口挂起时释放原生视图，恢复后按应用最后指定的 URL 重新加载。
 
-网页可通过 `navigate` 加载 HTTP 或 HTTPS 地址。启用 `enable_messages` 后，起始 URL 同源的主页面可调用 `window.webkit.messageHandlers.xrack.postMessage(text)`。Rust 可轮询 `take_message`，也可用 `post_message` 向页面发送 `xrack` 事件。消息以字符串传递，WebView 使用临时数据存储。Windows 和 Linux 由接口返回平台不可用。
+| 平台 | 原生引擎和环境要求 |
+| --- | --- |
+| macOS | 系统 WebKit，在 AppKit 内容视图中挂载 |
+| iOS | 系统 WebKit，在 UIKit 内容视图中挂载。通过 Bazel 链接 Rust 静态库的应用需链接 `WebKit.framework` |
+| Windows | Microsoft Edge WebView2 Runtime。将对应架构的 SDK 文件 `WebView2Loader.dll` 放到应用可执行文件旁 |
+| Linux | X11 会话、GTK 3 和 WebKitGTK 4.1，也兼容提供所用运行时符号的 4.0。现有 winit Wayland 窗口不支持这种子视图挂载 |
+| Android | Android System WebView，通过 `XRackActivity` 在 Java UI 线程挂载。联网应用在自己的 manifest 中声明 `android.permission.INTERNET` |
+
+macOS、iOS 和 Linux 使用临时网页数据存储。Windows 和 Android 使用各自应用的 WebView 数据目录。
+
+Rust 可以用 `navigate` 加载 HTTP 或 HTTPS 地址。启用 `enable_messages` 后，消息受首次 URL 的同源主文档限制。网页在 Apple 平台调用 `window.webkit.messageHandlers.xrack.postMessage(text)`，在 Windows 调用 `window.chrome.webview.postMessage(text)`，在 Linux 和 Android 调用 `window.xrackPostMessage(text)`。Android 在传入消息端口后发出 `xrack-ready` 事件。Rust 用 `take_message` 读取字符串，也可用 `post_message` 向网页发送 `xrack` 事件。
+
+桌面运行以下命令。消息检查使用本地网页，覆盖 Unicode 消息往返和 iframe 限制，还可通过 `--interpret` 使用解释器执行同一份布局。
 
 ```sh
 bazel run //examples/native-modules:native_modules -- --web https://example.org/
 bazel run //examples/native-modules:native_modules -- --web-check
+```
+
+iOS 和 Android 示例都加载同一个网页，并复用同一份 `.xr` 布局。
+
+```sh
+bazel build --config=ios-sim //examples/native-modules:webview_simulator
+bazel build --config=android //examples/native-modules:webview_apk
 ```
 
 ## 异步 Rust

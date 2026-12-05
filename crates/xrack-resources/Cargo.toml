@@ -17,6 +17,7 @@ nalgebra.workspace = true
 png.workspace = true
 rgb.workspace = true
 roxmltree = "=0.21.2"
+ruzstd = { version = "=0.7.3", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 svgtypes.workspace = true
