@@ -25,6 +25,7 @@ rust_shared_library(
 py_binary(
     name = "package_sdk",
     srcs = ["package_sdk.py"],
+    data = ["XRackCompile.swift", "xrack.gradle"],
     python_version = "3.11",
     tags = ["manual"],
 )

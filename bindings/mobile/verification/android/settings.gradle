@@ -1,0 +1,24 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        def staging = providers.gradleProperty('xrackMavenRepository').orNull
+        if (staging != null) {
+            maven {
+                url = uri(staging)
+                allowInsecureProtocol = uri(staging).scheme == 'http'
+                content { includeGroup 'io.github.smallsunsun1' }
+            }
+        }
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'XRackGradleConsumer'

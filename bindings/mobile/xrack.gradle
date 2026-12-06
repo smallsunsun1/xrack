@@ -1,0 +1,115 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.*
+import org.gradle.process.ExecOperations
+
+import javax.inject.Inject
+import java.security.MessageDigest
+
+abstract class DownloadXrackCompiler extends DefaultTask {
+    @Input abstract Property<String> getVersion()
+    @Input abstract Property<String> getReleaseBase()
+    @OutputFile abstract RegularFileProperty getCompiler()
+
+    @Input String getHost() {
+        def arch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
+        def os = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+        def cpu = [aarch64: 'aarch64', arm64: 'aarch64', amd64: 'x86_64', x86_64: 'x86_64'][arch]
+        def platform = os.contains('mac') ? 'apple-darwin' :
+            os.contains('win') ? 'pc-windows-msvc' : os.contains('linux') ? 'unknown-linux-gnu' : null
+        if (!cpu || !platform || (platform == 'apple-darwin' && cpu != 'aarch64')) {
+            throw new GradleException("XRack does not ship an xrackc build for ${os} ${arch}")
+        }
+        return "${cpu}-${platform}"
+    }
+
+    @TaskAction void download() {
+        def tag = version.get()
+        if (!(tag ==~ /[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?/)) {
+            throw new GradleException('xrackVersion must be an exact XRack release version')
+        }
+        def stem = "xrackc-${tag}-${host}"
+        def archive = new File(temporaryDir, "${stem}.tar.gz")
+        def base = "${releaseBase.get().replaceAll('/+$', '')}/v${tag}"
+        def checksum = connection("${base}/${archive.name}.sha256").inputStream.withCloseable {
+            it.getText('US-ASCII').trim().split(/\s+/)
+        }
+        if (checksum.size() != 2 || !(checksum[0] ==~ /[a-f0-9]{64}/) || checksum[1] != archive.name) {
+            throw new GradleException("Invalid XRack checksum file for ${archive.name}")
+        }
+        def digest = MessageDigest.getInstance('SHA-256')
+        connection("${base}/${archive.name}").inputStream.withCloseable { input ->
+            archive.withOutputStream { output ->
+                byte[] buffer = new byte[65536]
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    digest.update(buffer, 0, count)
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+        if (digest.digest().encodeHex().toString() != checksum[0]) {
+            throw new GradleException("SHA-256 mismatch for ${archive.name}")
+        }
+        def executable = host.endsWith('windows-msvc') ? 'xrackc.exe' : 'xrackc'
+        def output = compiler.get().asFile
+        def candidate = project.tarTree(archive).matching { include "${stem}/bin/${executable}" }
+        output.parentFile.mkdirs()
+        output.bytes = candidate.singleFile.bytes
+        if (!host.endsWith('windows-msvc') && !output.setExecutable(true)) {
+            throw new GradleException("Could not make ${output} executable")
+        }
+    }
+
+    private static URLConnection connection(String location) {
+        def endpoint = URI.create(location)
+        if (endpoint.scheme != 'https' && !(endpoint.scheme == 'http' && endpoint.host in ['127.0.0.1', 'localhost'])) {
+            throw new GradleException("Unsupported XRack download URL ${location}")
+        }
+        def connection = endpoint.toURL().openConnection()
+        connection.connectTimeout = 30000
+        connection.readTimeout = 120000
+        return connection
+    }
+}
+
+abstract class CompileXrackUI extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getCompiler()
+    @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getSourceDirectory()
+    @Input abstract Property<String> getEntry()
+    @OutputDirectory abstract DirectoryProperty getAssets()
+    @Inject abstract ExecOperations getExecOperations()
+
+    @TaskAction void compile() {
+        def source = sourceDirectory.get().asFile
+        def input = new File(source, entry.get()).canonicalFile
+        if (!input.toPath().startsWith(source.canonicalFile.toPath()) || !input.name.endsWith('.xr')) {
+            throw new GradleException('xrackEntry must name an .xr file in xrackSourceDirectory')
+        }
+        def output = new File(assets.get().asFile, 'xrack')
+        output.mkdirs()
+        execOperations.exec {
+            executable compiler.get().asFile
+            args input, '--emit', 'mlir', '-o', new File(output, 'ui.mlir')
+        }
+    }
+}
+
+def xrackVersion = providers.gradleProperty('xrackVersion')
+def compilerName = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win') ? 'xrackc.exe' : 'xrackc'
+def downloadXrackc = tasks.register('downloadXrackc', DownloadXrackCompiler) {
+    version.set(xrackVersion)
+    releaseBase.set(providers.gradleProperty('xrackCompilerReleaseBase')
+        .orElse('https://github.com/smallsunsun1/xrack/releases/download'))
+    compiler.set(layout.buildDirectory.file(xrackVersion.map { "xrack/compiler/${it}/${compilerName}" }))
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def compile = tasks.register("compile${variant.name.capitalize()}Xrack", CompileXrackUI) {
+        compiler.set(downloadXrackc.flatMap { it.compiler })
+        sourceDirectory.set(layout.projectDirectory.dir('src/main/xr'))
+        entry.set(providers.gradleProperty('xrackEntry').orElse('main.xr'))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(compile, CompileXrackUI::getAssets)
+}

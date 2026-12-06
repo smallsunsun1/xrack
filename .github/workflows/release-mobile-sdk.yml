@@ -55,7 +55,7 @@ jobs:
         if: matrix.platform == 'ios'
         run: >
           bazel build --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error
-          //bindings/mobile:XRackMobileCore
+          //bindings/mobile:XRackMobileCore //crates/xrack-compiler:xrackc
       - name: Package SDKs
         env:
           SDK_PLATFORM: ${{ matrix.platform }}
@@ -64,9 +64,11 @@ jobs:
           if [[ "$SDK_PLATFORM" == ios ]]; then
             framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
               --output=files //bindings/mobile:XRackMobileCore | grep '\.zip$')"
-            inputs=(--ios-framework "$(realpath "$framework")")
+            inputs=(--ios-framework "$(realpath "$framework")" \
+              --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)")
           else
-            inputs=(--android-aar "$ANDROID_AAR")
+            inputs=(--android-aar "$ANDROID_AAR" \
+              --android-sources "$PWD/crates/xrack-platform-winit/android")
           fi
           external="$(bazel info output_base)/external"
           python3 - "$external" "$SDK_RUST_TARGET" <<'PY'
@@ -92,7 +94,7 @@ jobs:
           cd .tools/mobile-sdk-consumer
           xcodebuild -scheme XRackMobile \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$derived" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: mobile-sdk-${{ matrix.platform }}
@@ -136,3 +138,149 @@ jobs:
               gh release upload "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY"
             fi
           done
+
+  maven-central:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mobile-sdk-android
+          path: dist
+      - name: Wait for the same tag's compiler downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          for attempt in {1..90}; do
+            assets="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            ready=true
+            for host in aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu \
+                        aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+              for suffix in .tar.gz .tar.gz.sha256; do
+                if ! grep -Fxq "xrackc-$version-$host$suffix" <<< "$assets"; then ready=false; fi
+              done
+            done
+            if [[ "$ready" == true ]]; then exit 0; fi
+            sleep 20
+          done
+          exit 1
+      - name: Sign and publish the Bazel AAR to Maven Central
+        env:
+          XRACK_MAVEN_SIGNING_KEY: ${{ secrets.XRACK_MAVEN_SIGNING_KEY }}
+          XRACK_MAVEN_SIGNING_PASSPHRASE: ${{ secrets.XRACK_MAVEN_SIGNING_PASSPHRASE }}
+          XRACK_MAVEN_USERNAME: ${{ secrets.XRACK_MAVEN_USERNAME }}
+          XRACK_MAVEN_TOKEN: ${{ secrets.XRACK_MAVEN_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          bash bindings/mobile/publish_maven.sh "$version" "$PWD/dist/xrack-android-sdk-$version.zip"
+
+  swift-package:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: swift-package
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mobile-sdk-ios
+          path: dist
+      - name: Publish the SwiftPM manifest on the same tag
+        env:
+          GH_TOKEN: ${{ secrets.XRACK_SWIFT_PACKAGE_TOKEN }}
+          DISTRIBUTION_REPO: ${{ vars.XRACK_SWIFT_PACKAGE_REPOSITORY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          test "$DISTRIBUTION_REPO" != "$GITHUB_REPOSITORY"
+          bash bindings/mobile/publish_swift.sh "$RELEASE_TAG" \
+            "dist/xrack-swift-package-$version.zip" "$DISTRIBUTION_REPO"
+
+  verify-gradle:
+    needs: maven-central
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
+      - name: Resolve the published Maven dependency and compile .xr from a clean cache
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          uri="https://repo.maven.apache.org/maven2/io/github/smallsunsun1/xrack-mobile/$version/xrack-mobile-$version.pom"
+          for attempt in {1..40}; do
+            if curl -fsSL "$uri" >/dev/null; then ready=true; break; fi
+            sleep 15
+          done
+          test "${ready:-false}" = true
+          work="$(mktemp -d)"
+          curl -fSL --retry 3 https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$work/gradle.zip"
+          printf '%s  %s\n' bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531 "$work/gradle.zip" | shasum -a 256 -c
+          unzip -q "$work/gradle.zip" -d "$work"
+          bazel build --lockfile_mode=error //bazel:adb @androidsdk//:aapt2
+          external="$(bazel info output_base)/external"
+          sdk="$work/sdk"
+          mkdir "$sdk"
+          ln -s "$external/hermetic_android_toolchains++android+androidsdk/platforms" "$sdk/platforms"
+          ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/build-tools/darwin" "$sdk/build-tools"
+          ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/platform-tools/darwin" "$sdk/platform-tools"
+          cp -R bindings/mobile/verification/android "$work/android"
+          mkdir -p "$work/android/src/main/xr"
+          cp bindings/mobile/consumer/consumer.xr "$work/android/src/main/xr/main.xr"
+          printf 'sdk.dir=%s\n' "$sdk" > "$work/android/local.properties"
+          export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+          export GRADLE_USER_HOME="$work/gradle-cache"
+          cd "$work/android"
+          "$work/gradle-8.14.3/bin/gradle" --no-daemon -PxrackVersion="$version" assembleDebug
+          unzip -t build/outputs/apk/debug/XRackGradleConsumer-debug.apk assets/xrack/ui.mlir
+
+  verify-xcode:
+    needs: swift-package
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Resolve the published Swift package and build an independent iOS app
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          DISTRIBUTION_REPO: ${{ vars.XRACK_SWIFT_PACKAGE_REPOSITORY }}
+        run: |
+          work="$(mktemp -d)"
+          python3 bindings/mobile/verification/make_ios_consumer.py \
+            --out "$work/app" --version "${RELEASE_TAG#v}" \
+            --package-url "https://github.com/$DISTRIBUTION_REPO.git"
+          cd "$work/app"
+          xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/build" \
+            -clonedSourcePackagesDirPath "$work/packages" -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$work/build/Build/Products/Debug-iphonesimulator/XRackConsumer.app"
+          test -s "$app/ConsumerUI_ConsumerUI.bundle/ui.mlir"
+          device="$(xcrun simctl list -j devices available | jq -er '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" dev.xrack.swift-consumer
+          for attempt in {1..15}; do
+            if xcrun simctl spawn "$device" log show --last 1m --style compact \
+                --predicate 'process == "XRackConsumer" AND eventMessage CONTAINS "XRACK_IOS_CONSUMER_RENDERED"' |
+                grep -q 'XRACK_IOS_CONSUMER_RENDERED'; then exit 0; fi
+            sleep 2
+          done
+          exit 1

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Assemble the Android Maven repository and local Swift binary package."""
+"""Assemble the Android and Swift SDK distributions from Bazel products."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import io
+import json
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
@@ -19,6 +20,9 @@ ANDROID = "http://schemas.android.com/apk/res/android"
 ANDROID_ABI = "arm64-v8a"
 NATIVE = f"jni/{ANDROID_ABI}/libxrack_mobile_runtime.so"
 SWIFT_MODULE = "XRackMobileCore"
+MAVEN_GROUP = "io.github.smallsunsun1"
+PROJECT_URL = "https://github.com/smallsunsun1/xrack"
+INPUTS = Path(__file__).resolve().parent
 DEP_VERSIONS = (
     ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.21"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-android", "1.10.2"),
@@ -127,12 +131,32 @@ def dependency_pom(version: str) -> str:
     project = ET.Element("project", {"xmlns": "http://maven.apache.org/POM/4.0.0"})
     for key, value in (
         ("modelVersion", "4.0.0"),
-        ("groupId", "dev.xrack"),
+        ("groupId", MAVEN_GROUP),
         ("artifactId", "xrack-mobile"),
         ("version", version),
         ("packaging", "aar"),
+        ("name", "XRack Android SDK"),
+        ("description", "Android runtime for XRack declarative user interfaces."),
+        ("url", PROJECT_URL),
     ):
         ET.SubElement(project, key).text = value
+    licenses = ET.SubElement(project, "licenses")
+    for name, url in (
+        ("MIT License", "https://opensource.org/license/mit"),
+        ("Apache License, Version 2.0", "https://www.apache.org/licenses/LICENSE-2.0"),
+    ):
+        license = ET.SubElement(licenses, "license")
+        ET.SubElement(license, "name").text = name
+        ET.SubElement(license, "url").text = url
+    developer = ET.SubElement(ET.SubElement(project, "developers"), "developer")
+    ET.SubElement(developer, "id").text = "smallsunsun1"
+    ET.SubElement(developer, "name").text = "XRack contributors"
+    scm = ET.SubElement(project, "scm")
+    ET.SubElement(scm, "url").text = PROJECT_URL
+    ET.SubElement(scm, "connection").text = f"scm:git:{PROJECT_URL}.git"
+    ET.SubElement(
+        scm, "developerConnection"
+    ).text = "scm:git:ssh://git@github.com/smallsunsun1/xrack.git"
     dependencies = ET.SubElement(project, "dependencies")
     for group, artifact, dependency_version in DEP_VERSIONS:
         dependency = ET.SubElement(dependencies, "dependency")
@@ -165,43 +189,74 @@ def package_android(
     version: str,
     license_paths: list[Path],
     notices: Path | None,
+    android_sources: Path | None,
 ) -> None:
     check_aar(aar)
-    module = f"maven/dev/xrack/xrack-mobile/{version}/xrack-mobile-{version}"
+    group = MAVEN_GROUP.replace(".", "/")
+    module = f"maven/{group}/xrack-mobile/{version}/xrack-mobile-{version}"
     with ZipFile(destination, "w", ZIP_DEFLATED) as archive:
         include_file(archive, aar, module + ".aar")
         archive.writestr(zip_entry(module + ".pom"), dependency_pom(version))
+        include_file(archive, INPUTS / "xrack.gradle", module + "-gradle.gradle")
+        if android_sources is not None:
+            sources = io.BytesIO()
+            with ZipFile(sources, "w", ZIP_DEFLATED) as jar:
+                for path in sorted(android_sources.rglob("*.kt")):
+                    include_file(
+                        jar, path, path.relative_to(android_sources).as_posix()
+                    )
+            archive.writestr(zip_entry(module + "-sources.jar"), sources.getvalue())
+            javadoc = io.BytesIO()
+            with ZipFile(javadoc, "w", ZIP_DEFLATED) as jar:
+                jar.writestr(
+                    zip_entry("README.md"),
+                    f"[XRack SDK Android documentation]({PROJECT_URL}/blob/v{version}/docs/mobile-sdk.md)\n",
+                )
+            archive.writestr(zip_entry(module + "-javadoc.jar"), javadoc.getvalue())
         add_notices(archive, license_paths, notices)
 
 
-def swift_manifest() -> str:
+def swift_manifest(framework: str | None = None, compiler: str | None = None) -> str:
     links = ",\n                ".join(
         [f'.linkedFramework("{framework}")' for framework in FRAMEWORKS]
-        + ['.linkedLibrary("c++")', '.linkedLibrary("iconv")', '.linkedLibrary("objc")']
+        + [
+            '.linkedLibrary("c++")',
+            '.linkedLibrary("iconv")',
+            '.linkedLibrary("objc")',
+            '.linkedLibrary("resolv")',
+        ]
     )
-    return f'''// swift-tools-version: 5.9
+    framework = framework or f'path: "{SWIFT_MODULE}.xcframework"'
+    products = (
+        ', .plugin(name: "XRackCompile", targets: ["XRackCompile"])' if compiler else ""
+    )
+    tools = (
+        f""",
+        .binaryTarget(name: "xrackc", {compiler}),
+        .plugin(name: "XRackCompile", capability: .buildTool(), dependencies: ["xrackc"])"""
+        if compiler
+        else ""
+    )
+    swift_tools = "6.1" if compiler else "5.9"
+    return f'''// swift-tools-version: {swift_tools}
 import PackageDescription
 
 let package = Package(
     name: "XRackMobile",
     platforms: [.iOS("18.2")],
-    products: [.library(name: "XRackMobile", targets: ["XRackMobile"])],
+    products: [.library(name: "XRackMobile", targets: ["XRackMobile"]){products}],
     targets: [
-        .binaryTarget(name: "{SWIFT_MODULE}", path: "{SWIFT_MODULE}.xcframework"),
+        .binaryTarget(name: "{SWIFT_MODULE}", {framework}),
         .target(name: "XRackMobile", dependencies: ["{SWIFT_MODULE}"], linkerSettings: [
                 {links}
-        ])
+        ]){tools}
     ]
 )
 '''
 
 
-def package_ios(
-    framework: Path,
-    destination: Path,
-    license_paths: list[Path],
-    notices: Path | None,
-) -> None:
+def include_static_xcframework(framework: Path, target: ZipFile) -> None:
+    """Expose Bazel's static archives as libraries so Xcode does not embed them."""
     with ZipFile(framework) as source:
         framework_root = PurePosixPath(SWIFT_MODULE + ".xcframework")
         manifest = plistlib.loads(source.read(str(framework_root / "Info.plist")))
@@ -215,49 +270,139 @@ def package_ios(
                     tuple(library["SupportedArchitectures"]),
                 )
             )
-            source.getinfo(
-                str(
-                    framework_root
-                    / library["LibraryIdentifier"]
-                    / library["LibraryPath"]
-                    / "Modules/module.modulemap"
-                )
+            identifier = library["LibraryIdentifier"]
+            if (
+                identifier not in ("ios-arm64", "ios-arm64-simulator")
+                or library["LibraryPath"] != f"{SWIFT_MODULE}.framework"
+            ):
+                raise ValueError(f"unexpected iOS library: {library}")
+            directory = framework_root / identifier
+            original = directory / library["LibraryPath"]
+            library["LibraryPath"] = f"lib{SWIFT_MODULE}.a"
+            library["HeadersPath"] = "Headers"
+            header = source.read(str(original / "Headers/host.h"))
+            target.writestr(zip_entry(str(directory / "Headers/host.h")), header)
+            target.writestr(
+                zip_entry(str(directory / "Headers/module.modulemap")),
+                f'module {SWIFT_MODULE} {{ header "host.h" export * }}\n',
             )
+            with (
+                source.open(str(original / SWIFT_MODULE)) as binary,
+                target.open(
+                    zip_entry(str(directory / library["LibraryPath"])), "w"
+                ) as output,
+            ):
+                magic = binary.read(8)
+                if magic != b"!<arch>\n":
+                    raise ValueError(f"expected a static archive for {identifier}")
+                output.write(magic)
+                shutil.copyfileobj(binary, output)
         if slices != {("device", ("arm64",)), ("simulator", ("arm64",))}:
             raise ValueError(f"unexpected iOS slices: {slices}")
-        with ZipFile(destination, "w", ZIP_DEFLATED) as target:
-            for entry in source.infolist():
-                path = PurePosixPath(entry.filename)
-                if path.parts[0] != str(framework_root) or ".." in path.parts:
-                    raise ValueError(f"unexpected framework entry: {path}")
-                original = source.open(entry)
-                with (
-                    original,
-                    target.open(
-                        zip_entry(entry.filename, entry.external_attr), "w"
-                    ) as output,
-                ):
-                    shutil.copyfileobj(original, output)
-            target.writestr(zip_entry("Package.swift"), swift_manifest())
-            target.writestr(
-                zip_entry("Sources/XRackMobile/XRackMobile.swift"),
-                """import XRackMobileCore
+        target.writestr(
+            zip_entry(str(framework_root / "Info.plist")), plistlib.dumps(manifest)
+        )
+
+
+SWIFT_RUNTIME_SOURCE = """import XRackMobileCore
 
 /// The ABI version implemented by the bundled XRack host runtime.
 public enum XRackMobile {
     public static var abiVersion: UInt32 { xrack_host_abi_version() }
 }
-""",
-            )
-            add_notices(target, license_paths, notices)
+"""
+
+
+def package_ios(
+    framework: Path,
+    destination: Path,
+    license_paths: list[Path],
+    notices: Path | None,
+) -> None:
+    with ZipFile(destination, "w", ZIP_DEFLATED) as target:
+        include_static_xcframework(framework, target)
+        target.writestr(zip_entry("Package.swift"), swift_manifest())
+        target.writestr(
+            zip_entry("Sources/XRackMobile/XRackMobile.swift"), SWIFT_RUNTIME_SOURCE
+        )
+        add_notices(target, license_paths, notices)
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as artifact:
+        return hashlib.file_digest(artifact, "sha256").hexdigest()
 
 
 def checksum(path: Path) -> None:
-    with path.open("rb") as artifact:
-        digest = hashlib.file_digest(artifact, "sha256").hexdigest()
     path.with_suffix(path.suffix + ".sha256").write_text(
-        f"{digest}  {path.name}\n", encoding="ascii"
+        f"{sha256(path)}  {path.name}\n", encoding="ascii"
     )
+
+
+def swift_release(
+    framework: Path,
+    compiler: Path,
+    out: Path,
+    version: str,
+    base: str,
+    license_paths: list[Path],
+) -> None:
+    if not base.startswith("https://") or any(char in base for char in '"\\\r\n'):
+        raise ValueError("provide an HTTPS Swift artifact download URL")
+    actual = subprocess.check_output([compiler, "--version"], text=True).strip().split()
+    if actual != ["xrackc", version]:
+        raise ValueError(f"expected xrackc {version}, got {' '.join(actual)}")
+
+    native = out / f"xrack-ios-core-{version}.xcframework.zip"
+    with ZipFile(native, "w", ZIP_DEFLATED) as archive:
+        include_static_xcframework(framework, archive)
+    tool = out / f"xrackc-{version}-apple.artifactbundle.zip"
+    bundle = "xrackc.artifactbundle"
+    executable = "macos-arm64/bin/xrackc"
+    info = {
+        "schemaVersion": "1.0",
+        "artifacts": {
+            "xrackc": {
+                "type": "executable",
+                "version": version,
+                "variants": [
+                    {"path": executable, "supportedTriples": ["arm64-apple-macosx"]}
+                ],
+            }
+        },
+    }
+    with ZipFile(tool, "w", ZIP_DEFLATED) as archive:
+        archive.writestr(zip_entry(f"{bundle}/info.json"), json.dumps(info))
+        info_executable = zip_entry(f"{bundle}/{executable}", 0o100755 << 16)
+        info_executable.create_system = 3
+        with (
+            compiler.open("rb") as source,
+            archive.open(info_executable, "w") as target,
+        ):
+            shutil.copyfileobj(source, target)
+        add_notices(archive, license_paths, None)
+
+    def remote(artifact: Path) -> str:
+        url = f"{base.rstrip('/')}/v{version}/{artifact.name}"
+        return f'url: "{url}", checksum: "{sha256(artifact)}"'
+
+    package = out / f"xrack-swift-package-{version}.zip"
+    with ZipFile(package, "w", ZIP_DEFLATED) as archive:
+        archive.writestr(
+            zip_entry("Package.swift"), swift_manifest(remote(native), remote(tool))
+        )
+        archive.writestr(
+            zip_entry("Sources/XRackMobile/XRackMobile.swift"),
+            SWIFT_RUNTIME_SOURCE,
+        )
+        include_file(
+            archive,
+            INPUTS / "XRackCompile.swift",
+            "Plugins/XRackCompile/XRackCompile.swift",
+        )
+        add_notices(archive, license_paths, None)
+    for artifact in (native, tool, package):
+        checksum(artifact)
 
 
 def link_swift_consumer(package: Path) -> None:
@@ -282,6 +427,12 @@ def link_swift_consumer(package: Path) -> None:
             "xrack_view_drop(view)\n",
             encoding="utf-8",
         )
+        slice_directory = framework / simulator["LibraryIdentifier"]
+        link = [
+            "-I",
+            str(slice_directory / simulator["HeadersPath"]),
+            str(slice_directory / simulator["LibraryPath"]),
+        ]
         command = [
             "xcrun",
             "--sdk",
@@ -291,13 +442,11 @@ def link_swift_consumer(package: Path) -> None:
             sdk,
             "-target",
             "arm64-apple-ios18.2-simulator",
-            "-F",
-            str(framework / simulator["LibraryIdentifier"]),
-            "-framework",
-            SWIFT_MODULE,
+            *link,
             "-lc++",
             "-liconv",
             "-lobjc",
+            "-lresolv",
         ]
         for system_framework in FRAMEWORKS:
             command.extend(("-framework", system_framework))
@@ -314,7 +463,10 @@ def main() -> None:
         aar.add_argument(f"--{name}", required=True, type=Path)
     release = subcommands.add_parser("release")
     release.add_argument("--android-aar", type=Path)
+    release.add_argument("--android-sources", type=Path)
     release.add_argument("--ios-framework", type=Path)
+    release.add_argument("--apple-compiler", type=Path)
+    release.add_argument("--release-base", default=f"{PROJECT_URL}/releases/download")
     release.add_argument("--out", required=True, type=Path)
     release.add_argument("--license", required=True, action="append", type=Path)
     release.add_argument("--notices", type=Path)
@@ -336,12 +488,28 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     if args.android_aar is not None:
         android = args.out / f"xrack-android-sdk-{version}.zip"
-        package_android(args.android_aar, android, version, args.license, args.notices)
+        package_android(
+            args.android_aar,
+            android,
+            version,
+            args.license,
+            args.notices,
+            args.android_sources,
+        )
         checksum(android)
     if args.ios_framework is not None:
         ios = args.out / f"xrack-ios-sdk-{version}.zip"
         package_ios(args.ios_framework, ios, args.license, args.notices)
         checksum(ios)
+        if args.apple_compiler is not None:
+            swift_release(
+                args.ios_framework,
+                args.apple_compiler,
+                args.out,
+                version,
+                args.release_base,
+                args.license,
+            )
 
 
 if __name__ == "__main__":

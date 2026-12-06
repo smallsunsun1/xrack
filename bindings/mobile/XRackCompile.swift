@@ -1,0 +1,64 @@
+import Foundation
+import PackagePlugin
+
+@main
+struct XRackCompile: BuildToolPlugin {
+    func createBuildCommands(context: PluginContext, target: Target) throws -> [Command] {
+        guard target is SourceModuleTarget else { return [] }
+        let source = target.directoryURL.appending(path: "UI", directoryHint: .isDirectory)
+        return try commands(
+            source: source,
+            output: context.pluginWorkDirectoryURL,
+            compiler: context.tool(named: "xrackc").url
+        )
+    }
+
+    private func commands(source: URL, output: URL, compiler: URL) throws -> [Command] {
+        let entry = source.appending(path: "main.xr")
+        guard FileManager.default.fileExists(atPath: entry.path) else {
+            throw BuildError(message: "XRackCompile expects UI/main.xr in the target directory")
+        }
+        let entries = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey])
+        var inputs: [URL] = []
+        while let file = entries?.nextObject() as? URL {
+            if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+                inputs.append(file)
+            }
+        }
+        return [ ("mlir", "ui.mlir"), ("interface", "ui.json") ].map { format, name in
+            let file = output.appending(path: name)
+            return .buildCommand(
+                displayName: "Compile XRack UI (\(format))",
+                executable: compiler,
+                arguments: [entry.path, "--emit", format, "-o", file.path],
+                inputFiles: inputs.sorted { $0.path < $1.path },
+                outputFiles: [file]
+            )
+        }
+    }
+}
+
+private struct BuildError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+#if canImport(XcodeProjectPlugin)
+import XcodeProjectPlugin
+
+extension XRackCompile: XcodeBuildToolPlugin {
+    func createBuildCommands(context: XcodePluginContext, target: XcodeTarget) throws -> [Command] {
+        let entries = target.inputFiles.map(\.url).filter { file in
+            file.lastPathComponent == "main.xr" && file.deletingLastPathComponent().lastPathComponent == "UI"
+        }
+        guard entries.count == 1, let entry = entries.first else {
+            throw BuildError(message: "Add one UI/main.xr file to the Xcode target")
+        }
+        return try commands(
+            source: entry.deletingLastPathComponent(),
+            output: context.pluginWorkDirectoryURL,
+            compiler: context.tool(named: "xrackc").url
+        )
+    }
+}
+#endif
