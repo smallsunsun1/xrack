@@ -214,6 +214,27 @@ def check_renderer_dependency(app: Path) -> None:
         raise ValueError("Cargo consumer still resolves an external 2D renderer")
 
 
+def add_bundled_ui_probe(app: Path) -> None:
+    source = app / "ui/counter.xr"
+    counter = source.read_text(encoding="utf-8")
+    source.write_text(
+        'import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";\n'
+        'import { Bars3D } from "xrack/ui/charts3d.xr";\n'
+        + counter
+        + """
+export component BundledUiProbe inherits Window {
+    Canvas {
+        canvas-width: 64px;
+        canvas-height: 64px;
+        commands: [Canvas2D.rectangle(1px, 1px, 22px, 22px, #248dff)];
+    }
+    Bars3D {}
+}
+""",
+        encoding="utf-8",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, nargs="?")
@@ -246,7 +267,10 @@ def main():
             "RUSTUP_TOOLCHAIN": channel,
             "CARGO_TARGET_DIR": os.environ.get("CARGO_TARGET_DIR", str(stage / "build")),
         }
-        for key in ("XRACKC", "XRACK_ANTLR_DIR", "XRACK_MLIR_BINDINGS", "XRACK_MEDIA_LIBRARY", "OUT_DIR"):
+        for key in (
+            "XRACKC", "XRACK_IMPORT_PATH", "XRACK_ANTLR_DIR", "XRACK_MLIR_BINDINGS",
+            "XRACK_MEDIA_LIBRARY", "OUT_DIR",
+        ):
             env.pop(key, None)
         if not args.published:
             bundles.stage_workspace(workspace)
@@ -269,6 +293,8 @@ def main():
             bundles.install_bundle(workspace, archives, version, args.host, commit)
             example = args.desktop_example or "cargo-consumer"
             shutil.copytree(root / "examples" / example, app)
+            if not args.desktop_example:
+                add_bundled_ui_probe(app)
             expected = "count=1, doubled=2"
         command = ["cargo", "run", "--release"]
         if not args.published:

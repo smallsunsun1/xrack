@@ -202,13 +202,25 @@ def install_bundle(
     manifest.write_text(text.replace("publish = false\n", "").replace('../stub.rs', 'src/lib.rs'))
     (package / "src").mkdir()
     source = f'pub const COMPILER: &[u8] = include_bytes!("../{payload}");\n'
+    stub = workspace / "bundles/compiler/stub.rs"
+    if "pub const UI_MODULES:" in stub.read_text(encoding="utf-8"):
+        # Use the staged tag's modules, including their relative import paths.
+        ui = package / "ui"
+        shutil.copytree(workspace / "crates/xrack/ui", ui)
+        source += "pub const UI_MODULES: &[(&str, &[u8])] = &[\n"
+        for module in sorted(path for path in ui.rglob("*") if path.is_file()):
+            relative = module.relative_to(ui).as_posix()
+            name = json.dumps(relative, ensure_ascii=False)
+            include = json.dumps(f"../ui/{relative}", ensure_ascii=False)
+            source += f"    ({name}, include_bytes!({include})),\n"
+        source += "];\n"
     if tail_package is not None:
         tail_module = compiler_tail_crate_name(host).replace("-", "_")
         source += f"pub use {tail_module}::COMPILER_TAIL;\n"
     if windows:
         source += ('pub const MLIR_TAIL: &[u8] = include_bytes!("../mlir-tail.xz");\n'
                    if native_tail else 'pub const MLIR_TAIL: &[u8] = &[];\n')
-    (package / "src/lib.rs").write_text(source)
+    (package / "src/lib.rs").write_text(source, encoding="utf-8")
     provenance = {
         "version": version,
         "host": host,

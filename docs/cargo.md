@@ -78,34 +78,30 @@ python3 tools/test_cargo_consumer.py .tools/dist aarch64-apple-darwin
 
 ### 在 Cargo 项目中使用图表和 Canvas
 
-`xrack` crate 随包提供 `ui/charts.xr` 和 `ui/canvas.xr`。用 `cargo metadata --format-version 1` 查到 `xrack` 的 `manifest_path`，从该 `Cargo.toml` 所在目录复制所需文件到项目的 `ui/`。版本与应用使用的 `xrack` 保持一致。然后在同目录的 `app.xr` 中按相对路径导入。
+支持标准模块分发的 `xrack-build` 会随宿主编译器安装同版本的 `.xr` 模块。把下面的导入写在入口文件顶部，再用 `xrack_build::compile("ui/app.xr")` 编译。
 
 ```xr
-import { ChartPoint, ChartSeries, LineChart } from "charts.xr";
-import { Canvas, Canvas2D } from "canvas.xr";
+import { ChartPoint, ChartSeries, LineChart } from "xrack/ui/charts.xr";
+import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
+import { Bars3D, Scatter3D, Surface3D } from "xrack/ui/charts3d.xr";
 ```
 
-`xrack_build::compile("ui/app.xr")` 会跟踪这些导入文件。 [图表和 Canvas 用法](controls.md#canvas-和统计图表)
+编译器会解析模块的相对导入并跟踪所有源文件。启用 Cargo 的 `live-reload` 时，运行中的组件会通过同一个编译器解析标准模块。通过 `XRACKC` 选择外部编译器时，使用该编译器随附的模块或通过 `XRACK_IMPORT_PATH` 提供配套模块。[编辑器与模块查找](editor.md) · [图表和 Canvas](controls.md#canvas-和统计图表)
 
-使用 3D 图表时，将 `ui/charts3d.xr` 和它导入的 `ui/camera3d.xr` 一起复制，再从 `charts3d.xr` 导入 `Bars3D`、`Scatter3D` 或 `Surface3D`。 [3D 图表用法](controls.md#3d-图表)
+| 功能 | 导入路径 |
+| --- | --- |
+| 正交小地图 | `xrack/ui/minimap3d.xr` |
+| glTF 动画 | `xrack/ui/animation3d.xr` |
+| 3D 拖拽和框选 | `xrack/ui/drag3d.xr` |
+| 3D 变换手柄和历史 | `xrack/ui/transform_gizmo3d.xr` |
+| 3D 表面测量 | `xrack/ui/measure3d.xr` |
+| PDF 预览 | `xrack/ui/pdf.xr` |
 
-使用正交小地图时，复制 `ui/minimap3d.xr`，再导入 `SceneMinimap3D`。 [小地图用法](controls.md#正交视口与-sceneminimap3d)
-
-播放 glTF 动画时，复制 `ui/animation3d.xr`，再导入 `AnimationPlayer3D`。 [动画播放器用法](controls.md#animationplayer3d)
-
-复制 `ui/drag3d.xr` 后，可以导入 `PlaneDrag3D`、`AxisDrag3D`、`RotationDrag3D` 或 `ScaleDrag3D`，用于平面移动、沿轴移动、绕轴旋转和缩放。 [拖拽组件用法](controls.md#planedrag3d)
-
-同一个模块也提供 `SceneSelection3D` 和 `SelectionOperation3D`，可用于点选、框选及修饰键多选。 [场景选择用法](controls.md#sceneselection3d)
-
-应用内显示可点选的变换手柄时，把 `ui/transform_gizmo3d.xr` 和 `ui/drag3d.xr` 复制到一起，再导入 `TransformGizmo3D`。 [变换手柄用法](controls.md#transformgizmo3d)
-
-同一个模块提供 `GroupTransformGizmo3D`，用一个手柄操作多个带稳定引用的节点。 [组变换用法](controls.md#grouptransformgizmo3d)
-
-用 `TransformHistory3D` 记录变换前后的状态，提供撤销和重做。 [变换历史用法](controls.md#transformhistory3d)
+已发布的 `0.12.0` 可从 `xrack` crate 的 `ui/` 目录复制所需的 `.xr` 文件到应用，并使用相对路径导入。用 `cargo metadata --format-version 1` 查看该 crate 的 `manifest_path`。
 
 ### 在 Cargo 项目中使用 PDF
 
-`xrack::pdf::PdfDocument` 提供 PDF 解析和按页栅格化接口。使用声明式预览时，将 crate 随包提供的 `ui/pdf.xr` 复制到应用的 `ui/` 目录，再导入 `PdfView` 并接上文档加载与页面渲染回调。[PDF 预览](controls.md#pdf-预览)
+PDF 宿主也可使用 `xrack::pdf::PdfDocument` 解析和按页栅格化文档，将结果交给 `PdfView`。[PDF 预览](controls.md#pdf-预览)
 
 ### 从 Cargo 加载 MLIR
 

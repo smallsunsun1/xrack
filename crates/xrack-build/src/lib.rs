@@ -10,6 +10,7 @@ mod bundled;
 /// to the path of an alternative compiler when working on XRack itself.
 pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
     println!("cargo::rerun-if-env-changed=XRACKC");
+    println!("cargo::rerun-if-env-changed=XRACK_IMPORT_PATH");
     let out = env::var_os("OUT_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("xrack_build::compile must run in a Cargo build script"))?;
