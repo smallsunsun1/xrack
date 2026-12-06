@@ -67,10 +67,16 @@ export component BoxDemo inherits Window {
 | 基础图元与拾取 | [primitive_meshes.xr](../examples/puzzle3d/primitive_meshes.xr) | `play_primitive_meshes` |
 | 随场景节点移动的坐标轴与三面网格 | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
 | 本地模型加载与点击拾取 | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
+| 按网格源列表分帧预加载，在视口创建前准备 GPU 缓冲 | [resource_preload.xr](../examples/puzzle3d/resource_preload.xr) | VS Code 预览中的 `DirectMeshPreloadDemo` |
 | 按需加载完整 3D 子场景并查看单个挂载实例 | [loader3d.xr](../examples/puzzle3d/loader3d.xr) | `play_loader3d` |
 | 两个独立的 3D 物理子场景，移动和卸载其中一个 | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code 预览 |
-| 声明式角色、运动学目标和移动平台 | [character_controller.xr](../examples/puzzle3d/character_controller.xr) | VS Code 预览 |
+| 装载场景中的局部旋转枢轴、运动接管和释放 | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code 预览中的 `KinematicPivotDemo` |
+| 声明式角色、移动平台、着地状态与 `shape-hit` | [character_controller.xr](../examples/puzzle3d/character_controller.xr) | VS Code 预览，点 **Step** 查看命中计数 |
+| 动态刚体的重力、阻尼和轴锁绑定 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `RigidBodyDynamicsDemo` |
+| 复合碰撞体的质量模式、世界密度与显式惯量 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `RigidBodyMassModesDemo` |
+| 共享物理材质、碰撞过滤和暂停模拟 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `PhysicsBodySettingsDemo` |
 | 双感应区的进入、离开与实体接触回调 | [physics_transitions.xr](../examples/puzzle3d/physics_transitions.xr) | VS Code 预览 |
+| 定向感应报告与按刚体分组的接触点回调 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `PhysicsReportsDemo` |
 | 从 GPU 实例表派生可独立交互的 3D 委托 | [instance_repeater.xr](../examples/puzzle3d/instance_repeater.xr) | `play_instance_repeater` |
 | 实例化、重排和按稳定节点引用选取 3D 委托 | [repeater3d.xr](../examples/puzzle3d/repeater3d.xr) | `play_repeater3d` |
 | 按相机距离切换整棵子树 | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
@@ -89,8 +95,9 @@ export component BoxDemo inherits Window {
 | 等比缩放、沿模型局部轴缩放、倍率吸附和限位 | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
 | 通过轴、平面和圆环手柄平移、旋转和缩放，支持固定像素尺寸 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
 | 3D 点选、穿透与可见框选、多对象高亮和重排后的稳定选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
+| 用稳定引用拾取被遮挡的同名模型，并跟踪模型重排 | [scene_selection.xr 的 StableNodePickingDemo](../examples/puzzle3d/scene_selection.xr) | VS Code 预览 |
 | 点选多个表面，测量分段距离、累计距离和三点空间夹角 | [measure_scene.xr](../examples/puzzle3d/measure_scene.xr) | `play_measure_scene` |
-| 用 `surfaceanchor3d` 给移动的 GPU 实例绑定标记 | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
+| 给移动的 GPU 实例绑定表面标记，并按稳定引用读取实例索引和变换 | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
 | 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
 | 用具名、自动和自定义镜头对准目标，或在预览场景树用 **View through camera** 检查镜头 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
 | 用视角立方体平滑切换朝向，在正交和透视镜头下构图与光标定点缩放 | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
@@ -125,6 +132,7 @@ export component BoxDemo inherits Window {
 | 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
 | 按深度在装载面板和实例化交互贴图之间分配输入，支持穿透装饰面板 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
+| 从近到远选择模型、嵌入面板与交互贴图，并将选中的 2D 命中用于触点 | [viewport_ui_depth.xr 的 UnifiedSceneHitDemo](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
 | 多采样颜色、深度、法线与材质附件合并 | [capture_sampled_depth.xr](../examples/puzzle3d/capture_sampled_depth.xr) | VS Code 预览 |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
@@ -152,7 +160,13 @@ export component BoxDemo inherits Window {
 
 [声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr) 用相机、聚光灯和带子节点的指示器跟踪同一个 glTF 动画挂点。**Tracking camera** 切到跟踪镜头，**Hide beacon** 隐藏目标并恢复各节点的声明姿态。
 
+同一文件的 `SpatialPointAimDemo` 展示了坐标跟踪。选中该组件后，点击 **Hide beacon** 从具名目标切换到绑定的坐标，再用 **Move point** 改变坐标。
+
 [声明式镜头示例](../examples/puzzle3d/spatial_camera_lenses.xr) 在同一场景切换水平视场角、固定宽高的正交镜头、偏轴视锥和 OpenGL 投影矩阵。**Tilt clip** 倾斜透视镜头的裁剪平面，**Reverse Z** 切换深度方向。
+
+同一文件的 `CameraCullingDemo` 可分别切换主镜头、视口和具名捕获的视锥裁剪。**Use inherited** 切到继承视口设置的镜头，预览的 **3D Stats** 可用来观察实例提交量。
+
+`CameraViewportMappingDemo` 用当前镜头的归一化坐标将描边叠到世界标记上。**Resize viewport** 调整视口宽度。切换镜头或反向深度时，描边继续使用当前镜头的投影。
 
 [声明式灯光示例](../examples/puzzle3d/spatial_lights.xr) 在 `Loader3D` 装载的场景中配置方向光和独立阴影。**Soften shadow** 修改接收端采样，**Toggle scope** 把灯限制到地面组，**Load right rig** 装载另一个使用相同节点名的灯光实例。
 

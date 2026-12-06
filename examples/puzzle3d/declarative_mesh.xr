@@ -102,3 +102,73 @@ export component DeclarativeMeshDemo inherits Window {
         minimum <- -180; maximum <- 180; value <-> root.turn;
     }
 }
+
+struct AssetPlacement { position: point3d }
+
+export component RuntimeAssetMountDemo inherits Window {
+    title: "XRack · Runtime asset mounts";
+    width: 596px; height: 335px; background: #192638;
+    in-out property <string> path: "models/concave-panel.obj";
+    in-out property <int> revision: 0;
+    in-out property <int> instances: 0;
+    in-out property <float> spacing: 5;
+    private property <[AssetPlacement]> empty-rows: [];
+    private property <instancetable3d> no-table;
+    private property <instancetable3d> table <- root.instances == 0 ? root.no-table
+        : root.instances == 1 ? Scene3D.instance-table([
+            AssetPlacement { position: Point3D.new(0, 0, 0) },
+            AssetPlacement { position: Point3D.new(root.spacing, 0, 0) },
+        ]) : Scene3D.instance-table(root.empty-rows);
+    out property <string> status <- loader.status;
+    out property <string> error <- loader.error;
+    out property <scenemodel3d> imported <- loader.scene-model;
+    out property <scenemodel3d> mounted <- view.prepared-model();
+    out property <bounds3d> mounted-bounds <- Scene3D.bounds(root.mounted);
+    out property <string> source-node <- Scene3D.node-reference(root.imported, 0);
+    out property <hit3d> first-mount <- Scene3D.ray-hit(
+        root.mounted, Point3D.new(-6, 0.6, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> second-mount <- Scene3D.ray-hit(
+        root.mounted, Point3D.new(6, 0.6, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> second-instance <- Scene3D.ray-hit(
+        root.imported, Point3D.new(root.spacing, 0.6, 5), Vector3D.new(0, 0, -1), 10);
+
+    loader := MeshLoader3D {
+        source <- root.path; revision <- root.revision;
+        instance-table <- root.table;
+    }
+    view := SceneView3D {
+        width: 596px; height: 248px;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 12;
+        camera-orthographic-height: 12;
+        scene-background: #101827;
+        left := Node3D {
+            position: Point3D.new(-6, 0, 0);
+            scene-model <- loader.scene-model;
+        }
+        right := Node3D {
+            position: Point3D.new(6, 0, 0);
+            scene-model <- loader.scene-model;
+        }
+    }
+    load := Button {
+        x: 14px; y: 256px; width: 100px; height: 34px; text: "Load OBJ";
+        clicked => { root.path = "models/concave-panel.obj"; }
+    }
+    toggle := Button {
+        x: 126px; y: 256px; width: 135px; height: 34px;
+        text <- root.instances == 0 ? "Single mesh" : root.instances == 1 ? "Two instances" : "Empty table";
+        clicked => { root.instances = (root.instances + 1) % 3; }
+    }
+    reload := Button {
+        x: 273px; y: 256px; width: 104px; height: 34px; text: "Reload";
+        clicked => { root.revision += 1; }
+    }
+    clear := Button {
+        x: 389px; y: 256px; width: 100px; height: 34px; text: "Clear";
+        clicked => { root.path = ""; }
+    }
+    state-reading := Text {
+        x: 14px; y: 298px; width: 562px; height: 24px; color: #dce8f5;
+        text <- root.status + (root.error == "" ? "" : " · " + root.error);
+    }
+}

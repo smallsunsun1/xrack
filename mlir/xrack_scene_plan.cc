@@ -349,7 +349,7 @@ struct SceneAnalysis {
             kind == ItemKind::StandardButton) &&
            name == "flat") ||
           sceneViewport ||
-          (name == "preload-textures" &&
+          ((name == "preload-textures" || name == "preload-meshes") &&
            (kind == ItemKind::Window || kind == ItemKind::ApplicationWindow || kind == ItemKind::SceneView3D)) ||
           (kind == ItemKind::SceneView3D && name == "render-mode" &&
            knownWindowLayer(binding.getInput()).has_value()))

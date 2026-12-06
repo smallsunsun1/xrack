@@ -2708,7 +2708,12 @@ impl PreviewScene {
             .ok_or("embedded view has no frame")?
             .parts();
         renderer.draw_with_transitions(
-            scene, layout, target, scale, &self.input, &self.stack_transitions,
+            scene,
+            layout,
+            target,
+            scale,
+            &self.input,
+            &self.stack_transitions,
         )?;
         self.finish_embedded_frame(renderer);
         Ok(())
@@ -2976,7 +2981,10 @@ impl PreviewScene {
                 .clamp(1.0, 2048.0) as u32
         };
         let size = self.embedded_viewport.unwrap_or_else(|| {
-            Size::new(dimension("width", 640.0) as f32, dimension("height", 480.0) as f32)
+            Size::new(
+                dimension("width", 640.0) as f32,
+                dimension("height", 480.0) as f32,
+            )
         });
         self.frame_cache
             .update_typography(renderer.text.typography_revision());
@@ -3004,6 +3012,7 @@ impl PreviewScene {
     }
 
     fn settle_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {
+        const MAX_SETTLING_PASSES: usize = 8;
         let mut prepared = self.prepare_frame(renderer, animated);
         let (mut scene, mut layout) = prepared.parts();
         self.input.reconcile_frame(&prepared, None);
@@ -3011,7 +3020,7 @@ impl PreviewScene {
         // Layout reads can invalidate bindings. Bound the settling loop for
         // scenes that use their own measured size to drive their constraints.
         let mut previous = self.frame.as_ref().map(|frame| frame.scene().clone());
-        for pass in 0..8 {
+        for pass in 0..MAX_SETTLING_PASSES {
             if self.input.apply_scroll_requests_with_text(
                 scene,
                 layout,
@@ -3029,7 +3038,14 @@ impl PreviewScene {
                 &self.input,
                 self.clock + self.sampled_at,
             );
-            xrack_runtime::dispatch_loader_events(&mut self.component, scene);
+            // Handlers can invalidate the scene between queued events. Schedule
+            // another frame if a delivery is interrupted on the final pass.
+            if !self.component.scene_dirty()
+                && !xrack_runtime::dispatch_loader_events(&mut self.component, scene)
+                && pass + 1 == MAX_SETTLING_PASSES
+            {
+                self.loader_redraw = true;
+            }
             let mut changed = self.apply_window_commands();
             changed |= animated && self.sync_window_effects(&prepared);
             if animated {

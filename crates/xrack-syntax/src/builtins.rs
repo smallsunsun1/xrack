@@ -428,7 +428,17 @@ const fn scene_view_method(
 }
 
 pub fn scene_view_reads_item_sources(method: &str) -> bool {
-    matches!(method, "hit-item" | "ray-hit-item")
+    matches!(
+        method,
+        "hit-item"
+            | "ray-hit-item"
+            | "hit-scene"
+            | "ray-hit-scene"
+            | "hit-scene-all"
+            | "ray-hit-scene-all"
+            | "pick-scene-nodes-in-rect"
+            | "pick-visible-scene-nodes-in-rect"
+    )
 }
 
 pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
@@ -574,7 +584,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point2D],
         "string",
         Type::String,
-        "Picks a node and returns its opaque reference from the view's current scene snapshot. Use this reference in a capture's models.include or models.exclude.",
+        "Picks a node and returns its stable reference. Use the reference to target later hit queries or select models in a capture.",
     ),
     scene_view_method(
         "hit",
@@ -591,6 +601,22 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "hit3d",
         Type::Hit3D,
         "Picks a live texture source or a controller-enabled Item2D and returns its local logical-pixel position.",
+    ),
+    scene_view_method(
+        "hit-scene",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "hit3d",
+        Type::Hit3D,
+        "Picks the nearest eligible model or 2D surface through the input camera. Check item-input before sending a touch to an item hit.",
+    ),
+    scene_view_method(
+        "hit-scene-all",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "[hit3d]",
+        Type::Hit3DList,
+        "Returns models and 2D surfaces along the input ray, nearest first, including those behind other hits.",
     ),
     scene_view_method(
         "hit-all",
@@ -617,6 +643,22 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Returns intersections on the selected scene record rows.",
     ),
     scene_view_method(
+        "hit-node",
+        &["point: point2d", "node: string"],
+        &[Type::Point2D, Type::String],
+        "hit3d",
+        Type::Hit3D,
+        "Returns the nearest intersection on a node selected by its stable reference.",
+    ),
+    scene_view_method(
+        "hit-node-subset",
+        &["point: point2d", "nodes: [string]"],
+        &[Type::Point2D, Type::StringList],
+        "[hit3d]",
+        Type::Hit3DList,
+        "Returns nearest-first hits for the stable node references. Invalid and duplicate references are ignored.",
+    ),
+    scene_view_method(
         "hit-instance",
         &[
             "point: point2d",
@@ -628,6 +670,55 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "hit3d",
         Type::Hit3D,
         "Tests an individual scene instance addressed by its hit indices.",
+    ),
+    scene_view_method(
+        "pick-instance-reference",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "string",
+        Type::String,
+        "Picks a mesh placement or GPU instance and returns its opaque reference.",
+    ),
+    scene_view_method(
+        "resolve-instance-reference",
+        &["reference: string"],
+        &[Type::String],
+        "instance3d",
+        Type::Instance3D,
+        "Resolves a saved instance reference to its current placement and indices.",
+    ),
+    scene_view_method(
+        "hit-instance-reference",
+        &["point: point2d", "reference: string"],
+        &[Type::Point2D, Type::String],
+        "hit3d",
+        Type::Hit3D,
+        "Intersects the exact mesh placement or GPU instance selected by its reference.",
+    ),
+    scene_view_method(
+        "ray-pick-instance-reference",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float],
+        "string",
+        Type::String,
+        "Picks a mesh placement or GPU instance by world ray and returns its opaque reference.",
+    ),
+    scene_view_method(
+        "ray-hit-instance-reference",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+            "reference: string",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float, Type::String],
+        "hit3d",
+        Type::Hit3D,
+        "Intersects only the mesh placement or GPU instance selected by its reference along a world ray.",
     ),
     scene_view_method(
         "ray-hit",
@@ -652,6 +743,30 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "hit3d",
         Type::Hit3D,
         "Traces a world-space ray to a live texture source or a controller-enabled Item2D and returns its local logical-pixel position.",
+    ),
+    scene_view_method(
+        "ray-hit-scene",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float],
+        "hit3d",
+        Type::Hit3D,
+        "Picks the nearest model or 2D surface on a world-space ray using the input viewport's layers and filters.",
+    ),
+    scene_view_method(
+        "ray-hit-scene-all",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float],
+        "[hit3d]",
+        Type::Hit3DList,
+        "Returns models and 2D surfaces on a world-space ray, nearest first, using the input viewport's layers and filters.",
     ),
     scene_view_method(
         "ray-hit-all",
@@ -692,6 +807,32 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Traces a world-space ray against a list of authored rows.",
     ),
     scene_view_method(
+        "ray-hit-node",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+            "node: string",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float, Type::String],
+        "hit3d",
+        Type::Hit3D,
+        "Traces a world-space ray against the node selected by its stable reference.",
+    ),
+    scene_view_method(
+        "ray-hit-node-subset",
+        &[
+            "origin: point3d",
+            "direction: vector3d",
+            "max-distance: float",
+            "nodes: [string]",
+        ],
+        &[Type::Point3D, Type::Vector3D, Type::Float, Type::StringList],
+        "[hit3d]",
+        Type::Hit3DList,
+        "Traces a world-space ray against stable node references and orders hits nearest first.",
+    ),
+    scene_view_method(
         "ray-hit-instance",
         &[
             "origin: point3d",
@@ -730,6 +871,14 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Finds the nearest pickable triangle on the given scene row within a world-space radius, respecting the view's section plane.",
     ),
     scene_view_method(
+        "closest-point-node",
+        &["origin: point3d", "radius: float", "node: string"],
+        &[Type::Point3D, Type::Float, Type::String],
+        "hit3d",
+        Type::Hit3D,
+        "Finds the closest pickable point on a stable node within a world-space radius and the current section planes.",
+    ),
+    scene_view_method(
         "pick-in-rect",
         &["start: point2d", "end: point2d"],
         &[Type::Point2D, Type::Point2D],
@@ -761,10 +910,27 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         Type::StringList,
         "Returns stable node references for the visible rectangle hits from pick-visible-in-rect.",
     ),
+    scene_view_method(
+        "pick-scene-nodes-in-rect",
+        &["start: point2d", "end: point2d"],
+        &[Type::Point2D, Type::Point2D],
+        "[string]",
+        Type::StringList,
+        "Returns stable references to models and mounted Item2D panels intersecting the displayed input rectangle, including obscured surfaces.",
+    ),
+    scene_view_method(
+        "pick-visible-scene-nodes-in-rect",
+        &["start: point2d", "end: point2d"],
+        &[Type::Point2D, Type::Point2D],
+        "[string]",
+        Type::StringList,
+        "Returns stable references to frontmost models and mounted Item2D panels sampled within the displayed input rectangle.",
+    ),
 ];
 
 /// Read-only properties of nodes whose transforms are present in a prepared scene.
 pub const SCENE_NODE_POSE_PROPERTIES: &[(&str, Type)] = &[
+    ("node-reference", Type::String),
     ("world-pose-ready", Type::Bool),
     ("world-position", Type::Point3D),
     ("world-orientation", Type::Quaternion3D),
@@ -773,10 +939,25 @@ pub const SCENE_NODE_POSE_PROPERTIES: &[(&str, Type)] = &[
     ("world-basis-x", Type::Vector3D),
     ("world-basis-y", Type::Vector3D),
     ("world-basis-z", Type::Vector3D),
+    ("bounds", Type::Bounds3D),
+    ("world-bounds", Type::Bounds3D),
     ("forward", Type::Vector3D),
     ("right", Type::Vector3D),
     ("up", Type::Vector3D),
 ];
+
+pub const CHARACTER_STATE_PROPERTIES: &[(&str, Type)] = &[
+    ("body-handle", Type::Int),
+    ("collisions", Type::Int),
+    ("grounded", Type::Bool),
+    ("support-body", Type::Int),
+];
+
+pub fn character_state_property(name: &str) -> Option<Type> {
+    CHARACTER_STATE_PROPERTIES
+        .iter()
+        .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
 
 pub const fn scene_node_pose_owner(kind: ItemKind) -> bool {
     kind.is_spatial() && !matches!(kind, ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D)
@@ -786,6 +967,34 @@ pub fn scene_node_pose_property(name: &str) -> Option<Type> {
     SCENE_NODE_POSE_PROPERTIES
         .iter()
         .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
+
+pub fn scene_node_pose_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    if scene_node_pose_owner(kind) && (name != "bounds" || kind == ItemKind::Model3D) {
+        scene_node_pose_property(name).or_else(|| {
+            (kind == ItemKind::CharacterController3D)
+                .then(|| character_state_property(name))
+                .flatten()
+        })
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SpatialBoundsProperty {
+    Local,
+    World,
+}
+
+impl SpatialBoundsProperty {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "bounds" => Some(Self::Local),
+            "world-bounds" => Some(Self::World),
+            _ => None,
+        }
+    }
 }
 
 pub struct SpatialPoseMethod {
@@ -854,6 +1063,33 @@ pub fn spatial_pose_methods(enabled: bool) -> impl Iterator<Item = &'static Buil
         .map(|method| &method.signature)
 }
 
+pub const CAMERA_VIEWPORT_METHODS: &[SpatialPoseMethod] = &[
+    spatial_pose_method(
+        "map-to-viewport",
+        Type::Point3D,
+        "Projects a world point through this camera into normalized viewport coordinates. X and Y are measured from the top-left. Z is signed distance from the near plane along the ray.",
+    ),
+    spatial_pose_method(
+        "map-from-viewport",
+        Type::Point3D,
+        "Maps normalized viewport X and Y and signed near-plane ray distance Z back to a world point using this camera.",
+    ),
+];
+
+pub fn camera_viewport_method(name: &str) -> Option<&'static SpatialPoseMethod> {
+    CAMERA_VIEWPORT_METHODS
+        .iter()
+        .find(|method| method.signature.name == name)
+}
+
+pub fn camera_viewport_methods(enabled: bool) -> impl Iterator<Item = &'static BuiltinSignature> {
+    enabled
+        .then_some(CAMERA_VIEWPORT_METHODS)
+        .into_iter()
+        .flatten()
+        .map(|method| &method.signature)
+}
+
 pub const SCENE_TEXTURE_SIZE_PROPERTIES: [&str; 2] =
     ["effective-texture-width", "effective-texture-height"];
 
@@ -879,7 +1115,7 @@ pub const SCENE_HIT_TOUCH_METHOD: BuiltinSignature = BuiltinSignature {
     name: "set-hit-touchpoint",
     parameters: &["hit: hit3d", "id: int", "pressed: bool"],
     result: None,
-    documentation: "Sends a programmatic touch to the exact surface returned by this view's hit-item or ray-hit-item. A miss cancels the contact. Release on another surface does not activate either control.",
+    documentation: "Sends a programmatic touch to the 2D surface of a hit with item-input enabled. A hit without an input target cancels the contact. Release on another surface does not activate either control.",
 };
 
 pub fn scene_view_methods(kind: &str) -> impl Iterator<Item = &'static BuiltinSignature> {
@@ -2876,6 +3112,41 @@ pub const SCENE_PHYSICS_BODY_KINDS: &[(&str, &str)] = &[
     ("trigger", "Nonblocking overlap sensor"),
 ];
 
+pub const SCENE_PHYSICS_MASS_MODES: &[(&str, &str)] = &[
+    (
+        "mass",
+        "Derive inertia from the shapes at the specified total mass.",
+    ),
+    (
+        "default-density",
+        "Derive mass and inertia from the world's default density.",
+    ),
+    (
+        "density",
+        "Derive mass and inertia from the body's own density.",
+    ),
+    (
+        "inertia-tensor",
+        "Use the specified mass, center of mass and principal inertia.",
+    ),
+    (
+        "inertia-matrix",
+        "Diagonalize the specified body-local inertia matrix.",
+    ),
+];
+
+pub const PHYSICS_INERTIA_MATRIX_FIELDS: &[(&str, Type)] = &[
+    ("column-x", Type::Vector3D),
+    ("column-y", Type::Vector3D),
+    ("column-z", Type::Vector3D),
+];
+
+pub const PHYSICS_MATERIAL_FIELDS: &[(&str, Type)] = &[
+    ("static-friction", Type::Float),
+    ("dynamic-friction", Type::Float),
+    ("restitution", Type::Float),
+];
+
 pub const SCENE_PHYSICS_BODY_FIELDS: &[(&str, Type)] = &[
     ("id", Type::String),
     ("body-kind", Type::String),
@@ -2933,6 +3204,7 @@ pub const SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("camera-near", Type::Float),
     ("camera-far", Type::Float),
     ("camera-reverse-depth", Type::Bool),
+    ("camera-frustum-culling", Type::Bool),
 ];
 
 pub const SCENE_IMPORTED_LIGHT_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
@@ -3106,6 +3378,7 @@ pub const SCENE_OBJECT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("camera-clip-normal", Type::Vector3D),
     ("camera-clip-space", Type::String),
     ("camera-reverse-depth", Type::Bool),
+    ("camera-frustum-culling", Type::Bool),
     ("camera-near", Type::Float),
     ("camera-far", Type::Float),
     ("camera-left", Type::Float),
@@ -3962,11 +4235,14 @@ pub const MESH_LOADER_INPUTS: &[(&str, Type)] = &[
     ("revision", Type::Int),
     ("auto-lod", Type::Bool),
     ("lightmap-uv", Type::Bool),
+    ("instance-table", Type::InstanceTable3D),
 ];
 
 pub const MESH_LOADER_OUTPUTS: &[(&str, Type)] = &[
     ("asset", Type::MeshAsset3D),
+    ("scene-model", Type::SceneModel3D),
     ("bounds", Type::Bounds3D),
+    ("world-bounds", Type::Bounds3D),
     ("status", Type::String),
     ("error", Type::String),
 ];
@@ -3995,14 +4271,23 @@ pub const PHYSICS_TRANSITION_EVENTS: &[&str] = &[
     "trigger-exited",
     "contact-entered",
     "contact-exited",
+    "body-contact",
+    "entered-trigger-body",
+    "exited-trigger-body",
+    "shape-hit",
 ];
 
 pub fn spatial_physics_event(kind: ItemKind, event: &str) -> bool {
     match event {
+        "shape-hit" => kind == ItemKind::CharacterController3D,
         "trigger-entered" | "trigger-exited" => {
             matches!(kind, ItemKind::RigidBody3D | ItemKind::Trigger3D)
         }
-        "contact-entered" | "contact-exited" => matches!(
+        "contact-entered"
+        | "contact-exited"
+        | "body-contact"
+        | "entered-trigger-body"
+        | "exited-trigger-body" => matches!(
             kind,
             ItemKind::RigidBody3D | ItemKind::CharacterController3D
         ),
@@ -4019,6 +4304,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "lod-of",
     "lod-bias",
     "camera-lod-bias",
+    "frustum-culling",
     "material-variant",
     "imported-camera-overrides",
     "imported-light-overrides",
@@ -4060,6 +4346,14 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "body-kind",
     "target-position",
     "target-orientation",
+    "target-pivot",
+    "is-kinematic",
+    "gravity-enabled",
+    "gravity-scale",
+    "linear-damping",
+    "angular-damping",
+    "linear-axis-lock",
+    "angular-axis-lock",
     "segment-height",
     "movement",
     "gravity",
@@ -4070,6 +4364,19 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "push-mass",
     "report-hits",
     "mass",
+    "mass-mode",
+    "physics-material",
+    "filter-group",
+    "filter-ignore-groups",
+    "simulation-enabled",
+    "send-contact-reports",
+    "receive-contact-reports",
+    "send-trigger-reports",
+    "receive-trigger-reports",
+    "center-of-mass-position",
+    "center-of-mass-orientation",
+    "inertia-tensor",
+    "inertia-matrix",
     "friction",
     "restitution",
     "shape",
@@ -4223,6 +4530,27 @@ pub fn spatial_property_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if matches!(
+        kind,
+        ItemKind::RigidBody3D | ItemKind::Trigger3D | ItemKind::CharacterController3D
+    ) {
+        match name {
+            "simulation-enabled" => return Some(Type::Bool),
+            "filter-group" | "filter-ignore-groups" => return Some(Type::Int),
+            "physics-material" if kind != ItemKind::Trigger3D => {
+                return Some(Type::Record("PhysicsMaterial3D".into()));
+            }
+            "send-contact-reports"
+            | "receive-contact-reports"
+            | "send-trigger-reports"
+            | "receive-trigger-reports"
+                if kind != ItemKind::Trigger3D =>
+            {
+                return Some(Type::Bool);
+            }
+            _ => {}
+        }
+    }
     if kind.is_spatial_visual() {
         match name {
             "parent-node" | "look-at" => return Some(Type::String),
@@ -4269,11 +4597,17 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         }
         ItemKind::RigidBody3D => {
             return Some(match name {
-                "body-kind" => Type::String,
-                "position" | "target-position" => Type::Point3D,
-                "orientation" | "target-orientation" => Type::Quaternion3D,
-                "visible" => Type::Bool,
-                "mass" | "friction" | "restitution" => Type::Float,
+                "body-kind" | "mass-mode" => Type::String,
+                "position" | "target-position" | "center-of-mass-position" => Type::Point3D,
+                "orientation" | "target-orientation" | "center-of-mass-orientation" => {
+                    Type::Quaternion3D
+                }
+                "inertia-tensor" | "target-pivot" => Type::Vector3D,
+                "inertia-matrix" => Type::Record("PhysicsInertiaMatrix".into()),
+                "visible" | "gravity-enabled" | "is-kinematic" => Type::Bool,
+                "mass" | "density" | "friction" | "restitution" | "gravity-scale"
+                | "linear-damping" | "angular-damping" => Type::Float,
+                "linear-axis-lock" | "angular-axis-lock" => Type::Int,
                 _ => return None,
             });
         }
@@ -4339,6 +4673,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "lod-of" if kind == ItemKind::Model3D => Type::String,
         "lod-max-size" if kind == ItemKind::Model3D => Type::Length,
         "camera-lod-bias" if matches!(kind, ItemKind::Camera3D | ItemKind::Model3D) => Type::Float,
+        "frustum-culling" if kind == ItemKind::Camera3D => Type::Bool,
         name if kind == ItemKind::Model3D && spatial_model_render_property(name) => {
             return SCENE_OBJECT_OPTIONAL_FIELDS
                 .iter()
@@ -4423,17 +4758,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::String
         }
-        "field-of-view"
-        | "near-clip"
-        | "far-clip"
-        | "orthographic-height"
-        | "orthographic-width"
-        | "camera-left"
-        | "camera-right"
-        | "camera-bottom"
-        | "camera-top"
-            if kind == ItemKind::Camera3D =>
-        {
+        name if kind == ItemKind::Camera3D && SCENE_CAMERA_LENS_FLOATS.contains(&name) => {
             Type::Float
         }
         "camera-kind" | "camera-fov-axis" | "camera-clip-space" if kind == ItemKind::Camera3D => {
@@ -4492,15 +4817,17 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
     })
 }
 
-pub const LOADER3D_TRANSFORM_PROPERTIES: &[(&str, Type)] = &[
+pub const SCENE_MOUNT_PROPERTIES: &[(&str, Type)] = &[
     ("position", Type::Point3D),
     ("orientation", Type::Quaternion3D),
     ("scale", Type::Vector3D),
     ("pivot", Type::Point3D),
+    ("opacity", Type::Float),
+    ("visible", Type::Bool),
 ];
 
-pub fn loader3d_transform_property(name: &str) -> Option<Type> {
-    LOADER3D_TRANSFORM_PROPERTIES
+pub fn scene_mount_property(name: &str) -> Option<Type> {
+    SCENE_MOUNT_PROPERTIES
         .iter()
         .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
 }
@@ -4535,6 +4862,20 @@ pub fn mesh_loader_output_type(kind: &str, property: &str) -> Option<Type> {
         .iter()
         .find(|(name, _)| *name == property)
         .map(|(_, ty)| ty.clone())
+}
+
+pub fn animation_value_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Int
+            | Type::Float
+            | Type::Length
+            | Type::Color
+            | Type::Brush
+            | Type::Point3D
+            | Type::Vector3D
+            | Type::Quaternion3D
+    )
 }
 
 pub const OBJ_EXTENSION: &str = "obj";
@@ -4847,6 +5188,21 @@ pub const ITEM_2D_BILLBOARD_MODES: &[(&str, &str)] = &[
         "upright",
         "Face the camera around world Y and remain vertical",
     ),
+];
+
+pub const SCENE_CAMERA_LENS_BOUNDS: [&str; 4] =
+    ["camera-left", "camera-right", "camera-bottom", "camera-top"];
+
+pub const SCENE_CAMERA_LENS_FLOATS: &[&str] = &[
+    "field-of-view",
+    "near-clip",
+    "far-clip",
+    "orthographic-height",
+    "orthographic-width",
+    SCENE_CAMERA_LENS_BOUNDS[0],
+    SCENE_CAMERA_LENS_BOUNDS[1],
+    SCENE_CAMERA_LENS_BOUNDS[2],
+    SCENE_CAMERA_LENS_BOUNDS[3],
 ];
 
 pub const SCENE_CAMERA_KINDS: &[(&str, &str)] = &[

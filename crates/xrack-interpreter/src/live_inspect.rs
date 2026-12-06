@@ -609,8 +609,13 @@ fn describe_hit(value: &xrack_runtime::Hit3D) -> Json {
         "normal": {"x": value.normal.x, "y": value.normal.y, "z": value.normal.z},
         "local-position": {"x": value.local_position.x, "y": value.local_position.y, "z": value.local_position.z},
         "local-normal": {"x": value.local_normal.x, "y": value.local_normal.y, "z": value.local_normal.z},
+        "hit-kind": value.hit_kind(),
         "item-source": shortened(value.item_source()),
+        "item-input": value.item_input(),
         "item-position": {"x": value.item_position().x.0, "y": value.item_position().y.0},
+        "item-child-id": shortened(value.item_child_id()),
+        "item-child-kind": value.item_child_kind(),
+        "item-child-position": {"x": value.item_child_position().x.0, "y": value.item_child_position().y.0},
         "u": value.u, "v": value.v,
     })
 }

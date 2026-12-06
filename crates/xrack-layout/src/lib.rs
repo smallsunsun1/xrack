@@ -4,6 +4,7 @@ mod input;
 #[doc(hidden)]
 pub mod item;
 mod overlay;
+mod scene_item_pick;
 mod text;
 mod view;
 pub use button::{ButtonContent, ButtonPlacement};

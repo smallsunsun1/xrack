@@ -1,6 +1,7 @@
 //! Rasterize an Item2D once for offscreen consumers, including sliced cubemaps.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
@@ -80,6 +81,12 @@ impl Renderer {
     ) -> Result<Panels, String> {
         let mut panels = Vec::new();
         for item in spatial_items_for_layers(node, layout, u64::MAX) {
+            // The plane carries the effective spatial opacity. Rasterize the
+            // panel without its root opacity so fading can reuse this texture.
+            let mut content = Cow::Borrowed(item.node);
+            if content.properties.contains_key("opacity") {
+                content.to_mut().properties.remove("opacity");
+            }
             let edge = item.layout.bounds.width.max(item.layout.bounds.height);
             let limit = self.device.limits().max_texture_dimension_2d.min(2048);
             let scale = frame.scale.min(limit as f32 / edge);
@@ -94,7 +101,7 @@ impl Renderer {
                         && old.palette == frame.theme
                         && old.feedback == feedback
                         && old.item_versions == item_versions
-                        && old.node == *item.node
+                        && old.node == *content
                         && old.layout == *item.layout =>
                 {
                     old
@@ -116,7 +123,7 @@ impl Renderer {
                         previous.map(|old| old.image.texture()),
                         |renderer| {
                             renderer.paint_subtree(
-                                item.node,
+                                &content,
                                 item.layout,
                                 &mut path,
                                 capture_frame,
@@ -130,7 +137,7 @@ impl Renderer {
                     self.spatial_snapshots.revision =
                         self.spatial_snapshots.revision.wrapping_add(1);
                     Snapshot {
-                        node: item.node.clone(),
+                        node: content.into_owned(),
                         layout: item.layout.clone(),
                         scale,
                         palette: frame.theme,
@@ -423,7 +430,7 @@ impl PanelGpu {
     ) -> wgpu::BindGroup {
         let rows = camera.clip_rows();
         let [width, height] = panel.stamp.extent;
-        let mut bytes = Vec::with_capacity(48 + super::SECTION_UNIFORM_BYTES);
+        let mut bytes = Vec::with_capacity(64 + super::SECTION_UNIFORM_BYTES);
         for (axis, extent, point) in [(x, width, false), (y, height, false), (origin, 1.0, true)] {
             append_floats(
                 &mut bytes,
@@ -433,6 +440,7 @@ impl PanelGpu {
                 }),
             );
         }
+        append_floats(&mut bytes, [panel.stamp.plane.opacity(), 0.0, 0.0, 0.0]);
         let sections = camera.sections().for_rank(panel.stamp.plane.section_rank());
         super::append_section_planes(&mut bytes, &sections, |[sx, sy, sz, offset]| {
             let dot = |axis: [f32; 3]| sx * axis[0] + sy * axis[1] + sz * axis[2];

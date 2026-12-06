@@ -1,9 +1,10 @@
+use std::sync::Arc;
 use xrack_runtime::{
     ItemKind, Node, Point2D, Value,
     scene_effect::{CaptureModels, viewport_models},
     scene3d::{
         SCENE_PANEL_SOURCE_PREFIX, SceneCamera, SceneInputView, SceneModel, ScenePanelBounds,
-        ScenePanelSource, SceneQueryPanel, SceneTextureHit, SceneUiHit, SpatialPanelPlane,
+        SceneQueryPanel, SceneTextureHit, SceneUiHit, SpatialPanelPlane,
     },
 };
 
@@ -42,18 +43,10 @@ impl SpatialItem<'_> {
         self.node.boolean("pickable", true)
     }
 
-    fn controller_source(&self, model: &SceneModel) -> Option<ScenePanelSource> {
+    fn controller_source(&self, model: &SceneModel) -> Option<Arc<str>> {
         let row = self.controller_row(model)?;
         let reference = model.node_reference(row);
-        if reference.is_empty() {
-            return None;
-        }
-        Some(ScenePanelSource {
-            token: format!("{SCENE_PANEL_SOURCE_PREFIX}{reference}").into(),
-            id: self.source_name.into(),
-            row,
-            mapping: crate::scene_texture_input::source_mapping(self.layout)?,
-        })
+        (!reference.is_empty()).then(|| format!("{SCENE_PANEL_SOURCE_PREFIX}{reference}").into())
     }
 }
 
@@ -194,10 +187,7 @@ pub(crate) fn pick_viewport_ui<'a>(
 }
 
 pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<SceneQueryPanel> {
-    if !layout.enabled
-        || !view.boolean("texture-input", false)
-        || !view.boolean("__xr-spatial-ui", false)
-    {
+    if !view.boolean("__xr-spatial-ui", false) {
         return Vec::new();
     }
     let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
@@ -209,12 +199,21 @@ pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<Sce
         return Vec::new();
     };
     let panel_camera = input.panel_camera();
+    let input_enabled = layout.enabled && view.boolean("texture-input", false);
     input_panels(view, layout, &input)
         .iter()
         .filter(|panel| panel.pickable())
-        .map(|panel| SceneQueryPanel {
-            bounds: panel.bounds(&panel_camera),
-            source: panel.controller_source(model),
+        .map(|panel| {
+            let content = crate::scene_texture_input::visual_source(panel.node, panel.layout);
+            SceneQueryPanel {
+                bounds: panel.bounds(&panel_camera),
+                id: panel.source_name.into(),
+                row: model.named_row(panel.name).unwrap_or(-1),
+                source: (input_enabled && content.is_some())
+                    .then(|| panel.controller_source(model))
+                    .flatten(),
+                content,
+            }
         })
         .collect()
 }

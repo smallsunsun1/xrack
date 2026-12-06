@@ -4,6 +4,7 @@ mod composition;
 pub(crate) mod delegate_events;
 pub(crate) mod delegates;
 mod loaded_physics;
+mod motion;
 mod repeat;
 mod subtree_lod;
 
@@ -11,6 +12,8 @@ use super::spatial::{PhysicsDeclarations, SpatialParticleSystem};
 use composition::SceneComposition;
 pub(in crate::scene3d) use loaded_physics::LoadedPhysics;
 use loaded_physics::LoadedPhysicsKey;
+pub(crate) use motion::MotionProperty;
+use motion::SpatialMotion;
 pub use repeat::FragmentPlacementRow;
 pub(super) use repeat::RepeatProjectionCache;
 use std::{
@@ -26,6 +29,7 @@ use rapier3d::prelude::Pose as RigidPose;
 use crate::{
     Color, Instance3D, MeshNode3D, MountedItemId, Node, PhysicsWorld3D, Point2D, Point3D,
     Quaternion3D, RecordList, RecordValue, Value, VecModel, Vector3D,
+    scene::geometry::ModelBoundsTarget,
     scene3d::bounds::Bounds3D,
     scene3d::camera::{
         CameraMatrixCache, CameraNode, LodProjection, SceneCamera, SceneCameraSettings,
@@ -61,6 +65,13 @@ use crate::{
 pub(super) const MAX_NODES: usize = 4096;
 const NODE_REFERENCE_PREFIX: &str = "@xrack-node/";
 
+pub(crate) fn format_node_reference(key: crate::RowKey, namespace: &str) -> String {
+    format!(
+        "{NODE_REFERENCE_PREFIX}{:016x}/{:016x}/{namespace}",
+        key.model, key.row
+    )
+}
+
 fn scene_placement_namespace(key: &str) -> Arc<str> {
     if key.contains(['%', '/']) {
         key.replace('%', "%25").replace('/', "%2F").into()
@@ -69,7 +80,7 @@ fn scene_placement_namespace(key: &str) -> Arc<str> {
     }
 }
 
-fn parse_node_reference(reference: &str) -> Option<(crate::RowKey, &str)> {
+pub(super) fn parse_node_reference(reference: &str) -> Option<(crate::RowKey, &str)> {
     let reference = reference.strip_prefix(NODE_REFERENCE_PREFIX)?;
     let (model, rest) = reference.split_once('/')?;
     let (row, namespace) = rest.split_once('/')?;
@@ -518,6 +529,7 @@ pub struct SceneNode {
     parent: String,
     parent_node: Option<Box<str>>,
     local: SceneTransform,
+    spatial_motion: Option<Box<SpatialMotion>>,
     position: Vector3<f32>,
     pivot: Vector3<f32>,
     rotation: Rotation3<f32>,
@@ -597,6 +609,56 @@ struct BodyAttachment {
     offset: SceneTransform,
 }
 
+/// Resolve geometry with the same precedence for drawing and local bounds.
+pub(super) fn resolve_scene_mesh(
+    geometry: Option<SceneGeometryInput<'_>>,
+    mesh_asset: Option<&crate::MeshAsset3D>,
+    mesh: &str,
+    renderables: bool,
+    imported: impl Fn(&str) -> Option<MeshAsset>,
+) -> Option<(Option<MeshAsset>, GeometryStatus)> {
+    let mut status = GeometryStatus::Empty;
+    let mesh = match geometry {
+        Some(SceneGeometryInput::Disabled) => None,
+        Some(SceneGeometryInput::Authored(mesh)) => {
+            let mesh = mesh?;
+            renderables.then_some(MeshAsset::Static(mesh))
+        }
+        Some(SceneGeometryInput::Outline(outline)) => {
+            status = outline.status;
+            outline.mesh.filter(|_| renderables).map(MeshAsset::Static)
+        }
+        Some(SceneGeometryInput::Parametric(geometry)) if geometry.is_outline() => {
+            if renderables {
+                let outline = geometry.prepare_geometry(None);
+                status = outline.status;
+                outline.mesh.map(MeshAsset::Static)
+            } else {
+                None
+            }
+        }
+        Some(SceneGeometryInput::Parametric(geometry)) if geometry.is_disabled_axis_grid() => None,
+        Some(SceneGeometryInput::Parametric(geometry)) if !geometry.shape.is_empty() => {
+            if renderables {
+                Some(MeshAsset::Static(geometry.mesh()?))
+            } else if geometry.is_valid() {
+                None
+            } else {
+                return None;
+            }
+        }
+        _ if let Some(asset) = mesh_asset.and_then(crate::MeshAsset3D::asset) => {
+            Some(asset.clone())
+        }
+        _ if mesh.is_empty() => None,
+        _ => Some(MeshAsset::resolve(mesh, imported)?),
+    };
+    if mesh.is_some() {
+        status = GeometryStatus::Ready;
+    }
+    Some((mesh, status))
+}
+
 impl SceneNodeDefinition<'_> {
     pub fn prepare(
         self,
@@ -639,53 +701,17 @@ impl SceneNodeDefinition<'_> {
                 Rotation3::identity(),
             )
         };
-        let mut geometry_status = GeometryStatus::Empty;
-        let mesh = if self.instance_of.is_empty() {
-            match self.geometry {
-                Some(SceneGeometryInput::Disabled) => None,
-                Some(SceneGeometryInput::Authored(mesh)) => {
-                    let mesh = mesh?;
-                    renderables.then_some(MeshAsset::Static(mesh))
-                }
-                Some(SceneGeometryInput::Outline(outline)) => {
-                    geometry_status = outline.status;
-                    outline.mesh.filter(|_| renderables).map(MeshAsset::Static)
-                }
-                Some(SceneGeometryInput::Parametric(geometry)) if geometry.is_outline() => {
-                    if renderables {
-                        let outline = geometry.prepare_geometry(None);
-                        geometry_status = outline.status;
-                        outline.mesh.map(MeshAsset::Static)
-                    } else {
-                        None
-                    }
-                }
-                Some(SceneGeometryInput::Parametric(geometry))
-                    if geometry.is_disabled_axis_grid() =>
-                {
-                    None
-                }
-                Some(SceneGeometryInput::Parametric(geometry)) if !geometry.shape.is_empty() => {
-                    if renderables {
-                        Some(MeshAsset::Static(geometry.mesh()?))
-                    } else if geometry.is_valid() {
-                        None
-                    } else {
-                        return None;
-                    }
-                }
-                _ if let Some(asset) = self.mesh_asset.and_then(crate::MeshAsset3D::asset) => {
-                    Some(asset.clone())
-                }
-                _ if self.mesh.is_empty() => None,
-                _ => Some(MeshAsset::resolve(self.mesh, imported)?),
-            }
+        let (mesh, geometry_status) = if self.instance_of.is_empty() {
+            resolve_scene_mesh(
+                self.geometry,
+                self.mesh_asset,
+                self.mesh,
+                renderables,
+                imported,
+            )?
         } else {
-            None
+            (None, GeometryStatus::Empty)
         };
-        if mesh.is_some() {
-            geometry_status = GeometryStatus::Ready;
-        }
         let node_catalog = mesh.as_ref().and_then(MeshAsset::shared_node_catalog);
         let imported_light_overrides = node_catalog.as_ref().and_then(|catalog| {
             catalog.resolve_overrides(
@@ -740,6 +766,7 @@ impl SceneNodeDefinition<'_> {
             inspection_kind: None,
             inspection: None,
             spatial_row_key: None,
+            spatial_motion: None,
             parent: self.parent,
             parent_node: (!self.parent_node.is_empty()).then(|| self.parent_node.into_boxed_str()),
             mesh,
@@ -771,11 +798,7 @@ impl SceneNodeDefinition<'_> {
             imported_camera_overrides,
             morph_weights,
             visible: self.visible,
-            opacity: if self.opacity.is_finite() {
-                self.opacity.clamp(0.0, 1.0) as f32
-            } else {
-                1.0
-            },
+            opacity: local_scene_opacity(self.opacity),
             local,
             position: Vector3::from(narrow(self.position)),
             pivot: Vector3::from(narrow(self.pivot)),
@@ -1388,13 +1411,15 @@ pub(crate) fn rest_mesh_bounds(asset: &MeshAsset) -> crate::Bounds3D {
             let (min, max) = mesh.bounds();
             crate::Bounds3D::from_spatial(Some(Bounds3D { min, max }))
         }
-        MeshAsset::Animated(_) => crate::Bounds3D::from_spatial(
-            rest_mesh_objects(asset)
-                .iter()
-                .map(SceneObject::world_bounds)
-                .filter(|bounds| bounds.is_finite())
-                .reduce(Bounds3D::union),
-        ),
+        MeshAsset::Animated(rig) => *rig.rest_bounds.get_or_init(|| {
+            crate::Bounds3D::from_spatial(
+                rest_mesh_objects(asset)
+                    .iter()
+                    .map(SceneObject::world_bounds)
+                    .filter(|bounds| bounds.is_finite())
+                    .reduce(Bounds3D::union),
+            )
+        }),
     }
 }
 
@@ -2527,6 +2552,7 @@ struct PlacementSource {
     physics: Option<Arc<PhysicsDeclarations>>,
     transform: SceneTransform,
     rotation: Rotation3<f32>,
+    appearance: BranchAppearance,
     authored_keys: Vec<Arc<str>>,
 }
 
@@ -2537,12 +2563,86 @@ impl PlacementSource {
             physics: None,
             transform: SceneTransform::identity(),
             rotation: Rotation3::identity(),
+            appearance: BranchAppearance::default(),
             authored_keys: Vec::new(),
         }
     }
 }
 
-/// Placement applied to the root nodes owned by a Loader3D.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScenePlacement {
+    transform: SceneTransform,
+    rotation: Rotation3<f32>,
+    appearance: BranchAppearance,
+}
+
+impl ScenePlacement {
+    fn new(transform: SceneTransform, rotation: Rotation3<f32>) -> Self {
+        Self {
+            transform,
+            rotation,
+            appearance: BranchAppearance::default(),
+        }
+    }
+
+    fn identity() -> Self {
+        Self::new(SceneTransform::identity(), Rotation3::identity())
+    }
+
+    fn then_child(self, transform: SceneTransform, rotation: Rotation3<f32>) -> Option<Self> {
+        Some(Self {
+            transform: self.transform.child(transform)?,
+            rotation: self.rotation * rotation,
+            ..self
+        })
+    }
+
+    fn at(scene: &SceneModel, frame: &NodeFrame) -> Self {
+        Self {
+            transform: frame.transform(),
+            rotation: scene
+                .node_rotation(frame)
+                .cast::<f32>()
+                .to_rotation_matrix(),
+            appearance: BranchAppearance {
+                opacity: frame.opacity,
+                visible: frame.visible,
+            },
+        }
+    }
+
+    fn between(before: LocatedFrame<'_>, after: LocatedFrame<'_>) -> Option<Self> {
+        let (old_scene, old, _) = before;
+        let (new_scene, new, _) = after;
+        let before = old.transform();
+        let after = new.transform();
+        let old_rotation = old_scene.node_rotation(old);
+        let new_rotation = new_scene.node_rotation(new);
+        if before == after && old_rotation == new_rotation && old.opacity == new.opacity {
+            return None;
+        }
+        Some(Self {
+            transform: if before == after {
+                SceneTransform::identity()
+            } else {
+                after.displacement_from(before)?
+            },
+            rotation: if old_rotation == new_rotation {
+                Rotation3::identity()
+            } else {
+                (new_rotation * old_rotation.inverse())
+                    .cast::<f32>()
+                    .to_rotation_matrix()
+            },
+            appearance: BranchAppearance {
+                opacity: new.opacity.difference_from(old.opacity),
+                visible: true,
+            },
+        })
+    }
+}
+
+/// Transform applied to the root nodes owned by a Loader3D.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneLoaderTransform {
@@ -2563,10 +2663,59 @@ impl Default for SceneLoaderTransform {
     }
 }
 
+/// The parent state of a loaded or repeated scene.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneMountPlacement {
+    pub transform: SceneLoaderTransform,
+    pub opacity: f64,
+    pub visible: bool,
+}
+
+impl Default for SceneMountPlacement {
+    fn default() -> Self {
+        Self::from(SceneLoaderTransform::default())
+    }
+}
+
+impl From<SceneLoaderTransform> for SceneMountPlacement {
+    fn from(transform: SceneLoaderTransform) -> Self {
+        Self {
+            transform,
+            opacity: 1.0,
+            visible: true,
+        }
+    }
+}
+
+impl SceneMountPlacement {
+    fn resolve(self) -> Option<ScenePlacement> {
+        let pose = self.transform;
+        let (transform, rotation) = SceneTransform::local_with_rotation(
+            pose.position.narrow()?,
+            [
+                pose.scale.x as f32,
+                pose.scale.y as f32,
+                pose.scale.z as f32,
+            ],
+            pose.pivot.narrow()?,
+            pose.orientation.rotation_f32(),
+        )?;
+        Some(ScenePlacement {
+            transform,
+            rotation,
+            appearance: BranchAppearance {
+                opacity: WorldOpacity::local(local_scene_opacity(self.opacity)),
+                visible: self.visible,
+            },
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SceneLoaderCache {
     source: Weak<SceneModel>,
-    placement: Option<(SceneLoaderTransform, Arc<SceneModel>)>,
+    placement: Option<(Option<ScenePlacement>, Arc<SceneModel>)>,
     physics_owners: BTreeMap<LoadedPhysicsKey, MountedItemId>,
     meshes: SceneMeshCache,
 }
@@ -2576,8 +2725,9 @@ impl SceneLoaderCache {
         &mut self,
         scene: &Arc<SceneModel>,
         mount: u64,
-        placement: SceneLoaderTransform,
+        placement: SceneMountPlacement,
     ) -> Arc<SceneModel> {
+        let placement = placement.resolve();
         if self.source.as_ptr() == Arc::as_ptr(scene) {
             if let Some((old, projected)) = &self.placement
                 && *old == placement
@@ -2588,27 +2738,17 @@ impl SceneLoaderCache {
             self.source = Arc::downgrade(scene);
             self.meshes = SceneMeshCache::default();
         }
-        let projected = (|| {
-            let (transform, rotation) = SceneTransform::local_with_rotation(
-                placement.position.narrow()?,
-                [
-                    placement.scale.x as f32,
-                    placement.scale.y as f32,
-                    placement.scale.z as f32,
-                ],
-                placement.pivot.narrow()?,
-                placement.orientation.rotation_f32(),
-            )?;
-            let namespace: Arc<str> = format!("loader-{mount:x}").into();
-            scene.place_loaded_scene(
-                (&namespace, &namespace, None),
-                transform,
-                rotation,
-                &mut self.meshes,
-                Some(&mut self.physics_owners),
-            )
-        })()
-        .unwrap_or_default();
+        let projected = placement
+            .and_then(|placement| {
+                let namespace: Arc<str> = format!("loader-{mount:x}").into();
+                scene.place_loaded_scene(
+                    (&namespace, &namespace, None),
+                    placement,
+                    &mut self.meshes,
+                    Some(&mut self.physics_owners),
+                )
+            })
+            .unwrap_or_default();
         if !self.physics_owners.is_empty() {
             let mut active = BTreeSet::new();
             projected.visit_loaded_physics(&mut |loaded| {
@@ -2629,7 +2769,7 @@ struct SceneAttachment {
     row: u32,
     base: Weak<SceneModel>,
     child: Weak<SceneModel>,
-    pose: Option<(SceneTransform, Rotation3<f32>)>,
+    pose: Option<ScenePlacement>,
     placed: Option<Arc<SceneModel>>,
     combined: Option<Arc<SceneModel>>,
     meshes: SceneMeshCache,
@@ -2707,13 +2847,7 @@ impl SceneAttachmentCache {
                 physics_owners: BTreeMap::new(),
             });
         let source_changed = entry.child.as_ptr() != Arc::as_ptr(child);
-        let pose = (
-            frame.transform(),
-            scene
-                .node_rotation(frame)
-                .cast::<f32>()
-                .to_rotation_matrix(),
-        );
+        let pose = ScenePlacement::at(scene, frame);
         if source_changed || entry.pose != Some(pose) {
             if source_changed {
                 entry.child = Arc::downgrade(child);
@@ -2723,8 +2857,7 @@ impl SceneAttachmentCache {
             let namespace = scene_placement_namespace(&entry.key);
             entry.placed = child.place_loaded_scene(
                 (&namespace, &namespace, authored.then_some(&namespace)),
-                pose.0,
-                pose.1,
+                pose,
                 &mut entry.meshes,
                 Some(&mut entry.physics_owners),
             );
@@ -2783,6 +2916,7 @@ pub struct SceneModel {
     imported_lights: Option<Arc<[SceneLight]>>,
     frames: HashMap<String, NodeFrame>,
     spatial_panels: Box<[(u32, MountedItemId)]>,
+    model_bounds_targets: Option<Arc<[(ModelBoundsTarget, crate::Bounds3D)]>>,
     lod_groups: Vec<LodGroup>,
     subtree_lods: Option<Box<SubtreeLods>>,
     lod_selection: SceneLodSelection,
@@ -2840,7 +2974,10 @@ impl PartialEq for SceneModel {
             && self.node_namespace == other.node_namespace
             && self.fragment == other.fragment
             && self.placement_source == other.placement_source
+            && (self.placement_source.is_none() || self.row_keys == other.row_keys)
+            && self.placement_source == other.placement_source
             && self.loaded_physics == other.loaded_physics
+            && self.model_bounds_targets == other.model_bounds_targets
             && self.spatial_particles == other.spatial_particles
             && self.spatial_lights == other.spatial_lights
             && self.spatial_reflections == other.spatial_reflections
@@ -2952,6 +3089,7 @@ pub(crate) struct NodeFrame {
     quaternion_rotation: bool,
     translation_editable: bool,
     visible: bool,
+    opacity: WorldOpacity,
     geometry_status: GeometryStatus,
     inspection_parent: Option<u32>,
     inspection_kind: &'static str,
@@ -3061,11 +3199,32 @@ impl NodeFrame {
 
 impl Default for SceneModel {
     fn default() -> Self {
-        prepare_nodes(Vec::new(), 0, true, &mut SceneMeshCache::default())
+        prepare_nodes(
+            Vec::new(),
+            0,
+            true,
+            &mut SceneMeshCache::default(),
+            BranchAppearance::default(),
+        )
     }
 }
 
 impl SceneModel {
+    pub(crate) fn model_bounds_targets(&self) -> &[(ModelBoundsTarget, crate::Bounds3D)] {
+        self.model_bounds_targets.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn set_model_bounds_targets(
+        model: &mut Arc<Self>,
+        bounds: BTreeMap<ModelBoundsTarget, crate::Bounds3D>,
+    ) {
+        if !bounds.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.model_bounds_targets = Some(bounds.into_iter().collect());
+        }
+    }
+
     pub(super) fn mounted_spatial_panels(&self) -> &[(u32, MountedItemId)] {
         if self.composition().is_some() || !self.node_namespace.is_empty() {
             &self.spatial_panels
@@ -3504,9 +3663,13 @@ impl SceneModel {
             }
             let mut updated = PlacementSource::authored(nodes.clone().into());
             updated.authored_keys.clone_from(&source.authored_keys);
+            updated.appearance = source.appearance;
             Box::new(updated)
         });
-        let mut model = prepare_nodes(nodes, self.source_rows, true, &mut cache.meshes);
+        let appearance = placement_source
+            .as_ref()
+            .map_or_else(BranchAppearance::default, |source| source.appearance);
+        let mut model = prepare_nodes(nodes, self.source_rows, true, &mut cache.meshes, appearance);
         model.placement_source = placement_source;
         model.spatial_particles.clone_from(&self.spatial_particles);
         model.spatial_lights.clone_from(&self.spatial_lights);
@@ -3514,6 +3677,9 @@ impl SceneModel {
             .spatial_reflections
             .clone_from(&self.spatial_reflections);
         model.spatial_fog.clone_from(&self.spatial_fog);
+        model
+            .model_bounds_targets
+            .clone_from(&self.model_bounds_targets);
         model.spatial_sections.clone_from(&self.spatial_sections);
         model.row_keys = self.row_keys.clone();
         model.node_namespace = self.node_namespace.clone();
@@ -4155,8 +4321,7 @@ impl SceneModel {
             self.place_fragment(
                 key,
                 true,
-                transform,
-                rotation,
+                ScenePlacement::new(transform, rotation),
                 &mut SceneMeshCache::default(),
             )
         })();
@@ -4166,16 +4331,14 @@ impl SceneModel {
     fn place_loaded_scene(
         self: &Arc<Self>,
         (part_path, namespace, authored_key): (&str, &Arc<str>, Option<&Arc<str>>),
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
         owners: Option<&mut BTreeMap<LoadedPhysicsKey, MountedItemId>>,
     ) -> Option<Arc<Self>> {
         if let Some(composition) = self.composition() {
             return composition.place_loaded_parts(
                 (part_path, namespace, authored_key),
-                transform,
-                rotation,
+                placement,
                 cache,
                 owners,
             );
@@ -4205,13 +4368,14 @@ impl SceneModel {
             self.place_authored(
                 source,
                 (&placed_namespace, Some(namespace)),
-                transform,
-                rotation,
+                placement,
                 cache,
                 owner,
             )
         } else {
-            (transform == SceneTransform::identity()).then(|| self.clone())
+            (placement.transform == SceneTransform::identity()
+                && placement.appearance == BranchAppearance::default())
+            .then(|| self.clone())
         }
     }
 
@@ -4219,19 +4383,17 @@ impl SceneModel {
     // Its namespace and registered physics owners still describe the same mount.
     fn relocate_attachment(
         &self,
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
         if let Some(composition) = self.composition() {
-            return composition.relocate_attachments(transform, rotation, cache);
+            return composition.relocate_attachments(placement, cache);
         }
         let source = self.placement_source.as_deref()?.clone();
         let mut placed = self.place_authored(
             source,
             (&self.node_namespace, None),
-            transform,
-            rotation,
+            placement,
             cache,
             self.loaded_physics.as_ref().map(|physics| physics.owner),
         )?;
@@ -4255,11 +4417,7 @@ impl SceneModel {
             && let Some(mounted) = fragment.place_fragment(
                 key,
                 true,
-                frame.transform(),
-                scene
-                    .node_rotation(frame)
-                    .cast::<f32>()
-                    .to_rotation_matrix(),
+                ScenePlacement::at(scene, frame),
                 &mut SceneMeshCache::default(),
             )
         {
@@ -4301,7 +4459,12 @@ impl SceneModel {
                     24,
                     Rotation3::identity(),
                 );
-                self.place_fragment(key, true, transform, rotation, &mut cache)
+                self.place_fragment(
+                    key,
+                    true,
+                    ScenePlacement::new(transform, rotation),
+                    &mut cache,
+                )
             })
             .take(limit);
         Self::from_parts(models)
@@ -4311,8 +4474,7 @@ impl SceneModel {
         &self,
         key: &str,
         authored: bool,
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
         if key.is_empty() || key.len() > 256 {
@@ -4321,7 +4483,7 @@ impl SceneModel {
         // A slash separates an outer placement key from a prior instance's
         // namespace. Escape public keys so literal slashes do not alias either.
         let namespace = scene_placement_namespace(key);
-        self.place_fragment_in(&namespace, authored, transform, rotation, cache)
+        self.place_fragment_in(&namespace, authored, placement, cache)
     }
 
     fn authored_placement(&self) -> Option<PlacementSource> {
@@ -4343,26 +4505,18 @@ impl SceneModel {
         &self,
         namespace: &Arc<str>,
         authored: bool,
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
         if let Some(composition) = self.composition() {
-            return composition.place_fragments(namespace, authored, transform, rotation, cache);
+            return composition.place_fragments(namespace, authored, placement, cache);
         }
         let mut source = self.authored_placement()?;
         if authored {
             source.authored_keys.push(namespace.clone());
         }
         let key = self.nested_namespace(namespace);
-        self.place_authored(
-            source,
-            (&key, Some(namespace)),
-            transform,
-            rotation,
-            cache,
-            None,
-        )
+        self.place_authored(source, (&key, Some(namespace)), placement, cache, None)
     }
 
     fn nested_namespace(&self, namespace: &Arc<str>) -> Arc<str> {
@@ -4377,15 +4531,15 @@ impl SceneModel {
         &self,
         mut source: PlacementSource,
         (namespace, probe_namespace): (&Arc<str>, Option<&Arc<str>>),
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
         owner: Option<MountedItemId>,
     ) -> Option<Arc<Self>> {
-        let transform = transform.child(source.transform)?;
-        let rotation = rotation * source.rotation;
+        let transform = placement.transform.child(source.transform)?;
+        let rotation = placement.rotation * source.rotation;
         source.transform = transform;
         source.rotation = rotation;
+        source.appearance = placement.appearance.combine(source.appearance);
         let mut nodes = source.nodes.to_vec();
         let loaded_physics = if let Some((definitions, owner)) = source.physics.as_ref().zip(owner)
         {
@@ -4397,10 +4551,14 @@ impl SceneModel {
         } else {
             None
         };
-        for node in nodes
-            .iter_mut()
-            .filter(|node| node.world_locked || node.transform_parent().is_empty())
-        {
+        for node in &mut nodes {
+            if let Some(aim) = &mut node.aim {
+                // Aim targets use authoring-scene coordinates even for nested nodes.
+                aim.place(transform);
+            }
+            if !node.world_locked && !node.transform_parent().is_empty() {
+                continue;
+            }
             let Some(local) = transform.child(node.local) else {
                 node.visible = false;
                 continue;
@@ -4415,9 +4573,9 @@ impl SceneModel {
         cache.poses.clear();
         cache.socket_poses.clear();
         let mut result = if nodes.iter().any(|node| node.physics.is_some()) {
-            prepare_scene_with_physics(nodes, self.source_rows, true, cache)
+            prepare_scene_with_physics(nodes, self.source_rows, true, cache, source.appearance)
         } else {
-            prepare_nodes(nodes, self.source_rows, true, cache)
+            prepare_nodes(nodes, self.source_rows, true, cache, source.appearance)
         };
         result.placement_source = Some(Box::new(source));
         result.loaded_physics = loaded_physics;
@@ -4425,6 +4583,9 @@ impl SceneModel {
         result.spatial_lights.clone_from(&self.spatial_lights);
         result.spatial_fog.clone_from(&self.spatial_fog);
         result.spatial_sections.clone_from(&self.spatial_sections);
+        result
+            .model_bounds_targets
+            .clone_from(&self.model_bounds_targets);
         result.row_keys = self.row_keys.clone();
         result.node_namespace = namespace.clone();
         result.spatial_reflections = self.spatial_reflections.as_ref().map(|probes| {
@@ -4446,10 +4607,7 @@ impl SceneModel {
         };
         self.node_key(row)
             .map_or_else(String::new, |(key, namespace)| {
-                format!(
-                    "{NODE_REFERENCE_PREFIX}{:016x}/{:016x}/{namespace}",
-                    key.model, key.row
-                )
+                format_node_reference(key, namespace)
             })
     }
 
@@ -4593,6 +4751,15 @@ impl SceneModel {
     /// World origin and two axes of a declarative 2D item.
     #[doc(hidden)]
     pub fn spatial_plane(&self, name: &str, units_per_pixel: f32) -> Option<[[f32; 3]; 3]> {
+        self.spatial_plane_with_opacity(name, units_per_pixel)
+            .map(|(axes, _)| axes)
+    }
+
+    pub(super) fn spatial_plane_with_opacity(
+        &self,
+        name: &str,
+        units_per_pixel: f32,
+    ) -> Option<([[f32; 3]; 3], f32)> {
         let (_, frame, _) = self.find_frame(name)?;
         if !frame.visible || !units_per_pixel.is_finite() || units_per_pixel <= 0.0 {
             return None;
@@ -4600,11 +4767,14 @@ impl SceneModel {
         let scale_axis = |axis: [f32; 3], scale: f32| -> [f32; 3] {
             (frame.linear * Vector3::from(axis) * scale).into()
         };
-        Some([
-            frame.origin.into(),
-            scale_axis([1.0, 0.0, 0.0], units_per_pixel),
-            scale_axis([0.0, 1.0, 0.0], -units_per_pixel),
-        ])
+        Some((
+            [
+                frame.origin.into(),
+                scale_axis([1.0, 0.0, 0.0], units_per_pixel),
+                scale_axis([0.0, 1.0, 0.0], -units_per_pixel),
+            ],
+            frame.opacity.level(),
+        ))
     }
 
     /// Convert a point between authored nodes. An empty endpoint means world space.
@@ -4704,6 +4874,20 @@ impl SceneModel {
             Quaternion3D::from_unit(model.node_rotation(frame)),
             frame.linear.cast(),
         ))
+    }
+
+    pub(super) fn spatial_camera_at_row(
+        &self,
+        row: u32,
+        name: &str,
+        viewport: [f64; 2],
+    ) -> Option<SceneCamera> {
+        let (model, frame) = self.frame_at_named_row(row, name)?;
+        let camera = model.cameras.get(name)?;
+        if !frame.visible || camera.row != frame.row || camera.imported_node.is_some() {
+            return None;
+        }
+        SceneCamera::from_node(&camera.pose, viewport)
     }
 
     pub(super) fn frame_at_named_row(&self, row: u32, name: &str) -> Option<(&Self, &NodeFrame)> {
@@ -5015,6 +5199,89 @@ fn finite_coordinates(value: Vector3<f64>) -> Option<[f64; 3]> {
     point.into_iter().all(f64::is_finite).then_some(point)
 }
 
+fn local_scene_opacity(value: f64) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    }
+}
+
+/// Opacity of a branch or the difference between two sampled parent branches.
+/// Track zeros separately so a nested attachment can recover when its parent
+/// animates away from zero. Summing logs keeps long chains reversible.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct WorldOpacity {
+    log_product: f64,
+    zero_count: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BranchAppearance {
+    opacity: WorldOpacity,
+    visible: bool,
+}
+
+impl Default for BranchAppearance {
+    fn default() -> Self {
+        Self {
+            opacity: WorldOpacity::default(),
+            visible: true,
+        }
+    }
+}
+
+impl BranchAppearance {
+    fn combine(self, child: Self) -> Self {
+        Self {
+            opacity: self.opacity.combine(child.opacity),
+            visible: self.visible && child.visible,
+        }
+    }
+}
+
+impl WorldOpacity {
+    fn local(opacity: f32) -> Self {
+        if opacity == 0.0 {
+            Self {
+                zero_count: 1,
+                ..Self::default()
+            }
+        } else if opacity == 1.0 {
+            Self::default()
+        } else {
+            Self {
+                log_product: f64::from(opacity).ln(),
+                ..Self::default()
+            }
+        }
+    }
+
+    fn combine(self, child: Self) -> Self {
+        Self {
+            log_product: self.log_product + child.log_product,
+            zero_count: self.zero_count + child.zero_count,
+        }
+    }
+
+    fn difference_from(self, previous: Self) -> Self {
+        Self {
+            log_product: self.log_product - previous.log_product,
+            zero_count: self.zero_count - previous.zero_count,
+        }
+    }
+
+    fn level(self) -> f32 {
+        if self.zero_count > 0 {
+            0.0
+        } else if self.log_product >= 0.0 {
+            1.0
+        } else {
+            self.log_product.exp() as f32
+        }
+    }
+}
+
 impl Deref for SceneModel {
     type Target = [SceneObject];
 
@@ -5028,16 +5295,16 @@ struct WorldPose {
     transform: SceneTransform,
     rotation: Option<UnitQuaternion<f32>>,
     visible: bool,
-    opacity: f32,
+    opacity: WorldOpacity,
     aimed: bool,
 }
 
 impl WorldPose {
-    fn root(node: &SceneNode, track_cameras: bool) -> Self {
+    fn root(node: &SceneNode, track_cameras: bool, inherited: BranchAppearance) -> Self {
         Self {
             transform: node.local,
-            visible: node.visible,
-            opacity: node.opacity,
+            visible: inherited.visible && node.visible,
+            opacity: inherited.opacity.combine(WorldOpacity::local(node.opacity)),
             aimed: false,
             rotation: track_cameras.then(|| UnitQuaternion::from_rotation_matrix(&node.rotation)),
         }
@@ -5045,10 +5312,11 @@ impl WorldPose {
 
     fn child(self, node: &SceneNode, camera_ancestor: bool) -> Option<Self> {
         if node.world_locked {
-            let mut pose = Self::root(node, camera_ancestor);
-            pose.visible &= self.visible;
-            pose.opacity *= self.opacity;
-            return Some(pose);
+            let inherited = BranchAppearance {
+                opacity: self.opacity,
+                visible: self.visible,
+            };
+            return Some(Self::root(node, camera_ancestor, inherited));
         }
         let transform = self.transform.child(node.local)?;
         let rotation = self
@@ -5059,7 +5327,7 @@ impl WorldPose {
             transform,
             rotation,
             visible: self.visible && node.visible,
-            opacity: self.opacity * node.opacity,
+            opacity: self.opacity.combine(WorldOpacity::local(node.opacity)),
             aimed: false,
         })
     }
@@ -5340,6 +5608,7 @@ fn world_poses(
     sockets: &HashMap<usize, Option<SceneSocket>>,
     track_rotation: bool,
     renderables: bool,
+    appearance: BranchAppearance,
 ) -> Vec<Pose> {
     let rotation_nodes = if track_rotation {
         rotation_ancestry(nodes, parents, renderables)
@@ -5363,7 +5632,7 @@ fn world_poses(
             let node = &nodes[current];
             match parents[current] {
                 Parent::Root => {
-                    let root = WorldPose::root(node, tracks_rotation(current));
+                    let root = WorldPose::root(node, tracks_rotation(current), appearance);
                     poses[current] = Pose::Ready(root);
                     break Some(root);
                 }
@@ -5474,8 +5743,13 @@ pub(crate) fn prepare_model<T: Clone>(
         let mut meshes = SceneMeshCache::default();
         let placement_source = (preparation == ScenePreparation::Mountable)
             .then(|| Box::new(PlacementSource::authored(nodes.clone().into())));
-        let mut scene =
-            prepare_scene_with_physics(nodes, source_rows as u32, renderables, &mut meshes);
+        let mut scene = prepare_scene_with_physics(
+            nodes,
+            source_rows as u32,
+            renderables,
+            &mut meshes,
+            BranchAppearance::default(),
+        );
         scene.placement_source = placement_source;
         scene
     };
@@ -5500,7 +5774,13 @@ pub(super) fn prepare_spatial_nodes(
     let keys = nodes.iter().map(|node| node.spatial_row_key).collect();
     let mut source = PlacementSource::authored(nodes.clone().into());
     source.physics = declarations;
-    let mut scene = prepare_scene_with_physics(nodes, count, true, &mut SceneMeshCache::default());
+    let mut scene = prepare_scene_with_physics(
+        nodes,
+        count,
+        true,
+        &mut SceneMeshCache::default(),
+        BranchAppearance::default(),
+    );
     scene.placement_source = Some(Box::new(source));
     scene.row_keys = keys;
     Arc::new(scene)
@@ -5511,6 +5791,7 @@ fn prepare_scene_with_physics(
     source_rows: u32,
     renderables: bool,
     cache: &mut SceneMeshCache,
+    appearance: BranchAppearance,
 ) -> SceneModel {
     let bindings: Vec<_> = nodes
         .iter()
@@ -5518,7 +5799,7 @@ fn prepare_scene_with_physics(
         .filter_map(|(index, node)| node.physics.as_ref().map(|_| index))
         .collect();
     let original = (!bindings.is_empty()).then(|| nodes.clone());
-    let mut scene = prepare_nodes(nodes, source_rows, renderables, cache);
+    let mut scene = prepare_nodes(nodes, source_rows, renderables, cache, appearance);
     if let Some(nodes) = original {
         scene.physics = Some(Box::new(PhysicsScene {
             nodes,
@@ -5537,6 +5818,7 @@ fn prepare_nodes(
     source_rows: u32,
     renderables: bool,
     cache: &mut SceneMeshCache,
+    appearance: BranchAppearance,
 ) -> SceneModel {
     let mut alternatives: HashMap<String, Vec<LodLevel>> = HashMap::new();
     let mut has_authored_skin = false;
@@ -5604,7 +5886,7 @@ fn prepare_nodes(
         let mut objects = Vec::new();
         if renderables {
             for mut node in nodes.into_iter().filter(|node| node.visible) {
-                let world = WorldPose::root(&node, track_imported);
+                let world = WorldPose::root(&node, track_imported, appearance);
                 collision_rows.extend(node.collision_row(
                     MeshMount::at(world.transform),
                     cache,
@@ -5630,6 +5912,7 @@ fn prepare_nodes(
             imported_lights: imported_lights.map(Arc::from),
             frames: HashMap::new(),
             spatial_panels: Box::default(),
+            model_bounds_targets: None,
             lod_groups: Vec::new(),
             subtree_lods: None,
             lod_selection: SceneLodSelection::Primary,
@@ -5680,7 +5963,14 @@ fn prepare_nodes(
     let (subtrees, mut poses) = if needs_tree {
         (
             light_subtrees(&parents),
-            world_poses(&nodes, &parents, &sockets, track_rotation, renderables),
+            world_poses(
+                &nodes,
+                &parents,
+                &sockets,
+                track_rotation,
+                renderables,
+                appearance,
+            ),
         )
     } else {
         // Each root occupies a single slot in row order. Named roots still
@@ -5691,6 +5981,7 @@ fn prepare_nodes(
                 Pose::Ready(WorldPose::root(
                     node,
                     track_rotation && needs_scene_rotation(node, renderables),
+                    appearance,
                 ))
             })
             .collect();
@@ -5767,7 +6058,7 @@ fn prepare_nodes(
                 rank: subtree(index)[0],
                 transform: world.transform,
                 color: node.color,
-                opacity: world.opacity,
+                opacity: world.opacity.level(),
                 layers: node.layers,
                 material: node.appearance.clone(),
             })
@@ -5785,6 +6076,7 @@ fn prepare_nodes(
             NodeFrame {
                 row: node.row,
                 origin: world.transform.origin,
+                opacity: world.opacity,
                 geometry_status: node.geometry_status,
                 inspection_parent: match parents.get(index).copied() {
                     Some(Parent::Node(parent)) => nodes.get(parent).map(|node| node.row),
@@ -5945,7 +6237,7 @@ fn prepare_nodes(
                 && world.visible
             {
                 node.lighting_index = subtree(index)[0];
-                node.opacity = world.opacity;
+                node.opacity = world.opacity.level();
                 if let Some(blend) = node
                     .model_blend
                     .as_mut()
@@ -6128,6 +6420,7 @@ fn prepare_nodes(
         imported_lights: imported_lights.map(Arc::from),
         frames,
         spatial_panels,
+        model_bounds_targets: None,
         lod_selection: SceneLodSelection::for_groups(&lod_groups, subtree_lods.is_some()),
         lod_groups,
         subtree_lods,
@@ -6243,6 +6536,7 @@ scene_node_fields! {
     CameraFar => "camera-far",
     CameraFov => "camera-fov",
     CameraFovAxis => "camera-fov-axis",
+    CameraFrustumCulling => "camera-frustum-culling",
     CameraHeight => "camera-height",
     CameraKind => "camera-kind",
     CameraLeft => "camera-left",
@@ -6660,9 +6954,16 @@ pub(super) fn prepare_record_scene(
                         })
                     })
                     .map(|settings| {
-                        settings.with_reverse_depth(
-                            field(SceneNodeField::CameraReverseDepth) == Some(&Value::Bool(true)),
-                        )
+                        let culling = match field(SceneNodeField::CameraFrustumCulling) {
+                            Some(Value::Bool(enabled)) => Some(*enabled),
+                            _ => None,
+                        };
+                        settings
+                            .with_reverse_depth(
+                                field(SceneNodeField::CameraReverseDepth)
+                                    == Some(&Value::Bool(true)),
+                            )
+                            .with_frustum_culling(culling)
                     }),
                 color: *color,
                 depth_bias: number(SceneNodeField::DepthBias).unwrap_or_default(),

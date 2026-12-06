@@ -28,6 +28,7 @@ pub struct SpatialPanelPlane {
     anchor: [f32; 2],
     billboard: Billboard,
     section_rank: u16,
+    opacity: f32,
 }
 
 impl SpatialPanelPlane {
@@ -47,7 +48,10 @@ impl SpatialPanelPlane {
         } else {
             units_per_pixel
         };
-        let axes = model.spatial_plane(name, fallback_scale)?;
+        let (axes, opacity) = model.spatial_plane_with_opacity(name, fallback_scale)?;
+        if opacity == 0.0 {
+            return None;
+        }
         let anchor = match node.properties.get("panel-origin") {
             Some(Value::Point2D(point)) => [point.x.0 as f32, point.y.0 as f32],
             _ => [0.0; 2],
@@ -62,11 +66,16 @@ impl SpatialPanelPlane {
             anchor,
             billboard,
             section_rank: model.section_rank_for_node(name),
+            opacity,
         })
     }
 
     pub fn section_rank(self) -> u16 {
         self.section_rank
+    }
+
+    pub fn opacity(self) -> f32 {
+        self.opacity
     }
 
     /// Resolve top-left, right and down in world space, per logical pixel.
@@ -134,6 +143,7 @@ mod tests {
             anchor: [40.0, 19.0],
             billboard: Billboard::ScreenAligned,
             section_rank: 0,
+            opacity: 1.0,
         };
         let camera = SceneCamera::new(65.0, 35.0, 8.0, [300.0, 160.0]).ok_or("camera")?;
         let [corner, x, y] = plane.for_camera(&camera, [80.0, 38.0]).map(Vector3::from);
@@ -169,6 +179,7 @@ mod tests {
                 anchor: [40.0, 18.0],
                 billboard: Billboard::ScreenPixelsClamped,
                 section_rank: 0,
+                opacity: 1.0,
             })
         };
         let pixel = |world: Vector3<f32>| {
@@ -219,6 +230,7 @@ mod tests {
                 anchor: [20.0, 10.0],
                 billboard,
                 section_rank: 0,
+                opacity: 1.0,
             };
             for eye in [[1.0, 3.0, 4.0], [0.0, 3.0, 0.0], [0.0; 3]] {
                 let first = panel.for_camera(

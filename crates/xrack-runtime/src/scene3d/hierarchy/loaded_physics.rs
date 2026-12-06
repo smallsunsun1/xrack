@@ -3,7 +3,7 @@ use std::sync::Arc;
 use nalgebra::{Rotation3, UnitQuaternion};
 use rapier3d::prelude::{Pose, Rotation, Vector};
 
-use crate::{MountedItemId, PhysicsWorld3D, RowKey};
+use crate::{MountedItemId, RowKey};
 
 use super::{BodyAttachment, SceneModel, SceneTransform};
 use crate::scene3d::spatial::{PhysicsDeclarations, scoped_id};
@@ -58,9 +58,12 @@ impl LoadedPhysics {
         link.id = scoped_id(self.owner, name);
     }
 
-    pub(in crate::scene3d) fn reconcile(&self, world: &PhysicsWorld3D) -> bool {
-        self.declarations
-            .reconcile(world, self.owner, Some(self.placement))
+    pub(in crate::scene3d) fn declarations(&self) -> &PhysicsDeclarations {
+        &self.declarations
+    }
+
+    pub(in crate::scene3d) fn placement(&self) -> Pose {
+        self.placement
     }
 }
 

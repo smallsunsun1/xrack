@@ -1,5 +1,7 @@
 //! Capsule character movement against the physics world's actual colliders.
 
+use std::rc::{Rc, Weak};
+
 use rapier3d::{
     control::{
         CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -15,12 +17,49 @@ use rapier3d::{
 };
 
 use super::authored_controls::CharacterInput;
-use super::{PhysicsContact3D, PhysicsWorld3D, Simulation, contacts::as_vector, vector};
+use super::{
+    PhysicsContact3D, PhysicsWorld3D, Simulation, WorldState, contacts::as_vector,
+    transitions::Transition, vector,
+};
 use crate::{Point3D, Vector3D};
 
 const SIDE: i64 = 1;
 const UP: i64 = 2;
 const DOWN: i64 = 4;
+
+#[derive(Clone)]
+pub(crate) struct CharacterBodyObservation {
+    world: Weak<WorldState>,
+    body: i64,
+}
+
+impl PartialEq for CharacterBodyObservation {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body && self.world.ptr_eq(&other.world)
+    }
+}
+
+impl CharacterBodyObservation {
+    fn world(&self) -> PhysicsWorld3D {
+        PhysicsWorld3D(self.world.upgrade())
+    }
+
+    pub(crate) fn handle(&self) -> i64 {
+        self.world().read_character(self.body, |_| self.body)
+    }
+
+    pub(crate) fn collisions(&self) -> i64 {
+        self.world().character_collisions(self.body)
+    }
+
+    pub(crate) fn grounded(&self) -> bool {
+        self.world().character_grounded(self.body)
+    }
+
+    pub(crate) fn support(&self) -> i64 {
+        self.world().character_support(self.body)
+    }
+}
 
 pub(super) struct Character {
     controller: KinematicCharacterController,
@@ -179,6 +218,22 @@ impl PhysicsWorld3D {
         self.read_character(body, |character| character.support)
     }
 
+    pub(in crate::scene3d) fn observe_character(
+        &self,
+        id: &str,
+    ) -> Option<CharacterBodyObservation> {
+        let world = self.0.as_ref()?;
+        let simulation = world.state.try_borrow().ok()?;
+        let body = simulation.authored_body_handle(id)?;
+        simulation
+            .characters
+            .contains_key(&body)
+            .then(|| CharacterBodyObservation {
+                world: Rc::downgrade(world),
+                body,
+            })
+    }
+
     /// Enable shape-hit snapshots for a character. Reporting is disabled initially.
     pub fn set_character_hit_reports(&self, body: i64, enabled: bool) -> bool {
         self.update(|simulation| {
@@ -250,7 +305,7 @@ impl Simulation {
             let Some(&body) = self.bodies.get(id) else {
                 continue;
             };
-            let Some(rigid) = world.bodies.get(body) else {
+            let Some(rigid) = world.bodies.get(body).filter(|rigid| rigid.is_enabled()) else {
                 continue;
             };
             let Some(collider) = rigid
@@ -284,8 +339,16 @@ impl Simulation {
                     filter,
                 )
             };
+            let report_start = character.reports.len();
             let next = character.move_step(&mut query, &*shape, pose, dt);
             self.character_hits_changed |= !character.reports.is_empty();
+            if character.reports.len() > report_start
+                && self.transitions.listens_for(*id, Transition::ShapeHit)
+            {
+                for &hit in &character.reports[report_start..] {
+                    self.transitions.report_shape_hit(*id, hit);
+                }
+            }
             if let Some(rigid) = world.bodies.get_mut(body) {
                 rigid.set_next_kinematic_position(next);
             }

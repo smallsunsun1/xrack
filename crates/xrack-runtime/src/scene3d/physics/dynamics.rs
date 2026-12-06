@@ -5,6 +5,17 @@ use rapier3d::prelude::{LockedAxes, RigidBody, Vector};
 use super::{PhysicsWorld3D, Simulation, scene_pose, vector};
 use crate::{Point3D, Vector3D};
 
+const LINEAR_AXES: [LockedAxes; 3] = [
+    LockedAxes::TRANSLATION_LOCKED_X,
+    LockedAxes::TRANSLATION_LOCKED_Y,
+    LockedAxes::TRANSLATION_LOCKED_Z,
+];
+const ANGULAR_AXES: [LockedAxes; 3] = [
+    LockedAxes::ROTATION_LOCKED_X,
+    LockedAxes::ROTATION_LOCKED_Y,
+    LockedAxes::ROTATION_LOCKED_Z,
+];
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Load {
     force: Vector,
@@ -142,7 +153,12 @@ impl PhysicsWorld3D {
         let Some(velocity) = to_vector(velocity) else {
             return false;
         };
-        self.update_dynamic(body, |body| body.set_linvel(velocity, true))
+        self.update_dynamic(body, |body| {
+            body.set_linvel(
+                unlocked_velocity(velocity, body.locked_axes(), LINEAR_AXES),
+                true,
+            );
+        })
     }
 
     /// Set the world XYZ angular velocity in radians per second.
@@ -150,7 +166,12 @@ impl PhysicsWorld3D {
         let Some(velocity) = to_vector(velocity) else {
             return false;
         };
-        self.update_dynamic(body, |body| body.set_angvel(velocity, true))
+        self.update_dynamic(body, |body| {
+            body.set_angvel(
+                unlocked_velocity(velocity, body.locked_axes(), ANGULAR_AXES),
+                true,
+            );
+        })
     }
 
     pub fn angular_velocity(&self, body: i64) -> Vector3D {
@@ -196,24 +217,10 @@ impl PhysicsWorld3D {
 
     /// Lock translation and rotation about world axes. Each mask uses X=1, Y=2, Z=4.
     pub fn set_axis_locks(&self, body: i64, linear: i64, angular: i64) -> bool {
-        if !(0..=7).contains(&linear) || !(0..=7).contains(&angular) {
+        let Some(locks) = axis_locks(linear, angular) else {
             return false;
-        }
-        let mut locks = LockedAxes::empty();
-        for (index, axis) in [
-            LockedAxes::TRANSLATION_LOCKED_X,
-            LockedAxes::TRANSLATION_LOCKED_Y,
-            LockedAxes::TRANSLATION_LOCKED_Z,
-            LockedAxes::ROTATION_LOCKED_X,
-            LockedAxes::ROTATION_LOCKED_Y,
-            LockedAxes::ROTATION_LOCKED_Z,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            locks.set(axis, (linear | (angular << 3)) & (1 << index) != 0);
-        }
-        self.update_dynamic(body, |body| body.set_locked_axes(locks, true))
+        };
+        self.update_dynamic(body, |body| install_axis_locks(body, locks))
     }
 
     pub fn is_sleeping(&self, body: i64) -> bool {
@@ -252,6 +259,43 @@ impl PhysicsWorld3D {
             Some(())
         };
         queue().is_some()
+    }
+}
+
+pub(super) fn axis_locks(linear: i64, angular: i64) -> Option<LockedAxes> {
+    if !(0..=7).contains(&linear) || !(0..=7).contains(&angular) {
+        return None;
+    }
+    let mut locks = LockedAxes::empty();
+    for (index, axis) in LINEAR_AXES.into_iter().chain(ANGULAR_AXES).enumerate() {
+        locks.set(axis, (linear | (angular << 3)) & (1 << index) != 0);
+    }
+    Some(locks)
+}
+
+fn unlocked_velocity(mut velocity: Vector, locks: LockedAxes, axes: [LockedAxes; 3]) -> Vector {
+    for (index, axis) in axes.into_iter().enumerate() {
+        if locks.contains(axis) {
+            velocity[index] = 0.0;
+        }
+    }
+    velocity
+}
+
+pub(super) fn install_axis_locks(body: &mut RigidBody, locks: LockedAxes) {
+    let previously_locked_rotation = body.locked_axes().intersects(LockedAxes::ROTATION_LOCKED);
+    body.set_locked_axes(locks, true);
+    // Rapier's gyroscopic pass can restore velocity on locked rotation axes.
+    if locks.intersects(LockedAxes::ROTATION_LOCKED) {
+        body.enable_gyroscopic_forces(false);
+    } else if previously_locked_rotation {
+        body.enable_gyroscopic_forces(true);
+    }
+    if body.is_dynamic() {
+        // Rapier applies the new effective mass to future forces. Remove motion
+        // already present on the locked axes, keeping the free components.
+        body.set_linvel(unlocked_velocity(body.linvel(), locks, LINEAR_AXES), true);
+        body.set_angvel(unlocked_velocity(body.angvel(), locks, ANGULAR_AXES), true);
     }
 }
 

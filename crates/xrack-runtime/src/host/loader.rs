@@ -492,6 +492,15 @@ impl LoaderMount {
         scene: std::sync::Arc<crate::scene3d::SceneModel>,
         placement: crate::scene3d::SceneLoaderTransform,
     ) -> std::sync::Arc<crate::scene3d::SceneModel> {
+        self.place_scene_with_appearance(scene, placement.into())
+    }
+
+    #[doc(hidden)]
+    pub fn place_scene_with_appearance(
+        &self,
+        scene: std::sync::Arc<crate::scene3d::SceneModel>,
+        placement: crate::scene3d::SceneMountPlacement,
+    ) -> std::sync::Arc<crate::scene3d::SceneModel> {
         self.state
             .scene
             .borrow_mut()

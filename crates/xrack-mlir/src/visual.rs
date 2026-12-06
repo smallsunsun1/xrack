@@ -196,9 +196,15 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::Decal3D
                     && name == "material"
                     && matches!(actual, Type::Record(_))
-                || kind == ItemKind::Camera3D
-                    && name == "camera-projection"
-                    && matches!(actual, Type::Record(_))
+                || matches!(
+                    (kind, name),
+                    (ItemKind::Camera3D, "camera-projection")
+                        | (ItemKind::RigidBody3D, "inertia-matrix")
+                        | (
+                            ItemKind::RigidBody3D | ItemKind::CharacterController3D,
+                            "physics-material"
+                        )
+                ) && matches!(actual, Type::Record(_))
                 || kind == ItemKind::Model3D
                     && matches!(
                         name,

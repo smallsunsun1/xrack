@@ -398,11 +398,11 @@ pub struct RowLifetime(pub(crate) Option<Weak<()>>);
 
 impl RowLifetime {
     pub(crate) fn is_live(&self, key: RowKey, model: &impl ListModel, model_id: u64) -> bool {
-        key.model == model_id
-            && match &self.0 {
-                Some(lifetime) => lifetime.strong_count() != 0,
-                None => model.index_of_key(key).is_some(),
-            }
+        match &self.0 {
+            Some(lifetime) => key.model == model_id && lifetime.strong_count() != 0,
+            // A projected snapshot can use its source model's row keys.
+            None => model.index_of_key(key).is_some(),
+        }
     }
 }
 

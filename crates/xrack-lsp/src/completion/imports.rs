@@ -4945,6 +4945,7 @@ pub(super) fn scene_string_options(
             xrack_parser::builtins::SCENE_MESH_TOPOLOGIES
         }
         "body-kind" => xrack_parser::builtins::SCENE_PHYSICS_BODY_KINDS,
+        "mass-mode" => xrack_parser::builtins::SCENE_PHYSICS_MASS_MODES,
         "joint-kind" => xrack_parser::builtins::SCENE_PHYSICS_JOINT_KINDS,
         "camera-kind" => xrack_parser::builtins::SCENE_CAMERA_KINDS,
         "camera-fov-axis" => xrack_parser::builtins::SCENE_CAMERA_FOV_AXES,
@@ -5126,6 +5127,17 @@ pub(super) fn scene_string_options(
         )
     {
         true
+    } else if field.text == "mass-mode" {
+        matches!(
+            role,
+            Role::Element {
+                kind: "RigidBody3D",
+                ..
+            } | Role::Component {
+                base: "RigidBody3D",
+                ..
+            }
+        )
     } else if matches!(
         field.text,
         "camera-kind" | "camera-fov-axis" | "camera-clip-space"

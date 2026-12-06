@@ -3,11 +3,14 @@
 use nalgebra::{Matrix3, SymmetricEigen};
 use rapier3d::{
     math::Matrix,
-    prelude::{ColliderHandle, MassProperties, Pose, RigidBodyHandle, Rotation, Vector},
+    prelude::{
+        ColliderBuilder, ColliderHandle, ColliderMassProps, MassProperties, Pose, RigidBodyHandle,
+        Rotation, Vector,
+    },
 };
 
 use super::{PhysicsWorld3D, Simulation, contacts::as_vector, scene_pose, vector};
-use crate::{Point3D, Vector3D};
+use crate::{Point3D, Quaternion3D, Vector3D};
 
 enum UniformMass {
     Mass(f32),
@@ -18,6 +21,112 @@ struct MassChange {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     properties: MassProperties,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::scene3d) enum AuthoredMass {
+    Invalid,
+    Mass(f64),
+    DefaultDensity,
+    Density(f64),
+    Tensor {
+        mass: f64,
+        center: Point3D,
+        inertia: Vector3D,
+        orientation: Quaternion3D,
+    },
+    Matrix {
+        mass: f64,
+        center: Point3D,
+        columns: [Vector3D; 3],
+    },
+}
+
+enum PreparedMassMode {
+    Uniform(UniformMass),
+    Explicit(MassProperties),
+}
+
+pub(super) struct AuthoredMassChange {
+    change: MassChange,
+    follows_default: bool,
+}
+
+impl AuthoredMass {
+    fn prepare(&self, default_density: f32) -> Option<PreparedMassMode> {
+        Some(match *self {
+            Self::Invalid => return None,
+            Self::Mass(mass) => PreparedMassMode::Uniform(UniformMass::Mass(positive(mass)?)),
+            Self::DefaultDensity => {
+                PreparedMassMode::Uniform(UniformMass::Density(default_density))
+            }
+            Self::Density(density) => {
+                PreparedMassMode::Uniform(UniformMass::Density(positive(density)?))
+            }
+            Self::Tensor {
+                mass,
+                center,
+                inertia,
+                orientation,
+            } => {
+                let center = vector([center.x, center.y, center.z])?;
+                let [x, y, z, w] = orientation.components().map(|component| component as f32);
+                let pose = Pose::from_parts(center, Rotation::from_xyzw(x, y, z, w).normalize());
+                PreparedMassMode::Explicit(explicit_properties(mass, pose, inertia)?)
+            }
+            Self::Matrix {
+                mass,
+                center,
+                columns,
+            } => {
+                let center = vector([center.x, center.y, center.z])?;
+                let (moments, frame) = diagonalize(columns)?;
+                PreparedMassMode::Explicit(explicit_properties(
+                    mass,
+                    Pose::from_parts(center, frame),
+                    moments,
+                )?)
+            }
+        })
+    }
+
+    /// Prepare a new body's colliders before committing the scene update.
+    pub(super) fn configure_colliders(
+        &self,
+        default_density: f32,
+        colliders: &mut [ColliderBuilder],
+    ) -> Option<bool> {
+        if let (Self::Mass(mass), [collider]) = (self, &mut *colliders) {
+            // Preserve the original construction path for a uniform total mass.
+            collider.mass_properties = ColliderMassProps::Mass(positive(*mass)?);
+            return Some(false);
+        }
+        let properties = match self.prepare(default_density)? {
+            PreparedMassMode::Uniform(source) => uniform_properties(
+                source,
+                colliders
+                    .iter()
+                    .filter(|collider| !collider.is_sensor)
+                    .map(|collider| {
+                        collider
+                            .shape
+                            .mass_properties(1.0)
+                            .transform_by(&collider.position)
+                    }),
+            )?,
+            PreparedMassMode::Explicit(properties) => properties,
+        };
+        let (first, others) = colliders.split_first_mut()?;
+        let properties = properties.transform_by(&first.position.inverse());
+        if !valid_properties(&properties) {
+            return None;
+        }
+        first.mass_properties = properties.into();
+        for collider in others {
+            collider.mass_properties = ColliderMassProps::Density(0.0);
+        }
+        Some(matches!(self, Self::DefaultDensity))
+    }
 }
 
 impl PhysicsWorld3D {
@@ -188,6 +297,37 @@ impl PhysicsWorld3D {
 }
 
 impl Simulation {
+    pub(super) fn prepare_authored_mass(
+        &self,
+        body: i64,
+        source: &AuthoredMass,
+    ) -> Option<AuthoredMassChange> {
+        let change = match source.prepare(self.default_density)? {
+            PreparedMassMode::Uniform(source) => self.uniform_mass_properties(body, source)?,
+            PreparedMassMode::Explicit(properties) => {
+                self.prepare_mass_change(self.mass_handle(body)?, properties)?
+            }
+        };
+        Some(AuthoredMassChange {
+            change,
+            follows_default: matches!(source, AuthoredMass::DefaultDensity),
+        })
+    }
+
+    pub(super) fn install_authored_mass(
+        &mut self,
+        body: i64,
+        pending: AuthoredMassChange,
+    ) -> Option<()> {
+        self.install_mass_properties(pending.change)?;
+        if pending.follows_default {
+            self.default_density_bodies.insert(body);
+        } else {
+            self.default_density_bodies.remove(&body);
+        }
+        Some(())
+    }
+
     pub(super) fn mass_handle(&self, body: i64) -> Option<RigidBodyHandle> {
         let handle = *self.bodies.get(&body)?;
         let rigid = self.world.bodies.get(handle)?;
@@ -201,9 +341,9 @@ impl Simulation {
     fn uniform_mass_properties(&self, body: i64, source: UniformMass) -> Option<MassChange> {
         let handle = self.mass_handle(body)?;
         let rigid = self.world.bodies.get(handle)?;
-        let mut parts = rigid.colliders().iter().filter_map(|handle| {
+        let parts = rigid.colliders().iter().filter_map(|handle| {
             let collider = self.world.colliders.get(*handle)?;
-            if !collider.is_enabled() || collider.is_sensor() {
+            if (rigid.is_enabled() && !collider.is_enabled()) || collider.is_sensor() {
                 return None;
             }
             let local_pose = collider.position_wrt_parent()?;
@@ -214,23 +354,7 @@ impl Simulation {
                     .transform_by(local_pose),
             )
         });
-        let first = parts.next()?;
-        let mut properties = parts.next().map_or(first, |second| {
-            std::iter::once(first)
-                .chain(std::iter::once(second))
-                .chain(parts)
-                .sum()
-        });
-        let mass = match source {
-            UniformMass::Mass(mass) => mass,
-            UniformMass::Density(density) => {
-                positive(f64::from(density) * f64::from(properties.mass()))?
-            }
-        };
-        properties.set_mass(mass, true);
-        if properties.principal_inertia().min_element() <= 0.0 {
-            return None;
-        }
+        let properties = uniform_properties(source, parts)?;
         self.prepare_mass_change(handle, properties)
     }
 
@@ -242,7 +366,7 @@ impl Simulation {
         let rigid = self.world.bodies.get(body)?;
         let (collider, local_pose) = rigid.colliders().iter().find_map(|&handle| {
             let collider = self.world.colliders.get(handle)?;
-            if collider.is_enabled() && !collider.is_sensor() {
+            if (!rigid.is_enabled() || collider.is_enabled()) && !collider.is_sensor() {
                 Some((handle, *collider.position_wrt_parent()?))
             } else {
                 None
@@ -258,12 +382,16 @@ impl Simulation {
 
     fn install_mass_properties(&mut self, change: MassChange) -> Option<()> {
         let rigid = self.world.bodies.get_mut(change.body)?;
+        let collider = self.world.colliders.get_mut(change.collider)?;
+        if !rigid.is_enabled() {
+            let center = change
+                .properties
+                .transform_by(collider.position_wrt_parent()?);
+            rigid.set_additional_mass_properties(center, false);
+        }
         // Store the aggregate once on an attached shape. The geometry still
         // participates in collisions, and the solver still uses its real local pose.
-        self.world
-            .colliders
-            .get_mut(change.collider)?
-            .set_mass_properties(change.properties);
+        collider.set_mass_properties(change.properties);
         for &handle in rigid.colliders() {
             if handle != change.collider
                 && let Some(collider) = self.world.colliders.get_mut(handle)
@@ -276,6 +404,27 @@ impl Simulation {
         self.mass_changed = true;
         Some(())
     }
+}
+
+fn uniform_properties(
+    source: UniformMass,
+    mut parts: impl Iterator<Item = MassProperties>,
+) -> Option<MassProperties> {
+    let first = parts.next()?;
+    let mut properties = parts.next().map_or(first, |second| {
+        std::iter::once(first)
+            .chain(std::iter::once(second))
+            .chain(parts)
+            .sum()
+    });
+    let mass = match source {
+        UniformMass::Mass(mass) => mass,
+        UniformMass::Density(density) => {
+            positive(f64::from(density) * f64::from(properties.mass()))?
+        }
+    };
+    properties.set_mass(mass, true);
+    (properties.principal_inertia().min_element() > 0.0).then_some(properties)
 }
 
 fn point(v: Vector) -> Point3D {

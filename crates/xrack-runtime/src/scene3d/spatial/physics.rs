@@ -7,13 +7,17 @@ use std::{
 use nalgebra::{Quaternion, UnitQuaternion};
 use rapier3d::prelude::Pose;
 
-use crate::{ItemKind, MountedItemId, Node, Point3D, SceneFeature, Value, Vector3D};
+use crate::{
+    ItemKind, MountedItemId, Node, Point3D, Quaternion3D, SceneFeature, Value, Vector3D,
+    scene::geometry::CharacterStateTarget,
+};
 
 use super::super::{
-    MeshAsset, SceneModel,
+    CharacterBodyObservation, MeshAsset, SceneModel,
     physics::{
-        BodyControl, CharacterControl, PhysicsBodyBindings, PhysicsBodySpec, PhysicsJointSpec,
-        PhysicsShapeSpec, PhysicsWorld3D, SpatialPhysicsLease, TransitionListener,
+        AuthoredMass, BodyControl, BodySettings, CharacterControl, DynamicControl, KinematicTarget,
+        PhysicsBodyBindings, PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec, PhysicsWorld3D,
+        SpatialPhysicsLease, TransitionListener,
     },
 };
 
@@ -30,7 +34,9 @@ pub(crate) struct PhysicsDeclarations {
     source_item: Option<MountedItemId>,
     bodies: Vec<PhysicsBodySpec>,
     controls: BTreeMap<String, BodyControl>,
+    settings: BTreeMap<String, BodySettings>,
     listeners: BTreeMap<String, TransitionListener>,
+    character_targets: Vec<(String, CharacterStateTarget)>,
     joints: Vec<PhysicsJointSpec>,
     meshes: BTreeMap<String, MeshAsset>,
 }
@@ -58,9 +64,7 @@ fn vector(node: &Node, field: &str, default: Vector3D) -> Vector3D {
 }
 
 fn orientation(node: &Node, property: &str) -> Option<Vector3D> {
-    let Some(Value::Quaternion3D(value)) = node.properties.get(property) else {
-        return None;
-    };
+    let value = quaternion(node, property)?;
     let [x, y, z, w] = value.components();
     let rotation = UnitQuaternion::from_quaternion(Quaternion::new(w, x, y, z));
     let (pitch, yaw, roll) = rotation.euler_angles();
@@ -69,6 +73,35 @@ fn orientation(node: &Node, property: &str) -> Option<Vector3D> {
         pitch.to_degrees(),
         roll.to_degrees(),
     ))
+}
+
+fn quaternion(node: &Node, property: &str) -> Option<Quaternion3D> {
+    match node.properties.get(property) {
+        Some(Value::Quaternion3D(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+fn kinematic_target(node: &Node) -> Option<KinematicTarget> {
+    let target_position = match node.properties.get("target-position") {
+        Some(Value::Point3D(target)) => Some(*target),
+        _ => None,
+    };
+    let target_orientation = quaternion(node, "target-orientation");
+    let pivot = match node.properties.get("target-pivot") {
+        Some(Value::Vector3D(pivot)) => Some(*pivot),
+        _ => None,
+    };
+    if target_position.is_none() && target_orientation.is_none() && pivot.is_none() {
+        return None;
+    }
+    Some(KinematicTarget {
+        position: target_position.unwrap_or_else(|| position(node, "position")),
+        orientation: target_orientation
+            .or_else(|| quaternion(node, "orientation"))
+            .unwrap_or(Quaternion3D::IDENTITY),
+        pivot: pivot.unwrap_or_default(),
+    })
 }
 
 fn character_control(node: &Node) -> CharacterControl {
@@ -89,6 +122,101 @@ fn character_control(node: &Node) -> CharacterControl {
     }
 }
 
+fn body_settings(node: &Node, kind: &str) -> BodySettings {
+    let filter = match (node.int("filter-group"), node.int("filter-ignore-groups")) {
+        (None, None) => None,
+        (group, ignored) => Some((group.unwrap_or(0), ignored.unwrap_or(0))),
+    };
+    let legacy_friction = node.number("friction").unwrap_or(0.5);
+    let legacy_restitution = node.number("restitution").unwrap_or(0.0);
+    let material = match node.properties.get("physics-material") {
+        _ if kind == "trigger" => None,
+        Some(Value::Record(record)) => {
+            let number = |field, fallback| match record.field(field) {
+                Some(Value::Float(value)) => *value,
+                _ => fallback,
+            };
+            Some([
+                number("static-friction", legacy_friction),
+                number("dynamic-friction", legacy_friction),
+                number("restitution", legacy_restitution),
+            ])
+        }
+        _ if kind != "character" => Some([legacy_friction, legacy_friction, legacy_restitution]),
+        _ => None,
+    };
+    let simulation_enabled = match node.properties.get("simulation-enabled") {
+        Some(Value::Bool(enabled)) => Some(*enabled),
+        _ => None,
+    };
+    let report_flags = |send, receive, default_send| {
+        if kind == "trigger" {
+            return None;
+        }
+        let flag = |name| match node.properties.get(name) {
+            Some(Value::Bool(value)) => Some(*value),
+            _ => None,
+        };
+        match (flag(send), flag(receive)) {
+            (None, None) => None,
+            (send, receive) => Some((send.unwrap_or(default_send), receive.unwrap_or(false))),
+        }
+    };
+    BodySettings {
+        material,
+        filter,
+        simulation_enabled,
+        contact_reports: report_flags("send-contact-reports", "receive-contact-reports", false),
+        trigger_reports: report_flags("send-trigger-reports", "receive-trigger-reports", true),
+    }
+}
+
+fn authored_mass(node: &Node) -> AuthoredMass {
+    let mass = node.number("mass").unwrap_or(1.0);
+    let center = position(node, "center-of-mass-position");
+    match node.text("mass-mode").unwrap_or("mass") {
+        "mass" => AuthoredMass::Mass(mass),
+        "default-density" => AuthoredMass::DefaultDensity,
+        "density" => AuthoredMass::Density(node.number("density").unwrap_or(1.0)),
+        "inertia-tensor" => AuthoredMass::Tensor {
+            mass,
+            center,
+            inertia: vector(node, "inertia-tensor", Vector3D::new(1.0, 1.0, 1.0)),
+            orientation: match node.properties.get("center-of-mass-orientation") {
+                Some(Value::Quaternion3D(orientation)) => *orientation,
+                _ => Quaternion3D::IDENTITY,
+            },
+        },
+        "inertia-matrix" => {
+            let columns = match node.properties.get("inertia-matrix") {
+                None => [
+                    Vector3D::new(1.0, 0.0, 0.0),
+                    Vector3D::new(0.0, 1.0, 0.0),
+                    Vector3D::new(0.0, 0.0, 1.0),
+                ],
+                Some(Value::Record(matrix)) => {
+                    let [
+                        Some(Value::Vector3D(x)),
+                        Some(Value::Vector3D(y)),
+                        Some(Value::Vector3D(z)),
+                    ] = ["column-x", "column-y", "column-z"].map(|name| matrix.field(name))
+                    else {
+                        return AuthoredMass::Invalid;
+                    };
+                    [*x, *y, *z]
+                }
+                _ => return AuthoredMass::Invalid,
+            };
+            AuthoredMass::Matrix {
+                mass,
+                center,
+                columns,
+            }
+        }
+        _ => AuthoredMass::Invalid,
+    }
+}
+
 impl PhysicsDeclarations {
     pub(super) fn collect(
         view: &Node,
@@ -97,7 +225,9 @@ impl PhysicsDeclarations {
         let mut meshes = BTreeMap::new();
         let mut bodies = Vec::new();
         let mut controls = BTreeMap::new();
+        let mut settings = BTreeMap::new();
         let mut listeners = BTreeMap::new();
+        let mut character_targets = Vec::new();
         let mut names = BTreeSet::new();
         for body in view.children.iter().filter(|node| {
             matches!(
@@ -135,6 +265,9 @@ impl PhysicsDeclarations {
                 continue;
             }
             let kind = if character {
+                character_targets.extend(body.geometry_targets().filter_map(|target| {
+                    Some((name.to_owned(), target.resolve()?.character_state_target()?))
+                }));
                 controls.insert(
                     name.to_owned(),
                     BodyControl::Character(character_control(body)),
@@ -145,27 +278,39 @@ impl PhysicsDeclarations {
             } else {
                 body.text("body-kind").unwrap_or("dynamic")
             };
+            let config = body_settings(body, kind);
+            if config != BodySettings::default() {
+                settings.insert(name.to_owned(), config);
+            }
             names.insert(name);
             if let Some(listener) = body.physics_transition_listener() {
                 listeners.insert(name.to_owned(), listener);
             }
             let initial = position(body, "position");
             let rotation = orientation(body, "orientation").unwrap_or_default();
-            if kind == "kinematic" {
-                let target = match body.properties.get("target-position") {
-                    Some(Value::Point3D(target)) => Some(*target),
-                    _ => None,
+            if kind == "dynamic" {
+                let input = DynamicControl {
+                    mass: Some(authored_mass(body)),
+                    kinematic: match body.properties.get("is-kinematic") {
+                        Some(Value::Bool(value)) => Some(*value),
+                        _ => None,
+                    },
+                    target: kinematic_target(body),
+                    gravity_enabled: match body.properties.get("gravity-enabled") {
+                        Some(Value::Bool(enabled)) => Some(*enabled),
+                        _ => None,
+                    },
+                    gravity_scale: body.number("gravity-scale"),
+                    linear_damping: body.number("linear-damping"),
+                    angular_damping: body.number("angular-damping"),
+                    linear_axis_lock: body.int("linear-axis-lock"),
+                    angular_axis_lock: body.int("angular-axis-lock"),
                 };
-                let target_rotation = orientation(body, "target-orientation");
-                if target.is_some() || target_rotation.is_some() {
-                    controls.insert(
-                        name.to_owned(),
-                        BodyControl::Kinematic {
-                            position: target.unwrap_or(initial),
-                            orientation: target_rotation.unwrap_or(rotation),
-                        },
-                    );
-                }
+                controls.insert(name.to_owned(), BodyControl::Dynamic(input));
+            } else if kind == "kinematic"
+                && let Some(target) = kinematic_target(body)
+            {
+                controls.insert(name.to_owned(), BodyControl::Kinematic(target));
             }
             bodies.push(PhysicsBodySpec {
                 id: name.to_owned(),
@@ -173,9 +318,10 @@ impl PhysicsDeclarations {
                 position: initial,
                 rotation,
                 shapes,
-                mass: body.number("mass").unwrap_or(1.0),
-                friction: body.number("friction").unwrap_or(0.5),
-                restitution: body.number("restitution").unwrap_or(0.0),
+                // Mass changes have a separate update plan for a retained body.
+                mass: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
             });
         }
         if bodies.is_empty() {
@@ -211,7 +357,9 @@ impl PhysicsDeclarations {
             source_item: view.mounted_item().map(crate::MountedItem::id),
             bodies,
             controls,
+            settings,
             listeners,
+            character_targets,
             joints,
             meshes,
         }))
@@ -230,10 +378,17 @@ impl PhysicsDeclarations {
             .into_iter()
             .map(|(id, control)| (scoped_id(owner, &id), control))
             .collect();
+        scoped.settings = std::mem::take(&mut scoped.settings)
+            .into_iter()
+            .map(|(id, settings)| (scoped_id(owner, &id), settings))
+            .collect();
         scoped.listeners = std::mem::take(&mut scoped.listeners)
             .into_iter()
             .map(|(id, listener)| (scoped_id(owner, &id), listener))
             .collect();
+        for (id, _) in &mut scoped.character_targets {
+            *id = scoped_id(owner, id);
+        }
         for joint in &mut scoped.joints {
             joint.id = scoped_id(owner, &joint.id);
             joint.first = scoped_id(owner, &joint.first);
@@ -261,12 +416,37 @@ impl PhysicsDeclarations {
                 &self.joints,
                 Some(PhysicsBodyBindings {
                     controls: &self.controls,
+                    settings: &self.settings,
                     listeners: &self.listeners,
                 }),
                 placement,
                 |key| self.meshes.get(key).cloned(),
             )
             .is_some()
+    }
+
+    pub(in crate::scene3d) fn character_bindings(
+        &self,
+        world: &PhysicsWorld3D,
+        bindings: &mut CharacterBindings,
+    ) {
+        for (id, &target) in self
+            .character_targets
+            .iter()
+            .map(|(id, target)| (id, target))
+        {
+            if let Some(body) = world.observe_character(id) {
+                bindings
+                    .entry(target)
+                    .and_modify(|current| {
+                        if current.as_ref() != Some(&body) {
+                            // A single authored instance may be placed in two physics scopes.
+                            *current = None;
+                        }
+                    })
+                    .or_insert(Some(body));
+            }
+        }
     }
 }
 
@@ -293,7 +473,11 @@ pub struct SpatialPhysicsFrame {
     input: Weak<Node>,
     output: Option<Rc<Node>>,
     scopes: Vec<Rc<SpatialPhysicsLease>>,
+    character_targets: BTreeSet<CharacterStateTarget>,
 }
+
+pub(in crate::scene3d) type CharacterBindings =
+    BTreeMap<CharacterStateTarget, Option<CharacterBodyObservation>>;
 
 impl SpatialPhysicsFrame {
     #[doc(hidden)]
@@ -303,9 +487,22 @@ impl SpatialPhysicsFrame {
         }
         self.input = Rc::downgrade(&input);
         let mut scopes = Vec::new();
-        reconcile(&input, &mut scopes);
+        let mut bindings = CharacterBindings::new();
+        reconcile(&input, &mut scopes, &mut bindings);
         // Releasing a lease removes only that scope, including joints.
         self.scopes = scopes;
+        let targets = bindings.keys().copied().collect();
+        for removed in self.character_targets.difference(&targets) {
+            if let Some(handle) = removed.resolve() {
+                handle.publish_character_body(None);
+            }
+        }
+        self.character_targets = targets;
+        for (target, body) in bindings {
+            if let Some(handle) = target.resolve() {
+                handle.publish_character_body(body);
+            }
+        }
         let (mut prepared, mut changed) = project(&input);
         let mut worlds = Vec::new();
         for lease in &self.scopes {
@@ -324,36 +521,47 @@ impl SpatialPhysicsFrame {
     }
 }
 
-fn reconcile(node: &Node, scopes: &mut Vec<Rc<SpatialPhysicsLease>>) {
+fn reconcile(
+    node: &Node,
+    scopes: &mut Vec<Rc<SpatialPhysicsLease>>,
+    bindings: &mut CharacterBindings,
+) {
     if !node.contains_scene_feature(SceneFeature::SpatialPhysics) {
         return;
     }
-    let mut commit = |world: &PhysicsWorld3D, owner, apply: &mut dyn FnMut() -> bool| {
+    let mut commit = |world: &PhysicsWorld3D,
+                      owner,
+                      declarations: &PhysicsDeclarations,
+                      placement| {
         if scopes.iter().any(|scope| scope.matches(world, owner)) {
             return;
         }
         if let Some(scope) = world.spatial_lease(owner) {
             scopes.push(scope);
-            if !apply() {
+            if !declarations.reconcile(world, owner, placement) {
                 tracing::warn!(target: "xrack.scene3d", view = ?node.element_id(), "could not synchronize declarative physics");
             }
+            declarations.character_bindings(world, bindings);
         }
     };
     if let Some(plan) = &node.spatial_physics {
-        commit(&plan.world, plan.owner, &mut || {
-            plan.declarations.reconcile(&plan.world, plan.owner, None)
-        });
+        commit(&plan.world, plan.owner, &plan.declarations, None);
     }
     if let (Some(model), Some(Value::PhysicsWorld3D(world))) = (
         &node.mounted_physics_source,
         node.properties.get("physics-world"),
     ) {
         model.visit_loaded_physics(&mut |loaded| {
-            commit(world, loaded.owner, &mut || loaded.reconcile(world));
+            commit(
+                world,
+                loaded.owner,
+                loaded.declarations(),
+                Some(loaded.placement()),
+            );
         });
     }
     for child in &node.children {
-        reconcile(child, scopes);
+        reconcile(child, scopes, bindings);
     }
 }
 

@@ -4231,7 +4231,7 @@ impl SceneRenderer {
         let culled = geometry
             .as_ref()
             .zip(instances.as_ref())
-            .filter(|_| node.properties.get("frustum-culling") != Some(&Value::Bool(false)))
+            .filter(|_| culling_camera.frustum_culling(node))
             .map(|(model, set)| {
                 scene
                     .instances

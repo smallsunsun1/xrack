@@ -546,10 +546,15 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         return builtins::spatial_property(kind, name);
     }
     if kind == ItemKind::Repeater3D {
-        return (name == builtins::SCENE_REPEATER_MODEL_ACCESS).then_some(Type::String);
+        return (name == builtins::SCENE_REPEATER_MODEL_ACCESS)
+            .then_some(Type::String)
+            .or_else(|| builtins::scene_mount_property(name));
     }
     if name == "preload-model" && item_is_window(kind) {
         return Some(Type::SceneModel3D);
+    }
+    if name == "preload-meshes" && (item_is_window(kind) || kind == ItemKind::SceneView3D) {
+        return Some(Type::StringList);
     }
     if name == "preload-textures" && (item_is_window(kind) || kind == ItemKind::SceneView3D) {
         return Some(Type::RecordList("PreloadTexture3D".into()));
@@ -578,7 +583,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             "source" | "source-url" | "status" => Some(Type::String),
             _ if kind == ItemKind::Loader => item_builtin_property(ItemKind::VerticalLayout, name),
             "progress" => Some(Type::Float),
-            _ => builtins::loader3d_transform_property(name),
+            _ => builtins::scene_mount_property(name),
         };
     }
     if kind == ItemKind::ProgressIndicator && item_range_position_property(kind, name) {
@@ -808,7 +813,8 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         return builtins::MESH_LOADER_INPUTS
             .iter()
             .find(|(field, _)| *field == name)
-            .map(|(_, ty)| ty.clone());
+            .map(|(_, ty)| ty.clone())
+            .or_else(|| builtins::scene_mount_property(name));
     }
     if kind == ItemKind::SoundEffect {
         return match name {
@@ -2319,9 +2325,7 @@ fn geometry_property_for(kind: &str, name: &str) -> Option<Type> {
 }
 
 fn spatial_pose_property_for(kind: ItemKind, name: &str) -> Option<Type> {
-    builtins::scene_node_pose_owner(kind)
-        .then(|| builtins::scene_node_pose_property(name))
-        .flatten()
+    builtins::scene_node_pose_property_for(kind, name)
 }
 
 fn item_geometry_property_for(kind: ItemKind, name: &str) -> Option<Type> {
@@ -3228,6 +3232,12 @@ pub fn item_event_parameters<'a>(
     let key_handler =
         matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
     Ok(match kind {
+        kind if event == "body-contact" && builtins::spatial_physics_event(kind, event) => {
+            &[Type::Int, Type::PhysicsContact3DList]
+        }
+        ItemKind::CharacterController3D if event == "shape-hit" => {
+            &[Type::Int, Type::Point3D, Type::Vector3D, Type::Vector3D]
+        }
         kind if builtins::spatial_physics_event(kind, event) => &[Type::Int],
         ItemKind::Rectangle if event == "canvas-frame-result" => &[
             Type::Int,
@@ -5784,15 +5794,16 @@ impl<'a> Scope<'a> {
             }
             self.checked_type(&p.ty, p.span)?;
             self.record_type_reference(&p.ty, p.type_span);
-            let loader3d_property = kind == "Loader3D"
-                && (p.name == "progress"
-                    || builtins::loader3d_transform_property(&p.name).is_some());
+            let scene_mount_property = matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D")
+                && builtins::scene_mount_property(&p.name).is_some();
+            let loader3d_progress = kind == "Loader3D" && p.name == "progress";
             let repeater_mode =
                 kind == "Repeater3D" && p.name == builtins::SCENE_REPEATER_MODEL_ACCESS;
             if !names.insert(rust_name(&p.name))
                 || !loader_member
                     && !repeater_mode
-                    && !loader3d_property
+                    && !scene_mount_property
+                    && !loader3d_progress
                     && builtin_property(kind, &p.name).is_some()
             {
                 return fail(
@@ -6649,10 +6660,27 @@ impl<'a> Scope<'a> {
         let (owner, property) = reference.split_once('.')?;
         let owner = self.receiver(current, owner).unwrap_or(owner);
         let ty = builtins::mesh_loader_output_type(&self.owners.get(owner)?.kind, property)?;
+        let inputs = if matches!(property, "scene-model" | "world-bounds") {
+            builtins::SCENE_MOUNT_PROPERTIES
+                .iter()
+                .map(|(name, ty)| {
+                    ir::Expr::read(
+                        ir::PropertyRef {
+                            owner: owner.into(),
+                            name: (*name).into(),
+                        },
+                        ty.clone(),
+                        span,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(ir::Expr {
             owner: Some(owner.into()),
             value: property.into(),
-            ..ir::Expr::operation("mesh_loader_read", ty, vec![], span)
+            ..ir::Expr::operation("mesh_loader_read", ty, inputs, span)
         })
     }
 
@@ -7036,7 +7064,7 @@ impl<'a> Scope<'a> {
         }))
     }
 
-    fn has_spatial_pose(&self, initial_kind: &str) -> bool {
+    fn spatial_base(&self, initial_kind: &str) -> Option<ItemKind> {
         let mut kind = initial_kind;
         while let Some(base) = self
             .definitions
@@ -7044,12 +7072,16 @@ impl<'a> Scope<'a> {
         {
             kind = base.base.as_str();
         }
-        ItemKind::from_name(kind).is_some_and(builtins::scene_node_pose_owner)
+        ItemKind::from_name(kind)
+    }
+
+    fn has_spatial_pose(&self, kind: &str) -> bool {
+        self.spatial_base(kind)
+            .is_some_and(builtins::scene_node_pose_owner)
     }
 
     fn inherited_spatial_pose_property(&self, kind: &str, name: &str) -> Option<Type> {
-        let ty = builtins::scene_node_pose_property(name)?;
-        self.has_spatial_pose(kind).then_some(ty)
+        spatial_pose_property_for(self.spatial_base(kind)?, name)
     }
 
     fn geometry_read(
@@ -7598,6 +7630,7 @@ impl<'a> Scope<'a> {
         let Some(method) = builtins::SCENE_NODE_POSE_METHODS
             .iter()
             .find(|method| method.signature.name == name)
+            .or_else(|| builtins::camera_viewport_method(name))
         else {
             return Ok(None);
         };
@@ -7609,6 +7642,11 @@ impl<'a> Scope<'a> {
         };
         if target.callbacks.contains_key(name) || !self.has_spatial_pose(&target.kind) {
             return Ok(None);
+        }
+        if builtins::camera_viewport_method(name).is_some()
+            && self.spatial_base(&target.kind) != Some(ItemKind::Camera3D)
+        {
+            return fail(call.span, format!("{name} requires a Camera3D"));
         }
         self.require_static_viewport(owner, call.span)?;
         if !(1..=2).contains(&call.arguments.len()) {
@@ -10246,6 +10284,9 @@ fn element<'a>(
         }
         if matches!(kind, "SoundEffect" | "MeshLoader3D")
             && !matches!(m, Member::Binding(b) if !b.two_way)
+            && !(kind == "MeshLoader3D"
+                && matches!(m, Member::Property(property)
+                    if builtins::scene_mount_property(&property.name).is_some()))
         {
             return fail(
                 m.span(),
@@ -11098,6 +11139,45 @@ fn element<'a>(
                         span: b.span,
                     }));
                     continue;
+                }
+                if let Some((required, optional)) = match (kind, b.name.as_str()) {
+                    ("RigidBody3D", "inertia-matrix") => {
+                        Some((builtins::PHYSICS_INERTIA_MATRIX_FIELDS, &[][..]))
+                    }
+                    ("RigidBody3D" | "CharacterController3D", "physics-material") => {
+                        Some((&[][..], builtins::PHYSICS_MATERIAL_FIELDS))
+                    }
+                    _ => None,
+                } {
+                    let value = expression(&b.value, scope, owner)?;
+                    let subject = format!("{kind} {}", b.name);
+                    let Type::Record(record) = &value.ty else {
+                        return fail(value.span, format!("{subject} requires a record"));
+                    };
+                    validate_scene_record_fields(
+                        record, value.span, scope, &subject, required, optional,
+                    )?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "RigidBody3D"
+                    && b.name == "mass-mode"
+                    && let ExprKind::Literal {
+                        value,
+                        ty: Type::String,
+                    } = &b.value.kind
+                    && serde_json::from_str::<String>(value).is_ok_and(|mode| {
+                        !builtins::SCENE_PHYSICS_MASS_MODES
+                            .iter()
+                            .any(|(name, _)| *name == mode)
+                    })
+                {
+                    return fail(b.value.span, "unknown RigidBody3D mass-mode");
                 }
                 if kind == "SceneView3D" && b.name == "environment-settings" {
                     let value = expression(&b.value, scope, owner)?;
@@ -12357,6 +12437,10 @@ pub fn item_state_property(kind: ItemKind, property: &str) -> Option<Type> {
     }
     let visual = layout_item_property(property).is_some()
         || box_shadow_type(property).is_some()
+        || kind.is_spatial() && matches!(property, "position" | "orientation" | "scale" | "pivot")
+        || kind == ItemKind::Camera3D
+            && (builtins::SCENE_CAMERA_LENS_FLOATS.contains(&property)
+                || property == "camera-clip-normal")
         || property == "clip"
         || kind == ItemKind::ProgressIndicator
             && matches!(property, "minimum" | "maximum" | "progress")
@@ -12473,7 +12557,7 @@ fn lower_states(
         for change in &state.changes {
             let (target, name, ty, instance_input) =
                 state_target(&change.name, owner, scope, change.span)?;
-            let can_animate = !instance_input && animatable(&ty);
+            let can_animate = !instance_input && builtins::animation_value_type(&ty);
             if changes.insert((target, name), can_animate).is_some() {
                 return fail(
                     change.span,
@@ -12680,19 +12764,12 @@ fn animation_error(kind: ItemKind, kind_name: &str, target: &str, root: bool) ->
     } else if builtins::item_text_submission_rule(kind, target)
         || !item_builtin_property(kind, target)
             .as_ref()
-            .is_some_and(animatable)
+            .is_some_and(builtins::animation_value_type)
     {
         Some(format!("cannot animate `{kind_name}.{target}`"))
     } else {
         None
     }
-}
-
-fn animatable(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Length | Type::Color | Type::Brush | Type::Float | Type::Int
-    )
 }
 
 pub fn relative_size(kind: &str, name: &str, ty: &Type) -> bool {
@@ -14212,6 +14289,22 @@ fn match_enum(
     Ok(ir::Expr::operation("enum_match", ty, arguments, span))
 }
 
+fn scene_mount_arguments(
+    values: &[ast::Expr],
+    scope: &Scope<'_>,
+    owner: &str,
+    span: Span,
+) -> Result<Vec<ir::Expr>> {
+    if values.len() != builtins::SCENE_MOUNT_PROPERTIES.len() {
+        return fail(span, "invalid 3D scene placement");
+    }
+    values
+        .iter()
+        .zip(builtins::SCENE_MOUNT_PROPERTIES)
+        .map(|(value, (_, ty))| expression_as(value, scope, owner, ty.clone()))
+        .collect()
+}
+
 fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr> {
     let span = e.span;
     Ok(match &e.kind {
@@ -14653,10 +14746,17 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             value: "count:scene".into(),
             ..ir::Expr::operation("dynamic_read", Type::Int, Vec::new(), span)
         },
-        ExprKind::Call(call) if call.callee == REPEATER_3D_SCENE_CALL => ir::Expr {
-            owner: Some(owner.into()),
-            ..ir::Expr::operation("repeater_3d_scene", Type::SceneModel3D, Vec::new(), span)
-        },
+        ExprKind::Call(call) if call.callee == REPEATER_3D_SCENE_CALL => {
+            let inputs = if call.arguments.is_empty() {
+                Vec::new()
+            } else {
+                scene_mount_arguments(&call.arguments, scope, owner, span)?
+            };
+            ir::Expr {
+                owner: Some(owner.into()),
+                ..ir::Expr::operation("repeater_3d_scene", Type::SceneModel3D, inputs, span)
+            }
+        }
         ExprKind::Call(call) if call.callee == LOADER_EXTERNAL_STATUS_CALL => {
             let [source] = call.arguments.as_slice() else {
                 return fail(span, "invalid Loader source");
@@ -14701,7 +14801,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                 LOADER3D_SCENE_CALL | LOADER3D_EXTERNAL_SCENE_CALL
             ) =>
         {
-            let [source, position, orientation, scale, pivot] = call.arguments.as_slice() else {
+            let [source, placement @ ..] = call.arguments.as_slice() else {
                 return fail(span, "invalid Loader3D placement");
             };
             let external = call.callee == LOADER3D_EXTERNAL_SCENE_CALL;
@@ -14710,16 +14810,8 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             } else {
                 ("loader_3d_scene", Type::Int)
             };
-            let inputs = [
-                (source, source_type),
-                (position, Type::Point3D),
-                (orientation, Type::Quaternion3D),
-                (scale, Type::Vector3D),
-                (pivot, Type::Point3D),
-            ]
-            .into_iter()
-            .map(|(value, ty)| expression_as(value, scope, owner, ty))
-            .collect::<Result<Vec<_>>>()?;
+            let mut inputs = vec![expression_as(source, scope, owner, source_type)?];
+            inputs.extend(scene_mount_arguments(placement, scope, owner, span)?);
             ir::Expr {
                 owner: Some(owner.into()),
                 ..ir::Expr::operation(operation, Type::SceneModel3D, inputs, span)

@@ -20,10 +20,26 @@ const SLIP_SPEED: f32 = 0.03;
 const SLIDING: u32 = 1;
 
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Material {
+pub(super) struct Material {
     static_friction: f32,
     dynamic_friction: f32,
     restitution: f32,
+}
+
+impl Material {
+    pub(super) fn new([static_friction, dynamic_friction, restitution]: [f64; 3]) -> Option<Self> {
+        let material = Self {
+            static_friction: static_friction as f32,
+            dynamic_friction: dynamic_friction as f32,
+            restitution: restitution as f32,
+        };
+        (static_friction >= 0.0
+            && dynamic_friction >= 0.0
+            && material.static_friction.is_finite()
+            && material.dynamic_friction.is_finite()
+            && (0.0..=1.0).contains(&restitution))
+        .then_some(material)
+    }
 }
 
 impl PhysicsWorld3D {
@@ -35,23 +51,11 @@ impl PhysicsWorld3D {
         dynamic_friction: f64,
         restitution: f64,
     ) -> bool {
-        let material = Material {
-            static_friction: static_friction as f32,
-            dynamic_friction: dynamic_friction as f32,
-            restitution: restitution as f32,
-        };
-        if !(static_friction >= 0.0
-            && dynamic_friction >= 0.0
-            && material.static_friction.is_finite()
-            && material.dynamic_friction.is_finite()
-            && (0.0..=1.0).contains(&restitution))
-        {
+        let Some(material) = Material::new([static_friction, dynamic_friction, restitution]) else {
             return false;
-        }
+        };
         self.update(|simulation| {
-            if simulation.material(body)? != material {
-                simulation.apply_material(body, material)?;
-            }
+            simulation.apply_material(body, material)?;
             Some(())
         })
         .is_some()
@@ -102,7 +106,10 @@ impl Simulation {
         })
     }
 
-    fn apply_material(&mut self, body: i64, material: Material) -> Option<()> {
+    pub(super) fn apply_material(&mut self, body: i64, material: Material) -> Option<bool> {
+        if self.material(body)? == material {
+            return Some(false);
+        }
         let handle = *self.bodies.get(&body)?;
         let world = &mut self.world;
         let rigid = world.bodies.get(handle)?;
@@ -148,7 +155,7 @@ impl Simulation {
             world.wake_up(handle, true);
         }
         self.materials_changed = true;
-        Some(())
+        Some(true)
     }
 }
 

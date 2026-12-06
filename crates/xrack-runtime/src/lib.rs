@@ -1867,6 +1867,7 @@ pub enum Value {
     #[doc(hidden)]
     SceneEffects(Arc<scene3d::effect::Chain>),
     ScenePreloadTextures(Arc<scene3d::effect::PreloadTextures>),
+    ScenePreloadMeshes(scene3d::SceneMeshPreload),
     SceneCaptures(Arc<scene3d::effect::Captures>),
     #[doc(hidden)]
     SceneRenderModels(scene3d::effect::CaptureModels),
@@ -2172,6 +2173,14 @@ impl SharedNodeIdentity {
     }
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct ScenePreloadRequests<'a> {
+    pub model: Option<&'a Arc<scene3d::SceneModel>>,
+    pub meshes: Option<&'a scene3d::SceneMeshPreload>,
+    pub textures: Option<&'a Arc<scene3d::effect::PreloadTextures>>,
+}
+
 /// Structural features used by layout's scene-wide passes. Visibility and
 /// interaction state are resolved by the pass itself.
 #[doc(hidden)]
@@ -2195,6 +2204,7 @@ pub enum SceneFeature {
     MountedItem = 32768,
     CanvasFrame = 65536,
     SpatialPhysics = 131072,
+    ModelBoundsObservation = 262144,
 }
 
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
@@ -2228,6 +2238,7 @@ pub struct NodeData {
 pub struct NodeMetadata {
     spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
     spatial_pose_targets: Option<Rc<[scene3d::SpatialPoseTarget]>>,
+    spatial_frame_projection: Option<Rc<scene3d::SpatialFrameProjection>>,
     mounted_physics_source: Option<Arc<scene3d::SceneModel>>,
     #[doc(hidden)]
     pub fonts: Option<&'static EmbeddedFonts>,
@@ -2833,12 +2844,7 @@ impl Node {
     }
 
     #[doc(hidden)]
-    pub fn preload_requests(
-        &self,
-    ) -> (
-        Option<&Arc<scene3d::SceneModel>>,
-        Option<&Arc<scene3d::effect::PreloadTextures>>,
-    ) {
+    pub fn preload_requests(&self) -> ScenePreloadRequests<'_> {
         let model = match self.properties.get("preload-model") {
             Some(Value::SceneObjects(model)) => Some(model),
             _ => None,
@@ -2847,7 +2853,15 @@ impl Node {
             Some(Value::ScenePreloadTextures(textures)) => Some(textures),
             _ => None,
         };
-        (model, textures)
+        let meshes = match self.properties.get("preload-meshes") {
+            Some(Value::ScenePreloadMeshes(meshes)) => Some(meshes),
+            _ => None,
+        };
+        ScenePreloadRequests {
+            model,
+            meshes,
+            textures,
+        }
     }
 
     fn collect_scene_features(&self) -> u32 {
@@ -2869,6 +2883,23 @@ impl Node {
         if self.kind == ItemKind::SceneView3D {
             features |= SceneViewport as u32;
         }
+        let bounds_source = match self.kind {
+            ItemKind::SceneView3D => self.properties.get("model"),
+            ItemKind::Node3D | ItemKind::Model3D => self.properties.get("scene-model"),
+            _ => None,
+        };
+        if matches!(bounds_source, Some(Value::SceneObjects(model))
+            if !model.model_bounds_targets().is_empty())
+            || (self.kind == ItemKind::Model3D
+                && self.geometry_targets().any(|target| {
+                    target
+                        .resolve()
+                        .and_then(|handle| handle.model_bounds_target())
+                        .is_some()
+                }))
+        {
+            features |= ModelBoundsObservation as u32;
+        }
         if self.spatial_physics.is_some() || self.mounted_physics_source.is_some() {
             features |= SpatialPhysics as u32;
         }
@@ -2876,6 +2907,7 @@ impl Node {
             features |= CustomItem as u32;
         }
         if self.properties.contains_key("preload-model")
+            || self.properties.contains_key("preload-meshes")
             || self.properties.contains_key("preload-textures")
         {
             features |= ScenePreload as u32;
@@ -3062,7 +3094,7 @@ impl Node {
             (ItemKind::StyledText, "link-color") => 64,
             (
                 ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D,
-                "preload-textures",
+                "preload-textures" | "preload-meshes",
             ) => 128,
             (
                 ItemKind::SceneView3D,

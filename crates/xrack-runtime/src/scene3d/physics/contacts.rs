@@ -14,7 +14,10 @@ use rapier3d::{
     },
 };
 
-use super::{PhysicsWorld3D, SensorEvents};
+use super::{
+    PhysicsWorld3D, SensorEvents, Simulation,
+    transitions::{Transition, TransitionEvents},
+};
 use crate::{Point3D, Vector3D};
 
 /// One contact. The normal and any impulse point toward the receiving body.
@@ -29,7 +32,7 @@ pub struct PhysicsContact3D {
     pub normal_impulse: f64,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Reports {
     send: bool,
     receive: bool,
@@ -56,31 +59,7 @@ impl PhysicsWorld3D {
     pub fn set_contact_reports(&self, body: i64, send: bool, receive: bool) -> bool {
         let configure = || {
             let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
-            let simulation = &mut *simulation;
-            if simulation.triggers.states.contains_key(&body) {
-                return None;
-            }
-            let handle = *simulation.bodies.get(&body)?;
-            let rigid = simulation.world.bodies.get(handle)?;
-            for &handle in rigid.colliders() {
-                if let Some(collider) = simulation.world.colliders.get_mut(handle) {
-                    let mut events = collider.active_events();
-                    events.set(ActiveEvents::CONTACT_FORCE_EVENTS, send);
-                    collider.set_active_events(events);
-                    if send {
-                        collider.set_contact_force_event_threshold(0.0);
-                    }
-                }
-            }
-            if send || receive {
-                simulation
-                    .contacts
-                    .settings
-                    .insert(body, Reports { send, receive });
-            } else {
-                simulation.contacts.settings.remove(&body);
-            }
-            Some(())
+            simulation.configure_contact_reports(body, send, receive)
         };
         configure().is_some()
     }
@@ -125,6 +104,48 @@ impl PhysicsWorld3D {
     }
 }
 
+impl Simulation {
+    pub(super) fn configure_contact_reports(
+        &mut self,
+        body: i64,
+        send: bool,
+        receive: bool,
+    ) -> Option<bool> {
+        if self.triggers.states.contains_key(&body) {
+            return None;
+        }
+        let handle = *self.bodies.get(&body)?;
+        let rigid = self.world.bodies.get(handle)?;
+        let reports = Reports { send, receive };
+        if self
+            .contacts
+            .settings
+            .get(&body)
+            .copied()
+            .unwrap_or_default()
+            == reports
+        {
+            return Some(false);
+        }
+        for &handle in rigid.colliders() {
+            if let Some(collider) = self.world.colliders.get_mut(handle) {
+                let mut events = collider.active_events();
+                events.set(ActiveEvents::CONTACT_FORCE_EVENTS, send);
+                collider.set_active_events(events);
+                if send {
+                    collider.set_contact_force_event_threshold(0.0);
+                }
+            }
+        }
+        if send || receive {
+            self.contacts.settings.insert(body, reports);
+        } else {
+            self.contacts.settings.remove(&body);
+        }
+        Some(true)
+    }
+}
+
 impl ContactReports {
     pub(super) fn kinematic_modes(&self) -> (bool, bool) {
         (self.static_kinematic, self.kinematic_kinematic)
@@ -132,6 +153,27 @@ impl ContactReports {
 
     pub(super) fn enabled(&self) -> bool {
         !self.settings.is_empty()
+    }
+
+    /// Group the new samples by receiver and counterpart for this fixed step.
+    pub(super) fn report_step(&mut self, offset: &mut usize, events: &mut TransitionEvents) {
+        let pending = self
+            .pending
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut grouped = BTreeMap::<_, Vec<_>>::new();
+        for &(receiver, contact) in &pending[*offset..] {
+            if events.listens_for(receiver, Transition::BodyContact) {
+                grouped
+                    .entry((receiver, contact.body))
+                    .or_default()
+                    .push(contact);
+            }
+        }
+        *offset = pending.len();
+        for ((receiver, other), contacts) in grouped {
+            events.report_contacts(receiver, other, contacts);
+        }
     }
 
     pub(super) fn finish_batch(&mut self) {

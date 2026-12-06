@@ -1,6 +1,12 @@
-use crate::{MeshAsset3D, Property, scene3d::MeshImportOptions};
+use crate::{
+    Color, InstanceTable3D, MeshAsset3D, Property, VecModel,
+    scene3d::{
+        MAIN_LAYER, MeshImportOptions, SceneModel, SceneMountPlacement, SceneNodeDefinition,
+        model_nodes,
+    },
+};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::{Arc, OnceLock, Weak as WorkerToken, mpsc},
@@ -28,8 +34,25 @@ enum Output {
     #[default]
     Empty,
     Loading,
-    Ready(MeshAsset3D),
+    Ready(Rc<LoadedAsset>),
     Failed(String),
+}
+
+struct LoadedAsset {
+    asset: MeshAsset3D,
+    scene: OnceCell<LoadedScene>,
+}
+
+impl PartialEq for LoadedAsset {
+    fn eq(&self, other: &Self) -> bool {
+        // Each completed request owns its own scene node identity.
+        std::ptr::eq(self, other)
+    }
+}
+
+struct LoadedScene {
+    identity: VecModel<()>,
+    prepared: RefCell<Option<(InstanceTable3D, SceneMountPlacement, Arc<SceneModel>)>>,
 }
 
 #[derive(Default)]
@@ -37,6 +60,7 @@ struct State {
     input: RefCell<Option<Input>>,
     job: RefCell<Option<Arc<()>>>,
     output: Property<Output>,
+    instances: Property<InstanceTable3D>,
 }
 
 #[derive(Clone, Default)]
@@ -87,13 +111,84 @@ impl MeshLoader3D {
 
     pub fn asset(&self) -> MeshAsset3D {
         match self.0.output.get(Output::default) {
-            Output::Ready(asset) => asset,
+            Output::Ready(loaded) => loaded.asset.clone(),
             _ => MeshAsset3D::default(),
         }
     }
 
+    pub fn set_instance_table(&self, table: InstanceTable3D) {
+        self.0
+            .instances
+            .set_if_changed_by(table, InstanceTable3D::same_scene_instances);
+    }
+
+    /// The prepared local scene of the completed import, ready to mount or render.
+    pub fn scene_model(&self) -> Arc<SceneModel> {
+        self.scene_model_placed(SceneMountPlacement::default())
+    }
+
+    /// Place this import in its parent scene using the loader's local settings.
+    pub fn scene_model_placed(&self, placement: SceneMountPlacement) -> Arc<SceneModel> {
+        let Output::Ready(loaded) = self.0.output.get(Output::default) else {
+            return Arc::default();
+        };
+        let table = self.0.instances.get(InstanceTable3D::default);
+        let scene = loaded.scene.get_or_init(|| LoadedScene {
+            identity: vec![()].into(),
+            prepared: RefCell::default(),
+        });
+        let mut prepared = scene.prepared.borrow_mut();
+        if let Some((previous_table, previous_placement, model)) = prepared.as_ref()
+            && previous_table.same_scene_instances(&table)
+            && *previous_placement == placement
+        {
+            return model.clone();
+        }
+        let transform = placement.transform;
+        let model = model_nodes(&scene.identity, |()| {
+            SceneNodeDefinition {
+                id: "asset".into(),
+                mesh_asset: Some(&loaded.asset),
+                position: [
+                    transform.position.x,
+                    transform.position.y,
+                    transform.position.z,
+                ],
+                orientation: Some(transform.orientation),
+                scale: [transform.scale.x, transform.scale.y, transform.scale.z],
+                pivot: [transform.pivot.x, transform.pivot.y, transform.pivot.z],
+                visible: placement.visible,
+                opacity: placement.opacity,
+                instance_table: table.clone(),
+                instance_count_override: -1,
+                color: Color(0xffffffff),
+                layers: MAIN_LAYER,
+                pickable: true,
+                collidable: true,
+                casts_shadow: true,
+                receives_shadow: true,
+                casts_reflections: true,
+                receives_reflections: true,
+                motion_vector_enabled: true,
+                motion_vector_scale: 1.0,
+                instancing_lod_range: [0.0, -1.0],
+                instancing_lod_factor: -1.0,
+                lod_bias: 1.0,
+                camera_lod_bias: 1.0,
+                ..SceneNodeDefinition::default()
+            }
+            .prepare(|_| None, true)
+        });
+        *prepared = Some((table, placement, model.clone()));
+        model
+    }
+
     pub fn bounds(&self) -> crate::Bounds3D {
         self.asset().bounds()
+    }
+
+    pub fn world_bounds(&self, placement: SceneMountPlacement) -> crate::Bounds3D {
+        self.scene_model_placed(placement).bounds(Some(-1))
     }
 
     pub fn status(&self) -> String {
@@ -123,6 +218,9 @@ impl MeshLoader3D {
         let copy = Self::default();
         copy.0.input.replace(Some(input));
         copy.0.output.set(output);
+        if let Some(instances) = self.0.instances.cached_value() {
+            copy.0.instances.set(instances);
+        }
         Some(copy)
     }
 
@@ -173,7 +271,10 @@ pub fn poll_mesh_loaders() {
                 return false;
             };
             let output = match request.result.try_recv() {
-                Ok(Ok(asset)) => Output::Ready(asset),
+                Ok(Ok(asset)) => Output::Ready(Rc::new(LoadedAsset {
+                    asset,
+                    scene: OnceCell::new(),
+                })),
                 Ok(Err(error)) => Output::Failed(error),
                 Err(mpsc::TryRecvError::Empty) => return true,
                 Err(mpsc::TryRecvError::Disconnected) => Output::Failed("3D import stopped".into()),

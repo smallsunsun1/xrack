@@ -93,6 +93,9 @@ export component CaptureItem2DPassDemo inherits Window {
     in-out property <bool> overlay: false;
     out property <hit3d> panel-hit <- view.hit-item(Point2D.new(99px, 58px));
     out property <surfaceanchor3d> mesh-anchor <- view.surface-anchor(Point2D.new(120px, 58px));
+    out property <[string]> boxed <- view.pick-scene-nodes-in-rect(Point2D.new(0px, 0px), Point2D.new(240px, 116px));
+    out property <[string]> visible-boxed <- view.pick-visible-scene-nodes-in-rect(Point2D.new(0px, 0px), Point2D.new(240px, 116px));
+    out property <[string]> box-nodes <- [panel.node-reference, solid.node-reference, glass.node-reference];
 
     view := SceneView3D {
         width: 240px; height: 116px;

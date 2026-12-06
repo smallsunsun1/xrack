@@ -6,7 +6,6 @@ use std::{
     cell::OnceCell,
     collections::BTreeMap,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use xrack_runtime::ItemKind;
@@ -248,6 +247,7 @@ struct ScrollActivity {
 struct GeometryObservations {
     layout: BTreeMap<usize, GeometryTarget>,
     spatial_poses: BTreeMap<usize, GeometryTarget>,
+    model_bounds: BTreeMap<usize, GeometryTarget>,
 }
 
 #[derive(Default)]
@@ -280,7 +280,7 @@ impl LayoutObservers {
             geometry: &mut GeometryObservations,
             scroll_controls: &mut Vec<(Vec<usize>, GeometryTarget)>,
             path: &mut Vec<usize>,
-            texture_sources: &impl Fn() -> Option<Arc<SceneTextureSources>>,
+            texture_sources: &impl Fn() -> Option<Rc<SceneTextureSources>>,
         ) {
             if node.mounted_item().is_some_and(|item| !item.is_live())
                 || !node.contains_scene_feature(xrack_runtime::SceneFeature::GeometryObservation)
@@ -327,11 +327,14 @@ impl LayoutObservers {
                 viewports.push(handle.downgrade());
             }
             if item.visible && node.kind == ItemKind::SceneView3D {
-                node.publish_spatial_poses(|target, handle| {
-                    geometry
-                        .spatial_poses
-                        .insert(handle.identity(), target.clone());
-                });
+                node.publish_spatial_poses(
+                    [item.bounds.width.into(), item.bounds.height.into()],
+                    |target, handle| {
+                        geometry
+                            .spatial_poses
+                            .insert(handle.identity(), target.clone());
+                    },
+                );
             }
             if item.visible && node.geometry_targets().next().is_some() {
                 let rect = item.bounds;
@@ -370,8 +373,7 @@ impl LayoutObservers {
                     let Some(handle) = target.resolve() else {
                         continue;
                     };
-                    let (model, textures) = node.preload_requests();
-                    handle.publish_preload_request(model, textures);
+                    handle.publish_preload_request(node.preload_requests());
                     handle.publish_scene_view(
                         node,
                         [rect.width.into(), rect.height.into()],
@@ -417,6 +419,9 @@ impl LayoutObservers {
 
         let mut next = Vec::new();
         let mut geometry = GeometryObservations::default();
+        scene.publish_model_bounds(|target, handle| {
+            geometry.model_bounds.insert(handle.identity(), target);
+        });
         self.scroll_controls.clear();
         let texture_sources = OnceCell::new();
         let sources = || {
@@ -455,6 +460,13 @@ impl LayoutObservers {
                 && let Some(handle) = target.resolve()
             {
                 handle.clear_spatial_pose();
+            }
+        }
+        for (id, target) in std::mem::take(&mut self.geometry.model_bounds) {
+            if !geometry.model_bounds.contains_key(&id)
+                && let Some(handle) = target.resolve()
+            {
+                handle.publish_model_bounds(Default::default());
             }
         }
         self.geometry = geometry;
@@ -552,6 +564,13 @@ impl LayoutObservers {
             .filter_map(|target| target.resolve())
         {
             handle.clear_spatial_pose();
+        }
+        for handle in geometry
+            .model_bounds
+            .into_values()
+            .filter_map(|target| target.resolve())
+        {
+            handle.publish_model_bounds(Default::default());
         }
     }
 }

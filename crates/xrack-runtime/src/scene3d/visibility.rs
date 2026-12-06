@@ -224,8 +224,12 @@ impl Frustum {
         self.clip_polygon(points, planes, |_| {})
     }
 
-    pub(crate) fn clipped_quad(&self, points: [[f32; 3]; 4], visit: impl FnMut(Vector3<f64>)) {
-        self.clip_polygon(points, ALL_PLANES, visit);
+    pub(crate) fn clipped_quad(
+        &self,
+        points: [[f32; 3]; 4],
+        visit: impl FnMut(Vector3<f64>),
+    ) -> bool {
+        self.clip_polygon(points, ALL_PLANES, visit)
     }
 
     pub(crate) fn clipped_segment(

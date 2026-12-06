@@ -2,11 +2,14 @@
 
 use rapier3d::{
     parry::shape::Shape,
-    prelude::{Pose, RigidBody, RigidBodyType, RigidBodyVelocity, Vector},
+    prelude::{Pose, RigidBody, RigidBodyHandle, RigidBodyType, RigidBodyVelocity, Vector},
 };
 
 use super::{
-    PhysicsWorld3D, Simulation, dynamics::Load, mass::valid_properties, scene_pose, vector,
+    PhysicsWorld3D, Simulation,
+    dynamics::{Load, install_axis_locks},
+    mass::valid_properties,
+    scene_pose, vector,
 };
 use crate::{Point3D, Vector3D};
 
@@ -42,49 +45,8 @@ impl PhysicsWorld3D {
     ///
     /// Releasing a body retains the velocity of its last committed step.
     pub fn set_kinematic(&self, body: i64, enabled: bool) -> bool {
-        self.update(|simulation| {
-            if simulation.characters.contains_key(&body) {
-                return None;
-            }
-            let handle = *simulation.bodies.get(&body)?;
-            let rigid = simulation.world.bodies.get(handle)?;
-            if rigid.is_fixed() {
-                return None;
-            }
-            if rigid.is_kinematic() == enabled {
-                return Some(());
-            }
-            if !enabled
-                && (!simulation.supports_dynamic_shapes(rigid)
-                    || !valid_properties(&rigid.mass_properties().local_mprops))
-            {
-                return None;
-            }
-
-            let rigid = simulation.world.bodies.get_mut(handle)?;
-            let pose = *rigid.position();
-            if enabled {
-                Load::default().install(rigid, false);
-                rigid.set_linvel(Vector::ZERO, false);
-                rigid.set_angvel(Vector::ZERO, false);
-                rigid.set_body_type(RigidBodyType::KinematicPositionBased, true);
-                rigid.set_next_kinematic_position(pose);
-                simulation
-                    .kinematic_motion
-                    .insert(body, KinematicMotion::default());
-            } else {
-                let velocity = simulation
-                    .kinematic_motion
-                    .remove(&body)
-                    .map_or_else(|| *rigid.vels(), |motion| motion.velocity);
-                rigid.set_next_kinematic_position(pose);
-                rigid.set_body_type(RigidBodyType::Dynamic, true);
-                rigid.set_vels(velocity, false);
-            }
-            simulation.queued_loads.remove(&body);
-            Some(())
-        })
-        .is_some()
+        self.update(|simulation| simulation.set_kinematic_mode(body, enabled))
+            .is_some()
     }
 
     /// Queue a pose for the next step. Replacing it again before stepping keeps the last target.
@@ -100,14 +62,9 @@ impl PhysicsWorld3D {
         rotation: Vector3D,
         pivot: Vector3D,
     ) -> bool {
-        let (Some(mut pose), Some(pivot)) = (
-            scene_pose(position, rotation),
-            vector([pivot.x, pivot.y, pivot.z]),
-        ) else {
-            return false;
-        };
-        pose.translation += pivot - pose.rotation * pivot;
-        pose.translation.is_finite() && self.queue_kinematic_pose(body, pose)
+        scene_pose(position, rotation)
+            .and_then(|pose| pose_about_pivot(pose, pivot))
+            .is_some_and(|pose| self.queue_kinematic_pose(body, pose))
     }
 
     pub(super) fn body_velocity(&self, body: i64) -> Option<RigidBodyVelocity<f32>> {
@@ -133,7 +90,62 @@ impl PhysicsWorld3D {
     }
 }
 
+pub(super) fn pose_about_pivot(mut pose: Pose, pivot: Vector3D) -> Option<Pose> {
+    let pivot = vector([pivot.x, pivot.y, pivot.z])?;
+    pose.translation += pivot - pose.rotation * pivot;
+    pose.translation.is_finite().then_some(pose)
+}
+
 impl Simulation {
+    pub(super) fn kinematic_body(&self, body: i64, enabled: bool) -> Option<RigidBodyHandle> {
+        if self.characters.contains_key(&body) {
+            return None;
+        }
+        let handle = *self.bodies.get(&body)?;
+        let rigid = self.world.bodies.get(handle)?;
+        if rigid.is_fixed()
+            || !enabled
+                && rigid.is_kinematic()
+                && (!self.supports_dynamic_shapes(rigid)
+                    || !valid_properties(&rigid.mass_properties().local_mprops))
+        {
+            return None;
+        }
+        Some(handle)
+    }
+
+    pub(super) fn set_kinematic_mode(&mut self, body: i64, enabled: bool) -> Option<bool> {
+        let handle = self.kinematic_body(body, enabled)?;
+        let rigid = self.world.bodies.get_mut(handle)?;
+        if rigid.is_kinematic() == enabled {
+            return Some(false);
+        }
+        let pose = *rigid.position();
+        if enabled {
+            Load::default().install(rigid, false);
+            rigid.set_linvel(Vector::ZERO, false);
+            rigid.set_angvel(Vector::ZERO, false);
+            rigid.set_body_type(RigidBodyType::KinematicPositionBased, true);
+            rigid.set_next_kinematic_position(pose);
+            self.kinematic_motion
+                .insert(body, KinematicMotion::default());
+        } else {
+            let velocity = self
+                .kinematic_motion
+                .remove(&body)
+                .map_or_else(|| *rigid.vels(), |motion| motion.velocity);
+            rigid.set_next_kinematic_position(pose);
+            rigid.set_body_type(RigidBodyType::Dynamic, true);
+            rigid.set_vels(velocity, false);
+            let locks = rigid.locked_axes();
+            if !locks.is_empty() {
+                install_axis_locks(rigid, locks);
+            }
+        }
+        self.queued_loads.remove(&body);
+        Some(true)
+    }
+
     pub(super) fn queue_kinematic_pose(&mut self, body: i64, pose: Pose) -> Option<()> {
         if self.characters.contains_key(&body) {
             return None;
@@ -158,15 +170,16 @@ impl Simulation {
         }
         let inverse_dt = self.world.integration_parameters.dt.recip();
         for (body, motion) in &mut self.kinematic_motion {
-            motion.velocity = RigidBodyVelocity::zero();
-            let Some(start) = motion.start.take() else {
-                continue;
-            };
             let Some(rigid) = self
                 .bodies
                 .get(body)
                 .and_then(|handle| self.world.bodies.get(*handle))
+                .filter(|rigid| rigid.is_enabled())
             else {
+                continue;
+            };
+            motion.velocity = RigidBodyVelocity::zero();
+            let Some(start) = motion.start.take() else {
                 continue;
             };
             // Measure velocity from the committed poses, including the movement of

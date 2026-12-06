@@ -1,5 +1,6 @@
 //! Project declarative spatial items into the shared scene model.
 
+mod model_bounds;
 mod panel;
 mod particles;
 mod physics;
@@ -19,7 +20,7 @@ use crate::{
 use super::{
     EnvironmentProbe, MeshAnimationBlend, MeshAsset, MeshPlayback, ReflectionProbe,
     ReflectionSource, SceneCameraSettings, SceneModel, TextureAsset3D, Transform3D,
-    camera::CameraMatrixCache,
+    camera::{CameraMatrixCache, SpatialCameraLens},
     fog::{FogVolume3D, FogVolumeDefinition},
     hierarchy::{
         MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneGeometryInput,
@@ -29,6 +30,74 @@ use super::{
     lighting::{SceneLightDefinition, ShadowProjectionSettings, SpatialLight},
     lightmap::{BakedLightmap, LightmapResolution},
 };
+
+const SPATIAL_FRAME_INPUTS: [&str; 4] = [
+    "model",
+    "particle-emitters",
+    "particle-affectors",
+    "particle-instance-models",
+];
+
+/// The inputs needed to project a visual frame after spatial properties are sampled.
+#[derive(Debug)]
+pub(crate) struct SpatialFrameProjection {
+    inputs: [Option<Value>; SPATIAL_FRAME_INPUTS.len()],
+    meshes: BTreeMap<String, MeshAsset>,
+    environments: BTreeMap<String, Arc<EnvironmentProbe>>,
+    textures: BTreeMap<String, TextureAsset3D>,
+    follow_authored_model: bool,
+}
+
+impl PartialEq for SpatialFrameProjection {
+    fn eq(&self, other: &Self) -> bool {
+        self.inputs == other.inputs
+            && self.meshes == other.meshes
+            && self.environments == other.environments
+            && self.follow_authored_model == other.follow_authored_model
+            && self.textures.len() == other.textures.len()
+            && self.textures.iter().zip(&other.textures).all(
+                |((name, asset), (other_name, other_asset))| {
+                    name == other_name
+                        && match (asset, other_asset) {
+                            (TextureAsset3D::Image(first), TextureAsset3D::Image(second)) => {
+                                Arc::ptr_eq(first, second)
+                            }
+                            (TextureAsset3D::Cubemap(first), TextureAsset3D::Cubemap(second)) => {
+                                Arc::ptr_eq(first, second)
+                            }
+                            _ => false,
+                        }
+                },
+            )
+    }
+}
+
+fn capture_projection_asset<T: Clone>(
+    assets: &RefCell<BTreeMap<String, T>>,
+    read: &impl Fn(&str) -> Option<T>,
+    key: &str,
+) -> Option<T> {
+    if let Some(asset) = assets.borrow().get(key).cloned() {
+        return Some(asset);
+    }
+    let asset = read(key)?;
+    assets.borrow_mut().insert(key.to_owned(), asset.clone());
+    Some(asset)
+}
+
+fn has_spatial_animation(view: &Node) -> bool {
+    matches!(view.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion())
+        || matches!(view.properties.get("scene-model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion() || model.has_unplaced_motion())
+        || view
+            .children
+            .iter()
+            .filter(|child| child.kind.is_spatial())
+            .any(|child| {
+                !child.animations.is_empty()
+                    || child.state_timings.is_some()
+                    || has_spatial_animation(child)
+            })
+}
 
 /// Prepare a Model3D list using the shared scene record readers.
 #[doc(hidden)]
@@ -335,12 +404,17 @@ impl SpatialPose {
 pub(crate) struct SpatialPoseTarget {
     name: String,
     row: u32,
+    camera: bool,
     target: GeometryTarget,
 }
 
 impl Node {
     #[doc(hidden)]
-    pub fn publish_spatial_poses(&self, mut visit: impl FnMut(&GeometryTarget, &GeometryHandle)) {
+    pub fn publish_spatial_poses(
+        &self,
+        viewport: [f64; 2],
+        mut visit: impl FnMut(&GeometryTarget, &GeometryHandle),
+    ) {
         let Some(targets) = &self.spatial_pose_targets else {
             return;
         };
@@ -353,6 +427,22 @@ impl Node {
                 let pose =
                     model.and_then(|scene| scene.spatial_pose_at_row(target.row, &target.name));
                 handle.publish_spatial_pose(pose.unwrap_or_default());
+                handle.publish_spatial_world_bounds(pose.and(model).map(Arc::as_ref), target.row);
+                handle.publish_spatial_reference(
+                    pose.and(model)
+                        .and_then(|scene| scene.node_key(target.row))
+                        .map(|(key, namespace)| (key, namespace.clone())),
+                );
+                if target.camera {
+                    let camera = model
+                        .and_then(|scene| {
+                            scene.spatial_camera_at_row(target.row, &target.name, viewport)
+                        })
+                        .and_then(|camera| {
+                            super::camera::CameraViewportMapping::new(camera, viewport)
+                        });
+                    handle.publish_spatial_camera(camera);
+                }
                 visit(&target.target, &handle);
             }
         }
@@ -493,6 +583,100 @@ impl Node {
     }
 
     #[doc(hidden)]
+    pub fn prepare_spatial_view(
+        &mut self,
+        follow_authored_model: bool,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+        (environment, texture): (
+            impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
+            impl Fn(&str) -> Option<TextureAsset3D>,
+        ),
+    ) {
+        if has_spatial_animation(self) {
+            let inputs =
+                SPATIAL_FRAME_INPUTS.map(|property| self.properties.get(property).cloned());
+            let meshes = RefCell::new(BTreeMap::new());
+            let environments = RefCell::new(BTreeMap::new());
+            let textures = RefCell::new(BTreeMap::new());
+            self.prepare_spatial_children(
+                |key| capture_projection_asset(&meshes, &imported, key),
+                (
+                    |key| capture_projection_asset(&environments, &environment, key),
+                    |key| capture_projection_asset(&textures, &texture, key),
+                ),
+            );
+            self.data_mut().spatial_frame_projection = Some(Rc::new(SpatialFrameProjection {
+                inputs,
+                meshes: meshes.into_inner(),
+                environments: environments.into_inner(),
+                textures: textures.into_inner(),
+                follow_authored_model,
+            }));
+        } else {
+            self.prepare_spatial_children(imported, (environment, texture));
+        }
+        self.prepare_scene_view(follow_authored_model);
+        self.append_mounted_spatial_panels();
+    }
+
+    pub(crate) fn reproject_spatial_frame(&mut self) {
+        let Some(source) = self.spatial_frame_projection.clone() else {
+            return;
+        };
+        // A sampled panel already contains its own 2D transitions. Reuse it
+        // after resolving that mount's new spatial pose.
+        let mut panels = BTreeMap::new();
+        self.children.retain(|child| {
+            if let Some(reference) = child.mounted_spatial_reference() {
+                panels.insert(reference.to_owned(), child.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.restore_spatial_frame_inputs(&source);
+        self.data_mut().spatial_physics = None;
+        self.data_mut().mounted_physics_source = None;
+        self.prepare_spatial_children(
+            |key| source.meshes.get(key).cloned(),
+            (
+                |key| source.environments.get(key).cloned(),
+                |key| source.textures.get(key).cloned(),
+            ),
+        );
+        self.prepare_scene_view(source.follow_authored_model);
+        let authored_children = self.children.len();
+        self.append_mounted_spatial_panels();
+        for child in &mut self.children[authored_children..] {
+            if let Some(reference) = child.mounted_spatial_reference()
+                && let Some(sampled) = panels.remove(reference)
+            {
+                *child = sampled;
+            }
+        }
+    }
+
+    pub(crate) fn apply_mounted_motion_sample(&mut self, model: Arc<SceneModel>) {
+        let source = self.spatial_frame_projection.clone();
+        if let Some(source) = &source {
+            self.restore_spatial_frame_inputs(source);
+        }
+        self.data_mut().mounted_physics_source = None;
+        self.properties.insert("model", Value::SceneObjects(model));
+        self.prepare_scene_view(source.is_some_and(|source| source.follow_authored_model));
+    }
+
+    fn restore_spatial_frame_inputs(&mut self, source: &SpatialFrameProjection) {
+        for (property, input) in SPATIAL_FRAME_INPUTS.into_iter().zip(&source.inputs) {
+            if let Some(value) = input {
+                self.properties.insert(property, value.clone());
+            } else {
+                self.properties.remove(property);
+            }
+        }
+    }
+
+    #[doc(hidden)]
     pub fn prepare_spatial_children(
         &mut self,
         imported: impl Fn(&str) -> Option<MeshAsset>,
@@ -521,6 +705,10 @@ impl Node {
         }
         let declarations = PhysicsDeclarations::collect(self, &imported);
         let mut spatial = prepare_spatial_nodes(nodes, declarations.clone());
+        SceneModel::set_model_bounds_targets(
+            &mut spatial,
+            model_bounds::collect(&self.children, &imported),
+        );
         let mut particles = Vec::new();
         SpatialParticleSystem::collect(&self.children, &mut particles);
         SceneModel::set_spatial_particles(&mut spatial, particles);
@@ -803,6 +991,7 @@ fn collect(
                         .map(|_| SpatialPoseTarget {
                             name: name.clone(),
                             row,
+                            camera: child.kind == ItemKind::Camera3D,
                             target: target.clone(),
                         })
                 }));
@@ -836,41 +1025,20 @@ fn collect(
     has_items
 }
 
-fn spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {
-    let height = node.number("orthographic-height");
-    let kind = match node.text("camera-kind").unwrap_or_default() {
-        "" if height.is_some_and(|height| height > 0.0) => "orthographic",
-        "" => "perspective",
-        kind => kind,
+fn custom_spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {
+    thread_local! {
+        static MATRICES: CameraMatrixCache = const { CameraMatrixCache::new() };
+    }
+    let Value::Record(matrix) = node.properties.get("camera-projection")? else {
+        return None;
     };
-    let settings = if kind == "custom" {
-        thread_local! {
-            static MATRICES: CameraMatrixCache = const { CameraMatrixCache::new() };
-        }
-        let Value::Record(matrix) = node.properties.get("camera-projection")? else {
-            return None;
-        };
-        let space = node.text("camera-clip-space").unwrap_or_default();
-        MATRICES.with(|cache| SceneCameraSettings::custom_from_record(matrix, space, cache))?
-    } else {
-        let clip_normal = match node.properties.get("camera-clip-normal") {
-            Some(Value::Vector3D(normal)) => Some(*normal),
-            _ => None,
-        };
-        let bounds = ["camera-left", "camera-right", "camera-bottom", "camera-top"];
-        SceneCameraSettings::from_record(
-            kind,
-            node.number("field-of-view").unwrap_or(45.0),
-            height.unwrap_or(10.0),
-            node.number("near-clip").unwrap_or(0.01),
-            node.number("far-clip").unwrap_or(1000.0),
-            bounds.map(|name| node.number(name)),
-            node.number("orthographic-width"),
-        )?
-        .with_fov_axis(node.text("camera-fov-axis").unwrap_or_default())?
-        .with_clip_normal(clip_normal)?
-    };
-    Some(settings.with_reverse_depth(node.boolean("camera-reverse-depth", false)))
+    let space = node.text("camera-clip-space").unwrap_or_default();
+    Some(
+        MATRICES
+            .with(|cache| SceneCameraSettings::custom_from_record(matrix, space, cache))?
+            .with_reverse_depth(node.boolean("camera-reverse-depth", false))
+            .with_frustum_culling(SpatialCameraLens::frustum_culling(node)),
+    )
 }
 
 fn spatial_node(
@@ -888,9 +1056,14 @@ fn spatial_node(
         Some(Value::Vector3D(Vector3D { x, y, z })) => [*x, *y, *z],
         _ => [1.0; 3],
     };
-    let camera = (child.kind == ItemKind::Camera3D)
-        .then(|| spatial_camera_settings(child))
-        .flatten();
+    let (camera, camera_lens) = if child.kind != ItemKind::Camera3D {
+        (None, None)
+    } else if child.text("camera-kind") == Some("custom") {
+        (custom_spatial_camera_settings(child), None)
+    } else {
+        let lens = SpatialCameraLens::from_node(child);
+        (lens.as_ref().and_then(|lens| lens.settings(|_| None)), lens)
+    };
     let mesh = child.text("mesh").unwrap_or("");
     let mesh_asset = match child.properties.get("mesh-asset") {
         Some(Value::MeshAsset3D(asset)) => Some(asset),
@@ -1183,6 +1356,7 @@ fn spatial_node(
         ..Default::default()
     };
     let mut node = definition.prepare(imported, true)?;
+    node.record_spatial_motion(child, camera_lens);
     node.path = path;
     node.decal = decal;
     if child.kind == ItemKind::PlanarReflection3D {

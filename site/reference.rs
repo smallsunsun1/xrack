@@ -7,8 +7,9 @@ use xrack_ir::semantic::{
 };
 use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
-    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods, navigation_move_methods,
-    scene_view_methods, scroll_bar_methods, spatial_pose_methods, text_editor_methods,
+    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, camera_viewport_methods, media_methods,
+    navigation_move_methods, scene_view_methods, scroll_bar_methods, spatial_pose_methods,
+    text_editor_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
@@ -101,6 +102,12 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                         "符合字段约束的记录列表".into()
                     } else if kind == "SceneView3D" && matches!(ty, Type::Record(_)) {
                         "符合字段约束的记录".into()
+                    } else if kind == "RigidBody3D" && property == "inertia-matrix" {
+                        "含列向量的记录".into()
+                    } else if property == "physics-material" {
+                        "物理材质记录".into()
+                    } else if ty == Type::StringList {
+                        "[string]".into()
                     } else {
                         escape(&ty.name())
                     }
@@ -136,7 +143,10 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                     event_parameters(kind, event, None, Span::default())
                         .map(|args| {
                             args.iter()
-                                .map(|ty| ty.name())
+                                .map(|ty| match ty {
+                                    Type::PhysicsContact3DList => "[physicscontact3d]".into(),
+                                    _ => ty.name(),
+                                })
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         })
@@ -171,6 +181,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 ItemKind::from_name(kind)
                     .is_some_and(xrack_syntax::builtins::scene_node_pose_owner),
             ))
+            .chain(camera_viewport_methods(kind == "Camera3D"))
             .chain(xrack_syntax::builtins::dynamic_component_methods(kind))
             .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))
             .peekable();

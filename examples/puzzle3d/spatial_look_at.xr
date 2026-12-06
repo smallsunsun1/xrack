@@ -80,13 +80,16 @@ struct PointAimActor {
 }
 
 component PointAimPayload inherits SceneView3D {
-    payload-pointer := Node3D {
-        position: Point3D.new(0, -0.8, 0.5);
-        look-at-point: Point3D.new(0.55, -0.45, 0);
-        tip := Model3D {
-            position: Point3D.new(0, 0, -0.45);
-            mesh: "primitive:box"; scale: Vector3D.new(0.18, 0.16, 0.45);
-            color: #6d9cff;
+    payload-rig := Node3D {
+        payload-pointer := Node3D {
+            position: Point3D.new(0, -0.8, 0.5);
+            look-at-point: Point3D.new(0.55, -0.45, 0);
+            look-at-up: Vector3D.new(0, 1, 0);
+            tip := Model3D {
+                position: Point3D.new(0, 0, -0.45);
+                mesh: "primitive:box"; scale: Vector3D.new(0.18, 0.16, 0.45);
+                color: #6d9cff;
+            }
         }
     }
 }
@@ -99,12 +102,11 @@ export component SpatialPointAimDemo inherits Window {
     in-out property <bool> show-beacon: true;
     in-out property <string> target-id: "beacon";
     in-out property <bool> use-tracking-camera: false;
-    out property <point3d> active-target <- root.show-beacon
-        ? Point3D.new(-0.95, 0.15, 0) : root.subject;
     out property <vector3d> camera-forward <- eye.forward;
 
     cargo := Loader3D {
         position: Point3D.new(1.55, -0.1, 0);
+        scale: Vector3D.new(1.2, 0.8, 1);
         orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 90);
         PointAimPayload {}
     }

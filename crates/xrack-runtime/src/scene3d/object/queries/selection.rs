@@ -3,7 +3,10 @@
 use nalgebra::Vector3;
 
 use super::super::SceneObject;
-use crate::scene3d::{Mesh3D, MeshCullMode, MeshMaterial, SceneCamera, visibility::Frustum};
+use crate::scene3d::{
+    Mesh3D, MeshCullMode, MeshMaterial, SceneCamera, effect::CaptureRenderables,
+    visibility::Frustum,
+};
 
 impl SceneObject {
     pub(crate) fn intersects_selection(
@@ -11,22 +14,28 @@ impl SceneObject {
         camera: &SceneCamera,
         region: &Frustum,
         planes: u16,
+        renderables: CaptureRenderables,
     ) -> bool {
-        if !self.pickable
+        if !renderables.includes_3d()
+            || !self.pickable
             || !self.mesh.has_triangle_surface()
             || self.color.0 as u8 == 0
                 && matches!(&self.mesh, Mesh3D::Imported(mesh) if mesh.instance_blended)
         {
             return false;
         }
-        let test_faces = matches!(&self.mesh, Mesh3D::Imported(mesh)
-            if mesh.has_face_culling || mesh.materials.iter().any(|material| !material.is_visible()));
+        let test_faces = !renderables.includes(true)
+            || !renderables.includes(false)
+            || matches!(&self.mesh, Mesh3D::Imported(mesh)
+                if mesh.has_face_culling || mesh.materials.iter().any(|material| !material.is_visible()));
         if planes == 0 && !test_faces {
             return true;
         }
         let pose = self.vertex_deformation();
         let intersects = |vertex, material: Option<&MeshMaterial>, planes| {
-            if material.is_some_and(|material| !material.is_visible()) {
+            if !renderables.includes(material.is_some_and(MeshMaterial::is_blended))
+                || material.is_some_and(|material| !material.is_visible())
+            {
                 return false;
             }
             let vertices = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));

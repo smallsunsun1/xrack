@@ -25,7 +25,8 @@ mod path;
 #[doc(hidden)]
 pub use path::ScenePathPoints;
 pub(super) mod physics;
-pub(crate) use physics::PhysicsTransitionRoute;
+pub use physics::PhysicsEventData;
+pub(crate) use physics::{CharacterBodyObservation, PhysicsTransitionRoute};
 pub(crate) mod pick;
 pub(crate) mod projection;
 pub(crate) mod random_instances;
@@ -38,11 +39,13 @@ mod sky_uniforms;
 mod spatial;
 mod transform;
 pub(crate) use spatial::SpatialPoseTarget;
+pub(crate) use spatial::{
+    SpatialFrameProjection, SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel,
+};
 #[doc(hidden)]
 pub use spatial::{
     SpatialPanelPlane, SpatialPhysicsFrame, SpatialPose, prepare_spatial_model_list,
 };
-pub(crate) use spatial::{SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel};
 pub use transform::Transform3D;
 pub(crate) mod section;
 mod surface;
@@ -151,7 +154,7 @@ pub use crate::scene3d::particles::{
     TrailTexcoordMode, model_particles, record_particles,
 };
 use crate::scene3d::pick::BoundsSegment;
-pub use crate::scene3d::projection::SceneProjectionCache;
+pub use crate::scene3d::projection::{SceneMeshPreload, SceneProjectionCache};
 pub use crate::scene3d::random_instances::{InstanceColorModel, SceneRandomInstances};
 pub use crate::scene3d::sky::{
     SKY_PROGRAM_ENTRY, SKY_RAY_WGSL, SKY_SCREEN_ENTRY, SkyProgram, SkyProgramSettings, SkySettings,
@@ -164,7 +167,7 @@ pub use crate::scene3d::sky_uniforms::{
 pub use crate::scene3d::surface::{SurfaceSample, corresponding_vertices};
 pub use crate::scene3d::visibility::{SceneVisibility, VisibilityIndex};
 #[doc(hidden)]
-pub use hierarchy::{SceneLoaderTransform, ScenePreparation};
+pub use hierarchy::{SceneLoaderTransform, SceneMountPlacement, ScenePreparation};
 
 /// The default content layer for an authored model, light or camera.
 pub use crate::scene3d::lighting::{viewport_lighting, viewport_lighting_for_geometry};
@@ -400,8 +403,9 @@ impl Hit3D {
         Self(data.valid.then(|| Arc::new(data)))
     }
 
-    pub(crate) fn item_in_view(&self, scope: u64) -> Option<&Hit3DItem> {
-        self.item.as_deref().filter(|item| item.scope == scope)
+    pub(crate) fn item_in_view(&self, scope: u64) -> Option<(&Hit3DItem, &str)> {
+        let item = self.item.as_deref().filter(|item| item.scope == scope)?;
+        Some((item, item.source.as_deref()?))
     }
 }
 
@@ -453,8 +457,9 @@ pub struct Hit3DData {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Hit3DItem {
-    pub(crate) source: Arc<str>,
+    source: Option<Arc<str>>,
     pub(crate) position: crate::Point2D,
+    child: Option<SceneItemChildHit>,
     scope: u64,
     pub(crate) texture: Option<SceneTextureContact>,
 }
@@ -462,7 +467,7 @@ pub struct Hit3DItem {
 impl PartialEq for Hit3DItem {
     fn eq(&self, other: &Self) -> bool {
         // View ownership and capture identity are local routing data.
-        self.source == other.source && self.position == other.position
+        self.source == other.source && self.position == other.position && self.child == other.child
     }
 }
 
@@ -481,14 +486,55 @@ impl From<RayHit<'_>> for Hit3D {
 }
 
 impl Hit3D {
+    /// Classify a geometric or 2D surface hit without repeating the query.
+    pub fn hit_kind(&self) -> &'static str {
+        if !self.valid {
+            "miss"
+        } else if self.item.is_some() {
+            "item"
+        } else {
+            "geometry"
+        }
+    }
+
     pub fn item_source(&self) -> &str {
-        self.item.as_ref().map_or("", |item| item.source.as_ref())
+        self.item
+            .as_deref()
+            .and_then(|item| item.source.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Whether this hit includes a destination for synthetic touch input.
+    pub fn item_input(&self) -> bool {
+        self.item
+            .as_deref()
+            .is_some_and(|item| item.source.is_some())
     }
 
     pub fn item_position(&self) -> crate::Point2D {
         self.item
             .as_ref()
             .map_or_else(crate::Point2D::default, |item| item.position)
+    }
+
+    /// The authored ID of the visible child at the hit point, if it has one.
+    pub fn item_child_id(&self) -> &str {
+        self.item_child()
+            .and_then(|child| child.id.as_deref())
+            .unwrap_or_default()
+    }
+
+    pub fn item_child_kind(&self) -> &'static str {
+        self.item_child().map_or("", |child| child.kind.name())
+    }
+
+    pub fn item_child_position(&self) -> crate::Point2D {
+        self.item_child()
+            .map_or_else(crate::Point2D::default, |child| child.position)
+    }
+
+    fn item_child(&self) -> Option<&SceneItemChildHit> {
+        self.item.as_deref()?.child.as_ref()
     }
 
     fn from_surface(hit: RayHit<'_>, item: Option<Box<Hit3DItem>>) -> Self {
@@ -970,6 +1016,99 @@ impl SceneSurfaceIdentity {
         })
     }
 
+    pub(super) fn from_picked_object(
+        model: &SceneModel,
+        geometry: &SceneGeometry,
+        index: usize,
+    ) -> String {
+        let reference = || {
+            let object = geometry.objects().get(index)?;
+            let object = if object.section_source.is_some() {
+                &geometry[geometry.instance_index(object.instance_address()?)?]
+            } else {
+                object
+            };
+            Some(Self::stable(model, object)?.instance_reference())
+        };
+        reference().unwrap_or_default()
+    }
+
+    fn instance_reference(&self) -> String {
+        let SurfaceOwner::Source(key, namespace) = &self.owner else {
+            return String::new();
+        };
+        let number =
+            |value: Option<u32>| value.map_or_else(|| "-".into(), |value| value.to_string());
+        let mesh = number(self.placement.map(|(node, _)| node));
+        let index = number(self.placement.and_then(|(_, index)| index));
+        let row = self.instance.map_or_else(
+            || "-".into(),
+            |key| format!("{:x}:{:x}:{:x}", key.model, key.row, key.scope),
+        );
+        let owner = hierarchy::format_node_reference(*key, namespace);
+        format!("@xrack-instance/{mesh}/{index}/{row}/{owner}")
+    }
+
+    pub(super) fn parse_instance_reference(reference: &str) -> Option<Self> {
+        let mut parts = reference.strip_prefix("@xrack-instance/")?.splitn(4, '/');
+        let number = |value: &str| {
+            if value == "-" {
+                Some(None)
+            } else {
+                value.parse::<u32>().ok().map(Some)
+            }
+        };
+        let mesh = number(parts.next()?)?;
+        let index = number(parts.next()?)?;
+        if mesh.is_none() && index.is_some() {
+            return None;
+        }
+        let instance = match parts.next()? {
+            "-" => None,
+            key => {
+                let (model, rest) = key.split_once(':')?;
+                let (row, scope) = rest.split_once(':')?;
+                Some(crate::RowKey {
+                    model: u64::from_str_radix(model, 16).ok()?,
+                    row: u64::from_str_radix(row, 16).ok()?,
+                    scope: u64::from_str_radix(scope, 16).ok()?,
+                })
+            }
+        };
+        let (key, namespace) = hierarchy::parse_node_reference(parts.next()?)?;
+        Some(Self {
+            owner: SurfaceOwner::Source(key, namespace.into()),
+            placement: mesh.map(|node| (node, index)),
+            instance,
+        })
+    }
+
+    pub(super) fn locate_instance(
+        &self,
+        model: &SceneModel,
+        geometry: &SceneGeometry,
+    ) -> Option<usize> {
+        let SurfaceOwner::Source(key, namespace) = &self.owner else {
+            return None;
+        };
+        let row = model.resolve_node_key(*key, namespace)?;
+        if self.instance.is_none() {
+            let (mesh, index) = self.placement.map_or((-1, -1), |(node, index)| {
+                (mesh_node_index(node), index.map_or(-1, i64::from))
+            });
+            let index = geometry.instance_index([i64::from(row), mesh, index])?;
+            return (Self::placement(&geometry[index]) == (self.placement, None)).then_some(index);
+        }
+        let mut matches = geometry.objects().iter().enumerate().filter(|(_, object)| {
+            object.scene_row() == Some(row)
+                && object.section_source.is_none()
+                && !object.projected_decal
+                && Self::placement(object) == (self.placement, self.instance)
+        });
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
     fn placement(object: &SceneObject) -> (Option<(u32, Option<u32>)>, Option<crate::RowKey>) {
         let placement = object.imported_placement();
         let Some((source, order)) = object.surface_instances.as_ref().zip(object.instance_order)
@@ -1086,6 +1225,15 @@ pub struct ScenePanelBounds {
     pub section_rank: u16,
 }
 
+impl ScenePanelBounds {
+    fn corners(self) -> [[f32; 3]; 4] {
+        let [origin, right, down] = self.plane.map(Vector3::from);
+        let right = right * self.size[0];
+        let down = down * self.size[1];
+        [origin, origin + right, origin + right + down, origin + down].map(Into::into)
+    }
+}
+
 /// Prefix reserved for viewport-local Item2D controller sources.
 #[doc(hidden)]
 pub const SCENE_PANEL_SOURCE_PREFIX: &str = "@xrack-panel/";
@@ -1094,16 +1242,10 @@ pub const SCENE_PANEL_SOURCE_PREFIX: &str = "@xrack-panel/";
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneQueryPanel {
     pub bounds: ScenePanelBounds,
-    pub source: Option<ScenePanelSource>,
-}
-
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScenePanelSource {
-    pub token: Arc<str>,
     pub id: Arc<str>,
     pub row: i64,
-    pub mapping: SceneTextureMapping,
+    pub source: Option<Arc<str>>,
+    pub content: Option<SceneItemSource>,
 }
 
 #[doc(hidden)]
@@ -1142,7 +1284,60 @@ impl SceneTextureMapping {
 }
 
 #[doc(hidden)]
-pub type SceneTextureSources = BTreeMap<Arc<str>, Option<SceneTextureMapping>>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneItemSource {
+    pub mapping: SceneTextureMapping,
+    pub children: Option<SceneItemPicker>,
+}
+
+impl SceneItemSource {
+    fn child_at(&self, uv: [f32; 2]) -> Option<SceneItemChildHit> {
+        self.children
+            .as_ref()?
+            .0
+            .pick(self.mapping.layout_point(uv))
+    }
+}
+
+/// A layout-owned snapshot of geometry in a 2D surface.
+#[doc(hidden)]
+pub trait SceneItemPicking: std::any::Any {
+    fn pick(&self, source_point: [f32; 2]) -> Option<SceneItemChildHit>;
+    fn same_geometry(&self, other: &dyn std::any::Any) -> bool;
+}
+
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct SceneItemPicker(std::rc::Rc<dyn SceneItemPicking>);
+
+impl SceneItemPicker {
+    pub fn new(geometry: impl SceneItemPicking) -> Self {
+        Self(std::rc::Rc::new(geometry))
+    }
+}
+
+impl std::fmt::Debug for SceneItemPicker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneItemPicker").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for SceneItemPicker {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0.same_geometry(other.0.as_ref())
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, PartialEq)]
+pub struct SceneItemChildHit {
+    pub id: Option<Arc<str>>,
+    pub kind: crate::ItemKind,
+    pub position: crate::Point2D,
+}
+
+#[doc(hidden)]
+pub type SceneTextureSources = BTreeMap<Arc<str>, Option<SceneItemSource>>;
 
 struct ItemSurfaceHit<'a> {
     object: &'a SceneObject,
@@ -1162,7 +1357,23 @@ enum UiSurface<'a> {
     Blocked,
 }
 
-impl ItemSurfaceHit<'_> {
+impl<'a> ItemSurfaceHit<'a> {
+    fn new(object: &'a SceneObject, hit: SurfaceHit) -> Option<Self> {
+        if hit.topology != MeshTopology::Triangles || !object.is_pickable() {
+            return None;
+        }
+        let item = object.mesh.material_at(hit.vertex)?.base_item.as_ref()?;
+        let uv = object.surface_uv_at(hit, item.uv_slot);
+        let (uv, tile) = item.project(uv)?;
+        Some(Self {
+            object,
+            hit,
+            item,
+            uv,
+            tile,
+        })
+    }
+
     fn texture_hit(self, model: &SceneModel) -> SceneTextureHit {
         SceneTextureHit {
             source: self.item.source_key(),
@@ -1379,26 +1590,28 @@ impl<'a> SceneRay<'a> {
             return None;
         }
         for (index, panel) in panels.enumerate() {
-            let Some([start, end]) = self.interval_for(panel.section_rank) else {
-                continue;
-            };
-            let [origin, right, down] = panel.plane.map(Vector3::from);
-            let normal = right.cross(&down);
-            let distance =
-                (origin - self.ray.origin).dot(&normal) / self.ray.direction.dot(&normal);
-            if !distance.is_finite() || distance < start || distance > limit.min(end) {
-                continue;
-            }
-            let delta = self.ray.origin + self.ray.direction * distance - origin;
-            let normal_length = normal.norm_squared();
-            let x = delta.cross(&down).dot(&normal) / normal_length;
-            let y = right.cross(&delta).dot(&normal) / normal_length;
-            if (0.0..panel.size[0]).contains(&x) && (0.0..panel.size[1]).contains(&y) {
+            if let Some((position, distance)) = self.panel_intersection(panel, limit) {
                 limit = distance;
-                result = Some((index, [x, y], distance));
+                result = Some((index, position, distance));
             }
         }
         result
+    }
+
+    fn panel_intersection(self, panel: ScenePanelBounds, limit: f32) -> Option<([f32; 2], f32)> {
+        let [start, end] = self.interval_for(panel.section_rank)?;
+        let [origin, right, down] = panel.plane.map(Vector3::from);
+        let normal = right.cross(&down);
+        let distance = (origin - self.ray.origin).dot(&normal) / self.ray.direction.dot(&normal);
+        if !distance.is_finite() || distance < start || distance > limit.min(end) {
+            return None;
+        }
+        let delta = self.ray.origin + self.ray.direction * distance - origin;
+        let normal_length = normal.norm_squared();
+        let x = delta.cross(&down).dot(&normal) / normal_length;
+        let y = right.cross(&delta).dot(&normal) / normal_length;
+        ((0.0..panel.size[0]).contains(&x) && (0.0..panel.size[1]).contains(&y))
+            .then_some(([x, y], distance))
     }
 
     fn nearest_ui(
@@ -1468,29 +1681,88 @@ impl<'a> SceneRay<'a> {
         panels: &[SceneQueryPanel],
         scope: u64,
     ) -> Option<Hit3D> {
+        self.hit_ui(model, geometry, sources, panels, scope)
+            .filter(Hit3D::item_input)
+    }
+
+    fn hit_ui(
+        self,
+        model: &SceneModel,
+        geometry: &SceneGeometry,
+        sources: Option<&SceneTextureSources>,
+        panels: &[SceneQueryPanel],
+        scope: u64,
+    ) -> Option<Hit3D> {
         match self.ui_surface(geometry, panels.iter().map(|panel| panel.bounds), true)? {
             UiSurface::Panel {
                 index,
                 position,
                 distance,
             } => self.describe_panel(&panels[index], position, distance, scope),
-            UiSurface::Texture(surface) => {
-                let mapping = sources?.get(surface.item.source())?.as_ref()?;
-                Some(Hit3D::from_surface(
-                    surface.object.describe_hit(self.ray, surface.hit),
-                    Some(Box::new(Hit3DItem {
-                        source: surface.item.source_key(),
-                        position: mapping.item_point(surface.uv)?,
-                        scope,
-                        texture: Some(SceneTextureContact {
-                            surface: SceneTextureSurface::new(model, surface.object),
-                            tile: surface.tile,
-                        }),
-                    })),
-                ))
-            }
+            UiSurface::Texture(surface) => self.describe_texture(model, surface, sources?, scope),
             UiSurface::Blocked => None,
         }
+    }
+
+    pub(crate) fn hit_scene(
+        self,
+        model: &SceneModel,
+        geometry: &SceneGeometry,
+        sources: Option<&SceneTextureSources>,
+        panels: &[SceneQueryPanel],
+        scope: u64,
+    ) -> Hit3D {
+        let nearest = self.nearest(geometry, &RayRows::All);
+        if sources.is_some_and(|sources| !sources.is_empty()) || !panels.is_empty() {
+            // A farther 2D surface cannot win over the nearest pickable mesh.
+            // Keep equal depths so a texture on that mesh can win.
+            let max = nearest.map_or(self.max, |(_, hit)| hit.distance);
+            let ray = Self {
+                max,
+                surface_interval: self
+                    .surface_interval
+                    .map(|[start, end]| [start, end.min(max)]),
+                ..self
+            };
+            if let Some(hit) = ray.hit_ui(model, geometry, sources, panels, scope) {
+                return hit;
+            }
+        }
+        nearest.map_or_else(Hit3D::default, |(index, hit)| {
+            geometry[index].describe_hit(self.ray, hit).into()
+        })
+    }
+
+    pub(crate) fn hit_scene_all(
+        self,
+        model: &SceneModel,
+        geometry: &SceneGeometry,
+        sources: Option<&SceneTextureSources>,
+        panels: &[SceneQueryPanel],
+        scope: u64,
+    ) -> VecModel<Hit3D> {
+        if self.layers == 0 {
+            return VecModel::default();
+        }
+        // Later-mounted panels win equal-depth ties. At equal distance a panel
+        // also precedes any geometry, as it does in the single-hit query.
+        let mut hits: Vec<_> = panels
+            .iter()
+            .rev()
+            .filter_map(|panel| {
+                let (position, distance) = self.panel_intersection(panel.bounds, self.max)?;
+                self.describe_panel(panel, position, distance, scope)
+            })
+            .collect();
+        let geometry_hits = self.collect_hits(geometry, &RayRows::All, |object, hit| {
+            let item = sources.and_then(|sources| {
+                self.describe_texture(model, ItemSurfaceHit::new(object, hit)?, sources, scope)
+            });
+            item.unwrap_or_else(|| object.describe_hit(self.ray, hit).into())
+        });
+        hits.extend(geometry_hits);
+        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits.into()
     }
 
     fn describe_panel(
@@ -1500,9 +1772,13 @@ impl<'a> SceneRay<'a> {
         distance: f32,
         scope: u64,
     ) -> Option<Hit3D> {
-        let source = panel.source.as_ref()?;
         let [u, v] = [x / panel.bounds.size[0], y / panel.bounds.size[1]];
-        let item_position = source.mapping.item_point([u, v])?;
+        let content = panel.content.as_ref();
+        let mapped = content.and_then(|content| content.mapping.item_point([u, v]));
+        let source = mapped.and(panel.source.clone());
+        let item_position = mapped.unwrap_or_else(|| {
+            crate::Point2D::new(crate::Length(f64::from(x)), crate::Length(f64::from(y)))
+        });
         let [_, right, down] = panel.bounds.plane.map(Vector3::from);
         let normal = down.cross(&right).try_normalize(0.0)?;
         let [nx, ny, nz] = normal.map(f64::from).into();
@@ -1512,8 +1788,8 @@ impl<'a> SceneRay<'a> {
         Some(Hit3D::from_data(Hit3DData {
             valid: true,
             entering: false,
-            object_id: source.id.to_string(),
-            row_index: source.row,
+            object_id: panel.id.to_string(),
+            row_index: panel.row,
             mesh_node_index: -1,
             instance_index: -1,
             section_plane_index: -1,
@@ -1523,8 +1799,9 @@ impl<'a> SceneRay<'a> {
             local_position: Point3D::new(f64::from(x), f64::from(y), 0.0),
             local_normal: Vector3D::new(0.0, 0.0, 1.0),
             item: Some(Box::new(Hit3DItem {
-                source: source.token.clone(),
+                source,
                 position: item_position,
+                child: content.and_then(|content| content.child_at([u, v])),
                 scope,
                 texture: None,
             })),
@@ -1538,23 +1815,30 @@ impl<'a> SceneRay<'a> {
             self.nearest_matching(geometry, &RayRows::All, true, |object, max| {
                 self.surface_hit(object, max)
             })?;
-        let object = &geometry[index];
-        let material = object.mesh.material_at(hit.vertex);
-        Some(material.and_then(|material| {
-            let item = material
-                .base_item
-                .as_ref()
-                .filter(|_| object.is_pickable())?;
-            let uv = object.surface_uv_at(hit, item.uv_slot);
-            let (uv, tile) = item.project(uv)?;
-            Some(ItemSurfaceHit {
-                object,
-                hit,
-                item,
-                uv,
-                tile,
-            })
-        }))
+        Some(ItemSurfaceHit::new(&geometry[index], hit))
+    }
+
+    fn describe_texture(
+        self,
+        model: &SceneModel,
+        surface: ItemSurfaceHit<'_>,
+        sources: &SceneTextureSources,
+        scope: u64,
+    ) -> Option<Hit3D> {
+        let content = sources.get(surface.item.source())?.as_ref()?;
+        Some(Hit3D::from_surface(
+            surface.object.describe_hit(self.ray, surface.hit),
+            Some(Box::new(Hit3DItem {
+                source: Some(surface.item.source_key()),
+                position: content.mapping.item_point(surface.uv)?,
+                child: content.child_at(surface.uv),
+                scope,
+                texture: Some(SceneTextureContact {
+                    surface: SceneTextureSurface::new(model, surface.object),
+                    tile: surface.tile,
+                }),
+            })),
+        ))
     }
 
     pub(crate) fn id(self, geometry: &SceneGeometry) -> String {
@@ -1570,15 +1854,24 @@ impl<'a> SceneRay<'a> {
     }
 
     pub(crate) fn all(self, geometry: &SceneGeometry, rows: &RayRows) -> VecModel<Hit3D> {
+        self.collect_hits(geometry, rows, |object, hit| {
+            object.describe_hit(self.ray, hit).into()
+        })
+        .into()
+    }
+
+    fn collect_hits(
+        self,
+        geometry: &SceneGeometry,
+        rows: &RayRows,
+        describe: impl Fn(&SceneObject, SurfaceHit) -> Hit3D,
+    ) -> Vec<Hit3D> {
         let mut hits = Vec::new();
         self.visit(
             geometry,
             rows,
             false,
-            |object, max| {
-                let [start, end] = self.interval_for(object.section_rank())?;
-                object.hit(self.ray, start, max.min(end))
-            },
+            |object, max| self.hit_triangle(object, max),
             |hit, limit| {
                 hits.push(hit);
                 limit
@@ -1589,8 +1882,7 @@ impl<'a> SceneRay<'a> {
         // sorted hits, keep one ordinary surface per row and one per
         // glTF instance address. The source node disambiguates instance tables.
         let mut seen = std::collections::HashSet::new();
-        let hits: Vec<_> = hits
-            .into_iter()
+        hits.into_iter()
             .filter_map(|(index, hit)| {
                 let object = &geometry[index];
                 let row = object.scene_row();
@@ -1607,10 +1899,9 @@ impl<'a> SceneRay<'a> {
                             .map_or(index, |source| source.object_index),
                     ),
                 ))
-                .then(|| Hit3D::from(object.describe_hit(self.ray, hit)))
+                .then(|| describe(object, hit))
             })
-            .collect();
-        hits.into()
+            .collect()
     }
 }
 

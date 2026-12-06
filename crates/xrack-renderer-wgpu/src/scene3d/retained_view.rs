@@ -925,6 +925,7 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
                 | "render-stats-revision"
                 | "scissor-rect" // Normalized bounds are part of ViewSize.
                 | "preload-model"
+                | "preload-meshes"
                 | "preload-textures"
                 | "render-mode"
                 | "texture-input"

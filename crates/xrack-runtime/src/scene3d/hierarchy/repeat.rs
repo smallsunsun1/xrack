@@ -8,7 +8,7 @@ use std::{
 
 use nalgebra::Rotation3;
 
-use super::{MAX_NODES, SceneMeshCache, SceneModel, SceneTransform};
+use super::{MAX_NODES, SceneMeshCache, SceneModel, ScenePlacement, SceneTransform};
 use crate::{RecordValue, RowKey, Value, VecModel, scene3d::InstanceTableRow};
 
 const HISTORY_LIMIT: usize = 6;
@@ -143,9 +143,12 @@ impl RepeatProjectionCache {
                             (namespace.as_str(), false)
                         }
                     };
-                    let Some(model) =
-                        fragment.place_fragment(name, authored, pose.0, pose.1, &mut meshes)
-                    else {
+                    let Some(model) = fragment.place_fragment(
+                        name,
+                        authored,
+                        ScenePlacement::new(pose.0, pose.1),
+                        &mut meshes,
+                    ) else {
                         continue;
                     };
                     MountedFragment { pose, model }

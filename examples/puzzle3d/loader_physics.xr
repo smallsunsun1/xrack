@@ -94,3 +94,84 @@ export component LoaderPhysicsDemo inherits Window {
         clicked => { root.reversed = !root.reversed; }
     }
 }
+
+component PivotMechanism3D inherits SceneView3D {
+    in property <bool> controlling: false;
+    in property <float> degrees: 0;
+    in property <float> pivot-x: 1;
+
+    Model3D {
+        mesh: "primitive:sphere"; color: #86d6ed; scale: Vector3D.new(0.16, 0.16, 0.16);
+        position <- Point3D.new(root.pivot-x - 1, 0, 0);
+    }
+    arm := RigidBody3D {
+        position: Point3D.new(-1, 0, 0);
+        is-kinematic <- root.controlling;
+        target-orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.degrees);
+        target-pivot <- Vector3D.new(root.pivot-x, 0, 0);
+        CollisionShape3D { size: Vector3D.new(2, 0.22, 0.27); }
+        Model3D { mesh: "primitive:box"; color: #edb27a; scale: Vector3D.new(2, 0.22, 0.27); }
+    }
+    anchor := RigidBody3D {
+        body-kind: "fixed"; position: Point3D.new(-3.5, 1.2, 0);
+        CollisionShape3D { size: Vector3D.new(0.18, 0.18, 0.18); }
+        Model3D { mesh: "primitive:box"; color: #7097bb; scale: Vector3D.new(0.18, 0.18, 0.18); }
+    }
+    tether := PhysicsJoint3D { joint-kind: "distance"; first: "anchor"; second: "arm"; max: 12; }
+}
+
+export component KinematicPivotDemo inherits Window {
+    title: "XRack · Mounted kinematic pivot";
+    width: 430px; height: 284px; background: #152532;
+    in-out property <bool> take-control: false;
+    in-out property <float> degrees: 0;
+    in-out property <float> pivot-x: 1;
+    in-out property <float> mount-x: 0.75;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, 0, 0), 0.1);
+    out property <int> arm-handle <- Physics3D.body-by-id(root.world, "arm");
+    out property <int> tether-handle <- Physics3D.joint-by-id(root.world, "tether");
+    out property <bool> arm-kinematic <- Physics3D.is-kinematic(root.world, root.arm-handle);
+    out property <point3d> arm-position <- Physics3D.position(root.world, root.arm-handle);
+    out property <vector3d> arm-velocity <- Physics3D.velocity(root.world, root.arm-handle);
+    out property <vector3d> arm-spin <- Physics3D.angular-velocity(root.world, root.arm-handle);
+
+    stage := Loader3D {
+        asynchronous: false;
+        position <- Point3D.new(root.mount-x, 0.2, 0.5);
+        orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90);
+        PivotMechanism3D {
+            controlling <- root.take-control;
+            degrees <- root.degrees;
+            pivot-x <- root.pivot-x;
+        }
+    }
+    SceneView3D {
+        width: 430px; height: 216px;
+        model <- stage.scene-model; physics-world: root.world;
+        camera-yaw: -15; camera-pitch: 28; camera-distance: 6;
+        scene-background: #263b51; ambient-intensity: 0.75;
+    }
+    status := Text {
+        x: 12px; y: 219px; width: 405px; height: 22px; color: #e1edf9;
+        text <- (root.arm-kinematic ? "Kinematic" : "Dynamic")
+            + "   ·   X " + Math.round(root.arm-position.x * 100) / 100.0
+            + "   ·   Z " + Math.round(root.arm-position.z * 100) / 100.0;
+    }
+    callback advance();
+    advance => { Physics3D.step(root.world); }
+    mode-button := Button {
+        x: 12px; y: 246px; width: 130px; height: 32px;
+        text <- root.take-control ? "Release arm" : "Take control";
+        clicked => { root.take-control = !root.take-control; }
+    }
+    rotate-button := Button {
+        x: 151px; y: 246px; width: 130px; height: 32px;
+        text: "Turn target";
+        clicked => { root.degrees = root.degrees == 0 ? 90 : 0; }
+    }
+    step-button := Button {
+        x: 290px; y: 246px; width: 128px; height: 32px;
+        text: "Step";
+        clicked => { root.advance(); }
+    }
+}

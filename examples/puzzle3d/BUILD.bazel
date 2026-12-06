@@ -294,6 +294,7 @@ xr_ui_library(
         "models/focus-grid.png",
         "models/lod-surface.bin",
         "models/lod-surface.gltf",
+        "models/material-variants.gltf",
         "models/shader-cube.ktx2",
     ],
     visibility = ["//tests:__pkg__"],
@@ -4188,6 +4189,15 @@ rust_binary(
 
 exports_files(["declarative_mesh.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["spatial_transitions.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "spatial_transitions_ui",
+    src = "spatial_transitions.xr",
+    assets = WAVEFRONT_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
 xr_ui_library(
     name = "declarative_mesh_ui",
     src = "declarative_mesh.xr",
@@ -4963,6 +4973,7 @@ rust_binary(
 xr_ui_library(
     name = "spatial_camera_lenses_ui",
     src = "spatial_camera_lenses.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
     visibility = ["//tests:__pkg__"],
 )
 

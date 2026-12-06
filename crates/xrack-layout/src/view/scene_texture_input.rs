@@ -1,5 +1,5 @@
 //! Resolve a geometric hit to the window-local 2D material source.
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 use xrack_runtime::ItemKind;
 
 use xrack_runtime::{
@@ -7,8 +7,8 @@ use xrack_runtime::{
     PointerButton, PointerEvent, PointerEventKind, RangeAction, RangePositionHandle, SceneFeature,
     SceneTouchKind, SceneTouchRequest, Value,
     scene3d::{
-        SCENE_PANEL_SOURCE_PREFIX, SceneInputView, SceneItemTexture, SceneTextureHit,
-        SceneTextureMapping, SceneTextureSources, SceneTextureSurface,
+        SCENE_PANEL_SOURCE_PREFIX, SceneInputView, SceneItemSource, SceneItemTexture,
+        SceneTextureHit, SceneTextureMapping, SceneTextureSources, SceneTextureSurface,
     },
 };
 
@@ -285,7 +285,7 @@ fn can_use_source(node: &Node, item: &LayoutNode) -> bool {
 }
 
 /// Snapshot just the sources eligible for the same mapping used by pointer dispatch.
-pub(crate) fn query_sources(scene: &Node, layout: &LayoutNode) -> Option<Arc<SceneTextureSources>> {
+pub(crate) fn query_sources(scene: &Node, layout: &LayoutNode) -> Option<Rc<SceneTextureSources>> {
     fn collect(node: &Node, item: &LayoutNode, sources: &mut SceneTextureSources) {
         if !item.visible || !node.contains_scene_feature(SceneFeature::SceneTextureSource) {
             return;
@@ -296,7 +296,7 @@ pub(crate) fn query_sources(scene: &Node, layout: &LayoutNode) -> Option<Arc<Sce
                 .and_modify(|entry| *entry = None)
                 .or_insert_with(|| {
                     can_use_source(node, item)
-                        .then(|| source_mapping(item))
+                        .then(|| visual_source(node, item))
                         .flatten()
                 });
         }
@@ -310,11 +310,22 @@ pub(crate) fn query_sources(scene: &Node, layout: &LayoutNode) -> Option<Arc<Sce
     sources
         .values()
         .any(Option::is_some)
-        .then(|| Arc::new(sources))
+        .then(|| Rc::new(sources))
+}
+
+pub(crate) fn visual_source(node: &Node, item: &LayoutNode) -> Option<SceneItemSource> {
+    Some(SceneItemSource {
+        mapping: visual_source_mapping(item)?,
+        children: crate::scene_item_pick::snapshot(node, item),
+    })
 }
 
 pub(crate) fn source_mapping(item: &LayoutNode) -> Option<SceneTextureMapping> {
-    if !item.visible || !item.enabled || item.bounds.width <= 0.0 || item.bounds.height <= 0.0 {
+    item.enabled.then(|| visual_source_mapping(item)).flatten()
+}
+
+fn visual_source_mapping(item: &LayoutNode) -> Option<SceneTextureMapping> {
+    if !item.visible || item.bounds.width <= 0.0 || item.bounds.height <= 0.0 {
         return None;
     }
     let bounds = item.bounds;

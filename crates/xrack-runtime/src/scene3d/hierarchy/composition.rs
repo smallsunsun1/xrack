@@ -5,14 +5,12 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-use nalgebra::Rotation3;
-
 use super::{
     ExternalLodCameras, LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, ModelGeometry,
     NodeFrame, SceneCamera, SceneGeometry, SceneInspectionNode, SceneLodFade, SceneMeshCache,
-    SceneModel, SceneObject, SceneTransform, SelectedCamera,
+    SceneModel, SceneObject, ScenePlacement, SelectedCamera,
 };
-use crate::{MountedItemId, PhysicsWorld3D};
+use crate::{MountedItemId, PhysicsWorld3D, Value};
 
 #[derive(Debug)]
 struct ScenePart {
@@ -47,7 +45,7 @@ impl ScenePart {
 
 #[derive(Debug, Default)]
 struct AttachmentRelocation {
-    last: Option<(SceneTransform, Rotation3<f32>, Arc<SceneModel>)>,
+    last: Option<(ScenePlacement, Arc<SceneModel>)>,
     meshes: SceneMeshCache,
 }
 
@@ -287,16 +285,14 @@ impl SceneComposition {
     pub(super) fn place_loaded_parts(
         &self,
         (part_path, namespace, authored_key): (&str, &Arc<str>, Option<&Arc<str>>),
-        transform: super::SceneTransform,
-        rotation: nalgebra::Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut super::SceneMeshCache,
         mut owners: Option<&mut BTreeMap<super::LoadedPhysicsKey, MountedItemId>>,
     ) -> Option<Arc<SceneModel>> {
         self.place_parts(|index, model| {
             model.place_loaded_scene(
                 (&format!("{part_path}/{index}"), namespace, authored_key),
-                transform,
-                rotation,
+                placement,
                 cache,
                 owners.as_deref_mut(),
             )
@@ -307,13 +303,10 @@ impl SceneComposition {
         &self,
         namespace: &Arc<str>,
         authored: bool,
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<SceneModel>> {
-        self.place_parts(|_, model| {
-            model.place_fragment_in(namespace, authored, transform, rotation, cache)
-        })
+        self.place_parts(|_, model| model.place_fragment_in(namespace, authored, placement, cache))
     }
 
     pub(super) fn has_authored_placement(&self) -> bool {
@@ -324,11 +317,70 @@ impl SceneComposition {
 
     pub(super) fn relocate_attachments(
         &self,
-        transform: SceneTransform,
-        rotation: Rotation3<f32>,
+        placement: ScenePlacement,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<SceneModel>> {
-        self.place_parts(|_, model| model.relocate_attachment(transform, rotation, cache))
+        self.place_parts(|_, model| model.relocate_attachment(placement, cache))
+    }
+
+    pub(super) fn has_unplaced_motion(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.model.has_unplaced_motion())
+    }
+
+    pub(super) fn has_mounted_motion(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.model.has_mounted_motion())
+    }
+
+    pub(super) fn collect_mounted_motion<'a>(
+        &'a self,
+        targets: &mut BTreeMap<String, &'a [super::MotionProperty]>,
+    ) {
+        for part in &self.parts {
+            part.model.collect_mounted_motion(targets);
+        }
+    }
+
+    pub(super) fn sample_mounted_motion(
+        &self,
+        sample: &impl Fn(&str, &str) -> Option<Value>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<SceneModel>> {
+        let mut parts: Vec<(Arc<SceneModel>, Option<u32>)> = Vec::with_capacity(self.parts.len());
+        let mut changed = false;
+        for part in &self.parts {
+            let mut posed = part.model.project_mounted_motion(sample, cache);
+            if let Some(parent) = part.inspection_parent
+                && let index = self
+                    .parts
+                    .partition_point(|part| part.row_offset <= parent)
+                    .saturating_sub(1)
+                && let Some((after, _)) = parts.get(index)
+                && let before = &self.parts[index]
+                && !Arc::ptr_eq(&before.model, after)
+                && let row = parent - before.row_offset
+                && let Some(old) = before.model.frame_at_row(row)
+                && let Some(new) = after.frame_at_row(row)
+                && let Some(delta) = ScenePlacement::between(old, new)
+            {
+                if let Some(relocated) = posed
+                    .as_ref()
+                    .unwrap_or(&part.model)
+                    .relocate_attachment(delta, cache)
+                {
+                    posed = Some(relocated);
+                }
+            }
+            changed |= posed.is_some();
+            parts.push((
+                posed.unwrap_or_else(|| part.model.clone()),
+                part.inspection_parent,
+            ));
+        }
+        changed.then(|| SceneModel::from_parts_with_parents(parts))
     }
 
     fn place_parts(
@@ -690,34 +742,21 @@ impl SceneComposition {
             return None;
         }
         let local = parent - parent_part.row_offset;
-        let (before_model, before, _) = parent_part.model.frame_at_row(local)?;
-        let (after_model, after, _) = original.frame_at_row(local)?;
-        let before_pose = before.transform();
-        let after_pose = after.transform();
-        let before_rotation = before_model.node_rotation(before);
-        let after_rotation = after_model.node_rotation(after);
-        if after_pose == before_pose && after_rotation == before_rotation {
-            return None;
-        }
-        let transform = after_pose.displacement_from(before_pose)?;
-        let rotation = (after_rotation * before_rotation.inverse())
-            .cast::<f32>()
-            .to_rotation_matrix();
+        let before = parent_part.model.frame_at_row(local)?;
+        let after = original.frame_at_row(local)?;
+        let delta = ScenePlacement::between(before, after)?;
         let mut cache = part
             .relocation
             .get_or_init(Mutex::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((before, orientation, scene)) = &cache.last
-            && *before == transform
-            && *orientation == rotation
+        if let Some((before, scene)) = &cache.last
+            && *before == delta
         {
             return Some(scene.clone());
         }
-        let scene = part
-            .model
-            .relocate_attachment(transform, rotation, &mut cache.meshes)?;
-        cache.last = Some((transform, rotation, scene.clone()));
+        let scene = part.model.relocate_attachment(delta, &mut cache.meshes)?;
+        cache.last = Some((delta, scene.clone()));
         Some(scene)
     }
 
@@ -782,7 +821,7 @@ impl SceneModel {
         let mut source_rows = 0u32;
         let mut scope_span = 0u16;
         for (model, inspection_parent) in models {
-            if model.source_rows == 0 {
+            if model.source_rows == 0 && model.model_bounds_targets().is_empty() {
                 continue;
             }
             let Some(next_rows) = source_rows.checked_add(model.source_rows) else {
@@ -893,6 +932,10 @@ impl SceneModel {
                     .map(|&(row, item)| (part.row_offset + row, item))
             })
             .collect();
+        let model_bounds_targets: BTreeMap<_, _> = parts
+            .iter()
+            .flat_map(|part| part.model.model_bounds_targets().iter().copied())
+            .collect();
         Arc::new(Self {
             geometry: ModelGeometry::Composed(Box::new(SceneComposition {
                 parts: parts.into_boxed_slice(),
@@ -923,6 +966,8 @@ impl SceneModel {
             imported_lights: (!imported_lights.is_empty()).then(|| Arc::from(imported_lights)),
             frames: Default::default(),
             spatial_panels,
+            model_bounds_targets: (!model_bounds_targets.is_empty())
+                .then(|| model_bounds_targets.into_iter().collect()),
             lod_groups: Vec::new(),
             subtree_lods: None,
             lod_selection: super::SceneLodSelection::Primary,
@@ -944,10 +989,10 @@ impl SceneModel {
     }
 
     pub(crate) fn combine(shared: &Arc<Self>, local: &Arc<Self>) -> Arc<Self> {
-        if shared.source_rows == 0 {
+        if shared.source_rows == 0 && shared.model_bounds_targets().is_empty() {
             return local.clone();
         }
-        if local.source_rows == 0 {
+        if local.source_rows == 0 && local.model_bounds_targets().is_empty() {
             return shared.clone();
         }
         let mut roots = Vec::new();

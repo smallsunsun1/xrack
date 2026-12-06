@@ -132,3 +132,164 @@ export component ViewportUiDepthDemo inherits Window {
         color: #c6d9ee;
     }
 }
+
+export component UnifiedSceneHitDemo inherits Window {
+    title: "XRack · 3D and 2D scene picking";
+    width: 350px; height: 382px; background: #152333;
+
+    in-out property <int> mode: 0;
+    in-out property <bool> texture-enabled: true;
+    in-out property <bool> controller-enabled: true;
+    in-out property <bool> panel-pickable: true;
+    in-out property <bool> cover-pickable: true;
+    in-out property <int> child-probe: 0;
+    in-out property <int> hit-index: -1;
+    in-out property <float> ray-limit: 10;
+    in-out property <point2d> rect-start: Point2D.new(172px, 90px);
+    in-out property <point2d> rect-end: Point2D.new(178px, 96px);
+    out property <hit3d> screen-hit <- view.hit-scene(Point2D.new(175px, 93px));
+    out property <bool> screen-input <- root.screen-hit.item-input;
+    out property <point2d> child-position <- root.screen-hit.item-child-position;
+    out property <hit3d> input-hit <- view.hit-item(Point2D.new(175px, 93px));
+    out property <hit3d> ray-input-hit <- view.ray-hit-item(
+        Point3D.new(0, 0, 6), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> world-hit <- view.ray-hit-scene(
+        Point3D.new(0, 0, 6), Vector3D.new(0, 0, -1), 10);
+    out property <[hit3d]> screen-hits <- view.hit-scene-all(Point2D.new(175px, 93px));
+    out property <[hit3d]> world-hits <- view.ray-hit-scene-all(
+        Point3D.new(0, 0, 6), Vector3D.new(0, 0, -1), root.ray-limit);
+    out property <[string]> boxed <- view.pick-scene-nodes-in-rect(root.rect-start, root.rect-end);
+    out property <[string]> visible-boxed <- view.pick-visible-scene-nodes-in-rect(root.rect-start, root.rect-end);
+    out property <[string]> box-nodes <- [body.node-reference, panel.node-reference,
+        cover.node-reference, screen.node-reference, rear-panel.node-reference];
+    out property <int> panel-clicks: 0;
+    out property <int> display-clicks: 0;
+    private property <bool> pressed: false;
+    private property <hit3d> no-hit;
+    private property <hit3d> target-hit <- root.hit-index < 0 ? root.screen-hit
+        : Model.at(root.screen-hits, root.hit-index, root.no-hit);
+    callback send-hit(bool);
+    send-hit(state) => { view.set-hit-touchpoint(root.target-hit, 1, state); }
+
+    console := Rectangle {
+        width: 90px; height: 60px;
+        texture-source: "unified-console"; texture-only: true;
+        background: #68cead;
+        unified-display-button := Button {
+            x: 10px; y: 10px; width: 70px; height: 40px;
+            text: "Screen";
+            clicked => { root.display-clicks += 1; }
+        }
+    }
+    view := SceneView3D {
+        width: 350px; height: 186px; camera: "eye";
+        scene-background: #20354c;
+        ambient-intensity: 0.8; texture-input <- root.texture-enabled;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        body := Model3D {
+            visible <- root.mode != 3;
+            mesh: "primitive:box"; scale: Vector3D.new(2.4, 1.8, 0.35);
+            color: #e9b07c;
+        }
+        panel := Item2D {
+            visible <- root.mode == 0 || root.mode == 1;
+            position: Point3D.new(-0.9, 0.6, 1);
+            width: 90px; height: 60px; units-per-pixel: 0.02;
+            controller-input <- root.controller-enabled;
+            pickable <- root.panel-pickable;
+            Rectangle {
+                width: 90px; height: 60px; background: #5e98ed;
+                unified-panel-button := Button {
+                    x: 10px; y: 10px; width: 70px; height: 40px;
+                    text: "Panel";
+                    clicked => { root.panel-clicks += 1; }
+                }
+                rounded-frame := Rectangle {
+                    visible <- root.child-probe != 0;
+                    x <- root.child-probe == 2 ? 39px : 29px;
+                    y <- root.child-probe == 2 ? 29px : 20px;
+                    z <- root.child-probe == 3 ? -1 : 1;
+                    width: 22px; height: 20px; border-radius: 9px; clip: true;
+                    transform <- Transform2D.translation(5px, 0px);
+                    panel-note := Text {
+                        width: 22px; height: 20px; text: "i";
+                        color: #14283d; horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+        cover := Model3D {
+            visible <- root.mode == 1;
+            pickable <- root.cover-pickable;
+            mesh: "primitive:box"; position: Point3D.new(0, 0, 2);
+            scale: Vector3D.new(1.1, 0.9, 0.25); color: #e9d197;
+        }
+        screen := Model3D {
+            visible <- root.mode == 1 || root.mode == 2;
+            mesh: "primitive:rectangle"; position: Point3D.new(0, 0, 0.65);
+            scale: Vector3D.new(1.8, 1.2, 1);
+            material: DisplayMaterial {
+                base-item: DisplayTexture { source: "unified-console" },
+                unlit: true, alpha-mode: "opaque", base-color: #ffffff,
+            };
+        }
+        rear-panel := Item2D {
+            visible <- root.mode == 1;
+            position: Point3D.new(-0.9, 0.6, -1);
+            width: 90px; height: 60px; units-per-pixel: 0.02;
+            controller-input: true;
+            Rectangle { width: 90px; height: 60px; background: #d898ed; }
+        }
+    }
+    reading := Text {
+        x: 10px; y: 190px; width: 330px; height: 24px; color: #dae5f4;
+        text <- root.screen-hit.hit-kind + "  " + root.screen-hit.object-id
+            + "    Panel " + root.panel-clicks + "   Screen " + root.display-clicks;
+    }
+    mode-switch := Button {
+        x: 10px; y: 221px; width: 96px; height: 35px;
+        text <- root.mode == 0 ? "Panel" : root.mode == 1 ? "Cover"
+            : root.mode == 2 ? "Screen" : "Empty";
+        clicked => { root.mode = (root.mode + 1) % 4; root.hit-index = -1; }
+    }
+    CheckBox {
+        x: 116px; y: 221px; width: 103px; height: 35px;
+        text: "2D input"; checked <-> root.texture-enabled;
+    }
+    send-button := Button {
+        x: 229px; y: 221px; width: 111px; height: 35px;
+        text <- root.pressed ? "Release hit" : "Press hit";
+        clicked => {
+            root.pressed = !root.pressed;
+            root.send-hit(root.pressed);
+        }
+    }
+    pick-depth := Button {
+        x: 10px; y: 269px; width: 112px; height: 35px;
+        text: "Next depth";
+        clicked => {
+            root.hit-index = root.hit-index + 1 >= Model.count(root.screen-hits) ? -1 : root.hit-index + 1;
+        }
+    }
+    depth-reading := Text {
+        x: 132px; y: 269px; width: 208px; height: 35px; color: #dae5f4;
+        text <- (root.hit-index < 0 ? "Visible" : "Depth " + (root.hit-index + 1)) + " / "
+            + Model.count(root.screen-hits) + "    " + root.target-hit.object-id
+            + (root.target-hit.hit-kind == "item"
+                ? (root.target-hit.item-input ? " · touch" : " · visual") : "");
+    }
+    child-switch := Button {
+        x: 10px; y: 309px; width: 112px; height: 35px;
+        text: "Move label";
+        clicked => { root.child-probe = (root.child-probe + 1) % 4; }
+    }
+    child-reading := Text {
+        x: 132px; y: 309px; width: 208px; height: 35px; color: #dae5f4;
+        text <- root.target-hit.item-child-id != "" ? root.target-hit.item-child-id
+            : root.target-hit.item-child-kind;
+    }
+    box-reading := Text {
+        x: 10px; y: 349px; width: 330px; height: 25px; color: #dae5f4;
+        text <- "Box " + Model.count(root.boxed) + "   Front " + Model.count(root.visible-boxed);
+    }
+}

@@ -1,10 +1,16 @@
 struct RiderGeometry { shape: string, radius: float, height: float }
+struct RiderHit {
+    body: int, position: point3d, impulse: vector3d, normal: vector3d,
+    rider: int, collisions: int, grounded: bool, support: int,
+}
 
 component Walkway inherits SceneView3D {
     in property <float> platform-x: 0;
     in property <float> platform-yaw: 0;
     in property <bool> walking: false;
     in property <bool> show-controller: true;
+    in property <bool> report-hits: true;
+    callback reported(hit: RiderHit);
 
     platform := RigidBody3D {
         body-kind: "kinematic";
@@ -25,7 +31,14 @@ component Walkway inherits SceneView3D {
         movement <- Vector3D.new(root.walking ? 0.9 : 0, 0, 0);
         step-height: 0.15;
         snap-distance: 0.08;
-        report-hits: true;
+        report-hits <- root.report-hits;
+        shape-hit(body, position, impulse, normal) => {
+            root.reported(RiderHit {
+                body: body, position: position, impulse: impulse, normal: normal,
+                rider: rider.body-handle, collisions: rider.collisions,
+                grounded: rider.grounded, support: rider.support-body,
+            });
+        }
         suit := Model3D {
             geometry: RiderGeometry { shape: "capsule", radius: 0.25, height: 1.2 };
             color: #f9bb64;
@@ -50,11 +63,14 @@ component Walkway inherits SceneView3D {
 
 export component CharacterControllerDemo inherits Window {
     title: "XRack · Character controller";
-    width: 440px; height: 290px;
+    width: 440px; height: 316px;
     in-out property <float> platform-x: 0;
     in-out property <float> platform-yaw: 0;
     in-out property <bool> walking: false;
     in-out property <bool> show-controller: true;
+    in-out property <bool> report-hits: true;
+    out property <int> hit-count: 0;
+    out property <RiderHit> last-hit;
     out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
     out property <int> rider <- Physics3D.body-by-id(root.world, "rider");
     out property <bool> grounded <- Physics3D.character-grounded(root.world, root.rider);
@@ -66,6 +82,8 @@ export component CharacterControllerDemo inherits Window {
             platform-yaw <- root.platform-yaw;
             walking <- root.walking;
             show-controller <- root.show-controller;
+            report-hits <- root.report-hits;
+            reported(hit) => { root.last-hit = hit; root.hit-count += 1; }
         }
     }
     view := SceneView3D {
@@ -96,5 +114,9 @@ export component CharacterControllerDemo inherits Window {
         x: 358px; y: 248px; width: 70px; height: 32px;
         text: "Rider";
         clicked => { root.show-controller = !root.show-controller; }
+    }
+    report := Text {
+        x: 12px; y: 286px; width: 410px; height: 24px;
+        text <- "Shape hits " + root.hit-count + " · " + (root.grounded ? "Grounded" : "Airborne");
     }
 }

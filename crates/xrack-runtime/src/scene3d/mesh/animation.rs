@@ -1228,6 +1228,7 @@ pub struct ImportedCameraOverride {
     pub near: Option<f64>,
     pub far: Option<f64>,
     pub reverse_depth: bool,
+    pub frustum_culling: Option<bool>,
 }
 
 impl ImportedCameraOverride {
@@ -1251,6 +1252,10 @@ impl ImportedCameraOverride {
             near: number("camera-near"),
             far: number("camera-far"),
             reverse_depth: entry.field("camera-reverse-depth") == Some(&Value::Bool(true)),
+            frustum_culling: match entry.field("camera-frustum-culling") {
+                Some(Value::Bool(enabled)) => Some(*enabled),
+                _ => None,
+            },
         }
     }
 
@@ -1306,7 +1311,8 @@ impl ImportedCameraOverride {
         Some(
             settings
                 .unwrap_or(original)
-                .with_reverse_depth(self.reverse_depth),
+                .with_reverse_depth(self.reverse_depth)
+                .with_frustum_culling(self.frustum_culling),
         )
     }
 }
@@ -1404,6 +1410,7 @@ pub struct AnimatedMesh {
     clip_durations: Arc<[f32]>,
     clip_selectors: Arc<OnceLock<Box<[String]>>>,
     material_selectors: OnceLock<Arc<[String]>>,
+    pub(crate) rest_bounds: OnceLock<crate::Bounds3D>,
     subtrees: Arc<OnceLock<Vec<Range<u16>>>>,
     skins: Arc<[MeshSkin]>,
     lights: Arc<[MeshLight]>,
@@ -1532,6 +1539,7 @@ impl AnimatedMesh {
             clip_durations,
             clip_selectors: Arc::new(OnceLock::new()),
             material_selectors: OnceLock::new(),
+            rest_bounds: OnceLock::new(),
             subtrees: Arc::new(OnceLock::new()),
             skins: skins.into(),
             lights: lights.into(),
@@ -1552,6 +1560,7 @@ impl AnimatedMesh {
             clip_durations: self.clip_durations.clone(),
             clip_selectors: self.clip_selectors.clone(),
             material_selectors: OnceLock::new(),
+            rest_bounds: OnceLock::new(),
             subtrees: self.subtrees.clone(),
             skins: self.skins.clone(),
             lights: self.lights.clone(),

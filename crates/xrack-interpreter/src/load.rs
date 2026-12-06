@@ -465,6 +465,8 @@ struct Loader<'m> {
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
     spatial_pose_targets: BTreeSet<String>,
+    character_state_targets: BTreeSet<String>,
+    spatial_bounds_targets: BTreeMap<String, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<String>,
     viewport_targets: BTreeSet<String>,
     source_scroll_targets: BTreeSet<String>,
@@ -585,6 +587,8 @@ impl<'m> Loader<'m> {
             scene_item_targets: loader.scene_item_targets,
             scene_texture_size_targets: loader.scene_texture_size_targets,
             spatial_pose_targets: loader.spatial_pose_targets,
+            character_state_targets: loader.character_state_targets,
+            spatial_bounds_targets: loader.spatial_bounds_targets,
             render_stats_targets: loader.render_stats_targets,
             viewport_targets: loader.viewport_targets,
             source_scroll_targets: loader.source_scroll_targets,
@@ -2011,6 +2015,23 @@ impl<'m> Loader<'m> {
         }
         let ty = value_type(op, value)?;
         let argument = |this: &mut Self, index| this.expression(operand(op, index)?, parameters);
+        let scene_mount = |this: &mut Self, index| -> Result<_> {
+            let transform = [
+                argument(this, index)?,
+                argument(this, index + 1)?,
+                argument(this, index + 2)?,
+                argument(this, index + 3)?,
+            ];
+            let appearance = if op.operand_count() > index + 4 {
+                Some([argument(this, index + 4)?, argument(this, index + 5)?])
+            } else {
+                None
+            };
+            Ok(Box::new(SceneMountArguments {
+                transform,
+                appearance,
+            }))
+        };
         let arguments = |this: &mut Self| {
             (0..op.operand_count())
                 .map(|index| argument(this, index))
@@ -2057,9 +2078,18 @@ impl<'m> Loader<'m> {
                 if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(name) {
                     self.scene_texture_size_targets.insert(target.clone());
                     Expression::SceneTextureSize(target, axis)
+                } else if let Some(bounds) = SpatialBoundsProperty::from_name(name) {
+                    self.spatial_bounds_targets
+                        .entry(target.clone())
+                        .or_default()
+                        .insert(bounds);
+                    Expression::SpatialBoundsRead(target, bounds)
                 } else if xrack_syntax::builtins::scene_node_pose_property(name).is_some() {
                     self.spatial_pose_targets.insert(target.clone());
                     Expression::SpatialPoseRead(target, name.into())
+                } else if xrack_syntax::builtins::character_state_property(name).is_some() {
+                    self.character_state_targets.insert(target.clone());
+                    Expression::CharacterStateRead(target, name.into())
                 } else if name == "preload-ready" {
                     Expression::ScenePreloadReady(target)
                 } else {
@@ -2086,9 +2116,15 @@ impl<'m> Loader<'m> {
                 Expression::Read(Member::new(attribute(op, "owner")?, "check-state"))
             }
             "xr.action_group_read" => Expression::ActionGroupRead(attribute(op, "owner")?.into()),
-            "xr.mesh_loader_read" => {
-                Expression::MeshLoaderRead(attribute(op, "owner")?.into(), spelling()?.into())
-            }
+            "xr.mesh_loader_read" => Expression::MeshLoaderRead(
+                attribute(op, "owner")?.into(),
+                spelling()?.into(),
+                if op.operand_count() == 0 {
+                    None
+                } else {
+                    Some(scene_mount(self, 0)?)
+                },
+            ),
             "xr.native_dialog_read" => {
                 let name = spelling()?;
                 let field = native_dialog::Read::parse(name).ok_or_else(|| {
@@ -2196,12 +2232,7 @@ impl<'m> Loader<'m> {
                     op.name(),
                     "xr.loader_3d_external_scene" | "xr.loader_3d_scene"
                 ) {
-                    Some([
-                        argument(self, 1)?,
-                        argument(self, 2)?,
-                        argument(self, 3)?,
-                        argument(self, 4)?,
-                    ])
+                    Some(scene_mount(self, 1)?)
                 } else {
                     None
                 };
@@ -2215,7 +2246,14 @@ impl<'m> Loader<'m> {
             "xr.loader_3d_progress" => {
                 Expression::Loader3DProgress(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.repeater_3d_scene" => Expression::Repeater3DScene(attribute(op, "owner")?.into()),
+            "xr.repeater_3d_scene" => Expression::Repeater3DScene(
+                attribute(op, "owner")?.into(),
+                if op.operand_count() == 0 {
+                    None
+                } else {
+                    Some(scene_mount(self, 0)?)
+                },
+            ),
             "xr.stack_read" => Expression::StackRead(
                 attribute(op, "owner")?.into(),
                 StackRead::from_operation(op).map_err(|error| invalid(op, error))?,
@@ -3476,6 +3514,7 @@ const PROPERTIES: &[&str] = &[
     "texture-height",
     "layer-mask",
     "cache-rendering",
+    "preload-meshes",
     "preload-model",
     "preload-textures",
     "lod-fade-width",

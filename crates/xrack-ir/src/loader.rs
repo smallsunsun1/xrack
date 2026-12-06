@@ -9,8 +9,8 @@ use xrack_syntax::ast::{
     Binding, Call, Component, Diagnostic, Expr, ExprKind, Member, Property, Repeat, Span, Type,
 };
 use xrack_syntax::builtins::{
-    LOADER3D_TRANSFORM_PROPERTIES, SCENE_REPEATER_ACCESS_MODES, SCENE_REPEATER_MODEL_ACCESS,
-    SCENE_REPEATER_READ_WRITE, loader3d_transform_property,
+    SCENE_MOUNT_PROPERTIES, SCENE_REPEATER_ACCESS_MODES, SCENE_REPEATER_MODEL_ACCESS,
+    SCENE_REPEATER_READ_WRITE, scene_mount_property,
 };
 
 pub(crate) fn elaborate(component: &mut Component) -> Result<(), Diagnostic> {
@@ -20,8 +20,20 @@ pub(crate) fn elaborate(component: &mut Component) -> Result<(), Diagnostic> {
 fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Result<(), Diagnostic> {
     if matches!(kind, "Loader" | "Loader3D") {
         elaborate_loader(members, span, kind == "Loader3D")?;
+    } else if kind == "MeshLoader3D" {
+        let mut placement = BTreeMap::new();
+        for member in std::mem::take(members) {
+            match member {
+                Member::Binding(binding) if scene_mount_property(&binding.name).is_some() => {
+                    add_placement_binding(&mut placement, binding, kind)?;
+                }
+                member => members.push(member),
+            }
+        }
+        append_placement(members, placement, span);
     } else if kind == "Repeater3D" {
         let mut mode = None;
+        let mut placement = BTreeMap::new();
         let mut retained = Vec::with_capacity(members.len() + 3);
         for member in std::mem::take(members) {
             match member {
@@ -61,6 +73,9 @@ fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Resul
                     }
                     mode = Some(Member::Property(access));
                 }
+                Member::Binding(binding) if scene_mount_property(&binding.name).is_some() => {
+                    add_placement_binding(&mut placement, binding, "Repeater3D")?;
+                }
                 member => retained.push(member),
             }
         }
@@ -72,6 +87,8 @@ fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Resul
                 string(SCENE_REPEATER_READ_WRITE, span),
             )
         }));
+        let mounted = !placement.is_empty();
+        append_placement(&mut retained, placement, span);
         *members = retained;
         members.push(property(
             "scene-model",
@@ -80,7 +97,11 @@ fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Resul
             Expr {
                 kind: ExprKind::Call(Call {
                     callee: REPEATER_3D_SCENE_CALL.into(),
-                    arguments: Vec::new(),
+                    arguments: if mounted {
+                        placement_arguments(span).collect()
+                    } else {
+                        Vec::new()
+                    },
                     span,
                 }),
                 span,
@@ -155,12 +176,12 @@ pub(crate) fn verify_scene_components(
                             ) => {}
                         Member::Binding(binding)
                             if binding.name == "progress"
-                                || loader3d_transform_property(&binding.name).is_some() => {}
+                                || scene_mount_property(&binding.name).is_some() => {}
                         Member::Handler(_) => {}
                         member => {
                             return Err(error(
                                 member.span(),
-                                "Loader3D accepts loading properties, component candidates and loaded()",
+                                "Loader3D accepts loading and placement properties, component candidates and loaded()",
                             ));
                         }
                     }
@@ -187,17 +208,15 @@ pub(crate) fn verify_scene_components(
                         "Repeater3D requires one anonymous component delegate with a for clause",
                     ));
                 };
-                if let Some(member) = element
-                    .members
-                    .iter()
-                    .find(|member| {
-                        !matches!(member, Member::Element(_) | Member::Handler(_))
-                            && !matches!(member, Member::Binding(binding) if binding.name == SCENE_REPEATER_MODEL_ACCESS)
-                    })
-                {
+                if let Some(member) = element.members.iter().find(|member| {
+                    !matches!(member, Member::Element(_) | Member::Handler(_))
+                        && !matches!(member, Member::Binding(binding)
+                                if binding.name == SCENE_REPEATER_MODEL_ACCESS
+                                    || scene_mount_property(&binding.name).is_some())
+                }) {
                     return Err(error(
                         member.span(),
-                        "Repeater3D accepts a delegate, lifecycle handlers and delegate-model-access",
+                        "Repeater3D accepts a delegate, lifecycle handlers, placement properties and delegate-model-access",
                     ));
                 }
                 if delegate.id.is_some()
@@ -209,10 +228,12 @@ pub(crate) fn verify_scene_components(
                         "Repeater3D requires one anonymous component delegate with a for clause",
                     ));
                 }
-                if !exports_scene(definitions, &delegate.ty) {
+                if !exports_scene(definitions, &delegate.ty)
+                    && !has_scene_view_root(definitions, &delegate.ty)
+                {
                     return Err(error(
                         delegate.span,
-                        "Repeater3D delegate must expose a public scenemodel3d property named scene",
+                        "Repeater3D delegate must expose a public scenemodel3d property named scene or inherit SceneView3D",
                     ));
                 }
             }
@@ -280,19 +301,8 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span, scene: bool) -> Resul
                 }
                 *slot = Some(binding);
             }
-            Member::Binding(binding)
-                if scene && loader3d_transform_property(&binding.name).is_some() =>
-            {
-                if binding.two_way
-                    || placement
-                        .insert(binding.name.clone(), binding.clone())
-                        .is_some()
-                {
-                    return Err(error(
-                        binding.span,
-                        format!("Loader3D {} accepts one one-way binding", binding.name),
-                    ));
-                }
+            Member::Binding(binding) if scene && scene_mount_property(&binding.name).is_some() => {
+                add_placement_binding(&mut placement, binding, "Loader3D")?;
             }
             Member::Binding(binding)
                 if xrack_syntax::builtins::loader_output_type(
@@ -327,21 +337,7 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span, scene: bool) -> Resul
     }
 
     if scene {
-        for (name, ty) in LOADER3D_TRANSFORM_PROPERTIES {
-            let default = || match *name {
-                "orientation" => call("Quaternion3D.identity", Vec::new(), span),
-                "scale" => call("Vector3D.new", vec![int(1, span); 3], span),
-                _ => call("Point3D.new", vec![int(0, span); 3], span),
-            };
-            let binding = placement.remove(*name);
-            let initial = binding.as_ref().is_some_and(|binding| binding.initial);
-            let value = binding.map_or_else(default, |binding| binding.value);
-            let mut declaration = property(name, ty.clone(), "out", value);
-            if initial && let Member::Property(property) = &mut declaration {
-                property.mode = xrack_syntax::ast::PropertyMode::Once;
-            }
-            ordinary_members.push(declaration);
-        }
+        append_placement(&mut ordinary_members, placement, span);
     }
     let count = ordinary_members
         .iter()
@@ -573,11 +569,7 @@ fn call(callee: &str, arguments: Vec<Expr>, span: Span) -> Expr {
 fn scene_output(callee: &str, input: &str, span: Span, place: bool) -> Member {
     let mut args = vec![read(input, span)];
     let callee = if place {
-        args.extend(
-            LOADER3D_TRANSFORM_PROPERTIES
-                .iter()
-                .map(|(name, _)| read(name, span)),
-        );
+        args.extend(placement_arguments(span));
         if callee == LOADER_EXTERNAL_SCENE_CALL {
             LOADER3D_EXTERNAL_SCENE_CALL
         } else {
@@ -592,6 +584,51 @@ fn scene_output(callee: &str, input: &str, span: Span, place: bool) -> Member {
         "out",
         call(callee, args, span),
     )
+}
+
+fn placement_arguments(span: Span) -> impl Iterator<Item = Expr> {
+    SCENE_MOUNT_PROPERTIES
+        .iter()
+        .map(move |(name, _)| read(name, span))
+}
+
+fn add_placement_binding(
+    bindings: &mut BTreeMap<String, Binding>,
+    binding: Binding,
+    kind: &str,
+) -> Result<(), Diagnostic> {
+    if binding.two_way || bindings.contains_key(&binding.name) {
+        return Err(error(
+            binding.span,
+            format!("{kind} {} accepts one one-way binding", binding.name),
+        ));
+    }
+    bindings.insert(binding.name.clone(), binding);
+    Ok(())
+}
+
+fn append_placement(
+    members: &mut Vec<Member>,
+    mut bindings: BTreeMap<String, Binding>,
+    span: Span,
+) {
+    for (name, ty) in SCENE_MOUNT_PROPERTIES {
+        let default = || match *name {
+            "orientation" => call("Quaternion3D.identity", Vec::new(), span),
+            "scale" => call("Vector3D.new", vec![int(1, span); 3], span),
+            "opacity" => literal(Type::Float, "1.0".into(), span),
+            "visible" => literal(Type::Bool, "true".into(), span),
+            _ => call("Point3D.new", vec![int(0, span); 3], span),
+        };
+        let binding = bindings.remove(*name);
+        let initial = binding.as_ref().is_some_and(|binding| binding.initial);
+        let value = binding.map_or_else(default, |binding| binding.value);
+        let mut declaration = property(name, ty.clone(), "out", value);
+        if initial && let Member::Property(property) = &mut declaration {
+            property.mode = xrack_syntax::ast::PropertyMode::Once;
+        }
+        members.push(declaration);
+    }
 }
 
 fn property(name: &str, ty: Type, visibility: &str, value: Expr) -> Member {

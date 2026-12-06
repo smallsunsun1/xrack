@@ -413,6 +413,149 @@ fn declarative_loader_updates_the_scene_and_ignores_replaced_requests() -> TestR
 }
 
 #[test]
+fn runtime_assets_mount_twice_and_update_instances_without_reimporting() -> TestResult {
+    use declarative_mesh_ui::RuntimeAssetMountDemo;
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/declarative_mesh.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&module.module)?;
+    let dynamic = program.create("RuntimeAssetMountDemo")?;
+    let mut app = RuntimeAssetMountDemo::new();
+    app.set_path(String::new());
+    dynamic.set("path", Value::String(String::new()))?;
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing runtime asset mount demo")?,
+    ));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot_gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut frame = |app: &RuntimeAssetMountDemo, expected: &str| -> TestResult {
+        let _ = app.render();
+        dynamic.try_render()?;
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            xrack_runtime::poll_mesh_loaders();
+            if app.get_status() == expected
+                && dynamic.get("status")? == Value::String(expected.into())
+            {
+                assert_eq!(
+                    aot.render(&mut aot_gpu)?,
+                    preview.render(&mut preview_gpu)?,
+                    "{expected}"
+                );
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(format!(
+                    "expected {expected}, got {} and {:?}",
+                    app.get_status(),
+                    dynamic.get("status")?
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let check_hit = |name, hit: xrack_runtime::Hit3D| -> TestResult {
+        let Value::Hit3D(other) = dynamic.get(name)? else {
+            return Err(format!("{name} did not return a hit").into());
+        };
+        assert_eq!(hit.valid, other.valid);
+        assert_eq!(hit.position, other.position);
+        assert_eq!(hit.instance_index, other.instance_index);
+        Ok(())
+    };
+
+    frame(&app, "empty")?;
+    assert!(app.get_imported().is_empty());
+    assert!(!app.get_first_mount().valid && !app.get_second_mount().valid);
+    let source = "models/concave-panel.obj";
+    app.set_path(source.into());
+    dynamic.set("path", Value::String(source.into()))?;
+    frame(&app, "ready")?;
+
+    let model = app.get_imported();
+    assert!(!model.is_empty());
+    assert!(Arc::ptr_eq(&app.get_imported(), &model));
+    let node = app.get_source_node();
+    let live_node = dynamic.get("source-node")?;
+    assert!(!node.is_empty());
+    let left = app.get_first_mount();
+    let right = app.get_second_mount();
+    assert!(left.valid && right.valid);
+    assert_ne!(left.row_index, right.row_index);
+    check_hit("first-mount", left)?;
+    check_hit("second-mount", right)?;
+    assert!(!app.get_second_instance().valid);
+
+    app.set_instances(1);
+    dynamic.set("instances", Value::Int(1))?;
+    let _ = app.render();
+    dynamic.try_render()?;
+    assert_eq!(app.get_status(), "ready");
+    assert_eq!(dynamic.get("status")?, Value::String("ready".into()));
+    frame(&app, "ready")?;
+    let repeated = app.get_imported();
+    assert!(!Arc::ptr_eq(&repeated, &model));
+    assert_eq!(app.get_source_node(), node);
+    assert_eq!(dynamic.get("source-node")?, live_node);
+    let instance = app.get_second_instance();
+    assert!(instance.valid);
+    assert_eq!(instance.instance_index, 1);
+    check_hit("second-instance", instance)?;
+
+    let previous_bounds = app.get_mounted_bounds();
+    app.set_spacing(6.0);
+    dynamic.set("spacing", Value::Float(6.0))?;
+    frame(&app, "ready")?;
+    let moved = app.get_mounted_bounds();
+    assert!((moved.max().x - previous_bounds.max().x - 1.0).abs() < 0.01);
+    assert_eq!(dynamic.get("mounted-bounds")?, Value::Bounds3D(moved));
+    assert_eq!(app.get_source_node(), node);
+    let restored = program.create("RuntimeAssetMountDemo")?;
+    restored.restore_preview_state(&dynamic)?;
+    restored.try_render()?;
+    assert_eq!(restored.get("source-node")?, live_node);
+    assert_eq!(restored.get("status")?, Value::String("ready".into()));
+
+    app.set_instances(2);
+    dynamic.set("instances", Value::Int(2))?;
+    frame(&app, "ready")?;
+    assert!(!app.get_mounted_bounds().valid());
+    assert!(!app.get_first_mount().valid);
+    app.set_instances(0);
+    dynamic.set("instances", Value::Int(0))?;
+    frame(&app, "ready")?;
+    assert!(app.get_first_mount().valid);
+
+    app.set_path("models/missing.obj".into());
+    dynamic.set("path", Value::String("models/missing.obj".into()))?;
+    frame(&app, "error")?;
+    assert!(app.get_imported().is_empty());
+    assert!(!app.get_mounted_bounds().valid());
+    app.set_path(source.into());
+    dynamic.set("path", Value::String(source.into()))?;
+    frame(&app, "ready")?;
+    assert_ne!(app.get_source_node(), node);
+    assert_ne!(dynamic.get("source-node")?, live_node);
+    Ok(())
+}
+
+#[test]
 fn gltf_node_queries_preserve_names_indices_and_transforms_in_both_backends() -> TestResult {
     use mesh_nodes_ui::MeshNodeDemo;
     use std::time::{Duration, Instant};

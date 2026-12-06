@@ -2269,7 +2269,7 @@ pub(super) fn material_sources(
         // The viewport can still jitter after capture planning. Keep the
         // layer-only demand in that mode to cover objects near clip edges.
         let visible = (!reflecting
-            && node.boolean("frustum-culling", true)
+            && camera.frustum_culling(node)
             && !Sampling::from_node(node).is_active()
             && candidates.clone().next().is_some())
         .then(|| geometry.visibility(&camera));

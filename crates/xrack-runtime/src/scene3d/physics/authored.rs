@@ -12,8 +12,10 @@ use rapier3d::prelude::{
 use super::{
     BodyControl, PhysicsCollider3D, PhysicsShape3D, PhysicsWorld3D, Simulation, TransitionListener,
     authored_controls::PreparedBodyControl,
+    body_settings::{BodySettings, PreparedBodySettings},
     character::Character,
     collider_material,
+    dynamics::install_axis_locks,
     joints::{JointKind, distance_coupling, set_distance_axis},
     scene_pose, sensor_collider,
 };
@@ -71,6 +73,9 @@ struct PreparedBody {
     character: Option<Character>,
     control: Option<BodyControl>,
     input: Option<PreparedBodyControl>,
+    settings: Option<BodySettings>,
+    prepared_settings: Option<PreparedBodySettings>,
+    follows_default_density: bool,
 }
 
 struct PreparedJoint {
@@ -88,6 +93,7 @@ struct JointChanges {
 
 pub(in crate::scene3d) struct PhysicsBodyBindings<'a> {
     pub controls: &'a BTreeMap<String, BodyControl>,
+    pub settings: &'a BTreeMap<String, BodySettings>,
     pub listeners: &'a BTreeMap<String, TransitionListener>,
 }
 
@@ -96,6 +102,7 @@ pub(super) struct AuthoredBody {
     placement: Pose,
     pub(super) handle: i64,
     control: Option<BodyControl>,
+    settings: Option<BodySettings>,
     spec: PhysicsBodySpec,
     meshes: BTreeMap<String, Option<MeshAsset>>,
 }
@@ -359,6 +366,12 @@ fn authored_by_id<'a, T>(entries: &'a BTreeMap<String, T>, id: &str) -> Option<&
     matches.next().is_none().then_some(entry)
 }
 
+impl Simulation {
+    pub(super) fn authored_body_handle(&self, scoped_id: &str) -> Option<i64> {
+        self.authored_bodies.get(scoped_id).map(|body| body.handle)
+    }
+}
+
 /// A scope remains registered while an accepted frame uses it.
 pub(in crate::scene3d) struct SpatialPhysicsLease {
     world: PhysicsWorld3D,
@@ -459,6 +472,8 @@ impl PhysicsWorld3D {
             let mut prepared = Vec::new();
             let mut relocated = Vec::new();
             let mut updated_inputs = Vec::new();
+            let mut updated_masses = Vec::new();
+            let mut updated_settings = Vec::new();
             for spec in specs {
                 if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
                     return None;
@@ -466,8 +481,16 @@ impl PhysicsWorld3D {
                 let control = bindings
                     .as_ref()
                     .and_then(|bindings| bindings.controls.get(&spec.id));
+                let settings = bindings
+                    .as_ref()
+                    .and_then(|bindings| bindings.settings.get(&spec.id))
+                    .copied();
+                let authored_mass = control.and_then(BodyControl::mass);
                 let input = match control {
-                    Some(control @ BodyControl::Kinematic { .. }) if spec.kind == "kinematic" => {
+                    Some(control @ BodyControl::Dynamic(_)) if spec.kind == "dynamic" => {
+                        Some(control.prepare(placement)?)
+                    }
+                    Some(control @ BodyControl::Kinematic(_)) if spec.kind == "kinematic" => {
                         Some(control.prepare(placement)?)
                     }
                     Some(control @ BodyControl::Character(_)) if spec.kind == "character" => {
@@ -494,11 +517,34 @@ impl PhysicsWorld3D {
                             == control.and_then(BodyControl::dimensions)
                     {
                         if body.control.as_ref() != control {
+                            if let Some(input) = &input {
+                                input.validate_retained(simulation, body.handle)?;
+                            }
+                            if let Some(mass) = authored_mass
+                                && Some(mass) != body.control.as_ref().and_then(BodyControl::mass)
+                            {
+                                updated_masses.push((
+                                    body.handle,
+                                    simulation.prepare_authored_mass(body.handle, mass)?,
+                                ));
+                            }
                             updated_inputs.push((
                                 spec.id.as_str(),
                                 body.handle,
                                 control.cloned(),
                                 input,
+                            ));
+                        }
+                        if body.settings != settings {
+                            let prepared = match settings {
+                                Some(settings) => Some(settings.prepare()?),
+                                None => None,
+                            };
+                            updated_settings.push((
+                                spec.id.as_str(),
+                                body.handle,
+                                settings,
+                                prepared,
                             ));
                         }
                         if body.placement != placement {
@@ -514,7 +560,7 @@ impl PhysicsWorld3D {
                         continue;
                     }
                 }
-                let (builder, colliders, character) = match control {
+                let (builder, mut colliders, character) = match control {
                     Some(BodyControl::Character(control)) => {
                         let (shape, character) = control.capsule()?;
                         (
@@ -529,6 +575,16 @@ impl PhysicsWorld3D {
                         (builder, shapes, None)
                     }
                 };
+                let follows_default_density = match authored_mass {
+                    Some(mass) => {
+                        mass.configure_colliders(simulation.default_density, &mut colliders)?
+                    }
+                    None => false,
+                };
+                let prepared_settings = match settings {
+                    Some(settings) => Some(settings.prepare()?),
+                    None => None,
+                };
                 let pose = placement * scene_pose(spec.position, spec.rotation)?;
                 if !pose.translation.is_finite() {
                     return None;
@@ -542,6 +598,9 @@ impl PhysicsWorld3D {
                     character,
                     control: control.cloned(),
                     input,
+                    settings,
+                    prepared_settings,
+                    follows_default_density,
                 });
             }
 
@@ -586,6 +645,10 @@ impl PhysicsWorld3D {
                 if rigid.is_dynamic() {
                     rigid.set_linvel(delta.rotation * velocity.linvel, true);
                     rigid.set_angvel(delta.rotation * velocity.angvel, true);
+                    let locks = rigid.locked_axes();
+                    if !locks.is_empty() {
+                        install_axis_locks(rigid, locks);
+                    }
                 }
                 if rigid.is_kinematic() {
                     rigid.set_next_kinematic_position(next);
@@ -602,11 +665,21 @@ impl PhysicsWorld3D {
             if poses_changed {
                 simulation.invalidate_query_bvh();
             }
+            let mut inputs_changed = !updated_masses.is_empty();
+            for (body, mass) in updated_masses {
+                simulation.install_authored_mass(body, mass)?;
+            }
             for (id, handle, control, input) in updated_inputs {
                 if let Some(input) = input {
-                    input.apply(simulation, handle);
+                    inputs_changed |= input.apply(simulation, handle)?;
                 }
                 simulation.authored_bodies.get_mut(id)?.control = control;
+            }
+            for (id, handle, settings, prepared) in updated_settings {
+                if let Some(prepared) = prepared {
+                    inputs_changed |= prepared.apply(simulation, handle)?;
+                }
+                simulation.authored_bodies.get_mut(id)?.settings = settings;
             }
             for joint in joints.remove {
                 simulation.remove_joint(joint)?;
@@ -623,6 +696,9 @@ impl PhysicsWorld3D {
                 character,
                 control,
                 input,
+                settings,
+                prepared_settings,
+                follows_default_density,
                 ..
             } in prepared
             {
@@ -630,8 +706,14 @@ impl PhysicsWorld3D {
                     simulation.remove_physics_body(existing.handle)?;
                 }
                 let handle = simulation.insert_physics_body(builder, colliders, character)?;
+                if follows_default_density {
+                    simulation.default_density_bodies.insert(handle);
+                }
                 if let Some(input) = input {
-                    input.apply(simulation, handle);
+                    input.apply(simulation, handle)?;
+                }
+                if let Some(prepared) = prepared_settings {
+                    prepared.apply(simulation, handle)?;
                 }
                 let id = spec.id.clone();
                 simulation.authored_bodies.insert(
@@ -641,6 +723,7 @@ impl PhysicsWorld3D {
                         placement,
                         handle,
                         control,
+                        settings,
                         spec,
                         meshes,
                     },
@@ -682,7 +765,7 @@ impl PhysicsWorld3D {
             simulation.authored_changed |= bodies_changed;
             simulation.authored_joints_changed |= joints_changed;
             let changed = bodies_changed || joints_changed || poses_changed;
-            Some((changed, changed))
+            Some((changed, changed || inputs_changed))
         })
     }
 
@@ -804,10 +887,11 @@ mod tests {
             BTreeMap::from([
                 (
                     "platform".into(),
-                    BodyControl::Kinematic {
+                    BodyControl::Kinematic(crate::scene3d::physics::KinematicTarget {
                         position: Point3D::new(x, 0.0, 0.0),
-                        orientation: Vector3D::default(),
-                    },
+                        orientation: crate::Quaternion3D::IDENTITY,
+                        pivot: Vector3D::default(),
+                    }),
                 ),
                 (
                     "rider".into(),
@@ -833,6 +917,7 @@ mod tests {
                 &[],
                 Some(PhysicsBodyBindings {
                     controls: &controls(x, speed),
+                    settings: &BTreeMap::new(),
                     listeners: &BTreeMap::new(),
                 }),
                 None,

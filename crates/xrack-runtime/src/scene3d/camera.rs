@@ -2,11 +2,13 @@
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap, VecDeque},
+    rc::Rc,
     sync::Arc,
 };
 
-use crate::scene3d::visibility::Frustum;
+use crate::scene3d::visibility::{Frustum, SceneVisibility};
 use nalgebra::{Matrix3, Matrix4, Unit, UnitQuaternion, Vector3, Vector4};
+use xrack_syntax::builtins::{SCENE_CAMERA_FOV_AXES, SCENE_CAMERA_KINDS, SCENE_CAMERA_LENS_BOUNDS};
 
 use crate::{
     Bounds2D, Length, Node, Point2D, RecordValue, Value, VecModel, Vector3D,
@@ -180,6 +182,107 @@ pub struct SceneCameraSettings {
     far: f32,
     depth_tilt: [f32; 2],
     reverse_depth: bool,
+    frustum_culling: Option<bool>,
+}
+
+/// Authored inputs for a parametric Camera3D lens. Keep the source units and
+/// optional bounds so mounted cameras interpolate the same inputs as live nodes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SpatialCameraLens {
+    kind: &'static str,
+    axis: &'static str,
+    fov: f64,
+    near: f64,
+    far: f64,
+    height: Option<f64>,
+    width: Option<f64>,
+    bounds: [Option<f64>; 4],
+    clip_normal: Option<Vector3D>,
+    reverse_depth: bool,
+    frustum_culling: Option<bool>,
+}
+
+impl SpatialCameraLens {
+    pub(super) fn from_node(node: &Node) -> Option<Self> {
+        let kind = node.text("camera-kind").unwrap_or_default();
+        let axis = node.text("camera-fov-axis").unwrap_or_default();
+        let lookup = |choices: &[(&'static str, &str)], value| {
+            choices
+                .iter()
+                .find(|(name, _)| *name == value)
+                .map(|(name, _)| *name)
+        };
+        let kind = match kind {
+            "" => "",
+            "custom" => return None,
+            name => lookup(SCENE_CAMERA_KINDS, name)?,
+        };
+        let axis = match axis {
+            "" => "",
+            name => lookup(SCENE_CAMERA_FOV_AXES, name).unwrap_or("invalid"),
+        };
+        Some(Self {
+            kind,
+            axis,
+            fov: node.number("field-of-view").unwrap_or(45.0),
+            near: node.number("near-clip").unwrap_or(0.01),
+            far: node.number("far-clip").unwrap_or(1000.0),
+            height: node.number("orthographic-height"),
+            width: node.number("orthographic-width"),
+            bounds: SCENE_CAMERA_LENS_BOUNDS.map(|name| node.number(name)),
+            clip_normal: match node.properties.get("camera-clip-normal") {
+                Some(Value::Vector3D(normal)) => Some(*normal),
+                _ => None,
+            },
+            reverse_depth: node.boolean("camera-reverse-depth", false),
+            frustum_culling: Self::frustum_culling(node),
+        })
+    }
+
+    pub(super) fn frustum_culling(node: &Node) -> Option<bool> {
+        match node.properties.get("frustum-culling") {
+            Some(Value::Bool(enabled)) => Some(*enabled),
+            _ => None,
+        }
+    }
+
+    pub(super) fn settings(
+        &self,
+        mut sampled: impl FnMut(&str) -> Option<Value>,
+    ) -> Option<SceneCameraSettings> {
+        let mut number = |name| match sampled(name) {
+            Some(Value::Float(value)) => Some(value),
+            _ => None,
+        };
+        let height = number("orthographic-height").or(self.height);
+        let kind = match self.kind {
+            "" if height.is_some_and(|height| height > 0.0) => "orthographic",
+            "" => "perspective",
+            kind => kind,
+        };
+        let lens = SceneCameraSettings::from_record(
+            kind,
+            number("field-of-view").unwrap_or(self.fov),
+            height.unwrap_or(10.0),
+            number("near-clip").unwrap_or(self.near),
+            number("far-clip").unwrap_or(self.far),
+            std::array::from_fn(|index| {
+                number(SCENE_CAMERA_LENS_BOUNDS[index]).or(self.bounds[index])
+            }),
+            number("orthographic-width").or(self.width),
+        );
+        let normal = match sampled("camera-clip-normal") {
+            Some(Value::Vector3D(normal)) => Some(normal),
+            _ => self.clip_normal,
+        };
+        Some(
+            lens?
+                .with_fov_axis(self.axis)?
+                .with_clip_normal(normal)?
+                .with_reverse_depth(self.reverse_depth)
+                .with_frustum_culling(self.frustum_culling),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -394,6 +497,7 @@ impl SceneCameraSettings {
                 far,
                 depth_tilt: [0.0; 2],
                 reverse_depth: false,
+                frustum_culling: None,
             })
     }
 
@@ -474,12 +578,19 @@ impl SceneCameraSettings {
             far,
             depth_tilt: [0.0; 2],
             reverse_depth: false,
+            frustum_culling: None,
         })
     }
 
     #[doc(hidden)]
     pub const fn with_reverse_depth(mut self, reverse_depth: bool) -> Self {
         self.reverse_depth = reverse_depth;
+        self
+    }
+
+    #[doc(hidden)]
+    pub const fn with_frustum_culling(mut self, enabled: Option<bool>) -> Self {
+        self.frustum_culling = enabled;
         self
     }
 
@@ -536,6 +647,7 @@ impl SceneCameraSettings {
             far: far.unwrap_or(f32::INFINITY),
             depth_tilt: [0.0; 2],
             reverse_depth: false,
+            frustum_culling: None,
         })
     }
 
@@ -560,6 +672,7 @@ impl SceneCameraSettings {
             far,
             depth_tilt: [0.0; 2],
             reverse_depth: false,
+            frustum_culling: None,
         })
     }
 }
@@ -668,6 +781,92 @@ pub struct SceneCamera {
     sections: super::SectionPlanes,
     section_cap_color: Option<crate::Color>,
     reflected_view: bool,
+}
+
+/// Bidirectional coordinate conversion for a camera in a laid-out viewport.
+#[derive(Clone, PartialEq)]
+pub(crate) struct CameraViewportMapping {
+    eye: Vector3<f64>,
+    view_from_world: Matrix3<f64>,
+    world_from_view: Matrix3<f64>,
+    clip: Matrix4<f64>,
+    inverse_clip: Matrix4<f64>,
+    content: [f64; 4],
+    viewport: [f64; 2],
+    near_depth: f64,
+}
+
+impl CameraViewportMapping {
+    pub(crate) fn new(camera: SceneCamera, viewport: [f64; 2]) -> Option<Self> {
+        let rows = camera
+            .custom_view_clip_rows()
+            .unwrap_or_else(|| camera.standard_view_clip_rows());
+        let clip = Matrix4::from_row_slice(rows.as_flattened()).cast::<f64>();
+        let inverse_clip = clip.try_inverse()?;
+        let view_from_world = Matrix3::from_columns(&[camera.right, camera.up, camera.forward])
+            .transpose()
+            .cast::<f64>();
+        Some(Self {
+            eye: camera.eye.cast(),
+            world_from_view: view_from_world.try_inverse()?,
+            view_from_world,
+            clip,
+            inverse_clip,
+            content: camera.content_rect(),
+            viewport,
+            near_depth: if camera.reverse_depth() { 1.0 } else { 0.0 },
+        })
+    }
+
+    pub(crate) fn map_to_viewport(&self, world: Point3D) -> Option<Point3D> {
+        let local = self.view_from_world * (Vector3::new(world.x, world.y, world.z) - self.eye);
+        let clip = self.clip * local.push(1.0);
+        let ndc = homogeneous_point(clip)?;
+        let (near, direction) = self.view_line(ndc.x, ndc.y)?;
+        let [left, top, width, height] = self.content;
+        let x = (left + (0.5 + 0.5 * ndc.x) * width) / self.viewport[0];
+        let y = (top + (0.5 - 0.5 * ndc.y) * height) / self.viewport[1];
+        let distance = (self.world_from_view * (local - near)).dot(&direction);
+        [x, y, distance]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(Point3D::new(x, y, distance))
+    }
+
+    pub(crate) fn map_from_viewport(&self, point: Point3D) -> Option<Point3D> {
+        let [left, top, width, height] = self.content;
+        let x = 2.0 * (point.x * self.viewport[0] - left) / width - 1.0;
+        let y = 1.0 - 2.0 * (point.y * self.viewport[1] - top) / height;
+        let (near, direction) = self.view_line(x, y)?;
+        let world = self.eye + self.world_from_view * near + direction * point.z;
+        world
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(Point3D::new(world.x, world.y, world.z))
+    }
+
+    /// Use the middle depth as the second point, since the far
+    /// plane can be at infinity.
+    fn view_line(&self, x: f64, y: f64) -> Option<(Vector3<f64>, Vector3<f64>)> {
+        let near = homogeneous_point(self.inverse_clip * Vector4::new(x, y, self.near_depth, 1.0))?;
+        let middle = homogeneous_point(self.inverse_clip * Vector4::new(x, y, 0.5, 1.0))?;
+        let direction = (self.world_from_view * (middle - near)).try_normalize(0.0)?;
+        direction
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some((near, direction))
+    }
+}
+
+fn homogeneous_point(point: Vector4<f64>) -> Option<Vector3<f64>> {
+    if point.w == 0.0 || !point.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let result = point.xyz() / point.w;
+    result
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(result)
 }
 
 /// The inputs to screen-space LOD. In particular, orthographic sizing
@@ -1123,6 +1322,7 @@ impl SceneCamera {
                 far: FAR,
                 depth_tilt: [0.0; 2],
                 reverse_depth: false,
+                frustum_culling: None,
             },
         })
     }
@@ -1143,6 +1343,7 @@ impl SceneCamera {
             far: FAR,
             depth_tilt: [0.0; 2],
             reverse_depth: false,
+            frustum_culling: None,
         };
         Some(Self {
             eye: radial * distance.clamp(2.0, 60.0) as f32,
@@ -1340,11 +1541,19 @@ impl SceneCamera {
             && self.up == other.up
             && self.forward == other.forward
             && self.lens == other.lens
-            && self.settings == other.settings
+            && self.settings.with_frustum_culling(None) == other.settings.with_frustum_culling(None)
             && self.clip_offset == other.clip_offset
             && self.clip_viewport == other.clip_viewport
             && self.reflected_view == other.reflected_view
             && self.sections.same_clip(&other.sections)
+    }
+
+    /// Whether to reject off-frustum draw submissions for this camera and viewport.
+    #[doc(hidden)]
+    pub fn frustum_culling(&self, viewport: &Node) -> bool {
+        self.settings
+            .frustum_culling
+            .unwrap_or_else(|| viewport.boolean("frustum-culling", true))
     }
 
     /// Offset a raster sample in NDC, leaving the camera pose and depth range intact.
@@ -2078,6 +2287,11 @@ impl SceneInputView {
         })
     }
 
+    fn selection_rectangle(&self, corners: [Point2D; 2]) -> Option<[Point2D; 2]> {
+        let [min, max] = projection_clip_rect(&self.camera, self.scissor)?;
+        SceneScissor::from_corners(min, max).intersect_selection(corners)
+    }
+
     #[doc(hidden)]
     pub fn project_polyline(
         &self,
@@ -2212,11 +2426,7 @@ impl SceneInputView {
                     if !branch.contains_node(row, rank) {
                         continue;
                     }
-                    let [origin, right, down] = panel.plane.map(Vector3::from);
-                    let right = right * panel.size[0];
-                    let down = down * panel.size[1];
-                    let corners = [origin, origin + right, origin + right + down, origin + down]
-                        .map(Into::into);
+                    let corners = panel.corners();
                     if let Some(bounds) = corners
                         .into_iter()
                         .map(Bounds3D::point)
@@ -2413,7 +2623,7 @@ pub struct SceneViewQuery {
     camera: Option<SceneCamera>,
     active_camera: Option<ActiveCamera>,
     model: Option<Arc<SceneModel>>,
-    panels: Arc<[SceneQueryPanel]>,
+    panels: Rc<[SceneQueryPanel]>,
     input: Option<SceneInputView>,
     draw_models: Option<CaptureModels>,
     scissor: Option<SceneScissor>,
@@ -2439,7 +2649,11 @@ impl PartialEq for SceneViewQuery {
             && self.viewport == other.viewport
             && self.raster == other.raster
             && match (&self.model, &other.model) {
-                (Some(model), Some(other)) => Arc::ptr_eq(model, other),
+                // Layout-dependent bindings can rebuild an equivalent authored
+                // scene. Keep their query stable across those rebuilt snapshots.
+                (Some(model), Some(other)) => {
+                    Arc::ptr_eq(model, other) || (model.same_node_sources(other) && model == other)
+                }
                 (None, None) => true,
                 _ => false,
             }
@@ -2464,7 +2678,7 @@ impl SceneViewQuery {
                 node: selected.entry.imported_node,
             }),
             model,
-            panels: Arc::default(),
+            panels: Rc::default(),
             input: SceneInputView::resolve(node, viewport, camera),
             draw_models: viewport_models(node).cloned(),
             scissor: SceneScissor::for_view(node),
@@ -2617,6 +2831,105 @@ impl SceneViewQuery {
         })
     }
 
+    pub fn pick_instance_reference(&self, point: Point2D) -> String {
+        let Some(model) = self.model.as_deref() else {
+            return String::new();
+        };
+        self.trace_input(point, |ray, geometry| {
+            ray.nearest(geometry, &RayRows::All)
+                .map_or_else(String::new, |(index, _)| {
+                    SceneSurfaceIdentity::from_picked_object(model, geometry, index)
+                })
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn ray_pick_instance_reference(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+    ) -> String {
+        let Some(model) = self.model.as_deref() else {
+            return String::new();
+        };
+        self.trace_world(origin, direction, max, |ray, geometry| {
+            ray.nearest(geometry, &RayRows::All)
+                .map_or_else(String::new, |(index, _)| {
+                    SceneSurfaceIdentity::from_picked_object(model, geometry, index)
+                })
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn resolve_instance_reference(&self, reference: &str) -> Instance3D {
+        let resolve = || {
+            let target = SceneSurfaceIdentity::parse_instance_reference(reference)?;
+            let model = self.model.as_deref()?;
+            let input = self.input.as_ref()?;
+            let geometry = input.base_geometry(model);
+            let index = target.locate_instance(model, &geometry)?;
+            let object = &geometry[index];
+            let layers = input.camera.layer_mask();
+            if object.layers & layers == 0
+                || !object.visible_at_distance(input.lod_camera().eye_position())
+                || input
+                    .models
+                    .as_ref()
+                    .and_then(|models| geometry.model_visibility(model, models))
+                    .is_some_and(|selection| !selection.contains(index as u32))
+                || input.renderables != CaptureRenderables::All
+                    && !object
+                        .mesh
+                        .materials()
+                        .iter()
+                        .any(|material| input.renderables.includes(material.is_blended()))
+            {
+                return None;
+            }
+            Some(Instance3D::from_object(object, object.instance_address()?))
+        };
+        resolve().unwrap_or_default()
+    }
+
+    pub fn hit_instance_reference(&self, point: Point2D, reference: &str) -> Hit3D {
+        let selected = || {
+            let model = self.model.as_deref()?;
+            let target = SceneSurfaceIdentity::parse_instance_reference(reference)?;
+            self.trace_input(point, |ray, geometry| {
+                let index = target.locate_instance(model, geometry)?;
+                Some(ray.first(
+                    geometry,
+                    &RayRows::Instance(geometry[index].instance_address()?),
+                ))
+            })
+            .flatten()
+        };
+        selected().unwrap_or_default()
+    }
+
+    pub fn ray_hit_instance_reference(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        reference: &str,
+    ) -> Hit3D {
+        let selected = || {
+            let model = self.model.as_deref()?;
+            let target = SceneSurfaceIdentity::parse_instance_reference(reference)?;
+            self.trace_world(origin, direction, max, |ray, geometry| {
+                let index = target.locate_instance(model, geometry)?;
+                Some(ray.first(
+                    geometry,
+                    &RayRows::Instance(geometry[index].instance_address()?),
+                ))
+            })
+            .flatten()
+        };
+        selected().unwrap_or_default()
+    }
+
     pub fn hit(&self, point: Point2D) -> Hit3D {
         self.first(point, &RayRows::All)
     }
@@ -2694,6 +3007,36 @@ impl SceneViewQuery {
         .unwrap_or_default()
     }
 
+    pub(crate) fn hit_scene(
+        &self,
+        point: Point2D,
+        sources: Option<&SceneTextureSources>,
+        scope: u64,
+    ) -> Hit3D {
+        let Some(model) = self.model.as_deref() else {
+            return Hit3D::default();
+        };
+        self.trace_input(point, |ray, geometry| {
+            ray.hit_scene(model, geometry, sources, &self.panels, scope)
+        })
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn hit_scene_all(
+        &self,
+        point: Point2D,
+        sources: Option<&SceneTextureSources>,
+        scope: u64,
+    ) -> VecModel<Hit3D> {
+        let Some(model) = self.model.as_deref() else {
+            return VecModel::default();
+        };
+        self.trace_input(point, |ray, geometry| {
+            ray.hit_scene_all(model, geometry, sources, &self.panels, scope)
+        })
+        .unwrap_or_default()
+    }
+
     pub fn hit_all(&self, point: Point2D) -> VecModel<Hit3D> {
         self.all(point, &RayRows::All)
     }
@@ -2704,6 +3047,16 @@ impl SceneViewQuery {
 
     pub fn hit_subset(&self, point: Point2D, rows: &[i64]) -> VecModel<Hit3D> {
         self.all(point, &RayRows::subset(rows))
+    }
+
+    pub fn hit_node(&self, point: Point2D, node: &str) -> Hit3D {
+        self.target_node_row(node)
+            .map_or_else(Hit3D::default, |row| self.hit_row(point, row))
+    }
+
+    pub fn hit_node_subset(&self, point: Point2D, nodes: &[String]) -> VecModel<Hit3D> {
+        self.target_node_subset(nodes)
+            .map_or_else(VecModel::default, |rows| self.all(point, &rows))
     }
 
     pub fn hit_instance(&self, point: Point2D, row: i64, node: i64, index: i64) -> Hit3D {
@@ -2726,27 +3079,66 @@ impl SceneViewQuery {
         sources: Option<&SceneTextureSources>,
         scope: u64,
     ) -> Hit3D {
-        let hit = || {
-            let input = self.input.as_ref()?;
-            let model = self.model.as_deref()?;
-            let geometry = input.geometry(model);
-            let selection = input
-                .models
-                .as_ref()
-                .and_then(|models| geometry.model_visibility(model, models));
-            let ray = world_query(
-                origin,
-                direction,
-                max,
-                Some(input.camera.layer_mask() as i64),
-            )?
-            .with_camera(input.camera.eye_position())
-            .with_section(&input.camera)
-            .with_visibility(selection.as_deref())
-            .with_renderables(input.renderables);
-            ray.hit_item(model, &geometry, sources, &self.panels, scope)
-        };
-        hit().unwrap_or_default()
+        self.trace_world_input(origin, direction, max, |ray, model, geometry| {
+            ray.hit_item(model, geometry, sources, &self.panels, scope)
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn ray_hit_scene(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        sources: Option<&SceneTextureSources>,
+        scope: u64,
+    ) -> Hit3D {
+        self.trace_world_input(origin, direction, max, |ray, model, geometry| {
+            ray.hit_scene(model, geometry, sources, &self.panels, scope)
+        })
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn ray_hit_scene_all(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        sources: Option<&SceneTextureSources>,
+        scope: u64,
+    ) -> VecModel<Hit3D> {
+        self.trace_world_input(origin, direction, max, |ray, model, geometry| {
+            ray.hit_scene_all(model, geometry, sources, &self.panels, scope)
+        })
+        .unwrap_or_default()
+    }
+
+    fn trace_world_input<T>(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        query: impl FnOnce(SceneRay<'_>, &SceneModel, &SceneGeometry) -> T,
+    ) -> Option<T> {
+        let input = self.input.as_ref()?;
+        let model = self.model.as_deref()?;
+        let geometry = input.geometry(model);
+        let selection = input
+            .models
+            .as_ref()
+            .and_then(|models| geometry.model_visibility(model, models));
+        let ray = world_query(
+            origin,
+            direction,
+            max,
+            Some(input.camera.layer_mask() as i64),
+        )?
+        .with_camera(input.camera.eye_position())
+        .with_section(&input.camera)
+        .with_visibility(selection.as_deref())
+        .with_renderables(input.renderables);
+        Some(query(ray, model, &geometry))
     }
 
     pub fn ray_hit_all(&self, origin: Point3D, direction: Vector3D, max: f64) -> VecModel<Hit3D> {
@@ -2772,6 +3164,35 @@ impl SceneViewQuery {
     ) -> VecModel<Hit3D> {
         self.trace_world(origin, direction, max, |ray, geometry| {
             ray.all(geometry, &RayRows::subset(rows))
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn ray_hit_node(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        node: &str,
+    ) -> Hit3D {
+        self.target_node_row(node)
+            .map_or_else(Hit3D::default, |row| {
+                self.ray_hit_row(origin, direction, max, row)
+            })
+    }
+
+    pub fn ray_hit_node_subset(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+        nodes: &[String],
+    ) -> VecModel<Hit3D> {
+        let Some(rows) = self.target_node_subset(nodes) else {
+            return VecModel::default();
+        };
+        self.trace_world(origin, direction, max, |ray, geometry| {
+            ray.all(geometry, &rows)
         })
         .unwrap_or_default()
     }
@@ -2802,6 +3223,23 @@ impl SceneViewQuery {
         u32::try_from(row).ok().map_or_else(Hit3D::default, |row| {
             self.nearest(origin, radius, Some(row))
         })
+    }
+
+    pub fn closest_point_node(&self, origin: Point3D, radius: f64, node: &str) -> Hit3D {
+        self.target_node_row(node)
+            .map_or_else(Hit3D::default, |row| {
+                self.closest_point_row(origin, radius, row)
+            })
+    }
+
+    fn target_node_row(&self, node: &str) -> Option<i64> {
+        let row = self.model.as_ref()?.resolve_node(node);
+        (row >= 0).then_some(row)
+    }
+
+    fn target_node_subset(&self, nodes: &[String]) -> Option<RayRows> {
+        let rows = self.model.as_ref()?.resolve_nodes(nodes);
+        (!rows.is_empty()).then_some(RayRows::Subset(rows))
     }
 
     fn trace_world<T>(
@@ -2862,17 +3300,73 @@ impl SceneViewQuery {
         self.rect_node_references(self.pick_in_rect(start, end))
     }
 
-    /// Find rows represented by the frontmost selectable surfaces under the input rectangle.
-    pub fn pick_visible_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<i64> {
+    /// Select model and Item2D nodes intersecting the displayed input rectangle.
+    pub fn pick_scene_nodes_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<String> {
         let Some((input, model)) = self.input.as_ref().zip(self.model.as_deref()) else {
             return VecModel::default();
         };
         let camera = &input.camera;
-        let Some([min, max]) = projection_clip_rect(camera, input.scissor) else {
+        let Some(corners) = input.selection_rectangle([start, end]) else {
             return VecModel::default();
         };
-        let clip = SceneScissor::from_corners(min, max);
-        let Some([min, max]) = clip.intersect_selection([start, end]) else {
+        let Some(region) = Frustum::selection(camera, corners).filter(|_| camera.layer_mask() != 0)
+        else {
+            return VecModel::default();
+        };
+        let geometry = input.geometry(model);
+        let selection = input
+            .models
+            .as_ref()
+            .and_then(|models| geometry.model_visibility(model, models));
+        let mut rows = rect_geometry_rows(
+            &geometry,
+            camera,
+            &region,
+            corners,
+            self.input_raster_scale(input),
+            input.renderables,
+            selection.as_deref(),
+        );
+        let sections = camera.sections();
+        rows.extend(self.panels.iter().filter_map(|panel| {
+            let row = u32::try_from(panel.row).ok()?;
+            let local = sections
+                .has_scoped_planes()
+                .then(|| region.with_scoped_planes(sections, panel.bounds.section_rank));
+            local
+                .as_ref()
+                .unwrap_or(&region)
+                .clipped_quad(panel.bounds.corners(), |_| {})
+                .then_some(row)
+        }));
+        self.rect_node_references(sorted_rect_rows(rows))
+    }
+
+    /// Find rows represented by the frontmost selectable surfaces under the input rectangle.
+    pub fn pick_visible_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<i64> {
+        self.visible_rect_rows(start, end, &[])
+    }
+
+    /// Select the frontmost models and mounted panels at sampled pixels.
+    pub fn pick_visible_scene_nodes_in_rect(
+        &self,
+        start: Point2D,
+        end: Point2D,
+    ) -> VecModel<String> {
+        self.rect_node_references(self.visible_rect_rows(start, end, &self.panels))
+    }
+
+    fn visible_rect_rows(
+        &self,
+        start: Point2D,
+        end: Point2D,
+        panels: &[SceneQueryPanel],
+    ) -> VecModel<i64> {
+        let Some((input, model)) = self.input.as_ref().zip(self.model.as_deref()) else {
+            return VecModel::default();
+        };
+        let camera = &input.camera;
+        let Some([min, max]) = input.selection_rectangle([start, end]) else {
             return VecModel::default();
         };
         let Some(([left, top], [columns, rows], step)) =
@@ -2881,18 +3375,14 @@ impl SceneViewQuery {
             return VecModel::default();
         };
         let geometry = input.geometry(model);
-        if geometry.is_empty() || camera.layer_mask() == 0 {
+        if (geometry.is_empty() && panels.is_empty()) || camera.layer_mask() == 0 {
             return VecModel::default();
         }
         let selection = input
             .models
             .as_ref()
             .and_then(|models| geometry.model_visibility(model, models));
-        let scale = if input.capture.is_some() {
-            input.raster_scale(self.raster)
-        } else {
-            self.raster_scale()
-        };
+        let scale = self.input_raster_scale(input);
         let mut selected = BTreeSet::new();
         for y in 0..rows {
             for x in 0..columns {
@@ -2906,12 +3396,22 @@ impl SceneViewQuery {
                 let ray = ray
                     .with_visibility(selection.as_deref())
                     .with_renderables(input.renderables);
-                let Some((index, hit)) = ray.nearest(&geometry, &RayRows::All) else {
-                    continue;
+                let nearest = ray.nearest(&geometry, &RayRows::All);
+                let limit = nearest.map_or(ray.max, |(_, surface)| surface.distance);
+                let front = match ray.nearest_panel(panels.iter().map(|panel| panel.bounds), limit)
+                {
+                    Some((index, _, distance)) => u32::try_from(panels[index].row)
+                        .ok()
+                        .map(|row| (row, distance)),
+                    None => nearest.and_then(|(index, surface)| {
+                        geometry[index]
+                            .scene_row()
+                            .map(|row| (row, surface.distance))
+                    }),
                 };
-                if let Some(row) = geometry[index].scene_row()
+                if let Some((row, distance)) = front
                     && !selected.contains(&row)
-                    && !ray.occluded_before(&geometry, hit.distance)
+                    && !ray.occluded_before(&geometry, distance)
                 {
                     selected.insert(row);
                 }
@@ -2945,6 +3445,14 @@ impl SceneViewQuery {
             .is_none_or(|scissor| scissor.contains([point.x.0, point.y.0]))
     }
 
+    fn input_raster_scale(&self, input: &SceneInputView) -> [f64; 2] {
+        if input.capture.is_some() {
+            input.raster_scale(self.raster)
+        } else {
+            self.raster_scale()
+        }
+    }
+
     fn trace_input<T>(
         &self,
         point: Point2D,
@@ -2957,11 +3465,7 @@ impl SceneViewQuery {
             .models
             .as_ref()
             .and_then(|models| geometry.model_visibility(model, models));
-        let scale = if input.capture.is_some() {
-            input.raster_scale(self.raster)
-        } else {
-            self.raster_scale()
-        };
+        let scale = self.input_raster_scale(input);
         let ray = input
             .camera
             .scene_ray_with_scale(point, scale)?
@@ -3410,8 +3914,8 @@ pub fn inspect_scene_instances(
         .models
         .as_ref()
         .and_then(|models| geometry.model_visibility(model, models));
-    let frustum = view
-        .boolean("frustum-culling", true)
+    let frustum = camera
+        .frustum_culling(view)
         .then(|| geometry.visibility(camera));
     let eye = camera.eye_position();
     let layers = camera.layer_mask();
@@ -3587,10 +4091,41 @@ fn pick_rect_rows(
         return VecModel::default();
     };
     let geometry = model.geometry(&camera);
+    sorted_rect_rows(rect_geometry_rows(
+        &geometry,
+        &camera,
+        &region,
+        corners,
+        scale,
+        CaptureRenderables::All,
+        None,
+    ))
+}
+
+fn rect_geometry_rows(
+    geometry: &SceneGeometry,
+    camera: &SceneCamera,
+    region: &Frustum,
+    corners: [Point2D; 2],
+    scale: [f64; 2],
+    renderables: CaptureRenderables,
+    selection: Option<&SceneVisibility>,
+) -> Vec<u32> {
+    if !renderables.includes_3d() {
+        return Vec::new();
+    }
     let eye = camera.eye_position();
+    let eligible = |index, object: &SceneObject| {
+        object.layers & camera.layer_mask() != 0
+            && object.visible_at_distance(eye)
+            && selection.is_none_or(|set| set.contains(index as u32))
+    };
     let mut rows = Vec::new();
-    geometry.visit_selection(&region, |index, planes| {
+    geometry.visit_selection(region, |index, planes| {
         let object = &geometry[index];
+        if !eligible(index, object) {
+            return;
+        }
         let scoped = camera
             .sections()
             .has_scoped_planes()
@@ -3601,36 +4136,37 @@ fn pick_rect_rows(
             };
             (scoped, planes)
         } else {
-            (&region, planes)
+            (region, planes)
         };
-        if object.layers & camera.layer_mask() != 0
-            && object.visible_at_distance(eye)
-            && let Some(row) = object.scene_row()
-            && object.intersects_selection(&camera, region, planes)
+        if let Some(row) = object.scene_row()
+            && object.intersects_selection(camera, region, planes, renderables)
         {
-            rows.push(i64::from(row));
+            rows.push(row);
         }
     });
     if geometry.raster_size() > 0.0 {
-        let view = super::screen_pick::RasterView::new(&camera, scale);
+        let view = super::screen_pick::RasterView::new(camera, scale);
         if let Some(rectangle) = view.rectangle(corners)
             && let Some(region) = view.candidate_region(rectangle, geometry.raster_size())
         {
             geometry.visit_selection(&region, |index, _| {
                 let object = &geometry[index];
-                if object.layers & camera.layer_mask() != 0
-                    && object.visible_at_distance(eye)
+                if eligible(index, object)
                     && let Some(row) = object.scene_row()
-                    && object.raster_intersects(view, &region, rectangle)
+                    && object.raster_intersects(view, &region, rectangle, renderables)
                 {
-                    rows.push(i64::from(row));
+                    rows.push(row);
                 }
             });
         }
     }
+    rows
+}
+
+fn sorted_rect_rows(mut rows: Vec<u32>) -> VecModel<i64> {
     rows.sort_unstable();
     rows.dedup();
-    rows.into()
+    rows.into_iter().map(i64::from).collect::<Vec<_>>().into()
 }
 
 /// Geometry intersecting a view rectangle, reported in authored row order.

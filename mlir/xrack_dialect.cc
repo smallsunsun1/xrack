@@ -189,6 +189,10 @@ static bool spatialPoseOwner(ItemKind kind) {
 }
 
 static Type spatialPoseType(llvm::StringRef property, MLIRContext *ctx) {
+  if (property == "bounds" || property == "world-bounds")
+    return Bounds3DType::get(ctx);
+  if (property == "node-reference")
+    return StringType::get(ctx);
   if (property == "world-position")
     return Point3DType::get(ctx);
   if (property == "world-orientation")
@@ -203,6 +207,45 @@ static Type spatialPoseType(llvm::StringRef property, MLIRContext *ctx) {
           .Default(false))
     return Vector3DType::get(ctx);
   return {};
+}
+
+static Type characterStateType(llvm::StringRef name, MLIRContext *ctx) {
+  if (name == "grounded")
+    return BoolType::get(ctx);
+  if (name == "body-handle" || name == "collisions" || name == "support-body")
+    return IntType::get(ctx);
+  return {};
+}
+
+static bool isSpatialPoseProperty(ItemKind kind, llvm::StringRef name, MLIRContext *ctx) {
+  if (auto type = characterStateType(name, ctx))
+    return kind == ItemKind::CharacterController3D;
+  return spatialPoseOwner(kind) && (name != "bounds" || kind == ItemKind::Model3D) &&
+         bool(spatialPoseType(name, ctx));
+}
+
+static Type sceneMountPropertyType(llvm::StringRef name, MLIRContext *ctx) {
+  if (name == "position" || name == "pivot")
+    return Point3DType::get(ctx);
+  if (name == "orientation")
+    return Quaternion3DType::get(ctx);
+  if (name == "scale")
+    return Vector3DType::get(ctx);
+  if (name == "opacity")
+    return FloatType::get(ctx);
+  if (name == "visible")
+    return BoolType::get(ctx);
+  return {};
+}
+
+static bool validSceneMountPlacement(Operation *op) {
+  return op->getNumOperands() == 6 &&
+         isa<Point3DType>(op->getOperand(0).getType()) &&
+         isa<Quaternion3DType>(op->getOperand(1).getType()) &&
+         isa<Vector3DType>(op->getOperand(2).getType()) &&
+         isa<Point3DType>(op->getOperand(3).getType()) &&
+         isa<FloatType>(op->getOperand(4).getType()) &&
+         isa<BoolType>(op->getOperand(5).getType());
 }
 
 static bool geometryProperty(llvm::StringRef name) {
@@ -330,6 +373,8 @@ LogicalResult SceneViewQueryOp::verify() {
   auto number = FloatType::get(context);
   auto integer = IntType::get(context);
   auto integers = IntListType::get(context);
+  auto string = StringType::get(context);
+  auto strings = StringListType::get(context);
   auto hit = Hit3DType::get(context);
   auto hits = Hit3DListType::get(context);
   llvm::SmallVector<Type, 4> inputs;
@@ -368,39 +413,63 @@ LogicalResult SceneViewQueryOp::verify() {
   } else if (method == "unproject") {
     inputs = {point, number, world};
     output = world;
-  } else if (method == "pick" || method == "pick-node") {
+  } else if (method == "pick" || method == "pick-node" || method == "pick-instance-reference") {
     inputs = {point};
-    output = StringType::get(context);
-  } else if (method == "hit" || method == "hit-item" || method == "hit-all") {
+    output = string;
+  } else if (method == "resolve-instance-reference") {
+    inputs = {string};
+    output = Instance3DType::get(context);
+  } else if (method == "hit" || method == "hit-item" ||
+             method == "hit-scene" || method == "hit-scene-all" || method == "hit-all") {
     inputs = {point};
-    output = method == "hit-all" ? Type(hits) : Type(hit);
+    output = method == "hit-all" || method == "hit-scene-all" ? Type(hits) : Type(hit);
   } else if (method == "hit-row") {
     inputs = {point, integer};
     output = hit;
   } else if (method == "hit-subset") {
     inputs = {point, integers};
     output = hits;
+  } else if (method == "hit-node" || method == "hit-instance-reference") {
+    inputs = {point, string};
+    output = hit;
+  } else if (method == "hit-node-subset") {
+    inputs = {point, strings};
+    output = hits;
   } else if (method == "hit-instance") {
     inputs = {point, integer, integer, integer};
     output = hit;
-  } else if (method == "ray-hit" || method == "ray-hit-item" ||
-             method == "ray-hit-all" || method == "ray-hit-row" ||
-             method == "ray-hit-subset" || method == "ray-hit-instance") {
+  } else if (method == "ray-hit" || method == "ray-hit-item" || method == "ray-hit-scene" ||
+             method == "ray-hit-scene-all" || method == "ray-hit-all" || method == "ray-hit-row" ||
+             method == "ray-hit-subset" || method == "ray-hit-instance" ||
+             method == "ray-hit-node" || method == "ray-hit-node-subset" ||
+             method == "ray-pick-instance-reference" || method == "ray-hit-instance-reference") {
     inputs = {world, Vector3DType::get(context), number};
     if (method == "ray-hit-row")
       inputs.push_back(integer);
     else if (method == "ray-hit-subset")
       inputs.push_back(integers);
+    else if (method == "ray-hit-node" || method == "ray-hit-instance-reference")
+      inputs.push_back(string);
+    else if (method == "ray-hit-node-subset")
+      inputs.push_back(strings);
     else if (method == "ray-hit-instance")
       inputs.append(3, integer);
-    output = method == "ray-hit-all" || method == "ray-hit-subset" ? Type(hits) : Type(hit);
-  } else if (method == "closest-point" || method == "closest-point-row") {
+    if (method == "ray-pick-instance-reference")
+      output = string;
+    else
+      output = method == "ray-hit-all" || method == "ray-hit-scene-all" || method == "ray-hit-subset" ||
+                       method == "ray-hit-node-subset" ? Type(hits) : Type(hit);
+  } else if (method == "closest-point" || method == "closest-point-row" ||
+             method == "closest-point-node") {
     inputs = {world, number};
     if (method == "closest-point-row")
       inputs.push_back(integer);
+    else if (method == "closest-point-node")
+      inputs.push_back(string);
     output = hit;
   } else if (method == "pick-in-rect" || method == "pick-nodes-in-rect" ||
-             method == "pick-visible-in-rect" || method == "pick-visible-nodes-in-rect") {
+             method == "pick-visible-in-rect" || method == "pick-visible-nodes-in-rect" ||
+             method == "pick-scene-nodes-in-rect" || method == "pick-visible-scene-nodes-in-rect") {
     inputs = {point, point};
     output = method == "pick-in-rect" || method == "pick-visible-in-rect"
                  ? Type(integers) : Type(StringListType::get(context));
@@ -416,7 +485,8 @@ LogicalResult SceneViewQueryOp::verify() {
 LogicalResult SpatialPoseQueryOp::verify() {
   const auto method = getValue();
   Type type = llvm::StringSwitch<Type>(method)
-      .Cases({"map-position-to-world", "map-position-from-world"}, Point3DType::get(getContext()))
+      .Cases({"map-position-to-world", "map-position-from-world", "map-to-viewport",
+              "map-from-viewport"}, Point3DType::get(getContext()))
       .Cases({"map-vector-to-world", "map-vector-from-world", "map-direction-to-world",
               "map-direction-from-world"}, Vector3DType::get(getContext()))
       .Default(Type{});
@@ -432,6 +502,11 @@ LogicalResult SpatialPoseQueryOp::verify() {
 LogicalResult GeometryReadOp::verify() {
   auto type = getResult().getType();
   const auto property = getValue();
+  if (auto state = characterStateType(property, getContext())) {
+    if (state == type)
+      return success();
+    return emitOpError("requires the declared character state property type");
+  }
   if (auto pose = spatialPoseType(property, getContext())) {
     if (pose == type)
       return success();
@@ -1461,11 +1536,18 @@ LogicalResult ElementOp::verify() {
         auto type = bind.getInput().getType();
         if (!((name == "source" && isa<StringType>(type)) ||
               (name == "revision" && isa<IntType>(type)) ||
+              (name == "instance-table" && isa<InstanceTable3DType>(type)) ||
               ((name == "active" || name == "auto-lod" || name == "lightmap-uv") &&
                isa<BoolType>(type))))
           return child.emitOpError("incorrect MeshLoader3D property or type");
         if (!properties.insert(name).second)
           return child.emitOpError("duplicate MeshLoader3D binding");
+      } else if (auto property = dyn_cast<PropertyOp>(child)) {
+        auto name = property.getName();
+        auto type = sceneMountPropertyType(name, getContext());
+        if (!type || type != property.getInitial().getType() ||
+            property.getVisibility() != "out" || !properties.insert(name).second)
+          return child.emitOpError("MeshLoader3D placement requires one binding of the declared type");
       } else if (!isa<EndOp>(child) && !isExpression(child)) {
         return child.emitOpError("MeshLoader3D only accepts one-way bindings");
       }
@@ -2027,6 +2109,9 @@ LogicalResult ElementOp::verify() {
           name == "preload-textures" && !isa<RecordListType>(type))
         return child.emitOpError("preload-textures requires a record list");
       if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
+          name == "preload-meshes" && !isa<StringListType>(type))
+        return child.emitOpError("preload-meshes requires a string list");
+      if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
           (name == "reflection-faces-per-frame" ||
            name == "reflection-capture-texels-per-frame" ||
            name == "reflection-filter-passes-per-frame" ||
@@ -2141,7 +2226,8 @@ LogicalResult ElementOp::verify() {
              name == "camera-left" || name == "camera-right" ||
              name == "camera-bottom" || name == "camera-top") && !isa<FloatType>(type)) ||
            (name == "camera-clip-normal" && !isa<Vector3DType>(type)) ||
-           (name == "camera-reverse-depth" && !isa<BoolType>(type)) ||
+           ((name == "camera-reverse-depth" || name == "frustum-culling") &&
+            !isa<BoolType>(type)) ||
            (name == "camera-projection" && !isa<RecordType>(type))))
         return child.emitOpError("invalid Camera3D lens binding type");
       if (kind == ItemKind::Model3D &&
@@ -2195,8 +2281,35 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("invalid Model3D render control binding type");
       if (kind == ItemKind::RigidBody3D &&
           ((name == "target-position" && !isa<Point3DType>(type)) ||
-           (name == "target-orientation" && !isa<Quaternion3DType>(type))))
+           (name == "target-orientation" && !isa<Quaternion3DType>(type)) ||
+           (name == "target-pivot" && !isa<Vector3DType>(type)) ||
+           (name == "is-kinematic" && !isa<BoolType>(type))))
         return child.emitOpError("invalid RigidBody3D target type");
+      if (kind == ItemKind::RigidBody3D &&
+          ((name == "gravity-enabled" && !isa<BoolType>(type)) ||
+           ((name == "gravity-scale" || name == "linear-damping" || name == "angular-damping") &&
+            !isa<FloatType>(type)) ||
+           ((name == "linear-axis-lock" || name == "angular-axis-lock") && !isa<IntType>(type))))
+        return child.emitOpError("invalid RigidBody3D dynamics binding type");
+      if (kind == ItemKind::RigidBody3D &&
+          ((name == "mass-mode" && !isa<StringType>(type)) ||
+           (name == "density" && !isa<FloatType>(type)) ||
+           (name == "center-of-mass-position" && !isa<Point3DType>(type)) ||
+           (name == "center-of-mass-orientation" && !isa<Quaternion3DType>(type)) ||
+           (name == "inertia-tensor" && !isa<Vector3DType>(type)) ||
+           (name == "inertia-matrix" && !isa<RecordType>(type))))
+        return child.emitOpError("invalid RigidBody3D mass binding type");
+      if ((kind == ItemKind::RigidBody3D || kind == ItemKind::Trigger3D ||
+           kind == ItemKind::CharacterController3D) &&
+          ((name == "simulation-enabled" && !isa<BoolType>(type)) ||
+           ((name == "filter-group" || name == "filter-ignore-groups") && !isa<IntType>(type)) ||
+           (name == "physics-material" && !isa<RecordType>(type))))
+        return child.emitOpError("invalid physics body settings binding type");
+      if ((kind == ItemKind::RigidBody3D || kind == ItemKind::CharacterController3D) &&
+          (name == "send-contact-reports" || name == "receive-contact-reports" ||
+           name == "send-trigger-reports" || name == "receive-trigger-reports") &&
+          !isa<BoolType>(type))
+        return child.emitOpError("physics report controls require bool values");
       if (kind == ItemKind::CharacterController3D &&
           (((name == "radius" || name == "segment-height" || name == "step-height" ||
              name == "snap-distance" || name == "max-slope" || name == "push-mass") &&
@@ -2886,7 +2999,7 @@ LogicalResult ElementOp::verify() {
       if ((name == "pasteable" || name == "undoable") &&
           (!table || !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError() << name << " requires a boolean on a table view";
-      if (geometryProperty(name) || (spatialPoseOwner(kind) && spatialPoseType(name, getContext())))
+      if (geometryProperty(name) || isSpatialPoseProperty(kind, name, getContext()))
         return child.emitOpError("geometry properties are read-only");
       if (name == "clipboard-text") {
         auto row = dyn_cast<ElementOp>((*this)->getParentOp());
@@ -3717,7 +3830,7 @@ LogicalResult StateSetOp::verify() {
        isScrollStateMetric(element.getItemKind(), getName())))
     return emitOpError("scroll control metrics are read-only");
   if (geometryProperty(getName()) ||
-      (spatialPoseOwner(element.getItemKind()) && spatialPoseType(getName(), getContext())))
+      isSpatialPoseProperty(element.getItemKind(), getName(), getContext()))
     return emitOpError("geometry properties are read-only");
   if (isViewCountProperty(element.getItemKind(), getName()) ||
       isSelectedIndexProperty(element.getItemKind(), getName()) ||
@@ -3797,7 +3910,8 @@ LogicalResult StateTimingOp::verify() {
       !llvm::any_of(body.getOps<StateSetOp>(), [&](StateSetOp op) {
         return op.getName() == getName() && op.getSelector() == getSelector() &&
                op.getCaseIndexAttr().getInt() == getCaseIndexAttr().getInt() &&
-               isa<IntType, FloatType, LengthType, PercentType, ColorType, BrushType>(op.getInput().getType());
+               isa<IntType, FloatType, LengthType, PercentType, ColorType, BrushType,
+                   Point3DType, Vector3DType, Quaternion3DType>(op.getInput().getType());
       }))
     return emitOpError("requires a base binding and an animatable property in the state");
   for (auto timing : body.getOps<StateTimingOp>())
@@ -4699,13 +4813,23 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     const bool sensorTransition = handler.getName() == "trigger-entered" ||
                                   handler.getName() == "trigger-exited";
     const bool contactTransition = handler.getName() == "contact-entered" ||
-                                   handler.getName() == "contact-exited";
+                                   handler.getName() == "contact-exited" ||
+                                   handler.getName() == "entered-trigger-body" ||
+                                   handler.getName() == "exited-trigger-body";
     if ((sensorTransition || contactTransition) &&
         (args->size() != 1 || !argIs(0, "int") || !results.empty() ||
          (kind != ItemKind::RigidBody3D &&
           !(sensorTransition && kind == ItemKind::Trigger3D) &&
           !(contactTransition && kind == ItemKind::CharacterController3D))))
       return handler.emitOpError("physics transition requires one body handle on a compatible physics node");
+    if (handler.getName() == "body-contact" &&
+        ((kind != ItemKind::RigidBody3D && kind != ItemKind::CharacterController3D) ||
+         args->size() != 2 || !argIs(0, "int") || !argIs(1, "[physicscontact3d]") || !results.empty()))
+      return handler.emitOpError("body-contact requires a body handle and a list of contact points");
+    if (handler.getName() == "shape-hit" &&
+        (kind != ItemKind::CharacterController3D || args->size() != 4 || !argIs(0, "int") ||
+         !argIs(1, "point3d") || !argIs(2, "vector3d") || !argIs(3, "vector3d") || !results.empty()))
+      return handler.emitOpError("shape-hit requires a character body handle, point, impulse, and normal");
     if (kind == ItemKind::Timer &&
         (handler.getName() != "triggered" || !args->empty()))
       return handler.emitOpError("Timer requires triggered() without parameters");
@@ -5940,9 +6064,10 @@ LogicalResult Instance3DFieldOp::verify() {
 LogicalResult Hit3DFieldOp::verify() {
   auto type = getResult().getType();
   auto field = getValue();
-  if (((field == "valid" || field == "entering") && isa<BoolType>(type)) ||
-      ((field == "object-id" || field == "item-source") && isa<StringType>(type)) ||
-      (field == "item-position" && isa<Point2DType>(type)) ||
+  if (((field == "valid" || field == "entering" || field == "item-input") && isa<BoolType>(type)) ||
+      ((field == "object-id" || field == "item-source" || field == "hit-kind" ||
+        field == "item-child-id" || field == "item-child-kind") && isa<StringType>(type)) ||
+      ((field == "item-position" || field == "item-child-position") && isa<Point2DType>(type)) ||
       ((field == "row-index" || field == "mesh-node-index" || field == "instance-index" ||
         field == "section-plane-index") &&
        isa<IntType>(type)) ||
@@ -7362,6 +7487,11 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto loader = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
       if (!loader || loader.getItemKind() != ItemKind::Loader3D || !staticPropertyOwner(loader))
         result = op->emitOpError("requires a statically addressed Loader3D owner");
+      else if (!isa<Loader3DProgressOp>(op) && op->getNumOperands() != 5 &&
+               (op->getNumOperands() != 7 ||
+                !isa<FloatType>(op->getOperand(5).getType()) ||
+                !isa<BoolType>(op->getOperand(6).getType())))
+        result = op->emitOpError("Loader3D appearance requires an opacity float and a visibility bool");
     } else if (isa<LoaderExternalStatusOp, LoaderMountedOp, LoaderSceneOp, LoaderExternalSceneOp>(op)) {
       auto loader = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
       if (!loader || (loader.getItemKind() != ItemKind::Loader && loader.getItemKind() != ItemKind::Loader3D) ||
@@ -7372,6 +7502,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       if (!repeater || repeater.getItemKind() != ItemKind::Repeater3D ||
           !staticPropertyOwner(repeater))
         result = op->emitOpError("requires a statically addressed Repeater3D owner");
+      else if (op->getNumOperands() != 0 && !validSceneMountPlacement(op))
+        result = op->emitOpError("Repeater3D placement requires position, orientation, scale, pivot, opacity and visibility");
     } else if (auto read = dyn_cast<StackReadOp>(op)) {
       auto view = stackOwner(read.getOwner());
       if (!view)
@@ -7443,6 +7575,16 @@ static LogicalResult verifyReferences(ComponentOp component,
         result = op->emitOpError("available size requires a Pane or ControlFrame or ApplicationWindow");
       else if (isSceneTextureSize(value) && element.getItemKind() != ItemKind::SceneView3D)
         result = op->emitOpError("effective texture size requires a SceneView3D");
+      else if (isa<GeometryReadOp>(op) && value == "bounds" &&
+               element.getItemKind() != ItemKind::Model3D)
+        result = op->emitOpError("local bounds require a Model3D");
+      else if (isa<SpatialPoseQueryOp>(op) &&
+               (value == "map-to-viewport" || value == "map-from-viewport") &&
+               element.getItemKind() != ItemKind::Camera3D)
+        result = op->emitOpError("viewport coordinate conversion requires a Camera3D");
+      else if (isa<GeometryReadOp>(op) && characterStateType(value, op->getContext()) &&
+               element.getItemKind() != ItemKind::CharacterController3D)
+        result = op->emitOpError("character state requires a CharacterController3D");
       else if ((isa<SpatialPoseQueryOp>(op) || spatialPoseType(value, op->getContext())) &&
                !spatialPoseOwner(element.getItemKind()))
         result = op->emitOpError("world pose requires a spatial node");
@@ -7929,9 +8071,13 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto type = read.getResult().getType();
       if (!loader || loader.getItemKind() != ItemKind::MeshLoader3D ||
           !((name == "asset" && isa<MeshAsset3DType>(type)) ||
-            (name == "bounds" && isa<Bounds3DType>(type)) ||
+            (name == "scene-model" && isa<SceneModel3DType>(type)) ||
+            ((name == "bounds" || name == "world-bounds") && isa<Bounds3DType>(type)) ||
             ((name == "status" || name == "error") && isa<StringType>(type))))
         result = op->emitOpError("requires a typed MeshLoader3D output property");
+      else if (op->getNumOperands() != 0 &&
+               ((name != "scene-model" && name != "world-bounds") || !validSceneMountPlacement(op)))
+        result = op->emitOpError("MeshLoader3D scene placement requires position, orientation, scale, pivot, opacity and visibility");
     } else if (auto read = dyn_cast<NativeDialogReadOp>(op)) {
       auto dialog = elementOwner(read.getOwner());
       auto name = read.getValue();
@@ -9006,6 +9152,7 @@ static LogicalResult verifyImportedNodeOverrides(Operation *op, llvm::StringRef 
       {"camera-fov-axis", "string"}, {"camera-width", "float"}, {"camera-height", "float"},
       {"camera-aspect-ratio", "float"}, {"camera-near", "float"}, {"camera-far", "float"},
       {"camera-reverse-depth", "bool"},
+      {"camera-frustum-culling", "bool"},
   };
   const Field light[] = {
       {"node", "string"}, {"enabled", "bool"}, {"intensity-multiplier", "float"},
@@ -9055,7 +9202,7 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
        {"camera-look-at-point", "point3d"}, {"camera-up", "vector3d"},
        {"look-at", "string"}, {"look-at-point", "point3d"}, {"look-at-up", "vector3d"},
        {"camera-clip-normal", "vector3d"}, {"camera-clip-space", "string"},
-       {"camera-reverse-depth", "bool"},
+       {"camera-reverse-depth", "bool"}, {"camera-frustum-culling", "bool"},
        {"camera-left", "float"}, {"camera-right", "float"},
        {"camera-bottom", "float"}, {"camera-top", "float"},
        {"material-variant", "string"}, {"instance-of", "string"}, {"instance-template", "bool"},
@@ -9884,6 +10031,33 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         auto type = dyn_cast<RecordType>(binding.getInput().getType());
         if (!type || failed(verifyCameraProjection(binding, type.getName(), records, enums)))
           return WalkResult::interrupt();
+      }
+    if (auto body = dyn_cast<ElementOp>(op); body && body.getItemKind() == ItemKind::RigidBody3D)
+      for (auto binding : body.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() != "inertia-matrix")
+          continue;
+        auto type = dyn_cast<RecordType>(binding.getInput().getType());
+        for (auto name : {"column-x", "column-y", "column-z"})
+          if (!type || recordFieldType(records, enums, type.getName(), name) != "vector3d") {
+            binding.emitOpError("RigidBody3D inertia-matrix requires vector3d fields named column-x, column-y and column-z");
+            return WalkResult::interrupt();
+          }
+      }
+    if (auto body = dyn_cast<ElementOp>(op);
+        body && (body.getItemKind() == ItemKind::RigidBody3D ||
+                 body.getItemKind() == ItemKind::CharacterController3D))
+      for (auto binding : body.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() != "physics-material")
+          continue;
+        auto type = dyn_cast<RecordType>(binding.getInput().getType());
+        if (!type)
+          return WalkResult::interrupt();
+        for (auto name : {"static-friction", "dynamic-friction", "restitution"})
+          if (auto field = recordFieldType(records, enums, type.getName(), name);
+              field && *field != "float") {
+            binding.emitOpError("physics-material requires a float field named ") << name;
+            return WalkResult::interrupt();
+          }
       }
     if (auto model = dyn_cast<ElementOp>(op); model && model.getItemKind() == ItemKind::Model3D)
       for (auto binding : model.getBody().front().getOps<BindOp>()) {

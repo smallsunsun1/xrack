@@ -4992,6 +4992,7 @@ fn declared_lod_references_complete_scoped_cameras_and_primary_models() {
         ("Node3D", "lod-switch", "bool"),
         ("Model3D", "lod-max-size", "length"),
         ("Camera3D", "camera-lod-bias", "float"),
+        ("Camera3D", "frustum-culling", "bool"),
     ] {
         let source = format!("component Rig inherits SceneView3D {{ {kind} {{ | }} }}");
         let items = complete_at(&source);
@@ -5002,6 +5003,207 @@ fn declared_lod_references_complete_scoped_cameras_and_primary_models() {
             "{items:?}"
         );
     }
+}
+
+#[test]
+fn named_camera_frustum_culling_requires_a_boolean() {
+    let source = "component View inherits SceneView3D { Camera3D { frustum-culling: false; } }";
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+    let wrong = analysis::analyze(URI, &source.replace("false", "12"), None).diagnostics;
+    assert!(
+        wrong.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("bool"))
+        }),
+        "{wrong:?}",
+    );
+}
+
+#[test]
+fn unified_scene_hit_completes_and_classifies_results() {
+    let source = r#"export component App inherits Window {
+        view := SceneView3D {}
+        property <hit3d> sample <- view.hit-scene(Point2D.new(0px, 0px));
+        out property <string> kind <- root.sample.hit-kind;
+    }"#;
+    let method = complete_at(&source.replace("hit-scene(Point2D.new(0px, 0px))", "hit-s|"));
+    assert!(
+        method.iter().any(|item| item["label"] == "hit-scene"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.ends_with("-> hit3d"))),
+        "{method:?}",
+    );
+    let field = complete_at(&source.replace("sample.hit-kind", "sample.hit-k|"));
+    assert!(
+        field.iter().any(|item| item["label"] == "hit-kind"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("string"))),
+        "{field:?}",
+    );
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn scene_hit_lists_complete_for_screen_and_world_rays() {
+    for (prefix, method, call) in [
+        (
+            "hit-scene-a",
+            "hit-scene-all",
+            "hit-scene-all(Point2D.new(0px, 0px))",
+        ),
+        (
+            "ray-hit-scene-a",
+            "ray-hit-scene-all",
+            "ray-hit-scene-all(Point3D.new(0, 0, 5), Vector3D.new(0, 0, -1), 10)",
+        ),
+    ] {
+        let source = format!(
+            "export component App inherits Window {{ view := SceneView3D {{}}
+               out property <[hit3d]> layers <- view.{call}; }}"
+        );
+        let incomplete = source.replace(call, &format!("{prefix}|"));
+        let items = complete_at(&incomplete);
+        assert!(
+            items.iter().any(|item| item["label"] == method
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.ends_with("-> [hit3d]"))),
+            "{items:?}"
+        );
+        let diagnostics = analysis::analyze(URI, &source, None).diagnostics;
+        assert!(
+            diagnostics.values().flatten().next().is_none(),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn stable_instance_queries_complete_and_accept_references_from_both_pickers() {
+    let source = r#"export component App inherits Window {
+        view := SceneView3D {}
+        property <point2d> pixel: Point2D.new(10px, 10px);
+        out property <instance3d> target <- view.resolve-instance-reference(view.pick-instance-reference(root.pixel));
+        out property <hit3d> hit <- view.hit-instance-reference(root.pixel,
+            view.ray-pick-instance-reference(Point3D.new(0, 0, 5), Vector3D.new(0, 0, -1), 10));
+    }"#;
+    let options = complete_at(&source.replace(
+        "view.resolve-instance-reference(view.pick-instance-reference(root.pixel))",
+        "view.resolve-instance-|",
+    ));
+    assert!(
+        options.iter().any(|item| {
+            item["label"] == "resolve-instance-reference"
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.ends_with("-> instance3d"))
+        }),
+        "{options:?}"
+    );
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn stable_node_picking_completes_reference_properties_and_query_signatures() {
+    let source = r#"export component Test inherits Window {
+        view := SceneView3D { target := Model3D { mesh: "primitive:box"; } }
+        property <point2d> pixel: Point2D.new(10px, 10px);
+        out property <[hit3d]> result <- view.hit-node-subset(root.pixel, [target.node-reference]);
+    }"#;
+    let incomplete = source.replace(
+        "hit-node-subset(root.pixel, [target.node-reference])",
+        "hit-no|",
+    );
+    let options = complete_at(&incomplete);
+    for name in ["hit-node", "hit-node-subset"] {
+        assert!(
+            options.iter().any(|item| item["label"] == name),
+            "{options:?}"
+        );
+    }
+    let property = complete_at(&source.replace("target.node-reference", "target.node-r|"));
+    assert!(
+        property.iter().any(|item| {
+            item["label"] == "node-reference" && item["detail"] == "read-only string"
+        }),
+        "{property:?}"
+    );
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+    let invalid = source.replace("[target.node-reference]", "[1]");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("string"))
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn viewport_mapping_methods_are_only_offered_for_cameras_and_their_subclasses() {
+    let source = r#"
+    component Lens inherits Camera3D {}
+    export component Main inherits Window {
+        SceneView3D {
+            eye := Lens {}
+            group := Node3D {}
+        }
+        out property <point3d> position <- eye.map-to-viewport(Point3D.new(0, 0, 0));
+    }"#;
+    let partial = source.replace("map-to-viewport(Point3D.new(0, 0, 0))", "map-|");
+    let matches = complete_at(&partial);
+    for name in ["map-to-viewport", "map-from-viewport"] {
+        assert!(
+            matches.iter().any(|item| {
+                item["label"] == name
+                    && item["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.ends_with("-> point3d"))
+            }),
+            "{matches:?}"
+        );
+        assert!(
+            !complete_at(&partial.replace("eye.map-|", "group.map-|"))
+                .iter()
+                .any(|item| item["label"] == name)
+        );
+    }
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+    let invalid = source.replace("eye.map-to-viewport", "group.map-to-viewport");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("requires a Camera3D"))
+        }),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
@@ -6245,6 +6447,41 @@ fn spatial_coordinate_methods_complete_and_show_optional_fallbacks() {
                     .is_some_and(|message| message.contains("point3d"))
             })
     );
+}
+
+#[test]
+fn spatial_bounds_complete_as_read_only_on_model_and_branch_references() {
+    let source = r#"
+        component Tile inherits Model3D { mesh: "primitive:box"; }
+        export component Demo inherits Window {
+            out property <bounds3d> local <- tile.bounds;
+            out property <bounds3d> world <- branch.world-bounds;
+            SceneView3D { branch := Node3D { tile := Tile {} } }
+        }
+    "#;
+    let analysis = analysis::analyze(URI, source, None);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    for (from, prefix, property) in [
+        ("tile.bounds", "tile.bou|", "bounds"),
+        ("branch.world-bounds", "branch.world-bou|", "world-bounds"),
+    ] {
+        let items = complete_at(&source.replace(from, prefix));
+        assert!(
+            items.iter().any(|item| {
+                item["label"] == property && item["detail"] == "read-only bounds3d"
+            }),
+            "{items:?}"
+        );
+    }
+    let items = complete_at(&source.replace("tile.bounds", "branch.bou|"));
+    assert!(items.iter().all(|item| item["label"] != "bounds"));
+    let items =
+        complete_at("component Demo inherits Window { SceneView3D { Model3D { world-bou| } } }");
+    assert!(items.iter().all(|item| item["label"] != "world-bounds"));
 }
 
 #[test]
@@ -10520,6 +10757,8 @@ fn semantic_tokens_report_context_and_utf16_deltas() {
         "  format(value) => { \"🙂\" + value.city }\n",
         "  Text { wrap: TextWrap.word-wrap; text: \"people\"; } // Window\n",
         "  Button { clicked => { Log.write(LogLevel.info, Strings.format(\"{}\", 1)); } }\n",
+        "  SceneView3D { probe := Model3D {} }\n",
+        "  out property <string> reference <- probe.node-reference;\n",
     );
     let legend = completion::legend();
     let response = completion::query("textDocument/semanticTokens/full", URI, text, None, None);
@@ -10563,6 +10802,7 @@ fn semantic_tokens_report_context_and_utf16_deltas() {
         ("format", "function", 4),
         ("LogLevel", "enum", 4),
         ("info", "enumMember", 4),
+        ("node-reference", "property", 6),
     ] {
         assert!(
             tokens.contains(&expected),
@@ -16960,7 +17200,14 @@ fn capture_subpass_completes_named_uniform_record() {
 fn declarative_mesh_loader_completes_fields_and_paths_and_validates_read_only_outputs() {
     let source = "component App inherits Window { asset := MeshLoader3D { ";
     let items = completion::complete(source, 0, source.len(), None);
-    for name in ["source", "active", "revision", "auto-lod", "lightmap-uv"] {
+    for name in [
+        "source",
+        "active",
+        "revision",
+        "auto-lod",
+        "lightmap-uv",
+        "instance-table",
+    ] {
         assert!(
             items.iter().any(|item| item["label"] == name),
             "{name}: {items:?}"
@@ -16969,16 +17216,28 @@ fn declarative_mesh_loader_completes_fields_and_paths_and_validates_read_only_ou
 
     let source = "component App inherits Window { importer := MeshLoader3D {} out property <meshasset3d> model: importer.";
     let items = completion::complete(source, 0, source.len(), None);
-    for name in ["asset", "bounds", "status", "error"] {
+    for name in ["asset", "scene-model", "bounds", "status", "error"] {
         assert!(
             items.iter().any(|item| item["label"] == name),
             "{name}: {items:?}"
         );
     }
+    assert!(items.iter().any(|item| {
+        item["label"] == "scene-model"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("scenemodel3d"))
+    }));
+    let mount = r#"component App inherits Window {
+        loader := MeshLoader3D { instance-table <- root.rows; }
+        property <instancetable3d> rows;
+        SceneView3D { Node3D { scene-model <- loader.scene-model; } }
+    }"#;
+    assert!(analysis::analyze(URI, mount, None).diagnostics.is_empty());
 
     let invalid = r#"component App inherits Window {
         importer := MeshLoader3D {}
-        button := Button { clicked => { importer.status = "ready"; } }
+        button := Button { clicked => { importer.scene-model = importer.scene-model; } }
     }"#;
     let diagnostic = &analysis::analyze(URI, invalid, None).diagnostics[URI][0]["message"];
     assert!(
@@ -17674,17 +17933,62 @@ fn view_camera_queries_offer_zero_argument_signatures() {
 }
 
 #[test]
+fn scene_rectangle_selection_has_typed_editor_methods() {
+    for method in [
+        "pick-scene-nodes-in-rect",
+        "pick-visible-scene-nodes-in-rect",
+    ] {
+        let call = format!("{method}(Point2D.new(0px, 0px), Point2D.new(3px, 5px))");
+        let source = format!(
+            "export component App inherits Window {{ view := SceneView3D {{}}
+               out property <[string]> picked <- view.{call}; }}"
+        );
+        let prefix = &method[..method.len() - 3];
+        let items = complete_at(&source.replace(&call, &format!("{prefix}|")));
+        assert!(
+            items.iter().any(|item| item["label"] == method
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.ends_with("-> [string]"))),
+            "{items:?}"
+        );
+        let argument = source.find(&call).unwrap() + method.len() + 1;
+        let help = completion::signature_help(
+            &source,
+            analysis::Source::new(&source).coordinates(argument),
+            None,
+        );
+        assert_eq!(
+            help["signatures"][0]["label"],
+            format!("{method}(start: point2d, end: point2d) -> [string]")
+        );
+        assert!(analysis::analyze(URI, &source, None).diagnostics.is_empty());
+    }
+}
+
+#[test]
 fn viewport_item_hit_completes_and_exposes_typed_results() {
     let source = r#"component App inherits Window {
         view := SceneView3D { texture-input: true; }
         property <hit3d> hit: view.hit-item(Point2D.new(1px, 2px));
         property <point2d> local: root.hit.item-position;
         property <string> panel: root.hit.item-source;
+        property <bool> accepts-touch: root.hit.item-input;
+        property <string> child-id: root.hit.item-child-id;
+        property <string> child-kind: root.hit.item-child-kind;
+        property <point2d> child-position: root.hit.item-child-position;
     }"#;
     assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
     let method = complete_at(&source.replace("view.hit-item", "view.hit-i|"));
     assert!(method.iter().any(|item| item["label"] == "hit-item"));
-    for (name, ty) in [("item-source", "string"), ("item-position", "point2d")] {
+    for (name, ty) in [
+        ("item-source", "string"),
+        ("item-position", "point2d"),
+        ("item-input", "bool"),
+        ("item-child-id", "string"),
+        ("item-child-kind", "string"),
+        ("item-child-position", "point2d"),
+    ] {
         let fields = complete_at(&source.replace(&format!("root.hit.{name}"), "root.hit.item-|"));
         assert!(fields.iter().any(|item| {
             item["label"] == name
@@ -18803,6 +19107,38 @@ fn imported_anchor_warnings_use_the_original_declaration_location() {
 }
 
 #[test]
+fn mesh_preload_completes_for_window_and_viewport_only() {
+    for source in [
+        "component App inherits Window { preload-me| }",
+        "component App inherits ApplicationWindow { preload-me| }",
+        "component App inherits Window { SceneView3D { preload-me| } }",
+    ] {
+        assert!(
+            complete_at(source)
+                .iter()
+                .any(|item| { item["label"] == "preload-meshes" && item["detail"] == "[string]" })
+        );
+    }
+    assert!(
+        complete_at("component App inherits Window { Rectangle { preload-me| } }")
+            .iter()
+            .all(|item| item["label"] != "preload-meshes")
+    );
+    let source = r#"component App inherits Window {
+        in-out property <[string]> meshes: ["primitive:box"];
+        preload-meshes <- root.meshes;
+        out property <bool> ready <- root.preload-ready;
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let invalid = source.replace("preload-meshes <- root.meshes", "preload-meshes: [3]");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
 fn texture_preload_completes_on_viewports_and_window_roots() {
     for source in [
         "component App inherits Window { preload-t| }",
@@ -18879,8 +19215,13 @@ fn scene_fragments_node_references_and_window_preload_complete() {
         "component App inherits Window { view := SceneView3D {} out property <string> ref <- view.pick-n|ode(Point2D.new(0px, 0px)); }",
         None,
     );
+    let documentation = hover["contents"].to_string();
     assert!(
-        hover["contents"].to_string().contains("models.include"),
+        documentation.contains("target later hit queries"),
+        "{hover:?}"
+    );
+    assert!(
+        documentation.contains("select models in a capture"),
         "{hover:?}"
     );
     let properties = complete_at("component App inherits Window { preloa| }");
@@ -18917,6 +19258,196 @@ fn custom_item_and_baseline_are_available_to_declarative_controls() {
         "component App inherits Window { label := Label {} CustomItem { anchor-baseline: label.base|; } }",
     );
     assert!(anchors.iter().any(|item| item["label"] == "baseline"));
+}
+
+#[test]
+fn spatial_transform_animations_complete_and_validate_typed_properties() {
+    let source = r#"export component App inherits Window {
+        SceneView3D { Model3D {
+            position: Point3D.new(0, 0, 0);
+            orientation: Quaternion3D.identity();
+            scale: Vector3D.new(1, 1, 1);
+            animate position, orientation, scale { duration: 200ms; }
+        } }
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let state = source.replace(
+        "animate position, orientation, scale { duration: 200ms; }",
+        "states [turn when true: { orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90); in-out { animate orientation { duration: 200ms; } } }]",
+    );
+    assert!(analysis::analyze(URI, &state, None).diagnostics.is_empty());
+    let incomplete = source.replace("position, orientation, scale { duration: 200ms; }", "|");
+    let items = complete_at(&incomplete);
+    for (name, detail) in [
+        ("position", "point3d"),
+        ("orientation", "quaternion3d"),
+        ("scale", "vector3d"),
+    ] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == detail),
+            "{name}: {items:?}"
+        );
+    }
+    assert!(!items.iter().any(|item| item["label"] == "world-position"));
+}
+
+#[test]
+fn scene_mount_completions_share_group_properties_for_loaders_and_repeaters() {
+    for (kind, body) in [
+        ("Loader3D", "Tile {}"),
+        ("Repeater3D", "for row in [1]: Tile {}"),
+        ("MeshLoader3D", "source: \"tile.gltf\";"),
+    ] {
+        let source = format!(
+            r#"
+            component Tile inherits SceneView3D {{ Model3D {{ mesh: "primitive:box"; }} }}
+            export component Demo inherits Window {{
+                group := {kind} {{ {body} PROPERTY }}
+                SceneView3D {{ model <- group.scene-model; }}
+            }}
+        "#
+        );
+        for (name, typed, ty, value) in [
+            ("position", "pos", "point3d", "Point3D.new(1, 2, 3)"),
+            (
+                "orientation",
+                "orie",
+                "quaternion3d",
+                "Quaternion3D.identity()",
+            ),
+            ("scale", "scal", "vector3d", "Vector3D.new(2, 2, 1)"),
+            ("pivot", "piv", "point3d", "Point3D.new(0, 0, 0)"),
+            ("opacity", "opac", "float", "0.5"),
+            ("visible", "visi", "bool", "false"),
+        ] {
+            let snippet = source.replace("PROPERTY", &format!("{typed}|"));
+            assert!(
+                complete_at(&snippet)
+                    .iter()
+                    .any(|item| { item["label"] == name && item["detail"] == ty }),
+                "{kind}.{name}"
+            );
+            let reference = source.replace("PROPERTY", "").replace(
+                "SceneView3D { model <- group.scene-model; }",
+                &format!("out property <{ty}> reading <- group.{typed}|;"),
+            );
+            assert!(
+                complete_at(&reference)
+                    .iter()
+                    .any(|item| item["label"] == name && item["detail"] == ty),
+                "{kind}.{name} reference"
+            );
+            let full = source.replace("PROPERTY", &format!("{name}: {value};"));
+            assert!(
+                analysis::analyze(URI, &full, None).diagnostics.is_empty(),
+                "{full}"
+            );
+        }
+        let invalid = source.replace("PROPERTY", "opacity: false;");
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty()
+        );
+        let animation = source.replace("PROPERTY", "animate opac|");
+        assert!(
+            !complete_at(&animation)
+                .iter()
+                .any(|item| item["label"] == "opacity")
+        );
+    }
+    let outputs = complete_at(
+        "component Demo inherits Window { asset-loader := MeshLoader3D {} out property <bounds3d> b <- asset-loader.world-bou|; }",
+    );
+    assert!(
+        outputs.iter().any(|item| {
+            item["label"] == "world-bounds" && item["detail"] == "read-only bounds3d"
+        })
+    );
+}
+
+#[test]
+fn spatial_attachment_opacity_is_available_in_properties_and_state_timings() {
+    let source = r#"export component App inherits Window {
+        SceneView3D { Node3D {
+            opacity: 1;
+            states [hidden when true: {
+                opacity: 0;
+                in-out { animate opacity { duration: 200ms; } }
+            }]
+            Item2D { width: 20px; height: 20px; opacity: 0.8; }
+        } }
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    for input in [
+        source.replace("opacity: 1;", "opac|"),
+        source.replace("animate opacity { duration: 200ms; }", "animate opac|"),
+    ] {
+        assert!(
+            complete_at(&input)
+                .iter()
+                .any(|item| { item["label"] == "opacity" && item["detail"] == "float" }),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn camera_lens_properties_complete_and_diagnose_state_animations() {
+    let source = r#"export component App inherits Window {
+        SceneView3D { Camera3D {
+            camera-kind: "orthographic";
+            orthographic-width: 3;
+            states [wide when true: {
+                orthographic-width: 6;
+                in-out { animate orthographic-width { duration: 200ms; } }
+            }]
+        } }
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let invalid = source.replace("orthographic-width: 6", "orthographic-width: false");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+    let items = complete_at(&source.replace(
+        "animate orthographic-width { duration: 200ms; }",
+        "animate orthographic-w|",
+    ));
+    assert!(
+        items
+            .iter()
+            .any(|item| { item["label"] == "orthographic-width" && item["detail"] == "float" }),
+        "{items:?}"
+    );
+    let clip_normal = source
+        .replace(
+            "orthographic-width: 3",
+            "camera-clip-normal: Vector3D.new(0, 0, -1)",
+        )
+        .replace(
+            "orthographic-width: 6",
+            "camera-clip-normal: Vector3D.new(0.3, 0, -1)",
+        )
+        .replace("animate orthographic-width", "animate camera-clip-normal");
+    assert!(
+        analysis::analyze(URI, &clip_normal, None)
+            .diagnostics
+            .is_empty()
+    );
+    let items = complete_at(&clip_normal.replace(
+        "animate camera-clip-normal { duration: 200ms; }",
+        "animate camera-clip-n|",
+    ));
+    assert!(
+        items
+            .iter()
+            .any(|item| { item["label"] == "camera-clip-normal" && item["detail"] == "vector3d" }),
+        "{items:?}"
+    );
 }
 
 #[test]
@@ -19158,6 +19689,36 @@ fn spatial_physics_completes_parented_items_and_typed_bindings() {
             "float",
         ),
         (
+            "SceneView3D { RigidBody3D { gravity-e| } }",
+            "gravity-enabled",
+            "bool",
+        ),
+        (
+            "SceneView3D { RigidBody3D { gravity-s| } }",
+            "gravity-scale",
+            "float",
+        ),
+        (
+            "SceneView3D { RigidBody3D { linear-d| } }",
+            "linear-damping",
+            "float",
+        ),
+        (
+            "SceneView3D { RigidBody3D { angular-d| } }",
+            "angular-damping",
+            "float",
+        ),
+        (
+            "SceneView3D { RigidBody3D { linear-a| } }",
+            "linear-axis-lock",
+            "int",
+        ),
+        (
+            "SceneView3D { RigidBody3D { angular-a| } }",
+            "angular-axis-lock",
+            "int",
+        ),
+        (
             "SceneView3D { PhysicsJoint3D { first-an| } }",
             "first-anchor",
             "point3d",
@@ -19193,6 +19754,102 @@ fn spatial_physics_completes_parented_items_and_typed_bindings() {
     assert!(!items.iter().any(|item| item["label"] == "another-view"));
     let items = complete_at("component App inherits Window { Coll| }");
     assert!(!items.iter().any(|item| item["label"] == "CollisionShape3D"));
+    let valid = "component App inherits Window { SceneView3D { RigidBody3D { gravity-enabled: false; gravity-scale: -0.5; linear-axis-lock: 3; angular-axis-lock: 2; linear-damping: 4; angular-damping: 0.5; CollisionShape3D {} } } }";
+    assert!(analysis::analyze(URI, valid, None).diagnostics.is_empty());
+    let invalid = valid.replace("linear-axis-lock: 3", "linear-axis-lock: false");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn authored_rigid_body_mass_modes_complete_and_validate_inertia_columns() {
+    let source = r#"
+        struct BodyInertia { column-x: vector3d, column-y: vector3d, column-z: vector3d }
+        component App inherits Window {
+            SceneView3D { RigidBody3D {
+                mass-mode: "inertia-matrix";
+                inertia-matrix: BodyInertia {
+                    column-x: Vector3D.new(2, 0, 0),
+                    column-y: Vector3D.new(0, 3, 0),
+                    column-z: Vector3D.new(0, 0, 4),
+                };
+                CollisionShape3D {}
+            } }
+        }
+    "#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let mode_items =
+        complete_at(&source.replace("mass-mode: \"inertia-matrix\"", "mass-mode: \"inertia-|\""));
+    for mode in ["inertia-matrix", "inertia-tensor"] {
+        assert!(mode_items.iter().any(|item| item["label"] == mode));
+    }
+    let field_items =
+        complete_at(&source.replace("mass-mode: \"inertia-matrix\";", "center-of-mass-or|"));
+    assert!(field_items.iter().any(|item| {
+        item["label"] == "center-of-mass-orientation" && item["detail"] == "quaternion3d"
+    }));
+    let invalid = source
+        .replace("column-z: vector3d", "column-z: float")
+        .replace("column-z: Vector3D.new(0, 0, 4)", "column-z: 4");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(diagnostics.values().flatten().any(|item| {
+        item["message"].as_str().is_some_and(|message| {
+            message.contains("inertia-matrix") && message.contains("column-z")
+        })
+    }));
+    let invalid = source.replace("mass-mode: \"inertia-matrix\"", "mass-mode: \"unknown\"");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn authored_physics_body_settings_complete_and_validate_materials() {
+    for (body, prefix, property, ty) in [
+        ("RigidBody3D", "physics-ma", "physics-material", ""),
+        ("RigidBody3D", "filter-ig", "filter-ignore-groups", "int"),
+        ("Trigger3D", "filter-gr", "filter-group", "int"),
+        (
+            "CharacterController3D",
+            "simulation-en",
+            "simulation-enabled",
+            "bool",
+        ),
+    ] {
+        let source =
+            format!("component App inherits Window {{ SceneView3D {{ {body} {{ {prefix}| }} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == property && (ty.is_empty() || item["detail"] == ty)),
+            "{items:?}"
+        );
+    }
+    let source = r#"
+        struct Surface { dynamic-friction: float }
+        component App inherits Window { SceneView3D {
+            RigidBody3D { filter-group: 1; physics-material: Surface { dynamic-friction: 0.4 }; CollisionShape3D {} }
+            Trigger3D { filter-ignore-groups: 2; simulation-enabled: false; CollisionShape3D {} }
+            CharacterController3D { physics-material: Surface { dynamic-friction: 0.5 }; }
+        } }
+    "#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let invalid = source
+        .replace("dynamic-friction: float", "dynamic-friction: bool")
+        .replace("dynamic-friction: 0.4", "dynamic-friction: true")
+        .replace("dynamic-friction: 0.5", "dynamic-friction: true");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(diagnostics.values().flatten().any(|item| {
+        item["message"].as_str().is_some_and(|message| {
+            message.contains("physics-material") && message.contains("dynamic-friction")
+        })
+    }));
 }
 
 #[test]
@@ -19294,6 +19951,8 @@ fn character_controls_and_kinematic_targets_complete_with_spatial_types() {
             "target-orientation",
             "quaternion3d",
         ),
+        ("RigidBody3D { target-piv| }", "target-pivot", "vector3d"),
+        ("RigidBody3D { is-kin| }", "is-kinematic", "bool"),
     ] {
         let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
         let items = complete_at(&source);
@@ -19312,6 +19971,113 @@ fn character_controls_and_kinematic_targets_complete_with_spatial_types() {
             .is_some_and(|message| message.contains("3D nodes require")
                 || message.contains("direct SceneView3D"))
     );
+    let valid = "component App inherits Window { SceneView3D { RigidBody3D { is-kinematic: true; target-pivot: Vector3D.new(1, 0, 0); CollisionShape3D {} } } }";
+    assert!(analysis::analyze(URI, valid, None).diagnostics.is_empty());
+    let bad_pivot = valid.replace("Vector3D.new(1, 0, 0)", "Point3D.new(1, 0, 0)");
+    assert!(
+        !analysis::analyze(URI, &bad_pivot, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn declarative_physics_reports_complete_with_typed_payloads() {
+    for (prefix, label, detail) in [
+        ("send-contact-re|", "send-contact-reports", "bool"),
+        ("receive-trigger-re|", "receive-trigger-reports", "bool"),
+        (
+            "entered-trigger-bo|",
+            "entered-trigger-body",
+            "entered-trigger-body(body: int)",
+        ),
+        (
+            "body-cont|",
+            "body-contact",
+            "body-contact(body: int, contacts: [physicscontact3d])",
+        ),
+        (
+            "shape-hi|",
+            "shape-hit",
+            "shape-hit(body: int, position: point3d, impulse: vector3d, normal: vector3d)",
+        ),
+    ] {
+        let source = format!(
+            "component App inherits Window {{ SceneView3D {{ CharacterController3D {{ {prefix} }} }} }}"
+        );
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label && item["detail"] == detail),
+            "{items:?}"
+        );
+    }
+    let source = r#"
+        component App inherits Window {
+            out property <int> count: 0;
+            SceneView3D { actor := RigidBody3D {
+                receive-contact-reports: true;
+                receive-trigger-reports: true;
+                CollisionShape3D {}
+                body-contact(body, points) => { root.count += Model.count(points); }
+                entered-trigger-body(trigger) => { root.count += trigger; }
+            } }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let invalid = source.replace("body-contact(body, points)", "body-contact(body)");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn character_state_is_read_only_and_scoped_to_character_controllers() {
+    let source = r#"
+        export component App inherits Window {
+            out property <int> mask <- walker.collisions;
+            out property <bool> on-ground <- walker.grounded;
+            SceneView3D {
+                walker := CharacterController3D {
+                    shape-hit(body, position, impulse, normal) => {
+                        let own: int = walker.body-handle;
+                        let support: int = walker.support-body;
+                        let forward: float = position.x + impulse.x + normal.x;
+                    }
+                }
+            }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let items = complete_at(&source.replace("walker.collisions", "walker.colli|"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "collisions" && item["detail"] == "read-only int"),
+        "{items:?}"
+    );
+    for invalid in [
+        source.replace(
+            "shape-hit(body, position, impulse, normal)",
+            "shape-hit(body)",
+        ),
+        source.replace(
+            "walker := CharacterController3D {",
+            "walker := CharacterController3D { grounded: true;",
+        ),
+        source.replace("CharacterController3D", "Model3D"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty()
+        );
+    }
 }
 
 #[test]

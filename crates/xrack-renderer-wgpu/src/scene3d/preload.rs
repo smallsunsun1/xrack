@@ -56,11 +56,12 @@ impl SceneRenderer {
         let mut rows = ROWS_PER_FRAME;
         let mut lod_poses = LOD_POSES_PER_FRAME;
         visit(root, layout, &mut Vec::new(), feature, &mut |node, _, _| {
-            let (model, textures) = node.preload_requests();
-            if model.is_none() && textures.is_none() {
+            let mut requests = node.preload_requests();
+            if requests.model.is_none() && requests.meshes.is_none() && requests.textures.is_none()
+            {
                 return;
             }
-            let mesh_pending = model.is_some_and(|model| {
+            let mut preload = |model| {
                 self.preload_model(
                     model,
                     device,
@@ -69,22 +70,26 @@ impl SceneRenderer {
                     &mut rows,
                     &mut lod_poses,
                 )
-            });
-            let texture_job = if let Some(textures) = textures {
+            };
+            let model_pending = requests.model.is_some_and(&mut preload);
+            let mesh_pending = requests.meshes.is_some_and(|meshes| preload(&meshes.model));
+            let texture_job = if let Some(textures) = requests.textures {
                 Some(self.preload_textures(textures, device, queue, &mut uploads, &mut rows))
             } else {
                 None
             };
-            let pending = mesh_pending
+            let pending = model_pending
+                || mesh_pending
                 || texture_job.is_some_and(|job| job.next < job.textures.inputs().len());
-            let failed = texture_job.is_some_and(|job| job.failed);
-            let textures = texture_job.map(|job| &job.textures);
+            let failed = requests.meshes.is_some_and(|meshes| !meshes.valid)
+                || texture_job.is_some_and(|job| job.failed);
+            requests.textures = texture_job.map(|job| &job.textures);
             work |= pending;
             for handle in node
                 .geometry_targets()
                 .filter_map(|target| target.resolve())
             {
-                work |= handle.publish_preload_ready(model, textures, !pending && !failed);
+                work |= handle.publish_preload_ready(requests, !pending && !failed);
             }
         });
         self.preloads
@@ -123,9 +128,13 @@ impl SceneRenderer {
                     Some(ScenePreloadStep::Deferred) | None => break,
                 };
                 *rows -= 1;
-                let Some(mesh @ Mesh3D::Imported(data)) = mesh else {
+                let Some(mesh) = mesh else {
                     continue;
                 };
+                let vertices = self
+                    .scene
+                    .as_ref()
+                    .map_or(0, |scene| scene.meshes.transfers.vertex_bytes);
                 let scene = self.scene.get_or_insert_with(|| {
                     SceneGpu::new(
                         device,
@@ -138,8 +147,12 @@ impl SceneRenderer {
                         ),
                     )
                 });
-                let key = (Arc::as_ptr(data) as usize, false);
-                if scene.meshes.imported.contains_key(&key) {
+                if let Mesh3D::Imported(data) = mesh
+                    && scene
+                        .meshes
+                        .imported
+                        .contains_key(&(Arc::as_ptr(data) as usize, false))
+                {
                     continue;
                 }
                 // Captures and live item textures are resolved by the consumer
@@ -148,11 +161,12 @@ impl SceneRenderer {
                 scene.meshes.materials.items.clone_from(&self.item_textures);
                 let images = &self.postprocess.effects.images;
                 let image_uploads = images.borrow().uploads;
-                let meshes = scene.meshes.uploads;
                 scene.meshes.get(device, queue, mesh);
                 // A rebuilt SceneModel can have new material bindings with
                 // the same vertex streams and images. Budget only transfers.
-                if meshes != scene.meshes.uploads || image_uploads != images.borrow().uploads {
+                if vertices != scene.meshes.transfers.vertex_bytes
+                    || image_uploads != images.borrow().uploads
+                {
                     *uploads -= 1;
                     self.stats.preloaded_meshes += 1;
                 }

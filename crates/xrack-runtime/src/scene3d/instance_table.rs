@@ -1,6 +1,10 @@
 //! Immutable instance-table resources shared by the 3D backends.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use nalgebra::Rotation3;
 
@@ -110,7 +114,35 @@ pub struct InstanceTable3D {
     source: Option<InstanceSource>,
     id: u64,
     rows: Range<usize>,
-    source_keys: Option<Arc<[RowKey]>>,
+    source_rows: Option<Arc<SourceRows>>,
+}
+
+#[derive(Debug)]
+struct SourceRows {
+    keys: Arc<[RowKey]>,
+    indices: OnceLock<HashMap<RowKey, usize>>,
+}
+
+impl PartialEq for SourceRows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.keys, &other.keys) || self.keys == other.keys
+    }
+}
+
+impl SourceRows {
+    fn index(&self, key: RowKey) -> Option<usize> {
+        self.indices
+            .get_or_init(|| {
+                self.keys
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, key)| (key, index))
+                    .collect()
+            })
+            .get(&key)
+            .copied()
+    }
 }
 
 /// Affine placement for a delegate spawned from an instance table.
@@ -141,6 +173,10 @@ impl PartialEq for InstanceTable3D {
 }
 
 impl InstanceTable3D {
+    pub(super) fn same_scene_instances(&self, other: &Self) -> bool {
+        self == other && self.source_rows == other.source_rows
+    }
+
     fn new(source: InstanceSource) -> Self {
         let count = match &source {
             InstanceSource::Rows(rows) => rows.len(),
@@ -150,7 +186,7 @@ impl InstanceTable3D {
             source: Some(source),
             id: crate::model::next_model_id(),
             rows: 0..count,
-            source_keys: None,
+            source_rows: None,
         }
     }
 
@@ -221,7 +257,10 @@ impl InstanceTable3D {
         });
         if placements.len() == count {
             Self {
-                source_keys: Some(keys.into()),
+                source_rows: Some(Arc::new(SourceRows {
+                    keys: keys.into(),
+                    indices: OnceLock::new(),
+                })),
                 ..Self::new(InstanceSource::Rows(placements.into()))
             }
         } else {
@@ -344,6 +383,12 @@ impl ListModel for InstanceTable3D {
     fn track_item(&self, _: usize) {}
 
     fn row_key(&self, row: usize) -> RowKey {
+        if let Some(key) = self
+            .source_index(row)
+            .and_then(|index| self.source_rows.as_ref()?.keys.get(index))
+        {
+            return *key;
+        }
         RowKey {
             model: self.id,
             row: (self.rows.start + row) as u64,
@@ -352,8 +397,14 @@ impl ListModel for InstanceTable3D {
     }
 
     fn index_of_key(&self, key: RowKey) -> Option<usize> {
-        let index = usize::try_from(key.row).ok()?;
-        (key.model == self.id && self.rows.contains(&index)).then(|| index - self.rows.start)
+        let index = if let Some(source) = &self.source_rows {
+            source.index(key)?
+        } else if key.model == self.id {
+            usize::try_from(key.row).ok()?
+        } else {
+            return None;
+        };
+        self.rows.contains(&index).then(|| index - self.rows.start)
     }
 
     fn row_lifetime(&self, _: RowKey) -> RowLifetime {
@@ -401,10 +452,16 @@ impl Default for InstanceRange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct InstancePlacements {
     table: InstanceTable3D,
     rows: Range<usize>,
+}
+
+impl PartialEq for InstancePlacements {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows && self.table.same_scene_instances(&other.table)
+    }
 }
 
 impl InstancePlacements {
@@ -442,7 +499,7 @@ impl InstancePlacements {
         uses_item_texture: bool,
     ) -> Option<SurfaceInstanceSource> {
         Some(SurfaceInstanceSource {
-            keys: self.table.source_keys.clone()?,
+            keys: self.table.source_rows.as_ref()?.keys.clone(),
             nested,
             uses_item_texture,
         })
@@ -471,6 +528,38 @@ impl SurfaceInstanceSource {
 mod tests {
     use super::*;
     use crate::scene3d::projection::SceneProjectionCache;
+
+    #[test]
+    fn projected_tables_use_record_row_keys_even_when_placements_are_identical() {
+        let rows = VecModel::from(vec![(), ()]);
+        let cache = SceneProjectionCache::new();
+        let original = cache.instance_table(&rows, |_| InstanceTableRow::default());
+        let first = original.row_key(0);
+        let second = original.row_key(1);
+        assert_eq!(Some(first), rows.row_key(0));
+        assert!(rows.move_row(0, 1));
+
+        let reordered = cache.instance_table(&rows, |_| InstanceTableRow::default());
+        assert_eq!(reordered, original);
+        assert!(!reordered.same_scene_instances(&original));
+        assert_eq!(reordered.row_key(0), second);
+        assert_eq!(reordered.row_key(1), first);
+        assert_eq!(reordered.index_of_key(first), Some(1));
+        assert_eq!(original.index_of_key(first), Some(0));
+        let window = reordered.slice(1, 1);
+        assert_eq!(window.index_of_key(first), Some(0));
+        assert_eq!(window.index_of_key(second), None);
+        assert!(
+            window
+                .row_lifetime(first)
+                .is_live(first, &window, window.structure_stamp().0)
+        );
+        assert!(
+            !window
+                .row_lifetime(second)
+                .is_live(second, &window, window.structure_stamp().0)
+        );
+    }
 
     #[test]
     fn slices_share_samples_and_match_rows_by_source_index() {

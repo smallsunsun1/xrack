@@ -1,5 +1,5 @@
 use crate::scene3d::{
-    SceneModel,
+    SceneModel, SceneMountPlacement,
     hierarchy::{
         delegate_events::{
             DelegateLifecycle, SceneDelegateCommit, SceneDelegateEvent, SceneDelegateRow,
@@ -674,10 +674,22 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
         create: impl Fn(RowContext<Model::Item>) -> Ui,
         project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
     ) -> Arc<SceneModel> {
-        self.try_scene_model(
+        self.scene_model_placed(model, create, project, None)
+    }
+
+    #[doc(hidden)]
+    pub fn scene_model_placed(
+        &self,
+        model: impl FnOnce() -> Model,
+        create: impl Fn(RowContext<Model::Item>) -> Ui,
+        project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
+        placement: Option<SceneMountPlacement>,
+    ) -> Arc<SceneModel> {
+        self.try_scene_model_placed(
             || Ok::<_, std::convert::Infallible>(self.resolve_model(model)),
             |input| Ok(create(input)),
             project,
+            placement,
         )
         .unwrap_or_else(|error| match error {})
     }
@@ -708,6 +720,17 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
         create: impl Fn(RowContext<Model::Item>) -> Result<Ui, E>,
         project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
     ) -> Result<Arc<SceneModel>, E> {
+        self.try_scene_model_placed(model, create, project, None)
+    }
+
+    #[doc(hidden)]
+    pub fn try_scene_model_placed<E>(
+        &self,
+        model: impl FnOnce() -> Result<Rc<Model>, E>,
+        create: impl Fn(RowContext<Model::Item>) -> Result<Ui, E>,
+        project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
+        placement: Option<SceneMountPlacement>,
+    ) -> Result<Arc<SceneModel>, E> {
         let exports = try_render_rows_from_source(model, |model| {
             self.try_visit_rows(
                 model.as_ref(),
@@ -723,7 +746,7 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
             .scene_exports
             .borrow_mut()
             .get_or_insert_with(Box::default)
-            .project(exports.into_iter().flatten()))
+            .project(exports.into_iter().flatten(), placement))
     }
 
     fn try_visit_rows<T, I: Iterator<Item = usize>, E>(

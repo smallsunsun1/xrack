@@ -1,0 +1,435 @@
+export component SpatialTransitionDemo inherits Window {
+    title: "XRack · Spatial transitions";
+    width: 360px; height: 243px; background: #172333;
+    in-out property <bool> alternate: false;
+    out property <point3d> position <- moving.world-position;
+    out property <quaternion3d> orientation <- moving.world-orientation;
+    out property <vector3d> scale <- block.world-scale;
+    out property <hit3d> center-hit <- view.hit(Point2D.new(180px, 90px));
+
+    view := SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        scene-background: #20354c;
+        eye := Camera3D { position: Point3D.new(0, 0, 7); orthographic-height: 6; }
+        moving := Node3D {
+            position <- Point3D.new(root.alternate ? 2 : -2, 0, 0);
+            orientation: Quaternion3D.identity();
+            animate position { duration: 1000ms; }
+            states [turned when root.alternate: {
+                orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90);
+                in-out { animate orientation { duration: 1000ms; } }
+            }]
+
+            block := Model3D {
+                mesh: "primitive:box"; color: #75c6fb;
+                scale <- root.alternate ? Vector3D.new(2, 2, 2) : Vector3D.new(1, 1, 1);
+                animate scale { duration: 1000ms; }
+            }
+            badge := Model3D {
+                mesh: @mesh-url("models/concave-panel.obj");
+                position: Point3D.new(0, -1.45, 0);
+                scale: Vector3D.new(0.25, 0.25, 0.25);
+            }
+        }
+    }
+    move := Button {
+        x: 10px; y: 193px; width: 143px; height: 34px;
+        text: "Change pose";
+        clicked => { root.alternate = !root.alternate; }
+    }
+    reading := Text {
+        x: 167px; y: 196px; width: 181px; height: 27px; color: #e2effb;
+        text <- root.center-hit.valid ? "Center hit" : "Center clear";
+    }
+}
+
+component MovingScenePart inherits SceneView3D {
+    in property <float> lane: 0;
+    in property <bool> alternate: false;
+    in property <color> tint: #75c6fb;
+    moving := Model3D {
+        mesh: "primitive:box";
+        color <- root.tint;
+        position <- Point3D.new(root.alternate ? 2 : -2, root.lane, 0);
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.alternate ? 90 : 0);
+        scale: Vector3D.new(1, 0.68, 0.75);
+        animate position, orientation { duration: 1000ms; }
+    }
+}
+
+struct MotionLane { y: float, tint: color }
+
+export component MountedMotionDemo inherits Window {
+    title: "XRack · Mounted spatial transitions";
+    width: 360px; height: 257px; background: #172333;
+    in-out property <bool> alternate: false;
+    in-out property <bool> show-loader: true;
+    private property <[MotionLane]> lanes: [
+        MotionLane { y: 0, tint: #79d7bc }, MotionLane { y: -1.5, tint: #ecaa67 },
+    ];
+    out property <hit3d> loader-hit <- view.hit(Point2D.new(180px, 45px));
+    out property <hit3d> first-hit <- view.hit(Point2D.new(180px, 90px));
+    out property <hit3d> second-hit <- view.hit(Point2D.new(180px, 135px));
+    out property <string> first-reference <- view.pick-node(Point2D.new(180px, 90px));
+    callback swap-rows();
+    swap-rows => { Model.move(root.lanes, 0, 1); }
+
+    chunk := Loader3D {
+        active <- root.show-loader;
+        MovingScenePart { lane: 1.5; alternate <- root.alternate; }
+    }
+    rows := Repeater3D {
+        for line in root.lanes: MovingScenePart {
+            lane <- line.y;
+            tint <- line.tint;
+            alternate <- root.alternate;
+        }
+    }
+    view := SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        model <- Scene3D.combine(chunk.scene-model, rows.scene-model);
+        scene-background: #20354c;
+        eye := Camera3D { position: Point3D.new(0, 0, 7); orthographic-height: 6; }
+    }
+    move := Button {
+        x: 10px; y: 189px; width: 110px; height: 35px; text: "Move scenes";
+        clicked => { root.alternate = !root.alternate; }
+    }
+    swap := Button {
+        x: 125px; y: 189px; width: 110px; height: 35px; text: "Reorder rows";
+        clicked => { root.swap-rows(); }
+    }
+    unload := Button {
+        x: 240px; y: 189px; width: 110px; height: 35px;
+        text <- root.show-loader ? "Unload" : "Load";
+        clicked => { root.show-loader = !root.show-loader; }
+    }
+    reading := Text {
+        x: 10px; y: 228px; width: 340px; height: 23px; color: #e2effb;
+        text <- "Loader " + (root.loader-hit.valid ? "hit" : "clear")
+            + "   Rows " + (root.first-hit.valid && root.second-hit.valid ? "hit" : "clear");
+    }
+}
+
+struct FadeMaterial { unlit: bool }
+
+component OpacityPayload inherits SceneView3D {
+    in property <color> tint: #70c9f6;
+    callback tapped();
+    tile := Model3D {
+        mesh: "primitive:box"; position: Point3D.new(-1.25, 0, 0);
+        scale: Vector3D.new(1.15, 1.2, 0.65); opacity: 0.5;
+        color <- root.tint;
+        material: FadeMaterial { unlit: true };
+    }
+    panel := Item2D {
+        position: Point3D.new(0.15, 0.6, 0);
+        width: 54px; height: 38px; units-per-pixel: 0.03; opacity: 0.8;
+        controller-input: true;
+        Rectangle {
+            width: 54px; height: 38px; border-radius: 8px; background <- root.tint;
+            Text {
+                width: 54px; height: 38px;
+                horizontal-alignment: center; vertical-alignment: center;
+                text: "2D"; color: #122945;
+            }
+            target := TouchArea {
+                width: 54px; height: 38px;
+                clicked => { root.tapped(); }
+            }
+        }
+    }
+}
+
+component NestedOpacityRig inherits SceneView3D {
+    in property <bool> shown: true;
+    callback tapped();
+    payload := Loader3D { OpacityPayload { tapped => { root.tapped(); } } }
+    holder := Node3D {
+        opacity <- root.shown ? 1 : 0;
+        animate opacity { duration: 1000ms; }
+        scene-model <- payload.scene-model;
+    }
+}
+
+export component MountedOpacityDemo inherits Window {
+    title: "XRack · Mounted scene opacity";
+    width: 360px; height: 224px; background: #142131;
+    in-out property <bool> shown: true;
+    out property <int> taps: 0;
+    out property <hit3d> loaded-model-hit <- view.hit(Point2D.new(53px, 90px));
+    out property <hit3d> repeated-model-hit <- view.hit(Point2D.new(233px, 90px));
+    out property <hit3d> loaded-panel-hit <- view.hit-item(Point2D.new(113px, 90px));
+    out property <hit3d> repeated-panel-hit <- view.hit-item(Point2D.new(293px, 90px));
+
+    rig := Loader3D {
+        NestedOpacityRig { shown <- root.shown; tapped => { root.taps += 1; } }
+    }
+    rows := Repeater3D {
+        for payload in [1]: OpacityPayload { tint: #f6bd76; tapped => { root.taps += 1; } }
+    }
+    view := SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        scene-background: #20354c; scene-tone-map: none; texture-input: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6; }
+        left := Node3D {
+            position: Point3D.new(-3, 0, 0);
+            opacity <- root.shown ? 1 : 0;
+            animate opacity { duration: 1000ms; }
+            scene-model <- rig.scene-model;
+        }
+        right := Node3D {
+            position: Point3D.new(3, 0, 0);
+            opacity: 1;
+            states [muted when !root.shown: {
+                opacity: 0;
+                in-out { animate opacity { duration: 1000ms; } }
+            }]
+            scene-model <- rows.scene-model;
+        }
+    }
+    fade := Button {
+        x: 10px; y: 184px; width: 124px; height: 34px; text: "Toggle fade";
+        clicked => { root.shown = !root.shown; }
+    }
+    reading := Text {
+        x: 146px; y: 192px; width: 204px; height: 25px; color: #e2effb;
+        text <- root.loaded-panel-hit.valid && root.repeated-panel-hit.valid ? "Panels hit" : "Panels clear";
+    }
+}
+
+struct MountRow { position: point3d, color: color }
+
+component MountTile inherits SceneView3D {
+    in property <color> tint: #82ccff;
+    out property <int> marks: 0;
+    callback mark();
+    mark => { root.marks += 1; }
+    tile := Model3D {
+        mesh: "primitive:box";
+        scale: Vector3D.new(1.15, 0.6, 0.45);
+        color <- root.tint;
+        material: FadeMaterial { unlit: true };
+    }
+}
+
+export component MountGroupDemo inherits Window {
+    title: "XRack · 3D mount groups";
+    width: 360px; height: 224px; background: #142131;
+    in-out property <int> mode: 0;
+    out property <int> loaded-count: 0;
+    out property <int> added-count: 0;
+    out property <int> removed-count: 0;
+    out property <string> loader-status <- rig.status;
+    out property <int> delegate-count <- copies.count;
+    out property <bool> retained <- copies.is-mounted(root.selected);
+    out property <int> marks <- copies.get(root.selected, "marks", -1);
+    private property <MountTileHandle> selected;
+    private property <[MountRow]> rows: [
+        MountRow { position: Point3D.new(-1, 0, 0), color: #79d7bc },
+        MountRow { position: Point3D.new(1, 0, 0), color: #ecaa67 },
+    ];
+    out property <hit3d> loaded-hit <- view.hit(Point2D.new(105px, root.mode == 0 ? 90px : 60px));
+    out property <hit3d> first-hit <- view.hit(root.mode == 0
+        ? Point2D.new(240px, 90px) : Point2D.new(270px, 135px));
+    out property <hit3d> second-hit <- view.hit(root.mode == 0
+        ? Point2D.new(300px, 90px) : Point2D.new(270px, 45px));
+    out property <string> loaded-reference <- view.pick-node(Point2D.new(105px, 90px));
+    out property <string> first-reference <- view.pick-node(Point2D.new(240px, 90px));
+    out property <string> second-reference <- view.pick-node(Point2D.new(300px, 90px));
+
+    callback remember();
+    remember => { root.selected = copies.object-at(0); }
+    callback mark-selected();
+    mark-selected => { copies.call(root.selected, "mark"); }
+    callback reorder();
+    reorder => { Model.move(root.rows, 0, 1); }
+
+    rig := Loader3D {
+        position <- Point3D.new(-2.5, root.mode == 0 ? 0 : 2, 0);
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.mode == 0 ? 0 : 90);
+        scale <- root.mode == 0 ? Vector3D.new(1, 1, 1) : Vector3D.new(2, 2, 1);
+        pivot <- Point3D.new(root.mode == 0 ? 0 : 0.5, 0, 0);
+        opacity <- root.mode == 1 || root.mode == 2 ? 0.35 : 1;
+        visible <- root.mode != 2;
+        MountTile {}
+        loaded => { root.loaded-count += 1; }
+    }
+    copies := Repeater3D {
+        position <- Point3D.new(3, root.mode == 0 ? 0 : 0.75, 0);
+        orientation <- rig.orientation;
+        scale <- root.mode == 0 ? Vector3D.new(1, 1, 1) : Vector3D.new(1.5, 1.5, 1);
+        pivot <- rig.pivot;
+        opacity <- root.mode == 1 || root.mode == 2 ? 0.5 : 1;
+        visible <- rig.visible;
+        for row in Scene3D.instance-table(root.rows): MountTile { tint <- row.color; }
+        object-added(index, tile) => { root.added-count += 1; }
+        object-removed(index, tile) => { root.removed-count += 1; }
+    }
+    view := SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        scene-background: #20354c; scene-tone-map: none;
+        model <- Scene3D.combine(rig.scene-model, copies.scene-model);
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6; }
+    }
+    change := Button {
+        x: 10px; y: 184px; width: 124px; height: 34px; text: "Change group";
+        clicked => { root.mode = (root.mode + 1) % 4; }
+    }
+    reading := Text {
+        x: 146px; y: 192px; width: 204px; height: 25px; color: #e2effb;
+        text <- (root.mode == 2 ? "Scene hidden" : "Scene visible") + " · " + root.delegate-count + " rows";
+    }
+}
+
+export component SceneFeedbackDemo inherits Window {
+    title: "XRack · 3D scene feedback";
+    width: 390px; height: 252px; background: #142131;
+    in-out property <bool> alternate: false;
+    in-out property <bool> loaded: true;
+    in-out property <bool> repeat-row: true;
+    in-out property <float> loader-x: 0;
+    out property <int> load-events: 0;
+    out property <int> add-events: 0;
+    out property <int> remove-events: 0;
+    out property <string> status <- rig.status;
+    out property <hit3d> center <- view.hit(Point2D.new(195px, 90px));
+    out property <string> center-reference <- view.pick-node(Point2D.new(195px, 90px));
+    out property <string> caption <- (root.center.valid ? "Hit" : "Clear")
+        + " · Loaded " + root.load-events + " · Rows " + root.add-events + "/" + root.remove-events;
+
+    rig := Loader3D {
+        active <- root.loaded;
+        source <- root.alternate ? "second" : "first";
+        position <- Point3D.new(root.loader-x, 0, 0);
+        first := MountTile {}
+        second := MountTile {}
+        loaded => { root.load-events += 1; }
+    }
+    copies := Repeater3D {
+        position: Point3D.new(3, 0, 0);
+        for row in (root.repeat-row ? 1 : 0): MountTile { tint: #79d7bc; }
+        object-added(index, tile) => { root.add-events += 1; }
+        object-removed(index, tile) => { root.remove-events += 1; }
+    }
+    view := SceneView3D {
+        width: 390px; height: 180px; camera: "eye";
+        scene-background: #20354c; scene-tone-map: none;
+        model <- Scene3D.combine(rig.scene-model, copies.scene-model);
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6; }
+    }
+    switch-source := Button {
+        x: 10px; y: 185px; width: 122px; height: 36px; text: "Switch source";
+        clicked => { root.alternate = !root.alternate; }
+    }
+    toggle-loader := Button {
+        x: 140px; y: 185px; width: 108px; height: 36px;
+        text <- root.loaded ? "Unload" : "Reload";
+        clicked => { root.loaded = !root.loaded; }
+    }
+    toggle-rows := Button {
+        x: 256px; y: 185px; width: 124px; height: 36px; text: "Toggle row";
+        clicked => { root.repeat-row = !root.repeat-row; }
+    }
+    reading := Text {
+        x: 10px; y: 226px; width: 370px; height: 21px;
+        color: #e2effb; text <- root.caption;
+    }
+}
+
+component BoundedTile inherits Model3D {
+    in property <bool> turn: false;
+    in property <bool> show-tile: true;
+    in property <string> mesh-input: "primitive:box";
+    visible <- root.show-tile;
+    mesh <- root.mesh-input;
+    scale <- root.turn ? Vector3D.new(2, 1, 1) : Vector3D.new(1, 1, 1);
+    orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.turn ? 90 : 0);
+    color: #82ccff;
+    material: FadeMaterial { unlit: true };
+}
+
+component BoundedPart inherits SceneView3D {
+    in property <string> mesh-input: "primitive:box";
+    in property <bool> hide-mesh: false;
+    out property <bounds3d> mesh-bounds <- piece.bounds;
+    piece := Model3D {
+        visible <- !root.hide-mesh;
+        mesh <- root.mesh-input;
+        scale: Vector3D.new(1.15, 0.6, 0.45);
+        color: #79d7bc;
+        material: FadeMaterial { unlit: true };
+    }
+}
+
+export component SpatialBoundsDemo inherits Window {
+    title: "XRack · Model and branch bounds";
+    width: 390px; height: 254px; background: #142131;
+    in-out property <bool> widened: false;
+    in-out property <bool> loaded: true;
+    in-out property <bool> show-model: true;
+    in-out property <bool> show-branch: true;
+    in-out property <bool> show-view: true;
+    in-out property <bool> show-loaded: true;
+    in-out property <bool> repeat-hidden: false;
+    in-out property <bool> hide-part-mesh: false;
+    in-out property <string> tile-mesh: "primitive:box";
+    in-out property <string> part-mesh: "primitive:box";
+    private property <bounds3d> empty-bounds;
+    out property <bounds3d> model-bounds <- tile.bounds;
+    out property <bounds3d> tile-world-bounds <- tile.world-bounds;
+    out property <bounds3d> branch-bounds <- branch.world-bounds;
+    out property <bounds3d> loaded-bounds <- part.get(part.item(), "mesh-bounds", root.empty-bounds);
+    out property <bounds3d> repeated-bounds <- copies.get(copies.object-at(0), "mesh-bounds", root.empty-bounds);
+    out property <string> caption <- "Local " + Math.round(root.model-bounds.size.y * 100) / 100.0
+        + " · World " + Math.round(root.tile-world-bounds.size.y * 100) / 100.0
+        + " · Branch width " + Math.round(root.branch-bounds.size.x * 100) / 100.0;
+
+    part := Loader3D {
+        active <- root.loaded;
+        visible <- root.show-loaded;
+        BoundedPart { mesh-input <- root.part-mesh; hide-mesh <- root.hide-part-mesh; }
+    }
+    copies := Repeater3D {
+        visible: false;
+        for row in (root.repeat-hidden ? 1 : 0): BoundedPart {
+            mesh-input <- root.part-mesh;
+            hide-mesh <- root.hide-part-mesh;
+        }
+    }
+    view := SceneView3D {
+        width: 390px; height: 180px; camera: "eye";
+        visible <- root.show-view;
+        scene-background: #20354c; scene-tone-map: none;
+        model <- copies.scene-model;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6; }
+        branch := Node3D {
+            visible <- root.show-branch;
+            tile := BoundedTile {
+                show-tile <- root.show-model;
+                turn <- root.widened;
+                mesh-input <- root.tile-mesh;
+            }
+            socket := Node3D {
+                position: Point3D.new(2, 0, 0);
+                scene-model <- part.scene-model;
+            }
+        }
+    }
+    widen := Button {
+        x: 10px; y: 185px; width: 124px; height: 36px; text: "Transform";
+        clicked => { root.widened = !root.widened; }
+    }
+    toggle-module := Button {
+        x: 142px; y: 185px; width: 108px; height: 36px; text: "Toggle load";
+        clicked => { root.loaded = !root.loaded; }
+    }
+    toggle-model := Button {
+        x: 258px; y: 185px; width: 122px; height: 36px; text: "Toggle model";
+        clicked => { root.show-model = !root.show-model; }
+    }
+    reading := Text {
+        x: 10px; y: 227px; width: 370px; height: 21px; color: #e2effb;
+        text <- root.caption;
+    }
+}

@@ -699,11 +699,7 @@ impl<'a> Index<'a> {
             return Some((ty.clone(), None));
         }
         builtin_property(kind, name)
-            .or_else(|| {
-                self.has_spatial_pose(kind)
-                    .then(|| builtins::scene_node_pose_property(name))
-                    .flatten()
-            })
+            .or_else(|| self.spatial_pose_property(kind, name))
             .map(|ty| (ty, None))
     }
 
@@ -728,6 +724,10 @@ impl<'a> Index<'a> {
     fn has_spatial_pose(&self, kind: &'a str) -> bool {
         self.builtin_base(kind)
             .is_some_and(builtins::scene_node_pose_owner)
+    }
+
+    fn spatial_pose_property(&self, kind: &'a str, name: &str) -> Option<Type> {
+        builtins::scene_node_pose_property_for(self.builtin_base(kind)?, name)
     }
 
     fn infer_handler_parameters(&mut self, code: &[&Token<'_>]) {
@@ -2711,6 +2711,9 @@ fn suggest<'a>(
     }
     if !kind.is_empty() {
         let animation = first == "animate";
+        if animation && matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D") {
+            return;
+        }
         let has_action = index.action_links.contains(&scope);
         let mesh_attachment_allowed = matches!(role, Role::Element { .. })
             && index
@@ -2751,11 +2754,7 @@ fn suggest<'a>(
                 layout_item_property(property)
             };
             if let Some(ty) = ty
-                && (!animation
-                    || matches!(
-                        ty,
-                        Type::Int | Type::Float | Type::Length | Type::Color | Type::Brush
-                    ))
+                && (!animation || builtins::animation_value_type(&ty))
             {
                 let detail = match (kind, property) {
                     (_, "action") => "Action id".into(),
@@ -2920,14 +2919,43 @@ fn suggest<'a>(
                 builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
             }) {
                 if builtins::PHYSICS_TRANSITION_EVENTS.contains(&event) {
-                    let labels = ["body: int".to_owned()];
-                    items.handler(
-                        event,
-                        &format!("{event}(body: int)"),
-                        Some(&[Type::Int]),
-                        &labels,
-                        None,
-                    );
+                    if event == "shape-hit" {
+                        let labels = [
+                            "body: int",
+                            "position: point3d",
+                            "impulse: vector3d",
+                            "normal: vector3d",
+                        ]
+                        .map(str::to_owned);
+                        items.handler(
+                            event,
+                            "shape-hit(body: int, position: point3d, impulse: vector3d, normal: vector3d)",
+                            Some(&[Type::Int, Type::Point3D, Type::Vector3D, Type::Vector3D]),
+                            &labels,
+                            None,
+                        );
+                    } else if event == "body-contact" {
+                        let labels = [
+                            "body: int".to_owned(),
+                            "contacts: [physicscontact3d]".to_owned(),
+                        ];
+                        items.handler(
+                            event,
+                            "body-contact(body: int, contacts: [physicscontact3d])",
+                            Some(&[Type::Int, Type::PhysicsContact3DList]),
+                            &labels,
+                            None,
+                        );
+                    } else {
+                        let labels = ["body: int".to_owned()];
+                        items.handler(
+                            event,
+                            &format!("{event}(body: int)"),
+                            Some(&[Type::Int]),
+                            &labels,
+                            None,
+                        );
+                    }
                     continue;
                 }
                 if kind == "Repeater3D" {
@@ -3123,11 +3151,7 @@ fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &m
             state_property(kind, property)
         };
         if let Some(ty) = ty
-            && (!timing
-                || matches!(
-                    ty,
-                    Type::Int | Type::Float | Type::Length | Type::Color | Type::Brush
-                ))
+            && (!timing || builtins::animation_value_type(&ty))
         {
             items.add(property, PROPERTY, &ty.name());
         }
@@ -3493,9 +3517,14 @@ fn qualified<'a>(
                 PROPERTY, "read-only length",
             );
             items.add("layout-ready", PROPERTY, "read-only bool");
-            if index.has_spatial_pose(kind) {
-                for (property, ty) in builtins::SCENE_NODE_POSE_PROPERTIES {
-                    items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
+            if let Some(base) = index.builtin_base(kind) {
+                for (property, _) in builtins::SCENE_NODE_POSE_PROPERTIES
+                    .iter()
+                    .chain(builtins::CHARACTER_STATE_PROPERTIES)
+                {
+                    if let Some(ty) = builtins::scene_node_pose_property_for(base, property) {
+                        items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
+                    }
                 }
             }
             if kind == "SceneView3D" {
@@ -3533,6 +3562,9 @@ fn qualified<'a>(
         }
         for method in catalog::scene_view_methods(kind)
             .chain(catalog::spatial_pose_methods(index.has_spatial_pose(kind)))
+            .chain(catalog::camera_viewport_methods(
+                index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
+            ))
         {
             items.add(method.name, FUNCTION, &method.signature());
         }
@@ -3817,6 +3849,11 @@ fn qualified<'a>(
                     if let Some(ty) = builtin_read_only_property(kind, name) {
                         items.add(name, PROPERTY, &format!("read-only {}", ty.name()));
                     }
+                }
+            }
+            if matches!(kind, "Loader3D" | "Repeater3D" | "MeshLoader3D") {
+                for (name, ty) in builtins::SCENE_MOUNT_PROPERTIES {
+                    items.add(name, PROPERTY, &ty.name());
                 }
             }
             return;

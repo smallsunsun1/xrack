@@ -851,8 +851,28 @@ impl Hit3D {
         self.0.item_source().to_owned()
     }
     #[getter]
+    fn hit_kind(&self) -> String {
+        self.0.hit_kind().to_owned()
+    }
+    #[getter]
     fn item_position(&self) -> Point2D {
         self.0.item_position().into()
+    }
+    #[getter]
+    fn item_input(&self) -> bool {
+        self.0.item_input()
+    }
+    #[getter]
+    fn item_child_id(&self) -> String {
+        self.0.item_child_id().to_owned()
+    }
+    #[getter]
+    fn item_child_kind(&self) -> String {
+        self.0.item_child_kind().to_owned()
+    }
+    #[getter]
+    fn item_child_position(&self) -> Point2D {
+        self.0.item_child_position().into()
     }
     #[getter]
     fn u(&self) -> f64 {

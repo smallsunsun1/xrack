@@ -480,6 +480,7 @@ impl RepeatState {
         &self,
         owner: &Instance,
         template: &Element,
+        placement: Option<xrack_runtime::scene3d::SceneMountPlacement>,
     ) -> Result<Arc<xrack_runtime::scene3d::SceneModel>> {
         let repeat = template
             .repeat
@@ -488,10 +489,11 @@ impl RepeatState {
         if repeat.empty {
             return Ok(Arc::default());
         }
-        self.rows.try_scene_model(
+        self.rows.try_scene_model_placed(
             || self.row_model(owner, repeat),
             |context| Self::allocate_row(owner, template, repeat, context),
             |row| xrack_runtime::Component::exported_scene3d(row.children().get(&template.key)?),
+            placement,
         )
     }
 

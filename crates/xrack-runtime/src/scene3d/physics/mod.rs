@@ -23,8 +23,14 @@ use crate::{ChangeSignal, Point3D, Vector3D};
 
 mod authored;
 mod authored_controls;
+mod body_settings;
 mod transitions;
-pub(in crate::scene3d) use authored_controls::{BodyControl, CharacterControl};
+pub(in crate::scene3d) use authored_controls::{
+    BodyControl, CharacterControl, DynamicControl, KinematicTarget,
+};
+pub(in crate::scene3d) use body_settings::BodySettings;
+pub(crate) use character::CharacterBodyObservation;
+pub use transitions::PhysicsEventData;
 pub(crate) use transitions::PhysicsTransitionRoute;
 pub(in crate::scene3d) use transitions::TransitionListener;
 use transitions::{Transition, TransitionEvents};
@@ -54,6 +60,7 @@ pub use debug::{PhysicsDebugLines, PhysicsDebugVertex};
 use dynamics::Load;
 use joints::JointEntry;
 use kinematic::KinematicMotion;
+pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
 pub use query::{PhysicsHit3D, PhysicsQueryFilter3D};
 pub use shapes::{PhysicsCollider3D, PhysicsShape3D};
@@ -114,6 +121,7 @@ struct Simulation {
 #[derive(Default)]
 struct Triggers {
     states: BTreeMap<i64, TriggerState>,
+    reports: BTreeMap<i64, TriggerReports>,
     reported: Vec<i64>,
     removed_overlaps: Vec<(i64, i64)>,
     collector: SensorEvents,
@@ -122,9 +130,30 @@ struct Triggers {
 
 #[derive(Default)]
 struct TriggerState {
-    occupants: BTreeMap<i64, usize>,
+    occupants: BTreeMap<i64, TriggerOccupant>,
+    reporting_count: usize,
     entered: Vec<i64>,
     exited: Vec<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct TriggerReports {
+    send: bool,
+    receive: bool,
+}
+
+impl Default for TriggerReports {
+    fn default() -> Self {
+        Self {
+            send: true,
+            receive: false,
+        }
+    }
+}
+
+struct TriggerOccupant {
+    pairs: usize,
+    reports: TriggerReports,
 }
 
 struct SensorEvent {
@@ -300,12 +329,17 @@ impl PhysicsWorld3D {
 
     pub fn trigger_count(&self, trigger: i64) -> i64 {
         self.read_trigger(trigger, |trigger| {
-            i64::try_from(trigger.occupants.len()).unwrap_or(i64::MAX)
+            i64::try_from(trigger.reporting_count).unwrap_or(i64::MAX)
         })
     }
 
     pub fn trigger_overlaps(&self, trigger: i64, body: i64) -> bool {
-        self.read_trigger(trigger, |trigger| trigger.occupants.contains_key(&body))
+        self.read_trigger(trigger, |trigger| {
+            trigger
+                .occupants
+                .get(&body)
+                .is_some_and(|occupant| occupant.reports.send)
+        })
     }
 
     /// Return the body handles that entered during the latest completed step or batch.
@@ -321,28 +355,11 @@ impl PhysicsWorld3D {
     /// Set the group's index and ignored mask. Queries see the change immediately;
     /// collision pairs are updated by the next simulation step.
     pub fn set_collision_filter(&self, body: i64, group: i64, ignore_groups: i64) -> bool {
-        let (Ok(group), Ok(ignored)) = (u32::try_from(group), u32::try_from(ignore_groups)) else {
+        let Some(groups) = body_settings::collision_filter(group, ignore_groups) else {
             return false;
         };
-        let Some(group_bit) = 1_u32.checked_shl(group) else {
-            return false;
-        };
-        let groups = InteractionGroups::new(
-            Group::from_bits_retain(group_bit),
-            Group::from_bits_retain(!ignored),
-            InteractionTestMode::And,
-        );
         self.update(|simulation| {
-            let handle = *simulation.bodies.get(&body)?;
-            let body = simulation.world.bodies.get(handle)?;
-            for &handle in body.colliders() {
-                if let Some(collider) = simulation.world.colliders.get_mut(handle)
-                    && collider.collision_groups() != groups
-                {
-                    collider.set_collision_groups(groups);
-                    simulation.query_changed = true;
-                }
-            }
+            simulation.apply_collision_filter(body, groups)?;
             Some(())
         })
         .is_some()
@@ -659,6 +676,10 @@ fn sensor_collider(collider: ColliderBuilder) -> ColliderBuilder {
 }
 
 impl Triggers {
+    fn configure_reports(&mut self, body: i64, send: bool, receive: bool) {
+        self.reports.insert(body, TriggerReports { send, receive });
+    }
+
     fn begin_batch(&mut self) {
         self.changed |= !self.reported.is_empty();
         for trigger in self.reported.drain(..) {
@@ -711,8 +732,14 @@ impl Triggers {
             ..
         } in events.drain(..)
         {
-            if let Some(state) = self.states.get_mut(&trigger) {
-                if state.update_overlap(body, entered) {
+            if let Some(state) = self.states.get_mut(&trigger)
+                && let Some(reports) = state.update_overlap(
+                    body,
+                    entered,
+                    self.reports.get(&body).copied().unwrap_or_default(),
+                )
+            {
+                if reports.send {
                     state.report(trigger, body, entered, &mut self.reported);
                     transitions.report(
                         trigger,
@@ -724,12 +751,24 @@ impl Triggers {
                         },
                     );
                 }
+                if reports.receive {
+                    transitions.report(
+                        body,
+                        trigger,
+                        if entered {
+                            Transition::EnteredTriggerBody
+                        } else {
+                            Transition::ExitedTriggerBody
+                        },
+                    );
+                }
             }
         }
         self.changed |= !self.reported.is_empty();
     }
 
     fn remove(&mut self, body: i64) {
+        self.reports.remove(&body);
         if self.states.remove(&body).is_some() {
             self.reported.retain(|trigger| *trigger != body);
             self.removed_overlaps
@@ -738,7 +777,10 @@ impl Triggers {
             return;
         }
         for (&trigger, state) in &mut self.states {
-            if state.occupants.remove(&body).is_some() {
+            if state
+                .remove_occupant(body)
+                .is_some_and(|occupant| occupant.reports.send)
+            {
                 self.removed_overlaps.push((trigger, body));
                 self.changed = true;
             }
@@ -747,28 +789,41 @@ impl Triggers {
 }
 
 impl TriggerState {
-    fn update_overlap(&mut self, body: i64, entered: bool) -> bool {
+    fn remove_occupant(&mut self, body: i64) -> Option<TriggerOccupant> {
+        let occupant = self.occupants.remove(&body)?;
+        self.reporting_count -= usize::from(occupant.reports.send);
+        Some(occupant)
+    }
+
+    fn update_overlap(
+        &mut self,
+        body: i64,
+        entered: bool,
+        reports: TriggerReports,
+    ) -> Option<TriggerReports> {
         use std::collections::btree_map::Entry;
         match (self.occupants.entry(body), entered) {
             (Entry::Vacant(entry), true) => {
-                entry.insert(1);
-                true
+                entry.insert(TriggerOccupant { pairs: 1, reports });
+                self.reporting_count += usize::from(reports.send);
+                Some(reports)
             }
             (Entry::Occupied(mut entry), true) => {
-                *entry.get_mut() += 1;
-                false
+                entry.get_mut().pairs += 1;
+                None
             }
             (Entry::Occupied(mut entry), false) => {
-                let count = entry.get_mut();
-                *count -= 1;
-                if *count == 0 {
-                    entry.remove();
-                    true
+                let occupant = entry.get_mut();
+                occupant.pairs -= 1;
+                if occupant.pairs == 0 {
+                    let reports = entry.remove().reports;
+                    self.reporting_count -= usize::from(reports.send);
+                    Some(reports)
                 } else {
-                    false
+                    None
                 }
             }
-            (Entry::Vacant(_), false) => false,
+            (Entry::Vacant(_), false) => None,
         }
     }
 
@@ -791,7 +846,7 @@ impl SensorEvents {
         colliders: &ColliderSet,
         event: CollisionEvent,
     ) {
-        if !event.sensor() || event.removed() {
+        if !event.sensor() {
             return;
         }
         let (Some(first), Some(second)) = (
@@ -800,6 +855,11 @@ impl SensorEvents {
         ) else {
             return;
         };
+        // Physical removal is reconciled through Triggers::remove. Rapier
+        // also marks stops as removed when a collider is only disabled.
+        if event.removed() && first.is_enabled() && second.is_enabled() {
+            return;
+        }
         let (trigger, body) = match (first.is_sensor(), second.is_sensor()) {
             (true, false) => (first, second),
             (false, true) => (second, first),

@@ -142,11 +142,26 @@ macro_rules! read_member {
     (Hit3D, $input:ident, object_id) => {
         $input.object_id.clone()
     };
+    (Hit3D, $input:ident, hit_kind) => {
+        $input.hit_kind().to_owned()
+    };
     (Hit3D, $input:ident, item_source) => {
         $input.item_source().to_owned()
     };
     (Hit3D, $input:ident, item_position) => {
         $input.item_position()
+    };
+    (Hit3D, $input:ident, item_input) => {
+        $input.item_input()
+    };
+    (Hit3D, $input:ident, item_child_id) => {
+        $input.item_child_id().to_owned()
+    };
+    (Hit3D, $input:ident, item_child_kind) => {
+        $input.item_child_kind().to_owned()
+    };
+    (Hit3D, $input:ident, item_child_position) => {
+        $input.item_child_position()
     };
     ($owner:ident, $input:ident, $member:ident) => {
         $input.$member

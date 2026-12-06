@@ -58,6 +58,7 @@ use xrack_resources::{EmbeddedTranslations, field::BuiltinField};
 #[doc(hidden)]
 pub use xrack_runtime as __live_runtime;
 pub use xrack_runtime::Value as HostValue;
+use xrack_syntax::builtins::SpatialBoundsProperty;
 
 /// Load XR dialect IR and resolve its resources relative to the MLIR file.
 pub fn load_mlir_file(path: impl AsRef<Path>) -> Result<Program> {
@@ -584,6 +585,12 @@ fn model_number(row: &RecordValue, field: &[String]) -> f64 {
 }
 
 #[derive(Clone)]
+struct SceneMountArguments {
+    transform: [Expr; 4],
+    appearance: Option<[Expr; 2]>,
+}
+
+#[derive(Clone)]
 enum Expression {
     Literal(Value),
     CachedVisual(VisualSlot, Expr),
@@ -652,6 +659,8 @@ enum Expression {
     GeometryRead(String, Option<xrack_runtime::GeometryMetric>),
     SceneTextureSize(String, usize),
     SpatialPoseRead(String, String),
+    CharacterStateRead(String, String),
+    SpatialBoundsRead(String, SpatialBoundsProperty),
     SpatialPoseQuery(String, String, Vec<Expr>),
     ScenePreloadReady(String),
     SceneViewQuery(String, String, Vec<Expr>),
@@ -670,10 +679,10 @@ enum Expression {
     LoaderMounted(String, Expr),
     Dynamic(String, Vec<String>, Vec<Expr>),
     LoaderExternalStatus(String, Expr),
-    LoaderExternalScene(String, Expr, Option<[Expr; 4]>),
-    LoaderScene(String, Expr, Option<[Expr; 4]>),
+    LoaderExternalScene(String, Expr, Option<Box<SceneMountArguments>>),
+    LoaderScene(String, Expr, Option<Box<SceneMountArguments>>),
     Loader3DProgress(String, Expr),
-    Repeater3DScene(String),
+    Repeater3DScene(String, Option<Box<SceneMountArguments>>),
     StackRead(String, xrack_mlir::StackRead),
     SplitResizing(String),
     TableRead(String, xrack_mlir::TableRead),
@@ -703,7 +712,7 @@ enum Expression {
     PointerButtons(Vec<Expr>),
     ActionGroupRead(String),
     NativeDialogRead(String, native_dialog::Read),
-    MeshLoaderRead(String, String),
+    MeshLoaderRead(String, String, Option<Box<SceneMountArguments>>),
     WindowRead(xrack_runtime::WindowMetric),
     ScrollControlRead(Member),
     NineSlice(Expr, xrack_runtime::NineSlice),
@@ -899,6 +908,8 @@ struct Definition {
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
     spatial_pose_targets: BTreeSet<String>,
+    character_state_targets: BTreeSet<String>,
+    spatial_bounds_targets: BTreeMap<String, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<String>,
     viewport_targets: BTreeSet<String>,
     source_scroll_targets: BTreeSet<String>,

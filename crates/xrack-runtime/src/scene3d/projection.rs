@@ -1,6 +1,6 @@
 //! Reuse prepared 3D geometry and spatial queries throughout one program.
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     sync::{Arc, Weak},
 };
@@ -10,8 +10,8 @@ use crate::{
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
         FragmentPlacementRow, RepeatProjectionCache, SceneAttachmentCache, SceneModel, SceneNode,
-        ScenePreparation, SceneRecordColumns, prepare_model, prepare_record_scene,
-        rest_mesh_objects,
+        SceneNodeDefinition, ScenePreparation, SceneRecordColumns, model_nodes, prepare_model,
+        prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},
@@ -26,6 +26,21 @@ use crate::{
 };
 
 const CAPACITY: usize = 6;
+const MAX_PRELOAD_MESH_SOURCES: usize = 4096;
+
+/// Resources and readiness for an explicit list of mesh keys.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneMeshPreload {
+    pub model: Arc<SceneModel>,
+    pub valid: bool,
+}
+
+struct MeshPreloadProjection {
+    keys: Vec<String>,
+    truncated: bool,
+    meshes: SceneMeshPreload,
+}
 
 struct Projection {
     source: (u64, Option<u64>),
@@ -63,6 +78,7 @@ pub struct SceneProjectionCache {
     particle_surfaces: ParticleSurfaceCache,
     scene_surface_tables: OnceCell<Arc<SceneSurfaceTables>>,
     particle_models: RefCell<VecDeque<CachedParticleModel>>,
+    preload_meshes: RefCell<VecDeque<MeshPreloadProjection>>,
 }
 
 #[derive(Default)]
@@ -156,7 +172,69 @@ impl SceneProjectionCache {
             particle_surfaces: ParticleSurfaceCache::new(),
             scene_surface_tables: OnceCell::new(),
             particle_models: RefCell::new(VecDeque::new()),
+            preload_meshes: RefCell::new(VecDeque::new()),
         }
+    }
+
+    /// Prepare mesh resources without needing application scene rows.
+    pub fn preload_meshes(
+        &self,
+        sources: &VecModel<String>,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> SceneMeshPreload {
+        sources.contents_stamp();
+        let (count, keys) = sources.inspect_rows(0, MAX_PRELOAD_MESH_SOURCES, String::clone);
+        let truncated = count > keys.len();
+        let mut cache = self.preload_meshes.borrow_mut();
+        if let Some(index) = cache
+            .iter()
+            .position(|entry| entry.truncated == truncated && entry.keys == keys)
+            && let Some(hit) = cache.remove(index)
+        {
+            let meshes = hit.meshes.clone();
+            cache.push_front(hit);
+            return meshes;
+        }
+
+        let valid = Cell::new(!truncated);
+        let mut seen = std::collections::BTreeSet::new();
+        let sources = keys
+            .iter()
+            .filter(|&key| !key.is_empty() && seen.insert(key.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let model = model_nodes(&sources.into(), |key| {
+            let node = SceneNodeDefinition {
+                mesh: &key,
+                scale: [1.0; 3],
+                visible: true,
+                opacity: 1.0,
+                color: crate::Color(0xffffffff),
+                layers: super::MAIN_LAYER,
+                instance_count_override: -1,
+                instancing_lod_range: [0.0, -1.0],
+                instancing_lod_factor: -1.0,
+                lod_bias: 1.0,
+                camera_lod_bias: 1.0,
+                ..SceneNodeDefinition::default()
+            }
+            .prepare(&imported, true);
+            if node.is_none() {
+                valid.set(false);
+            }
+            node
+        });
+        let meshes = SceneMeshPreload {
+            model,
+            valid: valid.get(),
+        };
+        cache.truncate(CAPACITY - 1);
+        cache.push_front(MeshPreloadProjection {
+            keys,
+            truncated,
+            meshes: meshes.clone(),
+        });
+        meshes
     }
 
     fn share_particle_surface_tables(&self, scene: &SceneModel) {

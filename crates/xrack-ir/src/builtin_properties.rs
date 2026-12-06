@@ -1,7 +1,11 @@
 /// Candidate spellings shared by the editor and the generated reference.
 /// Per-control types and binding access come from `semantic::builtin_property_info`.
 pub fn builtin_property_names() -> impl Iterator<Item = &'static str> {
-    NAMES.split_ascii_whitespace()
+    NAMES.split_ascii_whitespace().chain(
+        xrack_syntax::builtins::CHARACTER_STATE_PROPERTIES
+            .iter()
+            .map(|&(name, _)| name),
+    )
 }
 
 const NAMES: &str = "
@@ -11,7 +15,7 @@ const NAMES: &str = "
     ambient-intensity ambient-occlusion anchor-baseline anchor-bottom anchor-bottom-margin
     anchor-center-in anchor-fill anchor-gap anchor-horizontal-center anchor-left anchor-left-margin
     anchor-margin anchor-right anchor-right-margin anchor-top anchor-top-margin
-    anchor-vertical-center angular-speed animated animation animation-blend animation-layers
+    anchor-vertical-center angular-axis-lock angular-damping angular-speed animated animation animation-blend animation-layers
     animation-loop animation-node-overrides animation-time animation-to animation-to-loop
     animation-to-time ao-bias ao-distance ao-dither ao-sample-rate ao-softness ao-strength asset
     asynchronous at-live-edge attractor-extents attractor-fill attractor-mesh attractor-mesh-scale
@@ -31,6 +35,7 @@ const NAMES: &str = "
     camera-fov-axis camera-kind camera-left camera-lod-bias camera-orthographic-height
     camera-orthographic-zoom camera-pitch camera-projection camera-reverse-depth camera-right
     camera-top camera-yaw can-copy can-cut can-go-back can-redo can-undo cancel-text cap-color
+    center-of-mass-orientation center-of-mass-position
     capture-revision capture-sections capture-size capture-skybox casts-reflections casts-shadow
     cell-height cell-width center-x center-y check-state checkable checked clear-color clip closable
     close-on-escape close-on-outside closed col collidable collision-debug color color-scheme
@@ -64,17 +69,17 @@ const NAMES: &str = "
     fog-height-enabled fog-height-end fog-height-start fog-near fog-noise-amount fog-noise-offset
     fog-noise-scale fog-shape fog-transmit-curve fog-transmit-enabled fog-volume-anisotropy
     fog-volume-density-samples fog-volume-samples fog-volume-scattering fog-volumes follow-burst-at
-    follow-current follow-emitter font font-family font-italic font-size font-weight forward
+    filter-group filter-ignore-groups follow-current follow-emitter font font-family font-italic font-size font-weight forward
     fragment-shader frame-count friction frozen-columns frustum-culling full-screen fxaa
     fxaa-edge-threshold fxaa-min-threshold fxaa-search-steps fxaa-strength fxaa-subpixel geometry
-    global-amount global-pace global-pace-start gravity group handle-color handle-hit-size
+    global-amount global-pace global-pace-start gravity gravity-enabled gravity-scale group handle-color handle-hit-size
     handle-size handle-swipe-down handle-swipe-left handle-swipe-right handle-swipe-up has-audio
     has-focus has-hover has-selection has-video header-height height hide-at-end highlight-end
     highlight-start highlighted highlighted-index horizontal-alignment horizontal-overshoot
     horizontal-scroll-bar-policy horizontal-spacing horizontal-stretch horizontal-tile-mode hover-x
     hover-y hovered icon icon-only icon-size icon-template image-fit image-rendering implementation
     imported-camera-overrides imported-light-overrides imported-lights indentation indeterminate
-    informative-text initial-focus initial-page inner-angle inner-shadow-blur inner-shadow-color
+    inertia-matrix inertia-tensor informative-text initial-focus initial-page inner-angle inner-shadow-blur inner-shadow-color is-kinematic
     inner-shadow-offset-x inner-shadow-offset-y inner-shadow-spread input-capture input-mask
     input-mode input-pattern input-purpose input-type input-validity instance-count-override
     instance-data instance-depth-sorting instance-has-transparency instance-of instance-root
@@ -90,10 +95,10 @@ const NAMES: &str = "
     lens-flare-starburst-map lens-flare-strength lens-flare-stretch-to-aspect lens-flare-threshold
     level lifetime lifetime-variation light-elevation light-yaw lightmap lightmap-height
     lightmap-intensity lightmap-mode lightmap-size lightmap-texels-per-unit lightmap-u lightmap-uv
-    lightmap-v lightmap-width lights linear-fade link-color listener-position listener-right live
+    lightmap-v lightmap-width lights linear-axis-lock linear-damping linear-fade link-color listener-position listener-right live
     lod-bias lod-camera lod-fade-distance lod-fade-width lod-max-size lod-min-distance lod-of
     lod-switch look-at look-at-point look-at-up loops loops-remaining lower-position lower-value
-    lower-visual-position manual-attenuation mass material material-debug material-slots
+    lower-visual-position manual-attenuation mass mass-mode material material-debug material-slots
     material-variant max max-height max-lines max-particles max-size max-slope max-width maximized
     maximum maximum-date maximum-length maximum-time maximum-value media-title mesh mesh-asset
     mid-air-control min min-height min-size min-width minimized minimized-known minimum minimum-date
@@ -116,12 +121,12 @@ const NAMES: &str = "
     particle-model-scene particle-receives-shadow particle-rotation particle-rotation-variation
     particle-sort-mode particle-time password-character password-mask-delay password-visible
     pasteable path path-points path-up paused pending persistent-selection physics-debug
-    physics-debug-body physics-world pickable pivot placeholder-text placeholder-text-color
+    physics-debug-body physics-material physics-world pickable pivot placeholder-text placeholder-text-color
     placement playback-rate playing policy popup-open position position-variation preferred-height
-    preferred-width preload-model preload-ready preload-textures preserve-scroll-anchor
+    preferred-width preload-meshes preload-model preload-ready preload-textures preserve-scroll-anchor
     press-and-hold-interval pressed pressed-x pressed-y preview-text primary progress progress-color
     progressive-aa pull-to-refresh push-mass quadratic-fade radius random-instances range rate
-    read-only ready rebound-duration rebounding receives-reflections receives-shadow
+    read-only ready rebound-duration rebounding receive-contact-reports receive-trigger-reports receives-reflections receives-shadow
     reference-distance reflection-capture-texels-per-frame reflection-clip-bias
     reflection-faces-per-frame reflection-filter-passes-per-frame reflection-filter-texels-per-frame
     reflection-probes refresh-mode refreshing render-extension-revision render-extensions
@@ -139,7 +144,7 @@ const NAMES: &str = "
     scene-vignette-radius scene-vignette-strength scene-white-point scissor-rect scope
     screen-space-global-illumination screen-space-reflections scroll-indicator second second-anchor
     second-rotation section-cap-color section-field section-height section-normal section-planes
-    section-point seed seek-end seek-start seekable segment-height selectable selected-file
+    section-point seed seek-end seek-start seekable segment-height selectable selected-file send-contact-reports send-trigger-reports simulation-enabled
     selected-files selected-keys selected-nodes selected-object selected-text selected-text-color
     selected-view-index selection-active selection-color selection-count selection-dragging
     selection-end-offset selection-gesture selection-hold-interval selection-start-offset
@@ -163,7 +168,7 @@ const NAMES: &str = "
     stroke-line-join stroke-miter-limit stroke-width submit-when subtitle subtitle-error
     subtitle-file subtitle-track subtitle-tracks suggestions suggestions-for supersampling
     surface-offset sweep-capped sweep-profile sweep-sides sweep-up sweep-width swiping tabs-closable
-    target-orientation target-position temporal-aa temporal-aa-mode temporal-aa-strength text
+    target-orientation target-pivot target-position temporal-aa temporal-aa-mode temporal-aa-strength text
     text-role texture texture-height texture-input texture-inputs texture-mipmaps texture-only
     texture-source texture-width time time-slicing timeout title today tooltip touch-drag-delay
     touch-points track-color trail-alpha-fade trail-duration trail-end-scale trail-eol-fade
@@ -180,7 +185,7 @@ const NAMES: &str = "
     viewbox-width viewbox-x viewbox-y viewport-height visible visible-height visible-item-count
     visible-width visual-position visual-size volume week-start weekday-labels wheel-enabled width
     window-active window-bounds-height window-bounds-width window-bounds-x window-bounds-y
-    world-basis-x world-basis-y world-basis-z world-orientation world-pose-ready world-position
+    world-basis-x world-basis-y world-basis-z world-bounds world-orientation world-pose-ready world-position
     world-scale world-transform wrap x y z
 ";
 #[cfg(test)]

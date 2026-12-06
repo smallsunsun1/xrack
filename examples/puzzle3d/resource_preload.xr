@@ -118,6 +118,34 @@ export component StandalonePreloadDemo inherits Window {
     }
 }
 
+export component DirectMeshPreloadDemo inherits Window {
+    title: "XRack · Mesh preload";
+    width: 360px; height: 234px; background: #182535;
+    in-out property <bool> show-scene: false;
+    private property <string> tiles: @mesh-url("models/material-variants.gltf");
+    private property <string> curve: @mesh-url("models/lod-surface.gltf", auto-lod);
+    in-out property <[string]> mesh-sources: [root.tiles, root.curve, "primitive:sphere", root.tiles];
+    out property <bool> ready <- root.preload-ready;
+    preload-meshes <- root.mesh-sources;
+
+    if root.show-scene: SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        scene-background: #243952;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 5; }
+        finish := Model3D { mesh <- root.tiles; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(2.5, 0, 1); color: #75baff; }
+    }
+    status := Text {
+        x: 12px; y: 194px; width: 164px; height: 28px; color: #e3efff;
+        text <- root.ready ? "Meshes ready" : "Preparing meshes";
+    }
+    show := Button {
+        x: 182px; y: 190px; width: 166px; height: 36px;
+        text <- root.show-scene ? "Hide scene" : "Show scene";
+        clicked => { if root.ready { root.show-scene = !root.show-scene; } }
+    }
+}
+
 struct PreloadTexture {
     texture: string, data: texturedata2d, volume-data: texturedata3d,
 }

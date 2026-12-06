@@ -1,3 +1,5 @@
+import { Canvas, Canvas2D, CanvasCommand } from "../../crates/xrack/ui/canvas.xr";
+
 struct LensMatrix {
     m11: float, m12: float, m13: float, m14: float,
     m21: float, m22: float, m23: float, m24: float,
@@ -5,6 +7,103 @@ struct LensMatrix {
     m41: float, m42: float, m43: float, m44: float,
 }
 struct Flat { unlit: bool, base-color: color }
+
+component OrthographicLensPart inherits SceneView3D {
+    in property <bool> zoomed: false;
+
+    lens := Camera3D {
+        position: Point3D.new(0, 0, 5);
+        camera-kind: "orthographic";
+        orthographic-width: 3; orthographic-height: 3;
+        states [wide when root.zoomed: {
+            orthographic-width: 6;
+            in-out { animate orthographic-width { duration: 1000ms; } }
+        }]
+    }
+    marker := Model3D {
+        mesh: "primitive:box"; position: Point3D.new(1, 0, 0);
+        scale: Vector3D.new(0.36, 0.36, 0.36);
+        material: Flat { unlit: true, base-color: #7ce5bf };
+    }
+}
+
+component FrustumLensPart inherits SceneView3D {
+    in property <bool> zoomed: false;
+
+    lens := Camera3D {
+        position: Point3D.new(0, 0, 5);
+        camera-kind: "frustum";
+        near-clip: 1; far-clip: 15;
+        camera-left <- root.zoomed ? 0 : -0.5;
+        camera-right <- root.zoomed ? 1 : 0.5;
+        camera-bottom: -0.5; camera-top: 0.5;
+        animate camera-left, camera-right { duration: 1000ms; }
+    }
+    marker := Model3D {
+        mesh: "primitive:box"; position: Point3D.new(1, 0, 0);
+        scale: Vector3D.new(0.36, 0.36, 0.36);
+        material: Flat { unlit: true, base-color: #f5cf78 };
+    }
+}
+
+export component AnimatedCameraLenses inherits Window {
+    title: "XRack · Animated camera lenses";
+    width: 376px; height: 192px; background: #111924;
+    in-out property <bool> zoomed: false;
+    out property <projectedpoint3d> direct-marker <- direct.project(Point3D.new(1, 0, 0));
+    out property <projectedpoint3d> loaded-marker <- loaded.project(Point3D.new(1, 0, 0));
+    out property <projectedpoint3d> repeated-marker <- repeated.project(Point3D.new(1, 0, 0));
+    out property <hit3d> direct-hit <- direct.hit(Point2D.new(78px, 60px));
+    out property <hit3d> loaded-hit <- loaded.hit(Point2D.new(87px, 60px));
+    out property <hit3d> repeated-hit <- repeated.hit(Point2D.new(54px, 60px));
+    private property <projectedpoint3d> clip-probe <- direct.project(Point3D.new(0, 0, 1));
+    out property <bool> clip-probe-visible <- root.clip-probe.inside;
+
+    rig := Loader3D {
+        OrthographicLensPart { zoomed <- root.zoomed; }
+    }
+    rigs := Repeater3D {
+        for model in [1]: FrustumLensPart { zoomed <- root.zoomed; }
+    }
+
+    direct := SceneView3D {
+        width: 120px; height: 120px; camera: "lens"; scene-background: #233248;
+        lens := Camera3D {
+            position: Point3D.new(0, 0, 5);
+            camera-kind: "perspective";
+            field-of-view <- root.zoomed ? 90 : 45;
+            near-clip <- root.zoomed ? 4.6 : 1;
+            animate field-of-view, near-clip { duration: 1000ms; }
+        }
+        marker := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1, 0, 0);
+            scale: Vector3D.new(0.36, 0.36, 0.36);
+            material: Flat { unlit: true, base-color: #84c8ff };
+        }
+    }
+    loaded := SceneView3D {
+        x: 128px; width: 120px; height: 120px;
+        model <- rig.scene-model;
+        camera: "lens"; scene-background: #233248;
+    }
+    repeated := SceneView3D {
+        x: 256px; width: 120px; height: 120px;
+        model <- rigs.scene-model;
+        camera: "lens"; scene-background: #233248;
+    }
+    Text { y: 124px; width: 120px; height: 22px; text: "Perspective"; color: #ecf5ff; }
+    Text { x: 128px; y: 124px; width: 120px; height: 22px; text: "Orthographic"; color: #ecf5ff; }
+    Text { x: 256px; y: 124px; width: 120px; height: 22px; text: "Off-axis frustum"; color: #ecf5ff; }
+    zoom := Button {
+        x: 8px; y: 150px; width: 128px; height: 34px;
+        text: "Change lens";
+        clicked => { root.zoomed = !root.zoomed; }
+    }
+    reading := Text {
+        x: 146px; y: 154px; width: 216px; height: 26px; color: #ecf5ff;
+        text <- root.loaded-hit.valid ? "Crossing pick point" : "Pick point clear";
+    }
+}
 
 export component SpatialCameraLenses inherits Window {
     title: "XRack · Camera lenses";
@@ -90,5 +189,173 @@ export component SpatialCameraLenses inherits Window {
         x: 256px; y: 198px; width: 96px; height: 29px;
         text: "Reverse Z";
         clicked => { root.reversed = !root.reversed; }
+    }
+}
+
+struct CullingCamera {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+    camera-kind: string, camera-height: float, camera-frustum-culling: bool,
+}
+
+struct CameraCullingFeed { name: string, camera: string, layers: int }
+
+export component CameraCullingDemo inherits Window {
+    title: "XRack · Per-camera frustum culling";
+    width: 480px; height: 264px;
+    background: #162334;
+    in-out property <bool> viewport-culls: true;
+    in-out property <bool> main-culls: false;
+    in-out property <bool> feed-culls: true;
+    in-out property <bool> inherited-camera: false;
+    out property <string> selected <- view.pick(Point2D.new(150px, 105px));
+
+    view := SceneView3D {
+        width: 300px; height: 210px;
+        scene-background: #223550; scene-tone-map: none;
+        texture-source: "culling-view"; layer-mask: 1;
+        camera <- root.inherited-camera ? "inherited" : "direct";
+        frustum-culling <- root.viewport-culls;
+        scene-captures: [CameraCullingFeed { name: "comparison", camera: "record-eye", layers: 1 }];
+        model <- [CullingCamera {
+            id: "record-eye", mesh: "", x: 0, y: 0, z: 5,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #fff,
+            camera-kind: "orthographic", camera-height: 4,
+            camera-frustum-culling: root.feed-culls,
+        }];
+        direct := Camera3D {
+            position: Point3D.new(0, 0, 5); orthographic-height: 4; layers: 1;
+            frustum-culling <- root.main-culls;
+        }
+        inherited := Camera3D {
+            position: Point3D.new(0, 0, 5); orthographic-height: 4; layers: 1;
+        }
+        center-model := Model3D {
+            mesh: "primitive:box"; layers: 1;
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 24);
+            material: Flat { unlit: true, base-color: #66ddc0 };
+        }
+        offscreen-left := Model3D { mesh: "primitive:box"; layers: 1; position: Point3D.new(-16, 0, 0); }
+        offscreen-right := Model3D { mesh: "primitive:box"; layers: 1; position: Point3D.new(16, 0, 0); }
+        excluded-layer := Model3D { mesh: "primitive:box"; layers: 2; position: Point3D.new(0, 0, 2); }
+    }
+    Image {
+        x: 310px; y: 28px; width: 160px; height: 112px;
+        texture-input: "capture:culling-view/comparison/color";
+    }
+    CheckBox {
+        x: 310px; y: 156px; width: 160px; height: 34px;
+        text: "Cull capture"; checked <-> root.feed-culls;
+    }
+    CheckBox {
+        x: 10px; y: 220px; width: 144px; height: 34px;
+        text: "Cull viewport"; checked <-> root.viewport-culls;
+    }
+    CheckBox {
+        x: 168px; y: 220px; width: 144px; height: 34px;
+        text: "Cull main camera"; checked <-> root.main-culls;
+    }
+    CheckBox {
+        x: 326px; y: 220px; width: 144px; height: 34px;
+        text: "Use inherited"; checked <-> root.inherited-camera;
+    }
+}
+
+component MappingFrustum inherits Camera3D {
+    in property <bool> shown: true;
+    in property <bool> reverse-depth: false;
+    position: Point3D.new(0, 0, 5);
+    visible <- root.shown;
+    camera-kind: "frustum";
+    camera-left: -0.4; camera-right: 0.85;
+    camera-bottom: -0.4; camera-top: 0.4;
+    near-clip: 1; far-clip: 15;
+    camera-reverse-depth <- root.reverse-depth;
+}
+
+export component CameraViewportMappingDemo inherits Window {
+    title: "XRack · Camera viewport mapping";
+    width: 430px; height: 258px; background: #152337;
+    in-out property <length> view-width: 320px;
+    in-out property <point3d> world: Point3D.new(0.5, 0.25, 0);
+    in-out property <bool> use-shifted: false;
+    in-out property <bool> shifted-visible: true;
+    in-out property <bool> reversed: false;
+
+    out property <point3d> wide-viewport <- wide.map-to-viewport(root.world);
+    out property <point3d> wide-world <- wide.map-from-viewport(root.wide-viewport);
+    out property <point3d> shifted-viewport <- shifted.map-to-viewport(root.world);
+    out property <point3d> shifted-world <- shifted.map-from-viewport(
+        root.shifted-viewport, Point3D.new(-100, -100, -100));
+    out property <point3d> ortho-viewport <- ortho.map-to-viewport(root.world);
+    out property <point3d> ortho-world <- ortho.map-from-viewport(root.ortho-viewport);
+    out property <point3d> custom-viewport <- matrix.map-to-viewport(root.world);
+    out property <point3d> custom-world <- matrix.map-from-viewport(root.custom-viewport);
+    out property <point3d> active-viewport <- root.use-shifted ? root.shifted-viewport : root.wide-viewport;
+    out property <projectedpoint3d> rendered-point <- view.project(root.world);
+    private property <[CanvasCommand]> no-overlay: [];
+
+    view := SceneView3D {
+        x: 14px; y: 12px; width <- root.view-width; height: 174px;
+        camera <- root.use-shifted ? "shifted" : "wide";
+        scene-background: #243954;
+        wide := Camera3D {
+            position: Point3D.new(0, 0, 5); near-clip: 1; far-clip: 15;
+            field-of-view: 60; camera-reverse-depth <- root.reversed;
+        }
+        shifted := MappingFrustum {
+            shown <- root.shifted-visible;
+            reverse-depth <- root.reversed;
+        }
+        ortho := Camera3D {
+            position: Point3D.new(0, 0, 5); near-clip: 1; far-clip: 15;
+            orthographic-height: 3; camera-reverse-depth <- root.reversed;
+        }
+        matrix := Camera3D {
+            position: Point3D.new(0, 0, 5); camera-kind: "custom"; camera-clip-space: "opengl";
+            camera-reverse-depth <- root.reversed;
+            camera-projection: LensMatrix {
+                m11: 0.5, m12: 0, m13: 0, m14: -0.5,
+                m21: 0, m22: 0.667, m23: 0, m24: 0,
+                m31: 0, m32: 0, m33: -0.2, m34: -1.2,
+                m41: 0, m42: 0, m43: 0, m44: 1,
+            };
+        }
+        marker := Model3D {
+            position <- root.world; mesh: "primitive:sphere";
+            scale: Vector3D.new(0.24, 0.24, 0.24);
+            material: Flat { unlit: true, base-color: #65d8bd };
+        }
+    }
+    marker-overlay := Canvas {
+        x: 14px; y: 12px; width <- root.view-width; height: 174px;
+        canvas-width <- root.view-width; canvas-height: 174px;
+        commands <- root.rendered-point.inside ? [
+            Canvas2D.stroke-rect(
+                root.view-width * root.active-viewport.x - 9px,
+                174px * root.active-viewport.y - 9px,
+                18px, 18px, #fde29d, 1px),
+        ] : root.no-overlay;
+    }
+    depth-label := Label {
+        x: 14px; y: 189px; width: 374px; height: 24px;
+        text <- "UV  " + Math.round(root.active-viewport.x * 1000) / 1000.0
+            + "  " + Math.round(root.active-viewport.y * 1000) / 1000.0
+            + "    Ray depth  " + Math.round(root.active-viewport.z * 100) / 100.0;
+    }
+    choose := Button {
+        x: 14px; y: 218px; width: 124px; height: 30px;
+        text <- root.use-shifted ? "Off-axis" : "Perspective";
+        clicked => { root.use-shifted = !root.use-shifted; }
+    }
+    layout-switch := Button {
+        x: 153px; y: 218px; width: 124px; height: 30px;
+        text: "Resize viewport";
+        clicked => { root.view-width = root.view-width == 320px ? 402px : 320px; }
+    }
+    reverse-depth := CheckBox {
+        x: 292px; y: 218px; width: 124px; height: 30px;
+        text: "Reverse Z"; checked <-> root.reversed;
     }
 }

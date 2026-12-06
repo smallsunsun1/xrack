@@ -17,10 +17,20 @@ export component SurfaceAnchorDemo inherits Window {
     in-out property <bool> shown: true;
     out property <surfaceanchor3d> tracked <- Scene3D.resolve-surface-anchor(root.world, root.anchor);
     out property <surfaceanchor3d> viewport-tracked <- view.resolve-surface-anchor(root.anchor);
+    out property <string> saved-instance: "";
+    out property <string> ray-instance <- view.ray-pick-instance-reference(
+        root.blue-ray-origin, root.blue-ray-direction, 10);
+    out property <instance3d> resolved-instance <- view.resolve-instance-reference(root.saved-instance);
+    out property <hit3d> instance-hit <- view.hit-instance-reference(root.sample-at, root.saved-instance);
+    out property <hit3d> instance-ray-hit <- view.ray-hit-instance-reference(
+        root.blue-ray-origin, root.blue-ray-direction, 10, root.saved-instance);
 
     private property <bool> reordered: false;
     private property <bool> moved: false;
     private property <point2d> press-at;
+    private property <point2d> sample-at;
+    private property <point3d> blue-ray-origin: Point3D.new(-1.5, 0, 6);
+    private property <vector3d> blue-ray-direction: Vector3D.new(0, 0, -1);
     private property <[Placement]> placements: [
         Placement { position: Point3D.new(-1.5, 0, 0), color: #79abdf },
         Placement { position: Point3D.new(1.5, 0, 0), color: #6ec3b1 },
@@ -37,6 +47,8 @@ export component SurfaceAnchorDemo inherits Window {
     callback capture(point: point2d) -> bool => {
         let sample = view.surface-anchor(point);
         if sample.valid { root.anchor = sample; }
+        root.sample-at = point;
+        root.saved-instance = view.pick-instance-reference(point);
         sample.valid
     }
     callback reorder() => {
@@ -49,6 +61,11 @@ export component SurfaceAnchorDemo inherits Window {
             position: root.moved ? Point3D.new(-0.65, 0.65, 0.4) : Point3D.new(-1.5, 0, 0),
             color: #79abdf,
         });
+    }
+    callback remove-blue() => {
+        if Model.count(root.placements) == 2 {
+            Model.remove(root.placements, root.reordered ? 1 : 0);
+        }
     }
 
     view := SceneView3D {
@@ -94,9 +111,9 @@ export component SurfaceAnchorDemo inherits Window {
     }
     status := Text {
         x: 16px; y: 246px; width: 448px; height: 26px; color: #d3e2f2;
-        text <- root.tracked.valid ? Strings.format("World position ({}, {}, {})",
+        text <- root.tracked.valid ? Strings.format("World ({}, {}, {})   Instance {}",
             I18n.format-number(root.tracked.position.x, 2), I18n.format-number(root.tracked.position.y, 2),
-            I18n.format-number(root.tracked.position.z, 2))
+            I18n.format-number(root.tracked.position.z, 2), root.resolved-instance.instance-index)
             : root.anchor.valid ? "Surface temporarily unavailable" : "Click a box to attach a marker";
     }
     reorder-button := Button {

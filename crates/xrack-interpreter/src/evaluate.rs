@@ -7,7 +7,7 @@ use std::{
     rc::Weak,
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::scene3d::{SceneLoaderTransform, SceneModel};
+use xrack_runtime::scene3d::{SceneLoaderTransform, SceneModel, SceneMountPlacement};
 use xrack_runtime::{
     Brush, CallbackSlot, Component, ComponentLifetime, ControlAction, DragEvent, EffectfulCallback,
     EventResult, FocusEvent, GradientStop, ImagePlaybackSlot, InputProperty, InputRoute, Length,
@@ -910,6 +910,7 @@ impl Element {
             .chain(&self.secondary_windows)
             .chain(&self.scene_repeaters)
             .chain(&self.scene_loaders)
+            .chain(&self.mesh_loaders)
             .chain(self.day_cell.as_deref())
     }
 
@@ -1376,14 +1377,12 @@ impl Instance {
         Some((scene, mount))
     }
 
-    fn loader3d_placement(
+    fn scene_mount_placement(
         &self,
-        placement: Option<&[Expr; 4]>,
+        placement: &SceneMountArguments,
         args: &[Value],
-    ) -> Result<SceneLoaderTransform> {
-        let Some([position, orientation, scale, pivot]) = placement else {
-            return Ok(SceneLoaderTransform::default());
-        };
+    ) -> Result<SceneMountPlacement> {
+        let [position, orientation, scale, pivot] = &placement.transform;
         let (
             Value::Point3D(position),
             Value::Quaternion3D(orientation),
@@ -1396,13 +1395,27 @@ impl Instance {
             self.evaluate(pivot, args)?,
         )
         else {
-            return Err(evaluation("invalid Loader3D placement"));
+            return Err(evaluation("invalid 3D scene transform"));
         };
-        Ok(SceneLoaderTransform {
-            position,
-            orientation,
-            scale,
-            pivot,
+        let (opacity, visible) = if let Some([opacity, visible]) = &placement.appearance {
+            let (Value::Float(opacity), Value::Bool(visible)) =
+                (self.evaluate(opacity, args)?, self.evaluate(visible, args)?)
+            else {
+                return Err(evaluation("invalid 3D scene appearance"));
+            };
+            (opacity, visible)
+        } else {
+            (1.0, true)
+        };
+        Ok(SceneMountPlacement {
+            transform: SceneLoaderTransform {
+                position,
+                orientation,
+                scale,
+                pivot,
+            },
+            opacity,
+            visible,
         })
     }
 
@@ -2906,11 +2919,47 @@ impl Instance {
             SceneTextureSize(target, axis) => {
                 self.geometry_value(target, |handle| handle.scene_texture_size(*axis).into())
             }
+            SpatialPoseRead(target, property) if property == "node-reference" => {
+                self.geometry_value(target, |handle| handle.spatial_node_reference().into())
+            }
+            SpatialBoundsRead(target, bounds) => self.geometry_value(target, |handle| {
+                Value::Bounds3D(handle.spatial_bounds(*bounds == SpatialBoundsProperty::World))
+            }),
             SpatialPoseRead(target, property) => self
                 .geometry_value(target, |handle| handle.spatial_pose().read(property))?
                 .ok_or_else(|| Error::Invalid(format!("unknown spatial pose property {property}"))),
+            CharacterStateRead(target, property) => self.geometry_value(target, |handle| {
+                Ok(match property.as_str() {
+                    "body-handle" => Value::Int(handle.character_body_handle()),
+                    "collisions" => Value::Int(handle.character_collisions()),
+                    "grounded" => Value::Bool(handle.character_grounded()),
+                    "support-body" => Value::Int(handle.character_support_body()),
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "unknown character state property {property}"
+                        )));
+                    }
+                })
+            })?,
             SpatialPoseQuery(target, method, inputs) => {
                 let inputs = self.arguments(inputs, args)?;
+                if xrack_syntax::builtins::camera_viewport_method(method).is_some() {
+                    let (point, fallback) = match inputs.as_slice() {
+                        [Value::Point3D(point)] => (*point, xrack_runtime::Point3D::default()),
+                        [Value::Point3D(point), Value::Point3D(fallback)] => (*point, *fallback),
+                        _ => {
+                            return Err(evaluation("expected one or two camera coordinate points"));
+                        }
+                    };
+                    let mapped = self.geometry_value(target, |handle| {
+                        if method.as_str() == "map-to-viewport" {
+                            handle.map_to_viewport(point)
+                        } else {
+                            handle.map_from_viewport(point)
+                        }
+                    })?;
+                    return Ok(mapped.unwrap_or(fallback).into());
+                }
                 self.geometry_value(target, |handle| handle.spatial_pose().map(method, &inputs))?
                     .ok_or_else(|| {
                         Error::Invalid(format!("incorrect spatial coordinate conversion {method}"))
@@ -2951,9 +3000,13 @@ impl Instance {
                     }) {
                     if let Some((scene, mount)) = loader.mounted_scene(&source) {
                         Some(
-                            mount.place_scene(
+                            mount.place_scene_with_appearance(
                                 scene,
-                                self.loader3d_placement(placement.as_ref(), args)?,
+                                placement
+                                    .as_deref()
+                                    .map(|placement| self.scene_mount_placement(placement, args))
+                                    .transpose()?
+                                    .unwrap_or_default(),
                             ),
                         )
                     } else {
@@ -2964,7 +3017,7 @@ impl Instance {
                 };
                 Ok(Value::SceneObjects(scene.unwrap_or_default()))
             }
-            Repeater3DScene(target) => {
+            Repeater3DScene(target, placement) => {
                 let repeater = self
                     .definition()
                     .root
@@ -2975,7 +3028,14 @@ impl Instance {
                     .first()
                     .ok_or_else(|| evaluation("missing Repeater3D delegate"))?;
                 Ok(Value::SceneObjects(
-                    self.repeat_state(template).scene_model(self, template)?,
+                    self.repeat_state(template).scene_model(
+                        self,
+                        template,
+                        placement
+                            .as_deref()
+                            .map(|placement| self.scene_mount_placement(placement, args))
+                            .transpose()?,
+                    )?,
                 ))
             }
             LoaderScene(target, selection, placement) => {
@@ -2983,9 +3043,14 @@ impl Instance {
                     .ok()
                     .and_then(|index| self.mounted_loader_scene(target, index));
                 let scene = match model {
-                    Some((scene, Some(mount))) => {
-                        mount.place_scene(scene, self.loader3d_placement(placement.as_ref(), args)?)
-                    }
+                    Some((scene, Some(mount))) => mount.place_scene_with_appearance(
+                        scene,
+                        placement
+                            .as_deref()
+                            .map(|placement| self.scene_mount_placement(placement, args))
+                            .transpose()?
+                            .unwrap_or_default(),
+                    ),
                     Some((scene, None)) => scene,
                     None => Arc::default(),
                 };
@@ -3620,11 +3685,23 @@ impl Instance {
                 )))
             }
             ActionGroupRead(target) => self.action_group_value(target),
-            MeshLoaderRead(target, field) => {
+            MeshLoaderRead(target, field, placement) => {
                 let loader = self.mesh_loader(target);
                 Ok(match field.as_str() {
                     "asset" => loader.asset().into(),
                     "bounds" => loader.bounds().into(),
+                    "scene-model" | "world-bounds" => {
+                        let placement = placement
+                            .as_deref()
+                            .map(|placement| self.scene_mount_placement(placement, args))
+                            .transpose()?
+                            .unwrap_or_default();
+                        if field == "scene-model" {
+                            loader.scene_model_placed(placement).into()
+                        } else {
+                            loader.world_bounds(placement).into()
+                        }
+                    }
                     "status" => loader.status().into(),
                     "error" => loader.error().into(),
                     _ => return Err(evaluation("invalid MeshLoader3D output")),
@@ -4008,7 +4085,8 @@ impl Instance {
         };
         let automatic_lod = self.binding_value(element, "auto-lod")? == Some(Value::Bool(true));
         let lightmap_uv = self.binding_value(element, "lightmap-uv")? == Some(Value::Bool(true));
-        self.mesh_loader(&element.key).configure(
+        let loader = self.mesh_loader(&element.key);
+        loader.configure(
             element.media_source_file.as_deref().unwrap_or_default(),
             &source,
             active,
@@ -4018,6 +4096,11 @@ impl Instance {
                 lightmap_uv,
             },
         );
+        let table = match self.binding_value(element, "instance-table")? {
+            Some(Value::InstanceTable3D(table)) => table,
+            _ => Default::default(),
+        };
+        loader.set_instance_table(table);
         Ok(())
     }
 
@@ -5044,6 +5127,16 @@ impl Instance {
                     name,
                     Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
                 );
+            } else if name == "preload-meshes" {
+                let Value::StringModel(sources) = value else {
+                    return Err(evaluation("expected a mesh source list"));
+                };
+                let program = self.program();
+                let meshes = program.scene_projections.preload_meshes(&sources, |key| {
+                    program.scene_assets.meshes.get(key).cloned()
+                });
+                node.properties
+                    .insert(name, Value::ScenePreloadMeshes(meshes));
             } else if name == "preload-textures" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a texture preload record list"));
@@ -5517,11 +5610,35 @@ impl Instance {
                 .collect();
             let owner = self.as_weak();
             let key = element.key.clone();
-            node.listen_for_physics_transitions(&events, move |signal, body| {
+            use xrack_runtime::scene3d::PhysicsEventData;
+            node.listen_for_physics_reports(&events, move |signal, body, data| {
                 if let Some(owner) = owner.upgrade()
                     && let Some(element) = owner.definition().root.find_key(&key)
                 {
-                    owner.capture_result(owner.handler(element, signal, &[Value::Int(body)]));
+                    let result = match data {
+                        PhysicsEventData::BodyContacts(contacts) => owner.handler(
+                            element,
+                            signal,
+                            &[
+                                Value::Int(body),
+                                Value::PhysicsContact3DList(contacts.into()),
+                            ],
+                        ),
+                        PhysicsEventData::ShapeHit(hit) => owner.handler(
+                            element,
+                            signal,
+                            &[
+                                Value::Int(body),
+                                Value::Point3D(hit.position),
+                                Value::Vector3D(hit.impulse),
+                                Value::Vector3D(hit.normal),
+                            ],
+                        ),
+                        PhysicsEventData::None => {
+                            owner.handler(element, signal, &[Value::Int(body)])
+                        }
+                    };
+                    owner.capture_result(result);
                 }
             });
         }
@@ -5539,15 +5656,14 @@ impl Instance {
                 |key| assets.environments.get(key).cloned(),
                 |key| assets.textures.get(key).cloned(),
             );
-            node.prepare_spatial_children(
+            node.prepare_spatial_view(
+                follow_authored_model,
                 |key| assets.meshes.get(key).cloned(),
                 (
                     |key| assets.environments.get(key).cloned(),
                     |key| assets.textures.get(key).cloned(),
                 ),
             );
-            node.prepare_scene_view(follow_authored_model);
-            node.append_mounted_spatial_panels();
         }
         if let Some(split) = &element.split {
             self.populate_split(element, split, &mut node)?;

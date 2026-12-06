@@ -69,6 +69,7 @@ macro_rules! builtin_value_fields {
             }
             Hit3D, "hit3d_field" {
                 "valid" => valid: Bool,
+                "hit-kind" => hit_kind: String,
                 "entering" => entering: Bool,
                 "object-id" => object_id: String,
                 "row-index" => row_index: Int,
@@ -82,6 +83,10 @@ macro_rules! builtin_value_fields {
                 "local-normal" => local_normal: Vector3D,
                 "item-source" => item_source: String,
                 "item-position" => item_position: Point2D,
+                "item-input" => item_input: Bool,
+                "item-child-id" => item_child_id: String,
+                "item-child-kind" => item_child_kind: String,
+                "item-child-position" => item_child_position: Point2D,
                 "u" => u: Float,
                 "v" => v: Float,
             }

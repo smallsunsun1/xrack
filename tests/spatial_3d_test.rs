@@ -5,6 +5,933 @@ use xrack_runtime::Value;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn runtime_mesh_loader_updates_placement_and_keeps_the_current_import() -> TestResult {
+    use model3d_asset_controls_ui::RuntimeAssetPlacementDemo;
+    use std::time::{Duration, Instant};
+    use xrack_runtime::Point3D;
+
+    const SOURCE: &str = "examples/puzzle3d/model3d_asset_controls.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("RuntimeAssetPlacementDemo")?;
+    let mut app = RuntimeAssetPlacementDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing runtime placement demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut render =
+        |app: &RuntimeAssetPlacementDemo, wait_for_import: bool| -> TestResult<Vec<u8>> {
+            if wait_for_import {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                loop {
+                    aot.render(&mut gpu)?;
+                    interpreted.render(&mut other)?;
+                    if app.get_ready() && live.get("ready")? == Value::Bool(true) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for the mesh and camera rig"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let png = aot.render(&mut gpu)?.to_vec();
+            assert!(
+                png == interpreted.render(&mut other)?,
+                "runtime asset image parity"
+            );
+            let bounds = app.get_world_bounds();
+            assert_eq!(bounds, app.get_scene_bounds());
+            for (name, value) in [
+                ("local-bounds", Value::Bounds3D(app.get_local_bounds())),
+                ("world-bounds", Value::Bounds3D(bounds)),
+                ("scene-bounds", Value::Bounds3D(bounds)),
+                ("loader-position", Value::Point3D(app.get_loader_position())),
+                ("rig-point", Value::ProjectedPoint3D(app.get_rig_point())),
+                ("center-hit", Value::Hit3D(app.get_center_hit())),
+                ("asset-hit", Value::Hit3D(app.get_asset_hit())),
+                ("import-status", Value::String(app.get_import_status())),
+            ] {
+                assert_eq!(live.get(name)?, value, "{name}");
+            }
+            Ok(png)
+        };
+    let near = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{actual} expected {expected}"
+        );
+    };
+    let initial = render(&app, true)?;
+    let local = app.get_local_bounds();
+    let reference = app.get_reference();
+    let live_reference = live.get("reference")?;
+    assert!(!reference.is_empty() && live_reference != Value::String(String::new()));
+    assert!(local.valid() && app.get_asset_hit().valid && app.get_rig_point().inside);
+    near(local.size().x, 6.2);
+    near(app.get_world_bounds().size().x, 6.2);
+    let initial_camera = app.get_rig_point();
+
+    app.set_moved(true);
+    live.set("moved", Value::Bool(true))?;
+    let moved = render(&app, false)?;
+    assert_ne!(initial, moved);
+    assert_eq!(app.get_loader_position(), Point3D::new(1.4, 0.0, 0.0));
+    assert_eq!(app.get_local_bounds(), local);
+    assert!(!app.get_center_hit().valid && app.get_asset_hit().valid);
+    near(app.get_world_bounds().size().x, 1.526);
+    near(app.get_world_bounds().size().y, 7.44);
+    assert!(app.get_rig_point().inside && app.get_rig_point().point.x.0 < initial_camera.point.x.0);
+    assert_eq!(app.get_reference(), reference);
+    assert_eq!(live.get("reference")?, live_reference);
+
+    app.set_instanced(true);
+    live.set("instanced", Value::Bool(true))?;
+    render(&app, false)?;
+    assert!(app.get_world_bounds().size().y > 7.5);
+    assert_eq!(app.get_reference(), reference);
+    assert_eq!(live.get("reference")?, live_reference);
+
+    app.set_shown(false);
+    live.set("shown", Value::Bool(false))?;
+    render(&app, false)?;
+    assert_eq!(app.get_import_status(), "ready");
+    assert_eq!(app.get_local_bounds(), local);
+    assert!(!app.get_world_bounds().valid() && !app.get_asset_hit().valid);
+    app.set_shown(true);
+    live.set("shown", Value::Bool(true))?;
+    render(&app, false)?;
+    assert!(app.get_world_bounds().valid());
+    assert_eq!(app.get_reference(), reference);
+    assert_eq!(live.get("reference")?, live_reference);
+
+    app.set_active_import(false);
+    live.set("active-import", Value::Bool(false))?;
+    render(&app, false)?;
+    assert_eq!(app.get_import_status(), "empty");
+    assert!(!app.get_local_bounds().valid() && app.get_reference().is_empty());
+    app.set_active_import(true);
+    live.set("active-import", Value::Bool(true))?;
+    render(&app, true)?;
+    assert_ne!(app.get_reference(), reference);
+    assert_ne!(live.get("reference")?, live_reference);
+    Ok(())
+}
+
+#[test]
+fn declared_bounds_follow_geometry_and_mounted_subtrees_in_both_backends() -> TestResult {
+    use spatial_transitions_ui::SpatialBoundsDemo;
+    use xrack_runtime::Bounds3D;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("SpatialBoundsDemo")?;
+    let mut app = SpatialBoundsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing spatial bounds demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+
+    let mut check = |app: &SpatialBoundsDemo| -> TestResult<[Bounds3D; 5]> {
+        assert!(aot.render(&mut gpu)? == interpreted.render(&mut other)?);
+        let bounds = [
+            app.get_model_bounds(),
+            app.get_tile_world_bounds(),
+            app.get_branch_bounds(),
+            app.get_loaded_bounds(),
+            app.get_repeated_bounds(),
+        ];
+        for (name, bounds) in [
+            "model-bounds",
+            "tile-world-bounds",
+            "branch-bounds",
+            "loaded-bounds",
+            "repeated-bounds",
+        ]
+        .into_iter()
+        .zip(bounds)
+        {
+            assert_eq!(live.get(name)?, Value::Bounds3D(bounds), "{name}");
+        }
+        for scene in [&aot, &interpreted] {
+            let (root, _, _) = scene
+                .inspect_frame()
+                .ok_or("missing prepared bounds frame")?;
+            let view = root
+                .children
+                .iter()
+                .find(|node| node.element_id() == Some("view"))
+                .ok_or("missing bounds viewport")?;
+            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                return Err("missing bounds model".into());
+            };
+            if app.get_show_view() {
+                assert_eq!(bounds[2], model.subtree_bounds("branch", Some(-1)));
+            } else {
+                assert!(!bounds[2].valid());
+            }
+        }
+        Ok(bounds)
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{actual} expected {expected}"
+        );
+    };
+    let [local, world, branch, loaded, repeated] = check(&app)?;
+    assert!(local.valid() && world.valid() && branch.valid());
+    assert_eq!(loaded, local);
+    assert!(!repeated.valid());
+    near(local.min().x, -0.5);
+    near(local.max().x, 0.5);
+    near(world.size().y, 1.0);
+    near(branch.min().x, -0.5);
+    near(branch.max().x, 2.575);
+
+    app.set_widened(true);
+    live.set("widened", Value::Bool(true))?;
+    let [transformed_local, transformed_world, transformed_branch, ..] = check(&app)?;
+    assert_eq!(transformed_local, local);
+    near(transformed_world.size().x, 1.0);
+    near(transformed_world.size().y, 2.0);
+    near(transformed_branch.max().x, 2.575);
+    near(transformed_branch.size().y, 2.0);
+
+    app.set_loaded(false);
+    live.set("loaded", Value::Bool(false))?;
+    let [after_unload, _, solo, unloaded, _] = check(&app)?;
+    assert_eq!(after_unload, local);
+    assert!(!unloaded.valid());
+    near(solo.max().x, 0.5);
+    app.set_show_model(false);
+    live.set("show-model", Value::Bool(false))?;
+    let [hidden_local, hidden_world, hidden_branch, _, _] = check(&app)?;
+    assert_eq!(hidden_local, local);
+    assert!(!hidden_world.valid() && !hidden_branch.valid());
+
+    app.set_loaded(true);
+    live.set("loaded", Value::Bool(true))?;
+    let [hidden_local, hidden_world, mounted, restored, _] = check(&app)?;
+    assert_eq!(hidden_local, local);
+    assert_eq!(restored, loaded);
+    assert!(!hidden_world.valid() && mounted.valid());
+    near(mounted.min().x, 1.425);
+    near(mounted.max().x, 2.575);
+
+    app.set_show_branch(false);
+    live.set("show-branch", Value::Bool(false))?;
+    let [hidden_local, _, hidden_branch, hidden_loaded, _] = check(&app)?;
+    assert_eq!(hidden_local, local);
+    assert_eq!(hidden_loaded, loaded);
+    assert!(!hidden_branch.valid());
+
+    app.set_show_view(false);
+    live.set("show-view", Value::Bool(false))?;
+    app.set_tile_mesh("primitive:rectangle".into());
+    live.set("tile-mesh", Value::from("primitive:rectangle".to_owned()))?;
+    app.set_part_mesh("primitive:rectangle".into());
+    live.set("part-mesh", Value::from("primitive:rectangle".to_owned()))?;
+    let [plane, hidden_world, hidden_branch, loaded_plane, _] = check(&app)?;
+    assert!(plane.valid() && loaded_plane.valid());
+    near(plane.size().z, 0.0);
+    assert_eq!(plane, loaded_plane);
+    assert!(!hidden_world.valid() && !hidden_branch.valid());
+
+    app.set_show_view(true);
+    live.set("show-view", Value::Bool(true))?;
+    app.set_show_branch(true);
+    live.set("show-branch", Value::Bool(true))?;
+    app.set_show_loaded(false);
+    live.set("show-loaded", Value::Bool(false))?;
+    app.set_repeat_hidden(true);
+    live.set("repeat-hidden", Value::Bool(true))?;
+    let [_, _, no_world_geometry, hidden_loader, hidden_delegate] = check(&app)?;
+    assert!(!no_world_geometry.valid());
+    assert_eq!(hidden_loader, plane);
+    assert_eq!(hidden_delegate, plane);
+
+    app.set_hide_part_mesh(true);
+    live.set("hide-part-mesh", Value::Bool(true))?;
+    let [
+        _,
+        _,
+        empty_branch,
+        loader_without_draw_rows,
+        delegate_without_draw_rows,
+    ] = check(&app)?;
+    assert!(!empty_branch.valid());
+    assert_eq!(loader_without_draw_rows, plane);
+    assert_eq!(delegate_without_draw_rows, plane);
+
+    app.set_repeat_hidden(false);
+    live.set("repeat-hidden", Value::Bool(false))?;
+    assert!(!check(&app)?[4].valid());
+    app.set_tile_mesh(String::new());
+    live.set("tile-mesh", Value::from(String::new()))?;
+    assert!(!check(&app)?[0].valid());
+    Ok(())
+}
+
+#[test]
+fn layout_dependent_scene_text_does_not_starve_mount_events() -> TestResult {
+    use spatial_transitions_ui::SceneFeedbackDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("SceneFeedbackDemo")?;
+    let mut app = SceneFeedbackDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing scene feedback demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut check = |app: &SceneFeedbackDemo,
+                     caption: &str,
+                     events: [i64; 3],
+                     visible: bool|
+     -> TestResult<[String; 2]> {
+        let png = aot.render(&mut gpu)?;
+        assert!(
+            png == interpreted.render(&mut other)?,
+            "{caption}: image parity"
+        );
+        for scene in [&aot, &interpreted] {
+            let (root, _, _) = scene
+                .inspect_frame()
+                .ok_or("missing scene feedback frame")?;
+            let reading = root
+                .children
+                .iter()
+                .find(|item| item.element_id() == Some("reading"))
+                .ok_or("missing scene feedback text")?;
+            assert_eq!(reading.text("text"), Some(caption));
+        }
+        assert_eq!(app.get_caption(), caption);
+        assert_eq!(app.get_center().valid, visible);
+        assert_eq!(live.get("center")?, Value::Hit3D(app.get_center()));
+        assert_eq!(
+            [
+                app.get_load_events(),
+                app.get_add_events(),
+                app.get_remove_events()
+            ],
+            events
+        );
+        for (name, expected) in ["load-events", "add-events", "remove-events"]
+            .into_iter()
+            .zip(events)
+        {
+            assert_eq!(live.get(name)?, Value::Int(expected), "{name}");
+        }
+        let Value::String(reference) = live.get("center-reference")? else {
+            return Err("expected a node reference".into());
+        };
+        let loaded = app.get_center_reference();
+        assert_eq!(loaded.is_empty(), !visible);
+        assert_eq!(reference.is_empty(), !visible);
+        Ok([loaded, reference])
+    };
+
+    let a = check(&app, "Hit · Loaded 1 · Rows 1/0", [1, 1, 0], true)?;
+    assert_eq!(app.get_status(), "ready");
+    check(&app, "Hit · Loaded 1 · Rows 1/0", [1, 1, 0], true)?;
+    app.set_alternate(true);
+    live.set("alternate", Value::Bool(true))?;
+    let b = check(&app, "Hit · Loaded 2 · Rows 1/0", [2, 1, 0], true)?;
+    for (old, new) in a.iter().zip(&b) {
+        assert_ne!(
+            old, new,
+            "replacing a visually identical source must publish its new identity"
+        );
+    }
+    app.set_loader_x(-2.0);
+    live.set("loader-x", Value::Float(-2.0))?;
+    check(&app, "Clear · Loaded 2 · Rows 1/0", [2, 1, 0], false)?;
+    app.set_loader_x(0.0);
+    live.set("loader-x", Value::Float(0.0))?;
+    assert_eq!(
+        check(&app, "Hit · Loaded 2 · Rows 1/0", [2, 1, 0], true)?,
+        b
+    );
+    app.set_repeat_row(false);
+    live.set("repeat-row", Value::Bool(false))?;
+    assert_eq!(
+        check(&app, "Hit · Loaded 2 · Rows 1/1", [2, 1, 1], true)?,
+        b
+    );
+    app.set_loaded(false);
+    live.set("loaded", Value::Bool(false))?;
+    check(&app, "Clear · Loaded 2 · Rows 1/1", [2, 1, 1], false)?;
+    assert_eq!(app.get_status(), "null");
+    app.set_loaded(true);
+    live.set("loaded", Value::Bool(true))?;
+    app.set_repeat_row(true);
+    live.set("repeat-row", Value::Bool(true))?;
+    let c = check(&app, "Hit · Loaded 3 · Rows 2/1", [3, 2, 1], true)?;
+    for (old, new) in b.iter().zip(&c) {
+        assert_ne!(old, new, "an unloaded source must receive a fresh identity");
+    }
+    check(&app, "Hit · Loaded 3 · Rows 2/1", [3, 2, 1], true)?;
+    Ok(())
+}
+
+#[test]
+fn loader_and_repeater_group_placement_preserves_loaded_and_delegate_identity() -> TestResult {
+    use spatial_transitions_ui::MountGroupDemo;
+    use xrack_runtime::Point3D;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("MountGroupDemo")?;
+    let mut app = MountGroupDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing 3D mount demo")?,
+    ));
+    let mut preview = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut stable_references = None;
+    let mut check = |app: &MountGroupDemo, mode| -> TestResult<Vec<u8>> {
+        if mode == 0 {
+            for _ in 0..8 {
+                aot.render(&mut gpu)?;
+                preview.render(&mut other)?;
+                if (app.get_loaded_count(), app.get_added_count()) == (1, 2)
+                    && live.get("loaded-count")? == Value::Int(1)
+                    && live.get("added-count")? == Value::Int(2)
+                {
+                    break;
+                }
+            }
+        }
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image == preview.render(&mut other)?, "mode {mode}");
+        let references = ["loaded-reference", "first-reference", "second-reference"];
+        let stable = stable_references.get_or_insert([
+            [
+                app.get_loaded_reference(),
+                app.get_first_reference(),
+                app.get_second_reference(),
+            ],
+            references.map(|name| match live.get(name) {
+                Ok(Value::String(reference)) => reference.to_string(),
+                _ => String::new(),
+            }),
+        ]);
+        let base = [(-2.5, 0.0), (2.0, 0.0), (4.0, 0.0)];
+        let moved = [(-2.5, 1.0), (3.0, -1.5), (3.0, 1.5)];
+        for (ids, scene) in stable.iter().zip([&aot, &preview]) {
+            let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+            let view = root
+                .children
+                .iter()
+                .find(|item| item.element_id() == Some("view"))
+                .ok_or("missing viewport")?;
+            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                return Err("missing projected group".into());
+            };
+            for (id, (x, y)) in ids.iter().zip(if mode == 0 { base } else { moved }) {
+                assert!(
+                    model.resolve_node(id) >= 0,
+                    "stale node in mode {mode}: {id}"
+                );
+                let point = model
+                    .map_position(id, "", Point3D::default())
+                    .ok_or("missing mounted node position")?;
+                assert!(
+                    (point.x - x).abs() < 1e-4 && (point.y - y).abs() < 1e-4,
+                    "{point:?}"
+                );
+            }
+            let mut opacities: Vec<_> = model
+                .objects()
+                .iter()
+                .map(|object| object.opacity())
+                .collect();
+            opacities.sort_by(f32::total_cmp);
+            assert_eq!(
+                opacities.as_slice(),
+                match mode {
+                    1 => &[0.35, 0.5, 0.5],
+                    2 => &[][..],
+                    _ => &[1.0; 3],
+                }
+            );
+        }
+        for (name, hit) in [
+            ("loaded-hit", app.get_loaded_hit()),
+            ("first-hit", app.get_first_hit()),
+            ("second-hit", app.get_second_hit()),
+        ] {
+            assert_eq!(hit.valid, mode != 2, "{name} in mode {mode}");
+            assert_eq!(live.get(name)?, Value::Hit3D(hit));
+        }
+        assert_eq!(app.get_loader_status(), "ready");
+        assert_eq!(
+            app.get_loaded_count(),
+            1,
+            "AOT loaded events in mode {mode}"
+        );
+        assert_eq!(app.get_delegate_count(), 2);
+        assert_eq!(app.get_added_count(), 2, "AOT added events in mode {mode}");
+        assert_eq!(app.get_removed_count(), 0);
+        for (name, expected) in [
+            ("loaded-count", 1),
+            ("delegate-count", 2),
+            ("added-count", 2),
+            ("removed-count", 0),
+        ] {
+            assert_eq!(live.get(name)?, Value::Int(expected));
+        }
+        Ok(image)
+    };
+    check(&app, 0)?;
+    app.invoke_remember();
+    live.invoke("remember", &[])?;
+    app.invoke_mark_selected();
+    live.invoke("mark-selected", &[])?;
+    assert_eq!(app.get_marks(), 1);
+    app.set_mode(1);
+    live.set("mode", Value::Int(1))?;
+    let translucent = check(&app, 1)?;
+    app.set_mode(2);
+    live.set("mode", Value::Int(2))?;
+    let hidden = check(&app, 2)?;
+    assert_ne!(hidden, translucent);
+    assert!(app.get_retained());
+    assert_eq!(live.get("retained")?, Value::Bool(true));
+    app.invoke_mark_selected();
+    live.invoke("mark-selected", &[])?;
+    app.invoke_reorder();
+    live.invoke("reorder", &[])?;
+    app.set_mode(3);
+    live.set("mode", Value::Int(3))?;
+    let visible = check(&app, 3)?;
+    assert!(visible != hidden && visible != translucent);
+    assert_eq!(app.get_marks(), 2);
+    assert_eq!(live.get("marks")?, Value::Int(2));
+    Ok(())
+}
+
+#[test]
+fn mounted_opacity_multiplies_through_nested_scenes_and_panels() -> TestResult {
+    use spatial_transitions_ui::MountedOpacityDemo;
+    use std::time::{Duration, Instant};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("MountedOpacityDemo")?;
+    let mut app = MountedOpacityDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing mounted opacity demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let start = Instant::now();
+    let mut check = |app: &MountedOpacityDemo, ms, alpha: f32| -> TestResult<[u32; 4]> {
+        let now = start + Duration::from_millis(ms);
+        aot.advance_at(&mut gpu, now);
+        interpreted.advance_at(&mut other, now);
+        let png = aot.draw_prepared(&mut gpu)?;
+        assert!(
+            png == interpreted.draw_prepared(&mut other)?,
+            "frame at {ms} ms"
+        );
+        let image = xrack_assets::decode_png(png)?;
+        let pixel = |x: usize, y| -> &[u8] {
+            let index = (x + y * image.size[0] as usize) * 4;
+            &image.rgba[index..index + 3]
+        };
+        let clear = pixel(180, 10);
+        let contrast = [(53, 90), (233, 90), (100, 81), (280, 81)].map(|(x, y)| {
+            pixel(x, y)
+                .iter()
+                .zip(clear)
+                .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+                .sum()
+        });
+
+        for scene in [&aot, &interpreted] {
+            let (window, layout, _) = scene.inspect_frame().ok_or("missing opacity frame")?;
+            let (index, view) = window
+                .children
+                .iter()
+                .enumerate()
+                .find(|(_, node)| node.element_id() == Some("view"))
+                .ok_or("missing opacity viewport")?;
+            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                return Err("missing opacity scene model".into());
+            };
+            let mut meshes: Vec<_> = model
+                .objects()
+                .iter()
+                .map(|object| object.opacity())
+                .collect();
+            meshes.sort_by(f32::total_cmp);
+            let layout = layout.child_at(index).ok_or("missing opacity layout")?;
+            let mut panels: Vec<_> = xrack_layout::spatial_items_for_layers(view, layout, u64::MAX)
+                .iter()
+                .map(|item| item.plane.opacity())
+                .collect();
+            panels.sort_by(f32::total_cmp);
+            if alpha == 0.0 {
+                assert!(
+                    meshes.is_empty() && panels.is_empty(),
+                    "invisible geometry at {ms} ms"
+                );
+            } else {
+                assert_eq!(
+                    meshes,
+                    [0.5 * alpha * alpha, 0.5 * alpha],
+                    "meshes at {ms} ms"
+                );
+                assert_eq!(
+                    panels,
+                    [0.8 * alpha * alpha, 0.8 * alpha],
+                    "panels at {ms} ms"
+                );
+            }
+        }
+        for (name, hit) in [
+            ("loaded-model-hit", app.get_loaded_model_hit()),
+            ("repeated-model-hit", app.get_repeated_model_hit()),
+            ("loaded-panel-hit", app.get_loaded_panel_hit()),
+            ("repeated-panel-hit", app.get_repeated_panel_hit()),
+        ] {
+            let Value::Hit3D(other_hit) = live.get(name)? else {
+                return Err("missing interpreted opacity hit".into());
+            };
+            assert_eq!(hit.valid, alpha > 0.0, "{name} at {ms} ms");
+            assert_eq!(hit.valid, other_hit.valid, "{name} at {ms} ms");
+            assert_eq!(hit.position, other_hit.position, "{name} at {ms} ms");
+        }
+        if matches!(ms, 510 | 1010) {
+            let before = app.get_taps();
+            for x in [113.0, 293.0] {
+                let point = Point { x, y: 90.0 };
+                aot.click(point);
+                interpreted.click(point);
+            }
+            let expected = before + if alpha > 0.0 { 2 } else { 0 };
+            assert_eq!(app.get_taps(), expected, "panel input at {ms} ms");
+            assert_eq!(live.get("taps")?, Value::Int(expected));
+        }
+        Ok(contrast)
+    };
+    let visible = check(&app, 0, 1.0)?;
+    app.set_shown(false);
+    live.set("shown", Value::Bool(false))?;
+    assert_eq!(check(&app, 10, 1.0)?, visible);
+    let half = check(&app, 510, 0.5)?;
+    assert!(
+        half.into_iter()
+            .zip(visible)
+            .all(|(half, full)| 0 < half && half < full)
+    );
+    assert_eq!(check(&app, 1010, 0.0)?, [0; 4]);
+
+    app.set_shown(true);
+    live.set("shown", Value::Bool(true))?;
+    assert_eq!(check(&app, 1020, 0.0)?, [0; 4]);
+    assert_eq!(check(&app, 1520, 0.5)?, half);
+    assert_eq!(check(&app, 2020, 1.0)?, visible);
+    Ok(())
+}
+
+#[test]
+fn mounted_scene_motion_survives_delegate_reorder_and_loader_unmount() -> TestResult {
+    use spatial_transitions_ui::MountedMotionDemo;
+    use std::time::{Duration, Instant};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("MountedMotionDemo")?;
+    let mut app = MountedMotionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing mounted motion demo")?,
+    ));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let start = Instant::now();
+    let mut check = |app: &MountedMotionDemo, ms, expected: [bool; 3]| -> TestResult {
+        let now = start + Duration::from_millis(ms);
+        aot.advance_at(&mut gpu, now);
+        preview.advance_at(&mut other, now);
+        assert_eq!(
+            aot.draw_prepared(&mut gpu)?,
+            preview.draw_prepared(&mut other)?,
+            "at {ms} ms"
+        );
+        for ((name, hit), expected) in [
+            ("loader-hit", app.get_loader_hit()),
+            ("first-hit", app.get_first_hit()),
+            ("second-hit", app.get_second_hit()),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(hit.valid, expected, "{name} at {ms} ms");
+            if hit.valid && ms == 510 {
+                assert!(
+                    (hit.normal.x.abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+                    "{name} did not sample the 45-degree orientation: {:?}",
+                    hit.normal
+                );
+            }
+            assert_eq!(dynamic.get(name)?, Value::Hit3D(hit), "{name} at {ms} ms");
+        }
+        Ok(())
+    };
+    check(&app, 0, [false, false, false])?;
+    app.set_alternate(true);
+    dynamic.set("alternate", Value::Bool(true))?;
+    check(&app, 10, [false, false, false])?;
+    check(&app, 510, [true, true, true])?;
+    let reference = app.get_first_reference();
+    let live_reference = dynamic.get("first-reference")?;
+    assert!(!reference.is_empty());
+    app.invoke_swap_rows();
+    dynamic.invoke("swap-rows", &[])?;
+    check(&app, 510, [true, true, true])?;
+    assert_eq!(app.get_first_reference(), reference);
+    assert_eq!(dynamic.get("first-reference")?, live_reference);
+    app.set_show_loader(false);
+    dynamic.set("show-loader", Value::Bool(false))?;
+    check(&app, 510, [false, true, true])?;
+    app.set_alternate(false);
+    dynamic.set("alternate", Value::Bool(false))?;
+    check(&app, 510, [false, true, true])?;
+    check(&app, 1510, [false, false, false])?;
+    app.set_show_loader(true);
+    dynamic.set("show-loader", Value::Bool(true))?;
+    check(&app, 1510, [false, false, false])?;
+    Ok(())
+}
+
+#[test]
+fn spatial_property_animations_drive_rendered_and_pickable_poses_in_both_backends() -> TestResult {
+    use spatial_transitions_ui::SpatialTransitionDemo;
+    use std::time::{Duration, Instant};
+    use xrack_runtime::{Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("SpatialTransitionDemo")?;
+    let mut app = SpatialTransitionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing spatial transitions demo")?,
+    ));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let start = Instant::now();
+    let mut check =
+        |app: &SpatialTransitionDemo, ms, x: f64, scale: f64, degrees, hit| -> TestResult {
+            let now = start + Duration::from_millis(ms);
+            aot.advance_at(&mut gpu, now);
+            preview.advance_at(&mut other, now);
+            assert_eq!(
+                aot.draw_prepared(&mut gpu)?,
+                preview.draw_prepared(&mut other)?,
+                "at {ms} ms"
+            );
+            for scene in [&aot, &preview] {
+                let (root, _, _) = scene
+                    .inspect_frame()
+                    .ok_or("missing sampled viewport frame")?;
+                let view = root
+                    .children
+                    .iter()
+                    .find(|node| node.element_id() == Some("view"))
+                    .ok_or("missing view")?;
+                let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                    return Err("missing projected scene model".into());
+                };
+                assert!(
+                    model
+                        .objects()
+                        .iter()
+                        .any(|object| object.id.ends_with("/badge")),
+                    "imported mesh at {ms} ms"
+                );
+            }
+            let position = app.get_position();
+            assert!((position.x - x).abs() < 1e-5, "at {ms} ms: {position:?}");
+            assert_eq!(dynamic.get("position")?, Value::Point3D(position));
+            let sampled_scale = app.get_scale();
+            assert!(
+                (sampled_scale.x - scale).abs() < 1e-5,
+                "at {ms} ms: {sampled_scale:?}"
+            );
+            assert_eq!(dynamic.get("scale")?, Value::Vector3D(sampled_scale));
+            let rotation = app.get_orientation();
+            let axis = Vector3D::new(1.0, 0.0, 0.0);
+            let actual = rotation.rotate(axis);
+            let expected =
+                Quaternion3D::from_axis_angle(Vector3D::new(0.0, 1.0, 0.0), degrees).rotate(axis);
+            assert!(
+                (actual.x - expected.x).abs() < 1e-5 && (actual.z - expected.z).abs() < 1e-5,
+                "at {ms} ms: {actual:?}"
+            );
+            assert_eq!(dynamic.get("orientation")?, Value::Quaternion3D(rotation));
+            let actual_hit = app.get_center_hit();
+            assert_eq!(actual_hit.valid, hit, "at {ms} ms");
+            assert_eq!(dynamic.get("center-hit")?, Value::Hit3D(actual_hit));
+            Ok(())
+        };
+    check(&app, 0, -2.0, 1.0, 0.0, false)?;
+    app.set_alternate(true);
+    dynamic.set("alternate", Value::Bool(true))?;
+    check(&app, 10, -2.0, 1.0, 0.0, false)?;
+    check(&app, 510, 0.0, 1.5, 45.0, true)?;
+    app.set_alternate(false);
+    dynamic.set("alternate", Value::Bool(false))?;
+    check(&app, 510, 0.0, 1.5, 45.0, true)?;
+    check(&app, 1010, -1.0, 1.25, 22.5, false)?;
+    check(&app, 1510, -2.0, 1.0, 0.0, false)?;
+    Ok(())
+}
+
+fn check_scene_rectangle(
+    compiled: [Vec<String>; 3],
+    interpreted: [Value; 3],
+    all: &[usize],
+    visible: &[usize],
+) -> TestResult {
+    let strings = |value| match value {
+        Value::StringList(rows) => Ok(rows.to_vec()),
+        Value::StringModel(rows) => Ok(rows.snapshot()),
+        _ => Err("expected node references"),
+    };
+    let [nodes, boxed, front] = interpreted;
+    for [nodes, boxed, front] in [
+        compiled,
+        [strings(nodes)?, strings(boxed)?, strings(front)?],
+    ] {
+        for (actual, expected) in [(boxed, all), (front, visible)] {
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|&index| nodes[index].as_str())
+                .collect();
+            assert!(expected.iter().all(|reference| !reference.is_empty()));
+            assert_eq!(actual, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn declarative_model_blend_rewinds_and_resolves_each_mount_in_both_backends() -> TestResult {
     use spatial_model_blend_ui::SpatialModelBlendDemo;
 
@@ -897,47 +1824,62 @@ fn capture_item2d_stage_separates_content_and_tests_shared_depth() -> TestResult
     let mut gpu = Renderer::with_device(device.clone())?;
     let mut other = Renderer::with_device(device)?;
     let updates = std::cell::Cell::new([0; 2]);
-    let mut check = |mode: &str, overlay, expected_hits| -> TestResult<[[u8; 4]; 3]> {
-        app.set_content(mode.into());
-        app.set_overlay(overlay);
-        dynamic.set("content", mode.to_owned().into())?;
-        dynamic.set("overlay", overlay.into())?;
-        let png = aot.render(&mut gpu)?;
-        assert_eq!(png, interpreted.render(&mut other)?);
-        let image = xrack_assets::decode_png(png)?;
-        let work = gpu.scene_draw_stats();
-        updates.set([
-            work.transparency_composites,
-            work.scene_capture_depth_discards,
-        ]);
-        let panel = app.get_panel_hit();
-        let anchor = app.get_mesh_anchor();
-        let Value::Hit3D(other_panel) = dynamic.get("panel-hit")? else {
-            return Err("expected an item hit".into());
+    let mut check =
+        |mode: &str, overlay, expected_hits, expected_box: &[usize]| -> TestResult<[[u8; 4]; 3]> {
+            app.set_content(mode.into());
+            app.set_overlay(overlay);
+            dynamic.set("content", mode.to_owned().into())?;
+            dynamic.set("overlay", overlay.into())?;
+            let png = aot.render(&mut gpu)?;
+            assert_eq!(png, interpreted.render(&mut other)?);
+            let image = xrack_assets::decode_png(png)?;
+            let work = gpu.scene_draw_stats();
+            updates.set([
+                work.transparency_composites,
+                work.scene_capture_depth_discards,
+            ]);
+            let panel = app.get_panel_hit();
+            let anchor = app.get_mesh_anchor();
+            let Value::Hit3D(other_panel) = dynamic.get("panel-hit")? else {
+                return Err("expected an item hit".into());
+            };
+            assert_eq!(panel.valid, other_panel.valid);
+            assert_eq!(panel.object_id, other_panel.object_id);
+            assert_eq!(panel.position, other_panel.position);
+            assert_eq!(panel.item_position(), other_panel.item_position());
+            let Value::SurfaceAnchor3D(other_anchor) = dynamic.get("mesh-anchor")? else {
+                return Err("expected a viewport surface anchor".into());
+            };
+            assert_eq!(anchor.valid, other_anchor.valid);
+            assert_eq!(anchor.position, other_anchor.position);
+            assert_eq!([panel.valid, anchor.valid], expected_hits);
+            check_scene_rectangle(
+                [
+                    app.get_box_nodes(),
+                    app.get_boxed(),
+                    app.get_visible_boxed(),
+                ],
+                [
+                    dynamic.get("box-nodes")?,
+                    dynamic.get("boxed")?,
+                    dynamic.get("visible-boxed")?,
+                ],
+                expected_box,
+                expected_box,
+            )?;
+            Ok([99, 120, 190].map(|x| {
+                let at = (image.size[0] as usize * 58 + x) * 4;
+                std::array::from_fn(|channel| image.rgba[at + channel])
+            }))
         };
-        assert_eq!(panel.valid, other_panel.valid);
-        assert_eq!(panel.object_id, other_panel.object_id);
-        assert_eq!(panel.position, other_panel.position);
-        assert_eq!(panel.item_position(), other_panel.item_position());
-        let Value::SurfaceAnchor3D(other_anchor) = dynamic.get("mesh-anchor")? else {
-            return Err("expected a viewport surface anchor".into());
-        };
-        assert_eq!(anchor.valid, other_anchor.valid);
-        assert_eq!(anchor.position, other_anchor.position);
-        assert_eq!([panel.valid, anchor.valid], expected_hits);
-        Ok([99, 120, 190].map(|x| {
-            let at = (image.size[0] as usize * 58 + x) * 4;
-            std::array::from_fn(|channel| image.rgba[at + channel])
-        }))
-    };
     let black = [0, 0, 0, 255];
     let green = [0, 255, 0, 255];
     let blue = [0, 0, 255, 255];
     assert_eq!(
-        check("item2d", false, [true, false])?,
+        check("item2d", false, [true, false], &[0])?,
         [green, green, black]
     );
-    let geometry = check("all-3d", false, [false, true])?;
+    let geometry = check("all-3d", false, [false, true], &[1, 2])?;
     assert_eq!(
         updates.get(),
         [1, 2],
@@ -946,19 +1888,22 @@ fn capture_item2d_stage_separates_content_and_tests_shared_depth() -> TestResult
     assert_eq!(geometry[..2], [black, blue]);
     assert!(geometry[2][0] > 100 && geometry[2][1..3] == [0, 0]);
     assert_eq!(
-        check("transparent-3d", false, [false, false])?,
+        check("transparent-3d", false, [false, false], &[2])?,
         [black, black, geometry[2]]
     );
     assert_eq!(
-        check("all-3d", true, [false, true])?,
+        check("all-3d", true, [false, true], &[1, 2])?,
         [green, blue, geometry[2]]
     );
-    assert_eq!(check("opaque", true, [false, true])?, [green, blue, black]);
+    assert_eq!(
+        check("opaque", true, [false, true], &[1])?,
+        [green, blue, black]
+    );
     Ok(())
 }
 
 #[test]
-fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> TestResult {
+fn xr_surface_anchors_and_instance_references_survive_moves_and_unavailability() -> TestResult {
     use surface_anchor_ui::SurfaceAnchorDemo;
     use xrack_runtime::{Length, Point2D, Point3D, SurfaceAnchor3D};
 
@@ -1005,6 +1950,16 @@ fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> T
         same(&app.get_tracked(), &dynamic("tracked")?);
         same(&app.get_viewport_tracked(), &dynamic("viewport-tracked")?);
         same(&app.get_tracked(), &app.get_viewport_tracked());
+        for (name, value) in [
+            (
+                "resolved-instance",
+                Value::from(app.get_resolved_instance()),
+            ),
+            ("instance-hit", Value::from(app.get_instance_hit())),
+            ("instance-ray-hit", Value::from(app.get_instance_ray_hit())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
         Ok(())
     };
     draw(&app, &mut aot, &mut interpreter)?;
@@ -1016,6 +1971,14 @@ fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> T
         Some(Value::Bool(true))
     );
     draw(&app, &mut aot, &mut interpreter)?;
+    let saved = app.get_saved_instance();
+    assert!(!saved.is_empty());
+    assert_eq!(saved, app.get_ray_instance());
+    assert_eq!(live.get("saved-instance")?, live.get("ray-instance")?);
+    assert!(app.get_resolved_instance().valid);
+    assert_eq!(app.get_resolved_instance().instance_index, 0);
+    assert_eq!(app.get_instance_hit().instance_index, 0);
+    assert_eq!(app.get_instance_ray_hit().instance_index, 0);
     let start = app.get_tracked();
     assert!(start.valid);
     assert!((start.position.x + 1.5).abs() < 1e-5);
@@ -1025,6 +1988,11 @@ fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> T
     live.invoke("reorder", &[])?;
     draw(&app, &mut aot, &mut interpreter)?;
     same(&app.get_tracked(), &start);
+    assert_eq!(app.get_saved_instance(), saved);
+    assert_eq!(app.get_ray_instance(), saved);
+    assert_eq!(app.get_resolved_instance().instance_index, 1);
+    assert_eq!(app.get_instance_hit().instance_index, 1);
+    assert_eq!(app.get_instance_ray_hit().instance_index, 1);
     app.invoke_move_blue();
     live.invoke("move-blue", &[])?;
     draw(&app, &mut aot, &mut interpreter)?;
@@ -1033,18 +2001,30 @@ fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> T
     assert!((moved.position.x + 0.65).abs() < 1e-5);
     assert!((moved.position.y - 0.65).abs() < 1e-5);
     assert!((moved.position.z - 0.90).abs() < 1e-5);
+    let origin = app.get_resolved_instance().origin;
+    assert!((origin.x + 0.65).abs() < 1e-5 && (origin.y - 0.65).abs() < 1e-5);
+    assert!(!app.get_instance_hit().valid && !app.get_instance_ray_hit().valid);
 
     app.set_shown(false);
     live.set("shown", Value::Bool(false))?;
     draw(&app, &mut aot, &mut interpreter)?;
     assert!(!app.get_tracked().valid);
     assert_eq!(app.get_tracked().position, Point3D::default());
+    assert!(!app.get_resolved_instance().valid);
     app.set_anchor(app.get_tracked());
     live.set("anchor", Value::SurfaceAnchor3D(dynamic("tracked")?))?;
     app.set_shown(true);
     live.set("shown", Value::Bool(true))?;
     draw(&app, &mut aot, &mut interpreter)?;
     same(&app.get_tracked(), &moved);
+    assert!(app.get_resolved_instance().valid);
+
+    app.invoke_remove_blue();
+    live.invoke("remove-blue", &[])?;
+    draw(&app, &mut aot, &mut interpreter)?;
+    assert_eq!(app.get_saved_instance(), saved);
+    assert!(!app.get_resolved_instance().valid);
+    assert!(!app.get_tracked().valid);
     Ok(())
 }
 
@@ -2366,6 +3346,132 @@ fn pixel_sized_gizmo_retains_size_and_pickability_when_the_camera_zooms() -> Tes
         draw(&mut aot, &mut interpreted)?;
         assert!(!app.get_dragging());
     }
+    Ok(())
+}
+
+#[test]
+fn stable_node_queries_keep_the_intended_target_across_moves_and_removal() -> TestResult {
+    use scene_selection_ui::StableNodePickingDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/scene_selection.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("StableNodePickingDemo")?;
+    let mut app = StableNodePickingDemo::new();
+    assert!(app.get_fixed_reference().is_empty());
+    assert_eq!(dynamic.get("fixed-reference")?, Value::from(String::new()));
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing node picking demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut render = |app: &StableNodePickingDemo| -> TestResult {
+        let frame = aot.render(&mut gpu)?;
+        assert!(
+            frame == interpreted.render(&mut other)?,
+            "node picking frames differ"
+        );
+        for (name, hit) in [
+            ("nearest", app.get_nearest()),
+            ("fixed-hit", app.get_fixed_hit()),
+            ("record-hit", app.get_record_hit()),
+            ("record-ray", app.get_record_ray()),
+            ("record-nearest", app.get_record_nearest()),
+        ] {
+            assert_eq!(dynamic.get(name)?, Value::from(hit), "{name}");
+        }
+        for (name, hits) in [
+            ("filtered", app.get_filtered()),
+            ("filtered-ray", app.get_filtered_ray()),
+        ] {
+            let Value::Hit3DList(other_hits) = dynamic.get(name)? else {
+                return Err(format!("{name} did not return hits").into());
+            };
+            assert_eq!(other_hits.snapshot(), hits, "{name}");
+        }
+        Ok(())
+    };
+
+    render(&app)?;
+    assert_eq!(app.get_nearest().object_id, "cover");
+    assert_eq!(app.get_fixed_hit().object_id, "target");
+    assert!(!app.get_fixed_reference().is_empty());
+    assert!(!app.get_record_hit().valid);
+
+    app.invoke_save_targets();
+    dynamic.invoke("save-targets", &[])?;
+    render(&app)?;
+    assert_eq!(app.get_saved_fixed(), app.get_fixed_reference());
+    assert_ne!(app.get_saved_record(), app.get_saved_fixed());
+    assert_eq!(dynamic.get("saved-fixed")?, dynamic.get("fixed-reference")?);
+    assert_ne!(dynamic.get("saved-record")?, dynamic.get("saved-fixed")?);
+    assert_eq!(app.get_record_row(), 1);
+    let fixed = app.get_fixed_row();
+    assert!(fixed > 1);
+    assert_eq!(app.get_record_hit().row_index, 1);
+    assert_eq!(app.get_record_ray().row_index, 1);
+    let surface = app.get_record_nearest();
+    assert!(surface.valid && (surface.position.z + 0.95).abs() < 0.001);
+    for hits in [app.get_filtered(), app.get_filtered_ray()] {
+        assert_eq!(
+            hits.iter().map(|hit| hit.row_index).collect::<Vec<_>>(),
+            [fixed, 1]
+        );
+        assert!(hits[0].distance < hits[1].distance);
+    }
+
+    let saved_record = app.get_saved_record();
+    app.invoke_reorder_target();
+    dynamic.invoke("reorder-target", &[])?;
+    render(&app)?;
+    assert_eq!(app.get_saved_record(), saved_record);
+    assert_eq!(app.get_record_row(), 0);
+    assert_eq!(app.get_record_hit().row_index, 0);
+    assert_eq!(app.get_record_ray().row_index, 0);
+    assert_eq!(app.get_record_nearest().row_index, 0);
+
+    app.set_show_model_layer(false);
+    dynamic.set("show-model-layer", false.into())?;
+    render(&app)?;
+    assert_eq!(app.get_fixed_reference(), app.get_saved_fixed());
+    assert!(!app.get_fixed_hit().valid);
+    assert_eq!(app.get_filtered().len(), 1);
+    assert_eq!(app.get_filtered_ray().len(), 1);
+    app.set_show_model_layer(true);
+    dynamic.set("show-model-layer", true.into())?;
+    app.set_show_fixed(false);
+    dynamic.set("show-fixed", false.into())?;
+    render(&app)?;
+    assert!(app.get_fixed_reference().is_empty());
+    assert_eq!(dynamic.get("fixed-reference")?, Value::from(String::new()));
+    assert_eq!(app.get_filtered().len(), 1);
+
+    app.set_show_fixed(true);
+    dynamic.set("show-fixed", true.into())?;
+    app.invoke_remove_target();
+    dynamic.invoke("remove-target", &[])?;
+    render(&app)?;
+    assert_eq!(app.get_fixed_reference(), app.get_saved_fixed());
+    assert_eq!(app.get_record_row(), -1);
+    assert!(
+        !app.get_record_hit().valid
+            && !app.get_record_ray().valid
+            && !app.get_record_nearest().valid
+    );
+    let remaining = app.get_filtered();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].row_index, app.get_fixed_row());
+    assert_eq!(app.get_filtered_ray().len(), 1);
+    assert_eq!(app.get_nearest().object_id, "cover");
     Ok(())
 }
 
@@ -5697,6 +6803,332 @@ fn controller_rays_route_contacts_to_the_correct_loaded_item2d() -> TestResult {
 }
 
 #[test]
+fn unified_scene_hits_follow_depth_and_route_only_item_contacts_in_both_backends() -> TestResult {
+    use viewport_ui_depth_ui::UnifiedSceneHitDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/viewport_ui_depth.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("UnifiedSceneHitDemo")?;
+    let mut app = UnifiedSceneHitDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing unified hit demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene,
+                      interpreted: &mut PreviewScene,
+                      app: &UnifiedSceneHitDemo,
+                      kind: &str,
+                      id: &str|
+     -> TestResult {
+        assert!(
+            aot.render(&mut gpu)? == interpreted.render(&mut other)?,
+            "{kind} {id}"
+        );
+        for (name, hit) in [
+            ("screen-hit", app.get_screen_hit()),
+            ("world-hit", app.get_world_hit()),
+        ] {
+            let Value::Hit3D(live_hit) = dynamic.get(name)? else {
+                return Err(format!("{name} did not return a hit").into());
+            };
+            for result in [hit, live_hit] {
+                assert_eq!(result.hit_kind(), kind, "{name}");
+                assert_eq!(result.object_id, id, "{name}");
+                if result.item_input() {
+                    if id == "screen" {
+                        assert_eq!(result.item_source(), "unified-console");
+                    } else {
+                        assert!(result.item_source().starts_with("@xrack-panel/"));
+                    }
+                } else {
+                    assert!(result.item_source().is_empty());
+                }
+                if kind == "item" {
+                    assert!((result.item_position().x.0 - 45.0).abs() < 0.001);
+                    assert!((result.item_position().y.0 - 30.0).abs() < 0.001);
+                }
+            }
+        }
+        assert_eq!(
+            dynamic.get("panel-clicks")?,
+            Value::Int(app.get_panel_clicks())
+        );
+        assert_eq!(
+            dynamic.get("display-clicks")?,
+            Value::Int(app.get_display_clicks())
+        );
+        Ok(())
+    };
+    let send = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| {
+        let button = Point { x: 281.0, y: 238.0 };
+        aot.click(button);
+        interpreted.click(button);
+    };
+    let check_hits = |app: &UnifiedSceneHitDemo,
+                      screen: &[(&str, &str)],
+                      world: &[(&str, &str)]|
+     -> TestResult {
+        for (name, hits, expected) in [
+            ("screen-hits", app.get_screen_hits(), screen),
+            ("world-hits", app.get_world_hits(), world),
+        ] {
+            let Value::Hit3DList(live_hits) = dynamic.get(name)? else {
+                return Err(format!("{name} did not return a hit list").into());
+            };
+            let live_hits = live_hits.snapshot();
+            assert_eq!(hits.len(), expected.len(), "{name}");
+            assert_eq!(live_hits.len(), expected.len(), "{name}");
+            for ((compiled, interpreted), &(kind, id)) in hits.iter().zip(&live_hits).zip(expected)
+            {
+                for hit in [compiled, interpreted] {
+                    assert_eq!(
+                        (hit.hit_kind(), hit.object_id.as_str()),
+                        (kind, id),
+                        "{name}"
+                    );
+                }
+                assert_eq!(compiled.distance, interpreted.distance, "{name} {id}");
+                assert_eq!(compiled.position, interpreted.position, "{name} {id}");
+                assert_eq!(compiled.normal, interpreted.normal, "{name} {id}");
+                assert_eq!(
+                    compiled.item_child_id(),
+                    interpreted.item_child_id(),
+                    "{name} {id}"
+                );
+                assert_eq!(
+                    compiled.item_child_kind(),
+                    interpreted.item_child_kind(),
+                    "{name} {id}"
+                );
+                assert_eq!(
+                    compiled.item_child_position(),
+                    interpreted.item_child_position(),
+                    "{name} {id}"
+                );
+                assert_eq!(
+                    compiled.item_input(),
+                    interpreted.item_input(),
+                    "{name} {id}"
+                );
+                assert_eq!(
+                    compiled.item_position(),
+                    interpreted.item_position(),
+                    "{name} {id}"
+                );
+                let source = compiled.item_source();
+                if source.starts_with("@xrack-panel/") {
+                    // The mount token names a panel in its own component instance.
+                    assert!(interpreted.item_source().starts_with("@xrack-panel/"));
+                } else {
+                    assert_eq!(source, interpreted.item_source(), "{name} {id}");
+                }
+            }
+            assert!(
+                hits.windows(2)
+                    .all(|pair| pair[0].distance < pair[1].distance)
+            );
+        }
+        Ok(())
+    };
+    let check_child = |app: &UnifiedSceneHitDemo, id, kind, [x, y]: [f64; 2]| -> TestResult {
+        for (name, hit) in [
+            ("screen-hit", app.get_screen_hit()),
+            ("world-hit", app.get_world_hit()),
+        ] {
+            let Value::Hit3D(live_hit) = dynamic.get(name)? else {
+                return Err(format!("{name} did not return a hit").into());
+            };
+            for result in [hit, live_hit] {
+                assert_eq!(result.item_child_id(), id, "{name}");
+                assert_eq!(result.item_child_kind(), kind, "{name} {id}");
+                let local = result.item_child_position();
+                assert!((local.x.0 - x).abs() < 0.001, "{name} {id}: {local:?}");
+                assert!((local.y.0 - y).abs() < 0.001, "{name} {id}: {local:?}");
+            }
+        }
+        assert_eq!(
+            app.get_child_position(),
+            app.get_screen_hit().item_child_position()
+        );
+        assert_eq!(
+            dynamic.get("child-position")?,
+            Value::Point2D(app.get_child_position())
+        );
+        Ok(())
+    };
+    render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+    let front_panel = [("item", "panel"), ("geometry", "body")];
+    check_hits(&app, &front_panel, &front_panel)?;
+    let check_box = |app: &UnifiedSceneHitDemo, all, visible| -> TestResult {
+        check_scene_rectangle(
+            [
+                app.get_box_nodes(),
+                app.get_boxed(),
+                app.get_visible_boxed(),
+            ],
+            [
+                dynamic.get("box-nodes")?,
+                dynamic.get("boxed")?,
+                dynamic.get("visible-boxed")?,
+            ],
+            all,
+            visible,
+        )
+    };
+    check_box(&app, &[0, 1], &[1])?;
+    let (start, end) = (app.get_rect_start(), app.get_rect_end());
+    app.set_rect_start(end);
+    dynamic.set("rect-start", Value::Point2D(end))?;
+    check_box(&app, &[], &[])?;
+    app.set_rect_end(start);
+    dynamic.set("rect-end", Value::Point2D(start))?;
+    check_box(&app, &[0, 1], &[1])?;
+    check_child(&app, "unified-panel-button", "Button", [35.0, 20.0])?;
+    for (probe, id, kind, position) in [
+        (1, "panel-note", "Text", [11.0, 10.0]),
+        (2, "rounded-frame", "Rectangle", [1.0, 1.0]),
+        (3, "unified-panel-button", "Button", [35.0, 20.0]),
+        (0, "unified-panel-button", "Button", [35.0, 20.0]),
+    ] {
+        app.set_child_probe(probe);
+        dynamic.set("child-probe", Value::Int(probe))?;
+        render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+        check_child(&app, id, kind, position)?;
+        check_hits(&app, &front_panel, &front_panel)?;
+    }
+    for _ in 0..2 {
+        send(&mut aot, &mut interpreted);
+        render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+    }
+    assert_eq!((app.get_panel_clicks(), app.get_display_clicks()), (1, 0));
+
+    let check_input = |app: &UnifiedSceneHitDemo, expected| -> TestResult {
+        assert_eq!(app.get_screen_input(), expected);
+        assert_eq!(dynamic.get("screen-input")?, Value::Bool(expected));
+        for (name, actual) in [
+            ("input-hit", app.get_input_hit()),
+            ("ray-input-hit", app.get_ray_input_hit()),
+        ] {
+            let Value::Hit3D(live_hit) = dynamic.get(name)? else {
+                return Err(format!("{name} did not return a hit").into());
+            };
+            assert_eq!(actual.valid, expected, "{name}");
+            assert_eq!(live_hit.valid, expected, "{name}");
+        }
+        assert_eq!(app.get_world_hit().item_input(), expected);
+        assert_eq!(app.get_screen_hits()[0].item_input(), expected);
+        assert_eq!(app.get_world_hits()[0].item_input(), expected);
+        Ok(())
+    };
+    check_input(&app, true)?;
+    app.set_controller_enabled(false);
+    dynamic.set("controller-enabled", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+    check_hits(&app, &front_panel, &front_panel)?;
+    check_input(&app, false)?;
+    check_child(&app, "unified-panel-button", "Button", [35.0, 20.0])?;
+    send(&mut aot, &mut interpreted);
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+    assert_eq!((app.get_panel_clicks(), app.get_display_clicks()), (1, 0));
+
+    app.set_controller_enabled(true);
+    app.set_texture_enabled(false);
+    dynamic.set("controller-enabled", Value::Bool(true))?;
+    dynamic.set("texture-enabled", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted, &app, "item", "panel")?;
+    check_hits(&app, &front_panel, &front_panel)?;
+    check_input(&app, false)?;
+    check_box(&app, &[0, 1], &[1])?;
+    app.set_panel_pickable(false);
+    dynamic.set("panel-pickable", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted, &app, "geometry", "body")?;
+    check_hits(&app, &front_panel[1..], &front_panel[1..])?;
+    check_box(&app, &[0], &[0])?;
+    app.set_panel_pickable(true);
+    app.set_texture_enabled(true);
+    dynamic.set("panel-pickable", Value::Bool(true))?;
+    dynamic.set("texture-enabled", Value::Bool(true))?;
+
+    app.set_mode(1);
+    dynamic.set("mode", Value::Int(1))?;
+    render(&mut aot, &mut interpreted, &app, "geometry", "cover")?;
+    let depth = [
+        ("geometry", "cover"),
+        ("item", "panel"),
+        ("item", "screen"),
+        ("geometry", "body"),
+        ("item", "rear-panel"),
+    ];
+    check_hits(&app, &depth, &depth)?;
+    check_box(&app, &[0, 1, 2, 3, 4], &[2])?;
+    app.set_cover_pickable(false);
+    dynamic.set("cover-pickable", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted, &app, "geometry", "screen")?;
+    check_box(&app, &[0, 1, 3, 4], &[])?;
+    app.set_cover_pickable(true);
+    dynamic.set("cover-pickable", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted, &app, "geometry", "cover")?;
+    app.set_ray_limit(4.5);
+    dynamic.set("ray-limit", Value::Float(4.5))?;
+    check_hits(&app, &depth, &depth[..1])?;
+    app.set_ray_limit(10.0);
+    dynamic.set("ray-limit", Value::Float(10.0))?;
+    // A nearer opaque mesh blocks the panel and has no 2D input target.
+    send(&mut aot, &mut interpreted);
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted, &app, "geometry", "cover")?;
+    assert_eq!((app.get_panel_clicks(), app.get_display_clicks()), (1, 0));
+
+    // Selecting a deeper list entry explicitly routes to its own texture.
+    app.set_hit_index(2);
+    dynamic.set("hit-index", Value::Int(2))?;
+    for _ in 0..2 {
+        send(&mut aot, &mut interpreted);
+        render(&mut aot, &mut interpreted, &app, "geometry", "cover")?;
+    }
+    assert_eq!((app.get_panel_clicks(), app.get_display_clicks()), (1, 1));
+    app.set_hit_index(-1);
+    dynamic.set("hit-index", Value::Int(-1))?;
+
+    app.set_mode(2);
+    dynamic.set("mode", Value::Int(2))?;
+    render(&mut aot, &mut interpreted, &app, "item", "screen")?;
+    let display = [("item", "screen"), ("geometry", "body")];
+    check_hits(&app, &display, &display)?;
+    check_child(&app, "unified-display-button", "Button", [35.0, 20.0])?;
+    for _ in 0..2 {
+        send(&mut aot, &mut interpreted);
+        render(&mut aot, &mut interpreted, &app, "item", "screen")?;
+    }
+    assert_eq!((app.get_panel_clicks(), app.get_display_clicks()), (1, 2));
+
+    app.set_texture_enabled(false);
+    dynamic.set("texture-enabled", false.into())?;
+    render(&mut aot, &mut interpreted, &app, "geometry", "screen")?;
+    let geometry = [("geometry", "screen"), ("geometry", "body")];
+    check_hits(&app, &geometry, &geometry)?;
+    app.set_mode(3);
+    dynamic.set("mode", Value::Int(3))?;
+    render(&mut aot, &mut interpreted, &app, "miss", "")?;
+    check_hits(&app, &[], &[])?;
+    check_box(&app, &[], &[])?;
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> TestResult {
     use viewport_ui_depth_ui::ViewportUiDepthDemo;
     use xrack_renderer_wgpu::preview::PointerContact;
@@ -8709,6 +10141,16 @@ fn loaded_model3d_uses_gltf_variants_and_imported_node_overrides() -> TestResult
     let before_projection = app.get_guide();
     assert!(before_projection.valid);
 
+    app.set_camera_culls(false);
+    instance.set("camera-culls", false.into())?;
+    assert!(render(&mut aot, &mut interpreted)?.0 == before_lens.0);
+    for scene in [&aot, &interpreted] {
+        let viewport = view(scene)?;
+        let camera =
+            SceneCamera::for_view(viewport, [634.0, 324.0]).ok_or("missing imported camera")?;
+        assert!(!camera.frustum_culling(viewport));
+    }
+
     app.set_fov(82.0);
     instance.set("fov", Value::Float(82.0))?;
     app.set_reverse_depth(true);
@@ -9379,6 +10821,302 @@ fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestRes
 }
 
 #[test]
+fn main_and_capture_cameras_select_their_own_frustum_culling_policy() -> TestResult {
+    use spatial_camera_lenses_ui::CameraCullingDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_camera_lenses.xr";
+    const ROW_BYTES: usize = 480 * 4;
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("CameraCullingDemo")?;
+    let mut app = CameraCullingDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing culling demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    let mut draw = |app: &CameraCullingDemo, expected: [u64; 2]| -> TestResult<Vec<u8>> {
+        // Each comparison measures actual draws, including the named feed.
+        let mut gpu = Renderer::with_device(device.clone())?;
+        let mut other = Renderer::with_device(device.clone())?;
+        let frame = aot.render(&mut gpu)?;
+        assert!(
+            frame == interpreted.render(&mut other)?,
+            "culling frame differs"
+        );
+        for stats in [gpu.scene_draw_stats(), other.scene_draw_stats()] {
+            assert_eq!(stats.scene_capture_passes, 1);
+            assert_eq!([stats.color_instances, stats.culled_instances], expected);
+        }
+        assert_eq!(app.get_selected(), "center-model");
+        assert_eq!(
+            dynamic.get("selected")?,
+            Value::from("center-model".to_owned())
+        );
+        let pixels = xrack_assets::decode_png(frame)?;
+        let rows = pixels.rgba.chunks_exact(ROW_BYTES);
+        let main = rows.clone().take(210).flat_map(|row| &row[..300 * 4]);
+        let feed = rows
+            .skip(28)
+            .take(112)
+            .flat_map(|row| &row[310 * 4..470 * 4]);
+        Ok(main.chain(feed).copied().collect())
+    };
+
+    // Main camera opts out. The record-based feed camera opts in.
+    let baseline = draw(&app, [4, 2])?;
+    app.set_viewport_culls(false);
+    dynamic.set("viewport-culls", false.into())?;
+    app.set_main_culls(true);
+    dynamic.set("main-culls", true.into())?;
+    assert!(draw(&app, [2, 4])? == baseline);
+
+    app.set_feed_culls(false);
+    dynamic.set("feed-culls", false.into())?;
+    assert!(draw(&app, [4, 2])? == baseline);
+
+    // A camera without an override follows the viewport in both directions.
+    app.set_inherited_camera(true);
+    dynamic.set("inherited-camera", true.into())?;
+    assert!(draw(&app, [6, 0])? == baseline);
+    app.set_viewport_culls(true);
+    dynamic.set("viewport-culls", true.into())?;
+    assert!(draw(&app, [4, 2])? == baseline);
+    Ok(())
+}
+
+#[test]
+fn camera_viewport_mapping_round_trips_each_lens_and_tracks_layout() -> TestResult {
+    use spatial_camera_lenses_ui::CameraViewportMappingDemo;
+    use xrack_runtime::{Length, Point3D};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_camera_lenses.xr";
+    const FALLBACK: Point3D = Point3D::new(-100.0, -100.0, -100.0);
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("CameraViewportMappingDemo")?;
+    let mut app = CameraViewportMappingDemo::new();
+    assert_eq!(app.get_wide_viewport(), Point3D::default());
+    assert_eq!(
+        dynamic.get("wide-viewport")?,
+        Value::from(Point3D::default())
+    );
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing camera mapping demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut render = |app: &CameraViewportMappingDemo| -> TestResult {
+        let frame = aot.render(&mut gpu)?;
+        assert!(
+            frame == interpreted.render(&mut other)?,
+            "camera mapping frames differ"
+        );
+        for (property, actual) in [
+            ("wide-viewport", app.get_wide_viewport()),
+            ("wide-world", app.get_wide_world()),
+            ("shifted-viewport", app.get_shifted_viewport()),
+            ("shifted-world", app.get_shifted_world()),
+            ("ortho-viewport", app.get_ortho_viewport()),
+            ("ortho-world", app.get_ortho_world()),
+            ("custom-viewport", app.get_custom_viewport()),
+            ("custom-world", app.get_custom_world()),
+        ] {
+            assert_eq!(dynamic.get(property)?, Value::from(actual), "{property}");
+        }
+        Ok(())
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 0.0002, "{actual} != {expected}");
+    };
+    let near_point = |actual: Point3D, expected: Point3D| {
+        near(actual.x, expected.x);
+        near(actual.y, expected.y);
+        near(actual.z, expected.z);
+    };
+    let agrees_with_rendered = |app: &CameraViewportMappingDemo| {
+        let projected = app.get_rendered_point();
+        assert!(projected.inside);
+        let normalized = app.get_active_viewport();
+        near(normalized.x * app.get_view_width().0, projected.point.x.0);
+        near(normalized.y * 174.0, projected.point.y.0);
+    };
+
+    render(&app)?;
+    let world = app.get_world();
+    let initial_wide = app.get_wide_viewport();
+    let initial_shifted = app.get_shifted_viewport();
+    near(initial_wide.z, f64::sqrt(25.0 + 0.25 + 0.0625) * 0.8);
+    near(app.get_ortho_viewport().z, 4.0);
+    near(app.get_custom_viewport().x, 0.375);
+    for point in [
+        app.get_wide_world(),
+        app.get_shifted_world(),
+        app.get_ortho_world(),
+        app.get_custom_world(),
+    ] {
+        near_point(point, world);
+    }
+    assert_ne!(initial_wide.x, initial_shifted.x);
+    agrees_with_rendered(&app);
+
+    app.set_view_width(Length(402.0));
+    dynamic.set("view-width", Length(402.0).into())?;
+    render(&app)?;
+    agrees_with_rendered(&app);
+    assert!(app.get_wide_viewport().x < initial_wide.x);
+    near_point(app.get_wide_world(), world);
+    near_point(app.get_shifted_viewport(), initial_shifted);
+
+    app.set_use_shifted(true);
+    dynamic.set("use-shifted", true.into())?;
+    app.set_reversed(true);
+    dynamic.set("reversed", true.into())?;
+    render(&app)?;
+    agrees_with_rendered(&app);
+    near_point(app.get_shifted_viewport(), initial_shifted);
+    near_point(app.get_custom_world(), world);
+
+    for z in [4.5, 6.0] {
+        let behind_clip = Point3D::new(0.5, 0.25, z);
+        app.set_world(behind_clip);
+        dynamic.set("world", behind_clip.into())?;
+        render(&app)?;
+        assert!(app.get_wide_viewport().z < 0.0 && app.get_shifted_viewport().z < 0.0);
+        near_point(app.get_wide_world(), behind_clip);
+        near_point(app.get_shifted_world(), behind_clip);
+    }
+
+    app.set_shifted_visible(false);
+    dynamic.set("shifted-visible", false.into())?;
+    let eye = Point3D::new(0.0, 0.0, 5.0);
+    app.set_world(eye);
+    dynamic.set("world", eye.into())?;
+    render(&app)?;
+    assert_eq!(app.get_wide_viewport(), Point3D::default());
+    assert_eq!(app.get_shifted_viewport(), Point3D::default());
+    assert_eq!(app.get_shifted_world(), FALLBACK);
+    Ok(())
+}
+
+#[test]
+fn animated_lenses_drive_rendering_projection_and_picking_in_mounted_views() -> TestResult {
+    use spatial_camera_lenses_ui::AnimatedCameraLenses;
+    use std::time::{Duration, Instant};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_camera_lenses.xr";
+    let compiled = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&compiled.module)?;
+    let instance = program.create("AnimatedCameraLenses")?;
+    let mut app = AnimatedCameraLenses::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing animated lens demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let start = Instant::now();
+    let mut mesh_uploads = None;
+    let mut check = |app: &AnimatedCameraLenses, ms, mix: f64| -> TestResult<Vec<u8>> {
+        let time = start + Duration::from_millis(ms);
+        aot.advance_at(&mut gpu, time);
+        interpreted.advance_at(&mut other, time);
+        let png = aot.draw_prepared(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.draw_prepared(&mut other)?,
+            "frame at {ms} ms"
+        );
+        let uploads = gpu.scene_mesh_uploads();
+        if let Some(previous) = mesh_uploads {
+            assert_eq!(previous, uploads, "camera animation reuploaded geometry");
+        }
+        mesh_uploads = Some(uploads);
+        let perspective = 60.0 + 12.0 / ((45.0 + 45.0 * mix).to_radians() * 0.5).tan();
+        let orthographic = 60.0 + 120.0 / (3.0 + 3.0 * mix);
+        let shifted = 84.0 - 60.0 * mix;
+        for (name, marker, expected) in [
+            ("direct-marker", app.get_direct_marker(), perspective),
+            ("loaded-marker", app.get_loaded_marker(), orthographic),
+            ("repeated-marker", app.get_repeated_marker(), shifted),
+        ] {
+            assert!(marker.inside, "{name} at {ms} ms: {marker:?}");
+            assert!(
+                (marker.point.x.0 - expected).abs() < 0.002,
+                "{name} at {ms} ms: {marker:?}, expected {expected}"
+            );
+            assert_eq!(instance.get(name)?, Value::ProjectedPoint3D(marker));
+        }
+        for (name, hit) in [
+            ("direct-hit", app.get_direct_hit()),
+            ("loaded-hit", app.get_loaded_hit()),
+            ("repeated-hit", app.get_repeated_hit()),
+        ] {
+            assert_eq!(hit.valid, mix == 0.5, "{name} at {ms} ms: {hit:?}");
+            assert_eq!(instance.get(name)?, Value::Hit3D(hit));
+        }
+        assert_eq!(
+            app.get_clip_probe_visible(),
+            mix < 0.8,
+            "near clip at {ms} ms"
+        );
+        assert_eq!(
+            instance.get("clip-probe-visible")?,
+            Value::Bool(app.get_clip_probe_visible())
+        );
+        Ok(png)
+    };
+
+    let start = check(&app, 0, 0.0)?;
+    app.set_zoomed(true);
+    instance.set("zoomed", Value::Bool(true))?;
+    assert!(start == check(&app, 10, 0.0)?);
+    let middle = check(&app, 510, 0.5)?;
+    assert!(start != middle, "animated lenses did not change the pixels");
+    app.set_zoomed(false);
+    instance.set("zoomed", Value::Bool(false))?;
+    assert!(
+        middle == check(&app, 510, 0.5)?,
+        "interruption caused a jump"
+    );
+    assert!(start == check(&app, 1510, 0.0)?);
+    app.set_zoomed(true);
+    instance.set("zoomed", Value::Bool(true))?;
+    check(&app, 1520, 0.0)?;
+    let wide = check(&app, 2520, 1.0)?;
+    assert!(wide != start && wide != middle);
+    Ok(())
+}
+
+#[test]
 fn declarative_camera_lenses_share_render_projection_and_pick() -> TestResult {
     use spatial_camera_lenses_ui::SpatialCameraLenses;
     use xrack_renderer_wgpu::RenderDevice;
@@ -9665,6 +11403,209 @@ fn declared_look_at_tracks_an_animated_socket_for_cameras_lights_and_children() 
         assert!(projected.inside);
         assert!((projected.point.x.0 - VIEWPORT[0] / 2.0).abs() < 0.002);
     }
+    Ok(())
+}
+
+#[test]
+fn look_at_point_aligns_cameras_lights_children_and_placed_scenes_in_both_backends() -> TestResult {
+    use spatial_look_at_ui::SpatialPointAimDemo;
+    use xrack_runtime::{Node, Point3D, Vector3D, scene3d};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_look_at.xr";
+    const FORWARD: Vector3D = Vector3D::new(0.0, 0.0, -1.0);
+    const VIEWPORT: [f64; 2] = [420.0, 239.0];
+    const BEACON: Point3D = Point3D::new(-0.95, 0.15, 0.0);
+    const EYE: Point3D = Point3D::new(0.0, 0.6, 5.0);
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("SpatialPointAimDemo")?;
+    let mut app = SpatialPointAimDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing point aim demo")?,
+    ));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other_gpu = Renderer::with_device(device)?;
+
+    fn view_model(scene: &PreviewScene) -> TestResult<(&Node, &scene3d::SceneModel)> {
+        let (window, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = window
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing view")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing prepared scene".into());
+        };
+        Ok((view, model))
+    }
+
+    fn points_toward(origin: Point3D, target: Point3D, direction: Vector3D) {
+        let expected = [
+            target.x - origin.x,
+            target.y - origin.y,
+            target.z - origin.z,
+        ];
+        let expected_length = expected.iter().map(|axis| axis * axis).sum::<f64>().sqrt();
+        let actual = [direction.x, direction.y, direction.z];
+        let actual_length = actual.iter().map(|axis| axis * axis).sum::<f64>().sqrt();
+        assert!(expected_length > 0.0 && actual_length > 0.0);
+        for (axis, wanted) in actual.into_iter().zip(expected) {
+            assert!(
+                (axis / actual_length - wanted / expected_length).abs() < 0.0002,
+                "{direction:?} from {origin:?} toward {target:?}",
+            );
+        }
+    }
+
+    fn camera_centers(model: &scene3d::SceneModel, target: Point3D) -> TestResult {
+        let camera = model.camera("eye", VIEWPORT).ok_or("missing camera")?;
+        let projected = camera.project(target);
+        assert!(projected.inside);
+        assert!((projected.point.x.0 - VIEWPORT[0] / 2.0).abs() < 0.002);
+        assert!((projected.point.y.0 - VIEWPORT[1] / 2.0).abs() < 0.002);
+        Ok(())
+    }
+
+    let mut render = |aot: &mut PreviewScene, interpreter: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreter.render(&mut other_gpu)?,
+            "point aim frame differs"
+        );
+        Ok(png)
+    };
+    let check = |scene: &PreviewScene, target: Point3D, subject: Point3D| -> TestResult {
+        let (view, model) = view_model(scene)?;
+        camera_centers(model, target)?;
+        let position = |name: &str| {
+            model
+                .node_position(name)
+                .ok_or_else(|| format!("missing {name}"))
+        };
+        let forward = |name: &str| {
+            model
+                .map_direction(name, "", FORWARD)
+                .ok_or_else(|| format!("missing direction for {name}"))
+        };
+        points_toward(position("eye")?, target, forward("eye")?);
+        points_toward(
+            position("record-pointer")?,
+            subject,
+            forward("record-pointer")?,
+        );
+        // The payload target stays in scene coordinates, including for nested nodes.
+        const PAYLOAD: &str = "payload-rig/payload-pointer";
+        let payload_forward = forward(PAYLOAD)?;
+        points_toward(
+            position(PAYLOAD)?,
+            Point3D::new(1.91, 0.56, 0.0),
+            payload_forward,
+        );
+        let payload_up = model
+            .map_direction(PAYLOAD, "", Vector3D::new(0.0, 1.0, 0.0))
+            .ok_or("missing mounted up direction")?;
+        // Mounting turns the authored +Y up into -X. The solved up is its
+        // projection onto the plane perpendicular to the new sight line.
+        points_toward(
+            Point3D::default(),
+            Point3D::new(
+                -1.0 + payload_forward.x * payload_forward.x,
+                payload_forward.x * payload_forward.y,
+                payload_forward.x * payload_forward.z,
+            ),
+            payload_up,
+        );
+        let transform = model
+            .node_transform("mirror/pointer")
+            .ok_or("missing pointer")?;
+        assert!(
+            transform.determinant() < 0.0,
+            "aim must preserve the reflection"
+        );
+        assert!((transform.determinant() + 1.35 * 0.85 * 1.25).abs() < 0.0002);
+        let tip = position("mirror/pointer/tip")?;
+        let pivot = transform.origin();
+        points_toward(
+            pivot,
+            target,
+            Vector3D::new(tip.x - pivot.x, tip.y - pivot.y, tip.z - pivot.z),
+        );
+        let lights = scene3d::viewport_lighting(view, Some(model), u64::MAX)
+            .0
+            .ok_or("missing spotlight")?;
+        let [
+            scene3d::SceneLight {
+                source: scene3d::SceneLightSource::Spot { toward_light, .. },
+                ..
+            },
+        ] = lights.as_ref()
+        else {
+            return Err("expected one spotlight".into());
+        };
+        let [x, y, z] = toward_light.map(|axis| -f64::from(axis));
+        points_toward(position("spot")?, target, Vector3D::new(x, y, z));
+        Ok(())
+    };
+
+    let subject = app.get_subject();
+    let initial = render(&mut aot, &mut interpreter)?;
+    for scene in [&aot, &interpreter] {
+        check(scene, BEACON, subject)?;
+    }
+    let initial_forward = app.get_camera_forward();
+    assert_eq!(dynamic.get("camera-forward")?, Value::from(initial_forward));
+
+    app.set_show_beacon(false);
+    dynamic.set("show-beacon", false.into())?;
+    let hidden = render(&mut aot, &mut interpreter)?;
+    assert!(hidden != initial);
+    for scene in [&aot, &interpreter] {
+        check(scene, subject, subject)?;
+    }
+    assert_ne!(app.get_camera_forward(), initial_forward);
+
+    let moved = Point3D::new(0.3, -0.55, 0.0);
+    app.set_subject(moved);
+    dynamic.set("subject", moved.into())?;
+    app.set_use_tracking_camera(true);
+    dynamic.set("use-tracking-camera", true.into())?;
+    assert!(render(&mut aot, &mut interpreter)? != hidden);
+    for scene in [&aot, &interpreter] {
+        check(scene, moved, moved)?;
+    }
+
+    // A target below the camera needs the camera's pose. Drop that cycle's
+    // named dependency while retaining the independent point binding.
+    app.set_target_id("eye/eye-marker".into());
+    dynamic.set("target-id", Value::from("eye/eye-marker".to_owned()))?;
+    render(&mut aot, &mut interpreter)?;
+    for scene in [&aot, &interpreter] {
+        camera_centers(view_model(scene)?.1, moved)?;
+    }
+
+    app.set_target_id("missing".into());
+    dynamic.set("target-id", Value::from("missing".to_owned()))?;
+    app.set_subject(EYE);
+    dynamic.set("subject", EYE.into())?;
+    render(&mut aot, &mut interpreter)?;
+    for scene in [&aot, &interpreter] {
+        assert_eq!(
+            view_model(scene)?.1.map_direction("eye", "", FORWARD),
+            Some(FORWARD)
+        );
+    }
+    assert_eq!(app.get_camera_forward(), FORWARD);
+    assert_eq!(dynamic.get("camera-forward")?, Value::from(FORWARD));
     Ok(())
 }
 
@@ -10231,6 +12172,633 @@ fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> 
 }
 
 #[test]
+fn rigid_body_dynamics_bindings_keep_the_running_body_and_joint() -> TestResult {
+    use spatial_physics_ui::RigidBodyDynamicsDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_physics.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("RigidBodyDynamicsDemo")?;
+    let mut app = RigidBodyDynamicsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<Vec<u8>> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(png.as_slice() == interpreted.render(&mut other)?);
+        Ok(png)
+    };
+
+    let initial = draw()?;
+    let body = app.get_cart_handle();
+    let joint = app.get_joint_handle();
+    assert_ne!(body, 0);
+    assert_ne!(joint, 0);
+    let same_handles = |app: &RigidBodyDynamicsDemo| -> TestResult {
+        assert_eq!(app.get_cart_handle(), body);
+        assert_eq!(app.get_joint_handle(), joint);
+        assert_eq!(dynamic.get("cart-handle")?, Value::Int(body));
+        assert_eq!(dynamic.get("joint-handle")?, Value::Int(joint));
+        Ok(())
+    };
+    same_handles(&app)?;
+
+    let starting_y = app.get_cart_position().y;
+    app.invoke_kick();
+    dynamic.invoke("kick", &[])?;
+    app.invoke_advance();
+    dynamic.invoke("advance", &[])?;
+    assert_ne!(draw()?, initial);
+    let free = app.get_cart_position();
+    assert!((free.y - starting_y).abs() < 1e-5);
+    assert!(free.x > -0.9 && free.z > 0.05, "{free:?}");
+    assert!(app.get_spin().y > 1.5);
+
+    app.set_use_gravity(true);
+    app.set_translation_lock(1);
+    app.set_rotation_lock(2);
+    app.set_translation_damping(5.0);
+    app.set_rotation_damping(8.0);
+    dynamic.set("use-gravity", Value::Bool(true))?;
+    dynamic.set("translation-lock", Value::Int(1))?;
+    dynamic.set("rotation-lock", Value::Int(2))?;
+    dynamic.set("translation-damping", Value::Float(5.0))?;
+    dynamic.set("rotation-damping", Value::Float(8.0))?;
+    draw()?;
+    same_handles(&app)?;
+    assert_eq!(app.get_cart_position(), free);
+    assert!(app.get_velocity().x.abs() < 1e-6);
+    assert!(app.get_spin().y.abs() < 1e-6);
+    app.invoke_advance();
+    dynamic.invoke("advance", &[])?;
+    draw()?;
+    let locked = app.get_cart_position();
+    let velocity = app.get_velocity();
+    let spin = app.get_spin();
+    assert!(
+        (locked.x - free.x).abs() < 1e-5 && locked.y < free.y - 0.01,
+        "{locked:?}"
+    );
+    assert!(velocity.z > 0.2 && velocity.z < 0.9, "{velocity:?}");
+    assert!(
+        spin.z > 0.1 && spin.z < 0.8 && spin.y.abs() < 1e-6,
+        "{spin:?}"
+    );
+    assert_eq!(dynamic.get("cart-position")?, Value::Point3D(locked));
+    assert_eq!(dynamic.get("velocity")?, Value::Vector3D(velocity));
+    assert_eq!(dynamic.get("spin")?, Value::Vector3D(spin));
+
+    app.set_gravity_factor(-1.0);
+    app.set_translation_lock(0);
+    app.set_rotation_lock(0);
+    app.set_translation_damping(0.0);
+    app.set_rotation_damping(0.0);
+    dynamic.set("gravity-factor", Value::Float(-1.0))?;
+    dynamic.set("translation-lock", Value::Int(0))?;
+    dynamic.set("rotation-lock", Value::Int(0))?;
+    dynamic.set("translation-damping", Value::Float(0.0))?;
+    dynamic.set("rotation-damping", Value::Float(0.0))?;
+    draw()?;
+    app.invoke_kick();
+    dynamic.invoke("kick", &[])?;
+    app.invoke_advance();
+    dynamic.invoke("advance", &[])?;
+    draw()?;
+    same_handles(&app)?;
+    let final_position = app.get_cart_position();
+    assert!(final_position.x > locked.x + 0.1 && final_position.y > locked.y + 0.03);
+    assert_eq!(
+        dynamic.get("cart-position")?,
+        Value::Point3D(final_position)
+    );
+    assert_eq!(
+        dynamic.get("velocity")?,
+        Value::Vector3D(app.get_velocity())
+    );
+    assert!(app.get_spin().y > 1.5);
+    Ok(())
+}
+
+#[test]
+fn authored_mass_modes_update_a_retained_rigid_body() -> TestResult {
+    use spatial_physics_ui::RigidBodyMassModesDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_physics.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&prepared.module)?
+        .create("RigidBodyMassModesDemo")?;
+    let mut app = RigidBodyMassModesDemo::new();
+    app.set_mode("density".into());
+    dynamic.set("mode", Value::String("density".into()))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = |app: &RigidBodyMassModesDemo| -> TestResult {
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image.as_slice() == preview.render(&mut other)?);
+        for (name, value) in [
+            ("load-handle", Value::Int(app.get_load_handle())),
+            ("tether-handle", Value::Int(app.get_tether_handle())),
+            ("measured-mass", Value::Float(app.get_measured_mass())),
+            ("measured-center", Value::Point3D(app.get_measured_center())),
+            ("body-position", Value::Point3D(app.get_body_position())),
+            ("inertia-x", Value::Vector3D(app.get_inertia_x())),
+            ("inertia-y", Value::Vector3D(app.get_inertia_y())),
+            ("inertia-z", Value::Vector3D(app.get_inertia_z())),
+        ] {
+            assert_eq!(dynamic.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{actual} expected {expected}"
+        );
+    };
+
+    draw(&app)?;
+    let body = app.get_load_handle();
+    let joint = app.get_tether_handle();
+    let initial_position = app.get_body_position();
+    assert!(body != 0 && joint != 0);
+    near(app.get_measured_mass(), 9.0);
+    near(app.get_measured_center().x, -0.3);
+    app.invoke_kick();
+    dynamic.invoke("kick", &[])?;
+    let world = app.get_world();
+    let started = world.velocity(body);
+    near(started.x, 1.2 / 9.0);
+
+    app.set_density_value(5.0);
+    dynamic.set("density-value", Value::Float(5.0))?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 15.0);
+    assert_eq!(world.velocity(body), started);
+    assert_eq!(app.get_load_handle(), body);
+    assert_eq!(app.get_tether_handle(), joint);
+
+    app.set_mode("default-density".into());
+    dynamic.set("mode", Value::String("default-density".into()))?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 3.0);
+    app.invoke_set_world_density(4.0);
+    dynamic.invoke("set-world-density", &[Value::Float(4.0)])?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 12.0);
+
+    app.set_mode("inertia-tensor".into());
+    dynamic.set("mode", Value::String("inertia-tensor".into()))?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 2.0);
+    near(app.get_measured_center().x, 0.25);
+    near(app.get_measured_center().y, 0.2);
+    near(app.get_inertia_x().x, 5.0);
+    near(app.get_inertia_y().y, 2.0);
+    near(app.get_inertia_z().z, 7.0);
+
+    app.set_mode("inertia-matrix".into());
+    dynamic.set("mode", Value::String("inertia-matrix".into()))?;
+    draw(&app)?;
+    near(app.get_inertia_x().x, 4.0);
+    near(app.get_inertia_x().y, 1.0);
+    near(app.get_inertia_y().y, 3.0);
+    near(app.get_measured_center().x, 0.25);
+
+    app.set_invalid_matrix(true);
+    app.set_total_mass(6.0);
+    dynamic.set("invalid-matrix", Value::Bool(true))?;
+    dynamic.set("total-mass", Value::Float(6.0))?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 2.0);
+    near(app.get_inertia_x().y, 1.0);
+    assert_eq!(app.get_load_handle(), body);
+    assert_eq!(app.get_tether_handle(), joint);
+
+    app.set_invalid_matrix(false);
+    dynamic.set("invalid-matrix", Value::Bool(false))?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 6.0);
+    near(app.get_inertia_x().y, 1.0);
+    app.set_mode("mass".into());
+    dynamic.set("mode", Value::String("mass".into()))?;
+    draw(&app)?;
+    app.invoke_set_world_density(8.0);
+    dynamic.invoke("set-world-density", &[Value::Float(8.0)])?;
+    draw(&app)?;
+    near(app.get_measured_mass(), 6.0);
+    near(app.get_measured_center().x, -0.3);
+    assert_eq!(app.get_load_handle(), body);
+    assert_eq!(app.get_tether_handle(), joint);
+    assert_eq!(app.get_body_position(), initial_position);
+    assert_eq!(world.velocity(body), started);
+    Ok(())
+}
+
+#[test]
+fn declarative_body_settings_keep_handles_and_update_contacts_in_both_backends() -> TestResult {
+    use spatial_physics_ui::PhysicsBodySettingsDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_physics.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&prepared.module)?
+        .create("PhysicsBodySettingsDemo")?;
+    let mut app = PhysicsBodySettingsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = |app: &PhysicsBodySettingsDemo| -> TestResult {
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image.as_slice() == preview.render(&mut other)?);
+        for (name, value) in [
+            ("payload-handle", Value::Int(app.get_payload_handle())),
+            ("anchor-handle", Value::Int(app.get_anchor_handle())),
+            ("walker-handle", Value::Int(app.get_walker_handle())),
+            ("tether-handle", Value::Int(app.get_tether_handle())),
+            ("ray-body", Value::Int(app.get_ray_body())),
+            ("trigger-trace", Value::String(app.get_trigger_trace())),
+            (
+                "payload-position",
+                Value::Point3D(app.get_payload_position()),
+            ),
+            ("walker-position", Value::Point3D(app.get_walker_position())),
+            ("measured-mass", Value::Float(app.get_measured_mass())),
+            ("friction-reading", Value::Float(app.get_friction_reading())),
+        ] {
+            assert_eq!(dynamic.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let step = |app: &mut PhysicsBodySettingsDemo| -> TestResult {
+        app.invoke_advance();
+        dynamic.invoke("advance", &[])?;
+        Ok(())
+    };
+
+    draw(&app)?;
+    let payload = app.get_payload_handle();
+    let anchor = app.get_anchor_handle();
+    let walker = app.get_walker_handle();
+    let joint = app.get_tether_handle();
+    assert!(
+        [payload, anchor, walker, joint]
+            .into_iter()
+            .all(|handle| handle > 0)
+    );
+    assert_eq!(app.get_ray_body(), payload);
+    let world = app.get_world();
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "E");
+
+    app.set_grippy(true);
+    dynamic.set("grippy", Value::Bool(true))?;
+    draw(&app)?;
+    for body in [payload, anchor] {
+        assert!((world.static_friction(body) - 1.1).abs() < 1e-6);
+        assert_eq!(world.dynamic_friction(body), 0.75);
+        assert!((world.restitution(body) - 0.8).abs() < 1e-6);
+    }
+    assert_eq!(app.get_payload_handle(), payload);
+    assert_eq!(app.get_anchor_handle(), anchor);
+    assert_eq!(app.get_tether_handle(), joint);
+
+    app.set_ignore_load(true);
+    dynamic.set("ignore-load", Value::Bool(true))?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "E");
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EX");
+    app.set_ignore_load(false);
+    dynamic.set("ignore-load", Value::Bool(false))?;
+    draw(&app)?;
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXE");
+
+    app.invoke_kick();
+    dynamic.invoke("kick", &[])?;
+    step(&mut app)?;
+    draw(&app)?;
+    let payload_before_pause = app.get_payload_position();
+    let walker_before_pause = app.get_walker_position();
+    assert!(payload_before_pause.x > 0.09 && walker_before_pause.x > -3.0);
+    let velocity = world.velocity(payload);
+
+    app.set_participating(false);
+    dynamic.set("participating", Value::Bool(false))?;
+    draw(&app)?;
+    assert_eq!(app.get_ray_body(), 0);
+    assert_eq!(app.get_measured_mass(), 1.0);
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXEX");
+    assert_eq!(app.get_payload_position(), payload_before_pause);
+    assert_eq!(app.get_walker_position(), walker_before_pause);
+    assert_eq!(world.velocity(payload), velocity);
+
+    app.set_load_mass(3.0);
+    dynamic.set("load-mass", Value::Float(3.0))?;
+    draw(&app)?;
+    assert_eq!(app.get_measured_mass(), 3.0);
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_measured_mass(), 3.0);
+
+    app.set_participating(true);
+    dynamic.set("participating", Value::Bool(true))?;
+    draw(&app)?;
+    assert_eq!(app.get_ray_body(), payload);
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXEXE");
+    assert!(app.get_payload_position().x > payload_before_pause.x + 0.09);
+    assert!(app.get_walker_position().x > walker_before_pause.x + 0.04);
+    assert_eq!(app.get_payload_handle(), payload);
+    assert_eq!(app.get_walker_handle(), walker);
+    assert_eq!(app.get_tether_handle(), joint);
+    assert_eq!(app.get_measured_mass(), 3.0);
+    Ok(())
+}
+
+#[test]
+fn mounted_kinematic_pivot_and_release_match_between_backends() -> TestResult {
+    use loader_physics_ui::KinematicPivotDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/loader_physics.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&prepared.module)?.create("KinematicPivotDemo")?;
+    let mut app = KinematicPivotDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = |app: &KinematicPivotDemo| -> TestResult {
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image.as_slice() == preview.render(&mut other)?);
+        for (name, value) in [
+            ("arm-handle", Value::Int(app.get_arm_handle())),
+            ("tether-handle", Value::Int(app.get_tether_handle())),
+            ("arm-kinematic", Value::Bool(app.get_arm_kinematic())),
+            ("arm-position", Value::Point3D(app.get_arm_position())),
+            ("arm-velocity", Value::Vector3D(app.get_arm_velocity())),
+            ("arm-spin", Value::Vector3D(app.get_arm_spin())),
+        ] {
+            assert_eq!(dynamic.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{actual} expected {expected}"
+        );
+    };
+
+    draw(&app)?;
+    let arm = app.get_arm_handle();
+    let tether = app.get_tether_handle();
+    assert!(arm > 0 && tether > 0);
+    assert!(!app.get_arm_kinematic());
+    near(app.get_arm_position().x, 0.75);
+    near(app.get_arm_position().z, 1.5);
+
+    app.set_mount_x(1.25);
+    app.set_take_control(true);
+    dynamic.set("mount-x", Value::Float(1.25))?;
+    dynamic.set("take-control", Value::Bool(true))?;
+    draw(&app)?;
+    assert!(app.get_arm_kinematic());
+    near(app.get_arm_position().x, 1.25);
+    near(app.get_arm_position().z, 1.5);
+
+    for degrees in [45.0, 90.0] {
+        app.set_degrees(degrees);
+        dynamic.set("degrees", Value::Float(degrees))?;
+        draw(&app)?;
+        near(app.get_arm_position().x, 1.25);
+        near(app.get_arm_position().z, 1.5);
+    }
+    app.invoke_advance();
+    dynamic.invoke("advance", &[])?;
+    draw(&app)?;
+    let committed = app.get_arm_position();
+    near(committed.x, 2.25);
+    near(committed.y, 0.2);
+    near(committed.z, 0.5);
+    let velocity = app.get_arm_velocity();
+    let spin = app.get_arm_spin();
+    near(velocity.x, 10.0);
+    near(velocity.z, -10.0);
+    near(spin.y, std::f64::consts::FRAC_PI_2 * 10.0);
+
+    app.set_degrees(135.0);
+    dynamic.set("degrees", Value::Float(135.0))?;
+    draw(&app)?;
+    app.set_take_control(false);
+    dynamic.set("take-control", Value::Bool(false))?;
+    draw(&app)?;
+    assert!(!app.get_arm_kinematic());
+    assert_eq!(app.get_arm_handle(), arm);
+    assert_eq!(app.get_tether_handle(), tether);
+    assert_eq!(app.get_arm_position(), committed);
+    assert_eq!(app.get_arm_velocity(), velocity);
+    assert_eq!(app.get_arm_spin(), spin);
+
+    app.invoke_advance();
+    dynamic.invoke("advance", &[])?;
+    draw(&app)?;
+    near(app.get_arm_position().x, committed.x + 1.0);
+    near(app.get_arm_position().z, committed.z - 1.0);
+    assert_eq!(app.get_arm_handle(), arm);
+    assert_eq!(app.get_tether_handle(), tether);
+    Ok(())
+}
+
+#[test]
+fn directed_contact_and_trigger_reports_match_between_backends() -> TestResult {
+    use spatial_physics_ui::PhysicsReportsDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_physics.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&prepared.module)?.create("PhysicsReportsDemo")?;
+    let mut app = PhysicsReportsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut preview = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = |app: &PhysicsReportsDemo| -> TestResult {
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image.as_slice() == preview.render(&mut other)?);
+        for (name, value) in [
+            ("payload-handle", Value::Int(app.get_payload_handle())),
+            ("floor-handle", Value::Int(app.get_floor_handle())),
+            ("occupants", Value::Int(app.get_occupants())),
+            ("trigger-trace", Value::String(app.get_trigger_trace())),
+            ("payload-trace", Value::String(app.get_payload_trace())),
+            ("contact-body", Value::Int(app.get_contact_body())),
+            ("reports", Value::Int(app.get_reports())),
+            ("samples", Value::Int(app.get_samples())),
+            ("largest-report", Value::Int(app.get_largest_report())),
+            ("normal-y", Value::Float(app.get_normal_y())),
+            ("impulse", Value::Float(app.get_impulse())),
+        ] {
+            assert_eq!(dynamic.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let step = |app: &mut PhysicsReportsDemo| -> TestResult {
+        app.invoke_step();
+        dynamic.invoke("step", &[])?;
+        Ok(())
+    };
+    let fall = |app: &mut PhysicsReportsDemo| -> TestResult {
+        app.invoke_fall();
+        dynamic.invoke("fall", &[])?;
+        Ok(())
+    };
+    let reset = |app: &mut PhysicsReportsDemo| -> TestResult {
+        app.invoke_reset_pose();
+        dynamic.invoke("reset-pose", &[])?;
+        step(app)
+    };
+
+    draw(&app)?;
+    let payload = app.get_payload_handle();
+    let floor = app.get_floor_handle();
+    assert!(payload > 0 && floor > 0);
+    assert_eq!(app.get_occupants(), 0);
+    step(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "E");
+    assert_eq!(app.get_payload_trace(), "E");
+    assert_eq!(app.get_occupants(), 1);
+
+    // Changes made during an overlap only affect the next stay.
+    app.set_send_to_trigger(false);
+    app.set_receive_from_trigger(false);
+    dynamic.set("send-to-trigger", Value::Bool(false))?;
+    dynamic.set("receive-from-trigger", Value::Bool(false))?;
+    draw(&app)?;
+    assert_eq!(app.get_occupants(), 1);
+    fall(&mut app)?;
+    let contacts = app.get_world().contacts(payload);
+    assert!(!contacts.is_empty());
+    for _ in 0..20 {
+        draw(&app)?;
+        if app.get_samples() == i64::try_from(contacts.len())? {
+            break;
+        }
+    }
+    assert_eq!(app.get_trigger_trace(), "EX");
+    assert_eq!(app.get_payload_trace(), "EX");
+    assert_eq!(app.get_occupants(), 0);
+    assert_eq!(app.get_contact_body(), floor);
+    assert_eq!(app.get_samples(), i64::try_from(contacts.len())?);
+    assert!(app.get_reports() > 1 && app.get_largest_report() > 1);
+    assert!(app.get_impulse() > 0.1 && app.get_normal_y() > 0.95);
+    let reports = app.get_reports();
+
+    app.set_send_contacts(false);
+    dynamic.set("send-contacts", Value::Bool(false))?;
+    draw(&app)?;
+    reset(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_occupants(), 0);
+    app.set_send_to_trigger(true);
+    app.set_receive_from_trigger(true);
+    dynamic.set("send-to-trigger", Value::Bool(true))?;
+    dynamic.set("receive-from-trigger", Value::Bool(true))?;
+    draw(&app)?;
+    fall(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EX");
+    assert_eq!(app.get_payload_trace(), "EX");
+    assert_eq!(app.get_reports(), reports);
+
+    app.set_receive_from_trigger(false);
+    dynamic.set("receive-from-trigger", Value::Bool(false))?;
+    draw(&app)?;
+    reset(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXE");
+    assert_eq!(app.get_payload_trace(), "EX");
+    assert_eq!(app.get_occupants(), 1);
+    fall(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXEX");
+
+    app.set_send_to_trigger(false);
+    app.set_receive_from_trigger(true);
+    app.set_send_contacts(true);
+    app.set_receive_contacts(false);
+    dynamic.set("send-to-trigger", Value::Bool(false))?;
+    dynamic.set("receive-from-trigger", Value::Bool(true))?;
+    dynamic.set("send-contacts", Value::Bool(true))?;
+    dynamic.set("receive-contacts", Value::Bool(false))?;
+    draw(&app)?;
+    reset(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXEX");
+    assert_eq!(app.get_payload_trace(), "EXE");
+    assert_eq!(app.get_occupants(), 0);
+    fall(&mut app)?;
+    draw(&app)?;
+    assert_eq!(app.get_trigger_trace(), "EXEX");
+    assert_eq!(app.get_payload_trace(), "EXEX");
+    assert_eq!(app.get_reports(), reports);
+    assert!(app.get_world().contacts(payload).is_empty());
+    assert_eq!(app.get_payload_handle(), payload);
+    Ok(())
+}
+
+#[test]
 fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance() -> TestResult {
     use loader_physics_ui::LoaderPhysicsDemo;
     use std::time::{Duration, Instant};
@@ -10689,10 +13257,55 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
         assert!(world.character_grounded(rider));
         assert_eq!(world.character_support(rider), platform);
     }
-    let (settled, second) = render(&mut native, &mut interpreted)?;
+    assert_eq!(app.get_hit_count(), 0);
+    let hits = native_world.character_hits(handles[0][1]);
+    assert!(!hits.is_empty());
+    let hit_count = i64::try_from(hits.len())?;
+    let mut settled_frames = render(&mut native, &mut interpreted)?;
+    for _ in 1..hits.len() {
+        if app.get_hit_count() == hit_count && dynamic.get("hit-count")? == Value::Int(hit_count) {
+            break;
+        }
+        assert!(native.next_frame_delay().is_some());
+        assert!(interpreted.next_frame_delay().is_some());
+        settled_frames = render(&mut native, &mut interpreted)?;
+    }
+    let (settled, second) = settled_frames;
     assert!(settled == second);
     assert!(app.get_grounded());
     assert_eq!(dynamic.get("grounded")?, Value::Bool(true));
+    assert_eq!(app.get_hit_count(), hit_count);
+    assert_eq!(dynamic.get("hit-count")?, Value::Int(app.get_hit_count()));
+    let expected = hits.last().ok_or("missing last character sweep hit")?;
+    let last = app.get_last_hit();
+    assert_eq!(last.body, expected.body);
+    assert_eq!(last.position, expected.position);
+    assert_eq!(last.normal, expected.normal);
+    assert_eq!(last.impulse, expected.impulse);
+    assert!(last.grounded);
+    assert_eq!(last.rider, handles[0][1]);
+    assert_eq!(last.support, handles[0][0]);
+    assert_eq!(last.collisions, 4);
+    let Value::Record(last) = dynamic.get("last-hit")? else {
+        return Err("missing interpreted character report".into());
+    };
+    for (name, expected) in [
+        (
+            "body",
+            Value::Int(hits.last().ok_or("missing character sweep hit")?.body),
+        ),
+        ("position", Value::Point3D(expected.position)),
+        ("normal", Value::Vector3D(expected.normal)),
+        ("impulse", Value::Vector3D(expected.impulse)),
+        ("grounded", Value::Bool(true)),
+        ("rider", Value::Int(handles[1][1])),
+        ("support", Value::Int(handles[1][0])),
+        ("collisions", Value::Int(4)),
+    ] {
+        assert_eq!(last.field(name), Some(&expected), "character report {name}");
+    }
+    render(&mut native, &mut interpreted)?;
+    assert_eq!(app.get_hit_count(), i64::try_from(hits.len())?);
     let starts = std::array::from_fn::<_, 2, _>(|index| worlds[index].position(handles[index][1]));
 
     app.set_platform_x(0.42);
@@ -10759,10 +13372,24 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
         );
     }
 
+    app.set_report_hits(false);
+    dynamic.set("report-hits", Value::Bool(false))?;
+    render(&mut native, &mut interpreted)?;
+    let count = app.get_hit_count();
+    let interpreted_count = dynamic.get("hit-count")?;
+    for (world, [_, rider, _]) in worlds.into_iter().zip(handles) {
+        assert_eq!(world.advance(0.02, 2), 2);
+        assert!(world.character_hits(rider).is_empty());
+    }
+    let (reporting_off, second) = render(&mut native, &mut interpreted)?;
+    assert!(reporting_off == second);
+    assert_eq!(app.get_hit_count(), count);
+    assert_eq!(dynamic.get("hit-count")?, interpreted_count);
+
     app.set_show_controller(false);
     dynamic.set("show-controller", Value::Bool(false))?;
     let (unloaded, second) = render(&mut native, &mut interpreted)?;
-    assert!(unloaded == second && unloaded != walked);
+    assert!(unloaded == second && unloaded != reporting_off);
     for (world, [platform, _, joint]) in worlds.into_iter().zip(handles) {
         assert_eq!(world.body_by_id("rider"), 0);
         assert_eq!(world.body_by_id("platform"), platform);

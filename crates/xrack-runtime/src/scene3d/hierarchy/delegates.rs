@@ -12,12 +12,13 @@ use crate::{ChangeSignal, RowKey, component::dynamic_children::new_component_han
 
 use nalgebra::Rotation3;
 
-use super::{SceneMeshCache, SceneModel, SceneTransform};
+use super::{SceneMeshCache, SceneModel, SceneMountPlacement, ScenePlacement};
 use crate::scene3d::SceneInstancePlacement;
 
 #[derive(Default)]
 pub(crate) struct DelegateScenes {
     namespace: Option<u64>,
+    placement: Option<Option<ScenePlacement>>,
     rows: BTreeMap<RowKey, MountedScene>,
     order: Vec<RowKey>,
     revision: u64,
@@ -83,6 +84,7 @@ impl DelegateScenes {
     pub fn project(
         &mut self,
         exports: impl IntoIterator<Item = (RowKey, Arc<SceneModel>, Option<SceneInstancePlacement>)>,
+        placement: Option<SceneMountPlacement>,
     ) -> Arc<SceneModel> {
         static NEXT_NAMESPACE: AtomicU64 = AtomicU64::new(1);
         let namespace = *self
@@ -92,45 +94,50 @@ impl DelegateScenes {
         let mut order = Vec::new();
         let mut changed = false;
         let mut meshes = SceneMeshCache::default();
-        for (key, source, placement) in exports {
+        let placement = placement.map(SceneMountPlacement::resolve);
+        let same_placement = self.placement == placement;
+        self.placement = placement;
+        let parent = placement.unwrap_or_else(|| Some(ScenePlacement::identity()));
+        for (key, source, instance) in exports {
             let row = self
                 .rows
                 .remove(&key)
-                .filter(|row| Arc::ptr_eq(&row.source, &source) && row.placement == placement)
+                .filter(|row| {
+                    same_placement && Arc::ptr_eq(&row.source, &source) && row.placement == instance
+                })
                 .unwrap_or_else(|| {
                     changed = true;
-                    let name = || {
-                        format!(
+                    let placed = if placement.is_some()
+                        || instance.is_some()
+                        || source.fragment.is_some()
+                        || source.has_unplaced_motion()
+                    {
+                        let namespace: Arc<str> = format!(
                             "delegate-{namespace:x}-{:x}-{:x}-{:x}",
                             key.model, key.row, key.scope
                         )
-                    };
-                    let placed = if let Some(SceneInstancePlacement(transform)) = placement {
-                        let rotation = Rotation3::from_matrix_eps(
-                            &transform.linear,
-                            1.0e-5,
-                            24,
-                            Rotation3::identity(),
-                        );
-                        let namespace: Arc<str> = name().into();
-                        source
-                            .place_loaded_scene(
-                                (&namespace, &namespace, None),
-                                transform,
-                                rotation,
-                                &mut meshes,
-                                None,
-                            )
-                            .unwrap_or_default()
-                    } else if source.fragment.is_some() {
-                        source
-                            .place_fragment(
-                                &name(),
-                                false,
-                                SceneTransform::identity(),
-                                Rotation3::identity(),
-                                &mut meshes,
-                            )
+                        .into();
+                        parent
+                            .and_then(|parent| {
+                                let pose = if let Some(SceneInstancePlacement(transform)) = instance
+                                {
+                                    let rotation = Rotation3::from_matrix_eps(
+                                        &transform.linear,
+                                        1.0e-5,
+                                        24,
+                                        Rotation3::identity(),
+                                    );
+                                    parent.then_child(transform, rotation)?
+                                } else {
+                                    parent
+                                };
+                                source.place_loaded_scene(
+                                    (&namespace, &namespace, None),
+                                    pose,
+                                    &mut meshes,
+                                    None,
+                                )
+                            })
                             .unwrap_or_default()
                     } else {
                         source.clone()
@@ -138,7 +145,7 @@ impl DelegateScenes {
                     MountedScene {
                         source,
                         placed,
-                        placement,
+                        placement: instance,
                     }
                 });
             updated.insert(key, row);

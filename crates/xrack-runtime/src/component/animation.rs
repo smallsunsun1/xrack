@@ -1,5 +1,14 @@
-use crate::{Brush, Color, GradientStop, Length, Node, Percent, Value};
-use std::{borrow::Cow, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use crate::{
+    Brush, Color, GradientStop, ItemKind, Length, Node, Percent, Point3D, Value, Vector3D,
+    scene3d::SceneModel,
+};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Easing(Option<[f64; 4]>);
@@ -102,13 +111,91 @@ impl Track {
         let progress = (now - self.begin).as_secs_f64() / (self.end - self.begin).as_secs_f64();
         interpolate(&self.from, to, self.easing.sample(progress))
     }
+
+    fn retarget(
+        previous: &Value,
+        next: &Value,
+        old: Option<Track>,
+        timing: Option<Animation>,
+        now: Duration,
+    ) -> Option<Self> {
+        if timing.is_some_and(Animation::is_immediate) {
+            return None;
+        }
+        let old = old.filter(|track| now < track.end);
+        if previous == next {
+            return old;
+        }
+        let timing = timing?;
+        let from = old
+            .and_then(|track| track.sample(previous, now))
+            .unwrap_or_else(|| previous.clone());
+        if from == *next || interpolate(&from, next, 0.0).is_none() {
+            return None;
+        }
+        let begin = now.saturating_add(timing.delay);
+        Some(Self {
+            from,
+            begin,
+            end: begin.saturating_add(timing.duration),
+            easing: timing.easing,
+        })
+    }
 }
 
 type Tracks = BTreeMap<Vec<usize>, BTreeMap<&'static str, Track>>;
+type MountedTargets = BTreeMap<String, BTreeMap<&'static str, MountedTrack>>;
+type MountedTracks = BTreeMap<Vec<usize>, MountedTargets>;
+
+struct MountedTrack {
+    track: Track,
+    target: Value,
+}
+
+fn retarget_mounted(
+    previous: &SceneModel,
+    next: &SceneModel,
+    mut old: MountedTargets,
+    now: Duration,
+) -> MountedTargets {
+    let before = previous.mounted_motion_targets();
+    let mut result = BTreeMap::new();
+    for (reference, properties) in next.mounted_motion_targets() {
+        let Some(previous) = before.get(&reference) else {
+            continue;
+        };
+        let mut active = old.remove(&reference).unwrap_or_default();
+        let mut tracks = BTreeMap::new();
+        for property in properties {
+            let Some(prior) = previous.iter().find(|prior| prior.name == property.name) else {
+                continue;
+            };
+            let timing = match property.state {
+                Some(state) => prior
+                    .state
+                    .filter(|prior| prior.case != state.case)
+                    .and_then(|prior| state.enter.or(prior.exit)),
+                None => property.animation,
+            };
+            let target = property.target();
+            let previous_track = active.remove(property.name).map(|entry| entry.track);
+            if let Some(track) =
+                Track::retarget(&prior.target(), &target, previous_track, timing, now)
+            {
+                tracks.insert(property.name, MountedTrack { track, target });
+            }
+        }
+        if !tracks.is_empty() {
+            result.insert(reference, tracks);
+        }
+    }
+    result
+}
 
 #[derive(Default)]
 pub struct SceneTransition {
     tracks: Tracks,
+    mounted: MountedTracks,
 }
 
 impl SceneTransition {
@@ -135,6 +222,7 @@ impl SceneTransition {
             path: &mut Vec<usize>,
             old: &mut Tracks,
             new: &mut Tracks,
+            mounted: (&mut MountedTracks, &mut MountedTracks),
             now: Duration,
         ) {
             if previous.kind != next.kind
@@ -146,39 +234,16 @@ impl SceneTransition {
             let mut old_at_path = old.remove(path.as_slice()).unwrap_or_default();
             let mut tracks = BTreeMap::new();
             let mut track = |property, timing: Option<Animation>| {
-                if timing.is_some_and(Animation::is_immediate) {
-                    return;
-                }
                 let (Some(previous_target), Some(next_target)) = (
                     previous.properties.get(property),
                     next.properties.get(property),
                 ) else {
                     return;
                 };
-                let old = old_at_path.remove(property).filter(|track| now < track.end);
-                if previous_target == next_target {
-                    if let Some(old) = old {
-                        tracks.insert(property, old);
-                    }
-                    return;
-                }
-                let Some(timing) = timing else {
-                    return;
-                };
-                let from = old
-                    .and_then(|track| track.sample(previous_target, now))
-                    .unwrap_or_else(|| previous_target.clone());
-                if from != *next_target && interpolate(&from, next_target, 0.0).is_some() {
-                    let begin = now.saturating_add(timing.delay);
-                    tracks.insert(
-                        property,
-                        Track {
-                            from,
-                            begin,
-                            end: begin.saturating_add(timing.duration),
-                            easing: timing.easing,
-                        },
-                    );
+                let old = old_at_path.remove(property);
+                if let Some(track) = Track::retarget(previous_target, next_target, old, timing, now)
+                {
+                    tracks.insert(property, track);
                 }
             };
             for (&property, &timing) in &next.animations {
@@ -199,22 +264,49 @@ impl SceneTransition {
             if !tracks.is_empty() {
                 new.insert(path.clone(), tracks);
             }
+            let (old_mounted, new_mounted) = mounted;
+            if next.kind == ItemKind::SceneView3D
+                && let (Some(Value::SceneObjects(before)), Some(Value::SceneObjects(after))) = (
+                    previous.properties.get("model"),
+                    next.properties.get("model"),
+                )
+            {
+                let tracks = retarget_mounted(
+                    before,
+                    after,
+                    old_mounted.remove(path.as_slice()).unwrap_or_default(),
+                    now,
+                );
+                if !tracks.is_empty() {
+                    new_mounted.insert(path.clone(), tracks);
+                }
+            }
             for (index, child) in next.materialized_children() {
                 let Some(previous) = previous.child_at(index) else {
                     continue;
                 };
                 path.push(index);
-                collect(previous, child, path, old, new, now);
+                collect(
+                    previous,
+                    child,
+                    path,
+                    old,
+                    new,
+                    (old_mounted, new_mounted),
+                    now,
+                );
                 path.pop();
             }
         }
         let mut old = std::mem::take(&mut self.tracks);
+        let mut old_mounted = std::mem::take(&mut self.mounted);
         collect(
             previous,
             next,
             &mut Vec::new(),
             &mut old,
             &mut self.tracks,
+            (&mut old_mounted, &mut self.mounted),
             now,
         );
     }
@@ -225,6 +317,13 @@ impl SceneTransition {
         self.tracks
             .values()
             .flat_map(|tracks| tracks.values())
+            .chain(
+                self.mounted
+                    .values()
+                    .flat_map(|nodes| nodes.values())
+                    .flat_map(|tracks| tracks.values())
+                    .map(|entry| &entry.track),
+            )
             .filter(|track| elapsed < track.end)
             .map(|track| track.begin.max(elapsed))
             .min()
@@ -239,23 +338,66 @@ impl SceneTransition {
             return Cow::Borrowed(target);
         }
         let mut frame = target.clone();
+        let mut spatial_views = BTreeSet::new();
         for (path, tracks) in &self.tracks {
             if tracks.values().all(|track| elapsed >= track.end) {
                 continue;
             }
             let mut node = Some(&mut frame);
-            for &index in path {
-                node = node.and_then(|node| node.child_at_mut(index));
+            let mut viewport = None;
+            for (depth, &index) in path.iter().enumerate() {
+                node = node.and_then(|node| {
+                    if node.kind == ItemKind::SceneView3D {
+                        viewport = node.spatial_frame_projection.as_ref().map(|_| depth);
+                    }
+                    node.child_at_mut(index)
+                });
             }
             let Some(node) = node else {
                 continue;
             };
+            let spatial = node.kind.is_spatial() && viewport.is_some();
+            let mut spatial_changed = false;
             for (&property, track) in tracks {
                 if let Some(value) = node.properties.get_mut(property)
                     && let Some(interpolated) = track.sample(value, elapsed)
                 {
+                    spatial_changed |= spatial && *value != interpolated;
                     *value = interpolated;
                 }
+            }
+            if spatial_changed && let Some(depth) = viewport {
+                spatial_views.insert(&path[..depth]);
+            }
+        }
+        // Descendant views are prepared before a view that can capture them.
+        for path in spatial_views.into_iter().rev() {
+            if let Some(view) = path
+                .iter()
+                .try_fold(&mut frame, |node, &index| node.child_at_mut(index))
+            {
+                view.reproject_spatial_frame();
+            }
+        }
+        // Resolve mounted poses after projecting local parent motion so both
+        // layers of movement contribute to the same layout and pick snapshot.
+        for (path, nodes) in &self.mounted {
+            if nodes
+                .values()
+                .all(|tracks| tracks.values().all(|entry| elapsed >= entry.track.end))
+            {
+                continue;
+            }
+            if let Some(view) = path
+                .iter()
+                .try_fold(&mut frame, |node, &index| node.child_at_mut(index))
+                && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+                && let Some(sampled) = model.sample_mounted_motion(|reference, property| {
+                    let entry = nodes.get(reference)?.get(property)?;
+                    entry.track.sample(&entry.target, elapsed)
+                })
+            {
+                view.apply_mounted_motion_sample(sampled);
             }
         }
         Cow::Owned(frame)
@@ -314,6 +456,19 @@ fn interpolate(from: &Value, to: &Value, amount: f64) -> Option<Value> {
         }
         (Value::Percent(Percent(a)), Value::Percent(Percent(b))) => {
             Value::Percent(Percent(number(*a, *b)?))
+        }
+        (Value::Point3D(a), Value::Point3D(b)) => Value::Point3D(Point3D::new(
+            number(a.x, b.x)?,
+            number(a.y, b.y)?,
+            number(a.z, b.z)?,
+        )),
+        (Value::Vector3D(a), Value::Vector3D(b)) => Value::Vector3D(Vector3D::new(
+            number(a.x, b.x)?,
+            number(a.y, b.y)?,
+            number(a.z, b.z)?,
+        )),
+        (Value::Quaternion3D(a), Value::Quaternion3D(b)) => {
+            Value::Quaternion3D(a.slerp(*b, amount))
         }
         (Value::Color(a) | Value::Brush(Brush::Solid(a)), Value::Color(b)) => {
             Value::Color(mix_color(*a, *b, amount))

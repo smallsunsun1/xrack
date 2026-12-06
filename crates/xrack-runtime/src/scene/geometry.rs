@@ -1,13 +1,17 @@
 use super::custom_item::CustomItemInstances;
 use crate::{
-    Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, Vector3D, ViewportGpuStats,
+    Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, ScenePreloadRequests, VecModel,
+    Vector3D, ViewportGpuStats,
     scene3d::{
-        SceneModel, SceneQueryPanel, SceneTextureContact, SceneTextureSources,
-        camera::SceneViewQuery, effect::PreloadTextures,
+        CharacterBodyObservation, SceneModel, SceneQueryPanel, SceneTextureContact,
+        SceneTextureSources,
+        camera::{CameraViewportMapping, SceneViewQuery},
+        effect::PreloadTextures,
     },
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::BTreeMap,
     fmt,
     rc::{Rc, Weak as RcWeak},
     sync::{
@@ -18,6 +22,10 @@ use std::{
 
 thread_local! {
     static NEXT_SCROLL_TARGET: Cell<u64> = const { Cell::new(0) };
+    static MODEL_BOUNDS_TARGETS: RefCell<BTreeMap<ModelBoundsTarget, RcWeak<Geometry>>> =
+        RefCell::new(BTreeMap::new());
+    static CHARACTER_TARGETS: RefCell<BTreeMap<CharacterStateTarget, RcWeak<Geometry>>> =
+        RefCell::new(BTreeMap::new());
 }
 
 #[doc(hidden)]
@@ -68,7 +76,59 @@ struct SceneViewObservation {
     touch_scope: u64,
     query: Property<SceneViewQuery>,
     raster: Property<Option<[u32; 2]>>,
-    texture_sources: Option<Property<Option<Arc<SceneTextureSources>>>>,
+    texture_sources: Option<Property<Option<Rc<SceneTextureSources>>>>,
+}
+
+#[derive(Default)]
+struct SpatialObservation {
+    pose: Property<crate::scene3d::SpatialPose>,
+    camera: OnceCell<Box<Property<Option<CameraViewportMapping>>>>,
+    reference: Property<Option<(crate::RowKey, Arc<str>)>>,
+    bounds: OnceCell<Box<ModelBoundsObservation>>,
+    world_bounds: OnceCell<Box<Property<crate::Bounds3D>>>,
+}
+
+/// A scene snapshot can identify an observer without holding its UI-thread handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ModelBoundsTarget(u64);
+
+impl ModelBoundsTarget {
+    pub(crate) fn resolve(self) -> Option<GeometryHandle> {
+        MODEL_BOUNDS_TARGETS
+            .with(|targets| targets.borrow().get(&self)?.upgrade().map(GeometryHandle))
+    }
+}
+
+struct ModelBoundsObservation {
+    target: ModelBoundsTarget,
+    bounds: Property<crate::Bounds3D>,
+}
+
+impl Drop for ModelBoundsObservation {
+    fn drop(&mut self) {
+        let _ = MODEL_BOUNDS_TARGETS.try_with(|targets| targets.borrow_mut().remove(&self.target));
+    }
+}
+
+/// The ID can travel with a shared scene model while its observer stays on the UI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CharacterStateTarget(u64);
+
+impl CharacterStateTarget {
+    pub(crate) fn resolve(self) -> Option<GeometryHandle> {
+        CHARACTER_TARGETS.with(|targets| targets.borrow().get(&self)?.upgrade().map(GeometryHandle))
+    }
+}
+
+struct CharacterStateObservation {
+    target: CharacterStateTarget,
+    body: Property<Option<CharacterBodyObservation>>,
+}
+
+impl Drop for CharacterStateObservation {
+    fn drop(&mut self) {
+        let _ = CHARACTER_TARGETS.try_with(|targets| targets.borrow_mut().remove(&self.target));
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +141,7 @@ struct ScenePreloadObservation {
 #[derive(Default)]
 struct PreloadRequest {
     model: Option<Weak<SceneModel>>,
+    meshes: Option<Weak<SceneModel>>,
     textures: Option<Weak<PreloadTextures>>,
 }
 
@@ -115,7 +176,8 @@ struct Geometry {
     custom_item: OnceCell<Box<CustomItemState>>,
     scene_view: Option<Box<SceneViewObservation>>,
     scene_texture_size: OnceCell<Box<[Property<u32>; 2]>>,
-    spatial_pose: OnceCell<Box<Property<crate::scene3d::SpatialPose>>>,
+    spatial_pose: OnceCell<Box<SpatialObservation>>,
+    character_state: OnceCell<Box<CharacterStateObservation>>,
     scene_preload: OnceCell<ScenePreloadObservation>,
     render_stats: OnceCell<Box<Property<RenderStats3D>>>,
     scroll_target_id: OnceCell<u64>,
@@ -205,12 +267,12 @@ impl GeometryHandle {
             .scene_view
             .as_ref()
             .and_then(|view| hit.item_in_view(view.touch_scope));
-        if let Some(item) = item {
+        if let Some((item, source)) = item {
             let kind = item
                 .texture
                 .clone()
                 .map_or(SceneTouchKind::PanelHit, SceneTouchKind::TextureHit);
-            self.enqueue_scene_touch(item.source.to_string(), item.position, id, pressed, kind);
+            self.enqueue_scene_touch(source.to_owned(), item.position, id, pressed, kind);
         } else {
             self.enqueue_scene_touch(
                 String::new(),
@@ -272,22 +334,203 @@ impl GeometryHandle {
         self.0.spatial_pose.get().is_some()
     }
 
+    #[doc(hidden)]
+    pub fn with_character_state(self) -> Self {
+        self.0.character_state.get_or_init(|| {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let target = CharacterStateTarget(NEXT.fetch_add(1, Ordering::Relaxed));
+            CHARACTER_TARGETS.with(|targets| {
+                targets.borrow_mut().insert(target, Rc::downgrade(&self.0));
+            });
+            Box::new(CharacterStateObservation {
+                target,
+                body: Property::default(),
+            })
+        });
+        self
+    }
+
+    pub(crate) fn character_state_target(&self) -> Option<CharacterStateTarget> {
+        Some(self.0.character_state.get()?.target)
+    }
+
+    pub(crate) fn publish_character_body(&self, body: Option<CharacterBodyObservation>) {
+        if let Some(character) = self.0.character_state.get() {
+            character.body.set_if_changed(body);
+        }
+    }
+
+    fn read_character_state<T: Default>(
+        &self,
+        read: impl FnOnce(&CharacterBodyObservation) -> T,
+    ) -> T {
+        self.0
+            .character_state
+            .get()
+            .and_then(|state| state.body.get(Default::default))
+            .as_ref()
+            .map_or_else(T::default, read)
+    }
+
+    #[doc(hidden)]
+    pub fn character_body_handle(&self) -> i64 {
+        self.read_character_state(CharacterBodyObservation::handle)
+    }
+
+    #[doc(hidden)]
+    pub fn character_collisions(&self) -> i64 {
+        self.read_character_state(CharacterBodyObservation::collisions)
+    }
+
+    #[doc(hidden)]
+    pub fn character_grounded(&self) -> bool {
+        self.read_character_state(CharacterBodyObservation::grounded)
+    }
+
+    #[doc(hidden)]
+    pub fn character_support_body(&self) -> i64 {
+        self.read_character_state(CharacterBodyObservation::support)
+    }
+
+    #[doc(hidden)]
+    pub fn with_spatial_bounds(self, local: bool, world: bool) -> Self {
+        let observation = self.0.spatial_pose.get_or_init(Box::default);
+        if local {
+            observation.bounds.get_or_init(|| {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let target = ModelBoundsTarget(NEXT.fetch_add(1, Ordering::Relaxed));
+                MODEL_BOUNDS_TARGETS.with(|targets| {
+                    targets.borrow_mut().insert(target, Rc::downgrade(&self.0));
+                });
+                Box::new(ModelBoundsObservation {
+                    target,
+                    bounds: Property::default(),
+                })
+            });
+        }
+        if world {
+            observation.world_bounds.get_or_init(Box::default);
+        }
+        self
+    }
+
+    pub(crate) fn model_bounds_target(&self) -> Option<ModelBoundsTarget> {
+        Some(self.0.spatial_pose.get()?.bounds.get()?.target)
+    }
+
+    #[doc(hidden)]
+    pub fn spatial_bounds(&self, world: bool) -> crate::Bounds3D {
+        self.0
+            .spatial_pose
+            .get()
+            .and_then(|spatial| {
+                if world {
+                    spatial.world_bounds.get().map(Box::as_ref)
+                } else {
+                    spatial.bounds.get().map(|observation| &observation.bounds)
+                }
+            })
+            .map_or_else(Default::default, |bounds| bounds.get(Default::default))
+    }
+
+    #[doc(hidden)]
+    pub fn publish_model_bounds(&self, value: crate::Bounds3D) {
+        if let Some(bounds) = self
+            .0
+            .spatial_pose
+            .get()
+            .and_then(|spatial| spatial.bounds.get())
+        {
+            bounds.bounds.set_if_changed(value);
+        }
+    }
+
+    pub(crate) fn publish_spatial_world_bounds(&self, scene: Option<&SceneModel>, row: u32) {
+        if let Some(bounds) = self
+            .0
+            .spatial_pose
+            .get()
+            .and_then(|spatial| spatial.world_bounds.get())
+        {
+            bounds.set_if_changed(scene.map_or_else(Default::default, |scene| {
+                scene.subtree_bounds_at(row, Some(-1))
+            }));
+        }
+    }
+
     pub fn spatial_pose(&self) -> crate::scene3d::SpatialPose {
         self.0
             .spatial_pose
             .get()
-            .map_or_else(Default::default, |pose| pose.get(Default::default))
+            .map_or_else(Default::default, |spatial| {
+                spatial.pose.get(Default::default)
+            })
     }
 
     pub(crate) fn publish_spatial_pose(&self, snapshot: crate::scene3d::SpatialPose) {
-        if let Some(pose) = self.0.spatial_pose.get() {
-            pose.set_if_changed(snapshot);
+        if let Some(spatial) = self.0.spatial_pose.get() {
+            spatial.pose.set_if_changed(snapshot);
         }
+    }
+
+    pub(crate) fn publish_spatial_reference(&self, reference: Option<(crate::RowKey, Arc<str>)>) {
+        if let Some(spatial) = self.0.spatial_pose.get() {
+            spatial.reference.set_if_changed(reference);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn spatial_node_reference(&self) -> String {
+        self.0
+            .spatial_pose
+            .get()
+            .and_then(|spatial| spatial.reference.get(Default::default))
+            .map_or_else(String::new, |(key, namespace)| {
+                crate::scene3d::hierarchy::format_node_reference(key, &namespace)
+            })
+    }
+
+    pub(crate) fn publish_spatial_camera(&self, snapshot: Option<CameraViewportMapping>) {
+        if let Some(spatial) = self.0.spatial_pose.get() {
+            spatial
+                .camera
+                .get_or_init(Box::default)
+                .set_if_changed(snapshot);
+        }
+    }
+
+    fn spatial_camera(&self) -> Option<CameraViewportMapping> {
+        self.0
+            .spatial_pose
+            .get()?
+            .camera
+            .get_or_init(Box::default)
+            .get(Default::default)
+    }
+
+    #[doc(hidden)]
+    pub fn map_to_viewport(&self, world: crate::Point3D) -> Option<crate::Point3D> {
+        self.spatial_camera()?.map_to_viewport(world)
+    }
+
+    #[doc(hidden)]
+    pub fn map_from_viewport(&self, point: crate::Point3D) -> Option<crate::Point3D> {
+        self.spatial_camera()?.map_from_viewport(point)
     }
 
     #[doc(hidden)]
     pub fn clear_spatial_pose(&self) {
         self.publish_spatial_pose(Default::default());
+        self.publish_spatial_reference(None);
+        self.publish_spatial_world_bounds(None, 0);
+        if let Some(camera) = self
+            .0
+            .spatial_pose
+            .get()
+            .and_then(|spatial| spatial.camera.get())
+        {
+            camera.set_if_changed(None);
+        }
     }
 
     pub fn with_render_stats(self) -> Self {
@@ -372,12 +615,13 @@ impl GeometryHandle {
         observation.ready.get(|| false)
     }
 
-    pub fn publish_preload_request(
-        &self,
-        model: Option<&Arc<SceneModel>>,
-        textures: Option<&Arc<PreloadTextures>>,
-    ) {
-        let observation = if model.is_some() || textures.is_some() {
+    pub fn publish_preload_request(&self, requests: ScenePreloadRequests<'_>) {
+        let ScenePreloadRequests {
+            model,
+            meshes,
+            textures,
+        } = requests;
+        let observation = if model.is_some() || meshes.is_some() || textures.is_some() {
             self.0.scene_preload.get_or_init(Default::default)
         } else if let Some(observation) = self.0.scene_preload.get() {
             observation
@@ -386,6 +630,8 @@ impl GeometryHandle {
         };
         let mut requested = observation.requested.borrow_mut();
         let same_model = requested.model.as_ref().map(Weak::as_ptr) == model.map(Arc::as_ptr);
+        let meshes = meshes.map(|meshes| &meshes.model);
+        let same_meshes = requested.meshes.as_ref().map(Weak::as_ptr) == meshes.map(Arc::as_ptr);
         let same_textures = match (&requested.textures, textures) {
             (Some(old), Some(new)) => {
                 old.as_ptr() == Arc::as_ptr(new) || old.upgrade().is_some_and(|old| old == *new)
@@ -393,28 +639,24 @@ impl GeometryHandle {
             (None, None) => true,
             _ => false,
         };
-        if !same_model || !same_textures {
+        if !same_model || !same_meshes || !same_textures {
             *requested = PreloadRequest {
                 model: model.map(Arc::downgrade),
+                meshes: meshes.map(Arc::downgrade),
                 textures: textures.map(Arc::downgrade),
             };
             observation.ready.set_if_changed(false);
         }
     }
 
-    pub fn publish_preload_ready(
-        &self,
-        model: Option<&Arc<SceneModel>>,
-        textures: Option<&Arc<PreloadTextures>>,
-        ready: bool,
-    ) -> bool {
-        self.publish_preload_request(model, textures);
+    pub fn publish_preload_ready(&self, requests: ScenePreloadRequests<'_>, ready: bool) -> bool {
+        self.publish_preload_request(requests);
         let Some(observation) = self.0.scene_preload.get() else {
             return false;
         };
         // Equivalent descriptors can be rebuilt by different views. Observe the
         // shared request held by the renderer across geometry publications.
-        observation.requested.borrow_mut().textures = textures.map(Arc::downgrade);
+        observation.requested.borrow_mut().textures = requests.textures.map(Arc::downgrade);
         if observation.ready.cached_value().unwrap_or(false) == ready {
             return false;
         }
@@ -426,7 +668,7 @@ impl GeometryHandle {
         &self,
         node: &crate::Node,
         viewport: [f64; 2],
-        texture_sources: impl FnOnce() -> Option<Arc<SceneTextureSources>>,
+        texture_sources: impl FnOnce() -> Option<Rc<SceneTextureSources>>,
         spatial_panels: impl FnOnce() -> Vec<SceneQueryPanel>,
     ) {
         if let Some(view) = &self.0.scene_view {
@@ -468,22 +710,60 @@ impl GeometryHandle {
         })
     }
 
+    pub fn scene_hit(&self, point: Point2D) -> Hit3D {
+        self.query_scene_hit(|view, sources, scope| view.hit_scene(point, sources, scope))
+    }
+
+    pub fn scene_ray_hit(&self, origin: Point3D, direction: Vector3D, max: f64) -> Hit3D {
+        self.query_scene_hit(|view, sources, scope| {
+            view.ray_hit_scene(origin, direction, max, sources, scope)
+        })
+    }
+
+    pub fn scene_hit_all(&self, point: Point2D) -> VecModel<Hit3D> {
+        self.query_scene_hit(|view, sources, scope| view.hit_scene_all(point, sources, scope))
+    }
+
+    pub fn scene_ray_hit_all(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max: f64,
+    ) -> VecModel<Hit3D> {
+        self.query_scene_hit(|view, sources, scope| {
+            view.ray_hit_scene_all(origin, direction, max, sources, scope)
+        })
+    }
+
     fn query_item(
         &self,
         query: impl FnOnce(SceneViewQuery, Option<&SceneTextureSources>, u64) -> Hit3D,
     ) -> Hit3D {
-        self.0
-            .scene_view
+        self.query_scene_hit(|view, sources, scope| {
+            if sources.is_none() && !view.has_controller_panels() {
+                Hit3D::default()
+            } else {
+                query(view, sources, scope)
+            }
+        })
+    }
+
+    fn query_scene_hit<T: Default>(
+        &self,
+        query: impl FnOnce(SceneViewQuery, Option<&SceneTextureSources>, u64) -> T,
+    ) -> T {
+        let Some(observation) = self.0.scene_view.as_ref() else {
+            return T::default();
+        };
+        let sources = observation
+            .texture_sources
             .as_ref()
-            .and_then(|view| {
-                let sources = view.texture_sources.as_ref()?.get(|| None);
-                let scene = self.scene_view();
-                if sources.is_none() && !scene.has_controller_panels() {
-                    return None;
-                }
-                Some(query(scene, sources.as_deref(), view.touch_scope))
-            })
-            .unwrap_or_default()
+            .and_then(|sources| sources.get(|| None));
+        query(
+            self.scene_view(),
+            sources.as_deref(),
+            observation.touch_scope,
+        )
     }
 
     pub fn identity(&self) -> usize {
@@ -652,7 +932,7 @@ impl GeometryHandle {
                 sources.set_if_changed(None);
             }
         }
-        self.publish_preload_request(None, None);
+        self.publish_preload_request(ScenePreloadRequests::default());
         self.publish_baseline(0.0);
         self.publish_scene_texture_size([0; 2]);
         if let Some(view) = &self.0.scene_view {

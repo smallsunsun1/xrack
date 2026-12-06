@@ -1287,7 +1287,9 @@ fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
 
 把同一模型切给 `model` 后，首次绘制和后续切级都能复用已准备的缓冲与贴图。视口画面和拾取仍来自 `model`，因此可以在过渡页和加载页先准备下一幕。资源按模型引用的生命周期回收，绑定更换后会取消原列表尚未完成的工作。命名捕获和实时 2D 纹理在绘制时接入。 [预加载示例](../examples/puzzle3d/resource_preload.xr)
 
-`Window.preload-model` 和 `ApplicationWindow.preload-model` 可以在窗口当前没有可见 3D 视口时准备下一幕。窗口和 `SceneView3D` 的只读 `preload-ready: bool` 在当前请求的静态网格、LOD 和贴图都已安排上传后为真，可以绑定到切换按钮或加载提示。更换请求会重置状态。新的视口使用同一个场景快照时会复用当前窗口的 GPU 缓存。
+`Window.preload-model` 和 `ApplicationWindow.preload-model` 可以在窗口当前没有可见 3D 视口时准备下一幕。窗口和 `SceneView3D` 的只读 `preload-ready: bool` 在当前请求的静态网格、LOD 和贴图都已安排上传后为真。可在切换按钮的回调中读取它，也可以用固定尺寸的文字显示进度。更换请求会重置状态。新的视口使用同一个场景快照时会复用当前窗口的 GPU 缓存。
+
+`preload-meshes: [string]` 可以直接绑定网格源列表，接收 `@mesh-url(...)` 产生的键和 `"primitive:sphere"` 等内建图元。它适用于 `Window`、`ApplicationWindow` 和 `SceneView3D`，可与 `preload-model`、`preload-textures` 同时使用。渲染器按帧准备源网格、默认材质贴图和导入时生成的 LOD。最多处理前 4096 个列表项，重复键只处理一次，空字符串跳过。列表超长或包含无法解析的非空键时，`preload-ready` 保持为假。要预加载自定义几何或带材质覆盖的场景，请绑定 `preload-model`。在 VS Code 选择 `DirectMeshPreloadDemo`，可在视口创建之前等待网格就绪，再点击 **Show scene**。 [网格源预加载示例](../examples/puzzle3d/resource_preload.xr)
 
 `preload-textures` 允许 `Window`、`ApplicationWindow` 和 `SceneView3D` 在无可见模型时准备静态纹理。记录列表可用 `texture: string` 指定 `@texture-url(...)` 文件资源（包括立方体贴图），或用 `data: texturedata2d`、`data: texturedata3d` 指定生成的数据。同一列表混合 2D 和体积纹理时，用 `data: texturedata2d` 和 `volume-data: texturedata3d` 两个字段，每行只填使用的来源。可用 `enabled: bool` 禁用该行。
 
@@ -1510,10 +1512,16 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 
 #### 声明式 3D 节点与 Item2D
 
+空间属性可以使用 `animate position, orientation, scale { duration: 300ms; }`，也可以在 `states` 的 `in`、`out` 或 `in-out` 中声明过渡。点和向量按分量插值，四元数沿最短旋转弧进行球面插值。中途改变目标时，从当帧已采样的姿态接续。视口绘制、世界位姿和射线拾取都读取该帧更新后的 3D 几何。 [空间过渡示例](../examples/puzzle3d/spatial_transitions.xr)
+
+`Camera3D` 可以对 `field-of-view`、`near-clip`、`far-clip`、正交宽高、视锥的四条边以及 `camera-clip-normal` 使用同一套过渡。运行时先按声明单位插值，再构造当帧镜头。主视口与具名相机查询的投影、裁剪和拾取使用相同的镜头。直接声明、`Loader3D` 装载和 `Repeater3D` 实例中的参数化镜头都能过渡。自定义镜头由绑定的 `camera-projection` 矩阵驱动。在 VS Code 打开示例并选中 `AnimatedCameraLenses`，点击 **Change lens** 查看三种镜头的变化。 [相机示例](../examples/puzzle3d/spatial_camera_lenses.xr)
+
 可以在 `SceneView3D` 内嵌套 `Node3D`、`Model3D`、`Camera3D`、`Light3D`、`ReflectionProbe3D` 和 `Item2D`。子节点使用父节点的局部坐标系。公共变换是 `position: point3d`、`orientation: quaternion3d`、`scale: vector3d` 和 `pivot: point3d`，默认使用原点和单位变换。给节点声明 ID 后可用它选相机或识别拾取结果。嵌套节点使用父子路径，例如 `rig/eye`。视口已有的 `model` 仍可提供额外的记录或场景对象。
 
 - `Node3D` 提供分组和局部变换。父节点不可见时，整个分支隐藏。
+- 空间节点的 `opacity: float` 默认为 1，按父子层级相乘。它应用于模型和 `Item2D`，也跨过通过 `scene-model` 挂载的 `Loader3D` 和 `Repeater3D` 分支。可用 `animate opacity` 或状态过渡让整组内容淡入淡出。有效透明度为 0 时，模型和面板退出绘制与拾取，子场景保留原实例。 [挂载透明度示例](../examples/puzzle3d/spatial_transitions.xr)
 - 通过声明式节点或空间组件实例的 ID 直接读取 `world-position: point3d`、`world-orientation: quaternion3d`、`world-scale: vector3d`，例如 `target.world-position`。这些属性来自所属视口准备好的场景，使用同一份层级变换、枢轴和物理位姿。视口完成准备后 `world-pose-ready: bool` 为真。 [节点世界位姿示例](../examples/puzzle3d/node_world_pose.xr)
+- `Model3D.bounds` 返回初始网格在模型局部坐标系中的 `bounds3d`。网格就绪后，模型、父节点或视口隐藏时仍可读取局部包围盒。加载器和重复器隐藏时也会发布各自组件的局部包围盒。空间节点的 `world-bounds` 返回当前姿态下整条可绘制分支的世界坐标包围盒，包含已挂载的子场景和实例，以相机选择 LOD 之前的几何为准。网格未就绪时局部盒的 `valid` 为假，分支没有可绘制几何时世界盒为空。在 VS Code 中可选择 `SpatialBoundsDemo` 查看两种坐标系下的结果。 [包围盒示例](../examples/puzzle3d/spatial_transitions.xr)
 - `Node3D.scene-model` 和 `Model3D.scene-model` 接收 `scenemodel3d`。可以在节点上直接绑定 `Loader3D.scene-model` 或 `Repeater3D.scene-model`。挂载内容继承节点的局部坐标、动画挂点和已解析的物理位姿，随父节点的可见状态装卸。模型自己的几何和已有子节点可同时绘制。重复绑定同一场景时各节点有独立的挂接身份。挂接几何继承父分支的 LOD 显隐和渐变，拾取和附属灯光等非渐变对象按主导分支选择。预览树按当前视口的相机标记活动分支。 [声明式挂接示例](../examples/puzzle3d/node_scene_attachment.xr)
 - `Model3D` 用 `mesh: string` 绑定图元或 `@mesh-url`，也可绑定 `mesh-asset: meshasset3d`。支持 `color`、`pickable`、`casts-shadow` 和 `receives-shadow`。
 - `Model3D.material` 接收现有 PBR 材质记录，`material-slots` 可按网格材质槽覆盖，例如 `default-slot` 或带 `slot: string` 的材质记录。
@@ -1561,7 +1569,9 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 
 `Model3D` 的直属 `Node3D`、`Model3D`、`Item2D`、`Camera3D`、`Light3D`、`ReflectionProbe3D`、`FogVolume3D` 和 `ParticleSystem3D` 可以设置 `parent-node: string`。用 glTF 节点唯一名称、路径或 `"#源索引"` 指定挂点。子节点的变换在挂点坐标系中计算，随基础片段、交叉混合、动画层和姿态覆盖更新。绘制、投影与拾取使用同一份更新后的变换。默认空字符串使用模型自身的坐标系。非空选择器无法解析时，挂载分支暂停显示和命中。VS Code 可补全父模型引用的资产节点。 [声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr)
 
-`look-at: string` 可让上述视觉节点的局部 −Z 指向同一声明式视口里的目标枢轴，例如 `look-at: "rig/beacon"`。相机、聚光灯和附属子节点跟随约束后的姿态。可选的 `look-at-up: vector3d` 指定世界向上方向，省略时使用原姿态的 +Y。目标可以挂在 glTF 动画节点上。目标为空、隐藏、缺失、重名、重合或形成朝向依赖环时，相关约束保留节点声明的姿态。VS Code 支持补全场景路径和跳转到具名节点。 [声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr)
+`look-at: string` 可让上述视觉节点的局部 −Z 指向同一声明式视口里的目标枢轴，例如 `look-at: "rig/beacon"`。目标也可以挂在 glTF 动画节点上。用 `look-at-point: point3d` 可直接绑定目标坐标，例如 `look-at-point <- root.subject;`。具名目标为空、隐藏、缺失、重名、重合或形成朝向依赖环时，使用绑定的坐标。坐标也缺失、无效或与当前枢轴重合时，沿用声明的姿态。
+
+相机、聚光灯和附属子节点使用约束后的姿态。可选的 `look-at-up: vector3d` 指定场景向上方向，省略时使用原姿态的 +Y。坐标和向上方向以声明它们的场景为基准。`Loader3D` 装载时，求出的朝向会随场景一起摆放。VS Code 支持补全属性和场景路径，也能跳转到具名节点。 [声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr)
 
 `Item2D` 的内容由 XRack 的 wgpu 渲染器绘制到纹理，再作为空间平面参与 3D 场景合成。平面使用场景深度进行遮挡，透明部分参与视口的透明合成。主视口和 VS Code 预览使用同一条绘制路径。
 
@@ -1597,9 +1607,25 @@ ball := RigidBody3D {
 
 使用 `Physics3D.advance` 推进模拟。可以用 `Physics3D.body-by-id(world, "ball")` 或 `Physics3D.joint-by-id` 查询已装载的句柄。同一个世界里只有一个声明与该 ID 匹配时可通过名称取得它，已有记录声明的同名句柄优先。定义未变时，重复绘制保留句柄和模拟状态。条件分支卸载刚体时会移除关联关节，移除整个视口会清理它声明的物理对象。因此可以同时用同一个世界运行记录声明和视口声明。 [声明式物理示例](../examples/puzzle3d/spatial_physics.xr)
 
+##### 接触材质、碰撞过滤与模拟开关
+
+`RigidBody3D` 和 `CharacterController3D` 可把同一个记录绑定到 `physics-material`。记录可包含 `static-friction`、`dynamic-friction` 和 `restitution`，类型均为 `float`。摩擦须非负，弹性范围为 0 到 1。刚体省略的字段沿用其旧 `friction` 或 `restitution` 设置，默认分别为 0.5 和 0。角色使用相同的默认值。材质改动会在帧准备时应用到现有碰撞体，并唤醒接触中的物体。
+
+`RigidBody3D`、`CharacterController3D` 和 `Trigger3D` 共享 `filter-group: int` 与 `filter-ignore-groups: int`。组索引范围为 0 到 31，忽略值是 32 位非负掩码。绑定其中之一时，另一项未指定则取 0。两个字段都省略时，可以用 `Physics3D.set-collision-filter` 配置分组。过滤变化在下一次步进生成接触和感应事件。
+
+这些物理体均可绑定 `simulation-enabled: bool`。设为 `false` 后，当前帧的物理查询便会排除该物体，随后的模拟会暂停它的运动和接触。重新启用时沿用原有句柄、位姿、速度和关节。暂停期间仍可修改质量和材质。可见性的控制沿用 `visible`。在 VS Code 选择 `PhysicsBodySettingsDemo`，点击 **Step**、**Ignore group** 或 **Pause bodies**，观察感应报告。 [接触配置示例](../examples/puzzle3d/spatial_physics.xr)
+
+##### 动态刚体的重力、阻尼与轴锁
+
+`RigidBody3D.gravity-enabled: bool` 可关闭重力。启用时 `gravity-scale: float` 缩放世界重力，默认 1，可用负值反转方向。`linear-damping` 和 `angular-damping` 接收非负 `float`。`linear-axis-lock` 和 `angular-axis-lock` 使用 `int` 掩码，世界 X、Y、Z 轴分别为 1、2、4，组合时相加，0 表示释放各轴。未绑定的设置保留物理世界已有的值。
+
+这些属性在帧准备时应用于动态刚体，保留已有位置、碰撞形状、句柄和关节。新锁定轴上的速度会清零，其余速度分量继续参与模拟。当前 Rapier 会在旋转轴锁定期间停用陀螺校正，以免求解器在锁定轴上重新产生速度。非有限倍率、负阻尼和超出 0–7 的轴掩码无法同步。在 VS Code 选择 `RigidBodyDynamicsDemo`，依次点击 **Kick** 和 **Step**，然后开启重力或锁定 X 轴，再次步进即可对比。 [刚体动力学示例](../examples/puzzle3d/spatial_physics.xr)
+
 ##### 运动学目标与角色控制器
 
-`RigidBody3D` 的 `body-kind` 为 `"kinematic"` 时，可用 `target-position: point3d` 和 `target-orientation: quaternion3d` 分别指定平移和旋转目标。如果只指定一个目标，另一项沿用声明的初始位姿。宿主在接受新的场景帧时提交目标，物理世界在下一次步进时移动同一个刚体。句柄、碰撞形状和关节会保留。通过 `Loader3D` 装载时，目标使用子场景坐标。
+`RigidBody3D` 的 `body-kind` 为 `"kinematic"` 时，可用 `target-position: point3d`、`target-orientation: quaternion3d` 和 `target-pivot: vector3d` 配置运动目标。省略的平移或旋转沿用声明的初始位姿，枢轴默认为零。枢轴是相对刚体原点的局部偏移。目标旋转为 R 时，步进把刚体原点移动到 `target-position + target-pivot - R * target-pivot`。通过 `Loader3D` 装载时，目标和枢轴一起进入装载后的坐标系。
+
+动态 `RigidBody3D` 可绑定 `is-kinematic: bool`。设为 `true` 会接管同一个刚体，用相同的目标属性驱动它。场景同步提交目标，下一次物理步进采用最新目标。设为 `false` 会释放刚体，保留最后一次步进的线速度和角速度。切换保留句柄、碰撞形状和关节。可通过 `Physics3D.is-kinematic` 读出实际模式。在 VS Code 查看 `KinematicPivotDemo`，用 **Take control**、**Turn target** 和 **Step** 试转动，再用 **Release arm** 交回模拟。 [装载与枢轴示例](../examples/puzzle3d/loader_physics.xr)
 
 `CharacterController3D` 直接放在 `SceneView3D` 下，用 `position` 设置初始中心，用 `radius: float` 和 `segment-height: float` 定义直立胶囊体。默认半径是 0.3，两半球中心的距离是 0.8。子 `Model3D` 跟随控制器的模拟位姿。
 
@@ -1618,9 +1644,13 @@ rider := CharacterController3D {
 }
 ```
 
-`movement: vector3d` 是局部坐标下的期望速度，单位为世界单位每秒。可用 `gravity: vector3d` 覆盖世界重力，`mid-air-control: bool` 控制空中转向。可选的 `step-height`、`snap-distance`、`max-slope` 和 `push-mass` 调整台阶、贴地、坡度和推动动态刚体的行为。开启 `report-hits` 后可用 `Physics3D.character-hits` 读取碰撞报告。
+`movement: vector3d` 是局部坐标下的期望速度，单位为世界单位每秒。可用 `gravity: vector3d` 覆盖世界重力，`mid-air-control: bool` 控制空中转向。可选的 `step-height`、`snap-distance`、`max-slope` 和 `push-mass` 调整台阶、贴地、坡度和推动动态刚体的行为。
 
-用 `Physics3D.body-by-id` 读取已装载角色的句柄，接地查询和跳跃沿用 `Physics3D.character-grounded` 与 `Physics3D.jump-character`。移动中的运动学平台可带动其上的角色。含角色的子场景支持平移和绕竖直 Y 轴旋转。修改控制绑定后，下一次接受场景帧会应用新输入。 [角色与移动平台示例](../examples/puzzle3d/character_controller.xr)
+可直接绑定 `rider.grounded`、`rider.collisions` 和 `rider.support-body`。碰撞位掩码的 `1`、`2`、`4` 分别表示侧面、上方和地面。`support-body` 为 `0` 时没有支撑物体。用只读的 `rider.body-handle` 可以将准确的角色实例传给 `Physics3D.jump-character` 或 `Physics3D.teleport-character`。场景接纳前和卸载后的读数是 `0` 或 `false`。同一角色声明对应多个物理放置时，直接读取也返回这些默认值。
+
+设 `report-hits: true` 后，接受场景帧时按扫描顺序投递 `shape-hit(body, position, impulse, normal)`。`body` 是被碰到的物体句柄，后三项是世界坐标下的 `point3d`、`vector3d` 和 `vector3d`。同一个子步可以报告多个命中。刚体接触仍由 `body-contact` 报告。需要一次读出整批角色命中时，可以用 `Physics3D.character-hits`。
+
+移动中的运动学平台可带动其上的角色。含角色的子场景支持平移和绕竖直 Y 轴旋转。修改控制绑定后，下一次接受场景帧会应用新输入。 [角色与移动平台示例](../examples/puzzle3d/character_controller.xr)
 
 #### 声明式 MeshLoader3D
 
@@ -1639,6 +1669,12 @@ importer := MeshLoader3D {
 `status` 的值为 `"empty"`、`"loading"`、`"ready"` 或 `"error"`，失败时可读 `error`。切换路径、修改导入选项或增加 `revision` 会发起新请求。等待时 `asset` 为空，可以显示模型行的占位网格。清空路径和关闭 `active` 都会释放当前资产。已被替换的请求不会修改当前结果。布局热重载时，相同声明 ID、路径、选项和 revision 可继续使用已经完成的资产。
 
 本地导入在后台执行，原生窗口在结果返回时更新。VS Code 支持为 `source` 字面量补全和跳转资源文件。可直接预览示例，或用 `bazel run //examples/puzzle3d:play_declarative_mesh` 打开原生窗口。 [声明式导入示例](../examples/puzzle3d/declarative_mesh.xr)
+
+`MeshLoader3D.scene-model` 是可直接绘制或挂载的 `scenemodel3d`。把它绑定到 `SceneView3D.model`，或绑定到任意多个 `Node3D.scene-model`，即可使用各自的变换挂载同一份资产。源场景的根模型 ID 为 `asset`，导入的材质、内部节点、相机和灯光随场景挂载。资源加载完成后发布场景，清除、等待或失败时输出空场景。
+
+加载器可直接绑定 `position`、`orientation`、`scale`、`pivot`、`opacity` 和 `visible`。这些属性控制输出场景的摆放、显示和拾取，并保留已完成的导入及根节点引用。`bounds` 返回资产的局部包围盒，`world-bounds` 返回 `scene-model` 中应用加载器摆放后、挂到父节点前的包围盒，包含实例表中的实例。在 VS Code 选择 `RuntimeAssetPlacementDemo` 可以验证运行时网格和导入相机随加载器移动。 [资产摆放示例](../examples/puzzle3d/model3d_asset_controls.xr)
+
+可以在加载器上绑定 `instance-table: instancetable3d`。修改实例布局时复用已加载的文件和网格，并保留该次导入的场景根节点引用。加载成功的空表绘制零个实例。可用 `Scene3D.bounds(loader.scene-model)` 读取应用实例放置后的包围盒。运行 `bazel run //examples/puzzle3d:play_declarative_mesh -- --mount`，可对照两个独立挂载、实例绘制和清除。 [运行时资产挂载示例](../examples/puzzle3d/declarative_mesh.xr)
 
 #### 查询材质和动画目录
 
@@ -2026,6 +2062,10 @@ ruler := SceneMeasure3D {
 
 `view.pick(point)` 返回最近命中的对象 ID。 `view.hit(point)` 返回 `hit3d`，其中包含世界位置和行号。 `view.hit-all(point)` 返回按距离排序的命中列表。另有 `hit-row(point, row)`、`hit-subset(point, rows)`、`hit-instance(point, row, mesh-node, instance)`，以及返回行索引的 `pick-in-rect(start, end)`。拾取使用视口当前的图层掩码、裁剪面和 LOD。点和矩形的坐标相对于视口左上角。
 
+对需要跨帧保留的目标，用 `view.hit-node(point, reference)` 或 `view.hit-node-subset(point, references)` 直接按稳定节点引用选取候选。候选被其他模型挡住时仍可命中，结果按距离从近到远排列。对声明式节点可直接读只读属性 `target.node-reference`。对记录模型可保存 `view.pick-node(point)` 的结果，或用 `Scene3D.node-reference(view.prepared-model(), row)` 取得指定行的引用。视口完成准备后才会发布声明式引用，节点隐藏或卸载后读取空字符串。
+
+`view.ray-hit-node(origin, direction, max-distance, reference)` 和 `view.ray-hit-node-subset(origin, direction, max-distance, references)` 用同一组引用限制世界射线。`view.closest-point-node(origin, radius, reference)` 查询指定节点表面的最近点。候选列表会忽略失效和重复的引用。记录重排后，原引用仍指向原模型，返回的 `row-index` 是当前行号。 [稳定节点拾取示例](../examples/puzzle3d/scene_selection.xr)
+
 当视口启用 `texture-input: true` 时，`view.hit-item(point: point2d) -> hit3d` 可查询该像素命中的交互贴图或已开启 `controller-input` 的 `Item2D`。结果的 `item-source: string` 是 `texture-source` 名称或面板的稳定来源标识，`item-position: point2d` 是相对源面板左上角的逻辑像素。贴图坐标计入 `base-item.uv-set` 及其 UV 旋转、翻转和平铺。遮挡、视口裁剪、禁用和重名来源遵循同一套输入规则。无可用来源时 `valid` 为 false。普通 `hit` 等几何查询的两个输入字段分别为空字符串和零坐标。 [交互贴图示例](../examples/puzzle3d/item_texture.xr)
 
 从游戏角色、工具或其他任意世界坐标发起查询时，可以调用以下方法。它们使用该视口布局完成后的模型姿态、图层掩码、LOD 和实例可见距离，结果中的行号仍指向主场景记录。射线起点、方向、距离和半径均在世界空间，视口像素裁剪和相机近远裁剪面不限制这组查询。
@@ -2041,6 +2081,14 @@ ruler := SceneMeasure3D {
 | `view.closest-point(origin, radius)`、`view.closest-point-row(origin, radius, row)` | 在半径内找剖切后最近的可拾取三角面。切边上的结果按原三角面插值法线和 UV，距离以世界单位计。 |
 
 世界射线拾取贴图时，离射线起点最近的表面决定能否命中面板。它会处理遮挡、UV 变换、重名或隐藏的面板，视口裁剪矩形和相机近远剪裁面只限制屏幕坐标查询。运行 `bazel run //examples/puzzle3d:play_item_texture -- --ray`，可切换射线目标、遮挡和裁剪。 [射线面板示例](../examples/puzzle3d/item_texture.xr)
+
+同一次查询需要处理模型和嵌入式 2D 控件时，可用 `view.hit-scene(point)` 或 `view.ray-hit-scene(origin, direction, max-distance)`。二者按输入镜头的图层和裁剪设置选择最近的可拾取表面，屏幕查询也沿用输入视口的像素裁剪。结果的只读 `hit-kind` 为 `"geometry"`、`"item"` 或 `"miss"`。同一个模型表面装有可交互贴图时，开启 `texture-input` 会返回 `"item"`，可直接把命中结果交给 `set-hit-touchpoint`。关闭 `texture-input` 后，同一模型表面返回 `"geometry"`。 [统一拾取示例](../examples/puzzle3d/viewport_ui_depth.xr)
+
+可见且允许拾取的 `Item2D` 即使关闭 `controller-input` 或视口的 `texture-input`，也会返回 `"item"`，其中 `object-id` 指向面板，`item-position` 给出面板局部像素。`item-input: bool` 表示结果携带可用于程序触点的目标。纯展示面板命中的 `item-input` 为 `false`，`item-source` 为空字符串。需要查询可操作面板时，仍可用 `hit-item` 或 `ray-hit-item`。 [展示面板拾取示例](../examples/puzzle3d/viewport_ui_depth.xr)
+
+对于挂载面板和交互贴图，`item-child-id`、`item-child-kind`、`item-child-position` 给出命中点下最上层可见分支中的子项 ID、控件类型和子项局部像素。查询沿用绘制顺序、2D 变换及祖先裁剪，包括圆角裁剪。匿名子项的 ID 为空，仍可读取类型和位置。没有子项命中时类型为空，子项位置为零。`item-position` 继续使用源面板的局部坐标，可用于程序触点。示例中的 **Move label** 可以切换居中标签、圆角裁剪与层叠顺序。 [子项拾取示例](../examples/puzzle3d/viewport_ui_depth.xr)
+
+`view.hit-scene-all(point)` 和 `view.ray-hit-scene-all(origin, direction, max-distance)` 返回从近到远排列的 `[hit3d]`。列表包含被挡住的可拾取模型和 2D 表面，可用于在同一射线下逐层选取。普通模型每行保留一次命中，GPU 实例按实例地址分别计入。交互贴图所在的表面只占一个条目。缺少可用的纹理来源时，该表面仍作为几何参与拾取。没有命中时返回空列表。选中 `item-input` 为 `true` 的条目后，可用 `set-hit-touchpoint` 把触点明确发送给该表面。 [多层拾取示例](../examples/puzzle3d/viewport_ui_depth.xr)
 
 在回调中可调用 `view.set-touchpoint(source: string, position: point2d, id: int, pressed: bool)`，把程序触点送到交互贴图或启用控制器输入的 `Item2D` 内的 `TouchArea`、按钮、`CheckBox`、`RadioButton`、`Switch`、`Slider`、`RangeSlider` 或 `Dial`。坐标是源面板左上角为原点的逻辑像素，`ray-hit-item` 返回的 `item-source` 和 `item-position` 可直接传入。每个视口按调用方的 `id` 跟踪触点。同一 ID 首次按下发出 Down，按住更新发出 Move，抬起发出 Up。换到另一面板时先向旧面板发出 Up，再向新面板发出 Down。抬起时可传空源结束旧触点。视口关闭贴图输入、面板隐藏或目标失效时取消触点。开启 `TouchArea.multi-touch` 可以同时跟踪多个 ID，事件中的运行时触点 ID 属于独立命名空间。运行 `bazel run //examples/puzzle3d:play_item_texture -- --touch` 体验面板触点和射线触点。
 
@@ -2059,6 +2107,8 @@ ruler := SceneMeasure3D {
 使用 `SceneView3D.oit-method: string` 显式选择透明合成方式。`"sorted"` 按子网格排序，`"weighted"` 使用加权合成，`"linked-list"` 记录每个像素中通过深度测试的透明片元，按深度排序后做 source-over 合成。省略此属性时沿用 `order-independent-transparency` 的设置。可在相交网格、精灵和模型粒子混合时切换比较。
 
 链表缓冲的额外显存预算上限为 64 MiB。设置 `scissor-rect` 后，链表头和每帧清零范围按裁剪区的实际像素面积分配。平移同尺寸的裁剪框会复用缓冲。片元节点继续使用视口预算，密集裁剪区可使用剩余容量。4× MSAA 为每个样本保存独立链表，透明片元先与该样本的不透明颜色合成，随后解析为像素。单个样本超过 32 个片元时，该样本使用加权结果。整帧耗尽节点预算时，整帧使用加权结果。设备无法满足存储、只读深度或逐样本着色要求时，也会使用加权路径。需要严格排序的材质和特殊混合模式继续使用各自的排序与混合规则。 [相交透明面示例](../examples/puzzle3d/transparency.xr)
+
+在同一个框内选择模型和挂载面板时，可使用 `view.pick-scene-nodes-in-rect(start, end)`。它按当前输入视图的近远裁剪面、图层、剖切和视口裁剪计算相交结果，包含被挡住的节点。`view.pick-visible-scene-nodes-in-rect(start, end)` 用有上限的像素采样选择前方表面。两者按场景行顺序返回去重的稳定节点引用 `[string]`，框选坐标使用视口局部逻辑像素，可从任意方向拖动。`Item2D` 按面板外形参与框选，是否开启控制器输入由应用单独设置。 [多层拾取与框选示例](../examples/puzzle3d/viewport_ui_depth.xr)
 
 #### 视口裁剪矩形
 
@@ -2567,7 +2617,7 @@ Rust 宿主可以用 `xrack::renderer::register_scene_texture("app/feed", provid
 
 交互贴图会按源模型行和装载实例跟踪表面。用 `Model.move` 重排实例表，或在合成场景前插入其他场景行时，按压可继续跟随原表面。删除实例再往同一位置插入记录会产生新的表面身份，旧按压随之取消。`hit-item` 仍返回当前快照中的行号和实例索引。
 
-控制器可用 `view.set-hit-touchpoint(hit: hit3d, id: int, pressed: bool)` 直接传入同一视口的 `hit-item` 或 `ray-hit-item` 结果。触点会跟踪准确的面片实例和贴图平铺单元，也支持开启 `controller-input` 的 `Item2D`。松手时命中其他表面或失去命中会取消原触点；按住时切到另一个有效表面会开启新触点。持续采样时传入新命中可让局部坐标随射线更新。 [实例化贴图触点示例](../examples/puzzle3d/viewport_ui_depth.xr)
+控制器可用 `view.set-hit-touchpoint(hit: hit3d, id: int, pressed: bool)` 传入同一视口中 `item-input` 为 `true` 的命中，包括多命中查询返回的条目。触点会跟踪准确的面片实例和贴图平铺单元，也支持开启 `controller-input` 的 `Item2D`。松手时命中其他表面、失去命中或命中没有输入目标的面板都会取消原触点。按住时切到另一个有效表面会开启新触点。持续采样时传入新命中可让局部坐标随射线更新。 [实例化贴图触点示例](../examples/puzzle3d/viewport_ui_depth.xr)
 
 事件坐标沿用实时贴图的 UV 变换和寻址。重复或镜像平铺的每个副本都可以交互。一次按压会绑定到开始时的副本，拖到另一份时取消原手势。
 
@@ -2754,7 +2804,7 @@ map := SceneMinimap3D {
 
 相机可用 `camera-look-at: string` 跟随同一模型内的可见节点。目标 ID 为空、缺失或隐藏时，使用可选的 `camera-look-at-point: point3d` 作为世界坐标目标。目标缺失、无效或与相机重合时沿用声明的旋转。`camera-up: vector3d` 指定世界向上方向，可以控制俯视地图和镜头滚转。省略时使用相机声明姿态的 +Y。在俯视或仰视的极点，优先用声明姿态的右向保持取景方向。场景准备阶段解析相机朝向，渲染、裁剪、投影和拾取复用该姿态。 [相机跟踪示例](../examples/puzzle3d/camera_aim.xr)
 
-普通场景记录可用 `look-at: string` 让局部 −Z 朝向同一场景内目标节点的世界枢轴。`look-at-up: vector3d` 可指定世界向上方向，省略或设为零向量时沿用节点自身的 +Y。该约束绕当前节点的枢轴旋转，保留父级缩放、剪切和镜像。绘制、拾取、碰撞和挂在节点上的子模型及灯光共用解析后的姿态。两个独立节点可以互相朝向，如果目标的枢轴位置依赖当前节点的朝向，依赖环中的约束会回退到声明姿态。缺失、隐藏、重名或与当前枢轴重合的目标也会回退。由物理刚体控制的节点保持刚体朝向，仍可作为其他节点的目标。
+普通场景记录可用 `look-at: string` 让局部 −Z 朝向同一场景内目标节点的世界枢轴，也可用 `look-at-point: point3d` 声明目标坐标或具名目标失效时的回退。`look-at-up: vector3d` 可指定世界向上方向，省略或设为零向量时沿用节点自身的 +Y。该约束绕当前节点的枢轴旋转，保留父级缩放、剪切和镜像。绘制、拾取、碰撞和挂在节点上的子模型及灯光共用解析后的姿态。两个独立节点可以互相朝向。如果目标的枢轴位置依赖当前节点的朝向，依赖环中的具名约束失效，此时可使用坐标目标。由物理刚体控制的节点保持刚体朝向，仍可作为其他节点的目标。
 
 VS Code 可补全同一记录列表里的目标 ID，并跳到声明。选择 `LookAtDemo` 可交互验证，也可运行 `bazel run //examples/puzzle3d:play_camera_aim -- --look-at`。 [节点跟踪示例](../examples/puzzle3d/camera_aim.xr)
 
@@ -2773,6 +2823,8 @@ VS Code 可补全同一记录列表里的目标 ID，并跳到声明。选择 `L
 投影、反投影、拾取、视锥裁剪、级联阴影、天空和屏幕空间环境遮蔽使用同一视锥。更改边界会更新受影响的视口，不会重新上传未变化的场景网格和实例缓冲。VS Code 在记录字面量的 `camera-kind` 字符串中补全 `frustum`。 [非对称视锥示例](../examples/puzzle3d/off_axis_camera.xr)
 
 `frustum-culling` 默认开启。视口会根据当前相机、父子变换、蒙皮和形变后的包围盒，跳过完全在视锥外的颜色绘制。横跨裁剪面的实例会保留，阴影继续使用灯光自己的投影范围。刚性场景移动相机时会复用已有的空间索引和实例缓冲；如果一个批次的可见行之间有间隔，渲染器会把这些可见行集中提交，保留原有的绘制顺序和批次数。可设为 `false` 对照画面和提交开销。Rust 端的 `Renderer::scene_draw_stats()` 提供累计的颜色绘制调用、实例提交、裁剪和颜色专用实例缓冲上传次数。
+
+`Camera3D.frustum-culling: bool` 可以覆盖视口开关。相机写 `true` 即启用，写 `false` 即停用，省略时继承 `SceneView3D.frustum-culling`。记录式相机和 glTF 的 `imported-camera-overrides` 使用 `camera-frustum-culling: bool`。具名捕获使用自己选中的镜头。切换开关只影响 CPU 视锥剔除和 GPU 提交量，GPU 裁剪、图层筛选和拾取仍使用实际镜头。打开示例中的 `CameraCullingDemo`，可比较同一画面在主视口和捕获中的实例提交数。 [逐相机裁剪示例](../examples/puzzle3d/spatial_camera_lenses.xr)
 
 同一程序内，共享同一个模型的视口、拾取和射线查询会复用准备好的 3D 场景。具名相机的投影查询也可以复用完整场景。单独改变视口镜头时，可见性和 LOD 按新镜头计算，已准备的层级和网格姿态继续使用。编辑、插入、删除和重排行会更新模型版本，后续查询使用新的行顺序。可通过 Rust 的 `update_profile::measure` 查看 `scene_projections_built` 和 `scene_projection_cache_hits`。
 
@@ -2835,7 +2887,11 @@ property <scenemodel3d> placed-doors <- Scene3D.repeat-rows(root.door, root.door
 
 #### Loader3D 子场景加载
 
+子组件中的 `animate position`、`animate orientation`、`animate scale` 和对应的状态过渡沿父视口的帧时钟采样。`Loader3D` 和 `Repeater3D` 挂载后的绘制、投影与拾取都使用采样姿态。重复器重排时，动画按节点身份继续推进。卸载一个子场景会结束其动画。 [子场景动画示例](../examples/puzzle3d/spatial_transitions.xr)
+
 `Loader3D` 在宿主帧中构造和卸载组件，其子组件的 2D 根节点不占用布局。候选可以继承 `SceneView3D` 来导出其模型和空间节点，也可以提供公开的 `scenemodel3d` 属性 `scene`。显式的 `scene` 属性优先。加载器默认把子场景挂在原点，并按本次挂载隔离节点引用。`position`（`point3d`）、`orientation`（`quaternion3d`）、`scale`（`vector3d`）和 `pivot`（`point3d`）可移动、旋转或缩放子场景。变换可用于片段以及从场景记录准备的快照。修改变换会更新当前挂载，保留子组件实例。把只读的 `scene-model` 绑定到视口和空间查询即可共享同一个结果。
+
+`Loader3D` 和 `Repeater3D` 都可绑定 `position`、`orientation`、`scale`、`pivot`、`opacity: float` 和 `visible: bool`，控制整个输出分支。`opacity` 默认 1，会与子节点透明度相乘。`visible` 默认真，设为假时隐藏分支并停止视觉拾取，同时保留组件、委托、句柄和节点引用。重复器的组变换先于实例表的行变换，行变换再先于委托内部的局部变换。在 VS Code 预览 `MountGroupDemo` 并点击 **Change group** 可查看四种状态。 [装载组示例](../examples/puzzle3d/spatial_transitions.xr)
 
 ```xr
 room := Loader3D {
@@ -2847,6 +2903,8 @@ SceneView3D { model <- room.scene-model; }
 ```
 
 多个候选用 `source` 选择具名组件。没有声明候选时，可以用 `source-url` 通过解释器加载文件或 URL 中导出的组件。URL 读取、编译与静态资源准备在后台执行，UI 线程按帧预算创建组件。加载器通过 `status` 提供 `null`、`loading`、`ready` 和 `error`。只读的 `progress` 范围为 0 到 1，已知总长度的外部资源在读取中报告实际进度。总长度未知或加载声明式候选时，准备完毕前保持为 0，进入 `ready` 时为 1。等待或停用时输出空场景。切换来源会取消旧请求，`loaded()` 只在当前实例提交后触发一次。打开示例进行预览时可选择 `Loader3DDemo`。[完整示例](../examples/puzzle3d/loader3d.xr)
+
+`SceneFeedbackDemo` 用视口的 `hit()` 结果和生命周期计数更新状态文字。切换两个外观相同的候选时，`loaded()` 递增，拾取也会返回新实例的节点引用。 [场景反馈示例](../examples/puzzle3d/spatial_transitions.xr)
 
 `room.item()` 返回当前挂载候选的类型化句柄。声明了不同组件类型时，在 `item("Room")` 中写明候选的组件类型名。候选仍在构造、已停用或当前组件类型不符时，返回空句柄。可用 `is-mounted(handle)` 检查句柄，`get(handle, "property", fallback)` 读取公开属性，`set(handle, "property", value)` 写入公开输入，`call(handle, "callback", ...)` 调用回调。带返回值的回调在实参前传同类型默认值。`set` 和 `call` 只能在允许副作用的回调中执行。
 
@@ -2878,7 +2936,7 @@ SceneView3D {
 
 #### Repeater3D 组件委托
 
-`Repeater3D` 接收一个带 `for` 的匿名组件委托。委托声明公开的 `scenemodel3d` 属性 `scene`，可以绑定到 `Scene3D.fragment(...)`。每个模型行拥有独立的组件实例，普通属性绑定可读行值和索引。重复器自身不占用 2D 布局，`scene-model` 是可绑定到视口和空间查询的只读场景。首次读取时才创建委托，最多物化 4096 行。
+`Repeater3D` 接收一个带 `for` 的匿名组件委托。委托可继承 `SceneView3D`，也可用公开的 `scenemodel3d` 属性 `scene` 导出 `Scene3D.fragment(...)` 等子场景。每个模型行拥有独立的组件实例，普通属性绑定可读行值和索引。重复器自身不占用 2D 布局，`scene-model` 是可绑定到视口和空间查询的只读场景。首次读取时才创建委托，最多物化 4096 行。
 
 `for entry[index] in root.table` 也可直接读取 `instancetable3d`。每个委托的 `scene` 在组合前自动应用该行的完整仿射变换，包括平移、旋转、缩放和镜像。委托可以用 `entry.color`、`entry.origin`、`entry.axis-x` 和 `entry.data-x` 等 `instance3d` 字段为自身绑定颜色、数据或交互行为。实例表不可通过行绑定写回。重新设置内容不同的表会卸载旧委托、建立新委托并更新句柄。场景导出与实例表保持稳定时会复用准备好的场景。 [实例表示例](../examples/puzzle3d/instance_repeater.xr)
 
@@ -3831,6 +3889,8 @@ glTF 相机可通过场景行 ID 加选择器引用，例如 `camera: "rig/Hero"
 
 `Scene3D.unproject(yaw, pitch, distance, viewport, pointer, depth, fallback)` 和 `Scene3D.unproject-camera(model, camera, viewport, pointer, depth, fallback)` 将逻辑像素坐标与正的前向深度还原为 `point3d`。将一次投影的 `point` 和 `depth` 传回同一个相机即可还原世界点。无效相机、坐标或深度返回指定的 `fallback`。两种映射共享渲染与拾取使用的透视或正交镜头。
 
+也可以直接调用 `eye.map-to-viewport(world, fallback?)` 和 `eye.map-from-viewport(point, fallback?)`。两者使用 `Camera3D` 所在视口的布局尺寸，未选中的具名镜头也能参与计算。结果是 `point3d`，X 和 Y 从整个视口的左上角 `(0, 0)` 到右下角 `(1, 1)`，包含画面留白。Z 是从当前像素射线与近裁剪面的交点沿射线量出的带符号世界距离，近裁剪面以前为负。用同一个镜头和视口尺寸可互相还原，透视、正交、偏轴、自定义投影和反向深度沿用该镜头自身的参数。相机隐藏、视口未完成布局或坐标无法求解时返回 `fallback`，省略时返回 `Point3D.new(0, 0, 0)`。 [归一化镜头映射示例](../examples/puzzle3d/spatial_camera_lenses.xr)
+
 `Scene3D.map-position(model, from, to, position, fallback)` 在两个具名场景行之间转换 `point3d`，包含父级变换、缩放和枢轴。`Scene3D.map-direction(model, from, to, direction, fallback)` 转换 `vector3d`，使用节点及父级的旋转并保持向量长度。空 ID 表示世界空间。两个函数接受控制 `SceneView3D.model` 的同一记录列表，也支持作为挂点的空网格行。
 
 查询使用声明的场景行变换，隐藏的节点仍可作为挂点。缺失或重名的节点、无效父级链和非有限坐标返回指定的 `fallback`。可以把挂点的位置和发射方向转换到世界空间后传给 `Scene3D.ray-hit`。 [节点坐标示例](../examples/puzzle3d/node_mapping.xr)
@@ -4121,6 +4181,10 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 
 `Scene3D.instance(model, row-index, mesh-node-index, instance-index)` 返回不可变的 `instance3d`。可以直接使用 `hit3d` 的三个索引。普通声明式模型把后两个索引设为 `-1`，普通 glTF 节点保留节点索引并把实例索引设为 `-1`。查询失败时 `valid` 为 `false`。
 
+需要保存一次拾取的实例身份时，用 `view.pick-instance-reference(point)` 或 `view.ray-pick-instance-reference(origin, direction, max-distance)` 取得不透明引用。用 `view.resolve-instance-reference(reference)` 可在之后的帧读出 `instance3d` 的当前变换、颜色和索引。用 `view.hit-instance-reference(point, reference)` 或 `view.ray-hit-instance-reference(origin, direction, max-distance, reference)` 可重测同一个实例的表面。屏幕查询使用当前输入镜头，世界射线沿用视口的世界拾取设置。
+
+记录模型生成的实例表保留源行身份，移行和修改坐标后，保存的引用仍会找到原行。固定表和 glTF 实例使用源节点和原始槽位。目标离开实例窗口、隐藏、卸载或删除时，对应查询返回 `valid: false`。 [实例引用与表面挂点示例](../examples/puzzle3d/surface_anchor.xr)
+
 有效结果提供 `color`、`data-x` 到 `data-w`、`origin`、`axis-x` 到 `axis-z`，以及对象 ID 和源索引。三个世界坐标基保留非均匀缩放和剪切，分别是局部三个单位向量变换后的结果。`Scene3D.instance-camera` 和 `Scene3D.instance-orbit` 使用相应视口选择的 LOD。原始查询使用主网格。相机查询返回模型数据，实例即使被视锥裁掉也可以按索引读取。Python 的 `SceneModel3D` 也提供对应的方法。 [点选读数示例](../examples/puzzle3d/gltf_instance_data.xr)
 
 #### 视口框选
@@ -4243,6 +4307,12 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 
 质量和密度必须有限且为正。显式主惯量取有限非负值，其中零表示对应主轴具有无限惯量。无效参数或刚体句柄返回 `false`。`Physics3D.mass`、`Physics3D.default-density`、`Physics3D.center-of-mass`、`Physics3D.local-center-of-mass`、`Physics3D.principal-inertia` 与 `Physics3D.inertia-column` 可用于绑定。质心有世界坐标和刚体局部坐标两种读法，惯量矩阵列索引从 0 到 2。 [质量、偏心质心和惯量矩阵示例](../examples/puzzle3d/physics_mass.xr)
 
+动态 `RigidBody3D` 可以绑定 `mass-mode: string`，在帧准备时更新现有刚体的质量属性。默认模式 `"mass"` 由 `mass` 和碰撞体形状计算质心与惯量。`"density"` 使用 `density: float`，默认 1。`"default-density"` 采用并跟随场景所在世界的默认密度。
+
+`"inertia-tensor"` 使用 `mass`、`center-of-mass-position: point3d`、`center-of-mass-orientation: quaternion3d` 和 `inertia-tensor: vector3d`。`"inertia-matrix"` 使用 `mass`、`center-of-mass-position` 和惯量矩阵记录。记录的 `column-x`、`column-y` 和 `column-z` 都是 `vector3d`，表示刚体局部坐标中绕质心的三列惯量，矩阵须对称正定。省略质心、主轴朝向或惯量时，分别沿用原点、单位旋转和单位惯量。
+
+切换模式保留刚体的位置、速度、碰撞形状、句柄和关节。有无效配置的帧保留上一次有效的质量属性。在 VS Code 选择 `RigidBodyMassModesDemo`，点击 **Next mass mode** 查看五种模式；选择 `default-density` 后点击 **Set world density**，可看到质量按碰撞体总体积更新。 [声明式质量模式示例](../examples/puzzle3d/spatial_physics.xr)
+
 #### 3D 物理材质
 
 `Physics3D.set-material(world, body, static-friction, dynamic-friction, restitution)` 在回调中设置固定、动态或运动学刚体的材质，应用到这个刚体的所有碰撞体。摩擦系数必须有限且大于等于 0，弹性范围为 0 到 1。无效参数、失效句柄和感应区返回 `false`。创建刚体时传入的 `friction` 同时初始化两个摩擦系数。
@@ -4295,7 +4365,7 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 | `Physics3D.apply-impulse-at(world, body, impulse, point)`、`Physics3D.apply-torque-impulse(world, body, impulse)` | 立即改变动量或角动量。 |
 | `Physics3D.set-linear-velocity(world, body, velocity)`、`Physics3D.set-angular-velocity(world, body, velocity)` | 设置世界线速度或角速度，角速度为绕 X、Y、Z 的弧度每秒。用 `Physics3D.angular-velocity(world, body)` 读取。 |
 | `Physics3D.set-gravity-scale(world, body, scale)`、`Physics3D.set-damping(world, body, linear, angular)` | 重力倍率 1 表示使用世界重力，0 表示关闭，负值反转方向。线性和角阻尼均为非负数。 |
-| `Physics3D.set-axis-locks(world, body, linear-mask, angular-mask)` | 用 1、2、4 对应世界 X、Y、Z 轴，可分别组合平移和旋转掩码。 |
+| `Physics3D.set-axis-locks(world, body, linear-mask, angular-mask)` | 用 1、2、4 对应世界 X、Y、Z 轴，可分别组合平移和旋转掩码。锁定的轴保留零速度。 |
 | `Physics3D.reset-body(world, body, center, rotation)` | 直接重置位姿、速度和载荷。角度向量沿用场景的 yaw、pitch、roll，单位为度。 |
 | `Physics3D.is-sleeping(world, body)` | 查询动态刚体当前是否休眠。待执行载荷在下一次步进唤醒刚体。 |
 
@@ -4308,6 +4378,8 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 `Physics3D.contacts(world, body)` 返回最近一次 `step` 收到的接触点列表 `[physicscontact3d]`，可在执行步进后直接遍历或用 `Model.count`、`Model.at` 读取。每个 `physicscontact3d` 包含对方句柄 `body`、接触点的世界坐标 `position`、朝向接收刚体的世界空间法线 `normal`、法向冲量大小 `normal-impulse`，以及法向乘以该大小得到的向量 `impulse`。
 
 每次实际推进模拟的调用都会替换报告快照。持续受力的接触也会报告，批内的子步都可以产生报告。可以在回调里保存影响最大的接触，供动画、音效或游戏规则使用。删除刚体或清空世界也会清除相关报告。 [接触点与冲量示例](../examples/puzzle3d/body_contacts.xr)
+
+`RigidBody3D` 和 `CharacterController3D` 可分别绑定 `send-contact-reports` 和 `receive-contact-reports`，两项默认关闭。接收方声明 `body-contact(body, contacts)` 后，每个固定子步按对方刚体分组投递。`body` 是对方句柄，`contacts` 是含位置、法线和冲量的 `[physicscontact3d]`。`Physics3D.contacts` 仍可读取整个步进批次的快照。回调在场景接受该物理步进后投递，回调内可继续更新界面或模拟状态。 [声明式报告示例](../examples/puzzle3d/spatial_physics.xr)
 
 #### 3D 实体接触事件
 
@@ -4333,6 +4405,8 @@ gate := Trigger3D {
 ```
 
 `RigidBody3D` 和 `CharacterController3D` 可用 `contact-entered(body)`、`contact-exited(body)` 观察实体接触。声明任一回调即启用该刚体的接触跟踪。对同一刚体手动开启或关闭 `Physics3D.set-contact-events` 时，声明式回调继续生效。既有的 `body-kind: "trigger"` 刚体也支持两个感应区回调。
+
+被感应的刚体或角色可绑定 `receive-trigger-reports` 并声明 `entered-trigger-body(trigger)`、`exited-trigger-body(trigger)`，参数为感应区句柄。`send-trigger-reports` 控制该物体是否进入感应区的报告和计数。默认发送开启、接收关闭。两个方向都在第一次重叠时取样，设置变化从下一次进入起生效。复合形状的首个重叠报告进入，最后一个重叠结束才报告离开。移除感应区会清除重叠记录。试用 VS Code 中的 `PhysicsReportsDemo`，点击 **Step** 进入感应区，再用 **Advance** 观察离开、落地和接触点投递。 [声明式报告示例](../examples/puzzle3d/spatial_physics.xr)
 
 回调在宿主提交场景后派发。连续步进、一次步进中的多个子步，以及在两帧之间进入又离开的情况都会保留顺序。复合形状按对方刚体去重，同一实体跨越同一感应区的形状接缝时，重叠持续有效。加载器的每次挂载分别接收回调。卸载会丢弃该实例尚未派发的事件，存活实例继续收到自己的事件。回调改变挂载状态时，宿主先提交新场景，再继续派发。查询接口仍可读取最近一次步进批次。 [双感应区和接触事件示例](../examples/puzzle3d/physics_transitions.xr)
 

@@ -156,13 +156,16 @@ impl SceneObject {
         view: RasterView<'_>,
         region: &Frustum,
         rectangle: ScreenRect,
+        renderables: CaptureRenderables,
     ) -> bool {
         self.pickable
             && self.visit_raster(
                 view,
                 region,
                 &self.vertex_deformation(),
-                |_, _, _, shape, _| shape.intersects(rectangle),
+                |_, _, material, shape, _| {
+                    renderables.includes(material.is_blended()) && shape.intersects(rectangle)
+                },
             )
     }
 

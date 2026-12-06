@@ -34052,11 +34052,13 @@ fn mesh_catalog_drives_variants_and_animation_in_both_backends() -> TestResult {
         let probe = weak.upgrade().ok_or("missing mesh catalog demo")?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let compiled = aot.render(&mut gpu)?.to_vec();
-            let preview = interpreted.render(&mut preview_gpu)?;
+            // Either render can deliver pending imports for both instances.
+            // Check readiness before recording the frames that will be compared.
             if probe.get_status() == expected
                 && dynamic.get("status")? == expected.to_owned().into()
             {
+                let compiled = aot.render(&mut gpu)?.to_vec();
+                let preview = interpreted.render(&mut preview_gpu)?;
                 assert!(compiled.as_slice() == preview, "asset state {expected}");
                 return Ok((
                     compiled,
@@ -34064,6 +34066,8 @@ fn mesh_catalog_drives_variants_and_animation_in_both_backends() -> TestResult {
                     preview_gpu.scene_mesh_uploads(),
                 ));
             }
+            aot.render(&mut gpu)?;
+            interpreted.render(&mut preview_gpu)?;
             if Instant::now() > deadline {
                 return Err(format!(
                     "expected asset state {expected}, got {}",
@@ -48083,6 +48087,98 @@ fn window_preload_reports_ready_with_no_viewport_in_both_backends() -> TestResul
     );
     assert_eq!(aot_gpu.scene_mesh_uploads(), uploads);
     assert_eq!(interpreted_gpu.scene_mesh_uploads(), uploads);
+    Ok(())
+}
+
+#[test]
+fn direct_mesh_sources_preload_without_a_viewport_in_both_backends() -> TestResult {
+    use resource_preload_ui::DirectMeshPreloadDemo;
+    use xrack_renderer_wgpu::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/resource_preload.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let live = program.create("DirectMeshPreloadDemo")?;
+    let mut app = DirectMeshPreloadDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render_animated(&mut gpu)?.to_vec();
+        assert!(png.as_slice() == interpreted.render_animated(&mut other)?);
+        let stats = gpu.scene_draw_stats();
+        let other_stats = other.scene_draw_stats();
+        let uploads = gpu.scene_mesh_uploads();
+        assert_eq!(uploads, other.scene_mesh_uploads());
+        assert_eq!(stats.preloaded_meshes, other_stats.preloaded_meshes);
+        assert_eq!(
+            stats.mesh_vertex_bytes_uploaded,
+            other_stats.mesh_vertex_bytes_uploaded
+        );
+        assert_eq!(stats.viewport_renders, other_stats.viewport_renders);
+        Ok((png, uploads, stats))
+    };
+
+    assert!(!app.get_ready());
+    let (_, _, first) = draw()?;
+    assert_eq!(first.preloaded_meshes, 2, "first frame's transfer budget");
+    let mut frame = draw()?;
+    for _ in 0..8 {
+        if app.get_ready() {
+            break;
+        }
+        frame = draw()?;
+    }
+    assert!(app.get_ready(), "mesh source list should finish");
+    let (idle, uploads, warmed) = frame;
+    assert_eq!(live.get("ready")?, Value::Bool(true));
+    assert!(
+        uploads >= 3,
+        "automatic LODs and the imported meshes are warm"
+    );
+    assert_eq!(warmed.viewport_renders, 0);
+
+    let sources = app.get_mesh_sources();
+    assert_eq!(sources.first(), sources.last());
+    let mut with_missing_source = sources.clone();
+    with_missing_source.push("missing:asset".into());
+    app.set_mesh_sources(with_missing_source.clone());
+    live.set("mesh-sources", Value::StringList(with_missing_source))?;
+    assert_eq!(draw()?.1, uploads);
+    assert!(!app.get_ready());
+    assert_eq!(live.get("ready")?, Value::Bool(false));
+
+    app.set_mesh_sources(sources.clone());
+    live.set("mesh-sources", Value::StringList(sources))?;
+    assert_eq!(draw()?.1, uploads);
+    assert!(app.get_ready());
+    app.set_show_scene(true);
+    live.set("show-scene", Value::Bool(true))?;
+    let (visible, visible_uploads, shown) = draw()?;
+    assert_ne!(idle, visible);
+    assert_eq!(
+        visible_uploads, uploads,
+        "first visible frame reuses the uploads"
+    );
+    assert_eq!(shown.preloaded_meshes, warmed.preloaded_meshes);
+    assert_eq!(
+        shown.mesh_vertex_bytes_uploaded,
+        warmed.mesh_vertex_bytes_uploaded
+    );
+    assert!(shown.viewport_renders > 0);
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use nalgebra::{UnitQuaternion, Vector3};
 
-use super::{Parent, Pose, SceneNode, SceneSocket, WorldPose};
+use super::{Parent, Pose, SceneNode, SceneSocket, SceneTransform, WorldPose, finite_coordinates};
 use crate::scene3d::path::PreparedPath;
 use crate::{Point3D, Vector3D, scene3d::rotation::look_at_basis};
 
@@ -33,6 +33,19 @@ impl NodeAim {
         })
     }
 
+    pub(super) fn place(&mut self, transform: SceneTransform) {
+        self.point = self
+            .point
+            .map(|point| transform.origin + transform.linear * point)
+            .filter(|point| point.iter().all(|coordinate| coordinate.is_finite()));
+        self.up = self.up.and_then(|up| {
+            let [x, y, z] = finite_coordinates(
+                transform.linear.cast::<f64>() * Vector3::new(up.x, up.y, up.z),
+            )?;
+            Some(Vector3D::new(x, y, z))
+        });
+    }
+
     fn pose(
         &self,
         world: WorldPose,
@@ -47,7 +60,9 @@ impl NodeAim {
             }
             orient_pose(world, anchor, direction, self.up)
         };
-        target.and_then(orient).or_else(|| self.point.and_then(orient))
+        target
+            .and_then(orient)
+            .or_else(|| self.point.and_then(orient))
     }
 }
 
@@ -356,7 +371,8 @@ mod tests {
         use std::sync::Arc;
 
         use super::super::{
-            SceneMeshCache, SceneNodeDefinition, SceneTransform, prepare_spatial_nodes,
+            SceneMeshCache, SceneNodeDefinition, ScenePlacement, SceneTransform,
+            prepare_spatial_nodes,
         };
         use crate::{
             Point3D, VecModel,
@@ -400,8 +416,7 @@ mod tests {
         let placed = scene
             .place_loaded_scene(
                 ("first", &Arc::from("first"), None),
-                transform,
-                rotation,
+                ScenePlacement::new(transform, rotation),
                 &mut SceneMeshCache::default(),
                 None,
             )

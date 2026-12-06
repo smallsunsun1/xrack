@@ -2,6 +2,7 @@ struct Projection {
     right: vec4f,
     down: vec4f,
     origin: vec4f,
+    appearance: vec4f,
     sections: array<vec4f, 6>,
     section_meta: vec4u,
     section_ranges: array<vec4<u32>, 2>,
@@ -41,12 +42,15 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let srgb = clamp(color.rgb / max(color.a, 1e-6), vec3f(0), vec3f(1));
     let linear = select(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3f(2.4)),
                         srgb > vec3f(0.04045));
-    return vec4f(linear * color.a, color.a);
+    let opacity = color.a * projection.appearance.x;
+    return vec4f(linear * opacity, opacity);
 }
 
 @fragment
 fn coverage(in: Vertex) -> @location(0) vec4f {
-    if outside_section(in.uv) || textureSampleLevel(panel, panel_sampler, in.uv, 0.0).a < 0.996 {
+    if projection.appearance.x < 1.0
+        || outside_section(in.uv)
+        || textureSampleLevel(panel, panel_sampler, in.uv, 0.0).a < 0.996 {
         discard;
     }
     return vec4f(0);

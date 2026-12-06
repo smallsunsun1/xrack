@@ -271,6 +271,8 @@ impl Simulation {
         self.triggers.begin_batch();
         self.contact_events.begin_batch(&mut self.transitions);
         self.clear_character_reports();
+        let report_contacts = self.transitions.has_body_contact_listener();
+        let mut report_offset = 0;
         for _ in 0..steps {
             self.snapshot_pose_history();
             self.prepare_character_step();
@@ -291,6 +293,10 @@ impl Simulation {
             );
             self.contacts
                 .collect_kinematic_contacts(&self.world, &self.bodies);
+            if report_contacts {
+                self.contacts
+                    .report_step(&mut report_offset, &mut self.transitions);
+            }
             self.use_stepped_query_bvh();
             self.restore_continuous_loads();
         }

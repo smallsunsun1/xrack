@@ -559,9 +559,9 @@ def XR_LoaderExternalStatusOp : XR_ExpressionOp<"loader_external_status", (ins X
 def XR_DynamicActionOp : XR_ExpressionOp<"dynamic_action", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemWrite]>]>;
 def XR_DynamicReadOp : XR_ExpressionOp<"dynamic_read", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderMountedOp : XR_ExpressionOp<"loader_mounted", (ins XR_Int:$selection, StrAttr:$owner), XR_Bool, [MemoryEffects<[MemRead]>]>;
-def XR_Repeater3DSceneOp : XR_ExpressionOp<"repeater_3d_scene", (ins StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
-def XR_Loader3DSceneOp : XR_ExpressionOp<"loader_3d_scene", (ins XR_Int:$selection, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
-def XR_Loader3DExternalSceneOp : XR_ExpressionOp<"loader_3d_external_scene", (ins XR_String:$source, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Repeater3DSceneOp : XR_ExpressionOp<"repeater_3d_scene", (ins Variadic<XR_Value>:$placement, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Loader3DSceneOp : XR_ExpressionOp<"loader_3d_scene", (ins XR_Int:$selection, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, Variadic<XR_Value>:$appearance, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Loader3DExternalSceneOp : XR_ExpressionOp<"loader_3d_external_scene", (ins XR_String:$source, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, Variadic<XR_Value>:$appearance, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
 def XR_Loader3DProgressOp : XR_ExpressionOp<"loader_3d_progress", (ins XR_String:$source, StrAttr:$owner), XR_Float, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderSceneOp : XR_ExpressionOp<"loader_scene", (ins XR_Int:$selection, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderExternalSceneOp : XR_ExpressionOp<"loader_external_scene", (ins XR_String:$source, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
@@ -603,8 +603,8 @@ def XR_WindowReadOp : XR_ExpressionOp<"window_read", (ins), XR_Bool, [Pure]> {
 }
 def XR_CheckGroupReadOp : XR_ExpressionOp<"check_group_read", (ins StrAttr:$owner), XR_CheckState>;
 def XR_ActionGroupReadOp : XR_ExpressionOp<"action_group_read", (ins StrAttr:$owner), XR_String>;
-def XR_MeshLoaderReadOp : XR_ExpressionOp<"mesh_loader_read", (ins StrAttr:$owner),
-    AnyTypeOf<[XR_MeshAsset3D, XR_Bounds3D, XR_String]>, [MemoryEffects<[MemRead]>]>;
+def XR_MeshLoaderReadOp : XR_ExpressionOp<"mesh_loader_read", (ins Variadic<XR_Value>:$placement, StrAttr:$owner),
+    AnyTypeOf<[XR_MeshAsset3D, XR_SceneModel3D, XR_Bounds3D, XR_String]>, [MemoryEffects<[MemRead]>]>;
 
 def XR_NativeDialogReadOp : XR_ExpressionOp<"native_dialog_read", (ins StrAttr:$owner),
                                            AnyTypeOf<[XR_Bool, XR_String, XR_StringList]>>;
@@ -617,9 +617,9 @@ def XR_ControlReadOp : XR_ExpressionOp<"control_read", (ins StrAttr:$owner), XR_
   let hasVerifier = 1;
 }
 def XR_SceneViewQueryOp : XR_ExpressionOp<"scene_view_query",
-    (ins Variadic<AnyTypeOf<[XR_Point2D, XR_Point3D, XR_Bounds3D, XR_Vector3D, XR_SurfaceAnchor3D, XR_Float, XR_Int, XR_IntList]>>:$inputs,
+    (ins Variadic<AnyTypeOf<[XR_Point2D, XR_Point3D, XR_Bounds3D, XR_Vector3D, XR_SurfaceAnchor3D, XR_Float, XR_Int, XR_IntList, XR_String, XR_StringList]>>:$inputs,
          StrAttr:$owner),
-    AnyTypeOf<[XR_SceneModel3D, XR_SurfaceAnchor3D, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_Point3D, XR_String, XR_StringList, XR_Hit3D, XR_Hit3DList, XR_IntList, XR_Bool, XR_Int, XR_Float]>,
+    AnyTypeOf<[XR_SceneModel3D, XR_SurfaceAnchor3D, XR_ProjectedPoint3D, XR_ViewRay3D, XR_Bounds2D, XR_RenderStats3D, XR_Point3D, XR_String, XR_StringList, XR_Hit3D, XR_Hit3DList, XR_Instance3D, XR_IntList, XR_Bool, XR_Int, XR_Float]>,
     [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }
@@ -628,7 +628,7 @@ def XR_SpatialPoseQueryOp : XR_ExpressionOp<"spatial_pose_query",
     AnyTypeOf<[XR_Point3D, XR_Vector3D]>, [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }
-def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Transform3D]>, [Pure]> {
+def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Transform3D, XR_Bounds3D, XR_String]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_ViewportReadOp : XR_ExpressionOp<"viewport_read", (ins StrAttr:$owner), XR_Length, [Pure]> {

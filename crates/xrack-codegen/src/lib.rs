@@ -33,7 +33,10 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::{is_multiline_text_input, is_toggle};
 use xrack_syntax::{
     ast::{Parameter, Type},
-    builtins::{ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, StringFunction},
+    builtins::{
+        ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, SpatialBoundsProperty,
+        StringFunction,
+    },
 };
 
 fn ident(s: &str) -> Ident {
@@ -592,13 +595,14 @@ fn project_animation_node_overrides(model: &TokenStream, schema: &[Parameter]) -
 }
 
 fn project_imported_camera_overrides(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
-    let [fov, width, height, aspect, near, far] = [
+    let [fov, width, height, aspect, near, far, culling] = [
         "camera-fov",
         "camera-width",
         "camera-height",
         "camera-aspect-ratio",
         "camera-near",
         "camera-far",
+        "camera-frustum-culling",
     ]
     .map(|name| {
         if schema.iter().any(|field| field.name == name) {
@@ -617,7 +621,7 @@ fn project_imported_camera_overrides(model: &TokenStream, schema: &[Parameter]) 
                 node: entry.node.clone(), enabled: #enabled,
                 fov: #fov, fov_axis: (#axis).to_owned(),
                 width: #width, height: #height, aspect_ratio: #aspect,
-                near: #near, far: #far, reverse_depth: #reverse_depth,
+                near: #near, far: #far, reverse_depth: #reverse_depth, frustum_culling: #culling,
             }
         }
     ))
@@ -907,11 +911,20 @@ fn project_scene_objects(
         } else {
             standard
         };
-        if fields
+        let settings = if fields
             .iter()
             .any(|field| field.name == "camera-reverse-depth")
         {
             quote!((#settings).map(|settings| settings.with_reverse_depth(object.camera_reverse_depth)))
+        } else {
+            settings
+        };
+        if fields
+            .iter()
+            .any(|field| field.name == "camera-frustum-culling")
+        {
+            quote!((#settings).map(|settings|
+                settings.with_frustum_culling(::core::option::Option::Some(object.camera_frustum_culling))))
         } else {
             settings
         }
@@ -3492,6 +3505,8 @@ struct Generator<'a> {
     scene_item_targets: BTreeSet<&'a str>,
     scene_texture_size_targets: BTreeSet<&'a str>,
     spatial_pose_targets: BTreeSet<&'a str>,
+    character_state_targets: BTreeSet<&'a str>,
+    spatial_bounds_targets: BTreeMap<&'a str, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<&'a str>,
     bound_viewports: Vec<OperationRef<'a>>,
     scroll_observers: BTreeSet<&'a str>,
@@ -3826,14 +3841,7 @@ impl<'a> Generator<'a> {
                     self.spatial_pose_targets.insert(owner);
                 }
                 "xr.geometry_read" => {
-                    let owner = child.attr("owner")?;
-                    self.geometry_targets.insert(owner);
-                    let property = child.attr("value")?;
-                    if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
-                        self.scene_texture_size_targets.insert(owner);
-                    } else if xrack_syntax::builtins::scene_node_pose_property(property).is_some() {
-                        self.spatial_pose_targets.insert(owner);
-                    }
+                    self.register_geometry_read(child)?;
                 }
                 "xr.scroll_control_read" if observed_scroll_read(child) => {
                     self.geometry_targets.insert(child.attr("owner")?);
@@ -3957,18 +3965,7 @@ impl<'a> Generator<'a> {
                                 self.spatial_pose_targets.insert(owner);
                             }
                             "xr.geometry_read" => {
-                                let owner = effect.attr("owner")?;
-                                self.geometry_targets.insert(owner);
-                                let property = effect.attr("value")?;
-                                if xrack_syntax::builtins::scene_texture_size_axis(property)
-                                    .is_some()
-                                {
-                                    self.scene_texture_size_targets.insert(owner);
-                                } else if xrack_syntax::builtins::scene_node_pose_property(property)
-                                    .is_some()
-                                {
-                                    self.spatial_pose_targets.insert(owner);
-                                }
+                                self.register_geometry_read(effect)?;
                             }
                             "xr.scene_touch" | "xr.scene_hit_touch" => {
                                 self.geometry_targets.insert(effect.attr("owner")?);
@@ -4201,6 +4198,25 @@ impl<'a> Generator<'a> {
                 combo_option: scope.combo_option,
             },
         )
+    }
+
+    fn register_geometry_read(&mut self, op: OperationRef<'a>) -> Result<(), String> {
+        let owner = op.attr("owner")?;
+        let property = op.attr("value")?;
+        self.geometry_targets.insert(owner);
+        if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
+            self.scene_texture_size_targets.insert(owner);
+        } else if let Some(bounds) = SpatialBoundsProperty::from_name(property) {
+            self.spatial_bounds_targets
+                .entry(owner)
+                .or_default()
+                .insert(bounds);
+        } else if xrack_syntax::builtins::scene_node_pose_property(property).is_some() {
+            self.spatial_pose_targets.insert(owner);
+        } else if xrack_syntax::builtins::character_state_property(property).is_some() {
+            self.character_state_targets.insert(owner);
+        }
+        Ok(())
     }
 
     fn scene_loader_registrations(
@@ -4684,16 +4700,25 @@ impl<'a> Generator<'a> {
         }
         let value = op.attr("value")?;
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
-        let loader3d_placement = || -> Result<_, String> {
-            let position = arg(1)?;
-            let orientation = arg(2)?;
-            let scale = arg(3)?;
-            let pivot = arg(4)?;
-            Ok(quote!(::xrack_runtime::scene3d::SceneLoaderTransform {
-                position: #position,
-                orientation: #orientation,
-                scale: #scale,
-                pivot: #pivot,
+        let scene_mount_placement = |offset| -> Result<_, String> {
+            let position = arg(offset)?;
+            let orientation = arg(offset + 1)?;
+            let scale = arg(offset + 2)?;
+            let pivot = arg(offset + 3)?;
+            let (opacity, visible) = if op.operand_count() > offset + 4 {
+                (arg(offset + 4)?, arg(offset + 5)?)
+            } else {
+                (quote!(1.0f64), quote!(true))
+            };
+            Ok(quote!(::xrack_runtime::scene3d::SceneMountPlacement {
+                transform: ::xrack_runtime::scene3d::SceneLoaderTransform {
+                    position: #position,
+                    orientation: #orientation,
+                    scale: #scale,
+                    pivot: #pivot,
+                },
+                opacity: #opacity,
+                visible: #visible,
             }))
         };
         Ok(match op.name() {
@@ -4949,9 +4974,19 @@ impl<'a> Generator<'a> {
                 let record = arg(0)?;
                 let field =
                     ident(xrack_resources::field::BuiltinField::from_operation(op)?.member());
-                if op.name() == "xr.hit3d_field" && value == "item-source" {
+                if op.name() == "xr.hit3d_field"
+                    && matches!(
+                        value,
+                        "item-source" | "hit-kind" | "item-child-id" | "item-child-kind"
+                    )
+                {
                     quote!((#record).#field().to_owned())
-                } else if op.name() == "xr.hit3d_field" && value == "item-position" {
+                } else if op.name() == "xr.hit3d_field"
+                    && matches!(
+                        value,
+                        "item-position" | "item-input" | "item-child-position"
+                    )
+                {
                     quote!((#record).#field())
                 } else if matches!(op.name(), "xr.hit3d_field" | "xr.instance3d_field")
                     && value == "object-id"
@@ -5114,8 +5149,22 @@ impl<'a> Generator<'a> {
             }
             "xr.mesh_loader_read" => {
                 let slot = mesh_loader_slot(owner(op));
-                let read = ident(value);
-                quote!(#receiver.__state.#slot.#read())
+                if matches!(value, "scene-model" | "world-bounds") {
+                    let placement = if op.operand_count() == 0 {
+                        quote!(::core::default::Default::default())
+                    } else {
+                        scene_mount_placement(0)?
+                    };
+                    let read = if value == "scene-model" {
+                        ident("scene-model-placed")
+                    } else {
+                        ident(value)
+                    };
+                    quote!(#receiver.__state.#slot.#read(#placement))
+                } else {
+                    let read = ident(value);
+                    quote!(#receiver.__state.#slot.#read())
+                }
             }
             "xr.native_dialog_read" => match value {
                 "pending" => {
@@ -5352,13 +5401,37 @@ impl<'a> Generator<'a> {
                 let mut operands = (0..op.operand_count())
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
-                if matches!(value, "hit-subset" | "ray-hit-subset")
-                    && let Some(rows) = operands.last_mut()
-                {
-                    *rows = quote!(&(#rows).snapshot());
+                if let Some(selection) = operands.last_mut() {
+                    match value {
+                        "hit-subset"
+                        | "ray-hit-subset"
+                        | "hit-node-subset"
+                        | "ray-hit-node-subset" => {
+                            *selection = quote!(&(#selection).snapshot());
+                        }
+                        "hit-node"
+                        | "ray-hit-node"
+                        | "closest-point-node"
+                        | "resolve-instance-reference"
+                        | "hit-instance-reference"
+                        | "ray-hit-instance-reference" => {
+                            *selection = quote!(&(#selection));
+                        }
+                        _ => {}
+                    }
                 }
                 match value {
                     "hit-item" => quote!(#receiver.__state.#handle.scene_item_hit(#(#operands),*)),
+                    "hit-scene" => quote!(#receiver.__state.#handle.scene_hit(#(#operands),*)),
+                    "hit-scene-all" => {
+                        quote!(#receiver.__state.#handle.scene_hit_all(#(#operands),*))
+                    }
+                    "ray-hit-scene" => {
+                        quote!(#receiver.__state.#handle.scene_ray_hit(#(#operands),*))
+                    }
+                    "ray-hit-scene-all" => {
+                        quote!(#receiver.__state.#handle.scene_ray_hit_all(#(#operands),*))
+                    }
                     "ray-hit-item" => {
                         quote!(#receiver.__state.#handle.scene_item_ray_hit(#(#operands),*))
                     }
@@ -5370,15 +5443,23 @@ impl<'a> Generator<'a> {
                 let handle = geometry_handle(owner(op));
                 let method = ident(value);
                 let point = arg(0)?;
+                let camera = xrack_syntax::builtins::camera_viewport_method(value).is_some();
+                let receiver = if camera {
+                    quote!(#receiver.__state.#handle)
+                } else {
+                    quote!(#receiver.__state.#handle.spatial_pose())
+                };
                 let fallback = if op.operand_count() == 2 {
                     arg(1)?
+                } else if camera {
+                    quote!(::xrack_runtime::Point3D::default())
                 } else {
                     quote!(__xr_coordinate)
                 };
                 quote!({
                     let __xr_coordinate = #point;
                     let __xr_fallback = #fallback;
-                    #receiver.__state.#handle.spatial_pose().#method(__xr_coordinate).unwrap_or(__xr_fallback)
+                    #receiver.#method(__xr_coordinate).unwrap_or(__xr_fallback)
                 })
             }
             "xr.geometry_read" => {
@@ -5389,9 +5470,17 @@ impl<'a> Generator<'a> {
                     quote!(#receiver.__state.#handle.preload_ready())
                 } else if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(value) {
                     quote!(#receiver.__state.#handle.scene_texture_size(#axis))
+                } else if value == "node-reference" {
+                    quote!(#receiver.__state.#handle.spatial_node_reference())
+                } else if let Some(bounds) = SpatialBoundsProperty::from_name(value) {
+                    let world = bounds == SpatialBoundsProperty::World;
+                    quote!(#receiver.__state.#handle.spatial_bounds(#world))
                 } else if xrack_syntax::builtins::scene_node_pose_property(value).is_some() {
                     let method = ident(value);
                     quote!(#receiver.__state.#handle.spatial_pose().#method())
+                } else if xrack_syntax::builtins::character_state_property(value).is_some() {
+                    let method = format_ident!("character_{}", ident(value));
+                    quote!(#receiver.__state.#handle.#method())
                 } else {
                     let metric = xrack_runtime::GeometryMetric::from_name(value)
                         .ok_or("unknown geometry metric")?;
@@ -5443,9 +5532,9 @@ impl<'a> Generator<'a> {
             "xr.loader_3d_external_scene" => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
-                let placement = loader3d_placement()?;
+                let placement = scene_mount_placement(1)?;
                 quote!(#receiver.__state.__visuals.#slot.mounted_scene(&#source)
-                    .map(|(scene, mount)| mount.place_scene(scene, #placement))
+                    .map(|(scene, mount)| mount.place_scene_with_appearance(scene, #placement))
                     .unwrap_or_default())
             }
             "xr.repeater_3d_scene" => {
@@ -5455,10 +5544,17 @@ impl<'a> Generator<'a> {
                 let field = repeat_field(repeat.index());
                 let model = self.expr_in(self.operand(row, 0)?, context)?;
                 let factory = self.repeat_delegate_factory_in(repeat, row, None, receiver)?;
-                quote!(#receiver.__state.__visuals.#field.scene_model(
+                let placement = if op.operand_count() == 0 {
+                    quote!(::core::option::Option::None)
+                } else {
+                    let placement = scene_mount_placement(0)?;
+                    quote!(::core::option::Option::Some(#placement))
+                };
+                quote!(#receiver.__state.__visuals.#field.scene_model_placed(
                     || #model,
                     #factory,
                     |delegates| ::xrack_runtime::Component::exported_scene3d(&delegates.0),
+                    #placement,
                 ))
             }
             "xr.loader_scene" | "xr.loader_3d_scene" => {
@@ -5473,7 +5569,7 @@ impl<'a> Generator<'a> {
                         .is_some_and(|element| element.item_kind() == Some(ItemKind::Loader3D))
                 {
                     let placement = if explicit_placement {
-                        loader3d_placement()?
+                        scene_mount_placement(1)?
                     } else {
                         quote!(::core::default::Default::default())
                     };
@@ -5485,7 +5581,7 @@ impl<'a> Generator<'a> {
                                 .__state
                                 .__binding_lifetime
                                 .loader_mount()
-                                .place_scene(scene, #placement),
+                                .place_scene_with_appearance(scene, #placement),
                         )
                     })
                 } else {
@@ -12669,7 +12765,12 @@ impl<'a> Generator<'a> {
                 }
                 (Ok(ItemKind::Model3D), "morph-weights" | "instance-data")
                 | (Ok(ItemKind::SceneView3D), "environment-settings")
-                | (Ok(ItemKind::Camera3D), "camera-projection") => {
+                | (Ok(ItemKind::Camera3D), "camera-projection")
+                | (Ok(ItemKind::RigidBody3D), "inertia-matrix")
+                | (
+                    Ok(ItemKind::RigidBody3D | ItemKind::CharacterController3D),
+                    "physics-material",
+                ) => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err(format!("missing {key} record"));
                     };
@@ -12680,6 +12781,10 @@ impl<'a> Generator<'a> {
                     let included_fields: Option<&[&str]> = match key {
                         "camera-projection" => {
                             Some(xrack_runtime::scene3d::CAMERA_MATRIX_FIELDS.as_flattened())
+                        }
+                        "inertia-matrix" => Some(&["column-x", "column-y", "column-z"]),
+                        "physics-material" => {
+                            Some(&["static-friction", "dynamic-friction", "restitution"])
                         }
                         "instance-data" => {
                             Some(&xrack_syntax::builtins::SCENE_INSTANCE_DATA_FIELDS)
@@ -12749,6 +12854,12 @@ impl<'a> Generator<'a> {
                 ) => {
                     quote!(::xrack_runtime::Value::SceneObjects(#value))
                 }
+                (
+                    Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
+                    "preload-meshes",
+                ) => quote!(::xrack_runtime::Value::ScenePreloadMeshes(
+                    __XR_SCENE_PROJECTIONS.with(|cache| cache.preload_meshes(&(#value), __xr_scene_mesh))
+                )),
                 (
                     Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
                     "preload-textures",
@@ -13653,19 +13764,44 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let parameters = handler.parameters()?;
-            let [body] = parameters.as_slice() else {
-                return Err("physics handler requires a body handle".into());
+            let arguments = match parameters.as_slice() {
+                [body, contacts] if event == "body-contact" => {
+                    let body = parameter_ident(&body.name);
+                    let contacts = parameter_ident(&contacts.name);
+                    quote!(
+                        let ::xrack_runtime::scene3d::PhysicsEventData::BodyContacts(__xr_contacts) = __xr_data else { return; };
+                        let #body = __xr_other;
+                        let #contacts = ::xrack_runtime::VecModel::from(__xr_contacts);
+                    )
+                }
+                [body, position, impulse, normal] if event == "shape-hit" => {
+                    let body = parameter_ident(&body.name);
+                    let position = parameter_ident(&position.name);
+                    let impulse = parameter_ident(&impulse.name);
+                    let normal = parameter_ident(&normal.name);
+                    quote!(
+                        let ::xrack_runtime::scene3d::PhysicsEventData::ShapeHit(__xr_hit) = __xr_data else { return; };
+                        let #body = __xr_other;
+                        let #position = __xr_hit.position;
+                        let #impulse = __xr_hit.impulse;
+                        let #normal = __xr_hit.normal;
+                    )
+                }
+                [body] if !matches!(event, "body-contact" | "shape-hit") => {
+                    let body = parameter_ident(&body.name);
+                    quote!(let #body = __xr_other;)
+                }
+                _ => return Err("invalid physics report handler parameters".into()),
             };
-            let body = parameter_ident(&body.name);
             let statements =
                 self.statements_in(handler, ExpressionContext::new(&physics_receiver))?;
             physics_events.push(event);
-            physics_handlers.extend(quote!(#event => { let #body = __xr_other; #statements },));
+            physics_handlers.extend(quote!(#event => { #arguments #statements },));
         }
         if !physics_events.is_empty() {
             out.extend(quote! {
                 let __xr_physics_owner = self.as_weak();
-                #name.listen_for_physics_transitions(&[#(#physics_events),*], move |__xr_signal, __xr_other| {
+                #name.listen_for_physics_reports(&[#(#physics_events),*], move |__xr_signal, __xr_other, __xr_data| {
                     if let Some(__xr_listener) = __xr_physics_owner.upgrade() {
                         match __xr_signal { #physics_handlers _ => {} }
                     }
@@ -13682,9 +13818,7 @@ impl<'a> Generator<'a> {
         if kind == Some(ItemKind::SceneView3D) {
             out.extend(quote! {
                 #name.apply_scene_environment_settings(__xr_environment, __xr_texture);
-                #name.prepare_spatial_children(__xr_scene_mesh, (__xr_environment, __xr_texture));
-                #name.prepare_scene_view(#follow_authored_model);
-                #name.append_mounted_spatial_panels();
+                #name.prepare_spatial_view(#follow_authored_model, __xr_scene_mesh, (__xr_environment, __xr_texture));
             });
         }
         if kind == Some(ItemKind::RadioGroup) {
@@ -17289,6 +17423,14 @@ impl<'a> Generator<'a> {
             if self.spatial_pose_targets.contains(target) {
                 initial.extend(quote!(.with_spatial_pose()));
             }
+            if self.character_state_targets.contains(target) {
+                initial.extend(quote!(.with_character_state()));
+            }
+            if let Some(bounds) = self.spatial_bounds_targets.get(target) {
+                let local = bounds.contains(&SpatialBoundsProperty::Local);
+                let world = bounds.contains(&SpatialBoundsProperty::World);
+                initial.extend(quote!(.with_spatial_bounds(#local, #world)));
+            }
             defaults.extend(quote!(#handle: #initial,));
         }
         for &element in &self.bound_viewports {
@@ -18952,11 +19094,17 @@ impl<'a> Generator<'a> {
             let revision = self.binding_value_or(loader, "revision", quote!(0))?;
             let lod = self.binding_value_or(loader, "auto-lod", quote!(false))?;
             let lightmap = self.binding_value_or(loader, "lightmap-uv", quote!(false))?;
+            let instances = self.binding_value_or(
+                loader,
+                "instance-table",
+                quote!(::core::default::Default::default()),
+            )?;
             render.extend(quote! {
                 self.__state.#slot.configure(
                     #declaration, &(#source), #active, #revision,
                     ::xrack_runtime::scene3d::MeshImportOptions { automatic_lod: #lod, lightmap_uv: #lightmap },
                 );
+                self.__state.#slot.set_instance_table(#instances);
             });
         }
         let (prepare_loaders, attach_loaders) = self.scene_loader_registrations(&mut methods)?;
@@ -19941,6 +20089,7 @@ fn uses_locale(op: OperationRef<'_>) -> bool {
 
 fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
     op.name() == "xr.element" && op.item_kind() == Some(ItemKind::SceneView3D)
+        || op.name() == "xr.bind" && op.attribute("name") == Some("preload-meshes")
         || op.name() == "xr.geometry_function"
             && op
                 .attribute("value")
@@ -21556,6 +21705,8 @@ fn generate_with_resources(
             scene_item_targets: BTreeSet::new(),
             scene_texture_size_targets: BTreeSet::new(),
             spatial_pose_targets: BTreeSet::new(),
+            character_state_targets: BTreeSet::new(),
+            spatial_bounds_targets: BTreeMap::new(),
             render_stats_targets: BTreeSet::new(),
             bound_viewports: Vec::new(),
             scroll_observers: BTreeSet::new(),

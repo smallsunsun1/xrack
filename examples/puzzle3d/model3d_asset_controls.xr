@@ -1,6 +1,6 @@
 struct LensEdit {
     node: string, enabled: bool, camera-fov: float, camera-fov-axis: string,
-    camera-reverse-depth: bool,
+    camera-reverse-depth: bool, camera-frustum-culling: bool,
 }
 
 struct LampEdit {
@@ -13,6 +13,7 @@ component ImportedAssets inherits SceneView3D {
     in property <float> fov: 45;
     in property <bool> camera-enabled: true;
     in property <bool> reverse-depth: false;
+    in property <bool> camera-culls: true;
     in property <float> lamp-strength: 1;
     in property <float> lamp-linear-fade: 0;
     in property <bool> lamp-enabled: true;
@@ -26,6 +27,7 @@ component ImportedAssets inherits SceneView3D {
         imported-camera-overrides <- [LensEdit {
             node: "Hero", enabled: root.camera-enabled, camera-fov: root.fov,
             camera-fov-axis: "vertical", camera-reverse-depth: root.reverse-depth,
+            camera-frustum-culling: root.camera-culls,
         }];
     }
     lamp-rig := Model3D {
@@ -46,6 +48,7 @@ export component Model3DAssetControls inherits Window {
     in-out property <bool> use-imported-camera: false;
     in-out property <bool> camera-enabled: true;
     in-out property <bool> reverse-depth: false;
+    in-out property <bool> camera-culls: true;
     in-out property <float> lamp-strength: 1;
     in-out property <float> lamp-linear-fade: 0;
     in-out property <bool> lamp-enabled: true;
@@ -57,6 +60,7 @@ export component Model3DAssetControls inherits Window {
         ImportedAssets {
             variant <- root.variant; fov <- root.fov;
             camera-enabled <- root.camera-enabled; reverse-depth <- root.reverse-depth;
+            camera-culls <- root.camera-culls;
             lamp-strength <- root.lamp-strength; lamp-enabled <- root.lamp-enabled;
             lamp-linear-fade <- root.lamp-linear-fade;
         }
@@ -92,5 +96,73 @@ export component Model3DAssetControls inherits Window {
     dim := Button {
         x: 479px; y: 333px; width: 147px; height: 30px; text: "Dim imported lamp";
         clicked => { root.lamp-strength = root.lamp-strength == 1 ? 0.22 : 1; }
+    }
+}
+
+struct RuntimeAssetInstance { position: point3d }
+
+export component RuntimeAssetPlacementDemo inherits Window {
+    title: "XRack · Runtime asset placement";
+    width: 360px; height: 252px; background: #142131;
+    in-out property <bool> moved: false;
+    in-out property <bool> shown: true;
+    in-out property <bool> instanced: false;
+    in-out property <bool> active-import: true;
+    private property <instancetable3d> empty-table;
+    private property <[RuntimeAssetInstance]> rows: [
+        RuntimeAssetInstance { position: Point3D.new(-2, 0, 0) },
+        RuntimeAssetInstance { position: Point3D.new(2, 0, 0) },
+    ];
+    out property <string> import-status <- importer.status;
+    out property <bool> ready <- importer.status == "ready" && rig.status == "ready";
+    out property <bounds3d> local-bounds <- importer.bounds;
+    out property <bounds3d> world-bounds <- importer.world-bounds;
+    out property <point3d> loader-position <- importer.position;
+    out property <string> reference <- Scene3D.node-reference(importer.scene-model, 0);
+    out property <bounds3d> scene-bounds <- Scene3D.bounds(importer.scene-model);
+    out property <projectedpoint3d> rig-point <- Scene3D.project-camera(
+        rig.scene-model, "asset/Hero", Point2D.new(360px, 180px), Point3D.new(0, 0, 0));
+    out property <hit3d> center-hit <- view.hit(Point2D.new(180px, 90px));
+    out property <hit3d> asset-hit <- view.hit(root.moved
+        ? Point2D.new(222px, 99px) : Point2D.new(180px, 90px));
+
+    importer := MeshLoader3D {
+        source: "models/material-variants.gltf";
+        active <- root.active-import;
+        position <- Point3D.new(root.moved ? 1.4 : 0, 0, 0);
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.moved ? 90 : 0);
+        scale <- root.moved ? Vector3D.new(1.2, 0.7, 1) : Vector3D.new(1, 1, 1);
+        pivot <- Point3D.new(root.moved ? 0.25 : 0, 0, 0);
+        opacity <- root.moved ? 0.5 : 1;
+        visible <- root.shown;
+        instance-table <- root.instanced ? Scene3D.instance-table(root.rows) : root.empty-table;
+    }
+    rig := MeshLoader3D {
+        source: "models/camera-rig.gltf";
+        active <- root.active-import;
+        position <- importer.position;
+    }
+    view := SceneView3D {
+        width: 360px; height: 180px; camera: "eye";
+        model <- importer.scene-model; scene-background: #20354c; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 6; }
+    }
+    move := Button {
+        x: 10px; y: 185px; width: 108px; height: 36px; text: "Transform";
+        clicked => { root.moved = !root.moved; }
+    }
+    toggle := Button {
+        x: 126px; y: 185px; width: 108px; height: 36px;
+        text <- root.shown ? "Hide asset" : "Show asset";
+        clicked => { root.shown = !root.shown; }
+    }
+    instances := Button {
+        x: 242px; y: 185px; width: 108px; height: 36px; text: "Instances";
+        clicked => { root.instanced = !root.instanced; }
+    }
+    reading := Text {
+        x: 10px; y: 228px; width: 340px; height: 20px; color: #e2effb;
+        text <- root.import-status + " · Local width " + Math.round(root.local-bounds.size.x * 100) / 100.0
+            + " · World width " + Math.round(root.world-bounds.size.x * 100) / 100.0;
     }
 }

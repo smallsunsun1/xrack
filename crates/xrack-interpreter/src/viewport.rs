@@ -104,6 +104,19 @@ impl Handles {
                 } else {
                     handle
                 };
+                let handle = if definition.character_state_targets.contains(key) {
+                    handle.with_character_state()
+                } else {
+                    handle
+                };
+                let handle = if let Some(bounds) = definition.spatial_bounds_targets.get(key) {
+                    handle.with_spatial_bounds(
+                        bounds.contains(&SpatialBoundsProperty::Local),
+                        bounds.contains(&SpatialBoundsProperty::World),
+                    )
+                } else {
+                    handle
+                };
                 (key.clone(), handle)
             })
             .collect();
@@ -214,6 +227,12 @@ impl Instance {
             ("hit-item", [Value::Point2D(point)]) => {
                 return self.geometry_value(key, |handle| handle.scene_item_hit(*point).into());
             }
+            ("hit-scene", [Value::Point2D(point)]) => {
+                return self.geometry_value(key, |handle| handle.scene_hit(*point).into());
+            }
+            ("hit-scene-all", [Value::Point2D(point)]) => {
+                return self.geometry_value(key, |handle| handle.scene_hit_all(*point).into());
+            }
             (
                 "ray-hit-item",
                 [
@@ -224,6 +243,30 @@ impl Instance {
             ) => {
                 return self.geometry_value(key, |handle| {
                     handle.scene_item_ray_hit(*origin, *direction, *max).into()
+                });
+            }
+            (
+                "ray-hit-scene",
+                [
+                    Value::Point3D(origin),
+                    Value::Vector3D(direction),
+                    Value::Float(max),
+                ],
+            ) => {
+                return self.geometry_value(key, |handle| {
+                    handle.scene_ray_hit(*origin, *direction, *max).into()
+                });
+            }
+            (
+                "ray-hit-scene-all",
+                [
+                    Value::Point3D(origin),
+                    Value::Vector3D(direction),
+                    Value::Float(max),
+                ],
+            ) => {
+                return self.geometry_value(key, |handle| {
+                    handle.scene_ray_hit_all(*origin, *direction, *max).into()
                 });
             }
             _ => {}
@@ -263,6 +306,15 @@ impl Instance {
                 view.resolve_surface_anchor(anchor.clone()).into()
             }
             ("pick-node", [Value::Point2D(point)]) => view.pick_node(*point).into(),
+            ("pick-instance-reference", [Value::Point2D(point)]) => {
+                view.pick_instance_reference(*point).into()
+            }
+            ("resolve-instance-reference", [Value::String(reference)]) => {
+                view.resolve_instance_reference(reference).into()
+            }
+            ("hit-instance-reference", [Value::Point2D(point), Value::String(reference)]) => {
+                view.hit_instance_reference(*point, reference).into()
+            }
             ("hit-all", [Value::Point2D(point)]) => Value::Hit3DList(view.hit_all(*point)),
             ("hit-row", [Value::Point2D(point), Value::Int(row)]) => {
                 view.hit_row(*point, *row).into()
@@ -272,6 +324,15 @@ impl Instance {
             }
             ("hit-subset", [Value::Point2D(point), Value::IntModel(rows)]) => {
                 Value::Hit3DList(view.hit_subset(*point, &rows.snapshot()))
+            }
+            ("hit-node", [Value::Point2D(point), Value::String(node)]) => {
+                view.hit_node(*point, node).into()
+            }
+            ("hit-node-subset", [Value::Point2D(point), Value::StringList(nodes)]) => {
+                Value::Hit3DList(view.hit_node_subset(*point, nodes))
+            }
+            ("hit-node-subset", [Value::Point2D(point), Value::StringModel(nodes)]) => {
+                Value::Hit3DList(view.hit_node_subset(*point, &nodes.snapshot()))
             }
             (
                 "hit-instance",
@@ -294,6 +355,14 @@ impl Instance {
                 ],
             ) => view.closest_point_row(*origin, *radius, *row).into(),
             (
+                "closest-point-node",
+                [
+                    Value::Point3D(origin),
+                    Value::Float(radius),
+                    Value::String(node),
+                ],
+            ) => view.closest_point_node(*origin, *radius, node).into(),
+            (
                 method,
                 [
                     Value::Point3D(origin),
@@ -303,6 +372,12 @@ impl Instance {
                 ],
             ) => match (method, selection) {
                 ("ray-hit", []) => view.ray_hit(*origin, *direction, *max).into(),
+                ("ray-pick-instance-reference", []) => view
+                    .ray_pick_instance_reference(*origin, *direction, *max)
+                    .into(),
+                ("ray-hit-instance-reference", [Value::String(reference)]) => view
+                    .ray_hit_instance_reference(*origin, *direction, *max, reference)
+                    .into(),
                 ("ray-hit-all", []) => {
                     Value::Hit3DList(view.ray_hit_all(*origin, *direction, *max))
                 }
@@ -314,6 +389,15 @@ impl Instance {
                 }
                 ("ray-hit-subset", [Value::IntModel(rows)]) => Value::Hit3DList(
                     view.ray_hit_subset(*origin, *direction, *max, &rows.snapshot()),
+                ),
+                ("ray-hit-node", [Value::String(node)]) => {
+                    view.ray_hit_node(*origin, *direction, *max, node).into()
+                }
+                ("ray-hit-node-subset", [Value::StringList(nodes)]) => {
+                    Value::Hit3DList(view.ray_hit_node_subset(*origin, *direction, *max, nodes))
+                }
+                ("ray-hit-node-subset", [Value::StringModel(nodes)]) => Value::Hit3DList(
+                    view.ray_hit_node_subset(*origin, *direction, *max, &nodes.snapshot()),
                 ),
                 ("ray-hit-instance", [Value::Int(row), Value::Int(node), Value::Int(index)]) => {
                     view.ray_hit_instance(*origin, *direction, *max, *row, *node, *index)
@@ -336,6 +420,12 @@ impl Instance {
             }
             ("pick-visible-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
                 Value::StringModel(view.pick_visible_nodes_in_rect(*start, *end))
+            }
+            ("pick-scene-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
+                Value::StringModel(view.pick_scene_nodes_in_rect(*start, *end))
+            }
+            ("pick-visible-scene-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
+                Value::StringModel(view.pick_visible_scene_nodes_in_rect(*start, *end))
             }
             _ => {
                 return Err(Error::Invalid(format!(

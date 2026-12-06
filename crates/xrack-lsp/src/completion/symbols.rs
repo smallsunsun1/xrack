@@ -948,6 +948,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 .chain(catalog::spatial_pose_methods(
                     self.index.has_spatial_pose(kind),
                 ))
+                .chain(catalog::camera_viewport_methods(
+                    self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
+                ))
                 .chain(catalog::row_key_methods(kind))
                 .chain(catalog::batch_selection_methods(kind))
                 .chain(catalog::row_selection_methods(kind))
@@ -1013,6 +1016,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
         .or_else(|| xrack_ir::semantic::media_object_read_type(kind, name))
         .or_else(|| builtins::mesh_loader_output_type(kind, name))
         .or_else(|| builtins::loader_output_type(kind, name))
+        .or_else(|| self.index.spatial_pose_property(kind, name))
         .or_else(|| {
             builtins::text_submission_editor(kind).then_some(())?;
             match name {
@@ -1096,6 +1100,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                     .chain(catalog::scene_view_methods(kind))
                     .chain(catalog::spatial_pose_methods(
                         self.index.has_spatial_pose(kind),
+                    ))
+                    .chain(catalog::camera_viewport_methods(
+                        self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
                     ))
                     .chain(catalog::row_key_methods(kind))
                     .chain(catalog::batch_selection_methods(kind))
