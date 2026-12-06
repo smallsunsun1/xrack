@@ -254,10 +254,7 @@ pub fn controlled_property(element: OperationRef<'_>) -> Option<(&'static str, T
         Some(("expanded", Type::Bool))
     } else if element.require_item_kind() == Ok(ItemKind::TimePicker) {
         Some(("time", Type::Time))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::Timer | ItemKind::FrameAnimation)
-    ) {
+    } else if element.item_kind().is_some_and(ItemKind::is_timer) {
         Some(("running", Type::Bool))
     } else if matches!(
         element.require_item_kind(),

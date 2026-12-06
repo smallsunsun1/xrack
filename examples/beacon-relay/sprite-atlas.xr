@@ -1,0 +1,28 @@
+component AtlasCell inherits Sprite2D {
+    in property <int> cell: 0;
+    in property <int> columns: 2;
+    in property <bool> mirror-x: false;
+    in property <bool> mirror-y: false;
+    in property <ImageRendering> sampling: pixelated;
+    source: @image-url("atlas-fixture.png");
+    source-clip-x: 1; source-clip-y: 1;
+    source-clip-width: 5; source-clip-height: 5;
+    frame-columns <- root.columns; frame-rows: 2;
+    frame-spacing-x: 1; frame-spacing-y: 1;
+    frame-index <- root.cell;
+    flip-x <- root.mirror-x; flip-y <- root.mirror-y;
+    image-rendering <- root.sampling;
+}
+
+export component SpriteAtlasProbe inherits Window {
+    width: 128px; height: 56px; background: #000000;
+    in-out property <int> index: 0;
+    in-out property <int> columns: 2;
+    out property <length> natural-width <- natural.layout-width;
+    out property <length> natural-height <- natural.layout-height;
+
+    AtlasCell { x: 4px; y: 4px; width: 32px; height: 32px; cell <- root.index; columns <- root.columns; }
+    AtlasCell { x: 44px; y: 4px; width: 32px; height: 32px; cell <- root.index; mirror-x: true; mirror-y: true; }
+    AtlasCell { x: 84px; y: 4px; width: 32px; height: 32px; cell <- root.index; mirror-x: true; sampling: smooth; }
+    natural := AtlasCell { x: 4px; y: 48px; cell <- root.index; columns <- root.columns; }
+}

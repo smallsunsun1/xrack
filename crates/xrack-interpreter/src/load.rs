@@ -1098,7 +1098,9 @@ impl<'m> Loader<'m> {
             self.visual_scope = Some(repeat_scope(op));
         } else if matches!(
             op.item_kind(),
-            Some(ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation)
+            Some(
+                ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock
+            )
         ) {
             self.visual_scope = None;
         }
@@ -1137,9 +1139,8 @@ impl<'m> Loader<'m> {
             .unwrap_or(if id.is_empty() { "root" } else { id });
         let is_instance = op.name() == "xr.instance";
         match op.item_kind() {
-            Some(kind @ (ItemKind::Timer | ItemKind::FrameAnimation)) => {
-                self.timer_order
-                    .push((key.into(), kind == ItemKind::FrameAnimation));
+            Some(kind @ (ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)) => {
+                self.timer_order.push((key.into(), kind.is_frame_clock()));
             }
             Some(ItemKind::Action) => {
                 self.action_keys.insert(key.into());
@@ -1410,7 +1411,7 @@ impl<'m> Loader<'m> {
                 "xr.element"
                     if matches!(
                         child.item_kind(),
-                        Some(ItemKind::Timer | ItemKind::FrameAnimation)
+                        Some(ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)
                     ) =>
                 {
                     timers.push(self.element(child)?)
@@ -3014,6 +3015,11 @@ fn static_name(value: &str, names: &'static [&'static str]) -> Option<&'static s
 fn property_name(op: Op<'_>) -> Result<&'static str> {
     let name = attribute(op, "name")?;
     static_name(name, PROPERTIES)
+        .or_else(|| {
+            xrack_syntax::builtins::SPRITE_FRAME_PROPERTIES
+                .iter()
+                .find_map(|(field, _)| (*field == name).then_some(*field))
+        })
         .or_else(|| xrack_syntax::builtins::spatial_property_names().find(|field| *field == name))
         .or_else(|| {
             xrack_syntax::builtins::MESH_LOADER_INPUTS
@@ -3123,6 +3129,8 @@ const PROPERTIES: &[&str] = &[
     "running",
     "triggered-on-start",
     "canvas-offscreen",
+    "steps-per-second",
+    "max-steps-per-frame",
     "delay",
     "timeout",
     "tooltip",

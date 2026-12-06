@@ -21,15 +21,15 @@ pub(crate) fn child_position_methods(kind: &str) -> &'static [BuiltinFunction] {
 }
 
 // Enumerate candidate spellings. The compiler decides whether each is available in context.
-pub(crate) const ELEMENTS: &str = "DynamicContainer Action ActionGroup AnimatedImage ApplicationWindow MediaPlayer BusyIndicator Button ButtonGroup Calendar CheckBox CheckDelegate ColorPickerPopup CustomRender CustomItem SceneView3D Node3D Model3D Camera3D Item2D Light3D ReflectionProbe3D RigidBody3D CollisionShape3D PhysicsJoint3D CharacterController3D Trigger3D FogVolume3D SectionPlane3D Path3D PathFollower3D Decal3D PlanarReflection3D ParticleSystem3D ParticleEmitter3D ParticleAffector3D MeshLoader3D Loader3D Repeater3D ComboBox ComboContent ComboIndicator ComboOption ComboPopup ContextMenuArea DatePickerPopup DelayButton Dial Dialog ControlFrame Pane EmptyState
+pub(crate) const ELEMENTS: &str = "DynamicContainer Action ActionGroup AnimatedImage Sprite2D ApplicationWindow MediaPlayer BusyIndicator Button ButtonGroup Calendar CheckBox CheckDelegate ColorPickerPopup CustomRender CustomItem SceneView3D Node3D Model3D Camera3D Item2D Light3D ReflectionProbe3D RigidBody3D CollisionShape3D PhysicsJoint3D CharacterController3D Trigger3D FogVolume3D SectionPlane3D Path3D PathFollower3D Decal3D PlanarReflection3D ParticleSystem3D ParticleEmitter3D ParticleAffector3D MeshLoader3D Loader3D Repeater3D ComboBox ComboContent ComboIndicator ComboOption ComboPopup ContextMenuArea DatePickerPopup DelayButton Dial Dialog ControlFrame Pane EmptyState
     ButtonContent SliderHandle RangeLowerHandle RangeUpperHandle ToggleIndicator SwitchThumb SpinUpIndicator SpinDownIndicator DayCell DayOfWeekRow DialogButton DialogButtonBox DoubleSpinBox DragArea Drawer DropArea Expander FileDialog FontPickerPopup Flickable FlexboxLayout FlowLayout FocusScope GridLayout GridView GroupBox HorizontalBox HorizontalLayout Image Label LineEdit
     HoverHandler ItemDelegate ListView Loader Menu MenuBar MenuItem MenuSeparator MessageDialog MonthGrid Page PageFooter PageHeader PageIndicator Path PathView PathViewOption PopupWindow ProgressFill ProgressIndicator ProgressTrack RadioButton RadioDelegate
     RadioGroup RangeSlider Rectangle RoundButton Row ScaleRotateGestureHandler ScrollBar ScrollIndicator ScrollTrack ScrollThumb ScrollView SearchField SecondaryWindow SectionHeader SelectionStartHandle SelectionEndHandle Shortcut Slider SpinBox Spinner SplitView StackItem StackLayout StackPage StackView
     StyledText StandardButton StandardListView StandardTableView SwipeContent SwipeDelegate SwipeGestureHandler SwipeLeft SwipePage SwipeRight SwipeView Switch SwitchDelegate Tab TabBar TabButton TabWidget TableCell TableColumn TableRow TableView Text TextArea
-    SystemTrayIcon TextEdit TextInput TimePicker TimePickerPopup Timer FrameAnimation ToolBar ToolButton ToolSeparator Tooltip TouchArea TreeCell TreeDisclosure TreeRow TreeView VerticalBox
+    SystemTrayIcon TextEdit TextInput TimePicker TimePickerPopup Timer FrameAnimation GameClock ToolBar ToolButton ToolSeparator Tooltip TouchArea TreeCell TreeDisclosure TreeRow TreeView VerticalBox
     Tumbler TumblerOption VerticalLayout WeekNumberColumn WheelHandler Window WindowMoveArea";
 
-pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited body-contact entered-trigger-body exited-trigger-body shape-hit object-added object-removed mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested closed collapsed deactivated wheel pointer-event hit-test
+pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited body-contact entered-trigger-body exited-trigger-body shape-hit object-added object-removed step mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested closed collapsed deactivated wheel pointer-event hit-test
     column-moved current-cell-changed current-row-changed discarded drag-finished drag-started dropped edited editing-finished entered exited expanded failed files-dropped files-entered files-failed finished focus-changed-event focus-gained focus-lost focus-within-changed help-requested key-pressed key-released leave-requested link-activated month-changed opened position-changed pressed rejected released refresh-requested removed reset resized row-moved search-triggered selected selection-changed
     double-clicked ended flicked moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved page-moved toggled triggered updated value-selected expanded-changed";
 
@@ -268,31 +268,7 @@ pub(crate) fn focus_methods(kind: &str) -> &'static [BuiltinFunction] {
     }
 }
 
-pub(crate) fn timer_methods(kind: &str) -> &'static [BuiltinFunction] {
-    if !matches!(kind, "Timer" | "FrameAnimation") {
-        return &[];
-    }
-    &[
-        BuiltinFunction {
-            name: "start",
-            parameters: &[],
-            result: None,
-            documentation: "Starts the clock if it is stopped.",
-        },
-        BuiltinFunction {
-            name: "stop",
-            parameters: &[],
-            result: None,
-            documentation: "Stops the clock.",
-        },
-        BuiltinFunction {
-            name: "restart",
-            parameters: &[],
-            result: None,
-            documentation: "Restarts the clock from its initial state.",
-        },
-    ]
-}
+pub(crate) use xrack_parser::builtins::timer_methods;
 
 pub(crate) fn button_methods(kind: &str) -> &'static [BuiltinFunction] {
     if !xrack_parser::builtins::push_button(kind) {

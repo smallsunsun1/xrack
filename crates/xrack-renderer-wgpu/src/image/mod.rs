@@ -476,6 +476,7 @@ pub(super) fn has_sampling_window(value: &Value) -> bool {
 
 pub(super) struct PlainImage<'a> {
     source: Option<&'a Value>,
+    sprite: Option<&'a Node>,
     fit: Option<ImageFit>,
     rendering: ImageRendering,
     horizontal: Option<ImageHorizontalAlignment>,
@@ -488,7 +489,8 @@ impl<'a> PlainImage<'a> {
         layout: &LayoutNode,
         allow_opacity: bool,
     ) -> Option<Self> {
-        if node.kind != ItemKind::Image
+        let sprite = (node.kind == ItemKind::Sprite2D).then_some(node);
+        if (node.kind != ItemKind::Image && sprite.is_none())
             || !allow_opacity && node.opacity() != 1.0
             || !node.children.is_empty()
             || !layout.local_transform().is_identity()
@@ -499,6 +501,7 @@ impl<'a> PlainImage<'a> {
         }
         let mut image = Self {
             source: None,
+            sprite,
             fit: None,
             rendering: ImageRendering::Smooth,
             horizontal: None,
@@ -508,7 +511,7 @@ impl<'a> PlainImage<'a> {
         // in an ordinary quad. The full painter handles everything else.
         for (&name, value) in &node.properties {
             match (name, value) {
-                ("source", value) if has_sampling_window(value) => return None,
+                ("source", value) if sprite.is_none() && has_sampling_window(value) => return None,
                 ("source", value) => image.source = Some(value),
                 ("image-fit", Value::ImageFit(fit)) => image.fit = Some(*fit),
                 ("image-rendering", Value::ImageRendering(rendering)) => {
@@ -543,6 +546,11 @@ impl<'a> PlainImage<'a> {
                     | "vertical-stretch",
                     _,
                 ) => {}
+                (name, _)
+                    if sprite.is_some()
+                        && (name.starts_with("frame-")
+                            || name.starts_with("source-clip-")
+                            || matches!(name, "flip-x" | "flip-y")) => {}
                 _ => return None,
             }
         }
@@ -558,6 +566,9 @@ impl<'a> PlainImage<'a> {
     }
 
     pub(super) fn presentation(&self, size: [u32; 2], in_layout: bool) -> ImagePresentation {
+        if let Some(sprite) = self.sprite {
+            return ImagePresentation::for_node(sprite, size, in_layout);
+        }
         let default_fit = if in_layout {
             ImageFit::Contain
         } else {
@@ -716,16 +727,22 @@ fn batch_source(
         format,
         bytes,
         size,
-        edges: None,
+        edges,
     } = image.pixels()?
     else {
         return None;
     };
-    if format == ImageFormat::Svg || presentation.premultiply_alpha {
+    if format == ImageFormat::Svg
+        || presentation.premultiply_alpha
+        || edges.is_some() && !presentation.sprite
+    {
         return None;
     }
     let placement = presentation.placement(bounds);
-    if presentation.region != ImageRegion::full(size)
+    let shared_sprite_atlas = sprite_shares_atlas(presentation, size);
+    if (presentation.region != ImageRegion::full(size) && !shared_sprite_atlas)
+        || (presentation.sprite && !shared_sprite_atlas)
+        || presentation.region.size().contains(&0)
         || placement.repeat != [false; 2]
         || placement.pattern.width <= 0.0
         || placement.pattern.height <= 0.0
@@ -748,6 +765,12 @@ fn batch_source(
         keep_recent: image.keeps_recent_texture(),
     };
     Some((key, bytes, placement))
+}
+
+fn sprite_shares_atlas(presentation: ImagePresentation, size: [u32; 2]) -> bool {
+    presentation.sprite
+        && presentation.rendering == ImageRendering::Pixelated
+        && size.iter().all(|&side| side <= MAX_IMAGE_DIMENSION)
 }
 
 impl Key {
@@ -1232,6 +1255,8 @@ impl Images {
         else {
             return Ok(());
         };
+        // A sprite always presents a whole animation frame, independent of any image border metadata.
+        let edges = if presentation.sprite { None } else { edges };
         if edges.is_some_and(|edges| !edges.fits(source)) {
             return Err(xrack_runtime::InvalidNineSlice.to_string());
         }
@@ -1243,7 +1268,10 @@ impl Images {
         if edges.is_none() && (placement.visible.width <= 0.0 || placement.visible.height <= 0.0) {
             return Ok(());
         }
-        let region = (clip != ImageRegion::full(source)).then_some([
+        let shared_sprite_atlas = sprite_shares_atlas(presentation, source)
+            && format != ImageFormat::Svg
+            && !colorize.uses_alpha();
+        let region = (clip != ImageRegion::full(source) && !shared_sprite_atlas).then_some([
             clip.x,
             clip.y,
             clip.width,
@@ -1331,10 +1359,15 @@ impl Images {
             }
         } else {
             let texture = self.texture(canvas, key, bytes, &mut scratch, source, colorize)?;
+            let pattern = if shared_sprite_atlas {
+                atlas_pattern(placement.pattern, clip, source)
+            } else {
+                placement.pattern
+            };
             let paint = colorize
-                .paint(texture, placement.pattern)
+                .paint(texture, pattern)
                 .with_anti_alias(presentation.antialiasing);
-            fill(canvas, placement.visible, &paint);
+            fill_sprite(canvas, placement, &paint, presentation.flip);
         }
         Ok(())
     }
@@ -1419,6 +1452,18 @@ impl Images {
             s1: (rect.x + rect.width - pattern.x) / pattern.width,
             t1: (rect.y + rect.height - pattern.y) / pattern.height,
         };
+        if image.presentation.sprite {
+            let region = image.presentation.region;
+            let [flip_x, flip_y] = image.presentation.flip;
+            let axis = |t: f32, flipped: bool, start: u32, len: u32, full: u32| {
+                let t = if flipped { 1.0 - t } else { t };
+                (start as f32 + t * len as f32) / full as f32
+            };
+            quad.s0 = axis(quad.s0, flip_x, region.x, region.width, size[0]);
+            quad.s1 = axis(quad.s1, flip_x, region.x, region.width, size[0]);
+            quad.t0 = axis(quad.t0, flip_y, region.y, region.height, size[1]);
+            quad.t1 = axis(quad.t1, flip_y, region.y, region.height, size[1]);
+        }
         if let Some((image, [x, y])) =
             self.batch_atlas_tile(device, canvas, key, bytes, &mut decoded)?
         {
@@ -2324,6 +2369,57 @@ fn fill(canvas: &mut Canvas<WGPURenderer>, bounds: Rect, paint: &Paint) {
     let mut path = Path::new();
     path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
     canvas.fill_path(&path, paint);
+}
+
+fn atlas_pattern(pattern: Rect, region: ImageRegion, size: [u32; 2]) -> Rect {
+    let sx = pattern.width / region.width as f32;
+    let sy = pattern.height / region.height as f32;
+    Rect::new(
+        pattern.x - region.x as f32 * sx,
+        pattern.y - region.y as f32 * sy,
+        size[0] as f32 * sx,
+        size[1] as f32 * sy,
+    )
+}
+
+fn fill_sprite(
+    canvas: &mut Canvas<WGPURenderer>,
+    placement: ImagePlacement,
+    paint: &Paint,
+    [flip_x, flip_y]: [bool; 2],
+) {
+    if !flip_x && !flip_y {
+        fill(canvas, placement.visible, paint);
+        return;
+    }
+    let image = placement.pattern;
+    let mut visible = placement.visible;
+    let [shift_x, shift_y] = [
+        if flip_x {
+            2.0 * image.x + image.width
+        } else {
+            0.0
+        },
+        if flip_y {
+            2.0 * image.y + image.height
+        } else {
+            0.0
+        },
+    ];
+    if flip_x {
+        visible.x = shift_x - visible.x - visible.width;
+    }
+    if flip_y {
+        visible.y = shift_y - visible.y - visible.height;
+    }
+    canvas.save();
+    canvas.translate(shift_x, shift_y);
+    canvas.scale(
+        if flip_x { -1.0 } else { 1.0 },
+        if flip_y { -1.0 } else { 1.0 },
+    );
+    fill(canvas, visible, paint);
+    canvas.restore();
 }
 
 pub(super) fn draw_live_texture(

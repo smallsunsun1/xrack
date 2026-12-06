@@ -8,6 +8,21 @@ impl Instance {
     }
 
     fn timer_config(&self, timer: &Element) -> Result<Option<TimerConfig>> {
+        if matches!(timer.visual, Visual::Builtin(ItemKind::GameClock)) {
+            if !self.timer_running(timer)? {
+                return Ok(None);
+            }
+            let read = |name, default| -> Result<i64> {
+                Ok(match self.binding_value(timer, name)? {
+                    Some(Value::Int(value)) => value,
+                    _ => default,
+                })
+            };
+            return Ok(Some(TimerConfig::fixed_step(
+                read("steps-per-second", TimerConfig::DEFAULT_GAME_RATE)?,
+                read("max-steps-per-frame", TimerConfig::DEFAULT_GAME_MAX_STEPS)?,
+            )));
+        }
         if matches!(timer.visual, Visual::Builtin(ItemKind::FrameAnimation)) {
             if !self.timer_running(timer)? {
                 return Ok(None);
@@ -77,9 +92,14 @@ impl Instance {
             },
             || {
                 if let Some(frame) = tick.frame {
+                    let event = if matches!(timer.visual, Visual::Builtin(ItemKind::GameClock)) {
+                        "step"
+                    } else {
+                        "triggered"
+                    };
                     self.handler(
                         timer,
-                        "triggered",
+                        event,
                         &[
                             frame.frame_time.into(),
                             frame.elapsed_time.into(),

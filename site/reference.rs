@@ -9,7 +9,7 @@ use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
     ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, camera_viewport_methods, media_methods,
     navigation_move_methods, scene_view_methods, scroll_bar_methods, spatial_pose_methods,
-    text_editor_methods,
+    text_editor_methods, timer_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
@@ -139,6 +139,8 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             for event in callbacks {
                 let args = if kind == "Repeater3D" {
                     "index: int, item: 委托组件句柄".into()
+                } else if kind == "GameClock" && *event == "step" {
+                    "delta: float, elapsed: float, tick: int".into()
                 } else {
                     event_parameters(kind, event, None, Span::default())
                         .map(|args| {
@@ -174,6 +176,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .iter()
             .chain(scroll_bar_methods(kind))
             .chain(text_editor_methods(kind))
+            .chain(timer_methods(kind))
             .chain(viewport_methods)
             .chain(navigation_move_methods(kind))
             .chain(scene_view_methods(kind))

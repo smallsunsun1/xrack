@@ -249,6 +249,8 @@ item_kinds! {
         PathFollower3D = 174,
         Decal3D = 175,
         PlanarReflection3D = 176,
+        GameClock = 177,
+        Sprite2D = 178,
     ],
     internal [
         CalendarCells,
@@ -269,7 +271,25 @@ item_kinds! {
     ],
 }
 
+pub const SPRITE_FRAME_PROPERTIES: &[(&str, Type)] = &[
+    ("frame-index", Type::Int),
+    ("frame-columns", Type::Int),
+    ("frame-rows", Type::Int),
+    ("frame-spacing-x", Type::Int),
+    ("frame-spacing-y", Type::Int),
+    ("flip-x", Type::Bool),
+    ("flip-y", Type::Bool),
+];
+
 impl ItemKind {
+    pub const fn is_timer(self) -> bool {
+        matches!(self, Self::Timer | Self::FrameAnimation | Self::GameClock)
+    }
+
+    pub const fn is_frame_clock(self) -> bool {
+        matches!(self, Self::FrameAnimation | Self::GameClock)
+    }
+
     pub const fn is_spatial(self) -> bool {
         matches!(
             self,
@@ -1413,6 +1433,32 @@ pub fn dynamic_component_methods(kind: &str) -> &'static [BuiltinSignature] {
 }
 
 /// Public commands accepted by each media object.
+pub fn timer_methods(kind: &str) -> &'static [BuiltinSignature] {
+    if !ItemKind::from_name(kind).is_some_and(ItemKind::is_timer) {
+        return &[];
+    }
+    &[
+        BuiltinSignature {
+            name: "start",
+            parameters: &[],
+            result: None,
+            documentation: "Starts the clock if it is stopped.",
+        },
+        BuiltinSignature {
+            name: "stop",
+            parameters: &[],
+            result: None,
+            documentation: "Stops the clock.",
+        },
+        BuiltinSignature {
+            name: "restart",
+            parameters: &[],
+            result: None,
+            documentation: "Restarts the clock from its initial state.",
+        },
+    ]
+}
+
 pub fn scroll_bar_methods(kind: &str) -> &'static [BuiltinSignature] {
     if kind != "ScrollBar" {
         return &[];

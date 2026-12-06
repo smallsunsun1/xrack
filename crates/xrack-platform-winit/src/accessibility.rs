@@ -3124,7 +3124,7 @@ fn role(node: &Node, view: Option<ItemKind>) -> Role {
             Role::Group
         }
         ItemKind::Text | ItemKind::Label | ItemKind::StyledText => Role::Label,
-        ItemKind::Image | ItemKind::AnimatedImage | ItemKind::MediaPlayer
+        ItemKind::Image | ItemKind::Sprite2D | ItemKind::AnimatedImage | ItemKind::MediaPlayer
             if ["accessible-name", "accessible-description"]
                 .iter()
                 .any(|name| node.text(name).is_some_and(|value| !value.is_empty())) =>

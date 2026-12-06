@@ -1000,7 +1000,7 @@ static bool validCompositionBinding(ItemKind kind, llvm::StringRef name,
          !llvm::is_contained(
              std::initializer_list<ItemKind>{
                  ItemKind::Action, ItemKind::ActionGroup, ItemKind::ButtonGroup,
-                 ItemKind::Timer, ItemKind::FrameAnimation,
+                 ItemKind::Timer, ItemKind::FrameAnimation, ItemKind::GameClock,
                  ItemKind::SoundEffect, ItemKind::FileDialog,
                  ItemKind::MessageDialog, ItemKind::SecondaryWindow,
                  ItemKind::SystemTrayIcon, ItemKind::Shortcut,
@@ -1016,6 +1016,7 @@ static bool validTransformBinding(ItemKind kind, llvm::StringRef name,
   if (llvm::is_contained(std::initializer_list<ItemKind>{ItemKind::Action,
                                                ItemKind::Timer,
                                                ItemKind::FrameAnimation,
+                                               ItemKind::GameClock,
                                                ItemKind::FileDialog,
                                                ItemKind::MessageDialog,
                                                ItemKind::Shortcut,
@@ -1081,9 +1082,18 @@ static bool validBoxShadowBinding(ItemKind kind, llvm::StringRef name,
 }
 
 static bool validImageBinding(ItemKind kind, llvm::StringRef name, Type type) {
-  bool image = kind == ItemKind::Image || kind == ItemKind::AnimatedImage;
+  const bool sprite = kind == ItemKind::Sprite2D;
+  const bool image = kind == ItemKind::Image || kind == ItemKind::AnimatedImage || sprite;
+  if (sprite && (name == "flip-x" || name == "flip-y"))
+    return isa<BoolType>(type);
+  if (sprite && (name == "frame-index" || name == "frame-columns" ||
+                 name == "frame-rows" || name == "frame-spacing-x" ||
+                 name == "frame-spacing-y"))
+    return isa<IntType>(type);
+  if (sprite && name == "texture-input")
+    return false;
   if (name == "horizontal-tile-mode" || name == "vertical-tile-mode")
-    return image && isa<ImageTileModeType>(type);
+    return image && !sprite && isa<ImageTileModeType>(type);
   if (name == "image-rendering")
     return image && isa<ImageRenderingType>(type);
   if (name == "colorize")
@@ -1352,7 +1362,7 @@ LogicalResult ElementOp::verify() {
         if (llvm::is_contained(
                 std::initializer_list<ItemKind>{
                     ItemKind::Rectangle, ItemKind::Text, ItemKind::Label,
-                    ItemKind::Image, ItemKind::Path, ItemKind::StyledText,
+                    ItemKind::Image, ItemKind::Sprite2D, ItemKind::Path, ItemKind::StyledText,
                     ItemKind::GridLayout, ItemKind::Row, ItemKind::FlowLayout,
                     ItemKind::FlexboxLayout, ItemKind::VerticalBox,
                     ItemKind::HorizontalBox, ItemKind::VerticalLayout,
@@ -1614,7 +1624,8 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation) {
+  if (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation ||
+      kind == ItemKind::GameClock) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError() << kind << " requires a named static declaration at the component root";
     llvm::StringSet<> properties;
@@ -1631,7 +1642,10 @@ LogicalResult ElementOp::verify() {
               isa<BoolType>(type)));
         const bool offscreen = kind == ItemKind::FrameAnimation &&
                                name == "canvas-offscreen" && isa<BoolType>(type);
-        if (!common && !timed && !offscreen)
+        const bool fixed = kind == ItemKind::GameClock &&
+                           (name == "steps-per-second" || name == "max-steps-per-frame") &&
+                           isa<IntType>(type);
+        if (!common && !timed && !offscreen && !fixed)
           return child.emitOpError("incorrect property type or name for ") << kind;
         if (!properties.insert(name).second)
           return child.emitOpError("duplicate property for ") << kind;
@@ -1639,8 +1653,9 @@ LogicalResult ElementOp::verify() {
         if (link.getName() != "running" || !properties.insert("running").second)
           return child.emitOpError() << kind << " requires a single running binding";
       } else if (auto handler = dyn_cast<HandlerOp>(child)) {
-        if (handler.getName() != "triggered" || handled)
-          return child.emitOpError() << kind << " accepts one triggered handler";
+        const llvm::StringRef event = kind == ItemKind::GameClock ? "step" : "triggered";
+        if (handler.getName() != event || handled)
+          return child.emitOpError() << kind << " accepts one " << event << " handler";
         handled = true;
       } else if (!isa<EndOp>(child) && !isExpression(child)) {
         return child.emitOpError() << kind << " only accepts property bindings and triggered handlers";
@@ -1918,6 +1933,7 @@ LogicalResult ElementOp::verify() {
                     element.getItemKind() == ItemKind::ButtonGroup ||
                     element.getItemKind() == ItemKind::Timer ||
                     element.getItemKind() == ItemKind::FrameAnimation ||
+                    element.getItemKind() == ItemKind::GameClock ||
                     element.getItemKind() == ItemKind::SoundEffect ||
                     isNativeDialog(element.getItemKind())))
       continue;
@@ -3999,7 +4015,8 @@ LogicalResult ControlLinkOp::verify() {
   const bool swipeSide = kind == ItemKind::SwipeDelegate &&
                          getName() == "open-side" && isa<SwipeSideType>(type);
   const bool running =
-      (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation) &&
+      (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation ||
+       kind == ItemKind::GameClock) &&
       getName() == "running" && isa<BoolType>(type);
   const bool visible = kind == ItemKind::SecondaryWindow &&
                        getName() == "visible" && isa<BoolType>(type);
@@ -4833,6 +4850,10 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::Timer &&
         (handler.getName() != "triggered" || !args->empty()))
       return handler.emitOpError("Timer requires triggered() without parameters");
+    if (kind == ItemKind::GameClock &&
+        (handler.getName() != "step" || args->size() != 3 || !argIs(0, "float") ||
+         !argIs(1, "float") || !argIs(2, "int")))
+      return handler.emitOpError("GameClock requires step(float, float, int)");
     if (kind == ItemKind::FrameAnimation &&
         (handler.getName() != "triggered" || args->size() != 3 ||
          !argIs(0, "float") || !argIs(1, "float") || !argIs(2, "int")))
@@ -7562,6 +7583,7 @@ static LogicalResult verifyReferences(ComponentOp component,
           element.getItemKind() == ItemKind::ButtonGroup ||
           element.getItemKind() == ItemKind::Timer ||
           element.getItemKind() == ItemKind::FrameAnimation ||
+          element.getItemKind() == ItemKind::GameClock ||
           element.getItemKind() == ItemKind::SoundEffect ||
           element.getItemKind() == ItemKind::SecondaryWindow ||
           element.getItemKind() == ItemKind::SystemTrayIcon ||
@@ -8156,8 +8178,9 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto command = dyn_cast<TimerCommandOp>(op)) {
       auto timer = dyn_cast_or_null<ElementOp>(owners.lookup(command.getOwner()));
       if (!timer || (timer.getItemKind() != ItemKind::Timer &&
-                     timer.getItemKind() != ItemKind::FrameAnimation))
-        result = op->emitOpError("requires a Timer or FrameAnimation owner in the same component");
+                     timer.getItemKind() != ItemKind::FrameAnimation &&
+                     timer.getItemKind() != ItemKind::GameClock))
+        result = op->emitOpError("requires a Timer, FrameAnimation, or GameClock owner in the same component");
     } else if (auto command = dyn_cast<PopupCommandOp>(op)) {
       auto popup = dyn_cast_or_null<ElementOp>(owners.lookup(command.getOwner()));
       if (!popup || popup.getItemKind() != ItemKind::PopupWindow)

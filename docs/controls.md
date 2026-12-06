@@ -761,6 +761,10 @@ iOS 会把 `visible` 为真的纯文本 `Tooltip` 提供给 VoiceOver，作为�
 
 `AnimatedImage` 可播放通过 `@image-url` 内嵌的本地 GIF。编译器合成差分帧并保留帧时长和文件循环次数，普通 `Image` 显示首帧。用 `playing` 开始或停止，停止会回到首帧。用 `paused` 暂停，或用 `speed` 调整播放速率。`loops: 0;` 沿用文件设置，`-1` 持续循环，正数表示总播放轮数。完成有限循环后保留末帧并触发 `finished()`。只读的 `current-frame` 和 `frame-count` 在窗口同步播放状态后可用于绑定。仍在场景中但不可见的控件冻结播放时钟，重新可见时继续。运行 `bazel run //examples/media:media -- --animated` 体验。
 
+`Sprite2D` 用 `frame-columns` 和 `frame-rows` 把图集分成等宽等高的帧。两者默认都是 `1`。`frame-index` 从 `0` 开始，按从左到右、从上到下的顺序选帧，可绑定到 `GameClock` 驱动的游戏状态。越界索引会选中最近的首帧或尾帧。`frame-spacing-x` 和 `frame-spacing-y` 以像素指定帧间距，默认是 `0`。如果图集有外边框，先用 `source-clip-*` 裁出有效区域。每轴无法均分的尾部像素舍弃，分不出完整像素帧时精灵为空。
+
+隐式尺寸取单帧的宽和高。`flip-x` 和 `flip-y` 翻转显示内容，布局尺寸和子控件位置保持不变。默认使用最近邻采样，普通位图的帧可以共享整张纹理。`image-rendering: smooth` 会沿选中帧的边界采样，避免混入邻帧颜色。Beacon Relay 的 2D 小车根据固定步号切换帧，改变方向时翻转图像。 [精灵动画示例](../examples/beacon-relay/relay.xr)
+
 Android 导航示例的 **Open images** 通过设备截图核对 PNG 图集的裁剪和尺寸适配，以及 GIF 首末帧和完成回调。设备回归目标为 `//examples/android:images_ui_test`。[Android 示例](../examples/android/README.md#图像和-gif-回归)
 
 `Path` 的 `commands` 接受 SVG 路径字符串，包括相对坐标、直线、曲线、弧线和闭合。可以用 `fill`、`stroke`、`stroke-width` 设置外观，用 `viewbox-x`、`viewbox-y`、`viewbox-width`、`viewbox-height` 和 `fit` 控制适配。默认以非零环绕规则填充并使用 `contain`。 可选的 `fill-even-odd` 使用奇偶填充规则。描边可配置 `stroke-line-cap`、`stroke-line-join`、`stroke-miter-limit`、`stroke-dashes` 和 `stroke-dash-offset`。虚线数组使用非负的整数逻辑像素，至少有一个正值。
@@ -882,7 +886,7 @@ macOS 的 Metal 窗口接受 `XRACK_METAL_FRAME_LATENCY=1` 或 `2`，可对照�
 
 ### Canvas 和统计图表
 
-`canvas.xr` 和 `charts.xr` 随 `xrack` Cargo crate 和 Python wheel 分发。应用可以把安装包里的源文件放进项目，再用相对路径导入。Bazel 工程在 `xr_ui_library.sources` 中声明对应模块。两个模块复用普通 2D 控件和路径绘制，可用于解释器预览和 AOT 应用。 [Cargo 接入](cargo.md#在-cargo-项目中使用图表和-canvas) · [Python 接入](../bindings/python/README.md#charts-and-canvas)
+`canvas.xr` 和 `charts.xr` 随 `xrack` Cargo crate 和 Python wheel 分发。支持标准模块分发的 `xrack-build` 和 Python wheel 可以直接解析 `xrack/ui/canvas.xr` 和 `xrack/ui/charts.xr`。也可以把源文件放到项目中，按相对路径导入。Bazel 工程在 `xr_ui_library.sources` 中声明对应模块。两个模块复用普通 2D 控件和路径绘制，可用于解释器预览和 AOT 应用。 [Cargo 接入](cargo.md#在-cargo-项目中使用图表和-canvas) · [Python 接入](../bindings/python/README.md#charts-and-canvas)
 
 `Canvas` 用 `canvas-width`、`canvas-height` 指定首选尺寸。使用锚点或布局容器时，视口跟随布局确定的实际尺寸。绘制坐标以画布左上角为原点。按 `commands` 顺序合成矩形、椭圆、直线、SVG 路径和文字。用 `Canvas2D` 生成类型化的 `CanvasCommand`。将命令列表绑定到输入状态可自动更新画面，也可用 `:` 初始化可写命令列表，在 .xr 回调中调用 `draw(command)` 追加或用 `clear()` 清空。
 
@@ -4274,6 +4278,24 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 `FrameAnimation` 是组件根部的命名声明。默认 `running: false`，支持双向绑定和 `start()`、`stop()`、`restart()`。`triggered(frame-time, elapsed-time, current-frame)` 在视图绘制前执行，两个时间参数单位为秒，帧号从 1 开始。启动、重启和窗口恢复绘制时，首帧间隔为 0。窗口被遮挡的时间不计入下一帧间隔。把 `running` 设为 `false` 后再次启动会重新累计帧号与时间。对运行中的 `FrameAnimation` 调用 `restart()` 会重置帧时钟并保留当前 `running` 绑定。
 
 原生窗口按绘制时钟触发回调，编辑器预览按预览帧调度触发。可将 `frame-time` 传给 `Physics3D.advance(world, frame-time, max-steps)`，模拟仍使用世界的固定步长和追帧上限。 [物理时钟示例](../examples/puzzle3d/physics_clock.xr)
+
+#### 游戏固定步进
+
+在组件根部声明一个有 ID 的 `GameClock`。`running` 默认是 `false`，支持双向绑定，以及 `start()`、`stop()`、`restart()`。`steps-per-second: int` 默认为 `60`，范围为 1 到 1000。`max-steps-per-frame: int` 默认为 `4`，范围为 1 到 64。超出范围的值会收敛到最近的边界。
+
+```xr
+simulation := GameClock {
+    running <-> root.playing;
+    steps-per-second: 60;
+    step(delta, elapsed, tick) => {
+        root.distance += root.speed * delta;
+    }
+}
+```
+
+`step(delta: float, elapsed: float, tick: int)` 在绘制前依序执行。`delta` 是固定步长，`elapsed` 是已执行的模拟时间，均以秒计。`tick` 从 1 开始。帧间不足一步的时间会累积，卡顿后超过补步上限的整步会丢弃。窗口挂起时不累计经过的时间。停止后重新启动、调用 `restart()` 或更改有效步进配置时，时钟从头计数。一个回调停止或重启时钟后，旧批次余下的回调作废。
+
+可以在同一个 `step` 里更新 2D 游戏状态和 3D 物理。需要驱动 3D 世界时，在回调里调用 `Physics3D.step(world)`，并把世界的固定步长设成与 `GameClock` 一致。Beacon Relay 用同一份 `.xr` 状态驱动二维棋盘和三维场景。在 VS Code 预览中用方向按钮驾驶小车，或点击棋盘后用方向键，依次收集三个信标。原生窗口可以运行 `bazel run //examples/beacon-relay:play`。 [Beacon Relay 示例](../examples/beacon-relay/relay.xr)
 
 #### 3D 物理时钟与渲染插值
 

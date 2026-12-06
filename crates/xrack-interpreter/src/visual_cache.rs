@@ -117,7 +117,9 @@ impl<'m> VisualBindings<'m> {
         // Action and timer definitions are outside the ordinary scene slots.
         if matches!(
             element.item_kind(),
-            Some(ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation)
+            Some(
+                ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock
+            )
         ) {
             self.index_scene(element, None);
         }

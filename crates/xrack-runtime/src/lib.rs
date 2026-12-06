@@ -2805,6 +2805,7 @@ impl Node {
                     | ItemKind::Text
                     | ItemKind::StyledText
                     | ItemKind::Image
+                    | ItemKind::Sprite2D
                     | ItemKind::AnimatedImage
                     | ItemKind::Empty
             ) || (self.length("width").is_some() && self.length("height").is_some())
@@ -3473,6 +3474,7 @@ impl Node {
                 false
             }
             "source" if is_image => !ignore_image_source,
+            "frame-index" | "flip-x" | "flip-y" if self.kind == ItemKind::Sprite2D => false,
             "text" => !ignore_text(),
             // Built-in range graphics use the current node at paint time.
             // Custom handles and fills instead have layout positions.

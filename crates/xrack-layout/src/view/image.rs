@@ -32,22 +32,76 @@ impl ImageRegion {
             let start = start.clamp(0, limit);
             (start as u32, (end.clamp(start, limit) - start) as u32)
         }
+        let atlas = if node.kind == ItemKind::Sprite2D {
+            Self::sprite_source(node, size)
+        } else {
+            Self::full(size)
+        };
         let (x, width) = axis(
             node.int("source-clip-x"),
             node.int("source-clip-width"),
-            size[0],
+            atlas.width,
         );
         let (y, height) = axis(
             node.int("source-clip-y"),
             node.int("source-clip-height"),
-            size[1],
+            atlas.height,
         );
+        let region = Self {
+            x: atlas.x + x,
+            y: atlas.y + y,
+            width,
+            height,
+        };
+        if node.kind == ItemKind::Sprite2D {
+            region
+                .sprite_frame(node)
+                .unwrap_or_else(|| Self::full([0, 0]))
+        } else {
+            region
+        }
+    }
+
+    fn sprite_source(node: &Node, size: [u32; 2]) -> Self {
+        let Some([x, y, w, h]) = node
+            .image_asset("source")
+            .and_then(|image| image.sampling_region())
+        else {
+            return Self::full(size);
+        };
+        let axis = |start: f32, span: f32, limit: u32| {
+            // Use complete texels in a viewport of a larger backing image.
+            let first = (start.ceil() as u32).min(limit);
+            let last = ((f64::from(start) + f64::from(span)).floor() as u32).min(limit);
+            (first, last.saturating_sub(first))
+        };
+        let (x, width) = axis(x, w, size[0]);
+        let (y, height) = axis(y, h, size[1]);
         Self {
             x,
             y,
             width,
             height,
         }
+    }
+
+    fn sprite_frame(self, node: &Node) -> Option<Self> {
+        let grid = |count, gap, extent| {
+            let count = u64::from(u32::try_from(node.int(count).unwrap_or(1)).ok()?);
+            let gap = u64::from(u32::try_from(node.int(gap).unwrap_or(0).max(0)).ok()?);
+            let used = gap * count.checked_sub(1)?;
+            let cell = u64::from(extent).checked_sub(used)? / count;
+            (cell > 0).then_some((count, gap, cell))
+        };
+        let (columns, x_gap, width) = grid("frame-columns", "frame-spacing-x", self.width)?;
+        let (rows, y_gap, height) = grid("frame-rows", "frame-spacing-y", self.height)?;
+        let index = (node.int("frame-index").unwrap_or(0).max(0) as u64).min(columns * rows - 1);
+        Some(Self {
+            x: self.x + ((index % columns) * (width + x_gap)) as u32,
+            y: self.y + ((index / columns) * (height + y_gap)) as u32,
+            width: width as u32,
+            height: height as u32,
+        })
     }
 
     pub fn size(self) -> [u32; 2] {
@@ -93,6 +147,10 @@ pub struct ImagePresentation {
     pub antialiasing: bool,
     #[doc(hidden)]
     pub premultiply_alpha: bool,
+    #[doc(hidden)]
+    pub sprite: bool,
+    #[doc(hidden)]
+    pub flip: [bool; 2],
     fit: ImageFit,
     alignment: [f32; 2],
     source_window: Option<[f64; 4]>,
@@ -113,6 +171,8 @@ impl ImagePresentation {
             rendering: ImageRendering::Smooth,
             antialiasing: true,
             premultiply_alpha: false,
+            sprite: false,
+            flip: [false; 2],
             fit,
             alignment: [0.5; 2],
             source_window: None,
@@ -122,7 +182,8 @@ impl ImagePresentation {
 
     pub fn for_node(node: &Node, size: [u32; 2], in_layout: bool) -> Self {
         let mut presentation = Self::for_whole_node(node, size, in_layout);
-        presentation.antialiasing = !node.boolean("__canvas-no-antialias", false);
+        presentation.antialiasing = !(node.boolean("__canvas-no-antialias", false)
+            || presentation.sprite && presentation.rendering == ImageRendering::Pixelated);
         presentation.premultiply_alpha = presentation.rendering == ImageRendering::Smooth
             && node.boolean("__canvas-image", false);
         if node.properties.contains_key("__canvas-source-x") {
@@ -175,9 +236,10 @@ impl ImagePresentation {
         };
         let rendering = match node.properties.get("image-rendering") {
             Some(Value::ImageRendering(rendering)) => *rendering,
+            _ if node.kind == ItemKind::Sprite2D => ImageRendering::Pixelated,
             _ => ImageRendering::Smooth,
         };
-        Self::whole_with_style(
+        let mut presentation = Self::whole_with_style(
             size,
             node.image_fit("image-fit").unwrap_or(
                 if in_layout || node.kind == ItemKind::MediaPlayer {
@@ -189,7 +251,12 @@ impl ImagePresentation {
             rendering,
             horizontal,
             vertical,
-        )
+        );
+        if node.kind == ItemKind::Sprite2D {
+            presentation.sprite = true;
+            presentation.flip = [node.boolean("flip-x", false), node.boolean("flip-y", false)];
+        }
+        presentation
     }
 
     /// Assemble whole-image presentation from properties already read by a caller.
@@ -217,6 +284,8 @@ impl ImagePresentation {
             rendering,
             antialiasing: true,
             premultiply_alpha: false,
+            sprite: false,
+            flip: [false; 2],
             fit,
             alignment: [x, y],
             source_window: None,
@@ -228,6 +297,10 @@ impl ImagePresentation {
     /// Use hard geometry so adjacent windows cover each pixel exactly once.
     #[doc(hidden)]
     pub fn with_sampling_window(mut self, size: [u32; 2], window: [f32; 4]) -> Self {
+        if self.sprite {
+            // Sprite frames were selected within complete texels of this window.
+            return self;
+        }
         self.region = ImageRegion::full(size);
         self.source_window = Some(window.map(f64::from));
         self.antialiasing = false;

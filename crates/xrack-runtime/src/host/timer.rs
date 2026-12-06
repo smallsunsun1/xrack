@@ -42,9 +42,16 @@ enum TimerSchedule {
     },
     Frame,
     HiddenFrame,
+    Fixed {
+        rate: u32,
+        max_steps: u32,
+    },
 }
 
 impl TimerConfig {
+    pub const DEFAULT_GAME_RATE: i64 = 60;
+    pub const DEFAULT_GAME_MAX_STEPS: i64 = 4;
+
     pub fn new(milliseconds: i64, repeat: bool, triggered_on_start: bool) -> Option<Self> {
         (milliseconds > 0).then(|| {
             Self(TimerSchedule::Interval {
@@ -61,6 +68,13 @@ impl TimerConfig {
 
     pub fn hidden_frame() -> Self {
         Self(TimerSchedule::HiddenFrame)
+    }
+
+    pub fn fixed_step(steps_per_second: i64, max_steps_per_frame: i64) -> Self {
+        Self(TimerSchedule::Fixed {
+            rate: steps_per_second.clamp(1, 1000) as u32,
+            max_steps: max_steps_per_frame.clamp(1, 64) as u32,
+        })
     }
 
     pub fn try_read<E>(
@@ -276,12 +290,16 @@ impl TimerRegistration {
             self.config.0,
             TimerSchedule::Frame | TimerSchedule::HiddenFrame
         )
-        .then(|| TimerDelivery {
+        .then(|| self.frame_tick_delivery(frame, cutoff))
+    }
+
+    fn frame_tick_delivery(&self, frame: FrameTick, cutoff: i64) -> TimerDelivery {
+        TimerDelivery {
             registration: self.clone(),
             completed: false,
             frame: Some(frame),
             canvas_frame_cutoff: Some(cutoff),
-        })
+        }
     }
 }
 
@@ -351,23 +369,54 @@ struct FrameClock {
     last: Option<Instant>,
     elapsed: Duration,
     index: i64,
+    fixed_fraction: u32,
 }
 
 impl FrameClock {
-    fn sample(&mut self, now: Instant) -> Option<FrameTick> {
+    fn delta(&mut self, now: Instant) -> Option<Duration> {
         if self.last.is_some_and(|last| now <= last) {
             return None;
         }
-        let delta = self
-            .last
-            .replace(now)
-            .map_or(Duration::ZERO, |last| now.duration_since(last));
+        Some(
+            self.last
+                .replace(now)
+                .map_or(Duration::ZERO, |last| now.duration_since(last)),
+        )
+    }
+
+    fn sample(&mut self, now: Instant) -> Option<FrameTick> {
+        let delta = self.delta(now)?;
         self.elapsed = self.elapsed.saturating_add(delta);
         self.index = self.index.saturating_add(1);
         Some(FrameTick {
             frame_time: delta.as_secs_f64(),
             elapsed_time: self.elapsed.as_secs_f64(),
             current_frame: self.index,
+        })
+    }
+
+    fn fixed_steps(
+        &mut self,
+        now: Instant,
+        rate: u32,
+        max_steps: u32,
+    ) -> impl Iterator<Item = FrameTick> + use<> {
+        const NANOS_PER_SECOND: u128 = 1_000_000_000;
+        let steps = self.delta(now).map_or(0, |delta| {
+            // Keep an exact fractional step across frames, even at rates such as 60 Hz.
+            let elapsed = delta.as_nanos() * u128::from(rate) + u128::from(self.fixed_fraction);
+            self.fixed_fraction = (elapsed % NANOS_PER_SECOND) as u32;
+            (elapsed / NANOS_PER_SECOND).min(u128::from(max_steps)) as u32
+        });
+        let first = self.index;
+        self.index = self.index.saturating_add(i64::from(steps));
+        (1..=steps).map(move |offset| {
+            let tick = first.saturating_add(i64::from(offset));
+            FrameTick {
+                frame_time: 1.0 / f64::from(rate),
+                elapsed_time: tick as f64 / f64::from(rate),
+                current_frame: tick,
+            }
         })
     }
 }
@@ -446,14 +495,23 @@ impl TimerQueue {
     /// Capture the frame's eligible registrations before invoking handlers.
     pub fn frame_deliveries(&mut self, now: Instant) -> Vec<TimerDelivery> {
         let cutoff = component_handle_cutoff();
-        self.frames
-            .values_mut()
-            .filter_map(|entry| {
-                entry
-                    .registration
-                    .frame_delivery_at(entry.clock.sample(now)?, cutoff)
-            })
-            .collect()
+        let mut deliveries = Vec::new();
+        for entry in self.frames.values_mut() {
+            match entry.registration.config.0 {
+                TimerSchedule::Fixed { rate, max_steps } => deliveries.extend(
+                    entry
+                        .clock
+                        .fixed_steps(now, rate, max_steps)
+                        .map(|step| entry.registration.frame_tick_delivery(step, cutoff)),
+                ),
+                _ => {
+                    if let Some(frame) = entry.clock.sample(now) {
+                        deliveries.extend(entry.registration.frame_delivery_at(frame, cutoff));
+                    }
+                }
+            }
+        }
+        deliveries
     }
 
     // A previous handler can stop, restart or remove another animation.

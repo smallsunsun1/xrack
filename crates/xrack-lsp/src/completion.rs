@@ -2778,21 +2778,29 @@ fn suggest<'a>(
         if matches!(kind, "SoundEffect" | "ComboPopup") {
             return;
         }
-        if matches!(kind, "Timer" | "FrameAnimation") {
+        if matches!(kind, "Timer" | "FrameAnimation" | "GameClock") {
             if !animation {
-                let signature = if kind == "FrameAnimation" {
-                    "triggered(frame-time: float, elapsed-time: float, current-frame: int)"
-                } else {
-                    "event handler"
+                let (event, signature, labels) = match kind {
+                    "GameClock" => (
+                        "step",
+                        "step(delta: float, elapsed: float, tick: int)",
+                        vec![
+                            "delta: float".into(),
+                            "elapsed: float".into(),
+                            "tick: int".into(),
+                        ],
+                    ),
+                    "FrameAnimation" => (
+                        "triggered",
+                        "triggered(frame-time: float, elapsed-time: float, current-frame: int)",
+                        Vec::new(),
+                    ),
+                    _ => ("triggered", "event handler", Vec::new()),
                 };
-                let parameters = xrack_ir::semantic::event_parameters(
-                    kind,
-                    "triggered",
-                    None,
-                    Default::default(),
-                )
-                .ok();
-                items.handler("triggered", signature, parameters, &[], None);
+                let parameters =
+                    xrack_ir::semantic::event_parameters(kind, event, None, Default::default())
+                        .ok();
+                items.handler(event, signature, parameters, &labels, None);
             }
             return;
         }

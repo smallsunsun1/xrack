@@ -665,7 +665,7 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::Menu => &super::menu::Menu,
         ItemKind::MenuItem => &super::menu::MenuEntry(super::menu::MenuRole::Action),
         ItemKind::MenuSeparator => &super::menu::MenuEntry(super::menu::MenuRole::Separator),
-        ItemKind::Image => &Image { animated: false },
+        ItemKind::Image | ItemKind::Sprite2D => &Image { animated: false },
         ItemKind::AnimatedImage => &Image { animated: true },
         kind if is_text_input(kind) => &TextInput,
         _ => &DefaultItem,

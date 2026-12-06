@@ -1,0 +1,57 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+xr_ui_library(
+    name = "relay_ui",
+    src = "relay.xr",
+    assets = ["rover-atlas.png"],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "game_clock_test",
+    srcs = ["game_clock_test.rs"],
+    compile_data = ["relay.xr"],
+    data = ["rover-atlas.png"],
+    edition = "2024",
+    deps = [
+        ":relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "sprite_atlas_ui",
+    src = "sprite-atlas.xr",
+    assets = ["atlas-fixture.png"],
+)
+
+rust_test(
+    name = "sprite_atlas_test",
+    srcs = ["sprite_atlas_test.rs"],
+    compile_data = ["sprite-atlas.xr"],
+    data = ["atlas-fixture.png"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":sprite_atlas_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:png",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

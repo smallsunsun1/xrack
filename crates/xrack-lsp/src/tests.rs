@@ -20036,6 +20036,122 @@ fn declarative_physics_reports_complete_with_typed_payloads() {
 }
 
 #[test]
+fn sprite_atlas_completes_its_frame_properties() {
+    for (source, label, detail) in [
+        (
+            "component App inherits Window { ship := Spri|",
+            "Sprite2D",
+            None,
+        ),
+        (
+            "component App inherits Window { Sprite2D { frame-co|",
+            "frame-columns",
+            Some("int"),
+        ),
+        (
+            "component App inherits Window { Sprite2D { flip-|",
+            "flip-x",
+            Some("bool"),
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items.iter().any(|item| item["label"] == label
+                && detail.is_none_or(|detail| item["detail"] == detail)),
+            "{items:?}"
+        );
+    }
+    let source = r#"export component App inherits Window {
+        in-out property <int> frame: 0;
+        ship := Sprite2D {
+            width: 32px; height: 32px;
+            frame-columns: 2; frame-rows: 1;
+            frame-spacing-x: 1;
+            frame-index <- root.frame;
+            flip-x: true;
+        }
+    }"#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for malformed in [
+        source.replace("frame-columns: 2", "frame-columns: true"),
+        source.replace("frame-spacing-x: 1", "frame-spacing-x: 1px"),
+        source.replace("Sprite2D", "Image"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &malformed, None)
+                .diagnostics
+                .is_empty(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn game_clock_completes_fixed_step_controls_and_parameter_types() {
+    for (source, label, detail) in [
+        (
+            "component App inherits Window { sim := GameClo|",
+            "GameClock",
+            None,
+        ),
+        (
+            "component App inherits Window { sim := GameClock { steps-per-se|",
+            "steps-per-second",
+            Some("int"),
+        ),
+        (
+            "component App inherits Window { sim := GameClock { ste|",
+            "step",
+            Some("step(delta: float, elapsed: float, tick: int)"),
+        ),
+        (
+            "component App inherits Window { sim := GameClock {} Button { clicked => { sim.re|",
+            "restart",
+            None,
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label
+                    && detail.is_none_or(|value| item["detail"] == value)),
+            "{items:?}"
+        );
+    }
+    let source = r#"export component App inherits Window {
+        in-out property <bool> active: true;
+        out property <int> steps: 0;
+        out property <float> time: 0;
+        sim := GameClock {
+            running <-> root.active;
+            steps-per-second: 60;
+            max-steps-per-frame: 4;
+            step(delta, elapsed, tick) => { root.steps = tick; root.time = elapsed + delta; }
+        }
+        go := Button { clicked => { sim.restart(); } }
+    }"#;
+    let result = analysis::analyze(URI, source, None);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    for malformed in [
+        source.replace("step(delta, elapsed, tick)", "step(delta, elapsed)"),
+        source.replace("steps-per-second: 60", "steps-per-second: true"),
+        source.replace(
+            "max-steps-per-frame: 4",
+            "max-steps-per-frame: 4; Rectangle {}",
+        ),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &malformed, None)
+                .diagnostics
+                .is_empty(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
 fn character_state_is_read_only_and_scoped_to_character_controllers() {
     let source = r#"
         export component App inherits Window {

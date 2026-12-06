@@ -3727,7 +3727,7 @@ impl<'a> Generator<'a> {
                 }
                 if matches!(
                     op.require_item_kind(),
-                    Ok(ItemKind::Timer | ItemKind::FrameAnimation)
+                    Ok(ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)
                 ) {
                     self.timers.push(op);
                 }
@@ -13157,6 +13157,7 @@ impl<'a> Generator<'a> {
                     Some(
                         ItemKind::Timer
                             | ItemKind::FrameAnimation
+                            | ItemKind::GameClock
                             | ItemKind::SoundEffect
                             | ItemKind::FileDialog
                             | ItemKind::MessageDialog
@@ -13266,7 +13267,7 @@ impl<'a> Generator<'a> {
         for timer in element_children(element).filter(|child| {
             matches!(
                 child.require_item_kind(),
-                Ok(ItemKind::Timer | ItemKind::FrameAnimation)
+                Ok(ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)
             )
         }) {
             let register = timer_member(element_key(timer)?, "register");
@@ -18054,12 +18055,39 @@ impl<'a> Generator<'a> {
             let running = self.control_value(timer, "running", Type::Bool)?;
             let set_running = self.set_control(timer, &quote!(__xr_running))?;
             let stop = self.set_control(timer, &quote!(false))?;
-            let frame_clock = timer.require_item_kind() == Ok(ItemKind::FrameAnimation);
+            let kind = timer.require_item_kind()?;
+            let frame_clock = kind.is_frame_clock();
             let (config, triggered) = if frame_clock {
-                let offscreen = self.binding_value_or(timer, "canvas-offscreen", quote!(false))?;
+                let (schedule, event) = if kind == ItemKind::GameClock {
+                    let rate = self.binding_value_or(
+                        timer,
+                        "steps-per-second",
+                        quote!(::xrack_runtime::TimerConfig::DEFAULT_GAME_RATE),
+                    )?;
+                    let limit = self.binding_value_or(
+                        timer,
+                        "max-steps-per-frame",
+                        quote!(::xrack_runtime::TimerConfig::DEFAULT_GAME_MAX_STEPS),
+                    )?;
+                    (
+                        quote!(::xrack_runtime::TimerConfig::fixed_step(#rate, #limit)),
+                        "step",
+                    )
+                } else {
+                    let offscreen =
+                        self.binding_value_or(timer, "canvas-offscreen", quote!(false))?;
+                    (
+                        quote!(if #offscreen {
+                            ::xrack_runtime::TimerConfig::hidden_frame()
+                        } else {
+                            ::xrack_runtime::TimerConfig::frame()
+                        }),
+                        "triggered",
+                    )
+                };
                 let trigger = self.typed_event_values(
                     timer,
-                    "triggered",
+                    event,
                     &[
                         quote!(__xr_frame.frame_time),
                         quote!(__xr_frame.elapsed_time),
@@ -18067,13 +18095,7 @@ impl<'a> Generator<'a> {
                     ],
                 )?;
                 (
-                    quote!((#running).then(|| {
-                        if #offscreen {
-                            ::xrack_runtime::TimerConfig::hidden_frame()
-                        } else {
-                            ::xrack_runtime::TimerConfig::frame()
-                        }
-                    })),
+                    quote!((#running).then(|| #schedule)),
                     quote!(if let Some(__xr_frame) = tick.frame { #trigger }),
                 )
             } else {

@@ -830,6 +830,13 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
                 .or_else(|| item_media_object_read_type(kind, name)),
         };
     }
+    if kind == ItemKind::GameClock {
+        return match name {
+            "running" => Some(Type::Bool),
+            "steps-per-second" | "max-steps-per-frame" => Some(Type::Int),
+            _ => None,
+        };
+    }
     if kind == ItemKind::FrameAnimation {
         return matches!(name, "running" | "canvas-offscreen").then_some(Type::Bool);
     }
@@ -907,6 +914,16 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             "loops" => Some(Type::Int),
             name if playback_property(name) => Some(Type::Int),
             _ => item_builtin_property(ItemKind::Image, name),
+        };
+    }
+    if kind == ItemKind::Sprite2D {
+        return match name {
+            "texture-input" | "horizontal-tile-mode" | "vertical-tile-mode" => None,
+            name => builtins::SPRITE_FRAME_PROPERTIES
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, ty)| ty.clone())
+                .or_else(|| item_builtin_property(ItemKind::Image, name)),
         };
     }
     if kind == ItemKind::Image {
@@ -3131,6 +3148,7 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::AnimatedImage && event == "finished"
         || kind == ItemKind::Rectangle && event == "canvas-frame-result"
         || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
+        || kind == ItemKind::GameClock && event == "step"
         || kind == ItemKind::FileDialog && matches!(event, "accepted" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
             && matches!(event, "accepted" | "rejected" | "finished" | "failed")
@@ -3289,7 +3307,7 @@ pub fn item_event_parameters<'a>(
         ItemKind::StackPage if event == "leave-requested" => &[Type::String, Type::Bool],
         ItemKind::SwipeDelegate if event == "changed" => &[Type::SwipeSide],
         ItemKind::StyledText => &[Type::String],
-        ItemKind::FrameAnimation => &[Type::Float, Type::Float, Type::Int],
+        ItemKind::FrameAnimation | ItemKind::GameClock => &[Type::Float, Type::Float, Type::Int],
         ItemKind::DragArea if event == "drag-finished" => &[Type::DragAction],
         ItemKind::DropArea if matches!(event, "entered" | "dropped") => {
             &[Type::String, Type::DragAction]
@@ -5563,6 +5581,7 @@ pub fn item_nonvisual_element(kind: ItemKind) -> bool {
             | ItemKind::ButtonGroup
             | ItemKind::Timer
             | ItemKind::FrameAnimation
+            | ItemKind::GameClock
             | ItemKind::SoundEffect
             | ItemKind::MeshLoader3D
             | ItemKind::Repeater3D
@@ -9006,11 +9025,12 @@ impl<'a> Scope<'a> {
                     span: call.span,
                 }));
             }
-            if self
-                .owners
-                .get(owner)
-                .is_some_and(|target| matches!(target.kind.as_str(), "Timer" | "FrameAnimation"))
-                && matches!(method, "start" | "stop" | "restart")
+            if self.owners.get(owner).is_some_and(|target| {
+                matches!(
+                    target.kind.as_str(),
+                    "Timer" | "FrameAnimation" | "GameClock"
+                )
+            }) && matches!(method, "start" | "stop" | "restart")
             {
                 if !self.effects_allowed {
                     return fail(
@@ -9599,6 +9619,7 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
         c.base.as_str(),
         "Timer"
             | "FrameAnimation"
+            | "GameClock"
             | "SoundEffect"
             | "MeshLoader3D"
             | "Repeater3D"
@@ -10293,12 +10314,12 @@ fn element<'a>(
                 format!("{kind} only accepts one-way property bindings"),
             );
         }
-        if matches!(kind, "Timer" | "FrameAnimation")
+        if matches!(kind, "Timer" | "FrameAnimation" | "GameClock")
             && !matches!(m, Member::Binding(_) | Member::Handler(_))
         {
             return fail(
                 m.span(),
-                format!("{kind} only accepts bindings and triggered handlers"),
+                format!("{kind} only accepts bindings and its clock handler"),
             );
         }
         if native_dialog(kind) && !matches!(m, Member::Binding(_) | Member::Handler(_)) {
@@ -10895,7 +10916,7 @@ fn element<'a>(
                             Type::Int
                         }
                         ("SwipeDelegate", "open-side") => Type::SwipeSide,
-                        ("Timer" | "FrameAnimation", "running") => Type::Bool,
+                        ("Timer" | "FrameAnimation" | "GameClock", "running") => Type::Bool,
                         ("SecondaryWindow", "visible") => Type::Bool,
                         ("PageIndicator" | "Tumbler" | "PathView", "current-index") => Type::Int,
                         ("Calendar" | "MonthGrid", "date" | "display-month")
@@ -12142,6 +12163,8 @@ fn element<'a>(
                             h.name,
                             parameter_types[1].name()
                         )
+                    } else if kind == "GameClock" {
+                        "event step expects delta: float, elapsed: float and tick: int".into()
                     } else if kind == "FrameAnimation" {
                         "event triggered expects frame-time: float, elapsed-time: float and current-frame: int".into()
                     } else if kind == "RangeSlider" {
@@ -13450,6 +13473,7 @@ fn validate_visual_template(kind: &str, members: &[Member]) -> Result<()> {
                             | "Text"
                             | "Label"
                             | "Image"
+                            | "Sprite2D"
                             | "Path"
                             | "StyledText"
                             | "GridLayout"
@@ -16514,7 +16538,7 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
             | "canvas-view-h"
             | "canvas-content-w"
             | "canvas-content-h"
-    ) || kind == Some(ItemKind::FrameAnimation) && property == "running"
+    ) || kind.is_some_and(ItemKind::is_frame_clock) && property == "running"
         || kind.is_some_and(item_scroll_control)
             && matches!(property, "position" | "size" | "minimum-size" | "policy")
         || matches!(kind, Some(ItemKind::ProgressIndicator | ItemKind::Spinner))

@@ -2623,6 +2623,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 node.kind,
                 ItemKind::Rectangle
                     | ItemKind::Image
+                    | ItemKind::Sprite2D
                     | ItemKind::AnimatedImage
                     | ItemKind::TableCell
                     | ItemKind::TreeCell
@@ -2700,7 +2701,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     fn is_absolute_leaf(&self, node: &Node) -> bool {
         matches!(
             node.kind,
-            ItemKind::Rectangle | ItemKind::Image | ItemKind::AnimatedImage
+            ItemKind::Rectangle | ItemKind::Image | ItemKind::Sprite2D | ItemKind::AnimatedImage
         ) && !node.scene_texture_only()
             && self.can_place_leaf(node)
     }

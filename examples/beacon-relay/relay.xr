@@ -1,0 +1,144 @@
+component DirectionButton inherits Button {
+    in property <string> caption: "";
+    in property <int> dx: 0;
+    in property <int> dy: 0;
+    callback steer(int, int);
+    text <- root.caption;
+    clicked => { root.steer(root.dx, root.dy); }
+}
+
+export component BeaconRelay inherits Window {
+    title: "XRack · Beacon Relay";
+    width: 800px; height: 460px; background: #0d1726;
+
+    in-out property <bool> playing: true;
+    in-out property <int> direction-x: 0;
+    in-out property <int> direction-y: 0;
+    in-out property <int> rate: 60;
+    out property <float> player-x: 1.0;
+    out property <float> player-y: 2.0;
+    out property <float> elapsed: 0.0;
+    out property <int> tick: 0;
+    out property <int> beacons: 0;
+    property <float> target-x <- root.beacons == 1 ? 3.0 : 7.0;
+    property <float> target-y <- root.beacons == 0 ? 2.0 : (root.beacons == 1 ? 5.0 : 1.0);
+    property <bool> facing-vertical: false;
+    property <bool> facing-left: false;
+    property <bool> facing-up: false;
+
+    callback steer(int, int);
+    steer(dx, dy) => {
+        root.direction-x = dx;
+        root.direction-y = dy;
+        if dx != 0 { root.facing-vertical = false; root.facing-left = dx < 0; }
+        if dy != 0 { root.facing-vertical = true; root.facing-up = dy < 0; }
+    }
+
+    callback reset();
+    reset => {
+        root.player-x = 1.0;
+        root.player-y = 2.0;
+        root.steer(0, 0);
+        root.facing-vertical = false;
+        root.facing-left = false;
+        root.facing-up = false;
+        root.beacons = 0;
+        root.tick = 0;
+        root.elapsed = 0.0;
+        simulation.restart();
+    }
+
+    simulation := GameClock {
+        running <-> root.playing;
+        steps-per-second <- root.rate;
+        max-steps-per-frame: 4;
+        step(delta, elapsed, tick) => {
+            root.tick = tick;
+            root.elapsed = elapsed;
+            root.player-x = Math.clamp(root.player-x + root.direction-x * 4.0 * delta, 0.0, 8.0);
+            root.player-y = Math.clamp(root.player-y + root.direction-y * 4.0 * delta, 0.0, 6.0);
+            if Math.abs(root.player-x - root.target-x) < 0.28 && Math.abs(root.player-y - root.target-y) < 0.28 {
+                root.beacons += 1;
+                root.steer(0, 0);
+                if root.beacons == 3 { simulation.stop(); }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        width: 800px; height: 460px;
+        initial-focus <- begin;
+        capture-key-pressed(event) => {
+            if event.key == "ArrowUp" { root.steer(0, -1); }
+            if event.key == "ArrowDown" { root.steer(0, 1); }
+            if event.key == "ArrowLeft" { root.steer(-1, 0); }
+            if event.key == "ArrowRight" { root.steer(1, 0); }
+            if event.key == "Escape" { root.steer(0, 0); }
+            event.key == "ArrowUp" || event.key == "ArrowDown" || event.key == "ArrowLeft" ||
+                event.key == "ArrowRight" || event.key == "Escape" ? accept : reject
+        }
+
+        Text { x: 24px; y: 18px; width: 600px; height: 32px; text: "Beacon Relay"; color: #f2f7ff; font-size: 24px; }
+        status := Text {
+            x: 24px; y: 55px; width: 748px; height: 24px; color: #a3bacf;
+            text <- "Beacons " + root.beacons + " / 3    ·    Tick " + root.tick;
+        }
+        board := Rectangle {
+            x: 24px; y: 92px; width: 364px; height: 258px;
+            background: #131f32; border-color: #34465d; border-width: 1px; border-radius: 12px;
+            Rectangle { x: 38px; y: 88px; width: 288px; height: 1px; background: #24354b; }
+            Rectangle { x: 38px; y: 199px; width: 288px; height: 1px; background: #24354b; }
+            Rectangle { x: 146px; y: 14px; width: 1px; height: 222px; background: #24354b; }
+            Rectangle { x: 254px; y: 14px; width: 1px; height: 222px; background: #24354b; }
+            beacon := Rectangle {
+                visible <- root.beacons < 3;
+                x <- 30px + 36px * root.target-x; y <- 6px + 37px * root.target-y;
+                width: 16px; height: 16px; border-radius: 8px; background: #ffc36b;
+            }
+            rover := Sprite2D {
+                x <- 27px + 36px * root.player-x; y <- 3px + 37px * root.player-y;
+                width: 22px; height: 22px;
+                source: @image-url("rover-atlas.png");
+                frame-columns: 2; frame-rows: 2;
+                frame-index <- (root.facing-vertical ? 2 : 0)
+                    + (root.direction-x != 0 || root.direction-y != 0 ? root.tick / 6 % 2 : 0);
+                flip-x <- !root.facing-vertical && root.facing-left;
+                flip-y <- root.facing-vertical && root.facing-up;
+            }
+            board-input := TouchArea { width: 364px; height: 258px; clicked => { keys.focus(); } }
+        }
+        stage := SceneView3D {
+            x: 412px; y: 92px; width: 364px; height: 258px;
+            camera-yaw: -20; camera-pitch: 58; camera-distance: 11.5;
+            scene-background: #152239; ambient-intensity: 0.72;
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(9, 0.2, 7); color: #39516c; }
+            Model3D {
+                mesh: "primitive:sphere"; color: #ffc36b; scale: Vector3D.new(0.54, 0.54, 0.54);
+                visible <- root.beacons < 3;
+                position <- Point3D.new(root.target-x - 4, 0.60, root.target-y - 3);
+            }
+            rover-solid := Model3D {
+                mesh: "primitive:box"; color: #57e1c6; scale: Vector3D.new(0.55, 0.45, 0.65);
+                position <- Point3D.new(root.player-x - 4, 0.34, root.player-y - 3);
+            }
+        }
+        west := DirectionButton { x: 24px; y: 369px; width: 80px; height: 35px; caption: "West"; dx: -1; steer(x, y) => { root.steer(x, y); } }
+        north := DirectionButton { x: 111px; y: 369px; width: 80px; height: 35px; caption: "North"; dy: -1; steer(x, y) => { root.steer(x, y); } }
+        south := DirectionButton { x: 198px; y: 369px; width: 80px; height: 35px; caption: "South"; dy: 1; steer(x, y) => { root.steer(x, y); } }
+        east := DirectionButton { x: 285px; y: 369px; width: 103px; height: 35px; caption: "East"; dx: 1; steer(x, y) => { root.steer(x, y); } }
+        begin := Button {
+            x: 412px; y: 369px; width: 114px; height: 35px;
+            text <- root.playing ? "Pause" : "Resume";
+            enabled <- root.beacons < 3;
+            clicked => {
+                if root.playing { simulation.stop(); } else { simulation.start(); }
+            }
+        }
+        restart := Button { x: 535px; y: 369px; width: 111px; height: 35px; text: "Restart"; clicked => { root.reset(); } }
+        brake := Button { x: 655px; y: 369px; width: 121px; height: 35px; text: "Brake"; clicked => { root.steer(0, 0); } }
+        Text {
+            x: 24px; y: 419px; width: 750px; height: 22px; color: #8fa8bf;
+            text <- root.beacons == 3 ? "Relay restored. Restart to play again." : "Click the board, then steer with the arrow keys. Esc brakes.";
+        }
+    }
+}

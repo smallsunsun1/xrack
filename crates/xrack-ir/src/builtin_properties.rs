@@ -4,6 +4,7 @@ pub fn builtin_property_names() -> impl Iterator<Item = &'static str> {
     NAMES.split_ascii_whitespace().chain(
         xrack_syntax::builtins::CHARACTER_STATE_PROPERTIES
             .iter()
+            .chain(xrack_syntax::builtins::SPRITE_FRAME_PROPERTIES)
             .map(|&(name, _)| name),
     )
 }
@@ -163,6 +164,7 @@ const NAMES: &str = "
     ssgi-indirect-light-enabled ssgi-occlusion ssgi-radius ssgi-rays ssgi-scale
     ssgi-simulated-bounce-enabled ssgi-simulated-bounce-factor ssgi-steps ssgi-strength
     ssgi-thickness ssr-clip-depth ssr-distance ssr-roughness-cutoff ssr-scale ssr-steps ssr-strength
+    steps-per-second max-steps-per-frame
     ssr-thickness stack-index start-age start-angle start-time status step step-height step-size
     sticky-section-headers strength stroke stroke-dash-offset stroke-dashes stroke-line-cap
     stroke-line-join stroke-miter-limit stroke-width submit-when subtitle subtitle-error

@@ -1186,6 +1186,7 @@ pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef
                         | ItemKind::ButtonGroup
                         | ItemKind::Timer
                         | ItemKind::FrameAnimation
+                        | ItemKind::GameClock
                         | ItemKind::SoundEffect
                         | ItemKind::MeshLoader3D
                         | ItemKind::Repeater3D
@@ -1254,6 +1255,7 @@ pub fn repeat_uses_row_identity(template: OperationRef<'_>, use_visual_plan: boo
                 Some(
                     ItemKind::Timer
                         | ItemKind::FrameAnimation
+                        | ItemKind::GameClock
                         | ItemKind::SoundEffect
                         | ItemKind::FileDialog
                         | ItemKind::MessageDialog
