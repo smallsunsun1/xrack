@@ -61,12 +61,11 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64) {
 
 #[test]
 fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std::error::Error>> {
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("relay.xr"),
-        "examples/beacon-relay/relay.xr",
-        Default::default(),
-    )?;
-    let interp = Program::from_module(&preview.module)?.create("BeaconRelay")?;
+    const SOURCE: &str = "examples/beacon-relay/relay.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("relay.xr"), SOURCE, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let interp = program.create("BeaconRelay")?;
     let mut aot = BeaconRelay::new();
     let mut native_clock = TimerQueue::default();
     let mut preview_clock = TimerQueue::default();

@@ -7,13 +7,15 @@ use xrack_runtime::{Length, Value};
 #[test]
 fn sprite_atlas_selects_and_flips_frames_on_both_backends() -> Result<(), Box<dyn std::error::Error>>
 {
-    let program = xrack_compiler::prepare_preview(
+    const SOURCE: &str = "examples/beacon-relay/sprite-atlas.xr";
+    let preview = xrack_compiler::prepare_preview(
         include_str!("sprite-atlas.xr"),
-        "examples/beacon-relay/sprite-atlas.xr",
+        SOURCE,
         Default::default(),
     )?;
-    let dynamic =
-        xrack_interpreter::Program::from_module(&program.module)?.create("SpriteAtlasProbe")?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("SpriteAtlasProbe")?;
     let native = SpriteAtlasProbe::new();
     let weak = native.as_weak();
     let mut aot_scene = PreviewScene::new(Box::new(native));
@@ -53,7 +55,10 @@ fn sprite_atlas_selects_and_flips_frames_on_both_backends() -> Result<(), Box<dy
             (info.width, info.height, info.color_type),
             (128, 56, png::ColorType::Rgba)
         );
-        let pixel = |x, y| &pixels[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 128 + x) * 4;
+            &pixels[offset..offset + 4]
+        };
         for (x, order) in [(4, [0, 1, 2, 3]), (44, [3, 2, 1, 0]), (84, [1, 0, 3, 2])] {
             for ((dx, dy), texel) in [(1, 1), (30, 1), (1, 30), (30, 30)].into_iter().zip(order) {
                 assert_eq!(
@@ -64,9 +69,11 @@ fn sprite_atlas_selects_and_flips_frames_on_both_backends() -> Result<(), Box<dy
             }
         }
         let after = aot_renderer.display_batch_stats();
+        let images = after.images - before.images;
+        let batches = after.image_batches - before.image_batches;
         assert!(
-            after.images >= before.images + 2,
-            "nearest sprites should batch from the shared atlas"
+            images >= 2 && batches < images,
+            "nearest sprites should batch from the shared atlas, drew {images} images in {batches} batches"
         );
     }
 
