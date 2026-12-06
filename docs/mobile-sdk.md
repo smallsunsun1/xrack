@@ -73,4 +73,4 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk --
 首次发布需要配置两个 GitHub Actions 环境。
 
 - `maven-central` 环境使用 Sonatype Central Portal 验证 `io.github.smallsunsun1`，配置 `XRACK_MAVEN_USERNAME`、`XRACK_MAVEN_TOKEN`、`XRACK_MAVEN_SIGNING_KEY` 和 `XRACK_MAVEN_SIGNING_PASSPHRASE`。签名密钥使用可导入的 ASCII-armored GPG 私钥，发布其公钥供 Central 验证。 [Central 发布 API](https://central.sonatype.org/publish/publish-portal-api/)
-- `swift-package` 环境使用公开的分发仓库。将 `XRACK_SWIFT_PACKAGE_REPOSITORY` 设为 `owner/repo`，并通过 `XRACK_SWIFT_PACKAGE_TOKEN` 为该仓库的主分支和 tag 提供写权限。分发仓库存放 Swift 源文件、插件与版本清单，二进制留在 XRack 主仓库的 GitHub Release。
+- `swift-package` 环境使用公开的 [SwiftPM 分发仓库](https://github.com/smallsunsun1/xrack-swift)。在主仓库设置仓库变量 `XRACK_SWIFT_PACKAGE_REPOSITORY` 为 `smallsunsun1/xrack-swift`。在分发仓库添加允许写入的 SSH deploy key，把私钥保存在 `swift-package` 环境的 `XRACK_SWIFT_PACKAGE_DEPLOY_KEY`。该密钥的权限限于分发仓库。分发仓库存放 Swift 源文件、插件与版本清单，二进制留在 XRack 主仓库的 GitHub Release。 [GitHub deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)

@@ -197,7 +197,7 @@ jobs:
           path: dist
       - name: Publish the SwiftPM manifest on the same tag
         env:
-          GH_TOKEN: ${{ secrets.XRACK_SWIFT_PACKAGE_TOKEN }}
+          XRACK_SWIFT_PACKAGE_DEPLOY_KEY: ${{ secrets.XRACK_SWIFT_PACKAGE_DEPLOY_KEY }}
           DISTRIBUTION_REPO: ${{ vars.XRACK_SWIFT_PACKAGE_REPOSITORY }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
