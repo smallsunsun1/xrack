@@ -1,0 +1,54 @@
+export component Area2DProbe inherits Window {
+    width: 100px; height: 60px;
+    in-out property <length> mover-x: 0px;
+    in-out property <bool> present: true;
+    in-out property <bool> close-on-enter: false;
+    in-out property <int> mask: 1;
+    in-out property <float> angle: 0;
+    out property <int> enters: 0;
+    out property <int> exits: 0;
+    out property <int> late-enters: 0;
+    out property <string> last-tag: "";
+    out property <int> last-handle: 0;
+
+    Camera2D {
+        width: 100px; height: 60px;
+        rotation <- root.angle;
+        zoom: 2.0;
+        gate := Area2D {
+            x: 120px; y: 24px; width: 20px; height: 12px;
+            collision-mask <- root.mask;
+            monitorable: false;
+            area-entered(tag, handle) => {
+                root.enters += 1;
+                root.last-tag = tag;
+                root.last-handle = handle;
+                if root.close-on-enter { root.present = false; }
+            }
+            area-exited(tag, handle) => {
+                root.exits += 1;
+                root.last-tag = tag;
+                root.last-handle = handle;
+            }
+        }
+        if root.present: mover := Area2D {
+            x <- root.mover-x; y: 24px; width: 12px; height: 12px;
+            area-tag: "rover"; monitoring: false;
+        }
+        if root.close-on-enter: late := Area2D {
+            x: 120px; y: 24px; width: 20px; height: 12px;
+            monitorable: false;
+            area-entered(tag, handle) => { root.late-enters += 1; }
+        }
+    }
+    Camera2D {
+        width: 100px; height: 60px;
+        rotation <- root.angle;
+        zoom: 2.0;
+        other-world := Area2D {
+            x: 125px; y: 24px; width: 12px; height: 12px;
+            area-tag: "other-world"; monitoring: false;
+            area-entered(tag, handle) => {}
+        }
+    }
+}

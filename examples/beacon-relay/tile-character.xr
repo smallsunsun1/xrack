@@ -1,0 +1,36 @@
+import { TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component TileCharacterProbe inherits Window {
+    out property <point2d> position <- actor.position;
+    out property <vector2d> velocity <- actor.velocity;
+    out property <int> floor-cell <- actor.floor-cell;
+    out property <bool> grounded <- actor.on-floor;
+    out property <bool> wall <- actor.hit-wall;
+    out property <bool> ceiling <- actor.hit-ceiling;
+    out property <int> landings: 0;
+    out property <int> last-floor: -1;
+    private property <[int]> level: [
+        -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1,
+        -1,  1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1,
+        -1, -1, -1,  1, -1, -1,
+         1,  1,  1,  1,  1,  1,
+    ];
+
+    callback place(point2d);
+    place(point) => { actor.teleport(point); }
+    callback sample(float, float, bool);
+    sample(seconds, move, jump) => { actor.step(seconds, move, jump); }
+    callback set-tile(int, int);
+    set-tile(cell, tile) => { Model.set(root.level, cell, tile); }
+
+    actor := TileCharacter2D {
+        position: Point2D.new(30px, 75px);
+        map-columns: 6;
+        tile-width: 20px; tile-height: 20px;
+        body-width: 10px; body-height: 10px;
+        tiles <- root.level;
+        landed(cell) => { root.landings += 1; root.last-floor = cell; }
+    }
+}

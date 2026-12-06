@@ -300,6 +300,32 @@ struct Image {
     animated: bool,
 }
 
+struct TileMap;
+
+impl Item for TileMap {
+    fn size_policy(&self, _node: &Node) -> super::SizePolicy {
+        super::SizePolicy::INTRINSIC
+    }
+
+    fn paint(&self, _node: &Node) -> ItemPaint {
+        ItemPaint::TileMap
+    }
+
+    fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
+        let size = match (
+            xrack_runtime::TileGrid::for_node(cx.node),
+            xrack_runtime::tile_map_cell_size(cx.node),
+        ) {
+            (Some(grid), Some([w, h])) => {
+                let [cols, rows] = grid.size();
+                Size::new((cols as f64 * w) as f32, (rows as f64 * h) as f32)
+            }
+            _ => Size::default(),
+        };
+        cx.intrinsic(size)
+    }
+}
+
 impl Item for Image {
     fn reuses_placement(&self) -> bool {
         !self.animated
@@ -667,6 +693,11 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::MenuSeparator => &super::menu::MenuEntry(super::menu::MenuRole::Separator),
         ItemKind::Image | ItemKind::Sprite2D => &Image { animated: false },
         ItemKind::AnimatedImage => &Image { animated: true },
+        ItemKind::TileMap2D => &TileMap,
+        ItemKind::Camera2D => {
+            &const { PreferredSize(Size::new(320.0, 180.0), ItemPaint::Rectangle) }
+        }
+        ItemKind::Area2D => &const { PreferredSize(Size::new(0.0, 0.0), ItemPaint::Default) },
         kind if is_text_input(kind) => &TextInput,
         _ => &DefaultItem,
     }

@@ -50,7 +50,7 @@ void XrackDialect::initialize() {
 }
 
 bool isExpression(Operation &op) {
-  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
+  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, GameActionReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
@@ -218,6 +218,8 @@ static Type characterStateType(llvm::StringRef name, MLIRContext *ctx) {
 }
 
 static bool isSpatialPoseProperty(ItemKind kind, llvm::StringRef name, MLIRContext *ctx) {
+  if (name == "screen-center")
+    return kind == ItemKind::Camera2D;
   if (auto type = characterStateType(name, ctx))
     return kind == ItemKind::CharacterController3D;
   return spatialPoseOwner(kind) && (name != "bounds" || kind == ItemKind::Model3D) &&
@@ -499,9 +501,29 @@ LogicalResult SpatialPoseQueryOp::verify() {
   return success();
 }
 
+LogicalResult GameActionReadOp::verify() {
+  const auto method = getValue();
+  const auto type = getResult().getType();
+  const bool signature = method == "action-pressed" ? isa<BoolType>(type)
+      : (method == "action-axis" || method == "action-press-count" ||
+         method == "action-release-count") && isa<IntType>(type);
+  if (!signature || getOwner().empty() || getInputs().size() != (method == "action-axis" ? 2 : 1))
+    return emitOpError("incorrect game action query signature");
+  return success();
+}
+
+LogicalResult Camera2DQueryOp::verify() {
+  if (getOwner().empty() || (getValue() != "map-to-world" && getValue() != "map-from-world") ||
+      getInputs().empty() || getInputs().size() > 2)
+    return emitOpError("incorrect Camera2D coordinate conversion signature");
+  return success();
+}
+
 LogicalResult GeometryReadOp::verify() {
   auto type = getResult().getType();
   const auto property = getValue();
+  if (property == "screen-center" && isa<Point2DType>(type))
+    return success();
   if (auto state = characterStateType(property, getContext())) {
     if (state == type)
       return success();
@@ -1083,10 +1105,17 @@ static bool validBoxShadowBinding(ItemKind kind, llvm::StringRef name,
 
 static bool validImageBinding(ItemKind kind, llvm::StringRef name, Type type) {
   const bool sprite = kind == ItemKind::Sprite2D;
-  const bool image = kind == ItemKind::Image || kind == ItemKind::AnimatedImage || sprite;
+  const bool map = kind == ItemKind::TileMap2D;
+  const bool image = kind == ItemKind::Image || kind == ItemKind::AnimatedImage || sprite || map;
+  if (map && (name == "tile-width" || name == "tile-height"))
+    return isa<LengthType>(type);
+  if (map && name == "map-columns")
+    return isa<IntType>(type);
+  if (map && name == "tiles")
+    return isa<IntListType>(type);
   if (sprite && (name == "flip-x" || name == "flip-y"))
     return isa<BoolType>(type);
-  if (sprite && (name == "frame-index" || name == "frame-columns" ||
+  if ((sprite || map) && (name == "frame-index" || name == "frame-columns" ||
                  name == "frame-rows" || name == "frame-spacing-x" ||
                  name == "frame-spacing-y"))
     return isa<IntType>(type);
@@ -2508,15 +2537,23 @@ LogicalResult ElementOp::verify() {
       if ((name == "has-focus" && focusTargetKind(kind)) ||
           (name == "focus-within" && kind == ItemKind::FocusScope))
         return child.emitOpError("focus state is read-only");
+      if (kind == ItemKind::Area2D &&
+          (((name == "monitoring" || name == "monitorable" || name == "enabled") && !isa<BoolType>(type)) ||
+           ((name == "collision-layer" || name == "collision-mask") && !isa<IntType>(type)) ||
+           (name == "area-tag" && !isa<StringType>(type))))
+        return child.emitOpError("incorrect Area2D property type");
       if (name == "pressed" && isPushButton(kind))
         return child.emitOpError("button pressed state is read-only");
       if (isWindow(kind) && windowStatusProperty(name))
         return child.emitOpError("native window state is read-only");
       if (kind == ItemKind::FocusScope &&
           (name == "enabled" || name == "focus-on-click" ||
-           name == "focus-on-tab-navigation" || name == "restore-focus") &&
+           name == "focus-on-tab-navigation" || name == "restore-focus" ||
+           name == "game-enabled" || name == "game-key-capture") &&
           !isa<BoolType>(type))
         return child.emitOpError("FocusScope policy requires a boolean");
+      if (kind == ItemKind::FocusScope && name == "game-actions" && !isa<RecordListType>(type))
+        return child.emitOpError("FocusScope game-actions requires a list of key records");
       if (name == "focus-on-click" && isPushButton(kind) &&
           !isa<BoolType>(type))
         return child.emitOpError("button focus-on-click requires a boolean");
@@ -4843,6 +4880,10 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         ((kind != ItemKind::RigidBody3D && kind != ItemKind::CharacterController3D) ||
          args->size() != 2 || !argIs(0, "int") || !argIs(1, "[physicscontact3d]") || !results.empty()))
       return handler.emitOpError("body-contact requires a body handle and a list of contact points");
+    if ((handler.getName() == "area-entered" || handler.getName() == "area-exited") &&
+        (kind != ItemKind::Area2D || args->size() != 2 || !argIs(0, "string") ||
+         !argIs(1, "int") || !results.empty()))
+      return handler.emitOpError("Area2D overlap requires a tag and an instance handle");
     if (handler.getName() == "shape-hit" &&
         (kind != ItemKind::CharacterController3D || args->size() != 4 || !argIs(0, "int") ||
          !argIs(1, "point3d") || !argIs(2, "vector3d") || !argIs(3, "vector3d") || !results.empty()))
@@ -5188,8 +5229,9 @@ LogicalResult MathFunctionOp::verify() {
 
 void GeometryFunctionOp::getEffects(
     llvm::SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
-  // Asset catalogs return editable, detached model snapshots.
-  if (isa<StringListType>(getResult().getType()))
+  // Asset catalogs and navigation paths return editable, detached model snapshots.
+  if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" ||
+      getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
@@ -5827,6 +5869,37 @@ LogicalResult GeometryFunctionOp::verify() {
   } else if (operation == "texture-pixel") {
     inputs = {TextureData2DType::get(getContext()), IntType::get(getContext()), IntType::get(getContext())};
     output = ColorType::get(getContext());
+  } else if (operation == "tile-cell") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              IntType::get(getContext()), IntType::get(getContext())};
+    output = IntType::get(getContext());
+  } else if (operation == "tile-cell-index") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              LengthType::get(getContext()), LengthType::get(getContext()),
+              Point2DType::get(getContext())};
+    output = IntType::get(getContext());
+  } else if (operation == "tile-find-path") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              IntType::get(getContext()), IntType::get(getContext()),
+              IntListType::get(getContext())};
+    if (getInputs().size() == 6)
+      inputs.push_back(BoolType::get(getContext()));
+    output = IntListType::get(getContext());
+  } else if (operation == "tile-move-box" || operation == "tile-contact-cell") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              LengthType::get(getContext()), LengthType::get(getContext()),
+              Point2DType::get(getContext()), Vector2DType::get(getContext()),
+              Vector2DType::get(getContext()), IntListType::get(getContext())};
+    output = operation == "tile-move-box" ? Type(Point2DType::get(getContext()))
+                                         : Type(IntType::get(getContext()));
+  } else if (operation == "find-navigation-path-3d") {
+    if (getInputs().size() != 4 ||
+        !isa<RecordListType>(getInputs()[0].getType()) ||
+        !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("navigation requires point and link record lists and two node indices");
+    inputs = {getInputs()[0].getType(), getInputs()[1].getType(),
+              IntType::get(getContext()), IntType::get(getContext())};
+    output = IntListType::get(getContext());
   } else if (operation == "texture-rgba8") {
     inputs = {IntType::get(getContext()), IntType::get(getContext()), IntListType::get(getContext())};
     output = TextureData2DType::get(getContext());
@@ -7567,7 +7640,7 @@ static LogicalResult verifyReferences(ComponentOp component,
       if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
           !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
-    } else if (isa<GeometryReadOp, SpatialPoseQueryOp>(op)) {
+    } else if (isa<GeometryReadOp, SpatialPoseQueryOp, Camera2DQueryOp>(op)) {
       auto ownerName = op->getAttrOfType<StringAttr>("owner").getValue();
       auto value = op->getAttrOfType<StringAttr>("value").getValue();
       auto *owner = owners.lookup(ownerName);
@@ -7600,6 +7673,9 @@ static LogicalResult verifyReferences(ComponentOp component,
       else if (isa<GeometryReadOp>(op) && value == "bounds" &&
                element.getItemKind() != ItemKind::Model3D)
         result = op->emitOpError("local bounds require a Model3D");
+      else if ((isa<Camera2DQueryOp>(op) || value == "screen-center") &&
+               element.getItemKind() != ItemKind::Camera2D)
+        result = op->emitOpError("requires a statically addressed Camera2D");
       else if (isa<SpatialPoseQueryOp>(op) &&
                (value == "map-to-viewport" || value == "map-from-viewport") &&
                element.getItemKind() != ItemKind::Camera3D)
@@ -7959,6 +8035,10 @@ static LogicalResult verifyReferences(ComponentOp component,
         result = op->emitOpError("requires a supported range position");
       else if (!staticPropertyOwner(target))
         result = op->emitOpError("range positions on repeated controls require a component delegate");
+    } else if (auto query = dyn_cast<GameActionReadOp>(op)) {
+      auto target = elementOwner(query.getOwner());
+      if (!target || target.getItemKind() != ItemKind::FocusScope || !staticPropertyOwner(target))
+        result = op->emitOpError("requires a statically addressed FocusScope for game actions");
     } else if (auto focus = dyn_cast<FocusReadOp>(op)) {
       auto target = elementOwner(focus.getOwner());
       const bool within = focus.getValue() == "focus-within";
@@ -10352,6 +10432,23 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
       if (!valid) {
         op->emitOpError("invalid model query field: ") << path;
         return WalkResult::interrupt();
+      }
+    } else if (auto geometry = dyn_cast<GeometryFunctionOp>(op);
+               geometry && geometry.getValue() == "find-navigation-path-3d") {
+      auto points = cast<RecordListType>(op->getOperand(0).getType()).getName();
+      auto links = cast<RecordListType>(op->getOperand(1).getType()).getName();
+      if (recordFieldType(records, enums, points, "position") != "point3d" ||
+          recordFieldType(records, enums, links, "from-node") != "int" ||
+          recordFieldType(records, enums, links, "to-node") != "int") {
+        op->emitOpError("navigation points require position: point3d and links require integer from-node and to-node");
+        return WalkResult::interrupt();
+      }
+      for (auto [field, expected] : {std::pair<llvm::StringRef, llvm::StringRef>{"enabled", "bool"},
+                                    {"two-way", "bool"}, {"penalty", "float"}}) {
+        if (auto type = recordFieldType(records, enums, links, field); type && *type != expected) {
+          op->emitOpError("invalid navigation link field ") << field << ", expected " << expected;
+          return WalkResult::interrupt();
+        }
       }
     } else if (auto geometry = dyn_cast<GeometryFunctionOp>(op);
                geometry && (geometry.getValue() == "canvas-read-pixels" ||

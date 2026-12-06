@@ -298,10 +298,16 @@ pub use repeat::{Repeater, repeat_scene, static_repeat_scene};
 #[doc(hidden)]
 pub use row_heights::{RowHeightOverrides, RowHeightProjection, RowHeights};
 pub use scale_rotate::{ScaleRotateHandle, ScaleRotateSample};
+pub use scene::area_2d::Area2DSignal;
+pub use scene::camera2d::Camera2DMapping;
 pub use scene::custom_item::{
     CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
     CustomItemEvent, CustomItemId, CustomItemPlacement, CustomItemRect, CustomItemRegistration,
     CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
+};
+pub use scene::tiles::{
+    TileCells, TileGrid, find_tile_path, move_tile_box, tile_cell, tile_cell_index,
+    tile_contact_cell, tile_map_cell_size,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -2205,6 +2211,7 @@ pub enum SceneFeature {
     CanvasFrame = 65536,
     SpatialPhysics = 131072,
     ModelBoundsObservation = 262144,
+    Area2D = 524288,
 }
 
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
@@ -2538,7 +2545,9 @@ pub fn is_toggle(kind: ItemKind) -> bool {
 /// Whether a handler can be invoked through dispatch without an event payload.
 #[doc(hidden)]
 pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
-    if xrack_syntax::builtins::spatial_physics_event(kind, event) {
+    if xrack_syntax::builtins::spatial_physics_event(kind, event)
+        || xrack_syntax::builtins::area_2d_event(kind, event)
+    {
         return false;
     }
     if kind == ItemKind::CustomItem {
@@ -2883,6 +2892,9 @@ impl Node {
         }
         if self.kind == ItemKind::SceneView3D {
             features |= SceneViewport as u32;
+        }
+        if self.kind == ItemKind::Area2D {
+            features |= Area2D as u32;
         }
         let bounds_source = match self.kind {
             ItemKind::SceneView3D => self.properties.get("model"),

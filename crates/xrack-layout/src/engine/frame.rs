@@ -1,3 +1,4 @@
+use super::area_2d::Area2DFrame;
 use crate::{
     Interaction, LayoutNode, OverscrollFrame, Rect, Size, Target,
     frame_projection::{absolute_rectangle_changes, reproject},
@@ -405,6 +406,7 @@ pub struct FrameCache {
     mounted_paths: Rc<OnceCell<MountedPaths>>,
     retired_positions: Option<RetiredPositions>,
     spatial_physics: Option<xrack_runtime::scene3d::SpatialPhysicsFrame>,
+    area_2d: Option<Area2DFrame>,
 }
 
 impl FrameCache {
@@ -637,13 +639,27 @@ impl FrameCache {
             self.generation = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
             self.mounted_paths = Rc::default();
         }
+        let scene = prepared.unwrap_or(scene);
+        let (scene, uses_base_scene) =
+            if self.area_2d.is_some() || scene.contains_scene_feature(SceneFeature::Area2D) {
+                let authored = scene.clone();
+                let scene = self.area_2d.get_or_insert_with(Default::default).prepare(
+                    scene,
+                    &layout,
+                    self.generation,
+                );
+                let uses_base = self.uses_base_scene && Rc::ptr_eq(&authored, &scene);
+                (scene, uses_base)
+            } else {
+                (scene, self.uses_base_scene)
+            };
         PreparedFrame {
-            scene: prepared.unwrap_or(scene),
+            scene,
             layout,
             viewport,
             generation: self.generation,
             preparation,
-            uses_base_scene: self.uses_base_scene,
+            uses_base_scene,
             mounted_paths: self.mounted_paths.clone(),
         }
     }

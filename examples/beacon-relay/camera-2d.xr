@@ -1,0 +1,41 @@
+export component Camera2DProbe inherits Window {
+    width: 160px; height: 120px; background: #000000;
+    in-out property <point2d> target: Point2D.new(80px, 60px);
+    in-out property <float> angle: 0;
+    in-out property <bool> show-camera: true;
+    out property <point2d> projected <- eye.map-from-world(Point2D.new(69px, 54px), Point2D.new(-1px, -1px));
+    out property <point2d> source-point <- eye.map-to-world(root.projected, Point2D.new(-2px, -2px));
+    out property <point2d> view-center <- eye.screen-center;
+    out property <int> clicked: 0;
+    out property <int> outside-clicks: 0;
+
+    eye := Camera2D {
+        x: 16px; y: 12px; width: 96px; height: 72px;
+        background: #172736;
+        visible <- root.show-camera;
+        center <- root.target;
+        zoom: 2.0;
+        rotation <- root.angle;
+        limit-min: Point2D.new(0px, 0px);
+        limit-max: Point2D.new(144px, 100px);
+
+        Rectangle {
+            x: 60px; y: 50px; width: 10px; height: 8px;
+            background: #ff0000;
+            transform: Transform2D.translation(4px, 0px);
+            hotspot := TouchArea {
+                width: 10px; height: 8px;
+                clicked => { root.clicked += 1; }
+            }
+        }
+        Rectangle {
+            x: 99px; y: 50px; width: 16px; height: 8px;
+            background: #00ff00;
+            clipped := TouchArea {
+                width: 16px; height: 8px;
+                clicked => { root.outside-clicks += 1; }
+            }
+        }
+    }
+    Rectangle { x: 128px; y: 90px; width: 20px; height: 14px; background: #0000ff; }
+}

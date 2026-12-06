@@ -5,11 +5,16 @@ use xrack_runtime::{Component, EventResult, KeyEvent, KeyPhase, Node};
 pub struct KeyRoute {
     focus: Target,
     scopes: Vec<Target>,
+    game_keys_allowed: bool,
 }
 
 impl KeyRoute {
-    pub(crate) fn new(focus: Target, scopes: Vec<Target>) -> Option<Self> {
-        (!scopes.is_empty()).then_some(Self { focus, scopes })
+    pub(crate) fn new(focus: Target, scopes: Vec<Target>, game_keys_allowed: bool) -> Option<Self> {
+        (!scopes.is_empty()).then_some(Self {
+            focus,
+            scopes,
+            game_keys_allowed,
+        })
     }
 
     pub fn focused(&self) -> &Target {
@@ -29,6 +34,25 @@ impl KeyRoute {
             return None;
         }
         let mut result = None;
+        if self.game_keys_allowed
+            && matches!(phase, KeyPhase::CapturePressed | KeyPhase::CaptureReleased)
+            && let Some((node, handle)) = self.scopes.iter().rev().find_map(|scope| {
+                if !valid(scope, scene, layout) {
+                    return None;
+                }
+                let node = scene.at_path(&scope.path)?;
+                let handle = node
+                    .focus_handle()
+                    .filter(|handle| handle.has_active_game_actions())?;
+                Some((node, handle))
+            })
+            && handle.game_key(event, phase == KeyPhase::CapturePressed)
+        {
+            if node.boolean("game-key-capture", true) {
+                return Some(EventResult::Accept);
+            }
+            result = Some(EventResult::Reject);
+        }
         let mut visit = |scope: &Target| {
             if !valid(scope, scene, layout)
                 || !scene

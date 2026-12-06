@@ -99,6 +99,11 @@ impl Handles {
                 } else {
                     handle
                 };
+                let handle = if definition.camera_2d_targets.contains(key) {
+                    handle.with_camera_2d()
+                } else {
+                    handle
+                };
                 let handle = if definition.spatial_pose_targets.contains(key) {
                     handle.with_spatial_pose()
                 } else {

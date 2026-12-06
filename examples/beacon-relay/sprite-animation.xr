@@ -1,0 +1,61 @@
+import { AnimatedSprite2D, SpriteClip2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component SpriteAnimationProbe inherits Window {
+    width: 96px; height: 104px; background: #152432;
+    in-out property <bool> automatic: false;
+    in-out property <float> rate: 1;
+    in-out property <string> selection: "";
+    in-out property <bool> chain: false;
+    out property <string> clip <- sprite.active-clip;
+    out property <int> frame <- sprite.frame;
+    out property <float> progress <- sprite.frame-progress;
+    out property <int> atlas-frame <- sprite.atlas-frame;
+    out property <bool> playing <- sprite.playing;
+    out property <int> finishes: 0;
+    out property <int> loops: 0;
+    out property <string> finished-clip: "";
+    out property <bool> accepted: false;
+
+    callback advance(float);
+    advance(seconds) => { sprite.advance(seconds); }
+
+    callback play(string);
+    play(name) => { root.accepted = sprite.play(name); }
+
+    callback pause();
+    pause() => { sprite.pause(); }
+
+    callback resume();
+    resume() => { sprite.resume(); }
+
+    callback stop();
+    stop() => { sprite.stop(); }
+
+    callback seek(float);
+    seek(seconds) => { sprite.seek(seconds); }
+
+    sprite := AnimatedSprite2D {
+        x: 16px; y: 8px; width: 64px; height: 64px;
+        atlas: @image-url("atlas-fixture.png");
+        columns: 2; rows: 2; spacing-x: 1; spacing-y: 1;
+        clip-x: 1; clip-y: 1; clip-width: 5; clip-height: 5;
+        animation <-> root.selection;
+        auto-clock <- root.automatic;
+        rate <- root.rate;
+        clips: [
+            SpriteClip2D { name: "walk", frames: [2, 0, 3], fps: 4, looping: true },
+            SpriteClip2D { name: "hit", frames: [3, 1, 0, 2], fps: 4, looping: false },
+            SpriteClip2D { name: "blink", frames: [-1, 0], fps: 4, looping: true },
+            SpriteClip2D { name: "broken", frames: [0], fps: 0, looping: false },
+        ];
+        finished(clip) => {
+            root.finishes += 1;
+            root.finished-clip = clip;
+            if root.chain { sprite.play("walk"); }
+        }
+        looped(clip) => { root.loops += 1; }
+    }
+    current-frame := Text {
+        x: 6px; y: 76px; width: 84px; height: 22px; text <- root.clip + " " + root.atlas-frame; color: #fcfffd;
+    }
+}

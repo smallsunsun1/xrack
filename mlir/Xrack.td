@@ -611,6 +611,14 @@ def XR_NativeDialogReadOp : XR_ExpressionOp<"native_dialog_read", (ins StrAttr:$
 def XR_FocusReadOp : XR_ExpressionOp<"focus_read", (ins StrAttr:$owner), XR_Bool, [Pure]> {
   let hasVerifier = 1;
 }
+def XR_GameActionReadOp : XR_ExpressionOp<"game_action_read",
+    (ins Variadic<XR_String>:$inputs, StrAttr:$owner),
+    AnyTypeOf<[XR_Bool, XR_Int]>, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
+def XR_Camera2DQueryOp : XR_ExpressionOp<"camera_2d_query",
+    (ins Variadic<XR_Point2D>:$inputs, StrAttr:$owner), XR_Point2D,
+    [MemoryEffects<[MemRead]>]> { let hasVerifier = 1; }
 def XR_TextSelectionReadOp : XR_ExpressionOp<"text_selection_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Int, XR_String]>>;
 def XR_TextCommandAvailableOp : XR_ExpressionOp<"text_command_available", (ins StrAttr:$owner), XR_Bool>;
 def XR_ControlReadOp : XR_ExpressionOp<"control_read", (ins StrAttr:$owner), XR_Value, [Pure]> {
@@ -628,7 +636,7 @@ def XR_SpatialPoseQueryOp : XR_ExpressionOp<"spatial_pose_query",
     AnyTypeOf<[XR_Point3D, XR_Vector3D]>, [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }
-def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Transform3D, XR_Bounds3D, XR_String]>, [Pure]> {
+def XR_GeometryReadOp : XR_ExpressionOp<"geometry_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Length, XR_Bool, XR_Int, XR_Point2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Transform3D, XR_Bounds3D, XR_String]>, [Pure]> {
   let hasVerifier = 1;
 }
 def XR_ViewportReadOp : XR_ExpressionOp<"viewport_read", (ins StrAttr:$owner), XR_Length, [Pure]> {

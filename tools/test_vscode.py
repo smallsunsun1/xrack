@@ -39,6 +39,8 @@ def main() -> None:
             "server/licenses/rust-library.html",
             "server/licenses/media/FFmpeg-LGPL-2.1.txt",
             "share/xrack/ui/canvas.xr",
+            "share/xrack/ui/game2d.xr",
+            "share/xrack/ui/game3d.xr",
         ):
             if archive.getinfo("extension/" + path).file_size == 0:
                 raise ValueError(f"empty VSIX entry: {path}")

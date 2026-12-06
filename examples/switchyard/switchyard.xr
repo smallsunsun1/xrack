@@ -1,0 +1,202 @@
+import { NavigationAgent3D, NavigationPoint3D, NavigationLink3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct YardFinish { unlit: bool }
+
+component RouteMarker inherits SceneView3D {
+    in property <point3d> waypoint;
+    Model3D {
+        mesh: "primitive:sphere"; position <- root.waypoint;
+        scale: Vector3D.new(0.12, 0.12, 0.12); color: #79f6d9;
+        material: YardFinish { unlit: true };
+    }
+}
+
+export component Switchyard inherits Window {
+    title: "XRack · Switchyard";
+    width: 760px; height: 482px; background: #101923;
+    in-out property <bool> running: true;
+    out property <bool> gate-open: true;
+    out property <bool> upper-open: true;
+    out property <int> deliveries: 0;
+    out property <int> anchor <- navigator.anchor;
+    out property <int> next-node <- navigator.next-node;
+    out property <bool> reachable <- navigator.reachable;
+    out property <bool> returning <- navigator.returning;
+    out property <bool> arrived <- navigator.arrived;
+    out property <[int]> route <- navigator.route;
+    out property <point3d> position <- navigator.anchor < 0 ? root.point(0) : navigator.position;
+
+    private property <NavigationPoint3D> missing;
+    private property <YardFinish> light-strip: YardFinish { unlit: true };
+    private property <[NavigationPoint3D]> points: [
+        NavigationPoint3D { position: Point3D.new(-4.1, 0.55, 0.8) },
+        NavigationPoint3D { position: Point3D.new(-1.9, 0.55, 0.8) },
+        NavigationPoint3D { position: Point3D.new(1.8, 0.55, 0.8) },
+        NavigationPoint3D { position: Point3D.new(4.1, 0.55, 0.8) },
+        NavigationPoint3D { position: Point3D.new(-1.9, 2.1, -1.55) },
+        NavigationPoint3D { position: Point3D.new(1.8, 2.1, -1.55) },
+    ];
+    private property <[NavigationLink3D]> links: [
+        root.link(0, 1, true), root.link(1, 2, true), root.link(2, 3, true),
+        root.link(1, 4, true), root.link(4, 5, true), root.link(5, 2, true),
+    ];
+
+    pure function point(index: int) -> point3d {
+        let row = Model.at(root.points, index, root.missing);
+        row.position
+    }
+    pure function segment(start: int, end: int) -> [NavigationPoint3D] {
+        [NavigationPoint3D { position: root.point(start) }, NavigationPoint3D { position: root.point(end) }]
+    }
+    pure function link(start: int, end: int, enabled: bool) -> NavigationLink3D {
+        NavigationLink3D { from-node: start, to-node: end, enabled: enabled, two-way: true, penalty: 0 }
+    }
+
+    callback dispatch();
+    dispatch() => {
+        navigator.place(0);
+        navigator.destination = 3;
+    }
+
+    callback reset();
+    reset() => {
+        navigator.destination = -1;
+        navigator.place(0);
+        root.set-gate(true);
+        root.set-upper(true);
+        root.deliveries = 0;
+    }
+
+    callback set-gate(bool);
+    set-gate(open) => {
+        root.gate-open = open;
+        Model.set(root.links, 1, root.link(1, 2, open));
+    }
+
+    callback set-upper(bool);
+    set-upper(open) => {
+        root.upper-open = open;
+        Model.set(root.links, 4, root.link(4, 5, open));
+    }
+
+    callback advance(float);
+    advance(seconds) => { navigator.step(seconds); }
+
+    navigator := NavigationAgent3D {
+        points <- root.points;
+        links <- root.links;
+        speed: 2.8;
+        reached(node) => { root.deliveries += 1; }
+    }
+
+    simulation := GameClock {
+        running <- root.running && root.next-node >= 0;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 22px; y: 12px; width: 300px; height: 36px; text: "Switchyard"; font-size: 28px; color: #f4fbff; }
+    Text {
+        x: 360px; y: 19px; width: 378px; height: 24px; horizontal-alignment: right;
+        text: "Dispatch the drone, then switch its route."; color: #b0c0cf;
+    }
+    status := Text {
+        x: 22px; y: 52px; width: 716px; height: 22px; color: #b6eddc;
+        text <- (root.arrived ? "Delivered" : root.returning ? "Returning to junction"
+            : navigator.destination < 0 ? "At dock" : !root.reachable ? "Waiting for a route"
+            : root.gate-open ? "Lower route" : "Upper route")
+            + "    ·    Altitude " + Math.round(root.position.y * 100) / 100.0 + " m";
+    }
+
+    view := SceneView3D {
+        x: 22px; y: 83px; width: 716px; height: 328px;
+        scene-background: #1d354e; scene-tone-map: none; ambient-intensity: 0.76;
+        multisampling: true; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(0.9, 6.6, 10.0); look-at-point: Point3D.new(0, 1, 0); field-of-view: 37;
+        }
+        sun := Light3D {
+            kind: "directional"; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.85, -0.55)); intensity: 1.5;
+        }
+        floor := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0.0);
+            scale: Vector3D.new(10, 0.24, 5.6); color: #325171;
+        }
+        gantry := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 1.88, -1.55);
+            scale: Vector3D.new(3.9, 0.18, 0.7); color: #7591bd;
+        }
+        left-pier := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-1.9, 0.88, -1.55);
+            scale: Vector3D.new(0.24, 1.76, 0.5); color: #5e7398;
+        }
+        right-pier := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.8, 0.88, -1.55);
+            scale: Vector3D.new(0.24, 1.76, 0.5); color: #5e7398;
+        }
+        gate := Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, root.gate-open ? 1.92 : 0.79, 0.8);
+            scale: Vector3D.new(0.25, 1.54, 1.27); color <- root.gate-open ? #4fa29b : #f5a665;
+        }
+        upper-gate := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 2.16, -1.55); visible <- !root.upper-open;
+            scale: Vector3D.new(0.25, 0.55, 0.76); color: #f5a665;
+        }
+        dock := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(4.1, 0.07, 0.8);
+            scale: Vector3D.new(0.9, 0.14, 0.9); color <- root.arrived ? #79f6c2 : #f3c779;
+            material: YardFinish { unlit: true };
+        }
+        launch := Path3D {
+            path-points <- root.segment(0, 1); sweep-profile: "tube"; sweep-width: 0.065;
+            color: #659abe; material <- root.light-strip;
+        }
+        lower := Path3D {
+            path-points <- root.segment(1, 2); sweep-profile: "tube"; sweep-width: 0.065;
+            color <- root.gate-open ? #80debb : #ed9b71; material <- root.light-strip;
+        }
+        landing := Path3D {
+            path-points <- root.segment(2, 3); sweep-profile: "tube"; sweep-width: 0.065;
+            color: #659abe; material <- root.light-strip;
+        }
+        climb := Path3D {
+            path-points <- root.segment(1, 4); sweep-profile: "tube"; sweep-width: 0.065;
+            color: #8cbbf6; material <- root.light-strip;
+        }
+        upper := Path3D {
+            path-points <- root.segment(4, 5); sweep-profile: "tube"; sweep-width: 0.065;
+            color <- root.upper-open ? #8cbbf6 : #ed9b71; material <- root.light-strip;
+        }
+        descend := Path3D {
+            path-points <- root.segment(5, 2); sweep-profile: "tube"; sweep-width: 0.065;
+            color: #8cbbf6; material <- root.light-strip;
+        }
+        marks := Repeater3D {
+            for node[index] in root.route: RouteMarker { waypoint <- root.point(node); }
+        }
+        drone := Node3D {
+            position <- root.position;
+            body := Model3D {
+                mesh: "primitive:box"; scale: Vector3D.new(0.5, 0.22, 0.38); color: #c6fce7;
+            }
+            wings := Model3D {
+                mesh: "primitive:box"; scale: Vector3D.new(0.88, 0.055, 0.16); color: #73f1cc;
+                material: YardFinish { unlit: true };
+            }
+            lamp := Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0.26, 0.015, 0.04);
+                scale: Vector3D.new(0.065, 0.09, 0.12); color: #ffca6d; material: YardFinish { unlit: true };
+            }
+        }
+    }
+
+    dispatch-button := Button { x: 22px; y: 426px; width: 126px; height: 40px; text: "Dispatch"; clicked => { root.dispatch(); } }
+    gate-button := Button {
+        x: 159px; y: 426px; width: 154px; height: 40px; text <- root.gate-open ? "Close lower gate" : "Open lower gate";
+        clicked => { root.set-gate(!root.gate-open); }
+    }
+    upper-button := Button {
+        x: 324px; y: 426px; width: 154px; height: 40px; text <- root.upper-open ? "Close upper gate" : "Open upper gate";
+        clicked => { root.set-upper(!root.upper-open); }
+    }
+    reset-button := Button { x: 656px; y: 426px; width: 82px; height: 40px; text: "Reset"; clicked => { root.reset(); } }
+}

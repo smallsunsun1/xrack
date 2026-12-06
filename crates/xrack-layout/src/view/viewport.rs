@@ -373,6 +373,7 @@ impl LayoutObservers {
                     let Some(handle) = target.resolve() else {
                         continue;
                     };
+                    handle.publish_camera_2d(item.camera_2d_mapping());
                     handle.publish_preload_request(node.preload_requests());
                     handle.publish_scene_view(
                         node,

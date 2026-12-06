@@ -20036,6 +20036,442 @@ fn declarative_physics_reports_complete_with_typed_payloads() {
 }
 
 #[test]
+fn game_actions_complete_and_validate_the_focus_scope_contract() {
+    let base = r#"struct KeyBinding { action: string, key: string }
+        export component App inherits Window {
+            out property <int> direction <- inputs.action-axis("west", "east");
+            inputs := FocusScope {
+                game-actions: [KeyBinding { action: "east", key: "ArrowRight" }];
+                game-key-capture: true;
+            }
+        }"#;
+    let diagnostics = analysis::analyze(URI, base, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let items = complete_at("component App inherits Window { FocusScope { game-act|");
+    assert!(
+        items.iter().any(|item| item["label"] == "game-actions"),
+        "{items:?}"
+    );
+    let items = complete_at(
+        "component App inherits Window { input := FocusScope {} out property <int> axis <- input.action-a|",
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "action-axis"),
+        "{items:?}"
+    );
+    let signature = "component App inherits Window { input := FocusScope {} out property <int> axis <- input.action-axis(";
+    let help = completion::signature_help(signature, (0, signature.len()), None);
+    assert!(
+        help["signatures"][0]["label"].as_str().is_some_and(
+            |label| label.starts_with("action-axis(negative: string, positive: string)")
+        ),
+        "{help:?}"
+    );
+    for invalid in [
+        base.replace("key: string", "key: bool")
+            .replace("key: \"ArrowRight\"", "key: true"),
+        base.replace("action-axis(\"west\", \"east\")", "action-axis(\"west\")"),
+        base.replace("game-key-capture: true", "game-key-capture: 1"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn camera_2d_completes_viewport_properties_and_coordinate_queries() {
+    for (source, label) in [
+        (
+            "component App inherits Window { eye := Camera2|",
+            "Camera2D",
+        ),
+        (
+            "component App inherits Window { Camera2D { limit-mi|",
+            "limit-min",
+        ),
+        (
+            "component App inherits Window { eye := Camera2D {} out property <point2d> pos <- eye.map-to-|",
+            "map-to-world",
+        ),
+        (
+            "component App inherits Window { eye := Camera2D {} out property <point2d> pos <- eye.screen-ce|",
+            "screen-center",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"export component App inherits Window {
+        out property <point2d> pos <- eye.map-to-world(eye.map-from-world(Point2D.new(1px, 2px)));
+        out property <point2d> midpoint <- eye.screen-center;
+        eye := Camera2D { width: 90px; height: 60px; center: Point2D.new(32px, 32px); zoom: 2; }
+    }"#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        source.replace(
+            "map-from-world(Point2D.new(1px, 2px))",
+            "map-from-world(42)",
+        ),
+        source.replace("zoom: 2", "zoom: true"),
+        source.replace("zoom: 2", "screen-center: Point2D.new(0px, 0px)"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn area_2d_completes_filters_and_typed_overlap_handlers() {
+    for (source, label, detail) in [
+        (
+            "component App inherits Window { pickup := Are|",
+            "Area2D",
+            None,
+        ),
+        (
+            "component App inherits Window { pickup := Area2D { collision-ma|",
+            "collision-mask",
+            Some("int"),
+        ),
+        (
+            "component App inherits Window { pickup := Area2D { area-ent|",
+            "area-entered",
+            Some("area-entered(other: string, handle: int)"),
+        ),
+        (
+            "component App inherits Window { pickup := Area2D { area-ex|",
+            "area-exited",
+            Some("area-exited(other: string, handle: int)"),
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label
+                    && detail.is_none_or(|value| item["detail"] == value)),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"export component App inherits Window {
+        out property <string> tag: "";
+        out property <int> actor: 0;
+        pickup := Area2D {
+            width: 24px; height: 24px;
+            collision-layer: 2; collision-mask: 1;
+            area-entered(other, handle) => { root.tag = other; root.actor = handle; }
+        }
+    }"#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        source.replace("area-entered(other, handle)", "area-entered(other)"),
+        source.replace("collision-mask: 1", "collision-mask: false"),
+        source.replace("Area2D", "Rectangle"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn navigation3d_completes_and_checks_structural_records() {
+    let completion = complete_at(
+        "component App inherits Window { out property <[int]> route <- Navigation3D.find-pa|",
+    );
+    assert!(
+        completion.iter().any(|item| item["label"] == "find-path"),
+        "{completion:?}"
+    );
+    let source =
+        "component App inherits Window { out property <[int]> route <- Navigation3D.find-path(";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(
+        label.contains("points: [record]") && label.ends_with("[int]"),
+        "{help:?}"
+    );
+    let valid = r#"
+        struct Vertex { position: point3d }
+        struct Edge { from-node: int, to-node: int }
+        export component App inherits Window {
+            property <[Vertex]> points;
+            property <[Edge]> links;
+            out property <[int]> route <- Navigation3D.find-path(root.points, root.links, 0, 1);
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        valid.replace("position: point3d", "position: point2d"),
+        valid.replace("to-node: int", "to-node: string"),
+        valid.replace("to-node: int", "to-node: int, two-way: string"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn tile_navigation_completes_with_typed_route_and_optional_diagonals() {
+    let items = complete_at(
+        "component App inherits Window { out property <[int]> route <- Tiles2D.find-pa|",
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "find-path"),
+        "{items:?}"
+    );
+    let source = "component App inherits Window { out property <[int]> route <- Tiles2D.find-path(";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(
+        label.contains("diagonal?: bool") && label.ends_with("[int]"),
+        "{help:?}"
+    );
+    let valid = r#"export component App inherits Window {
+        in-out property <[int]> tiles: [0, 1, 0, 0];
+        out property <int> cell <- Tiles2D.cell-index(root.tiles, 2, 16px, 16px, Point2D.new(8px, 8px));
+        out property <[int]> route <- Tiles2D.find-path(root.tiles, 2, root.cell, 3, [1], true);
+    }"#;
+    let diagnostics = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        valid.replace("[1], true", "[1], 1"),
+        valid.replace("[1], true", "true"),
+        valid.replace("16px, 16px, Point2D.new", "16, 16px, Point2D.new"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn tile_map_completes_grid_bindings_and_collision_queries() {
+    for (source, label) in [
+        (
+            "component App inherits Window { board := TileMap|",
+            "TileMap2D",
+        ),
+        (
+            "component App inherits Window { TileMap2D { map-col|",
+            "map-columns",
+        ),
+        (
+            "component App inherits Window { TileMap2D { tile-w|",
+            "tile-width",
+        ),
+        (
+            "component App inherits Window { property <point2d> center <- Tiles2D.mo|",
+            "move-box",
+        ),
+        (
+            "component App inherits Window { property <int> floor <- Tiles2D.contact-c|",
+            "contact-cell",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(items.iter().any(|item| item["label"] == label), "{items:?}");
+    }
+    let source = r#"export component App inherits Window {
+        in-out property <[int]> cells: [0, -1, 1, 0];
+        out property <int> first <- Tiles2D.cell(root.cells, 2, 0, 0);
+        out property <point2d> stopped <- Tiles2D.move-box(root.cells, 2, 16px, 16px,
+            Point2D.new(8px, 8px), Vector2D.new(2px, 2px), Vector2D.new(64px, 0px), [1]);
+        out property <int> contact <- Tiles2D.contact-cell(root.cells, 2, 16px, 16px,
+            Point2D.new(8px, 14px), Vector2D.new(2px, 2px), Vector2D.new(0px, 1px), [1]);
+        TileMap2D { map-columns: 2; tile-width: 16px; tiles <- root.cells; }
+    }"#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for invalid in [
+        source.replace("map-columns: 2", "map-columns: true"),
+        source.replace(
+            "Tiles2D.cell(root.cells, 2, 0, 0)",
+            "Tiles2D.cell(root.cells, 2, 0)",
+        ),
+        source.replace("Vector2D.new(64px, 0px)", "Point2D.new(64px, 0px)"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn game2d_module_completes_exports_properties_and_controls() {
+    let root = workspace_fixture("game2d-module-completion");
+    std::fs::write(
+        root.join("game2d.xr"),
+        include_str!("../../xrack/ui/game2d.xr"),
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { TileChar| } from "game2d.xr"; component App inherits Window {}"#,
+            "TileCharacter2D",
+        ),
+        (
+            r#"import { TileCharacter2D as Runner } from "game2d.xr"; component App inherits Window { Runner { body-w| } }"#,
+            "body-width",
+        ),
+        (
+            r#"import { TileCharacter2D } from "game2d.xr"; component App inherits Window { actor := TileCharacter2D {} property <bool> grounded <- actor.on-fl|; }"#,
+            "on-floor",
+        ),
+        (
+            r#"import { TileCharacter2D } from "game2d.xr"; component App inherits Window { actor := TileCharacter2D {} Button { clicked => { actor.telep| } } }"#,
+            "teleport",
+        ),
+        (
+            r#"import { AnimatedSpr| } from "game2d.xr"; component App inherits Window {}"#,
+            "AnimatedSprite2D",
+        ),
+        (
+            r#"import { SpriteCli| } from "game2d.xr"; component App inherits Window {}"#,
+            "SpriteClip2D",
+        ),
+        (
+            r#"import { AnimatedSprite2D as Actor } from "game2d.xr"; component App inherits Window { Actor { auto-cl| } }"#,
+            "auto-clock",
+        ),
+        (
+            r#"import { AnimatedSprite2D, SpriteClip2D } from "game2d.xr"; component App inherits Window { AnimatedSprite2D { clips: [SpriteClip2D { fra| }]; } }"#,
+            "frames",
+        ),
+        (
+            r#"import { AnimatedSprite2D } from "game2d.xr"; component App inherits Window { actor := AnimatedSprite2D {} button := Button { clicked => { actor.adva| } } }"#,
+            "advance",
+        ),
+        (
+            r#"import { AnimatedSprite2D } from "game2d.xr"; component App inherits Window { actor := AnimatedSprite2D { loop| } }"#,
+            "looped",
+        ),
+        (
+            r#"import { ParticleEmi| } from "game2d.xr"; component App inherits Window {}"#,
+            "ParticleEmitter2D",
+        ),
+        (
+            r#"import { ParticleEmitter2D as Emitter } from "game2d.xr"; component App inherits Window { Emitter { continuous-st| } }"#,
+            "continuous-style",
+        ),
+        (
+            r#"import { ParticleStyle2D } from "game2d.xr"; component App inherits Window { property <ParticleStyle2D> spark: ParticleStyle2D { lifeti| }; }"#,
+            "lifetime-variation",
+        ),
+        (
+            r#"import { ParticleEmitter2D } from "game2d.xr"; component App inherits Window { effect := ParticleEmitter2D {} button := Button { clicked => { effect.bur| } } }"#,
+            "burst",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn game3d_module_completes_with_import_aliases() {
+    let root = workspace_fixture("game3d-module-completion");
+    std::fs::write(
+        root.join("game3d.xr"),
+        include_str!("../../xrack/ui/game3d.xr"),
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { SpringAr| } from "game3d.xr"; component App inherits Window {}"#,
+            "SpringArm3D",
+        ),
+        (
+            r#"import { SpringArm3D as Boom } from "game3d.xr"; component App inherits Window { Boom { ignore-b| } }"#,
+            "ignore-body",
+        ),
+        (
+            r#"import { SpringArm3D as Boom } from "game3d.xr"; component App inherits Window { arm := Boom {} property <quaternion3d> view <- arm.eye-ori|; }"#,
+            "eye-orientation",
+        ),
+        (
+            r#"import { NavigationAg| } from "game3d.xr"; component App inherits Window {}"#,
+            "NavigationAgent3D",
+        ),
+        (
+            r#"import { NavigationAgent3D as Agent } from "game3d.xr"; component App inherits Window { agent := Agent {} property <int> next <- agent.next-no|; }"#,
+            "next-node",
+        ),
+        (
+            r#"import { NavigationLink3D } from "game3d.xr"; component App inherits Window { property <NavigationLink3D> gate: NavigationLink3D { two-w| }; }"#,
+            "two-way",
+        ),
+        (
+            r#"import { CapsulePathPr| } from "game3d.xr"; component App inherits Window {}"#,
+            "CapsulePathProbe3D",
+        ),
+        (
+            r#"import { CapsulePathProbe3D as Probe } from "game3d.xr"; component App inherits Window { Probe { segment-he| } }"#,
+            "segment-height",
+        ),
+        (
+            r#"import { NavigationAgent3D } from "game3d.xr"; component App inherits Window { agent := NavigationAgent3D {} step := Button { clicked => { agent.ground-st| } } }"#,
+            "ground-steer",
+        ),
+        (
+            r#"import { NavigationAgent3D } from "game3d.xr"; component App inherits Window { agent := NavigationAgent3D {} step := Button { clicked => { agent.observe-gr| } } }"#,
+            "observe-ground",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let complete_source = r#"import { SpringArm3D as Boom } from "game3d.xr"; component App inherits Window { arm := Boom { radius: 0.25; } property <point3d> eye <- arm.eye-position; }"#;
+    let diagnostics = analysis::analyze(&uri, complete_source, Some(&workspace)).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sprite_atlas_completes_its_frame_properties() {
     for (source, label, detail) in [
         (

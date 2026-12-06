@@ -1,6 +1,7 @@
 use crate::{Interaction, LayoutNode, Target};
 use xrack_runtime::{
-    Component, FocusEvent, FocusReason, FocusTarget, Node, combo_editable, is_text_input,
+    Component, FocusEvent, FocusReason, FocusTarget, ItemKind, Node, Value, combo_editable,
+    is_text_input,
 };
 
 pub(crate) struct FocusEntry {
@@ -116,6 +117,20 @@ impl FocusObservers {
             Vec::new()
         };
         let previous = std::mem::replace(&mut self.entries, next);
+        let game = if input.game_keys_allowed() {
+            self.entries.iter().rev().find_map(|entry| {
+                let node = entry.target.node_in(scene)?;
+                if node.kind != ItemKind::FocusScope || !node.boolean("game-enabled", true) {
+                    return None;
+                }
+                match node.properties.get("game-actions") {
+                    Some(Value::RecordList(map)) => Some((&entry.focus, map)),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
         let mut events = Vec::new();
         let mut send = |entry: &FocusEntry, event| {
             events.push(FocusDelivery {
@@ -162,6 +177,10 @@ impl FocusObservers {
                 continue;
             };
             let old = previous.iter().find(|old| old.focus == entry.focus);
+            handle.sync_game_actions(
+                game.filter(|(focus, _)| *focus == &entry.focus)
+                    .map(|(_, map)| map),
+            );
             handle.publish(entry.direct, true);
             if old.is_none() {
                 send(

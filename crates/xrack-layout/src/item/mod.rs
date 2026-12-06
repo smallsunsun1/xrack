@@ -210,6 +210,7 @@ pub enum ItemPaint {
     Shortcut,
     Media,
     Image { animated: bool },
+    TileMap,
     Vector,
     Combo,
     SceneView3D,

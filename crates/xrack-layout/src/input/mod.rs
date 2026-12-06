@@ -13673,6 +13673,10 @@ impl Interaction {
         self.page_focus.remember(scene, item.node, focus);
     }
 
+    pub(crate) fn game_keys_allowed(&self) -> bool {
+        self.editor.is_none() && !self.menu_open() && !self.choice_open()
+    }
+
     pub fn key_route(&self, scene: &Node, layout: &LayoutNode) -> Option<crate::KeyRoute> {
         if self.menu_open()
             || self
@@ -13693,6 +13697,7 @@ impl Interaction {
         if !focus.path.starts_with(boundary) {
             return None;
         }
+        let game_keys_allowed = self.game_keys_allowed();
         let scopes = (boundary.len()..=focus.path.len())
             .filter_map(|depth| {
                 let path = &focus.path[..depth];
@@ -13700,13 +13705,20 @@ impl Interaction {
                 if node.kind == ItemKind::CustomItem && path == focus.path {
                     return Some(focus.clone());
                 }
-                if !matches!(item_paint(node), ItemPaint::FocusScope) || node.key_handlers == 0 {
+                if !matches!(item_paint(node), ItemPaint::FocusScope) {
+                    return None;
+                }
+                let game = game_keys_allowed
+                    && node
+                        .focus_handle()
+                        .is_some_and(|handle| handle.has_active_game_actions());
+                if node.key_handlers == 0 && !game {
                     return None;
                 }
                 crate::focus_scope::target_at(scene, layout, path)
             })
             .collect();
-        crate::KeyRoute::new(focus.clone(), scopes)
+        crate::KeyRoute::new(focus.clone(), scopes, game_keys_allowed)
     }
 
     pub fn discard_range_key(&mut self, key: SliderKey) {

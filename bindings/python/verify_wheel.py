@@ -56,6 +56,8 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             "ui/camera3d.xr",
             "ui/canvas.xr",
             "ui/drag3d.xr",
+            "ui/game2d.xr",
+            "ui/game3d.xr",
             "ui/charts.xr",
             "ui/charts3d.xr",
             "ui/measure3d.xr",

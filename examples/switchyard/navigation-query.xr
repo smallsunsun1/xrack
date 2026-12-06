@@ -1,0 +1,25 @@
+struct Waypoint { position: point3d }
+struct Link { from-node: int, to-node: int }
+
+export component NavigationQueryProbe inherits Window {
+    private property <[Waypoint]> points: [
+        Waypoint { position: Point3D.new(0, 0, 0) },
+        Waypoint { position: Point3D.new(1, 2, 0) },
+    ];
+    private property <[Link]> links: [Link { from-node: 0, to-node: 1 }];
+    private property <[int]> edited;
+    out property <[int]> reverse-path <- Navigation3D.find-path(root.points, root.links, 1, 0);
+    out property <int> independent-first: -1;
+
+    callback edit-result();
+    edit-result() => {
+        let first = Navigation3D.find-path(root.points, root.links, 0, 1);
+        let second = Navigation3D.find-path(root.points, root.links, 0, 1);
+        root.edited = first;
+        Model.set(root.edited, 0, 99);
+        root.independent-first = Model.at(second, 0, -1);
+    }
+
+    callback disconnect();
+    disconnect() => { Model.clear(root.links); }
+}

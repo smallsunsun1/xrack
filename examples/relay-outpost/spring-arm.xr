@@ -1,0 +1,47 @@
+import { SpringArm3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component SpringArmTest inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60.0);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    out property <int> player: 0;
+    out property <int> wall: 0;
+    in-out property <bool> enabled: true;
+    in-out property <bool> ignore-player: true;
+    in-out property <int> groups: 4294967295;
+    in-out property <float> radius: 0.35;
+    in-out property <point3d> target: Point3D.new(0, 1, 6);
+    out property <bool> blocked <- arm.blocked;
+    out property <float> arm-length <- arm.arm-length;
+    out property <physicshit3d> impact <- arm.collision;
+    out property <point3d> eye <- arm.eye-position;
+    out property <quaternion3d> aim <- arm.eye-orientation;
+    out property <physicshit3d> thin-ray <- Physics3D.ray-cast(root.world, Point3D.new(0, 1, 0),
+        Vector3D.new(0, 0, 1), 6, root.groups, root.player);
+
+    callback setup();
+    setup() => {
+        Physics3D.clear(root.world);
+        root.player = Physics3D.add-character(root.world, Point3D.new(0, 1, 0), 0.28, 0.84);
+        Physics3D.add-box-trigger(root.world, Point3D.new(0, 1, 1), Vector3D.new(0.5, 1, 0.3), root.zero);
+        root.wall = Physics3D.add-kinematic-box(root.world, Point3D.new(0.35, 1, 3),
+            Vector3D.new(0.2, 1.5, 0.2), root.zero, 0, 0);
+        Physics3D.set-collision-filter(root.world, root.wall, 1, 0);
+    }
+    callback move-wall(float);
+    move-wall(x) => {
+        Physics3D.set-kinematic-target(root.world, root.wall, Point3D.new(x, 1, 3), root.zero);
+    }
+    callback tick();
+    tick() => { Physics3D.step(root.world); }
+
+    arm := SpringArm3D {
+        world <- root.world;
+        pivot: Point3D.new(0, 1, 0);
+        desired-eye <- root.target;
+        radius <- root.radius;
+        margin: 0.1;
+        group-mask <- root.groups;
+        ignore-body <- root.ignore-player ? root.player : 0;
+        enabled <- root.enabled;
+    }
+}

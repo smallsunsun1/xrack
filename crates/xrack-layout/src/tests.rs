@@ -587,6 +587,7 @@ fn leaf_placement_matches_general_placement() {
                 &parent,
                 viewport,
                 viewport,
+                None,
                 &mut space,
                 &mut ancestor_shapes,
             );
@@ -628,7 +629,7 @@ fn leaf_placement_matches_general_placement() {
             };
             let specialized = context.place(&leaf, bounds, clip, visible, enabled, None);
             context.layout_direction = leaf.layout_direction().or(context.layout_direction);
-            let general = context.place_node(&leaf, bounds, clip, visible, enabled, None);
+            let general = context.place_node(&leaf, bounds, clip, visible, enabled, None, None);
             assert_eq!(
                 specialized, general,
                 "{kind}, parent scale={scale}, clip={clipping:?}"

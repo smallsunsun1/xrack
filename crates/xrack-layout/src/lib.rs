@@ -40,7 +40,9 @@ pub fn canvas_viewport_bounds(node: &Node, bounds: Rect) -> Option<Rect> {
 pub use group_box::group_header;
 pub use history::EditSource;
 pub use hover_observers::{HoverDelivery, HoverObservers};
-pub use image::{ImagePlacement, ImagePresentation, ImageRegion, fitted_rect, tile_extent};
+pub use image::{
+    ImageAtlas, ImagePlacement, ImagePresentation, ImageRegion, fitted_rect, tile_extent,
+};
 #[doc(hidden)]
 pub use input::scale_rotate_gestures;
 pub use input::{
@@ -298,6 +300,7 @@ struct LayoutDetails {
     child_shape: Option<RoundedClip>,
     viewport_handle: Option<xrack_runtime::ViewportTarget>,
     transform: Option<Box<TransformPlacement>>,
+    camera2d: Option<xrack_runtime::Camera2DMapping>,
     table_pane: Option<(Rect, Transform2D<LayoutSpace, LayoutSpace>)>,
     window_child_changes: Option<Rc<frame::WindowChildChanges>>,
 }
@@ -338,6 +341,7 @@ impl LayoutDetails {
             repeat_paint_order,
             viewport_handle,
             transform,
+            camera2d,
             table_pane,
         )
     }
@@ -1030,6 +1034,10 @@ impl LayoutNode {
 
     fn viewport_handle(&self) -> Option<xrack_runtime::ViewportHandle> {
         self.details.as_deref()?.viewport_handle.as_ref()?.resolve()
+    }
+
+    fn camera_2d_mapping(&self) -> Option<xrack_runtime::Camera2DMapping> {
+        self.details.as_ref()?.camera2d
     }
 
     fn transform_placement(&self) -> Option<&TransformPlacement> {
@@ -2593,6 +2601,27 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         parent_enabled: bool,
         row_children: Option<grid::RowPlacements>,
     ) -> LayoutNode {
+        self.place_projected(
+            node,
+            bounds,
+            clip,
+            parent_visible,
+            parent_enabled,
+            row_children,
+            None,
+        )
+    }
+
+    fn place_projected(
+        &mut self,
+        node: &Node,
+        bounds: Rect,
+        clip: Rect,
+        parent_visible: bool,
+        parent_enabled: bool,
+        row_children: Option<grid::RowPlacements>,
+        camera_projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
+    ) -> LayoutNode {
         if node.scene_texture_only() {
             let size = |axis| {
                 node.length(axis)
@@ -2634,7 +2663,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 ))
             && self.can_place_leaf(node)
         {
-            let mut leaf = self.place_leaf(node, bounds, clip, parent_visible, parent_enabled);
+            let mut leaf = self.place_leaf(
+                node,
+                bounds,
+                clip,
+                parent_visible,
+                parent_enabled,
+                camera_projection,
+            );
             if leaf.visible && node.kind == ItemKind::StyledText && !self.defer_styled_text {
                 leaf.styled_text = styled_text_at(node, bounds, leaf.direction_override, |size| {
                     self.text.shared_styled_text_layout(node, size)
@@ -2651,6 +2687,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         self.row_key = node.routing_row_key().or(outer_key);
         self.layout_direction = node.layout_direction().or(outer_direction);
         let row_cache = node.kind == ItemKind::ListRow
+            && camera_projection.is_none()
             && row_children.is_none()
             && self.space.is_none()
             && self.row_layouts.is_some();
@@ -2664,6 +2701,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             };
             self.place_cached_content(node, bounds, clip, inputs, slot)
         } else if row_children.is_none()
+            && camera_projection.is_none()
             && self.row_layouts.is_some()
             && self.space.is_none()
             && let Some(kind) = row_layout::LocalSubtree::for_node(node)
@@ -2677,6 +2715,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 parent_visible,
                 parent_enabled,
                 row_children,
+                camera_projection,
             )
         };
         self.observe_item_baseline(node, &mut layout);
@@ -2747,7 +2786,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             return layout;
         }
         let bounds = self.absolute_child(node, content);
-        let layout = self.place_leaf(node, bounds, clip, true, enabled);
+        let layout = self.place_leaf(node, bounds, clip, true, enabled, None);
         if let Some(slot) = slot
             && let Some(cache) = self.row_layouts.as_deref_mut()
         {
@@ -2763,11 +2802,18 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         clip: Rect,
         parent_visible: bool,
         parent_enabled: bool,
+        camera_projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
     ) -> LayoutNode {
         let mut space = self.space.clone();
         let mut ancestor_shapes = self.ancestor_shapes.clone();
-        let (clip, transform) =
-            frame_projection::apply(node, bounds, clip, &mut space, &mut ancestor_shapes);
+        let (clip, transform) = frame_projection::apply(
+            node,
+            bounds,
+            clip,
+            camera_projection,
+            &mut space,
+            &mut ancestor_shapes,
+        );
         let visible = parent_visible
             && node.is_visible()
             && space.as_ref().is_none_or(|space| space.inverse.is_some());
@@ -2828,7 +2874,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .input
             .is_some_and(|input| input.contains_switch_preview(&self.path))
         {
-            return self.place_node(node, bounds, clip, inputs.visible, inputs.enabled, None);
+            return self.place_node(
+                node,
+                bounds,
+                clip,
+                inputs.visible,
+                inputs.enabled,
+                None,
+                None,
+            );
         }
         let depth = if slot.column.is_some() { 3 } else { 1 };
         let path_len = self.path.len().saturating_sub(depth);
@@ -2846,7 +2900,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             );
         }
         if !row_layout::cacheable(node) {
-            return self.place_node(node, bounds, clip, inputs.visible, inputs.enabled, None);
+            return self.place_node(
+                node,
+                bounds,
+                clip,
+                inputs.visible,
+                inputs.enabled,
+                None,
+                None,
+            );
         }
         let local = Rect::new(0.0, 0.0, inputs.size.width, inputs.size.height);
         let mut layout =
@@ -2924,7 +2986,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .as_ref()
             .and_then(|cache| cache.local_layout_node_count(&self.path, node, kind))
         else {
-            return self.place_node(node, bounds, clip, visible, enabled, None);
+            return self.place_node(node, bounds, clip, visible, enabled, None, None);
         };
         let mut local = self.place_without_ancestor_clip(
             node,
@@ -2954,7 +3016,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         // A local snapshot doesn't carry viewport coordinates. Projection
         // attaches the current ancestor shapes after moving it into place.
         let ancestor_shapes = self.ancestor_shapes.take();
-        let layout = self.place_node(node, bounds, clip, visible, enabled, None);
+        let layout = self.place_node(node, bounds, clip, visible, enabled, None, None);
         self.ancestor_shapes = ancestor_shapes;
         layout
     }
@@ -3051,6 +3113,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         parent_visible: bool,
         parent_enabled: bool,
         row_children: Option<grid::RowPlacements>,
+        camera_projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
     ) -> LayoutNode {
         let resolved_list_scroll = self.resolved_list_scroll.take();
         let resolved_table = self.resolved_table.take();
@@ -3112,10 +3175,17 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             self.ancestor_shapes = None;
             self.space = None;
         }
+        let camera_projection = (!matches!(
+            item_layout,
+            ItemLayout::Overlay(_) | ItemLayout::Deferred(_)
+        ))
+        .then_some(camera_projection)
+        .flatten();
         let (clip, transform) = frame_projection::apply(
             node,
             bounds,
             clip,
+            camera_projection,
             &mut self.space,
             &mut self.ancestor_shapes,
         );
@@ -3601,6 +3671,28 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 Vec::new()
             }
         };
+        let camera2d = if visible && node.kind == ItemKind::Camera2D {
+            xrack_runtime::Camera2DMapping::for_view(
+                node,
+                [bounds.width, bounds.height].map(f64::from),
+            )
+        } else {
+            None
+        };
+        let child_projection = camera2d
+            .map(|map| {
+                let origin = xrack_runtime::Point2D::new(
+                    xrack_runtime::Length(f64::from(bounds.x)),
+                    xrack_runtime::Length(f64::from(bounds.y)),
+                );
+                Transform2D::from_coefficients(
+                    map.world_to_view()
+                        .around(origin)
+                        .coefficients()
+                        .map(|value| value as f32),
+                )
+            })
+            .filter(|transform| !transform.is_identity());
         let child_clip = scroll_area.map_or(child_clip, |area| child_clip.intersect(area));
         let mut placements = placements.into_iter();
         let mut scroll_rects = scroll_rects.as_ref().map(ScrollPlacement::rects);
@@ -3799,13 +3891,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             } else if cached_scroll_children {
                 context.place_scroll_child(node, child, placement.bounds, clip, visible, enabled)
             } else {
-                context.place(
+                context.place_projected(
                     child,
                     placement.bounds,
                     clip,
                     visible,
                     enabled,
                     placement.row_children,
+                    child_projection,
                 )
             };
             if child.visible && closable {
@@ -3871,7 +3964,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     let placement = if let Some(rects) = &anchor_rects {
                         grid::Placement::plain(rects[slot])
                     } else if let Some(content) = absolute_content {
-                        if canvas_replay_child != Some(index) && self.is_absolute_leaf(child) {
+                        if child_projection.is_none()
+                            && canvas_replay_child != Some(index)
+                            && self.is_absolute_leaf(child)
+                        {
                             return Some(self.place_absolute_leaf(
                                 child,
                                 content,
@@ -3965,6 +4061,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 child_shape,
                 viewport_handle: node.viewport_target().cloned(),
                 transform,
+                camera2d,
                 ..LayoutDetails::default()
             }
             .into_shared(),

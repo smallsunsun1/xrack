@@ -1,4 +1,4 @@
-use super::custom_item::CustomItemInstances;
+use super::{camera2d::Camera2DMapping, custom_item::CustomItemInstances};
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, ScenePreloadRequests, VecModel,
     Vector3D, ViewportGpuStats,
@@ -177,6 +177,7 @@ struct Geometry {
     scene_view: Option<Box<SceneViewObservation>>,
     scene_texture_size: OnceCell<Box<[Property<u32>; 2]>>,
     spatial_pose: OnceCell<Box<SpatialObservation>>,
+    camera2d: OnceCell<Box<Property<Option<Camera2DMapping>>>>,
     character_state: OnceCell<Box<CharacterStateObservation>>,
     scene_preload: OnceCell<ScenePreloadObservation>,
     render_stats: OnceCell<Box<Property<RenderStats3D>>>,
@@ -251,6 +252,35 @@ pub enum SceneTouchKind {
 }
 
 impl GeometryHandle {
+    #[doc(hidden)]
+    pub fn with_camera_2d(self) -> Self {
+        self.0.camera2d.get_or_init(Box::default);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn publish_camera_2d(&self, mapping: Option<Camera2DMapping>) {
+        if let Some(observation) = self.0.camera2d.get() {
+            observation.set_if_changed(mapping);
+        }
+    }
+
+    fn camera_2d(&self) -> Option<Camera2DMapping> {
+        self.0.camera2d.get()?.get(Default::default)
+    }
+
+    #[doc(hidden)]
+    pub fn camera_2d_center(&self) -> Point2D {
+        self.camera_2d()
+            .map_or_else(Point2D::default, Camera2DMapping::center)
+    }
+
+    #[doc(hidden)]
+    pub fn camera_2d_map(&self, point: Point2D, to_world: bool, fallback: Point2D) -> Point2D {
+        self.camera_2d()
+            .and_then(|mapping| mapping.map(point, to_world))
+            .unwrap_or(fallback)
+    }
     pub(crate) fn target(&self) -> GeometryTarget {
         GeometryTarget(Rc::downgrade(&self.0))
     }
@@ -816,6 +846,9 @@ impl GeometryHandle {
         for (property, value) in self.0.values.iter().zip(values) {
             let value = if value.is_finite() { value } else { 0.0 };
             property.set_if_changed(Length(value));
+        }
+        if !ready {
+            self.publish_camera_2d(None);
         }
         self.0.ready.set_if_changed(ready);
     }

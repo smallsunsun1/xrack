@@ -2915,6 +2915,8 @@ impl Renderer {
                     scale: image_scale,
                 })?;
             }
+        } else if matches!(item_paint, ItemPaint::TileMap) {
+            self.paint_tile_map(node, layout)?;
         } else if matches!(item_paint, ItemPaint::Vector) {
             self.draw_primitive(Primitive::Vector {
                 node,

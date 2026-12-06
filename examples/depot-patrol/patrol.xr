@@ -1,0 +1,195 @@
+import { CapsulePathProbe3D, NavigationAgent3D, NavigationLink3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct DepotFinish { unlit: bool }
+struct WorkerShell { shape: string, radius: float, height: float }
+
+export component DepotPatrol inherits Window {
+    title: "XRack · Depot Patrol";
+    width: 760px; height: 482px; background: #101923;
+    in-out property <bool> running: true;
+    out property <bool> gate-open: true;
+    out property <bool> crate-in-lane: false;
+    out property <bool> direct-clear <- root.gate == 0 ? root.gate-open : clearance.clear;
+    out property <bool> blocked <- root.worker > 0 && Physics3D.character-hit-wall(root.world, root.worker);
+    out property <bool> arrived <- navigator.arrived;
+    out property <bool> returning <- navigator.returning;
+    out property <int> anchor <- navigator.anchor;
+    out property <int> deliveries: 0;
+    out property <[int]> route <- navigator.route;
+    out property <point3d> position <- root.worker > 0 ? Physics3D.position(root.world, root.worker) : root.point(0);
+
+    private property <float> step-time: 1.0 / 60.0;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), root.step-time);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <int> worker: 0;
+    private property <int> gate: 0;
+    private property <int> crate-body: 0;
+    private property <bool> pending: false;
+    private property <vector3d> gate-size: Vector3D.new(0.28, 1.48, 1.24);
+    private property <vector3d> crate-size: Vector3D.new(0.7, 0.94, 0.7);
+    private property <point3d> gate-target <- Point3D.new(0, root.gate-open ? 2.48 : 0.74, 0.65);
+    private property <point3d> crate-target <- Point3D.new(-3.05, 0.47, root.crate-in-lane ? 0.65 : 2.13);
+    private property <point3d> door-position <- root.gate > 0 ? Physics3D.position(root.world, root.gate) : root.gate-target;
+    private property <point3d> crate-position <- root.crate-body > 0 ? Physics3D.position(root.world, root.crate-body) : root.crate-target;
+    private property <DepotFinish> glow: DepotFinish { unlit: true };
+    private property <NavigationPoint3D> missing;
+    private property <[NavigationPoint3D]> points: [
+        NavigationPoint3D { position: Point3D.new(-4.1, 0.706, 0.65) },
+        NavigationPoint3D { position: Point3D.new(-1.82, 0.706, 0.65) },
+        NavigationPoint3D { position: Point3D.new(1.82, 0.706, 0.65) },
+        NavigationPoint3D { position: Point3D.new(4.1, 0.706, 0.65) },
+        NavigationPoint3D { position: Point3D.new(-1.82, 0.706, -1.48) },
+        NavigationPoint3D { position: Point3D.new(1.82, 0.706, -1.48) },
+    ];
+
+    pure function point(index: int) -> point3d {
+        let point = Model.at(root.points, index, root.missing);
+        point.position
+    }
+    pure function waypoint-on-floor(index: int) -> NavigationPoint3D {
+        let point = root.point(index);
+        NavigationPoint3D { position: Point3D.new(point.x, 0.03, point.z) }
+    }
+    pure function segment(start: int, end: int) -> [NavigationPoint3D] {
+        [root.waypoint-on-floor(start), root.waypoint-on-floor(end)]
+    }
+    pure function link(start: int, end: int, open: bool) -> NavigationLink3D {
+        NavigationLink3D { from-node: start, to-node: end, enabled: open, two-way: true, penalty: 0 }
+    }
+
+    callback reset();
+    reset() => {
+        navigator.destination = -1;
+        navigator.place(0);
+        root.gate-open = true;
+        root.crate-in-lane = false;
+        root.pending = false;
+        root.deliveries = 0;
+        Physics3D.clear(root.world);
+        Physics3D.add-box(root.world, Point3D.new(0, -0.18, 0), Vector3D.new(10, 0.36, 5.6), 0, 0.5, 0);
+        root.gate = Physics3D.add-kinematic-box(root.world, root.gate-target, root.gate-size, root.zero, 0.5, 0);
+        Physics3D.set-collision-filter(root.world, root.gate, 1, 0);
+        root.crate-body = Physics3D.add-kinematic-box(root.world, root.crate-target, root.crate-size, root.zero, 0.5, 0);
+        root.worker = Physics3D.add-character(root.world, root.point(0), 0.28, 0.84);
+    }
+
+    callback dispatch();
+    dispatch() => {
+        if root.worker == 0 { root.reset(); }
+        Physics3D.set-character-movement(root.world, root.worker, root.zero);
+        Physics3D.teleport-character(root.world, root.worker, root.point(0));
+        navigator.place(0);
+        navigator.destination = 3;
+    }
+
+    callback set-gate(bool);
+    set-gate(open) => {
+        if root.worker == 0 { root.reset(); }
+        root.gate-open = open;
+        if Physics3D.set-kinematic-target(root.world, root.gate, root.gate-target, root.zero) { root.pending = true; }
+    }
+
+    callback set-crate(bool);
+    set-crate(in-lane) => {
+        if root.worker == 0 { root.reset(); }
+        root.crate-in-lane = in-lane;
+        if Physics3D.set-kinematic-target(root.world, root.crate-body, root.crate-target, root.zero) { root.pending = true; }
+    }
+
+    callback advance();
+    advance() => {
+        if root.worker > 0 {
+            let velocity = navigator.ground-steer(root.position, root.step-time);
+            Physics3D.set-character-movement(root.world, root.worker, velocity);
+            if Physics3D.step(root.world) {
+                root.pending = false;
+                navigator.observe-ground(root.position);
+            }
+        }
+    }
+
+    clearance := CapsulePathProbe3D {
+        world <- root.world; from-position <- root.point(1); to-position <- root.point(2);
+        group-mask: 2; ignore-body <- root.worker;
+    }
+
+    navigator := NavigationAgent3D {
+        points <- root.points;
+        speed: 2.8;
+        links <- [
+            root.link(0, 1, true), root.link(1, 2, root.direct-clear), root.link(2, 3, true),
+            root.link(1, 4, true), root.link(4, 5, true), root.link(5, 2, true),
+        ];
+        reached(node) => { root.deliveries += 1; }
+    }
+
+    simulation := GameClock {
+        running <- root.running && (root.pending || navigator.next-node >= 0);
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    Text { x: 22px; y: 12px; width: 310px; height: 36px; text: "Depot Patrol"; font-size: 28px; color: #f4fbff; }
+    Text {
+        x: 345px; y: 19px; width: 393px; height: 24px; horizontal-alignment: right;
+        text: "Move the gate or the crate during a delivery."; color: #b0c0cf;
+    }
+    status := Text {
+        x: 22px; y: 52px; width: 716px; height: 22px; color: #b6eddc;
+        text <- (root.arrived ? "Delivered" : navigator.destination < 0 ? "At dock"
+            : root.returning ? "Returning to junction" : root.blocked ? "Stopped by collision"
+            : root.direct-clear ? "Walking direct" : "Walking bypass")
+            + "    ·    Central lane " + (root.direct-clear ? "clear" : "closed");
+    }
+
+    view := SceneView3D {
+        x: 22px; y: 83px; width: 716px; height: 328px;
+        scene-background: #1d354e; scene-tone-map: none; ambient-intensity: 0.78;
+        multisampling: true; camera: "eye";
+        eye := Camera3D { position: Point3D.new(0.9, 7.1, 10.0); look-at-point: Point3D.new(0, 0.65, 0); field-of-view: 38; }
+        sun := Light3D {
+            kind: "directional"; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.85, -0.55)); intensity: 1.5;
+        }
+        floor := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.18, 0);
+            scale: Vector3D.new(10, 0.36, 5.6); color: #325171;
+        }
+        gate-panel := Model3D {
+            mesh: "primitive:box"; position <- root.door-position; scale <- root.gate-size;
+            color <- root.direct-clear ? #579c93 : #f5a665;
+        }
+        service-crate := Model3D {
+            mesh: "primitive:box"; position <- root.crate-position; scale <- root.crate-size; color: #d09b65;
+        }
+        worker-node := Node3D {
+            position <- root.position;
+            suit := Model3D { geometry: WorkerShell { shape: "capsule", radius: 0.25, height: 1.32 }; color: #9be2d2; }
+            band := Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0, 0.17, 0.2);
+                scale: Vector3D.new(0.3, 0.16, 0.13); color: #6df0d5; material <- root.glow;
+            }
+        }
+        dock := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(4.1, 0.025, 0.65); scale: Vector3D.new(0.85, 0.05, 0.85);
+            color <- root.arrived ? #78f7bf : #f3c779; material <- root.glow;
+        }
+        lower := Path3D {
+            path-points <- root.segment(0, 3); sweep-profile: "tube"; sweep-width: 0.04;
+            color <- root.direct-clear ? #80debb : #e8a578; material <- root.glow;
+        }
+        bypass := Path3D {
+            path-points <- [root.waypoint-on-floor(1), root.waypoint-on-floor(4), root.waypoint-on-floor(5), root.waypoint-on-floor(2)];
+            sweep-profile: "tube"; sweep-width: 0.04; color: #8fbaf4; material <- root.glow;
+        }
+    }
+
+    dispatch-button := Button { x: 22px; y: 426px; width: 126px; height: 40px; text: "Dispatch"; clicked => { root.dispatch(); } }
+    gate-button := Button {
+        x: 159px; y: 426px; width: 142px; height: 40px; text <- root.gate-open ? "Lower gate" : "Lift gate";
+        clicked => { root.set-gate(!root.gate-open); }
+    }
+    crate-button := Button {
+        x: 312px; y: 426px; width: 149px; height: 40px; text <- root.crate-in-lane ? "Clear crate" : "Slide crate in";
+        clicked => { root.set-crate(!root.crate-in-lane); }
+    }
+    reset-button := Button { x: 656px; y: 426px; width: 82px; height: 40px; text: "Reset"; clicked => { root.reset(); } }
+}

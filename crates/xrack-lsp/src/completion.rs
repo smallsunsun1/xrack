@@ -2926,6 +2926,17 @@ fn suggest<'a>(
             for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
                 builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
             }) {
+                if builtins::AREA_2D_EVENTS.contains(&event) {
+                    let labels = ["other: string".to_owned(), "handle: int".to_owned()];
+                    items.handler(
+                        event,
+                        &format!("{event}(other: string, handle: int)"),
+                        Some(&[Type::String, Type::Int]),
+                        &labels,
+                        None,
+                    );
+                    continue;
+                }
                 if builtins::PHYSICS_TRANSITION_EVENTS.contains(&event) {
                     if event == "shape-hit" {
                         let labels = [
@@ -3455,6 +3466,9 @@ fn qualified<'a>(
                 items.add(method.name, FUNCTION, &method.signature());
             }
         }
+        for method in catalog::game_action_methods(kind) {
+            items.add(method.name, FUNCTION, &method.signature());
+        }
         if xrack_ir::semantic::list_selection_property(kind, "selected-view-index") {
             items.add(
                 "selected-view-index",
@@ -3526,6 +3540,9 @@ fn qualified<'a>(
             );
             items.add("layout-ready", PROPERTY, "read-only bool");
             if let Some(base) = index.builtin_base(kind) {
+                if base == builtins::ItemKind::Camera2D {
+                    items.add("screen-center", PROPERTY, "read-only point2d");
+                }
                 for (property, _) in builtins::SCENE_NODE_POSE_PROPERTIES
                     .iter()
                     .chain(builtins::CHARACTER_STATE_PROPERTIES)
@@ -3570,6 +3587,9 @@ fn qualified<'a>(
         }
         for method in catalog::scene_view_methods(kind)
             .chain(catalog::spatial_pose_methods(index.has_spatial_pose(kind)))
+            .chain(catalog::camera_2d_methods(
+                index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
+            ))
             .chain(catalog::camera_viewport_methods(
                 index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
             ))

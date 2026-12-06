@@ -25,6 +25,24 @@ impl ImageRegion {
     }
 
     pub fn for_node(node: &Node, size: [u32; 2]) -> Self {
+        let region = Self::clipped_source(node, size);
+        if node.kind == ItemKind::Sprite2D {
+            ImageAtlas::new(region, node)
+                .and_then(|atlas| {
+                    atlas.frame(
+                        node.int("frame-index")
+                            .unwrap_or(0)
+                            .max(0)
+                            .min(atlas.last_frame()),
+                    )
+                })
+                .unwrap_or_else(|| Self::full([0, 0]))
+        } else {
+            region
+        }
+    }
+
+    fn clipped_source(node: &Node, size: [u32; 2]) -> Self {
         fn axis(start: Option<i64>, extent: Option<i64>, limit: u32) -> (u32, u32) {
             let start = start.unwrap_or(0);
             let limit = i64::from(limit);
@@ -32,8 +50,8 @@ impl ImageRegion {
             let start = start.clamp(0, limit);
             (start as u32, (end.clamp(start, limit) - start) as u32)
         }
-        let atlas = if node.kind == ItemKind::Sprite2D {
-            Self::sprite_source(node, size)
+        let atlas = if matches!(node.kind, ItemKind::Sprite2D | ItemKind::TileMap2D) {
+            Self::atlas_source(node, size)
         } else {
             Self::full(size)
         };
@@ -47,22 +65,15 @@ impl ImageRegion {
             node.int("source-clip-height"),
             atlas.height,
         );
-        let region = Self {
+        Self {
             x: atlas.x + x,
             y: atlas.y + y,
             width,
             height,
-        };
-        if node.kind == ItemKind::Sprite2D {
-            region
-                .sprite_frame(node)
-                .unwrap_or_else(|| Self::full([0, 0]))
-        } else {
-            region
         }
     }
 
-    fn sprite_source(node: &Node, size: [u32; 2]) -> Self {
+    fn atlas_source(node: &Node, size: [u32; 2]) -> Self {
         let Some([x, y, w, h]) = node
             .image_asset("source")
             .and_then(|image| image.sampling_region())
@@ -83,25 +94,6 @@ impl ImageRegion {
             width,
             height,
         }
-    }
-
-    fn sprite_frame(self, node: &Node) -> Option<Self> {
-        let grid = |count, gap, extent| {
-            let count = u64::from(u32::try_from(node.int(count).unwrap_or(1)).ok()?);
-            let gap = u64::from(u32::try_from(node.int(gap).unwrap_or(0).max(0)).ok()?);
-            let used = gap * count.checked_sub(1)?;
-            let cell = u64::from(extent).checked_sub(used)? / count;
-            (cell > 0).then_some((count, gap, cell))
-        };
-        let (columns, x_gap, width) = grid("frame-columns", "frame-spacing-x", self.width)?;
-        let (rows, y_gap, height) = grid("frame-rows", "frame-spacing-y", self.height)?;
-        let index = (node.int("frame-index").unwrap_or(0).max(0) as u64).min(columns * rows - 1);
-        Some(Self {
-            x: self.x + ((index % columns) * (width + x_gap)) as u32,
-            y: self.y + ((index / columns) * (height + y_gap)) as u32,
-            width: width as u32,
-            height: height as u32,
-        })
     }
 
     pub fn size(self) -> [u32; 2] {
@@ -135,6 +127,56 @@ impl ImageRegion {
             top,
             bottom,
         }
+    }
+}
+
+#[doc(hidden)]
+pub struct ImageAtlas {
+    origin: [u32; 2],
+    count: [u64; 2],
+    pitch: [u64; 2],
+    size: [u32; 2],
+}
+
+impl ImageAtlas {
+    pub fn for_node(node: &Node, size: [u32; 2]) -> Option<Self> {
+        Self::new(ImageRegion::clipped_source(node, size), node)
+    }
+
+    fn new(region: ImageRegion, node: &Node) -> Option<Self> {
+        let grid = |count, gap, extent| {
+            let count = u64::from(u32::try_from(node.int(count).unwrap_or(1)).ok()?);
+            let gap = u64::from(u32::try_from(node.int(gap).unwrap_or(0).max(0)).ok()?);
+            let used = gap * count.checked_sub(1)?;
+            let cell = u64::from(extent).checked_sub(used)? / count;
+            (cell > 0).then_some((count, cell + gap, cell as u32))
+        };
+        let (columns, pitch_x, width) = grid("frame-columns", "frame-spacing-x", region.width)?;
+        let (rows, pitch_y, height) = grid("frame-rows", "frame-spacing-y", region.height)?;
+        Some(Self {
+            origin: [region.x, region.y],
+            count: [columns, rows],
+            pitch: [pitch_x, pitch_y],
+            size: [width, height],
+        })
+    }
+
+    fn last_frame(&self) -> i64 {
+        i64::try_from(self.count[0] * self.count[1] - 1).unwrap_or(i64::MAX)
+    }
+
+    pub fn frame(&self, index: i64) -> Option<ImageRegion> {
+        let index = u64::try_from(index).ok()?;
+        let [columns, rows] = self.count;
+        if index >= columns * rows {
+            return None;
+        }
+        Some(ImageRegion {
+            x: self.origin[0] + (index % columns * self.pitch[0]) as u32,
+            y: self.origin[1] + (index / columns * self.pitch[1]) as u32,
+            width: self.size[0],
+            height: self.size[1],
+        })
     }
 }
 

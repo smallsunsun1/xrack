@@ -1,6 +1,7 @@
-use crate::{Component, InputRoute, Node, Property, RoutedEvent};
+use super::game_actions::GameActions;
+use crate::{Component, InputRoute, KeyEvent, Node, Property, RecordList, RoutedEvent, VecModel};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     fmt,
     ops::Range,
     rc::{Rc, Weak},
@@ -351,6 +352,7 @@ struct FocusSignals {
     identity: Cell<u64>,
     direct: Property<bool>,
     within: Property<bool>,
+    game_actions: OnceCell<Box<GameActions>>,
     text: Option<Box<TextSelectionSignals>>,
     commands: Option<Box<TextCommandSignals>>,
     editing: RefCell<Option<EditorChange>>,
@@ -855,8 +857,69 @@ impl FocusHandle {
 
     #[doc(hidden)]
     pub fn publish(&self, direct: bool, within: bool) {
+        if !within {
+            self.sync_game_actions(None);
+        }
         self.0.direct.set_if_changed(direct);
         self.0.within.set_if_changed(within);
+    }
+
+    fn game_actions(&self) -> &GameActions {
+        self.0.game_actions.get_or_init(Box::default)
+    }
+
+    #[doc(hidden)]
+    pub fn project_game_actions<T: Clone>(
+        &self,
+        model: &VecModel<T>,
+        fields: impl Fn(&T) -> (&str, &str),
+    ) -> RecordList {
+        self.game_actions().project(model, fields)
+    }
+
+    #[doc(hidden)]
+    pub fn sync_game_actions(&self, map: Option<&RecordList>) {
+        if let Some(map) = map {
+            self.game_actions().configure(map);
+        } else if let Some(input) = self.0.game_actions.get() {
+            input.suspend();
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn has_active_game_actions(&self) -> bool {
+        self.0
+            .game_actions
+            .get()
+            .is_some_and(|input| input.active())
+    }
+
+    #[doc(hidden)]
+    pub fn game_key(&self, event: &KeyEvent, pressed: bool) -> bool {
+        self.0
+            .game_actions
+            .get()
+            .is_some_and(|input| input.key(event, pressed))
+    }
+
+    #[doc(hidden)]
+    pub fn action_pressed(&self, action: &str) -> bool {
+        self.game_actions().pressed(action)
+    }
+
+    #[doc(hidden)]
+    pub fn action_press_count(&self, action: &str) -> i64 {
+        self.game_actions().count(action, true)
+    }
+
+    #[doc(hidden)]
+    pub fn action_release_count(&self, action: &str) -> i64 {
+        self.game_actions().count(action, false)
+    }
+
+    #[doc(hidden)]
+    pub fn action_axis(&self, negative: &str, positive: &str) -> i64 {
+        i64::from(self.action_pressed(positive)) - i64::from(self.action_pressed(negative))
     }
 
     pub fn request(&self, action: FocusAction) {

@@ -10,6 +10,10 @@ pub fn builtin_property_names() -> impl Iterator<Item = &'static str> {
 }
 
 const NAMES: &str = "
+    area-tag monitoring monitorable collision-layer collision-mask
+    center zoom limit-min limit-max screen-center
+    map-columns tiles tile-width tile-height
+    game-actions game-enabled game-key-capture
     accent-color accept-files accept-text acceptable-input accepted-buttons accessible-description
     accessible-heading-level accessible-live accessible-name action active active-index
     active-touch-count affector-kind alignment allow-copy allow-link allow-move ambient-color

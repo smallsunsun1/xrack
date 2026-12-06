@@ -916,6 +916,41 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             _ => item_builtin_property(ItemKind::Image, name),
         };
     }
+    if kind == ItemKind::Area2D {
+        return match name {
+            "area-tag" => Some(Type::String),
+            "collision-layer" | "collision-mask" => Some(Type::Int),
+            "enabled" | "visible" | "monitoring" | "monitorable" => Some(Type::Bool),
+            _ => None,
+        };
+    }
+    if kind == ItemKind::Camera2D {
+        return match name {
+            "center" | "limit-min" | "limit-max" => Some(Type::Point2D),
+            "zoom" | "rotation" => Some(Type::Float),
+            "background" => Some(Type::Brush),
+            "visible" => Some(Type::Bool),
+            "accessible-name" | "accessible-description" => Some(Type::String),
+            _ => None,
+        };
+    }
+    if kind == ItemKind::TileMap2D {
+        return match name {
+            "map-columns" | "frame-columns" | "frame-rows" | "frame-spacing-x"
+            | "frame-spacing-y" => Some(Type::Int),
+            "tiles" => Some(Type::IntList),
+            "tile-width" | "tile-height" => Some(Type::Length),
+            "source"
+            | "source-clip-x"
+            | "source-clip-y"
+            | "source-clip-width"
+            | "source-clip-height"
+            | "visible"
+            | "accessible-name"
+            | "accessible-description" => item_builtin_property(ItemKind::Image, name),
+            _ => None,
+        };
+    }
     if kind == ItemKind::Sprite2D {
         return match name {
             "texture-input" | "horizontal-tile-mode" | "vertical-tile-mode" => None,
@@ -1009,6 +1044,8 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "no-frame" | "resizable" if kind == ItemKind::Window => Type::Bool,
         "resize-border-width" if kind == ItemKind::Window => Type::Length,
         "initial-focus" if kind == ItemKind::FocusScope => Type::String,
+        "game-actions" if kind == ItemKind::FocusScope => Type::RecordList("GameKey".into()),
+        "game-enabled" | "game-key-capture" if kind == ItemKind::FocusScope => Type::Bool,
         "focus-on-click" | "auto-repeat"
             if matches!(
                 kind,
@@ -2342,6 +2379,9 @@ fn geometry_property_for(kind: &str, name: &str) -> Option<Type> {
 }
 
 fn spatial_pose_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind == ItemKind::Camera2D && name == "screen-center" {
+        return Some(Type::Point2D);
+    }
     builtins::scene_node_pose_property_for(kind, name)
 }
 
@@ -3216,6 +3256,7 @@ pub fn item_builtin_event(kind: ItemKind, event: &str) -> bool {
     ) && event == "clicked")
         || item_control_event(kind, event)
         || builtins::spatial_physics_event(kind, event)
+        || builtins::area_2d_event(kind, event)
 }
 
 fn scene_repeater_delegate(members: &[Member]) -> Option<&str> {
@@ -3257,6 +3298,7 @@ pub fn item_event_parameters<'a>(
             &[Type::Int, Type::Point3D, Type::Vector3D, Type::Vector3D]
         }
         kind if builtins::spatial_physics_event(kind, event) => &[Type::Int],
+        kind if builtins::area_2d_event(kind, event) => &[Type::String, Type::Int],
         ItemKind::Rectangle if event == "canvas-frame-result" => &[
             Type::Int,
             Type::TextureData2D,
@@ -7642,6 +7684,81 @@ impl<'a> Scope<'a> {
         }))
     }
 
+    fn game_action_call(&self, call: &ast::Call, current: &str) -> Result<Option<ir::Expr>> {
+        let Some((receiver, name)) = call.callee.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let Some(owner) = self.receiver(current, receiver) else {
+            return Ok(None);
+        };
+        let Some(target) = self.owners.get(owner) else {
+            return Ok(None);
+        };
+        if target.callbacks.contains_key(name) {
+            return Ok(None);
+        }
+        let Some(method) = builtins::game_action_methods(&target.kind)
+            .iter()
+            .find(|method| method.name == name)
+        else {
+            return Ok(None);
+        };
+        self.require_static_viewport(owner, call.span)?;
+        if call.arguments.len() != method.parameters.len() {
+            return fail(call.span, format!("expected {}", method.signature()));
+        }
+        let args = call
+            .arguments
+            .iter()
+            .map(|argument| expression_as(argument, self, current, Type::String))
+            .collect::<Result<Vec<_>>>()?;
+        let output = if method.result == Some("bool") {
+            Type::Bool
+        } else {
+            Type::Int
+        };
+        Ok(Some(ir::Expr {
+            owner: Some(owner.into()),
+            value: name.into(),
+            ..ir::Expr::operation("game_action_read", output, args, call.span)
+        }))
+    }
+
+    fn camera_2d_call(&self, call: &ast::Call, current: &str) -> Result<Option<ir::Expr>> {
+        let Some((receiver, name)) = call.callee.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let Some(method) = builtins::CAMERA_2D_METHODS
+            .iter()
+            .find(|method| method.name == name)
+        else {
+            return Ok(None);
+        };
+        let Some(owner) = self.receiver(current, receiver) else {
+            return Ok(None);
+        };
+        let target = &self.owners[owner];
+        if target.callbacks.contains_key(name)
+            || self.spatial_base(&target.kind) != Some(ItemKind::Camera2D)
+        {
+            return Ok(None);
+        }
+        self.require_static_viewport(owner, call.span)?;
+        if !(1..=2).contains(&call.arguments.len()) {
+            return fail(call.span, format!("expected {}", method.signature()));
+        }
+        let args = call
+            .arguments
+            .iter()
+            .map(|argument| expression_as(argument, self, current, Type::Point2D))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(ir::Expr {
+            owner: Some(owner.into()),
+            value: name.into(),
+            ..ir::Expr::operation("camera_2d_query", Type::Point2D, args, call.span)
+        }))
+    }
+
     fn spatial_pose_call(&self, call: &ast::Call, current: &str) -> Result<Option<ir::Expr>> {
         let Some((receiver, name)) = call.callee.rsplit_once('.') else {
             return Ok(None);
@@ -11021,6 +11138,25 @@ fn element<'a>(
                         initial: b.initial,
                         name: b.name.clone(),
                         value: combo.model.clone(),
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "FocusScope" && b.name == "game-actions" {
+                    scope.require_static_viewport(owner, b.span)?;
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_scene_record_list_type(
+                        &value.ty,
+                        value.span,
+                        scope,
+                        "FocusScope.game-actions",
+                        builtins::GAME_ACTION_FIELDS,
+                        &[],
+                    )?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
                         span: b.span,
                     }));
                     continue;
@@ -14873,6 +15009,12 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             if let Some(value) = scope.dynamic_call(call, owner)? {
                 return Ok(value);
             }
+            if let Some(value) = scope.game_action_call(call, owner)? {
+                return Ok(value);
+            }
+            if let Some(value) = scope.camera_2d_call(call, owner)? {
+                return Ok(value);
+            }
             if let Some(value) = scope.spatial_pose_call(call, owner)? {
                 return Ok(value);
             }
@@ -15017,6 +15159,22 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 "Quaternion3D.track",
                                 builtins::ROTATION_KEY_FIELDS,
                                 &[],
+                            )?;
+                        }
+                        if kind == builtins::GeometryFunction::FindNavigationPath3D {
+                            validate_scene_records(
+                                &args[0],
+                                scope,
+                                "Navigation3D.find-path points",
+                                builtins::PATH3D_WAYPOINT_FIELDS,
+                                &[],
+                            )?;
+                            validate_scene_records(
+                                &args[1],
+                                scope,
+                                "Navigation3D.find-path links",
+                                builtins::NAVIGATION_LINK3D_FIELDS,
+                                builtins::NAVIGATION_LINK3D_OPTIONS,
                             )?;
                         }
                         if kind == builtins::GeometryFunction::PrepareInstanceTable3D

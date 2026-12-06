@@ -4,13 +4,44 @@ use relay_ui::BeaconRelay;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Component, Length, Node, Point3D, TimerQueue, Value};
 
-fn frame(clock: &mut TimerQueue, ui: &impl Component, now: Instant) -> usize {
-    clock.sync(now, &ui.render_shared().timers());
+#[derive(Default)]
+struct Driver {
+    clocks: TimerQueue,
+    cache: xrack_layout::FrameCache,
+    input: xrack_layout::Interaction,
+}
+
+impl Driver {
+    fn settle(&mut self, ui: &mut impl Component, now: Instant) {
+        let size = xrack_layout::Size::new(800.0, 460.0);
+        for _ in 0..12 {
+            let frame = self
+                .cache
+                .prepare(ui.render_shared(), size, &self.input, |scene| {
+                    xrack_layout::prepare_scene_with_input(
+                        ui,
+                        scene,
+                        size,
+                        &mut xrack_testing::FixedText,
+                        &self.input,
+                    )
+                });
+            if xrack_runtime::dispatch_loader_events(ui, frame.scene()) {
+                self.clocks.sync(now, frame.window_effects().timers());
+                return;
+            }
+        }
+        panic!("scene events did not settle");
+    }
+}
+
+fn frame(driver: &mut Driver, ui: &mut impl Component, now: Instant) -> usize {
+    driver.settle(ui, now);
     let mut fired = 0;
-    for delivery in clock.frame_deliveries(now) {
-        if clock.frame_delivery_is_current(&delivery) && delivery.fire() {
+    for delivery in driver.clocks.frame_deliveries(now) {
+        if driver.clocks.frame_delivery_is_current(&delivery) && delivery.fire() {
             fired += 1;
-            clock.sync(now, &ui.render_shared().timers());
+            driver.settle(ui, now);
         }
     }
     fired
@@ -22,6 +53,9 @@ fn verify_views(aot: &BeaconRelay, interp: &Instance) {
         ("elapsed", Value::Float(aot.get_elapsed())),
         ("player-x", Value::Float(aot.get_player_x())),
         ("player-y", Value::Float(aot.get_player_y())),
+        ("drone-x", Value::Float(aot.get_drone_x())),
+        ("drone-y", Value::Float(aot.get_drone_y())),
+        ("drone-moving", Value::Bool(aot.get_drone_moving())),
         ("beacons", Value::Int(aot.get_beacons())),
         ("playing", Value::Bool(aot.get_playing())),
     ] {
@@ -30,7 +64,7 @@ fn verify_views(aot: &BeaconRelay, interp: &Instance) {
     assert_eq!(interp.take_error(), None);
 }
 
-fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64) {
+fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64, drone: [f64; 2]) {
     fn named<'a>(node: &'a Node, id: &str) -> Option<&'a Node> {
         if node.element_id() == Some(id) {
             return Some(node);
@@ -46,7 +80,7 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64) {
     );
     assert_eq!(
         rover.properties.get("y"),
-        Some(&Value::Length(Length(3.0 + 37.0 * y)))
+        Some(&Value::Length(Length(9.0 + 36.0 * y)))
     );
     let stage = named(&scene, "stage").unwrap();
     let Some(Value::SceneObjects(model)) = stage.properties.get("model") else {
@@ -57,6 +91,28 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64) {
         .unwrap();
     assert!((position.x - (x - 4.0)).abs() < 1e-5);
     assert!((position.z - (y - 3.0)).abs() < 1e-5);
+    let body = named(&scene, "drone").unwrap();
+    assert_eq!(
+        body.properties.get("x"),
+        Some(&Value::Length(Length(30.0 + 36.0 * drone[0])))
+    );
+    let world = model
+        .map_position("drone-solid", "", Point3D::default())
+        .unwrap();
+    assert!((world.x - (drone[0] - 4.0)).abs() < 1e-5 && (world.z - (drone[1] - 3.0)).abs() < 1e-5);
+    let inspection = model.inspection_nodes();
+    let walls: Vec<_> = inspection
+        .iter()
+        .filter(|node| {
+            node.kind == "Model3D" && node.visible && node.id.rsplit('/').next() == Some("wall")
+        })
+        .collect();
+    assert_eq!(walls.len(), 15, "one model per solid map cell");
+    assert!(
+        walls
+            .iter()
+            .any(|wall| wall.world_position[0] == -3.0 && wall.world_position[2] == 0.0)
+    );
 }
 
 #[test]
@@ -65,10 +121,10 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
     let preview =
         xrack_compiler::prepare_preview(include_str!("relay.xr"), SOURCE, Default::default())?;
     let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
-    let interp = program.create("BeaconRelay")?;
+    let mut interp = program.create("BeaconRelay")?;
     let mut aot = BeaconRelay::new();
-    let mut native_clock = TimerQueue::default();
-    let mut preview_clock = TimerQueue::default();
+    let mut native_clock = Driver::default();
+    let mut preview_clock = Driver::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
 
@@ -82,29 +138,29 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
         (200, 4, 7),
         (208, 0, 7),
     ] {
-        assert_eq!(frame(&mut native_clock, &aot, at(ms)), count);
-        assert_eq!(frame(&mut preview_clock, &interp, at(ms)), count);
+        assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), count);
+        assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), count);
         assert_eq!(aot.get_tick(), tick);
         assert_eq!(aot.get_elapsed(), tick as f64 / 60.0);
         verify_views(&aot, &interp);
     }
     assert!((aot.get_player_x() - (1.0 + 28.0 / 60.0)).abs() < 1e-12);
-    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y());
-    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y());
+    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
+    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
 
-    native_clock.reset_frame_baselines();
-    preview_clock.reset_frame_baselines();
+    native_clock.clocks.reset_frame_baselines();
+    preview_clock.clocks.reset_frame_baselines();
     for (ms, count, tick) in [(10_000, 0, 7), (10_009, 1, 8)] {
-        assert_eq!(frame(&mut native_clock, &aot, at(ms)), count);
-        assert_eq!(frame(&mut preview_clock, &interp, at(ms)), count);
+        assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), count);
+        assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), count);
         assert_eq!(aot.get_tick(), tick);
         verify_views(&aot, &interp);
     }
     aot.set_rate(30);
     interp.set("rate", 30_i64.into())?;
     for (ms, count, tick) in [(10_010, 0, 8), (10_044, 1, 1)] {
-        assert_eq!(frame(&mut native_clock, &aot, at(ms)), count);
-        assert_eq!(frame(&mut preview_clock, &interp, at(ms)), count);
+        assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), count);
+        assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), count);
         assert_eq!(aot.get_tick(), tick);
         verify_views(&aot, &interp);
     }
@@ -112,9 +168,20 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
     aot.invoke_reset();
     interp.invoke("reset", &[])?;
     verify_views(&aot, &interp);
+    aot.invoke_steer(0, 1);
+    interp.invoke("steer", &[0_i64.into(), 1_i64.into()])?;
+    for (ms, expected) in [(10_100, 0), (10_300, 4), (10_500, 4)] {
+        assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), expected);
+        assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), expected);
+        verify_views(&aot, &interp);
+    }
+    assert!((aot.get_player_y() - 2.2).abs() < 1e-12);
+    assert_eq!(aot.get_beacons(), 0);
+    aot.invoke_reset();
+    interp.invoke("reset", &[])?;
     let mut ms = 11_000;
-    assert_eq!(frame(&mut native_clock, &aot, at(ms)), 0);
-    assert_eq!(frame(&mut preview_clock, &interp, at(ms)), 0);
+    assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), 0);
+    assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), 0);
     for (dx, dy, score, start_x, start_y) in [
         (1, 0, 1, None, None),
         (-1, 0, 1, Some(3.0), None),
@@ -127,8 +194,8 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
         for _ in 0..130 {
             let stops_this_batch = score == 3 && (6.55..6.72).contains(&aot.get_player_x());
             ms += if stops_this_batch { 200 } else { 17 };
-            let count = frame(&mut native_clock, &aot, at(ms));
-            assert_eq!(frame(&mut preview_clock, &interp, at(ms)), count);
+            let count = frame(&mut native_clock, &mut aot, at(ms));
+            assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), count);
             verify_views(&aot, &interp);
             if stops_this_batch {
                 assert_eq!(
@@ -147,8 +214,8 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
         assert_eq!(aot.get_beacons(), score);
     }
     assert!(!aot.get_playing());
-    assert_eq!(frame(&mut native_clock, &aot, at(ms + 1_000)), 0);
-    assert_eq!(frame(&mut preview_clock, &interp, at(ms + 1_000)), 0);
+    assert_eq!(frame(&mut native_clock, &mut aot, at(ms + 1_000)), 0);
+    assert_eq!(frame(&mut preview_clock, &mut interp, at(ms + 1_000)), 0);
     aot.invoke_reset();
     interp.invoke("reset", &[])?;
     verify_views(&aot, &interp);
@@ -156,5 +223,26 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
         (aot.get_tick(), aot.get_beacons(), aot.get_playing()),
         (0, 0, true)
     );
+    aot.set_rate(1);
+    interp.set("rate", 1_i64.into())?;
+    aot.invoke_send_drone(25);
+    interp.invoke("send-drone", &[25_i64.into()])?;
+    assert!(aot.get_drone_moving());
+    ms += 2_000;
+    assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), 0);
+    assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), 0);
+    for _ in 0..6 {
+        ms += 1_000;
+        assert_eq!(frame(&mut native_clock, &mut aot, at(ms)), 1);
+        assert_eq!(frame(&mut preview_clock, &mut interp, at(ms)), 1);
+        verify_views(&aot, &interp);
+        if !aot.get_drone_moving() {
+            break;
+        }
+    }
+    assert!(!aot.get_drone_moving());
+    assert_eq!([aot.get_drone_x(), aot.get_drone_y()], [7.0, 2.0]);
+    verify_board_and_scene(&aot, 1.0, 2.0, [7.0, 2.0]);
+    verify_board_and_scene(&interp, 1.0, 2.0, [7.0, 2.0]);
     Ok(())
 }

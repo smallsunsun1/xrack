@@ -763,7 +763,114 @@ iOS 会把 `visible` 为真的纯文本 `Tooltip` 提供给 VoiceOver，作为�
 
 `Sprite2D` 用 `frame-columns` 和 `frame-rows` 把图集分成等宽等高的帧。两者默认都是 `1`。`frame-index` 从 `0` 开始，按从左到右、从上到下的顺序选帧，可绑定到 `GameClock` 驱动的游戏状态。越界索引会选中最近的首帧或尾帧。`frame-spacing-x` 和 `frame-spacing-y` 以像素指定帧间距，默认是 `0`。如果图集有外边框，先用 `source-clip-*` 裁出有效区域。每轴无法均分的尾部像素舍弃，分不出完整像素帧时精灵为空。
 
+#### 2D 精灵帧动画
+
+从 `xrack/ui/game2d.xr` 导入 `AnimatedSprite2D` 和 `SpriteClip2D`。每个片段有唯一的 `name`、图集帧列表 `frames`、正数 `fps` 以及 `looping`。帧列表允许重排或重复图集帧，例如 `[3, 0, 3]`。可将 `animation` 绑定到角色状态，或调用 `play(name)` 选择片段。空的 `animation` 选用列表第一项。
+
+```xr
+import { AnimatedSprite2D, SpriteClip2D } from "xrack/ui/game2d.xr";
+
+avatar := AnimatedSprite2D {
+    width: 32px; height: 40px;
+    atlas: @image-url("runner-atlas.png");
+    columns: 3; rows: 2;
+    animation <- root.moving ? "run" : "idle";
+    clips: [
+        SpriteClip2D { name: "idle", frames: [0], fps: 1, looping: true },
+        SpriteClip2D { name: "run", frames: [1, 2], fps: 10, looping: true },
+    ];
+}
+```
+
+默认由帧时钟推进。需要与碰撞和输入使用同一个固定步进时，设 `auto-clock: false`，在 `GameClock.step` 更新角色状态后调用 `avatar.advance(delta)`。`rate` 为负时倒放，零时冻结。`pause()` 和 `resume()` 保留位置，`stop()` 回到当前方向的起点，`seek(seconds)` 定位到片段内的时间。`play(name)` 会继续同一片段的暂停位置，或重新启动已结束的片段。对不存在或无效的片段调用 `play` 会返回 `false`。
+
+`frame` 是片段内的零基序号，`atlas-frame` 是图集帧号，`frame-progress` 表示当前帧的进度。负帧号显示为空白，播放仍会推进。单次播放到边界会提交最后状态，再触发一次 `finished(clip)`。循环播放通过 `looped(clip)` 报告跨越边界，同一步跨过多轮时合并成一次通知。
+
+Ledge Hop 使用同一张图集展示待机、奔跑、起跳、下落和到达信标，左右转向时镜像帧图。 [示例](../examples/beacon-relay/ledge-hop.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 游戏粒子
+
+从 `xrack/ui/game2d.xr` 导入 `ParticleEmitter2D` 和 `ParticleStyle2D`。给发射器分配效果区域，调用 `burst(at, style)` 在它的局部坐标中生成 `amount` 个粒子。连续发射使用 `emitting`、`origin`、每秒粒子数 `rate` 和 `continuous-style`。连续模式的粒子数由 `rate` 决定。发射时记录每个粒子的颜色、速度、加速度和寿命，已有粒子继续用原来的参数。
+
+```xr
+import { ParticleEmitter2D, ParticleStyle2D } from "xrack/ui/game2d.xr";
+
+effects := ParticleEmitter2D { width: 640px; height: 360px; auto-clock: false; seed: 1021; }
+
+// 在落地回调中调用，feet 与发射器使用同一个坐标空间。
+effects.burst(feet, ParticleStyle2D {
+    amount: 16, lifetime: 0.42, lifetime-variation: 0.35,
+    direction: -90, spread: 152, speed-min: 25px, speed-max: 68px,
+    acceleration: Vector2D.new(0px, 130px), start-size: 5px, end-size: 9px, tint: #a7e1b0,
+});
+```
+
+`direction` 和 `spread` 以度表示，0 向右，90 向下。速度用像素每秒，加速度用像素每秒平方。`lifetime` 用秒，`lifetime-variation` 是寿命随机缩短比例。粒子在 `start-size` 与 `end-size` 之间插值，并淡出至透明。`capacity` 默认 128，范围 0 到 512，超出时先淘汰最早出生的粒子。
+
+默认由帧时钟推进。绑定 `auto-clock: false` 后，可在 `GameClock.step` 里调用 `effects.advance(delta)`。`reset()` 清空粒子并重置时间和随机序列。`active` 表示仍在发射或有存活粒子，停发之后最后一批粒子消失时触发 `drained()`。Ledge Hop 在角色落地与抵达信标时分别发出扬尘和火花，两种效果共用一个发射器。 [示例](../examples/beacon-relay/ledge-hop.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
+
 隐式尺寸取单帧的宽和高。`flip-x` 和 `flip-y` 翻转显示内容，布局尺寸和子控件位置保持不变。默认使用最近邻采样，普通位图的帧可以共享整张纹理。`image-rendering: smooth` 会沿选中帧的边界采样，避免混入邻帧颜色。Beacon Relay 的 2D 小车根据固定步号切换帧，改变方向时翻转图像。 [精灵动画示例](../examples/beacon-relay/relay.xr)
+
+#### 2D 图块地图
+
+`TileMap2D` 的 `tiles: [int]` 按从左到右、从上到下存放图集帧号。`map-columns` 决定每行格数，默认是 `1`，行数根据列表长度推算。负帧号、越界帧号和末行缺少的格子保持透明。`tile-width` 和 `tile-height` 默认是 `32px`。隐式尺寸是整张地图的格数乘以格子尺寸，显式宽高用于裁剪显示范围。通过 `source` 选择图集，并沿用 `Sprite2D` 的图集行列、帧间距和源裁剪属性。
+
+```xr
+terrain := TileMap2D {
+    source: @image-url("terrain-atlas.png");
+    frame-columns: 2;
+    map-columns: 3;
+    tile-width: 24px;
+    tile-height: 24px;
+    tiles: [0, 0, 1, 0, -1, 1];
+}
+```
+
+地图以最近邻采样，将可见格子从同一张图集批量绘制。`Tiles2D.cell(tiles, columns, column, row)` 以零为起点查询地图数据，缺失或负值返回 `-1`。`Tiles2D.move-box(tiles, columns, tile-width, tile-height, center, half-size, motion, blocking)` 接受局部坐标中的中心点、正半尺寸、位移和阻挡帧号列表，依次沿 X、Y 检查扫过的格子，返回接触面处的新中心。让角色从空闲位置出发，同一份地图就能用于绘制和固定步进中的碰撞。 [Beacon Relay 关卡](../examples/beacon-relay/relay.xr)
+
+`Tiles2D.cell-index(tiles, columns, tile-width, tile-height, position)` 把地图局部像素位置转换为从零开始的行优先索引，空格或越界返回 `-1`。在相机内拾取时，先用 `Camera2D.map-to-world` 获取世界坐标，再减去地图原点。
+
+`Tiles2D.find-path(tiles, columns, start, goal, blocking, diagonal?)` 用 A* 返回从起点到终点的 `[int]` 路点，起点和终点都包含在结果里。`blocking` 列出不可通行的图块编号，负值格子和末行缺格也不可通行。没有路线时返回空列表。默认走四邻格。开启对角线后，对角两侧的相邻格都要可通行。直行和斜行的代价分别为 1000 和 1414。
+
+Beacon Relay 的 **Send drone** 派巡检车前往当前信标。按住 Shift 点击地图可以指定其他目的地，包括放大后的相机视口。巡检车由 `GameClock` 沿路点移动，同一份位置状态同时更新 2D 图标和 3D 模型。 [巡检车寻路示例](../examples/beacon-relay/relay.xr)
+
+#### 2D 图块角色
+
+`Tiles2D.contact-cell(tiles, columns, tile-width, tile-height, center, half-size, face, blocking)` 查询正好贴住盒子指定面的阻挡图块，返回行优先索引，无接触时返回 `-1`。例如用 `Vector2D.new(0px, 1px)` 查脚下的地板，盒子静止时也可以查询。仅角点相碰时没有接触。
+
+从 `xrack/ui/game2d.xr` 导入 `TileCharacter2D`，把同一份 `tiles`、`map-columns`、`tile-width` 和 `tile-height` 绑定给角色与 `TileMap2D`。`position` 是地图局部坐标中的盒子中心。用 `body-width`、`body-height` 配置碰撞盒，直接添加子元素绘制角色。`blocking` 默认是 `[1]`。
+
+在 `GameClock.step` 里调用 `actor.step(delta, horizontal, jump)`。`horizontal` 是 `-1` 到 `1` 的移动强度，收到跳跃按下事件时为当前步的 `jump` 传入 `true`。`speed`、`jump-speed` 和 `max-fall-speed` 的数值单位为像素每秒，`gravity` 为像素每秒平方。
+
+`on-floor` 和 `floor-cell` 可随位置更新，`hit-wall` 和 `hit-ceiling` 记录最近一次步进。角色从空中落到地板时触发一次 `landed(cell)`。`teleport(destination)` 重置速度和碰撞标记，目的地应位于空闲空间。
+
+在 VS Code 中预览 Ledge Hop，或运行 `bazel run //examples/beacon-relay:play_ledge_hop`。用 **← / →** 移动、**↑** 跳过路障，再用 `Area2D` 感应终点。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [标准模块源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 感应区
+
+`Area2D` 用自身的布局矩形定义感应区，可以像普通元素一样平移、缩放和旋转。同一窗口或 `Camera2D` 世界内，相机裁剪之外的感应区也参与重叠检测。不同 `Camera2D` 世界各自检测。边缘接触时保持分离，实际区域重叠才触发进入事件。
+
+```xr
+pickup := Area2D {
+    x: 80px; y: 48px; width: 16px; height: 16px;
+    area-tag: "beacon";
+    collision-layer: 2;
+    collision-mask: 1;
+    area-entered(other, handle) => {
+        if other == "rover" { root.beacons += 1; }
+    }
+}
+```
+
+`collision-layer` 和 `collision-mask` 是 32 位非负位掩码，默认都是 `1`。接收方启用 `monitoring`、对方启用 `monitorable`，且接收掩码与对方所在层有交集时，才会跟踪这对感应区。`monitoring` 和 `monitorable` 默认均为 `true`。按接受的布局帧比较重叠状态，触发 `area-entered(other: string, handle: int)` 和 `area-exited(other: string, handle: int)`。`other` 取对方的 `area-tag` 或声明 ID。`handle` 标识对方的挂载实例，可区分标签相同的对象。停用监控或改变掩码会结束已有重叠。目标卸载后，仍在场景中的接收方会收到退出事件。 [信标拾取示例](../examples/beacon-relay/relay.xr)
+
+#### 2D 游戏相机
+
+`Camera2D` 是一个带矩形裁剪的视口。子控件的 `x`、`y` 和尺寸使用世界坐标，视口本身的 `x`、`y` 和尺寸沿用界面布局。HUD 和按钮可以放在视口外，与相机内容并列。`center: point2d` 指定镜头所跟随的世界点，默认在视口的中点。`zoom: float` 默认为 `1`，有效范围为 0.01 到 256。`rotation: float` 使用角度，正值顺时针转动镜头。
+
+同时设置 `limit-min` 和 `limit-max` 可在世界坐标里限制相机。相机按缩放和旋转后的可见范围约束中心。视口某一轴大于限制区间时，该轴居中。只读 `screen-center` 返回实际采用的世界中心点。
+
+`camera.map-to-world(point, fallback?)` 把视口局部坐标还原成世界坐标。`camera.map-from-world(point, fallback?)` 做反向投影，结果可以在视口之外。两者读取已提交的布局，相机隐藏或尚未布局时返回 `fallback`，其默认值是原点。视口的裁剪也会应用到鼠标和触摸命中。Beacon Relay 的 **Follow rover** 将相机绑定到小车，**Show full map** 切回全图。 [相机跟随示例](../examples/beacon-relay/relay.xr)
 
 Android 导航示例的 **Open images** 通过设备截图核对 PNG 图集的裁剪和尺寸适配，以及 GIF 首末帧和完成回调。设备回归目标为 `//examples/android:images_ui_test`。[Android 示例](../examples/android/README.md#图像和-gif-回归)
 
@@ -1837,6 +1944,36 @@ Node3D {
 
 [播放、拖动进度、倒放和片段混合示例](../examples/puzzle3d/animation_player.xr)
 
+### 3D 路点寻路
+
+`Navigation3D.find-path(points, links, start, goal)` 通过显式连线查找总开销最低的路径。`points` 的每项包含 `position: point3d`，`links` 的每项包含 `from-node: int` 和 `to-node: int`。索引从 0 开始。路径的每一段开销为世界坐标中的距离加上非负 `penalty: float`，默认罚值是 0。`two-way: false` 将连线限制为单向，`enabled: false` 暂停通行，两者默认均为 `true`。返回值包含起终点，目标不可达时返回空列表。
+
+从 `xrack/ui/game3d.xr` 导入 `NavigationAgent3D`、`NavigationPoint3D` 和 `NavigationLink3D`。给代理绑定路点和连线，用 `place(index)` 放到一个有效路点，再设置 `destination`。用 `GameClock.step` 调用 `agent.step(delta)`，并把 `agent.position` 绑定到 `Node3D.position`。`speed` 使用世界单位每秒，每步最多行进到下一路点。
+
+运行时改动连线会重新计算 `route`。如果代理已开始走一条被替换的边，它会先沿原段回到上一个路点，再进入新路线。可读 `reachable`、`returning`、`next-node`、`arrived`，到站触发 `reached(node)`。`Switchyard` 用 `Model.set` 关闭连线，演示关闸后回到分岔点、走上层，以及双路关闭后等待。适用于关卡显式标出可通行连线的无人机或巡逻路线。原生窗口入口为 `bazel run //examples/switchyard:play`。 [Switchyard 示例](../examples/switchyard/switchyard.xr) · [组件源码](../crates/xrack/ui/game3d.xr)
+
+#### 物理角色沿路线行走
+
+把角色和代理放到同一个路点。对直立胶囊角色，路点使用角色中心的世界坐标。在每个物理子步，用 `ground-steer(actual, delta)` 根据角色实际位置计算 XZ 平面上的目标速度。世界步进后把碰撞求解得到的位置传给 `observe-ground(actual)`。只有角色进入 `reach-radius` 对应的水平半径，并满足 `reach-height` 对应的高度容差时，代理才确认到点。两项默认分别为 `0.08` 和 `0.18`，使用世界单位。
+
+```xr
+simulation := GameClock {
+    running: true;
+    step(delta, elapsed, tick) => {
+        let before = Physics3D.position(root.world, root.worker);
+        let velocity = agent.ground-steer(before, delta);
+        Physics3D.set-character-movement(root.world, root.worker, velocity);
+        if Physics3D.step(root.world) {
+            agent.observe-ground(Physics3D.position(root.world, root.worker));
+        }
+    }
+}
+```
+
+从同一个标准模块导入 `CapsulePathProbe3D`，在需要感知实体门或移动障碍的连线上绑定 `from-position`、`to-position`、`world` 和胶囊尺寸。把 `clear` 绑定到对应连线的 `enabled`。探测沿两个不同端点扫掠直立胶囊体，可用 `group-mask` 选门所在的碰撞组，用 `ignore-body` 排除发出查询的角色，`collision` 提供命中信息。
+
+Depot Patrol 的箱子会实际挡住角色，移开后角色继续走。降低实体门时，胶囊探测将中央连线标为不可用，角色沿原段返回分岔点并从旁路送达。原生入口为 `bazel run //examples/depot-patrol:play`。 [Depot Patrol 示例](../examples/depot-patrol/patrol.xr)
+
 ### Path3D 和 PathFollower3D
 
 `Path3D` 是可变换的 3D 路径节点。`path-points` 绑定记录模型，每行提供 `position: point3d`，坐标相对于路径节点。`interpolation: "linear"` 沿直线段采样，`"catmull-rom"` 用经过各途经点的平滑曲线。`closed` 默认为 `false`。打开 `debug-view` 可用 `color` 指定辅助线颜色。
@@ -2765,6 +2902,33 @@ orbit := OrbitCameraController {
 `FlyCameraController` 点击后接收键盘。用 WASD 或方向键前后移动和横移，R/F 或 PageUp/PageDown 控制升降，Shift 加速，主键拖动调整朝向。移动按帧间隔计算，静止时不请求持续绘制。松开按键或失焦即停止。两个控制器均可用 `active: false` 停用输入，当前相机姿态仍可读取。
 
 模块源码随 `xrack` crate 提供，也可用 `xrackc crates/xrack/ui/camera3d.xr --emit package --output dist/camera3d` 生成模块目录。仓库里的 Bazel 源文件标签是 `//crates/xrack:ui/camera3d.xr`。在 VS Code 打开示例即可预览，原生窗口用 `bazel run //examples/puzzle3d:play_camera_controls`。 [模块源码](../crates/xrack/ui/camera3d.xr) · [双视口示例](../examples/puzzle3d/camera_controls.xr)
+
+#### 第三人称相机避障 SpringArm3D
+
+从 `xrack/ui/game3d.xr` 导入 `SpringArm3D`。绑定角色所在的 `world`、世界坐标下的跟随点 `pivot` 和期望镜头位置 `desired-eye`。组件从跟随点沿镜头方向扫掠球体，遇到障碍就缩短相机臂长。绑定 `eye-position` 和 `eye-orientation` 到 `Camera3D`。朝向始终根据期望镜头方向计算，臂长缩到零时仍可使用同一朝向。
+
+```xr
+import { SpringArm3D } from "xrack/ui/game3d.xr";
+
+// 放在拥有物理世界和角色位置的组件内。
+arm := SpringArm3D {
+    world <- root.world;
+    pivot <- root.player-pivot;
+    desired-eye <- root.wanted-eye;
+    ignore-body <- root.player-handle;
+}
+SceneView3D {
+    camera: "eye";
+    eye := Camera3D {
+        position <- arm.eye-position;
+        orientation <- arm.eye-orientation;
+    }
+}
+```
+
+`radius` 默认是 `0.18`，`margin` 默认是 `0.04`，单位与物理世界一致。用 `group-mask` 选择参与避障的碰撞组，用 `ignore-body` 排除角色刚体。感应区不会缩短臂长。`enabled: false` 或非正半径会使用期望位置。`blocked`、`arm-length` 和 `collision: physicshit3d` 可用于 HUD 和调试。障碍离开路径后，下一次读取就会得到完整臂长。
+
+在 Relay Outpost 中，用 **WASD / 方向键** 移动、**Q / E** 绕视、**空格** 跳跃。沿地面灯带向右走到信标即可完成关卡。原生窗口入口为 `bazel run //examples/relay-outpost:play`。 [关卡示例](../examples/relay-outpost/outpost.xr) · [模块源码](../crates/xrack/ui/game3d.xr)
 
 #### 正交视口与 SceneMinimap3D
 
@@ -4873,6 +5037,14 @@ iOS 将有可访问子控件的 `FocusScope` 作为 UIKit 无障碍容器。辅�
 `has-focus` 表示当前控件直接持有键盘焦点。`FocusScope` 的 `focus-within` 在作用域或其子控件持有焦点时为真。同一区域内切换子控件时，依赖 `focus-within` 的样式保持有效。窗口失活会清除这两个读值，重新激活后恢复有效的逻辑焦点。`focus-gained(reason)`、`focus-lost(reason)`、`focus-changed-event(reason)` 和 `focus-within-changed(focused, reason)` 可读取有类型的 `FocusReason`。回调运行时，失焦和得焦两侧的读值均已发布。
 
 `capture-key-pressed(event)` 和 `capture-key-released(event)` 沿当前焦点路径从外到内运行。窗口和控件处理后，剩余按键通过 `key-pressed(event)` 和 `key-released(event)` 从内到外传递。返回 `EventResult.accept` 停止传递，返回 `EventResult.reject` 则继续。`KeyEvent` 提供 `key`、`text`、`repeat` 和 `modifiers`。逻辑键名可用 `"F2"`、`"Escape"` 或 `"ArrowLeft"`，`modifiers.primary` 在 macOS 上对应 Command，其他桌面平台对应 Ctrl。
+
+#### 游戏键盘动作
+
+`FocusScope.game-actions` 接受带 `action: string` 和 `key: string` 字段的记录列表。同一动作可以绑定多个逻辑键，单个英文字母忽略大小写。比如把 `ArrowRight` 和 `d` 都绑定为 `east`，松开其中一个键时，只要另一个还按着，`east` 就保持按下。
+
+在 `GameClock.step` 里用 `input.action-pressed("east")` 读取按住状态。`input.action-axis("west", "east")` 返回 `-1`、`0` 或 `1`，反向键同时按下时抵消。`action-press-count` 和 `action-release-count` 各自记录动作从未按下到按下、从按下到松开的次数。比较前一次记录的计数，可以处理两个固定步之间已经完成的短按。系统按键重复不会增加按下次数。
+
+只有当前焦点路径里最内层且启用的游戏动作域接收键盘输入。进入文本编辑或菜单、窗口失焦、失去游戏焦点或更换映射时，已按住的动作会释放。`game-enabled` 和 `game-key-capture` 默认均为 `true`。映射键默认在普通键盘回调前处理，`game-key-capture: false` 允许它们继续传递。带 Ctrl、Alt 或 Command 的按下事件继续走快捷键处理。 [Beacon Relay 的方向轴与短按示例](../examples/beacon-relay/relay.xr)
 
 键盘路由以事件开始时的焦点为准。回调改变焦点后，新控件从下一个事件开始接收。模态弹层和菜单限制分发范围，IME 预编辑沿用原输入路径。运行 `bazel run //examples/layout:layout -- --key-routing`，聚焦输入框后比较 `x` 被拦截、`a` 正常输入和 `F2` 冒泡。
 

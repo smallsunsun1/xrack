@@ -251,6 +251,9 @@ item_kinds! {
         PlanarReflection3D = 176,
         GameClock = 177,
         Sprite2D = 178,
+        TileMap2D = 179,
+        Camera2D = 180,
+        Area2D = 181,
     ],
     internal [
         CalendarCells,
@@ -1459,6 +1462,59 @@ pub fn timer_methods(kind: &str) -> &'static [BuiltinSignature] {
     ]
 }
 
+pub const CAMERA_2D_METHODS: &[BuiltinSignature] = &[
+    BuiltinSignature {
+        name: "map-to-world",
+        parameters: &["point: point2d", "fallback?: point2d"],
+        result: Some("point2d"),
+        documentation: "Converts a viewport-local point to the game world using the camera's committed layout.",
+    },
+    BuiltinSignature {
+        name: "map-from-world",
+        parameters: &["point: point2d", "fallback?: point2d"],
+        result: Some("point2d"),
+        documentation: "Projects a game-world point to local viewport coordinates. The result can be outside the viewport.",
+    },
+];
+
+pub fn camera_2d_methods(enabled: bool) -> &'static [BuiltinSignature] {
+    if enabled { CAMERA_2D_METHODS } else { &[] }
+}
+
+pub const GAME_ACTION_FIELDS: &[(&str, Type)] = &[("action", Type::String), ("key", Type::String)];
+
+pub fn game_action_methods(kind: &str) -> &'static [BuiltinSignature] {
+    if kind != "FocusScope" {
+        return &[];
+    }
+    &[
+        BuiltinSignature {
+            name: "action-pressed",
+            parameters: &["action: string"],
+            result: Some("bool"),
+            documentation: "Returns true while any key mapped to the game action is held.",
+        },
+        BuiltinSignature {
+            name: "action-press-count",
+            parameters: &["action: string"],
+            result: Some("int"),
+            documentation: "Counts transitions to pressed, including short taps between simulation ticks.",
+        },
+        BuiltinSignature {
+            name: "action-release-count",
+            parameters: &["action: string"],
+            result: Some("int"),
+            documentation: "Counts transitions to released, including release on losing game input focus.",
+        },
+        BuiltinSignature {
+            name: "action-axis",
+            parameters: &["negative: string", "positive: string"],
+            result: Some("int"),
+            documentation: "Returns −1, 0, or 1 from the two actions. Opposite inputs cancel out.",
+        },
+    ]
+}
+
 pub fn scroll_bar_methods(kind: &str) -> &'static [BuiltinSignature] {
     if kind != "ScrollBar" {
         return &[];
@@ -1823,6 +1879,8 @@ pub const NAMESPACES: &[&str] = &[
     "CanvasFrames",
     "CanvasGradient",
     "TextureData2D",
+    "Tiles2D",
+    "Navigation3D",
     "TextureData3D",
     "Scene3D",
     "Physics3D",
@@ -1968,6 +2026,12 @@ operations!(GeometryFunction {
     MeshTexture3D => "mesh-texture-3d",
     PrepareInstanceTable3D => "prepare-instance-table-3d",
     TextureRgba8 => "texture-rgba8",
+    TileCell => "tile-cell",
+    TileCellIndex => "tile-cell-index",
+    TileFindPath => "tile-find-path",
+    FindNavigationPath3D => "find-navigation-path-3d",
+    TileMoveBox => "tile-move-box",
+    TileContactCell => "tile-contact-cell",
     TexturePixel => "texture-pixel",
     TextureRgbaBytes => "texture-rgba-bytes",
     VolumeRgba8 => "volume-rgba8",
@@ -2058,9 +2122,11 @@ operations!(GeometryFunction {
 impl GeometryFunction {
     pub const fn result(self) -> Type {
         match self {
-            Self::Point | Self::MapPoint | Self::PathLastPoint | Self::CanvasSourceItemSize => {
-                Type::Point2D
-            }
+            Self::Point
+            | Self::MapPoint
+            | Self::PathLastPoint
+            | Self::CanvasSourceItemSize
+            | Self::TileMoveBox => Type::Point2D,
             Self::PathContains
             | Self::IsInvertible2D
             | Self::IsNonsingular2D
@@ -2086,6 +2152,9 @@ impl GeometryFunction {
             Self::Bounds3D | Self::SubtreeBounds3D => Type::Bounds3D,
             Self::GeometryStatus3D | Self::GeometryError3D | Self::NodeReference3D => Type::String,
             Self::ResolveNode3D
+            | Self::TileCell
+            | Self::TileContactCell
+            | Self::TileCellIndex
             | Self::CanvasFrameHandle
             | Self::CanvasFrameTimestamp
             | Self::CanvasFrameCutoff => Type::Int,
@@ -2095,7 +2164,10 @@ impl GeometryFunction {
             | Self::MaterialWithoutMap3D
             | Self::CreateMaterial3D
             | Self::MaterialWithProperties3D => Type::MeshMaterial3D,
-            Self::MeshNodeIndices3D | Self::GridIndices3D => Type::IntList,
+            Self::MeshNodeIndices3D
+            | Self::GridIndices3D
+            | Self::TileFindPath
+            | Self::FindNavigationPath3D => Type::IntList,
             Self::MeshMaterialSlots3D
             | Self::MaterialMapNames3D
             | Self::MeshMaterialVariants3D
@@ -4194,6 +4266,13 @@ pub const SECTION_PLANE_SCOPES: &[(&str, &str)] = &[
 ];
 
 pub const PATH3D_WAYPOINT_FIELDS: &[(&str, Type)] = &[("position", Type::Point3D)];
+pub const NAVIGATION_LINK3D_FIELDS: &[(&str, Type)] =
+    &[("from-node", Type::Int), ("to-node", Type::Int)];
+pub const NAVIGATION_LINK3D_OPTIONS: &[(&str, Type)] = &[
+    ("enabled", Type::Bool),
+    ("two-way", Type::Bool),
+    ("penalty", Type::Float),
+];
 
 pub const PATH3D_INTERPOLATION: &[(&str, &str)] = &[
     ("linear", "Straight segments between waypoints"),
@@ -4322,6 +4401,12 @@ pub const PHYSICS_TRANSITION_EVENTS: &[&str] = &[
     "exited-trigger-body",
     "shape-hit",
 ];
+
+pub const AREA_2D_EVENTS: &[&str] = &["area-entered", "area-exited"];
+
+pub fn area_2d_event(kind: ItemKind, name: &str) -> bool {
+    kind == ItemKind::Area2D && AREA_2D_EVENTS.contains(&name)
+}
 
 pub fn spatial_physics_event(kind: ItemKind, event: &str) -> bool {
     match event {
@@ -5427,6 +5512,12 @@ const fn geometry(
         }
         GeometryFunction::VolumeRgba8 => ("TextureData3D", "rgba8", "texturedata3d"),
         GeometryFunction::TextureRgba8 => ("TextureData2D", "rgba8", "texturedata2d"),
+        GeometryFunction::TileCell => ("Tiles2D", "cell", "int"),
+        GeometryFunction::TileCellIndex => ("Tiles2D", "cell-index", "int"),
+        GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
+        GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
+        GeometryFunction::TileMoveBox => ("Tiles2D", "move-box", "point2d"),
+        GeometryFunction::TileContactCell => ("Tiles2D", "contact-cell", "int"),
         GeometryFunction::TexturePixel => ("TextureData2D", "pixel", "color"),
         GeometryFunction::TextureRgbaBytes => ("TextureData2D", "rgba-bytes", "[int]"),
         GeometryFunction::PrepareInstanceTable3D => {
@@ -7343,6 +7434,77 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("y: int", &Type::Int),
         ],
         "Reads a straight-alpha pixel, or transparent black outside the image.",
+    ),
+    geometry(
+        GeometryFunction::TileCell,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("column: int", &Type::Int),
+            Parameter::with_type("row: int", &Type::Int),
+        ],
+        "Reads the zero-based tile index at a grid coordinate. Empty, missing, and out-of-map cells return −1.",
+    ),
+    geometry(
+        GeometryFunction::TileCellIndex,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("position: point2d", &Type::Point2D),
+        ],
+        "Converts map-local logical pixels to a row-major cell index, or −1 for empty or out-of-map cells.",
+    ),
+    geometry(
+        GeometryFunction::TileFindPath,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("goal: int", &Type::Int),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("diagonal?: bool", &Type::Bool),
+        ],
+        "Finds a minimum-cost route between row-major cell indices. Includes both endpoints, or returns an empty list if no route exists. Diagonal movement is off by default and requires both neighboring cells to be clear.",
+    ),
+    geometry(
+        GeometryFunction::TileMoveBox,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("center: point2d", &Type::Point2D),
+            Parameter::with_type("half-size: vector2d", &Type::Vector2D),
+            Parameter::with_type("motion: vector2d", &Type::Vector2D),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+        ],
+        "Sweeps an axis-aligned box in local tile coordinates, first along X and then Y, and returns the new center. Solid tiles stop the box at their nearest edge. Start in a clear position with positive half-sizes.",
+    ),
+    geometry(
+        GeometryFunction::FindNavigationPath3D,
+        &[
+            Parameter::new("points: [record]"),
+            Parameter::new("links: [record]"),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("goal: int", &Type::Int),
+        ],
+        "Finds a minimum-cost path through authored 3D links. Points require position: point3d. Links require from-node and to-node indices, and may set enabled, two-way and a nonnegative penalty. Returns both endpoints or an empty list.",
+    ),
+    geometry(
+        GeometryFunction::TileContactCell,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("center: point2d", &Type::Point2D),
+            Parameter::with_type("half-size: vector2d", &Type::Vector2D),
+            Parameter::with_type("face: vector2d", &Type::Vector2D),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+        ],
+        "Returns the first solid cell touching the selected face of the box, or −1. Use a nonzero cardinal face vector such as Vector2D.new(0px, 1px) for floor support, including while stationary.",
     ),
     geometry(
         GeometryFunction::TextureRgba8,

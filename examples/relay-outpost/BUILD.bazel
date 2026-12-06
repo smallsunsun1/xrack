@@ -1,0 +1,57 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+xr_ui_library(
+    name = "outpost_ui",
+    src = "outpost.xr",
+    sources = ["//crates/xrack:ui/game3d.xr"],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":outpost_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "outpost_play_test",
+    srcs = ["outpost_play_test.rs"],
+    compile_data = ["outpost.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":outpost_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "spring_arm_ui",
+    src = "spring-arm.xr",
+    sources = ["//crates/xrack:ui/game3d.xr"],
+)
+
+rust_test(
+    name = "spring_arm_test",
+    srcs = ["spring_arm_test.rs"],
+    compile_data = ["spring-arm.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    deps = [
+        ":spring_arm_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)

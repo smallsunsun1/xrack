@@ -2959,6 +2959,11 @@ fn focus_handle(owner: &str) -> Ident {
     format_ident!("__xr_focus_{encoded}")
 }
 
+fn area_2d_method(owner: &str) -> Ident {
+    let encoded: String = owner.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format_ident!("__xr_area_2d_{encoded}")
+}
+
 fn button_press_handle(owner: &str) -> Ident {
     format_ident!("__button_press_{}", rust_key(owner))
 }
@@ -3505,6 +3510,7 @@ struct Generator<'a> {
     scene_item_targets: BTreeSet<&'a str>,
     scene_texture_size_targets: BTreeSet<&'a str>,
     spatial_pose_targets: BTreeSet<&'a str>,
+    camera_2d_targets: BTreeSet<&'a str>,
     character_state_targets: BTreeSet<&'a str>,
     spatial_bounds_targets: BTreeMap<&'a str, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<&'a str>,
@@ -3667,8 +3673,12 @@ impl<'a> Generator<'a> {
                     self.viewport_targets.insert(key);
                 }
                 if has_editing_finished(op)
-                    || children(op, "xr.bind")
-                        .any(|bind| bind.attr("name") == Ok("persistent-selection"))
+                    || children(op, "xr.bind").any(|bind| {
+                        matches!(
+                            bind.attr("name"),
+                            Ok("persistent-selection" | "game-actions")
+                        )
+                    })
                     || children(op, "xr.handler").any(|handler| {
                         handler
                             .attribute("name")
@@ -3762,7 +3772,7 @@ impl<'a> Generator<'a> {
                 "xr.focus_target" => {
                     self.focus_targets.insert(child.attr("target")?);
                 }
-                "xr.focus_read" => {
+                "xr.focus_read" | "xr.game_action_read" => {
                     self.focus_targets.insert(child.attr("owner")?);
                 }
                 "xr.button_pressed" => {
@@ -3835,6 +3845,11 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
+                "xr.camera_2d_query" => {
+                    let owner = child.attr("owner")?;
+                    self.geometry_targets.insert(owner);
+                    self.camera_2d_targets.insert(owner);
+                }
                 "xr.spatial_pose_query" => {
                     let owner = child.attr("owner")?;
                     self.geometry_targets.insert(owner);
@@ -3862,7 +3877,7 @@ impl<'a> Generator<'a> {
                                     self.button_animation_targets.insert(owner);
                                 }
                             }
-                            "xr.focus_read" | "xr.text_command" => {
+                            "xr.focus_read" | "xr.game_action_read" | "xr.text_command" => {
                                 self.focus_targets.insert(effect.attr("owner")?);
                             }
                             "xr.button_pressed" => {
@@ -3958,6 +3973,11 @@ impl<'a> Generator<'a> {
                                         self.scene_item_targets.insert(owner);
                                     }
                                 }
+                            }
+                            "xr.camera_2d_query" => {
+                                let owner = effect.attr("owner")?;
+                                self.geometry_targets.insert(owner);
+                                self.camera_2d_targets.insert(owner);
                             }
                             "xr.spatial_pose_query" => {
                                 let owner = effect.attr("owner")?;
@@ -4204,7 +4224,9 @@ impl<'a> Generator<'a> {
         let owner = op.attr("owner")?;
         let property = op.attr("value")?;
         self.geometry_targets.insert(owner);
-        if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
+        if property == "screen-center" {
+            self.camera_2d_targets.insert(owner);
+        } else if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
             self.scene_texture_size_targets.insert(owner);
         } else if let Some(bounds) = SpatialBoundsProperty::from_name(property) {
             self.spatial_bounds_targets
@@ -4302,6 +4324,35 @@ impl<'a> Generator<'a> {
             attach.extend(quote!(#registration.attach(&mut __xr_root, #loaded);));
         }
         Ok((prepare, attach))
+    }
+
+    fn append_area_2d_methods(&self, methods: &mut TokenStream) -> Result<(), String> {
+        for (&owner, &element) in &self.elements {
+            if element.item_kind() != Some(ItemKind::Area2D) {
+                continue;
+            }
+            let mut arms = TokenStream::new();
+            for handler in children(element, "xr.handler") {
+                let event = handler.attr("name")?;
+                if xrack_syntax::builtins::AREA_2D_EVENTS.contains(&event) {
+                    let body = self.typed_event_values(
+                        element,
+                        event,
+                        &[quote!(__xr_tag.to_owned()), quote!(__xr_handle)],
+                    )?;
+                    arms.extend(quote!(#event => { #body },));
+                }
+            }
+            if !arms.is_empty() {
+                let method = area_2d_method(owner);
+                methods.extend(quote! {
+                    fn #method(&self, signal: ::xrack_runtime::Area2DSignal, __xr_tag: &str, __xr_handle: i64) {
+                        match signal.name() { #arms _ => {} }
+                    }
+                });
+            }
+        }
+        Ok(())
     }
 
     fn append_scene_delegate_commits(
@@ -5230,6 +5281,17 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#getter())
             }
+            "xr.game_action_read" => {
+                let handle = focus_handle(owner(op));
+                let method = ident(value);
+                let action = arg(0)?;
+                if value == "action-axis" {
+                    let positive = arg(1)?;
+                    quote!(#receiver.__state.#handle.#method(&(#action), &(#positive)))
+                } else {
+                    quote!(#receiver.__state.#handle.#method(&(#action)))
+                }
+            }
             "xr.combo_popup_read" => {
                 let handle = combo_popup_handle(owner(op));
                 let getter = ident(value);
@@ -5462,9 +5524,22 @@ impl<'a> Generator<'a> {
                     #receiver.#method(__xr_coordinate).unwrap_or(__xr_fallback)
                 })
             }
+            "xr.camera_2d_query" => {
+                let handle = geometry_handle(owner(op));
+                let point = arg(0)?;
+                let to_world = value == "map-to-world";
+                let fallback = if op.operand_count() == 2 {
+                    arg(1)?
+                } else {
+                    quote!(::xrack_runtime::Point2D::default())
+                };
+                quote!(#receiver.__state.#handle.camera_2d_map(#point, #to_world, #fallback))
+            }
             "xr.geometry_read" => {
                 let handle = geometry_handle(owner(op));
-                if value == "layout-ready" {
+                if value == "screen-center" {
+                    quote!(#receiver.__state.#handle.camera_2d_center())
+                } else if value == "layout-ready" {
                     quote!(#receiver.__state.#handle.ready())
                 } else if value == "preload-ready" {
                     quote!(#receiver.__state.#handle.preload_ready())
@@ -6291,6 +6366,57 @@ impl<'a> Generator<'a> {
                     }
                     (PathLastPoint, [path]) => {
                         quote!(::xrack_runtime::canvas_path_last_point(&(#path)))
+                    }
+                    (TileCell, [tiles, columns, column, row]) => {
+                        quote!(::xrack_runtime::tile_cell(::xrack_runtime::TileCells::Model(&(#tiles)), #columns, #column, #row))
+                    }
+                    (TileCellIndex, [tiles, columns, width, height, point]) => {
+                        quote!(::xrack_runtime::tile_cell_index(::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height], #point))
+                    }
+                    (TileFindPath, [tiles, columns, start, goal, blocking, optional @ ..])
+                        if optional.len() <= 1 =>
+                    {
+                        let diagonal = optional.first().cloned().unwrap_or_else(|| quote!(false));
+                        quote!(::xrack_runtime::find_tile_path(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, #start, #goal,
+                            ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal,
+                        ))
+                    }
+                    (FindNavigationPath3D, [points, links, start, goal]) => {
+                        let ty = value_type(self.operand(op, 1)?)?;
+                        let fields = self.scene_record_fields(&ty);
+                        let enabled = scene_field(fields, "enabled", "row", quote!(true));
+                        let two_way = scene_field(fields, "two-way", "row", quote!(true));
+                        let penalty = scene_field(fields, "penalty", "row", quote!(0.0));
+                        quote!(::xrack_runtime::scene3d::find_navigation_path(
+                            (#points).snapshot().into_iter().map(|point| ::core::option::Option::Some(point.position)),
+                            (#links).snapshot().into_iter().map(|row| ::xrack_runtime::scene3d::NavigationEdge3D {
+                                from: row.from_node, to: row.to_node, enabled: #enabled, two_way: #two_way, penalty: #penalty,
+                            }), #start, #goal,
+                        ))
+                    }
+                    (
+                        kind @ (TileMoveBox | TileContactCell),
+                        [
+                            tiles,
+                            columns,
+                            width,
+                            height,
+                            center,
+                            half,
+                            motion,
+                            blocking,
+                        ],
+                    ) => {
+                        let function = if kind == TileContactCell {
+                            quote!(tile_contact_cell)
+                        } else {
+                            quote!(move_tile_box)
+                        };
+                        quote!(::xrack_runtime::#function(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
+                            #center, #half, #motion, ::xrack_runtime::TileCells::Model(&(#blocking)),
+                        ))
                     }
                     (TextureRgba8, [width, height, pixels]) => {
                         quote!(::xrack_runtime::TextureData2D::from_model(#width, #height, &(#pixels)))
@@ -12694,6 +12820,12 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let value = match (element.require_item_kind(), key) {
+                (Ok(ItemKind::FocusScope), "game-actions") => {
+                    let handle = focus_handle(element_key(element)?);
+                    quote!(::xrack_runtime::Value::RecordList(
+                        self.__state.#handle.project_game_actions(&(#value), |row| (&row.action, &row.key))
+                    ))
+                }
                 (Ok(ItemKind::Model3D), "geometry") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing Model3D geometry record".into());
@@ -13808,6 +13940,23 @@ impl<'a> Generator<'a> {
                     }
                 });
             });
+        }
+        if kind == Some(ItemKind::Area2D) {
+            let events: Vec<_> = children(element, "xr.handler")
+                .filter_map(|handler| handler.attribute("name"))
+                .filter(|event| xrack_syntax::builtins::AREA_2D_EVENTS.contains(event))
+                .collect();
+            if !events.is_empty() {
+                let method = area_2d_method(element_key(element)?);
+                out.extend(quote! {
+                    let __xr_area_owner = self.as_weak();
+                    #name.listen_for_area_2d(&[#(#events),*], move |signal, tag, handle| {
+                        if let Some(owner) = __xr_area_owner.upgrade() {
+                            owner.#method(signal, tag, handle);
+                        }
+                    });
+                });
+            }
         }
         if kind.is_some_and(ItemKind::is_particle_system_member) {
             out.extend(quote! {
@@ -17421,6 +17570,9 @@ impl<'a> Generator<'a> {
             if self.render_stats_targets.contains(target) {
                 initial.extend(quote!(.with_render_stats()));
             }
+            if self.camera_2d_targets.contains(target) {
+                initial.extend(quote!(.with_camera_2d()));
+            }
             if self.spatial_pose_targets.contains(target) {
                 initial.extend(quote!(.with_spatial_pose()));
             }
@@ -19140,6 +19292,7 @@ impl<'a> Generator<'a> {
             });
         }
         self.bind_button_groups(&groups, &node, &mut render)?;
+        self.append_area_2d_methods(&mut methods)?;
         self.append_scene_delegate_commits(&node, &mut render, &mut methods)?;
         if self.with_fonts {
             render.extend(quote! {
@@ -21727,6 +21880,7 @@ fn generate_with_resources(
             scene_item_targets: BTreeSet::new(),
             scene_texture_size_targets: BTreeSet::new(),
             spatial_pose_targets: BTreeSet::new(),
+            camera_2d_targets: BTreeSet::new(),
             character_state_targets: BTreeSet::new(),
             spatial_bounds_targets: BTreeMap::new(),
             render_stats_targets: BTreeSet::new(),

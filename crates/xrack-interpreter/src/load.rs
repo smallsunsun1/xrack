@@ -465,6 +465,7 @@ struct Loader<'m> {
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
     spatial_pose_targets: BTreeSet<String>,
+    camera_2d_targets: BTreeSet<String>,
     character_state_targets: BTreeSet<String>,
     spatial_bounds_targets: BTreeMap<String, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<String>,
@@ -587,6 +588,7 @@ impl<'m> Loader<'m> {
             scene_item_targets: loader.scene_item_targets,
             scene_texture_size_targets: loader.scene_texture_size_targets,
             spatial_pose_targets: loader.spatial_pose_targets,
+            camera_2d_targets: loader.camera_2d_targets,
             character_state_targets: loader.character_state_targets,
             spatial_bounds_targets: loader.spatial_bounds_targets,
             render_stats_targets: loader.render_stats_targets,
@@ -1355,7 +1357,11 @@ impl<'m> Loader<'m> {
         let mut combo_option = None;
         let mut day_cell = None;
         if op.children().any(|child| {
-            child.name() == "xr.bind" && child.attribute("name") == Some("persistent-selection")
+            child.name() == "xr.bind"
+                && matches!(
+                    child.attribute("name"),
+                    Some("persistent-selection" | "game-actions")
+                )
         }) {
             self.focus_targets.insert(key.into());
         }
@@ -2066,6 +2072,12 @@ impl<'m> Loader<'m> {
                 }
                 Expression::SceneViewQuery(target, method.into(), arguments(self)?)
             }
+            "xr.camera_2d_query" => {
+                let target = attribute(op, "owner")?.to_owned();
+                self.geometry_targets.insert(target.clone());
+                self.camera_2d_targets.insert(target.clone());
+                Expression::Camera2DQuery(target, spelling()? == "map-to-world", arguments(self)?)
+            }
             "xr.spatial_pose_query" => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
@@ -2076,7 +2088,10 @@ impl<'m> Loader<'m> {
                 let target = attribute(op, "owner")?.to_owned();
                 let name = spelling()?;
                 self.geometry_targets.insert(target.clone());
-                if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(name) {
+                if name == "screen-center" {
+                    self.camera_2d_targets.insert(target.clone());
+                    Expression::Camera2DCenter(target)
+                } else if let Some(axis) = xrack_syntax::builtins::scene_texture_size_axis(name) {
                     self.scene_texture_size_targets.insert(target.clone());
                     Expression::SceneTextureSize(target, axis)
                 } else if let Some(bounds) = SpatialBoundsProperty::from_name(name) {
@@ -2173,6 +2188,11 @@ impl<'m> Loader<'m> {
                 let owner = attribute(op, "owner")?;
                 self.focus_targets.insert(owner.into());
                 Expression::FocusRead(owner.into(), spelling()? == "focus-within")
+            }
+            "xr.game_action_read" => {
+                let owner = attribute(op, "owner")?;
+                self.focus_targets.insert(owner.into());
+                Expression::GameActionRead(owner.into(), spelling()?.into(), arguments(self)?)
             }
             "xr.combo_popup_read" => {
                 let owner = attribute(op, "owner")?;
@@ -3031,6 +3051,20 @@ fn property_name(op: Op<'_>) -> Result<&'static str> {
 }
 
 const PROPERTIES: &[&str] = &[
+    "area-tag",
+    "monitoring",
+    "monitorable",
+    "collision-layer",
+    "collision-mask",
+    "center",
+    "zoom",
+    "rotation",
+    "limit-min",
+    "limit-max",
+    "map-columns",
+    "tiles",
+    "tile-width",
+    "tile-height",
     "canvas-commands",
     "canvas-viewport-w",
     "canvas-viewport-h",
@@ -3129,6 +3163,9 @@ const PROPERTIES: &[&str] = &[
     "running",
     "triggered-on-start",
     "canvas-offscreen",
+    "game-actions",
+    "game-enabled",
+    "game-key-capture",
     "steps-per-second",
     "max-steps-per-frame",
     "delay",

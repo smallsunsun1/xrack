@@ -948,6 +948,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 .chain(catalog::spatial_pose_methods(
                     self.index.has_spatial_pose(kind),
                 ))
+                .chain(catalog::camera_2d_methods(
+                    self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
+                ))
                 .chain(catalog::camera_viewport_methods(
                     self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
                 ))
@@ -960,6 +963,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 .chain(catalog::text_editor_methods(kind))
                 .chain(self.index.button_methods(owner, kind))
                 .chain(catalog::timer_methods(kind))
+                .chain(catalog::game_action_methods(kind))
                 .any(|method| method.name == name)
         {
             return Some(Symbol::builtin(Kind::Function, None));
@@ -1101,6 +1105,9 @@ impl<'a, 'w> Symbols<'a, 'w> {
                     .chain(catalog::spatial_pose_methods(
                         self.index.has_spatial_pose(kind),
                     ))
+                    .chain(catalog::camera_2d_methods(
+                        self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera2D),
+                    ))
                     .chain(catalog::camera_viewport_methods(
                         self.index.builtin_base(kind) == Some(builtins::ItemKind::Camera3D),
                     ))
@@ -1113,6 +1120,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
                     .chain(catalog::text_editor_methods(kind))
                     .chain(self.index.button_methods(owner, kind))
                     .chain(catalog::timer_methods(kind))
+                    .chain(catalog::game_action_methods(kind))
                     .find(|method| method.name == self.text(i))
                 {
                     return Some((

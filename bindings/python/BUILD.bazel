@@ -99,6 +99,18 @@ copy_file(
 )
 
 copy_file(
+    name = "game2d_module",
+    src = "//crates/xrack:ui/game2d.xr",
+    out = "xrack/ui/game2d.xr",
+)
+
+copy_file(
+    name = "game3d_module",
+    src = "//crates/xrack:ui/game3d.xr",
+    out = "xrack/ui/game3d.xr",
+)
+
+copy_file(
     name = "minimap3d_module",
     src = "//crates/xrack:ui/minimap3d.xr",
     out = "xrack/ui/minimap3d.xr",
@@ -131,6 +143,8 @@ filegroup(
         ":charts_module",
         ":charts3d_module",
         ":drag3d_module",
+        ":game2d_module",
+        ":game3d_module",
         ":measure3d_module",
         ":minimap3d_module",
         ":pdf_module",

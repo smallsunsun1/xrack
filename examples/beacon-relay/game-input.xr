@@ -1,0 +1,31 @@
+struct InputKey { action: string, key: string }
+
+export component GameInputProbe inherits Window {
+    width: 300px; height: 90px;
+    in-out property <bool> game-on: true;
+    in-out property <bool> capture: true;
+    in-out property <bool> remapped: false;
+    out property <int> axis <- board.action-axis("left", "right");
+    out property <bool> pressed <- board.action-pressed("right");
+    out property <int> presses <- board.action-press-count("right");
+    out property <int> releases <- board.action-release-count("right");
+
+    board := FocusScope {
+        width: 210px; height: 90px;
+        game-enabled <- root.game-on;
+        game-key-capture <- root.capture;
+        game-actions <- [
+            InputKey { action: "left", key: "ArrowLeft" },
+            InputKey { action: "right", key: root.remapped ? "ArrowUp" : "ArrowRight" },
+            InputKey { action: "right", key: "d" },
+        ];
+        button := Button { x: 0px; y: 10px; width: 90px; height: 30px; text: "Play"; }
+        chat := TextInput { x: 102px; y: 10px; width: 90px; height: 30px; }
+        inner := FocusScope {
+            x: 0px; y: 48px; width: 90px; height: 38px;
+            game-actions: [InputKey { action: "confirm", key: "d" }];
+            confirm := Button { width: 90px; height: 30px; text: "Confirm"; }
+        }
+    }
+    outside := Button { x: 210px; y: 10px; width: 90px; height: 30px; text: "Outside"; }
+}

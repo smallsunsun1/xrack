@@ -1,0 +1,50 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+xr_ui_library(
+    name = "patrol_ui",
+    src = "patrol.xr",
+    sources = ["//crates/xrack:ui/game3d.xr"],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":patrol_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "patrol_test",
+    srcs = ["patrol_test.rs"],
+    compile_data = ["patrol.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    deps = [
+        ":patrol_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "patrol_render_test",
+    srcs = ["patrol_render_test.rs"],
+    compile_data = ["patrol.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":patrol_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:png",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

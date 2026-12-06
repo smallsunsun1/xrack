@@ -1,0 +1,45 @@
+import { ParticleEmitter2D, ParticleStyle2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component Particles2DProbe inherits Window {
+    width: 160px; height: 112px; background: #152432;
+    in-out property <bool> automatic: false;
+    in-out property <bool> emitting: false;
+    in-out property <int> capacity: 16;
+    in-out property <int> seed: 7;
+    out property <bool> active <- emitter.active;
+    out property <int> count <- emitter.particle-count;
+    out property <int> drains: 0;
+
+    private property <ParticleStyle2D> long: ParticleStyle2D {
+        amount: 1, lifetime: 1, lifetime-variation: 0,
+        direction: 0, spread: 0, speed-min: 20px, speed-max: 20px,
+        acceleration: Vector2D.new(0px, 16px), start-size: 10px, end-size: 6px, tint: #50d7a0,
+    };
+    private property <ParticleStyle2D> short: ParticleStyle2D {
+        lifetime: 0.25, tint: #ffbd5f, ..root.long
+    };
+    private property <ParticleStyle2D> sparks: ParticleStyle2D {
+        amount: 12, lifetime: 1.5, lifetime-variation: 0.4, direction: -90, spread: 280,
+        speed-min: 15px, speed-max: 65px, tint: #7cd7f9, ..root.long
+    };
+
+    callback fire(point2d, bool);
+    fire(at, brief) => { emitter.burst(at, brief ? root.short : root.long); }
+    callback spray();
+    spray() => { emitter.burst(Point2D.new(80px, 48px), root.sparks); }
+    callback advance(float);
+    advance(seconds) => { emitter.advance(seconds); }
+    callback reset();
+    reset() => { emitter.reset(); }
+
+    emitter := ParticleEmitter2D {
+        width: 160px; height: 112px;
+        capacity <- root.capacity; auto-clock <- root.automatic;
+        seed <- root.seed; emitting <- root.emitting;
+        origin: Point2D.new(70px, 35px); rate: 8;
+        continuous-style <- root.long;
+        drained => { root.drains += 1; }
+    }
+
+    count-label := Text { x: 8px; y: 88px; width: 144px; height: 22px; text <- "Particles " + root.count; color: #f3fffa; }
+}

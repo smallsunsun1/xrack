@@ -1,0 +1,155 @@
+import { AnimatedSprite2D, ParticleEmitter2D, ParticleStyle2D, SpriteClip2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct GameKey { action: string, key: string }
+
+export component LedgeHop inherits Window {
+    title: "XRack · Ledge Hop";
+    width: 620px; height: 418px; background: #101922;
+
+    out property <float> player-x <- runner.position.x / 1px;
+    out property <bool> grounded <- runner.on-floor;
+    out property <bool> wall <- runner.hit-wall;
+    out property <int> landings: 0;
+    out property <bool> won: false;
+    out property <int> effect-particles <- effects.particle-count;
+    private property <ParticleStyle2D> dust: ParticleStyle2D {
+        amount: 16, lifetime: 0.42, lifetime-variation: 0.35,
+        direction: -90, spread: 152, speed-min: 25px, speed-max: 68px,
+        acceleration: Vector2D.new(0px, 130px), start-size: 5px, end-size: 9px, tint: #a7e1b0,
+    };
+    private property <ParticleStyle2D> sparks: ParticleStyle2D {
+        amount: 54, lifetime: 0.9, lifetime-variation: 0.36,
+        direction: -90, spread: 332, speed-min: 48px, speed-max: 142px,
+        acceleration: Vector2D.new(0px, 95px), start-size: 9px, end-size: 2px, tint: #ffbd5f,
+    };
+    private property <int> jump-presses: 0;
+    private property <bool> jump-queued: false;
+    private property <bool> facing-left: false;
+    private property <int> columns: 22;
+    private property <[int]> level: [
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1,  1,  1,  1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,  1,  1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+         1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,
+         1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+         0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    ];
+
+    simulation := GameClock {
+        running <- !root.won || effects.active;
+        step(delta, elapsed, tick) => {
+            effects.advance(delta);
+            if !root.won {
+                let presses = keys.action-press-count("jump");
+                let jump = root.jump-queued || presses != root.jump-presses;
+                root.jump-queued = false;
+                root.jump-presses = presses;
+                let movement = keys.action-axis("left", "right");
+                if movement != 0 { root.facing-left = movement < 0; }
+                runner.step(delta, movement, jump);
+                avatar.advance(delta);
+            }
+        }
+    }
+
+    keys := FocusScope {
+        width: 620px; height: 418px;
+        initial-focus <- jump-button;
+        game-enabled <- !root.won;
+        game-actions: [
+            GameKey { action: "left", key: "ArrowLeft" }, GameKey { action: "left", key: "a" },
+            GameKey { action: "right", key: "ArrowRight" }, GameKey { action: "right", key: "d" },
+            GameKey { action: "jump", key: "ArrowUp" }, GameKey { action: "jump", key: "w" },
+        ];
+
+        Text { x: 22px; y: 12px; width: 570px; height: 36px; text: "Ledge Hop"; color: #f4faf9; font-size: 28px; }
+        Text { x: 22px; y: 49px; width: 576px; height: 20px; text: "Cross the ledge and reach the relay."; color: #a1b5b8; }
+
+        Camera2D {
+            x: 22px; y: 82px; width: 576px; height: 256px;
+            background: #1d3539;
+            center <- Point2D.new(runner.position.x, 128px);
+            limit-min: Point2D.new(0px, 0px);
+            limit-max: Point2D.new(704px, 256px);
+
+            TileMap2D {
+                source: @image-url("terrain-atlas.png");
+                frame-columns: 2;
+                map-columns <- root.columns;
+                tiles <- root.level;
+            }
+            Rectangle { x: 646px; y: 155px; width: 14px; height: 37px; border-radius: 6px; background: #ffcd76; }
+            relay := Area2D {
+                x: 642px; y: 157px; width: 22px; height: 35px;
+                collision-layer: 2;
+                monitorable: false;
+                area-entered(tag, handle) => {
+                    if tag == "runner" && !root.won {
+                        root.won = true;
+                        effects.burst(Point2D.new(653px, 164px), root.sparks);
+                    }
+                }
+            }
+            runner := TileCharacter2D {
+                position: Point2D.new(64px, 128px);
+                tiles <- root.level;
+                map-columns <- root.columns;
+                body-width: 22px;
+                landed(cell) => {
+                    root.landings += 1;
+                    effects.burst(Point2D.new(runner.position.x, runner.position.y + 12px), root.dust);
+                }
+                avatar := AnimatedSprite2D {
+                    width: 22px; height: 26px;
+                    atlas: @image-url("runner-atlas.png"); columns: 3; rows: 2;
+                    auto-clock: false;
+                    mirror-x <- root.facing-left;
+                    animation <- root.won ? "relay" : !root.grounded
+                        ? (runner.velocity.y < 0px ? "rise" : "fall")
+                        : (runner.velocity.x != 0px ? "run" : "idle");
+                    clips: [
+                        SpriteClip2D { name: "idle", frames: [0], fps: 1, looping: true },
+                        SpriteClip2D { name: "run", frames: [1, 2], fps: 10, looping: true },
+                        SpriteClip2D { name: "rise", frames: [3], fps: 1, looping: false },
+                        SpriteClip2D { name: "fall", frames: [4], fps: 1, looping: false },
+                        SpriteClip2D { name: "relay", frames: [5], fps: 1, looping: false },
+                    ];
+                }
+                Area2D { width: 22px; height: 26px; area-tag: "runner"; monitoring: false; }
+            }
+            effects := ParticleEmitter2D { width: 704px; height: 256px; auto-clock: false; seed: 1021; }
+        }
+        viewport-input := TouchArea {
+            x: 22px; y: 82px; width: 576px; height: 256px;
+            clicked => { keys.focus(); }
+        }
+
+        status := Text {
+            x: 22px; y: 344px; width: 430px; height: 23px; color: #aeeedc;
+            text <- (root.won ? "Relay reached" : (root.wall ? "Blocked" : (root.grounded ? "Grounded" : "Airborne")))
+                + "    ·    Landings " + root.landings + "    ·    " + avatar.active-clip;
+        }
+        Text { x: 22px; y: 375px; width: 440px; height: 26px; text: "← / → or A / D move     ↑ or W jumps"; color: #a1b5b8; }
+        jump-button := Button {
+            x: 454px; y: 366px; width: 68px; height: 40px; text: "Jump";
+            clicked => { root.jump-queued = true; keys.focus(); }
+        }
+        reset-button := Button {
+            x: 530px; y: 366px; width: 68px; height: 40px; text: "Reset";
+            clicked => {
+                effects.reset();
+                runner.teleport(Point2D.new(64px, 128px));
+                root.landings = 0;
+                root.facing-left = false;
+                root.jump-queued = false;
+                root.jump-presses = keys.action-press-count("jump");
+                root.won = false;
+                avatar.stop();
+                avatar.resume();
+                keys.focus();
+            }
+        }
+    }
+}

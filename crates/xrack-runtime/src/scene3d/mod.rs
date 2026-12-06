@@ -19,6 +19,9 @@ pub(crate) mod lightmap;
 #[doc(hidden)]
 pub mod material_shader;
 pub(crate) mod mesh;
+mod navigation;
+#[doc(hidden)]
+pub use navigation::{NavigationEdge3D, find_navigation_path};
 mod object;
 pub(crate) mod particles;
 mod path;

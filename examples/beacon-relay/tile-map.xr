@@ -1,0 +1,44 @@
+export component TileMapProbe inherits Window {
+    width: 80px; height: 48px; background: #000000;
+    in-out property <[int]> map: [0, 1, -1, 2, 3, 99];
+    in-out property <int> columns: 3;
+    in-out property <vector2d> motion: Vector2D.new(10px, 1px);
+    in-out property <point2d> start: Point2D.new(0.5px, 0.5px);
+    out property <point2d> stopped <- Tiles2D.move-box(root.map, root.columns, 1px, 1px,
+        root.start, Vector2D.new(0.25px, 0.25px), root.motion, [1]);
+    out property <int> first <- Tiles2D.cell(root.map, root.columns, 1, 0);
+    out property <int> empty <- Tiles2D.cell(root.map, root.columns, -1, 0);
+    out property <int> index <- Tiles2D.cell-index(root.map, root.columns, 1px, 1px, Point2D.new(1.75px, 0.2px));
+    out property <[int]> route <- Tiles2D.find-path(root.map, root.columns, 0, 4, [1]);
+    out property <int> other-route-start: -1;
+    private property <[int]> edited-route;
+    out property <length> natural-width <- intrinsic.layout-width;
+    out property <length> natural-height <- intrinsic.layout-height;
+    callback clear-wall();
+    clear-wall => { Model.set(root.map, 1, 0); }
+    callback check-route-ownership();
+    check-route-ownership => {
+        let edited = Tiles2D.find-path(root.map, root.columns, 0, 4, [1]);
+        let independent = Tiles2D.find-path(root.map, root.columns, 0, 4, [1]);
+        root.edited-route = edited;
+        Model.set(root.edited-route, 0, 99);
+        root.other-route-start = Model.at(independent, 0, -1);
+    }
+
+    terrain := TileMap2D {
+        x: 4px; y: 4px; width: 30px; height: 32px;
+        source: @image-url("atlas-fixture.png");
+        source-clip-x: 1; source-clip-y: 1;
+        source-clip-width: 5; source-clip-height: 5;
+        frame-columns: 2; frame-rows: 2;
+        frame-spacing-x: 1; frame-spacing-y: 1;
+        map-columns <- root.columns;
+        tile-width: 16px; tile-height: 16px;
+        tiles <- root.map;
+    }
+    intrinsic := TileMap2D {
+        x: 70px; y: 4px;
+        map-columns: 2; tile-width: 5px; tile-height: 6px;
+        tiles: [0, -1, 1];
+    }
+}

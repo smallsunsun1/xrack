@@ -2941,6 +2941,20 @@ impl Instance {
                     }
                 })
             })?,
+            Camera2DCenter(target) => {
+                self.geometry_value(target, |handle| handle.camera_2d_center().into())
+            }
+            Camera2DQuery(target, to_world, inputs) => {
+                let inputs = self.arguments(inputs, args)?;
+                let (point, fallback) = match inputs.as_slice() {
+                    [Value::Point2D(point)] => (*point, xrack_runtime::Point2D::default()),
+                    [Value::Point2D(point), Value::Point2D(fallback)] => (*point, *fallback),
+                    _ => return Err(evaluation("expected one or two Camera2D points")),
+                };
+                self.geometry_value(target, |handle| {
+                    handle.camera_2d_map(point, *to_world, fallback).into()
+                })
+            }
             SpatialPoseQuery(target, method, inputs) => {
                 let inputs = self.arguments(inputs, args)?;
                 if xrack_syntax::builtins::camera_viewport_method(method).is_some() {
@@ -3759,6 +3773,25 @@ impl Instance {
                 } else {
                     handle.has_focus()
                 }))
+            }
+            GameActionRead(target, method, operands) => {
+                let handle = self.focus_handle(target)?;
+                let inputs = self.arguments(operands, args)?;
+                match (method.as_str(), inputs.as_slice()) {
+                    ("action-pressed", [Value::String(action)]) => {
+                        Ok(handle.action_pressed(action).into())
+                    }
+                    ("action-press-count", [Value::String(action)]) => {
+                        Ok(handle.action_press_count(action).into())
+                    }
+                    ("action-release-count", [Value::String(action)]) => {
+                        Ok(handle.action_release_count(action).into())
+                    }
+                    ("action-axis", [Value::String(negative), Value::String(positive)]) => {
+                        Ok(handle.action_axis(negative, positive).into())
+                    }
+                    _ => Err(evaluation("invalid game action query")),
+                }
             }
             ComboPopupRead(target, open) => {
                 let handle = self
@@ -5641,6 +5674,29 @@ impl Instance {
                     owner.capture_result(result);
                 }
             });
+        }
+        if node.kind == ItemKind::Area2D {
+            let events: Vec<_> = xrack_syntax::builtins::AREA_2D_EVENTS
+                .iter()
+                .copied()
+                .filter(|event| element.handlers.contains_key(*event))
+                .collect();
+            if !events.is_empty() {
+                let owner = self.as_weak();
+                let key = element.key.clone();
+                node.listen_for_area_2d(&events, move |signal, tag, handle| {
+                    if let Some(owner) = owner.upgrade()
+                        && let Some(element) = owner.definition().root.find_key(&key)
+                    {
+                        let result = owner.handler(
+                            element,
+                            signal.name(),
+                            &[tag.to_owned().into(), Value::Int(handle)],
+                        );
+                        owner.capture_result(result);
+                    }
+                });
+            }
         }
         if node.kind.is_particle_system_member() {
             let program = self.program();
@@ -9354,6 +9410,13 @@ fn geometry_function(
 ) -> Result<Value> {
     use xrack_runtime::{Point2D, Quaternion3D, Transform2D, Transform3D, Vector2D, scene3d};
     use xrack_syntax::builtins::GeometryFunction::*;
+    fn tile_cells(value: &Value) -> Result<xrack_runtime::TileCells<'_>> {
+        match value {
+            Value::IntList(cells) => Ok(xrack_runtime::TileCells::Slice(cells)),
+            Value::IntModel(cells) => Ok(xrack_runtime::TileCells::Model(cells)),
+            _ => Err(evaluation("expected a tile index list")),
+        }
+    }
     let look_up = |tail: &[Value]| match tail {
         [] => Ok(xrack_runtime::Vector3D::new(0.0, 1.0, 0.0)),
         [Value::Vector3D(up)] => Ok(*up),
@@ -9892,6 +9955,119 @@ fn geometry_function(
             xrack_runtime::canvas_path_last_point(path).into()
         }
         (TextureRgbaBytes, [Value::TextureData2D(data)]) => Value::IntModel(data.rgba_bytes()),
+        (
+            TileCell,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Int(column),
+                Value::Int(row),
+            ],
+        ) => xrack_runtime::tile_cell(tile_cells(cells)?, *columns, *column, *row).into(),
+        (
+            TileCellIndex,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Length(width),
+                Value::Length(height),
+                Value::Point2D(point),
+            ],
+        ) => {
+            xrack_runtime::tile_cell_index(tile_cells(cells)?, *columns, [*width, *height], *point)
+                .into()
+        }
+        (
+            TileFindPath,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Int(start),
+                Value::Int(goal),
+                blocking,
+                optional @ ..,
+            ],
+        ) => {
+            let diagonal = match optional {
+                [] => false,
+                [Value::Bool(diagonal)] => *diagonal,
+                _ => return Err(evaluation("expected an optional diagonal flag")),
+            };
+            Value::IntModel(xrack_runtime::find_tile_path(
+                tile_cells(cells)?,
+                *columns,
+                *start,
+                *goal,
+                tile_cells(blocking)?,
+                diagonal,
+            ))
+        }
+        (
+            FindNavigationPath3D,
+            [
+                Value::RecordList(points),
+                Value::RecordList(links),
+                Value::Int(start),
+                Value::Int(goal),
+            ],
+        ) => Value::IntModel(xrack_runtime::scene3d::find_navigation_path(
+            points
+                .model()
+                .snapshot()
+                .into_iter()
+                .map(|row| match row.field("position") {
+                    Some(Value::Point3D(point)) => Some(*point),
+                    _ => None,
+                }),
+            links.model().snapshot().into_iter().filter_map(|row| {
+                let (Some(Value::Int(from)), Some(Value::Int(to))) =
+                    (row.field("from-node"), row.field("to-node"))
+                else {
+                    return None;
+                };
+                let penalty = match row.field("penalty") {
+                    Some(Value::Float(value)) => *value,
+                    _ => 0.0,
+                };
+                Some(xrack_runtime::scene3d::NavigationEdge3D {
+                    from: *from,
+                    to: *to,
+                    enabled: row.field("enabled") != Some(&Value::Bool(false)),
+                    two_way: row.field("two-way") != Some(&Value::Bool(false)),
+                    penalty,
+                })
+            }),
+            *start,
+            *goal,
+        )),
+        (
+            kind @ (TileMoveBox | TileContactCell),
+            [
+                cells,
+                Value::Int(columns),
+                Value::Length(width),
+                Value::Length(height),
+                Value::Point2D(center),
+                Value::Vector2D(half),
+                Value::Vector2D(motion),
+                blocking,
+            ],
+        ) => {
+            let cells = tile_cells(cells)?;
+            let blocking = tile_cells(blocking)?;
+            let tile_size = [*width, *height];
+            if kind == TileContactCell {
+                xrack_runtime::tile_contact_cell(
+                    cells, *columns, tile_size, *center, *half, *motion, blocking,
+                )
+                .into()
+            } else {
+                xrack_runtime::move_tile_box(
+                    cells, *columns, tile_size, *center, *half, *motion, blocking,
+                )
+                .into()
+            }
+        }
         (TexturePixel, [Value::TextureData2D(data), Value::Int(x), Value::Int(y)]) => {
             data.pixel(*x, *y).into()
         }

@@ -1,3 +1,16 @@
+struct GameKey { action: string, key: string }
+
+component WallCell inherits SceneView3D {
+    in property <point3d> center;
+    in property <bool> solid: false;
+    wall := Model3D {
+        visible <- root.solid;
+        mesh: "primitive:box"; color: #658491;
+        scale: Vector3D.new(1, 0.45, 1);
+        position <- root.center;
+    }
+}
+
 component DirectionButton inherits Button {
     in property <string> caption: "";
     in property <int> dx: 0;
@@ -15,29 +28,85 @@ export component BeaconRelay inherits Window {
     in-out property <int> direction-x: 0;
     in-out property <int> direction-y: 0;
     in-out property <int> rate: 60;
+    in-out property <bool> follow-camera: false;
     out property <float> player-x: 1.0;
     out property <float> player-y: 2.0;
     out property <float> elapsed: 0.0;
     out property <int> tick: 0;
     out property <int> beacons: 0;
+    out property <float> drone-x: 2.0;
+    out property <float> drone-y: 4.0;
+    out property <bool> drone-moving <- root.drone-step < Model.count(root.drone-route);
+    private property <[int]> drone-route;
+    private property <int> drone-step: 0;
+    private property <float> drone-step-left: 0.0;
+    private property <int> level-columns: 9;
+    private property <[int]> level: [
+        1, 0, 1, 0, 1, 0, 1, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 1, 0, 0, 0, 1, 0, 1, 0,
+        0, 0, 0, 0, 0, 1, 0, 1, 0,
+        1, 0, 0, 0, 0, 0, 0, 1, 1,
+        0, 1, 1, 0, 1, 0, 0, 0, 0,
+    ];
     property <float> target-x <- root.beacons == 1 ? 3.0 : 7.0;
     property <float> target-y <- root.beacons == 0 ? 2.0 : (root.beacons == 1 ? 5.0 : 1.0);
     property <bool> facing-vertical: false;
     property <bool> facing-left: false;
     property <bool> facing-up: false;
+    property <int> brake-presses: 0;
+    property <bool> steering-by-keyboard <- keys.action-pressed("west") || keys.action-pressed("east")
+        || keys.action-pressed("north") || keys.action-pressed("south");
+    property <int> move-x <- root.steering-by-keyboard ? keys.action-axis("west", "east") : root.direction-x;
+    property <int> move-y <- root.steering-by-keyboard ? keys.action-axis("north", "south") : root.direction-y;
 
     callback steer(int, int);
     steer(dx, dy) => {
         root.direction-x = dx;
         root.direction-y = dy;
-        if dx != 0 { root.facing-vertical = false; root.facing-left = dx < 0; }
-        if dy != 0 { root.facing-vertical = true; root.facing-up = dy < 0; }
+    }
+
+    callback send-drone(int);
+    send-drone(destination) => {
+        let start = Tiles2D.cell-index(root.level, root.level-columns, 1px, 1px,
+            Point2D.new((root.drone-x + 0.5) * 1px, (root.drone-y + 0.5) * 1px));
+        root.drone-route = Tiles2D.find-path(root.level, root.level-columns, start, destination, [1], true);
+        root.drone-step = 0;
+    }
+
+    callback advance-drone(float);
+    advance-drone(seconds) => {
+        root.drone-step-left = 3.0 * seconds;
+        for cell[index] in root.drone-route {
+            if index == root.drone-step && root.drone-step-left > 0.0 {
+                let x = cell % root.level-columns;
+                let y = cell / root.level-columns;
+                let dx = x - root.drone-x;
+                let dy = y - root.drone-y;
+                let distance = Math.hypot(dx, dy);
+                if distance <= root.drone-step-left {
+                    root.drone-x = x;
+                    root.drone-y = y;
+                    root.drone-step-left -= distance;
+                    root.drone-step += 1;
+                } else {
+                    root.drone-x += dx * root.drone-step-left / distance;
+                    root.drone-y += dy * root.drone-step-left / distance;
+                    root.drone-step-left = 0.0;
+                }
+            }
+        }
     }
 
     callback reset();
     reset => {
         root.player-x = 1.0;
         root.player-y = 2.0;
+        root.drone-x = 2.0;
+        root.drone-y = 4.0;
+        Model.clear(root.drone-route);
+        root.drone-step = 0;
         root.steer(0, 0);
         root.facing-vertical = false;
         root.facing-left = false;
@@ -45,6 +114,7 @@ export component BeaconRelay inherits Window {
         root.beacons = 0;
         root.tick = 0;
         root.elapsed = 0.0;
+        root.brake-presses = keys.action-press-count("brake");
         simulation.restart();
     }
 
@@ -55,28 +125,46 @@ export component BeaconRelay inherits Window {
         step(delta, elapsed, tick) => {
             root.tick = tick;
             root.elapsed = elapsed;
-            root.player-x = Math.clamp(root.player-x + root.direction-x * 4.0 * delta, 0.0, 8.0);
-            root.player-y = Math.clamp(root.player-y + root.direction-y * 4.0 * delta, 0.0, 6.0);
-            if Math.abs(root.player-x - root.target-x) < 0.28 && Math.abs(root.player-y - root.target-y) < 0.28 {
-                root.beacons += 1;
+            let braking = keys.action-press-count("brake");
+            if root.brake-presses != braking {
+                root.brake-presses = braking;
                 root.steer(0, 0);
-                if root.beacons == 3 { simulation.stop(); }
             }
+            let dx = root.move-x;
+            let dy = root.move-y;
+            if dx != 0 { root.facing-vertical = false; root.facing-left = dx < 0; }
+            if dy != 0 { root.facing-vertical = true; root.facing-up = dy < 0; }
+            let next-x = Math.clamp(root.player-x + dx * 4.0 * delta, 0.0, 8.0);
+            let next-y = Math.clamp(root.player-y + dy * 4.0 * delta, 0.0, 6.0);
+            let next = Tiles2D.move-box(root.level, root.level-columns, 1px, 1px,
+                Point2D.new((root.player-x + 0.5) * 1px, (root.player-y + 0.5) * 1px),
+                Vector2D.new(0.3px, 0.3px),
+                Vector2D.new((next-x - root.player-x) * 1px, (next-y - root.player-y) * 1px), [1]);
+            root.player-x = next.x / 1px - 0.5;
+            root.player-y = next.y / 1px - 0.5;
+            if root.drone-moving { root.advance-drone(delta); }
+        }
+    }
+
+    walls := Repeater3D {
+        for tile[index] in root.level: WallCell {
+            solid <- tile == 1;
+            center <- Point3D.new(index % root.level-columns - 4, 0.325,
+                index / root.level-columns - 3);
         }
     }
 
     keys := FocusScope {
         width: 800px; height: 460px;
         initial-focus <- begin;
-        capture-key-pressed(event) => {
-            if event.key == "ArrowUp" { root.steer(0, -1); }
-            if event.key == "ArrowDown" { root.steer(0, 1); }
-            if event.key == "ArrowLeft" { root.steer(-1, 0); }
-            if event.key == "ArrowRight" { root.steer(1, 0); }
-            if event.key == "Escape" { root.steer(0, 0); }
-            event.key == "ArrowUp" || event.key == "ArrowDown" || event.key == "ArrowLeft" ||
-                event.key == "ArrowRight" || event.key == "Escape" ? accept : reject
-        }
+        game-enabled <- root.playing;
+        game-actions: [
+            GameKey { action: "north", key: "ArrowUp" }, GameKey { action: "north", key: "w" },
+            GameKey { action: "south", key: "ArrowDown" }, GameKey { action: "south", key: "s" },
+            GameKey { action: "west", key: "ArrowLeft" }, GameKey { action: "west", key: "a" },
+            GameKey { action: "east", key: "ArrowRight" }, GameKey { action: "east", key: "d" },
+            GameKey { action: "brake", key: "Escape" },
+        ];
 
         Text { x: 24px; y: 18px; width: 600px; height: 32px; text: "Beacon Relay"; color: #f2f7ff; font-size: 24px; }
         status := Text {
@@ -86,32 +174,86 @@ export component BeaconRelay inherits Window {
         board := Rectangle {
             x: 24px; y: 92px; width: 364px; height: 258px;
             background: #131f32; border-color: #34465d; border-width: 1px; border-radius: 12px;
-            Rectangle { x: 38px; y: 88px; width: 288px; height: 1px; background: #24354b; }
-            Rectangle { x: 38px; y: 199px; width: 288px; height: 1px; background: #24354b; }
-            Rectangle { x: 146px; y: 14px; width: 1px; height: 222px; background: #24354b; }
-            Rectangle { x: 254px; y: 14px; width: 1px; height: 222px; background: #24354b; }
-            beacon := Rectangle {
-                visible <- root.beacons < 3;
-                x <- 30px + 36px * root.target-x; y <- 6px + 37px * root.target-y;
-                width: 16px; height: 16px; border-radius: 8px; background: #ffc36b;
+            world-view := Camera2D {
+                width: 364px; height: 258px;
+                center <- root.follow-camera
+                    ? Point2D.new(38px + 36px * root.player-x, 20px + 36px * root.player-y)
+                    : Point2D.new(182px, 129px);
+                zoom <- root.follow-camera ? 1.6 : 1.0;
+                limit-min: Point2D.new(0px, 0px);
+                limit-max: Point2D.new(364px, 258px);
+                terrain := TileMap2D {
+                    x: 20px; y: 2px;
+                    tile-width: 36px; tile-height: 36px;
+                    source: @image-url("terrain-atlas.png");
+                    frame-columns: 2;
+                    map-columns <- root.level-columns;
+                    tiles <- root.level;
+                }
+                for cell[index] in root.drone-route: Rectangle {
+                    visible <- index >= root.drone-step;
+                    x <- 35px + 36px * (cell % root.level-columns);
+                    y <- 17px + 36px * (cell / root.level-columns);
+                    width: 6px; height: 6px; border-radius: 3px; background: #a795ea;
+                }
+                drone := Rectangle {
+                    x <- 30px + 36px * root.drone-x; y <- 12px + 36px * root.drone-y;
+                    width: 16px; height: 16px; border-radius: 7px;
+                    background: #aa91f0; border-width: 2px; border-color: #e1d4ff;
+                }
+                beacon := Rectangle {
+                    visible <- root.beacons < 3;
+                    x <- 30px + 36px * root.target-x; y <- 12px + 36px * root.target-y;
+                    width: 16px; height: 16px; border-radius: 8px; background: #ffc36b;
+                }
+                pickup := Area2D {
+                    visible <- root.beacons < 3;
+                    x <- 32.96px + 36px * root.target-x; y <- 14.96px + 36px * root.target-y;
+                    width: 10.08px; height: 10.08px;
+                    area-tag: "beacon";
+                    collision-layer: 2; collision-mask: 1;
+                    area-entered(other, handle) => {
+                        if other == "rover" && handle > 0 && root.playing {
+                            root.beacons += 1;
+                            root.steer(0, 0);
+                            if root.beacons == 3 { simulation.stop(); }
+                        }
+                    }
+                }
+                rover-area := Area2D {
+                    x <- 32.96px + 36px * root.player-x; y <- 14.96px + 36px * root.player-y;
+                    width: 10.08px; height: 10.08px;
+                    area-tag: "rover"; monitoring: false;
+                }
+                rover := Sprite2D {
+                    x <- 27px + 36px * root.player-x; y <- 9px + 36px * root.player-y;
+                    width: 22px; height: 22px;
+                    source: @image-url("rover-atlas.png");
+                    frame-columns: 2; frame-rows: 2;
+                    frame-index <- (root.facing-vertical ? 2 : 0)
+                        + (root.move-x != 0 || root.move-y != 0 ? root.tick / 6 % 2 : 0);
+                    flip-x <- !root.facing-vertical && root.facing-left;
+                    flip-y <- root.facing-vertical && root.facing-up;
+                }
             }
-            rover := Sprite2D {
-                x <- 27px + 36px * root.player-x; y <- 3px + 37px * root.player-y;
-                width: 22px; height: 22px;
-                source: @image-url("rover-atlas.png");
-                frame-columns: 2; frame-rows: 2;
-                frame-index <- (root.facing-vertical ? 2 : 0)
-                    + (root.direction-x != 0 || root.direction-y != 0 ? root.tick / 6 % 2 : 0);
-                flip-x <- !root.facing-vertical && root.facing-left;
-                flip-y <- root.facing-vertical && root.facing-up;
+            board-input := TouchArea {
+                width: 364px; height: 258px;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside && event.modifiers.shift {
+                        let p = world-view.map-to-world(Point2D.new(event.x, event.y), Point2D.new(-1px, -1px));
+                        root.send-drone(Tiles2D.cell-index(root.level, root.level-columns, 36px, 36px,
+                            Point2D.new(p.x - 20px, p.y - 2px)));
+                    }
+                }
+                clicked => { keys.focus(); }
             }
-            board-input := TouchArea { width: 364px; height: 258px; clicked => { keys.focus(); } }
         }
         stage := SceneView3D {
             x: 412px; y: 92px; width: 364px; height: 258px;
             camera-yaw: -20; camera-pitch: 58; camera-distance: 11.5;
             scene-background: #152239; ambient-intensity: 0.72;
             Model3D { mesh: "primitive:box"; scale: Vector3D.new(9, 0.2, 7); color: #39516c; }
+            terrain-walls := Node3D { scene-model <- walls.scene-model; }
             Model3D {
                 mesh: "primitive:sphere"; color: #ffc36b; scale: Vector3D.new(0.54, 0.54, 0.54);
                 visible <- root.beacons < 3;
@@ -120,6 +262,10 @@ export component BeaconRelay inherits Window {
             rover-solid := Model3D {
                 mesh: "primitive:box"; color: #57e1c6; scale: Vector3D.new(0.55, 0.45, 0.65);
                 position <- Point3D.new(root.player-x - 4, 0.34, root.player-y - 3);
+            }
+            drone-solid := Model3D {
+                mesh: "primitive:sphere"; color: #aa91f0; scale: Vector3D.new(0.42, 0.42, 0.42);
+                position <- Point3D.new(root.drone-x - 4, 0.48, root.drone-y - 3);
             }
         }
         west := DirectionButton { x: 24px; y: 369px; width: 80px; height: 35px; caption: "West"; dx: -1; steer(x, y) => { root.steer(x, y); } }
@@ -136,9 +282,23 @@ export component BeaconRelay inherits Window {
         }
         restart := Button { x: 535px; y: 369px; width: 111px; height: 35px; text: "Restart"; clicked => { root.reset(); } }
         brake := Button { x: 655px; y: 369px; width: 121px; height: 35px; text: "Brake"; clicked => { root.steer(0, 0); } }
+        follow := Button {
+            x: 612px; y: 412px; width: 164px; height: 35px;
+            text <- root.follow-camera ? "Show full map" : "Follow rover";
+            clicked => { root.follow-camera = !root.follow-camera; }
+        }
+        send := Button {
+            x: 442px; y: 412px; width: 154px; height: 35px;
+            text <- root.drone-moving ? "Redirect drone" : "Send drone";
+            enabled <- root.playing;
+            clicked => {
+                root.send-drone(Tiles2D.cell-index(root.level, root.level-columns, 1px, 1px,
+                    Point2D.new((root.target-x + 0.5) * 1px, (root.target-y + 0.5) * 1px)));
+            }
+        }
         Text {
-            x: 24px; y: 419px; width: 750px; height: 22px; color: #8fa8bf;
-            text <- root.beacons == 3 ? "Relay restored. Restart to play again." : "Click the board, then steer with the arrow keys. Esc brakes.";
+            x: 24px; y: 419px; width: 405px; height: 22px; color: #8fa8bf;
+            text <- root.beacons == 3 ? "Relay restored. Restart to play again." : "WASD drives the rover. Shift+click sends the drone.";
         }
     }
 }

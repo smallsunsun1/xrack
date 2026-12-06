@@ -182,6 +182,9 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                             | "canvas-image-requests"
                     )
                     && matches!(actual, Type::RecordList(_))
+                || kind == ItemKind::FocusScope
+                    && name == "game-actions"
+                    && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::CustomRender
                     && name == "shader-uniforms"
                     && matches!(actual, Type::Record(_))

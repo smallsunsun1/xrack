@@ -1,0 +1,56 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+xr_ui_library(
+    name = "switchyard_ui",
+    src = "switchyard.xr",
+    sources = ["//crates/xrack:ui/game3d.xr"],
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":switchyard_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "navigation_query_ui",
+    src = "navigation-query.xr",
+)
+
+rust_test(
+    name = "navigation_test",
+    srcs = ["navigation_test.rs"],
+    compile_data = ["navigation-query.xr", "switchyard.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    deps = [
+        ":navigation_query_ui",
+        ":switchyard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "navigation_render_test",
+    srcs = ["navigation_render_test.rs"],
+    compile_data = ["switchyard.xr"],
+    data = ["//crates/xrack:ui/game3d.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":switchyard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:png",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

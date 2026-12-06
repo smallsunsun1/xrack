@@ -2,6 +2,7 @@ pub(crate) mod image_colorize;
 pub(crate) mod image_coverage;
 pub(crate) mod nine_slice;
 pub(crate) mod scroll_images;
+mod tile_map;
 pub(crate) use crate::image_colorize::Colorize;
 use crate::{
     CanvasTransform,

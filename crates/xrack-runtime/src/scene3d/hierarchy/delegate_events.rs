@@ -35,7 +35,9 @@ impl fmt::Debug for SceneDelegateCommit {
 }
 
 impl SceneDelegateCommit {
-    pub(crate) fn delivery(apply: impl Fn() -> bool + 'static) -> Self {
+    /// Schedule delivery from a prepared scene, returning true for each delivered event.
+    #[doc(hidden)]
+    pub fn delivery(apply: impl Fn() -> bool + 'static) -> Self {
         Self(Rc::new(apply))
     }
 

@@ -1,0 +1,348 @@
+export component TileCharacter2D inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <[int]> blocking: [1];
+    in property <length> body-width: 20px;
+    in property <length> body-height: 26px;
+    in property <length> speed: 160px;
+    in property <length> gravity: 900px;
+    in property <length> jump-speed: 340px;
+    in property <length> max-fall-speed: 960px;
+    in-out property <point2d> position;
+    in-out property <vector2d> velocity;
+
+    private property <vector2d> half-size <- Vector2D.new(root.body-width / 2.0, root.body-height / 2.0);
+    out property <int> floor-cell <- root.contact(root.position, Vector2D.new(0px, 1px));
+    out property <bool> on-floor <- root.floor-cell >= 0;
+    out property <bool> hit-wall: false;
+    out property <bool> hit-ceiling: false;
+
+    width <- root.body-width;
+    height <- root.body-height;
+    x <- root.position.x - root.half-size.x;
+    y <- root.position.y - root.half-size.y;
+
+    pure function contact(at: point2d, face: vector2d) -> int {
+        Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            at, root.half-size, face, root.blocking)
+    }
+
+    callback landed(cell: int);
+    callback teleport(destination: point2d);
+    teleport(destination) => {
+        root.position = destination;
+        root.velocity = Vector2D.new(0px, 0px);
+        root.hit-wall = false;
+        root.hit-ceiling = false;
+    }
+
+    callback step(seconds: float, horizontal: float, jump: bool);
+    step(seconds, horizontal, jump) => {
+        if seconds > 0.0 && Math.is-finite(seconds) && Math.is-finite(horizontal) {
+            let grounded = root.on-floor;
+            let vx = Math.clamp(horizontal, -1.0, 1.0) * Math.max(0px, root.speed);
+            let vy = jump && grounded && root.jump-speed > 0px
+                ? -root.jump-speed
+                : Math.min(root.velocity.y + Math.max(0px, root.gravity) * seconds,
+                    Math.max(0px, root.max-fall-speed));
+            let from = root.position;
+            let motion = Vector2D.new(vx * seconds, vy * seconds);
+            let next = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+                from, root.half-size, motion, root.blocking);
+            let wall = vx != 0px && (Math.abs((next.x - from.x) - motion.x) > 0.000001px
+                || root.contact(next, Vector2D.new(vx > 0px ? 1px : -1px, 0px)) >= 0);
+            let ceiling = vy < 0px && (Math.abs((next.y - from.y) - motion.y) > 0.000001px
+                || root.contact(next, Vector2D.new(0px, -1px)) >= 0);
+            root.position = next;
+            root.hit-wall = wall;
+            root.hit-ceiling = ceiling;
+            root.velocity = Vector2D.new(wall ? 0px : vx, ceiling || (vy > 0px && root.on-floor) ? 0px : vy);
+            if !grounded && vy > 0px && root.on-floor { root.landed(root.floor-cell); }
+        }
+    }
+
+    @children
+}
+
+export struct SpriteClip2D { name: string, frames: [int], fps: float, looping: bool }
+
+struct SpritePlayback2D { name: string, cursor: float, ended: bool }
+
+export component AnimatedSprite2D inherits Sprite2D {
+    in property <image> atlas;
+    in property <int> columns: 1;
+    in property <int> rows: 1;
+    in property <int> spacing-x: 0;
+    in property <int> spacing-y: 0;
+    in property <int> clip-x: 0;
+    in property <int> clip-y: 0;
+    in property <int> clip-width: 0;
+    in property <int> clip-height: 0;
+    in property <bool> mirror-x: false;
+    in property <bool> mirror-y: false;
+    in property <ImageRendering> sampling: pixelated;
+    in property <[SpriteClip2D]> clips;
+    in property <bool> auto-clock: true;
+    in property <float> rate: 1;
+    in-out property <string> animation: "";
+
+    private property <SpriteClip2D> missing;
+    private property <SpriteClip2D> selected <- root.clip-named(root.animation);
+    private property <int> count <- Model.count(root.selected.frames);
+    private property <float> speed <- Math.is-finite(root.rate) ? root.rate : 0;
+    private property <bool> running: true;
+    private property <SpritePlayback2D> playback;
+    private property <bool> same-clip <- root.playback.name == root.active-clip;
+    private property <float> cursor <- root.active-clip == "" ? 0.0 : root.same-clip
+        ? Math.clamp(root.playback.cursor, 0.0, root.count) : root.start-cursor(root.count);
+
+    out property <string> active-clip <- root.duration > 0 ? root.selected.name : "";
+    out property <float> duration <- root.duration-of(root.selected);
+    out property <float> time <- root.duration > 0 ? root.cursor / root.selected.fps : 0;
+    out property <int> frame <- root.active-clip != "" ? Math.min(root.count - 1, Math.floor(root.cursor)) : -1;
+    out property <float> frame-progress <- root.frame >= 0 ? root.cursor - root.frame : 0;
+    out property <int> atlas-frame <- Model.at(root.selected.frames, root.frame, -1);
+    out property <bool> playing <- root.running && root.active-clip != "" && !(root.same-clip && root.playback.ended);
+
+    source <- root.atlas;
+    source-clip-x <- root.clip-x;
+    source-clip-y <- root.clip-y;
+    source-clip-width <- root.clip-width > 0 ? root.clip-width : 9223372036854775807;
+    source-clip-height <- root.clip-height > 0 ? root.clip-height : 9223372036854775807;
+    frame-columns <- root.columns;
+    frame-rows <- root.rows;
+    frame-spacing-x <- root.spacing-x;
+    frame-spacing-y <- root.spacing-y;
+    frame-index <- root.atlas-frame;
+    flip-x <- root.mirror-x;
+    flip-y <- root.mirror-y;
+    image-rendering <- root.sampling;
+    visible <- root.frame >= 0;
+    opacity <- root.atlas-frame >= 0 ? 1.0 : 0.0;
+
+    pure function clip-named(name: string) -> SpriteClip2D {
+        Model.at(root.clips, name == "" ? 0 : Model.index-of(root.clips, "name", name), root.missing)
+    }
+
+    pure function duration-of(clip: SpriteClip2D) -> float {
+        let duration = clip.fps > 0 && Math.is-finite(clip.fps) ? Model.count(clip.frames) / clip.fps : 0;
+        clip.name != "" && Math.is-finite(duration) ? duration : 0
+    }
+
+    pure function start-cursor(frames: int) -> float { root.speed < 0 ? frames : 0.0 }
+
+    callback finished(clip: string);
+    callback looped(clip: string);
+
+    callback play(name: string) -> bool => {
+        let clip = root.clip-named(name == "" ? root.animation : name);
+        let valid = root.duration-of(clip) > 0;
+        if valid {
+            if clip.name != root.active-clip || (root.same-clip && root.playback.ended) {
+                root.playback = SpritePlayback2D {
+                    name: clip.name, cursor: root.start-cursor(Model.count(clip.frames)), ended: false
+                };
+            }
+            root.animation = clip.name;
+            root.running = true;
+        }
+        valid
+    }
+
+    callback pause() => { root.running = false; }
+    callback resume() => { root.running = true; }
+    callback stop() => {
+        root.running = false;
+        root.playback = SpritePlayback2D { name: root.active-clip, cursor: root.start-cursor(root.count), ended: false };
+    }
+
+    callback seek(seconds: float) => {
+        if root.active-clip != "" && Math.is-finite(seconds) {
+            let cursor = seconds >= root.duration ? root.count : Math.max(0.0, seconds) * root.selected.fps;
+            root.playback = SpritePlayback2D { name: root.active-clip, cursor: cursor, ended: false };
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if root.playing && seconds > 0 && Math.is-finite(seconds) && root.speed != 0 {
+            let delta = seconds * root.speed * root.selected.fps;
+            if Math.is-finite(delta) && delta != 0 {
+                let clip = root.active-clip;
+                let looping = root.selected.looping;
+                let crossed = delta > 0 ? delta >= root.count - root.cursor : -delta >= root.cursor;
+                let next = looping ? Math.mod(root.cursor + Math.mod(delta, root.count), root.count)
+                    : Math.clamp(root.cursor + delta, 0.0, root.count);
+                let cursor = looping && crossed && delta < 0 && next == 0.0 ? root.count : next;
+                root.playback = SpritePlayback2D { name: clip, cursor: cursor, ended: !looping && crossed };
+                if crossed {
+                    if looping { root.looped(clip); }
+                    else { root.finished(clip); }
+                }
+            }
+        }
+    }
+
+    clock := FrameAnimation {
+        running <- root.auto-clock && root.playing && root.speed != 0;
+        triggered(delta, elapsed, tick) => { root.advance(delta); }
+    }
+}
+
+export struct ParticleStyle2D {
+    amount: int, lifetime: float, lifetime-variation: float,
+    direction: float, spread: float, speed-min: length, speed-max: length,
+    acceleration: vector2d, start-size: length, end-size: length, tint: color,
+}
+
+struct ParticleBirth2D {
+    born: float, lifetime: float, position: point2d, velocity: vector2d,
+    acceleration: vector2d, start-size: length, end-size: length, tint: color,
+}
+
+export component ParticleEmitter2D inherits Rectangle {
+    in property <bool> auto-clock: true;
+    in property <int> seed: 1;
+    in property <int> capacity: 128;
+    in property <bool> emitting: false;
+    in property <float> rate: 0;
+    in property <point2d> origin;
+    in property <ParticleStyle2D> continuous-style;
+
+    private property <[ParticleBirth2D]> particles;
+    private property <ParticleBirth2D> missing;
+    private property <float> time: 0;
+    private property <float> remainder: 0;
+    private property <int> sequence: 0;
+    private property <int> limit <- Math.clamp(root.capacity, 0, 512);
+    private property <float> emission-rate <- root.emitting && root.limit > 0
+        && root.valid-effect(root.origin, root.continuous-style) && Math.is-finite(root.rate)
+        ? Math.clamp(root.rate, 0, 4096) : 0;
+    out property <int> particle-count <- Model.count(root.particles);
+    out property <bool> active <- root.particle-count > 0 || root.emission-rate > 0;
+
+    pure function valid-effect(at: point2d, style: ParticleStyle2D) -> bool {
+        style.lifetime > 0 && Math.is-finite(style.lifetime) && Math.is-finite(style.lifetime-variation)
+            && Math.is-finite(style.direction) && Math.is-finite(style.spread)
+            && Math.is-finite(style.speed-min / 1px) && Math.is-finite(style.speed-max / 1px)
+            && Math.is-finite(style.acceleration.x / 1px) && Math.is-finite(style.acceleration.y / 1px)
+            && Math.is-finite(style.start-size / 1px) && Math.is-finite(style.end-size / 1px)
+            && Math.is-finite(at.x / 1px) && Math.is-finite(at.y / 1px)
+    }
+
+    pure function sample(index: int, channel: int) -> float {
+        let modulus = 2147483647;
+        let seed = (root.seed % modulus + modulus) % modulus;
+        let key = ((seed + index * 104729 + channel * 8191) % (modulus - 1)) + 1;
+        let mixed = (key * key) % modulus;
+        let salted = (mixed + channel * 48271 + 69621) % modulus;
+        let squared = (salted * salted) % modulus;
+        ((squared * 48271) % modulus) / 2147483647.0
+    }
+
+    pure function birth(at: point2d, style: ParticleStyle2D, born: float, index: int) -> ParticleBirth2D {
+        let angle = Math.to-radians(Math.mod(style.direction, 360.0)
+            + (root.sample(index, 1) - 0.5) * Math.clamp(style.spread, 0, 360));
+        let min-speed = Math.max(0px, style.speed-min);
+        let max-speed = Math.max(min-speed, style.speed-max);
+        let velocity = min-speed + (max-speed - min-speed) * root.sample(index, 2);
+        let lifetime = style.lifetime * (1 - Math.clamp(style.lifetime-variation, 0, 0.95) * root.sample(index, 3));
+        ParticleBirth2D {
+            born: born, lifetime: lifetime, position: at,
+            velocity: Vector2D.new(velocity * Math.cos(angle), velocity * Math.sin(angle)),
+            acceleration: style.acceleration, start-size: Math.max(0px, style.start-size),
+            end-size: Math.max(0px, style.end-size), tint: style.tint,
+        }
+    }
+
+    callback emit-window(at: point2d, style: ParticleStyle2D, count: int, rate: float, tail: float) => {
+        if count > 0 && root.limit > 0 && root.valid-effect(at, style)
+            && rate >= 0 && Math.is-finite(rate) && tail >= 0 && tail < 1 {
+            let modulus = 2147483647;
+            let retained = Math.min(count, root.limit);
+            let excess = Math.max(0, root.particle-count - root.limit);
+            for offset in excess { Model.remove(root.particles, 0); }
+            for index in retained {
+                let order = count - retained + index;
+                let serial = (root.sequence + order % modulus) % modulus;
+                let age = rate > 0 ? (retained - 1 - index + tail) / rate : 0.0;
+                let particle = root.birth(at, style, root.time - age, serial);
+                if age < particle.lifetime {
+                    if root.particle-count >= root.limit { Model.remove(root.particles, 0); }
+                    Model.append(root.particles, particle);
+                }
+            }
+            root.sequence = (root.sequence + count % modulus) % modulus;
+        }
+    }
+
+    callback burst(at: point2d, style: ParticleStyle2D) => {
+        root.emit-window(at, style, style.amount, 0.0, 0.0);
+    }
+
+    callback drained();
+
+    callback advance(seconds: float) => {
+        let next-time = root.time + seconds;
+        if seconds > 0 && Math.is-finite(next-time) && root.active {
+            let before = root.particle-count;
+            root.time = next-time;
+            for offset in before {
+                let index = before - 1 - offset;
+                let particle = Model.at(root.particles, index, root.missing);
+                if root.time - particle.born >= particle.lifetime { Model.remove(root.particles, index); }
+            }
+            let excess = Math.max(0, root.particle-count - root.limit);
+            for offset in excess { Model.remove(root.particles, 0); }
+            let rate = root.emission-rate;
+            let total = root.remainder + rate * seconds;
+            if rate > 0 && Math.is-finite(total) {
+                let count = Math.floor(total);
+                root.remainder = Math.mod(total, 1.0);
+                if count > 0 { root.emit-window(root.origin, root.continuous-style, count, rate, root.remainder); }
+            }
+            if before > 0 && !root.active { root.drained(); }
+        }
+    }
+
+    callback reset() => {
+        root.time = 0;
+        root.remainder = 0;
+        root.sequence = 0;
+        Model.clear(root.particles);
+    }
+
+    clock := FrameAnimation {
+        running <- root.auto-clock && root.active;
+        triggered(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    pure function age(particle: ParticleBirth2D) -> float {
+        Math.clamp(root.time - particle.born, 0, particle.lifetime)
+    }
+
+    pure function progress(particle: ParticleBirth2D) -> float {
+        root.age(particle) / particle.lifetime
+    }
+
+    pure function size(particle: ParticleBirth2D) -> length {
+        let fraction = root.progress(particle);
+        particle.start-size * (1 - fraction) + particle.end-size * fraction
+    }
+
+    pure function axis(origin: length, velocity: length, acceleration: length, particle: ParticleBirth2D) -> length {
+        let seconds = root.age(particle);
+        origin + (velocity + acceleration * (0.5 * seconds)) * seconds - root.size(particle) * 0.5
+    }
+
+    for particle in root.particles: Rectangle {
+        x <- root.axis(particle.position.x, particle.velocity.x, particle.acceleration.x, particle);
+        y <- root.axis(particle.position.y, particle.velocity.y, particle.acceleration.y, particle);
+        width <- root.size(particle);
+        height <- root.size(particle);
+        border-radius <- root.size(particle) * 0.5;
+        background <- particle.tint;
+        opacity <- 1 - root.progress(particle);
+    }
+}

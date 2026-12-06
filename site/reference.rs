@@ -7,9 +7,10 @@ use xrack_ir::semantic::{
 };
 use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
-    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, camera_viewport_methods, media_methods,
-    navigation_move_methods, scene_view_methods, scroll_bar_methods, spatial_pose_methods,
-    text_editor_methods, timer_methods,
+    ItemKind, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, camera_2d_methods,
+    camera_viewport_methods, game_action_methods, media_methods, navigation_move_methods,
+    scene_view_methods, scroll_bar_methods, spatial_pose_methods, text_editor_methods,
+    timer_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
@@ -106,6 +107,8 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                         "含列向量的记录".into()
                     } else if property == "physics-material" {
                         "物理材质记录".into()
+                    } else if property == "game-actions" {
+                        "包含 action 和 key 字符串字段的记录列表".into()
                     } else if ty == Type::StringList {
                         "[string]".into()
                     } else {
@@ -139,6 +142,8 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             for event in callbacks {
                 let args = if kind == "Repeater3D" {
                     "index: int, item: 委托组件句柄".into()
+                } else if kind == "Area2D" {
+                    "other: string, handle: int".into()
                 } else if kind == "GameClock" && *event == "step" {
                     "delta: float, elapsed: float, tick: int".into()
                 } else {
@@ -177,6 +182,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .chain(scroll_bar_methods(kind))
             .chain(text_editor_methods(kind))
             .chain(timer_methods(kind))
+            .chain(game_action_methods(kind))
             .chain(viewport_methods)
             .chain(navigation_move_methods(kind))
             .chain(scene_view_methods(kind))
@@ -184,6 +190,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 ItemKind::from_name(kind)
                     .is_some_and(xrack_syntax::builtins::scene_node_pose_owner),
             ))
+            .chain(camera_2d_methods(kind == "Camera2D"))
             .chain(camera_viewport_methods(kind == "Camera3D"))
             .chain(xrack_syntax::builtins::dynamic_component_methods(kind))
             .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))

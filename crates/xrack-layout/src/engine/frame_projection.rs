@@ -1,5 +1,6 @@
 use crate::{
-    ClipChain, LayoutNode, Rect, RoundedClip, Transform2D, TransformPlacement, TransformSpace,
+    ClipChain, LayoutNode, LayoutSpace, Rect, RoundedClip, Transform2D, TransformPlacement,
+    TransformSpace,
 };
 use std::rc::Rc;
 use xrack_runtime::ItemKind;
@@ -9,10 +10,12 @@ pub(crate) fn apply(
     node: &Node,
     bounds: Rect,
     clip: Rect,
+    camera_projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
     space: &mut Option<Rc<TransformSpace>>,
     shapes: &mut Option<Rc<ClipChain>>,
 ) -> (Rect, Option<Box<TransformPlacement>>) {
-    let local = Transform2D::for_node(node, bounds);
+    let authored = Transform2D::for_node(node, bounds);
+    let local = camera_projection.map_or(authored, |projection| authored.then(projection));
     if local.is_identity() {
         return (clip, None);
     }
@@ -157,6 +160,7 @@ fn collect_rectangle_changes(
 fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&Node>) -> bool {
     // Moving a sibling can resize or move an anchored item.
     crate::item::item(node.kind).reuses_placement()
+        && node.kind != ItemKind::Camera2D
         && !node.application_window
         && !super::anchors::has_anchors(node)
         && layout.visible
@@ -182,7 +186,14 @@ fn project(
     mut space: Option<Rc<TransformSpace>>,
     mut shapes: Option<Rc<ClipChain>>,
 ) -> Option<()> {
-    let (clip, transform) = apply(node, layout.bounds, parent_clip, &mut space, &mut shapes);
+    let (clip, transform) = apply(
+        node,
+        layout.bounds,
+        parent_clip,
+        None,
+        &mut space,
+        &mut shapes,
+    );
     // A singular ancestor can collapse the bounds of its children during
     // layout. Rebuild on that transition, including when it becomes visible.
     if space

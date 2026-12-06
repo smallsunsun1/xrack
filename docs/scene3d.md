@@ -101,6 +101,7 @@ export component BoxDemo inherits Window {
 | 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
 | 用具名、自动和自定义镜头对准目标，或在预览场景树用 **View through camera** 检查镜头 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
 | 用视角立方体平滑切换朝向，在正交和透视镜头下构图与光标定点缩放 | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
+| 第三人称相机避障、相机相对移动和物理感应终点 | [Relay Outpost](../examples/relay-outpost/outpost.xr) | `bazel run //examples/relay-outpost:play` |
 | 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
 | 读取和保存节点世界位姿并转换局部坐标 | [node_world_pose.xr](../examples/puzzle3d/node_world_pose.xr) | VS Code 预览 |
 | 两个装载实例独立散开、聚合和转移模型三角面 | [spatial_model_blend.xr](../examples/puzzle3d/spatial_model_blend.xr) | `play_model_blend -- --spatial` |
@@ -124,6 +125,8 @@ export component BoxDemo inherits Window {
 | 独立裁切精灵、拖尾和模型粒子 | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
 | 控制 glTF 动画片段的播放、定位、倒放和淡入淡出 | [animation_player.xr](../examples/puzzle3d/animation_player.xr) | `play_animation_player` |
 | 沿直线或样条路径移动和转向，支持闭合循环及调试辅助线 | [path_followers.xr](../examples/puzzle3d/path_followers.xr) | `play_path_followers` |
+| 在多层路点图上行进、关闸改道和等待通行 | [Switchyard](../examples/switchyard/switchyard.xr) | `bazel run //examples/switchyard:play` |
+| 用物理角色跟随路点、被实体箱子挡住，并根据门的实际位置改道 | [Depot Patrol](../examples/depot-patrol/patrol.xr) | `bazel run //examples/depot-patrol:play` |
 | 沿 3D 路径扫掠带状和管状网格并拾取表面 | [path_sweep.xr](../examples/puzzle3d/path_sweep.xr) | `play_path_sweep` |
 | 用反射相机和镜面裁剪呈现平面反射 | [planar_reflections.xr](../examples/puzzle3d/planar_reflections.xr) | `play_planar_reflections` |
 | 将有透明区域的贴图投到平面与斜面并验证具名捕获 | [decals.xr](../examples/puzzle3d/decals.xr) | `play_decals` |
