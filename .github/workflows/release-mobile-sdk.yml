@@ -15,8 +15,8 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
-    # Cold native SDK builds compile LLVM/MLIR for a host tool and the mobile target.
-    timeout-minutes: 240
+    # The Android cold build also compiles Clang and LLVM host tools.
+    timeout-minutes: ${{ matrix.platform == 'android' && 360 || 240 }}
     strategy:
       fail-fast: false
       matrix:
