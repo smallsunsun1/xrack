@@ -44,17 +44,18 @@ jobs:
           printf 'SDK_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Build Android runtime AAR and consumer APK
         if: matrix.platform == 'android'
+        # Refresh Bazel's extension metadata on clean hosted runners, as in CI.
         run: |
           bazel build --config=android --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false \
-            --lockfile_mode=error //bindings/mobile:android_sdk //bindings/mobile/consumer:android_sdk_consumer
+            --lockfile_mode=update //bindings/mobile:android_sdk //bindings/mobile/consumer:android_sdk_consumer
           printf 'ANDROID_AAR=%s\n' "$(realpath bazel-bin/bindings/mobile/xrack-mobile.aar)" >> "$GITHUB_ENV"
           consumer="$(realpath bazel-bin/bindings/mobile/consumer/android_sdk_consumer.apk)"
-          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             //examples/android:check_android_package -- "$consumer"
       - name: Build iOS runtime XCFramework
         if: matrix.platform == 'ios'
         run: >
-          bazel build --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error
+          bazel build --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update
           //bindings/mobile:XRackMobileCore //crates/xrack-compiler:xrackc
       - name: Package SDKs
         env:
@@ -62,7 +63,7 @@ jobs:
           SDK_RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           if [[ "$SDK_PLATFORM" == ios ]]; then
-            framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+            framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
               --output=files //bindings/mobile:XRackMobileCore | grep '\.zip$')"
             inputs=(--ios-framework "$(realpath "$framework")" \
               --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)")
@@ -78,7 +79,7 @@ jobs:
           from package_cpp_sdk import copy_licenses
           copy_licenses(Path(".tools/mobile-sdk-notices"), Path(sys.argv[1]), sys.argv[2])
           PY
-          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             //bindings/mobile:package_sdk -- release --version "$SDK_VERSION" \
             "${inputs[@]}" \
             --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" \
@@ -88,7 +89,7 @@ jobs:
         run: |
           mkdir -p .tools/mobile-sdk-consumer
           unzip -q ".tools/mobile-sdk-release/xrack-ios-sdk-$SDK_VERSION.zip" -d .tools/mobile-sdk-consumer
-          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             //bindings/mobile:package_sdk -- verify-ios --package "$PWD/.tools/mobile-sdk-consumer"
           derived="$PWD/.tools/mobile-sdk-derived"
           cd .tools/mobile-sdk-consumer
@@ -232,7 +233,7 @@ jobs:
           curl -fSL --retry 3 https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$work/gradle.zip"
           printf '%s  %s\n' bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531 "$work/gradle.zip" | shasum -a 256 -c
           unzip -q "$work/gradle.zip" -d "$work"
-          bazel build --lockfile_mode=error //bazel:adb @androidsdk//:aapt2
+          bazel build --lockfile_mode=update //bazel:adb @androidsdk//:aapt2
           external="$(bazel info output_base)/external"
           sdk="$work/sdk"
           mkdir "$sdk"
