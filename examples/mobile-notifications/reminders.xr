@@ -1,0 +1,67 @@
+export component RemindersDemo inherits Window {
+    title <- "XRack Reminders";
+    width <- 390px;
+    height <- 620px;
+    background <- #f6f4f0;
+    color-scheme <- light;
+    accent-color <- #28634d;
+
+    in property <bool> busy: false;
+    in property <string> status: "Ready";
+    in property <string> opened: "No reminder opened";
+    private property <int> delay-choice: 0;
+    private property <int> delay-seconds <- root.delay-choice == 2 ? 90 : root.delay-choice == 1 ? 30 : 8;
+    callback enable-notifications;
+    callback show-now;
+    callback schedule-reminder(seconds: int);
+    callback cancel-reminder;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 14px;
+        Label {
+            text <- "Local reminders";
+            color <- #143426;
+            font-size <- 28px;
+            font-weight <- 700;
+        }
+        Label {
+            text <- "Schedule a reminder, go to the Home Screen, then tap the notification.";
+            color <- #47564f;
+            wrap <- word-wrap;
+        }
+        status-label := Label { text <- root.status; wrap <- word-wrap; }
+        opened-label := Label { text <- root.opened; wrap <- word-wrap; }
+        enable := Button {
+            text <- "Enable notifications";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.enable-notifications(); }
+        }
+        immediate := Button {
+            text <- "Show now";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.show-now(); }
+        }
+        delay := ComboBox {
+            accessible-name <- "Reminder delay";
+            model <- ["8 seconds", "30 seconds", "90 seconds"];
+            current-index <-> root.delay-choice;
+            min-height <- 44px;
+            enabled <- !root.busy;
+        }
+        schedule := Button {
+            text <- "Schedule reminder";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.schedule-reminder(root.delay-seconds); }
+        }
+        cancel := Button {
+            text <- "Cancel reminder";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.cancel-reminder(); }
+        }
+    }
+}

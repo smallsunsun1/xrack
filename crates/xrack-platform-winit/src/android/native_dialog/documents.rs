@@ -1,11 +1,16 @@
 use super::intent::Intent;
-use crate::android::directory::{close_resource, content_resolver, parse_uri, with_activity};
+use crate::android::directory::{
+    application_cache_dir, close_resource, content_resolver, parse_uri, with_activity,
+};
 use android_activity::AndroidApp;
 use jni::{
     Env, bind_java_type, jni_sig, jni_str,
     objects::{JObject, JObjectArray, JString, JValue},
 };
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::{Path, PathBuf},
+};
 use tempfile::TempDir;
 
 bind_java_type! {
@@ -19,7 +24,7 @@ bind_java_type! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Open { multiple: bool },
-    Directory,
+    Directory { writable: bool },
     Create,
 }
 
@@ -32,14 +37,20 @@ impl Picker {
     ) -> jni::errors::Result<JObject<'local>> {
         const GRANT_READ_URI_PERMISSION: i32 = 0x01;
         const GRANT_WRITE_URI_PERMISSION: i32 = 0x02;
+        const GRANT_PERSISTABLE_URI_PERMISSION: i32 = 0x40;
         let (action, flags) = match self {
             Self::Open { .. } => (
                 "android.intent.action.OPEN_DOCUMENT",
                 GRANT_READ_URI_PERMISSION,
             ),
-            Self::Directory => (
+            Self::Directory { writable } => (
                 "android.intent.action.OPEN_DOCUMENT_TREE",
-                GRANT_READ_URI_PERMISSION,
+                GRANT_READ_URI_PERMISSION
+                    | if writable {
+                        GRANT_WRITE_URI_PERMISSION
+                    } else {
+                        GRANT_PERSISTABLE_URI_PERMISSION
+                    },
             ),
             Self::Create => (
                 "android.intent.action.CREATE_DOCUMENT",
@@ -49,7 +60,7 @@ impl Picker {
         let action = env.new_string(action)?;
         let intent = Intent::new(env, &action)?;
         intent.add_flags(env, flags)?;
-        if self == Self::Directory {
+        if matches!(self, Self::Directory { .. }) {
             return Ok(intent.into());
         }
 
@@ -120,6 +131,11 @@ pub(crate) struct ImportedFiles {
 impl ImportedFiles {
     pub(crate) fn keep(self) {
         let _ = self.directory.keep();
+    }
+
+    pub(super) fn into_photo_selection(self) -> crate::PhotoSelection {
+        let paths = self.paths.into_iter().map(PathBuf::from).collect();
+        crate::PhotoSelection::new(self.directory.into(), paths)
     }
 }
 
@@ -200,25 +216,7 @@ pub(super) fn import_files(
     uris: Vec<String>,
     extensions: &[String],
 ) -> Result<ImportedFiles, String> {
-    let cache = with_activity(app, |env, activity| {
-        let file = env
-            .call_method(
-                activity,
-                jni_str!("getCacheDir"),
-                jni_sig!("()Ljava/io/File;"),
-                &[],
-            )?
-            .l()?;
-        let path = env
-            .call_method(
-                &file,
-                jni_str!("getAbsolutePath"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?;
-        env.cast_local::<JString>(path)?.try_to_string(env)
-    })?;
+    let cache = application_cache_dir(app)?;
     let directory = tempfile::Builder::new()
         .prefix("xrack-file-")
         .tempdir_in(cache)
@@ -298,31 +296,165 @@ pub(super) fn export_file(app: &AndroidApp, source: &str, destination: &str) -> 
     with_activity(app, |env, activity| {
         let uri = parse_uri(env, destination)?;
         let resolver = content_resolver(env, activity)?;
-        let source = java_path(env, source)?;
-        let mode = env.new_string("wt")?;
-        let output = env
-            .call_method(
-                &resolver,
-                jni_str!("openOutputStream"),
-                jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;"),
-                &[JValue::Object(&uri), JValue::Object(mode.as_ref())],
-            )?
-            .l()?;
-        if output.is_null() {
-            return Err(jni::errors::Error::NullPtr(
-                "ContentResolver.openOutputStream",
-            ));
-        }
-        let copy = env.call_static_method(
-            jni_str!("java/nio/file/Files"),
-            jni_str!("copy"),
-            jni_sig!("(Ljava/nio/file/Path;Ljava/io/OutputStream;)J"),
-            &[JValue::Object(&source), JValue::Object(&output)],
-        );
-        let (copy, close) = close_resource(env, &output, copy);
-        copy?;
-        close
+        write_document(env, &resolver, &uri, source)
     })
+}
+
+pub(super) fn export_files(
+    app: &AndroidApp,
+    sources: Vec<PathBuf>,
+    tree: String,
+) -> Result<(), String> {
+    let paths = sources
+        .iter()
+        .map(|path| {
+            let source = super::export_source(path)?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("The export source has no file name.")?;
+            Ok((source, name))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let entries = crate::AndroidDirectory::new(app.clone(), tree.clone()).entries()?;
+    let mut names = entries
+        .iter()
+        .map(|entry| entry.name().to_owned())
+        .collect();
+    let total = paths.len();
+    for (saved, (source, filename)) in paths.into_iter().enumerate() {
+        let name = available_name(&mut names, filename);
+        let extension = Path::new(filename)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .into_iter()
+            .collect::<Vec<_>>();
+        with_activity(app, |env, activity| {
+            let resolver = content_resolver(env, activity)?;
+            let tree = parse_uri(env, &tree)?;
+            let contract = env.find_class(jni_str!("android/provider/DocumentsContract"))?;
+            let types = mime_types(env, &extension)?;
+            let mime = types
+                .first()
+                .map_or("application/octet-stream", String::as_str);
+            let uri = create_document(env, &contract, &resolver, &tree, mime, &name)?;
+            let copy = write_document(env, &resolver, &uri, source);
+            if let Err(error) = env.exception_catch().and(copy) {
+                // Only remove the incomplete document created by this request.
+                let _ = env.call_static_method(
+                    &contract,
+                    jni_str!("deleteDocument"),
+                    jni_sig!("(Landroid/content/ContentResolver;Landroid/net/Uri;)Z"),
+                    &[JValue::Object(&resolver), JValue::Object(&uri)],
+                );
+                let _ = env.exception_catch();
+                return Err(error);
+            }
+            Ok(())
+        })
+        .map_err(|error| {
+            format!("Saved {saved} of {total} files. Cannot export {filename}: {error}")
+        })?;
+    }
+    Ok(())
+}
+
+fn create_document<'local>(
+    env: &mut Env<'local>,
+    contract: &jni::objects::JClass<'_>,
+    resolver: &JObject<'_>,
+    tree: &JObject<'_>,
+    mime: &str,
+    name: &str,
+) -> jni::errors::Result<JObject<'local>> {
+    let id = env
+        .call_static_method(
+            contract,
+            jni_str!("getTreeDocumentId"),
+            jni_sig!("(Landroid/net/Uri;)Ljava/lang/String;"),
+            &[JValue::Object(tree)],
+        )?
+        .l()?;
+    let directory = env
+        .call_static_method(
+            contract,
+            jni_str!("buildDocumentUriUsingTree"),
+            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;"),
+            &[JValue::Object(tree), JValue::Object(&id)],
+        )?
+        .l()?;
+    let mime = env.new_string(mime)?;
+    let name = env.new_string(name)?;
+    let uri = env.call_static_method(
+        contract,
+        jni_str!("createDocument"),
+        jni_sig!("(Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;"),
+        &[
+            JValue::Object(resolver),
+            JValue::Object(&directory),
+            JValue::Object(mime.as_ref()),
+            JValue::Object(name.as_ref()),
+        ],
+    )?.l()?;
+    if uri.is_null() {
+        return Err(jni::errors::Error::NullPtr(
+            "DocumentsContract.createDocument",
+        ));
+    }
+    Ok(uri)
+}
+
+fn available_name(used: &mut HashSet<String>, filename: &str) -> String {
+    let mut name = filename.to_owned();
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(filename);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    let mut suffix = 2;
+    while !used.insert(name.clone()) {
+        name = format!("{stem} ({suffix}){extension}");
+        suffix += 1;
+    }
+    name
+}
+
+fn write_document(
+    env: &mut Env<'_>,
+    resolver: &JObject<'_>,
+    uri: &JObject<'_>,
+    source: &str,
+) -> jni::errors::Result<()> {
+    let source = java_path(env, source)?;
+    let mode = env.new_string("wt")?;
+    let output = env
+        .call_method(
+            resolver,
+            jni_str!("openOutputStream"),
+            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;"),
+            &[JValue::Object(uri), JValue::Object(mode.as_ref())],
+        )?
+        .l()?;
+    if output.is_null() {
+        return Err(jni::errors::Error::NullPtr(
+            "ContentResolver.openOutputStream",
+        ));
+    }
+    let copy = env.call_static_method(
+        jni_str!("java/nio/file/Files"),
+        jni_str!("copy"),
+        jni_sig!("(Ljava/nio/file/Path;Ljava/io/OutputStream;)J"),
+        &[JValue::Object(&source), JValue::Object(&output)],
+    );
+    let (copy, close) = close_resource(env, &output, copy);
+    copy?;
+    close
 }
 
 fn display_name(

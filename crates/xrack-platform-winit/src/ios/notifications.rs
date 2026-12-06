@@ -1,0 +1,278 @@
+use super::native_dialog::ModalQueue;
+use crate::{
+    PermissionStatus, desktop::DesktopEvent, local_notification, native_dialog::until_canceled,
+    permission,
+};
+use block2::{Block, RcBlock};
+use objc2::{
+    ClassType, DeclaredClass, ProtocolType, class, declare_class, extern_protocol, msg_send,
+    msg_send_id,
+    mutability::Immutable,
+    rc::Retained,
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
+};
+use objc2_foundation::{MainThreadMarker, NSArray, NSDictionary, NSError, NSString};
+use std::{ptr::NonNull, sync::Mutex};
+use tokio::sync::oneshot;
+use winit::event_loop::EventLoopProxy;
+
+const IDENTIFIER_PREFIX: &str = "xrack.local/";
+const ROUTE_KEY: &str = "xrack.local.route";
+const AUTHORIZATION_OPTIONS: usize = (1 << 1) | (1 << 2); // sound, alert
+const PRESENTATION_OPTIONS: usize = (1 << 1) | (1 << 3) | (1 << 4); // sound, list, banner
+
+#[link(name = "UserNotifications", kind = "framework")]
+unsafe extern "C" {
+    static UNNotificationDefaultActionIdentifier: &'static NSString;
+}
+
+fn center() -> Retained<AnyObject> {
+    // SAFETY: The process-wide notification center is supplied by UserNotifications.
+    unsafe { msg_send_id![class!(UNUserNotificationCenter), currentNotificationCenter] }
+}
+
+async fn authorization_status(center: &AnyObject) -> Result<PermissionStatus, String> {
+    let (reply, result) = oneshot::channel();
+    let reply = Mutex::new(Some(reply));
+    let completion = RcBlock::new(move |settings: NonNull<AnyObject>| {
+        // SAFETY: UserNotifications keeps the UNNotificationSettings valid during this callback.
+        let status: isize = unsafe { msg_send![settings.as_ref(), authorizationStatus] };
+        let status = match status {
+            0 => Ok(PermissionStatus::Undetermined),
+            1 => Ok(PermissionStatus::Denied),
+            2..=4 => Ok(PermissionStatus::Granted),
+            _ => Err(format!(
+                "Unexpected iOS notification authorization status {status}."
+            )),
+        };
+        if let Ok(mut reply) = reply.lock()
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(status);
+        }
+    });
+    // SAFETY: The center retains the block, which only sends a thread-safe result.
+    unsafe {
+        let _: () = msg_send![center, getNotificationSettingsWithCompletionHandler: &*completion];
+    }
+    result
+        .await
+        .map_err(|_| "iOS did not return notification settings.")?
+}
+
+pub(crate) async fn permission(
+    request: &mut permission::Request,
+    queue: ModalQueue,
+) -> Result<PermissionStatus, String> {
+    let center = center();
+    let status = authorization_status(&center).await?;
+    if request.operation == permission::Operation::Query || status != PermissionStatus::Undetermined
+    {
+        return Ok(status);
+    }
+    let Some(_permit) = until_canceled(request.reply.closed(), queue.lock_owned()).await else {
+        return Err("The permission request was canceled.".into());
+    };
+    let status = authorization_status(&center).await?;
+    if status != PermissionStatus::Undetermined {
+        return Ok(status);
+    }
+
+    let (reply, result) = oneshot::channel();
+    let reply = Mutex::new(Some(reply));
+    let completion = RcBlock::new(move |_: Bool, error: *mut NSError| {
+        // SAFETY: UserNotifications retains the optional error during this callback.
+        let result = unsafe { error.as_ref() }.map_or(Ok(()), |error| {
+            Err(error.localizedDescription().to_string())
+        });
+        if let Ok(mut reply) = reply.lock()
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(result);
+        }
+    });
+    // SAFETY: The options describe alert and sound access. The block can run on a system queue.
+    unsafe {
+        let _: () = msg_send![&*center, requestAuthorizationWithOptions: AUTHORIZATION_OPTIONS, completionHandler: &*completion];
+    }
+    result
+        .await
+        .map_err(|_| "iOS did not complete the notification permission request.")??;
+    authorization_status(&center).await
+}
+
+pub(crate) async fn present(request: local_notification::Request) {
+    if request.reply.is_closed() {
+        return;
+    }
+    let center = center();
+    let result = match request.operation {
+        local_notification::Operation::Schedule(notification) => {
+            schedule(&center, notification).await
+        }
+        local_notification::Operation::Cancel(id) => {
+            let identifier = NSString::from_str(&format!("{IDENTIFIER_PREFIX}{id}"));
+            let identifiers = NSArray::from_vec(vec![identifier]);
+            // SAFETY: Both selectors accept arrays of notification identifiers.
+            unsafe {
+                let _: () = msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*identifiers];
+                let _: () =
+                    msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*identifiers];
+            }
+            Ok(())
+        }
+    };
+    let _ = request.reply.send(result);
+}
+
+async fn schedule(
+    center: &AnyObject,
+    notification: crate::LocalNotification,
+) -> Result<(), String> {
+    let identifier = NSString::from_str(&format!("{IDENTIFIER_PREFIX}{}", notification.id));
+    let title = NSString::from_str(&notification.title);
+    let body = NSString::from_str(&notification.body);
+    let interval = notification.delay.as_secs_f64();
+    let (reply, result) = oneshot::channel();
+    let reply = Mutex::new(Some(reply));
+    let completion = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: UserNotifications retains the optional error during this callback.
+        let result = unsafe { error.as_ref() }.map_or(Ok(()), |error| {
+            Err(error.localizedDescription().to_string())
+        });
+        if let Ok(mut reply) = reply.lock()
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(result);
+        }
+    });
+    // SAFETY: Content, trigger and request are UserNotifications objects, and the center
+    // retains the request and completion for asynchronous scheduling.
+    unsafe {
+        let content: Retained<AnyObject> = msg_send_id![class!(UNMutableNotificationContent), new];
+        let sound: Retained<AnyObject> = msg_send_id![class!(UNNotificationSound), defaultSound];
+        let _: () = msg_send![&*content, setTitle: &*title];
+        let _: () = msg_send![&*content, setBody: &*body];
+        let _: () = msg_send![&*content, setSound: &*sound];
+        if let Some(route) = notification.route.filter(|route| !route.is_empty()) {
+            let key = NSString::from_str(ROUTE_KEY);
+            let user_info = NSDictionary::from_vec(&[&*key], vec![NSString::from_str(&route)]);
+            let _: () = msg_send![&*content, setUserInfo: &*user_info];
+        }
+        let trigger: Option<Retained<AnyObject>> = if interval > 0.0 {
+            msg_send_id![class!(UNTimeIntervalNotificationTrigger), triggerWithTimeInterval: interval, repeats: Bool::NO]
+        } else {
+            None
+        };
+        let request: Retained<AnyObject> = msg_send_id![class!(UNNotificationRequest), requestWithIdentifier: &*identifier, content: &*content, trigger: trigger.as_deref()];
+        let _: () = msg_send![center, addNotificationRequest: &*request, withCompletionHandler: &*completion];
+    }
+    result
+        .await
+        .map_err(|_| "iOS did not complete notification scheduling.")?
+}
+
+extern_protocol!(
+    unsafe trait UNUserNotificationCenterDelegate: NSObjectProtocol {
+        #[method(userNotificationCenter:willPresentNotification:withCompletionHandler:)]
+        unsafe fn will_present(
+            &self,
+            center: &AnyObject,
+            notification: &AnyObject,
+            complete: &Block<dyn Fn(usize)>,
+        );
+
+        #[method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)]
+        unsafe fn did_receive(
+            &self,
+            center: &AnyObject,
+            response: &AnyObject,
+            complete: &Block<dyn Fn()>,
+        );
+    }
+
+    unsafe impl ProtocolType for dyn UNUserNotificationCenterDelegate {}
+);
+
+fn local_request(notification: &AnyObject) -> Option<Retained<AnyObject>> {
+    // SAFETY: UserNotifications supplies UNNotification instances to both delegate methods.
+    unsafe {
+        let request: Retained<AnyObject> = msg_send_id![notification, request];
+        let id: Retained<NSString> = msg_send_id![&*request, identifier];
+        id.to_string()
+            .starts_with(IDENTIFIER_PREFIX)
+            .then_some(request)
+    }
+}
+
+declare_class!(
+    pub(crate) struct NotificationDelegate;
+
+    unsafe impl ClassType for NotificationDelegate {
+        type Super = NSObject;
+        type Mutability = Immutable;
+        const NAME: &'static str = "XRackNotificationDelegate";
+    }
+
+    impl DeclaredClass for NotificationDelegate {
+        type Ivars = EventLoopProxy<DesktopEvent>;
+    }
+
+    unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
+        #[method(userNotificationCenter:willPresentNotification:withCompletionHandler:)]
+        fn will_present(&self, _: &AnyObject, notification: &AnyObject, complete: &Block<dyn Fn(usize)>) {
+            let options = if local_request(notification).is_some() { PRESENTATION_OPTIONS } else { 0 };
+            complete.call((options,));
+        }
+
+        #[method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)]
+        fn did_receive(&self, _: &AnyObject, response: &AnyObject, complete: &Block<dyn Fn()>) {
+            if let Some(route) = response_route(response) {
+                let _ = self.ivars().send_event(DesktopEvent::OpenUrl(route));
+            }
+            complete.call(());
+        }
+    }
+);
+
+fn response_route(response: &AnyObject) -> Option<String> {
+    // SAFETY: This object is the UNNotificationResponse passed to the delegate.
+    unsafe {
+        let action: Retained<NSString> = msg_send_id![response, actionIdentifier];
+        if !action.isEqualToString(UNNotificationDefaultActionIdentifier) {
+            return None;
+        }
+        let notification: Retained<AnyObject> = msg_send_id![response, notification];
+        let request = local_request(&notification)?;
+        let content: Retained<AnyObject> = msg_send_id![&*request, content];
+        let info: Retained<NSDictionary<NSString, AnyObject>> = msg_send_id![&*content, userInfo];
+        let route = info.objectForKey(&NSString::from_str(ROUTE_KEY))?;
+        let is_string: Bool = msg_send![&*route, isKindOfClass: class!(NSString)];
+        is_string
+            .as_bool()
+            .then(|| Retained::<AnyObject>::cast::<NSString>(route).to_string())
+    }
+}
+
+pub(crate) fn install(
+    events: EventLoopProxy<DesktopEvent>,
+) -> Option<Retained<NotificationDelegate>> {
+    let center = center();
+    let mtm = MainThreadMarker::new()?;
+    // SAFETY: The delegate is installed before UIKit launches the app. Keep an existing native
+    // delegate in place when XRack hosts a view inside another application.
+    unsafe {
+        let previous: Option<Retained<AnyObject>> = msg_send_id![&*center, delegate];
+        if previous.is_some() {
+            return None;
+        }
+        let delegate = mtm.alloc::<NotificationDelegate>().set_ivars(events);
+        let delegate: Retained<NotificationDelegate> = msg_send_id![super(delegate), init];
+        let protocol: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =
+            ProtocolObject::from_ref(&*delegate);
+        let _: () = msg_send![&*center, setDelegate: protocol];
+        Some(delegate)
+    }
+}

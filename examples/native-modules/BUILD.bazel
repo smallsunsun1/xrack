@@ -2,6 +2,7 @@ load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_apple//apple:ios.bzl", "ios_application")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_shared_library", "rust_static_library", "rust_test")
+load("//bazel:mobile_app.bzl", "XRACK_IOS_LINKOPTS")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 xr_ui_library(
@@ -78,22 +79,8 @@ rust_static_library(
 
 cc_library(
     name = "webview_ios_start",
-    srcs = ["//examples/ios:start.c"],
-    linkopts = [
-        "-framework UIKit",
-        "-framework WebKit",
-        "-framework UniformTypeIdentifiers",
-        "-framework Foundation",
-        "-framework CoreFoundation",
-        "-framework CoreGraphics",
-        "-framework CoreText",
-        "-framework ImageIO",
-        "-framework Metal",
-        "-framework PhotosUI",
-        "-framework QuartzCore",
-        "-liconv",
-        "-lobjc",
-    ],
+    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
+    linkopts = XRACK_IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":webview_ios"],
 )
@@ -103,7 +90,10 @@ ios_application(
     bundle_id = "dev.xrack.webview-demo",
     bundle_name = "XRack WebView",
     families = ["iphone", "ipad"],
-    infoplists = ["Info.plist"],
+    infoplists = [
+        "Info.plist",
+        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+    ],
     minimum_os_version = "18.2",
     tags = ["manual"],
     deps = [":webview_ios_start"],

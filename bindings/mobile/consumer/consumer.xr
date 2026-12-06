@@ -1,0 +1,21 @@
+export component Consumer inherits Window {
+    title <- "XRack SDK Consumer";
+    width <- 360px;
+    height <- 300px;
+    property <int> count: 0;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 12px;
+        Label {
+            text <- "Loaded from the XRack SDK";
+        }
+        Label {
+            text <- "Count: " + root.count;
+        }
+        increment := Button {
+            text <- "Increment";
+            clicked => { root.count = root.count + 1; }
+        }
+    }
+}

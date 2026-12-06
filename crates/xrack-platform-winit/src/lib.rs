@@ -4,6 +4,8 @@ mod accessibility_text;
 #[cfg(any(target_os = "android", test))]
 mod android;
 mod clipboard;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod credentials;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod file_drop;
@@ -11,6 +13,10 @@ mod frame;
 mod frame_profiler;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod local_notification;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod location;
 #[cfg(target_os = "ios")]
 use ios::file_drop;
 use xrack_runtime::ItemKind;
@@ -18,9 +24,20 @@ mod keyboard;
 mod local_task;
 #[cfg(target_os = "macos")]
 mod metal_presentation;
+mod mobile_entry;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod mobile_navigation;
 mod native_dialog;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod permission;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod photo_capture;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod photo_selection;
 mod queue;
 mod scale_rotate;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod screen_awake;
 mod system_tray;
 #[cfg(target_os = "linux")]
 mod system_tray_linux;
@@ -45,10 +62,24 @@ pub use android::directory::{AndroidDirectory, AndroidDocument};
 #[cfg(target_os = "android")]
 use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use credentials::MobileCredentialStore;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use desktop::{ApplicationState, ScreenAwakeGuard};
 pub use desktop::{
     Desktop, DesktopTray, DesktopWindow, run_desktop, run_desktop_with_frame_profile,
 };
 pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use local_notification::LocalNotification;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use location::{LocationFix, LocationUpdates};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use permission::{MobilePermission, PermissionStatus};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use photo_capture::CapturedPhoto;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use photo_selection::PhotoSelection;
 pub use web_view::{WebView, WebViewOptions, WebViewStatus};
 pub use xrack_layout::Point as EmbeddedPoint;
 pub use xrack_renderer_wgpu::{EmbeddedPointer, EmbeddedView};
@@ -93,7 +124,9 @@ use keyboard::KeyEvent;
 use local_task::LocalExecutor;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
 #[cfg(target_os = "ios")]
-pub use native_dialog::{IosPhotoSelection, IosPhotoThumbnail};
+pub use native_dialog::IosPhotoThumbnail;
+#[cfg(target_os = "ios")]
+pub use photo_selection::PhotoSelection as IosPhotoSelection;
 #[cfg(not(target_os = "android"))]
 use std::cell::Cell;
 use std::{
@@ -149,7 +182,7 @@ pub use xrack_runtime::{EventLoopError, invoke_from_event_loop};
 #[cfg(target_os = "android")]
 pub use {android_activity::AndroidApp, desktop::run_android};
 
-#[cfg(feature = "media")]
+#[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
 pub use xrack_media::install as install_media;
 #[cfg(feature = "media")]
 pub use xrack_media::voice;
@@ -190,7 +223,7 @@ struct WindowState {
     #[cfg(target_os = "android")]
     android_spin_step_focus: Option<Target>,
     #[cfg(target_os = "android")]
-    android_ime_top: Option<u32>,
+    android_insets: android::text::WindowInsets,
     #[cfg(not(target_os = "android"))]
     applied_cursor: Cell<Option<CursorIcon>>,
     frame: FrameCache,
@@ -216,6 +249,8 @@ struct WindowState {
     ios_pointer: Option<ios::pointer::PointerInput>,
     #[cfg(target_os = "ios")]
     _ios_accessibility_observer: Option<ios::AccessibilityObserver>,
+    #[cfg(target_os = "ios")]
+    _ios_scene_binding: Option<ios::scene::SceneBinding>,
     #[cfg(target_os = "ios")]
     _ios_scroll_to_top: Option<ios::ScrollToTop>,
     #[cfg(target_os = "ios")]
@@ -340,10 +375,12 @@ fn request_resize_redraw(window: &Window) {
 }
 
 #[cfg(target_os = "android")]
-fn android_safe_area(window: &Window, ime_top: Option<u32>) -> [f64; 4] {
+fn android_safe_area(window: &Window, geometry: android::text::WindowInsets) -> [f64; 4] {
     let content = window.content_rect();
     let size = drawable_size(window);
-    let mut insets = if content.right > content.left && content.bottom > content.top {
+    let mut insets = if let Some(bars) = geometry.bars {
+        bars.map(f64::from)
+    } else if content.right > content.left && content.bottom > content.top {
         [
             f64::from(content.left),
             f64::from(content.top),
@@ -353,7 +390,7 @@ fn android_safe_area(window: &Window, ime_top: Option<u32>) -> [f64; 4] {
     } else {
         [0.0; 4]
     };
-    if let Some(top) = ime_top {
+    if let Some(top) = geometry.ime_top {
         insets[3] = insets[3].max(f64::from(size.height.saturating_sub(top)));
     }
     insets.map(|pixels| pixels.max(0.0) / window.scale_factor())
@@ -373,7 +410,7 @@ impl WindowState {
         #[cfg(target_os = "ios")]
         return ios::content_geometry(&self.window, self.ios_text.as_ref()).0;
         #[cfg(target_os = "android")]
-        return android_safe_area(&self.window, self.android_ime_top);
+        return android_safe_area(&self.window, self.android_insets);
     }
 
     fn new(
@@ -479,6 +516,8 @@ impl WindowState {
             #[cfg(target_os = "ios")]
             _ios_accessibility_observer: None,
             #[cfg(target_os = "ios")]
+            _ios_scene_binding: None,
+            #[cfg(target_os = "ios")]
             _ios_scroll_to_top: None,
             #[cfg(target_os = "ios")]
             ios_edge_back: None,
@@ -491,7 +530,7 @@ impl WindowState {
             #[cfg(target_os = "android")]
             android_spin_step_focus: None,
             #[cfg(target_os = "android")]
-            android_ime_top: None,
+            android_insets: android::text::WindowInsets::default(),
         })
     }
 
@@ -607,6 +646,8 @@ pub(crate) enum UserEvent {
     #[cfg(target_os = "ios")]
     IosAppearanceChanged,
     #[cfg(target_os = "ios")]
+    IosSceneActive(bool),
+    #[cfg(target_os = "ios")]
     IosScrollToTop,
     #[cfg(target_os = "ios")]
     IosBackRequested(AccessibilityEscape),
@@ -614,18 +655,34 @@ pub(crate) enum UserEvent {
     IosTransfer(native_dialog::TransferRequest),
     #[cfg(target_os = "ios")]
     IosSelectDirectory(native_dialog::DirectoryRequest),
-    #[cfg(target_os = "ios")]
-    IosSelectPhotos(native_dialog::PhotoRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SelectPhotos(photo_selection::Request),
     #[cfg(target_os = "ios")]
     IosSelectColor(native_dialog::ColorRequest),
     #[cfg(target_os = "android")]
     AndroidSystem(native_dialog::AndroidSystemRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    MobilePermission(permission::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    CurrentLocation(location::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    WatchLocation(location::WatchRequest),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    MobileNavigation(mobile_navigation::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    CapturePhoto(photo_capture::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    LocalNotification(local_notification::Request),
     #[cfg(target_os = "android")]
     AndroidText(android::text::Edit),
     #[cfg(target_os = "android")]
-    AndroidImeGeometry {
+    AndroidGeometry {
         token: i64,
-        top: Option<u32>,
+        insets: android::text::WindowInsets,
+    },
+    #[cfg(target_os = "android")]
+    AndroidBack {
+        token: i64,
     },
     NativeDialogFinished {
         id: u64,
@@ -1168,6 +1225,11 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(target_os = "ios")]
+            UserEvent::IosSceneActive(active) => {
+                self.set_ios_application_active(active);
+                false
+            }
+            #[cfg(target_os = "ios")]
             UserEvent::IosScrollToTop => {
                 if self.ios_application_active
                     && let Some(layout) = self.frame.layout()
@@ -1206,12 +1268,19 @@ impl<C: Component> Application<C> {
                 }
                 false
             }
-            #[cfg(target_os = "ios")]
-            UserEvent::IosSelectPhotos(request) => {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::SelectPhotos(request) => {
                 if let Some(state) = &self.state {
-                    let _ = self.tasks.spawn(
-                        request.present(state.window.clone(), state.ios_modal_queue.clone()),
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::select_photos(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::select_photos(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
                     );
+                    let _ = self.tasks.spawn(task);
                 } else {
                     let _ = request.reply.send(Err("the window is unavailable".into()));
                 }
@@ -1264,23 +1333,144 @@ impl<C: Component> Application<C> {
                 }
                 false
             }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::MobilePermission(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::permission(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::permissions::present(request, state.ios_modal_queue.clone());
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::CurrentLocation(request) => {
+                if let Some(_state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let fix = android::location::current(_state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let fix = ios::location::current();
+                    let _ = self.tasks.spawn(request.run(fix));
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::WatchLocation(request) => {
+                if let Some(_state) = &self.state {
+                    let updates = request.updates.clone();
+                    #[cfg(target_os = "android")]
+                    let source = android::location::watch(
+                        _state.android_app.clone(),
+                        request.distance,
+                        updates,
+                    );
+                    #[cfg(target_os = "ios")]
+                    let source = ios::location::watch(request.distance, updates);
+                    let _ = self.tasks.spawn(request.run(source));
+                } else {
+                    let _ = request
+                        .updates
+                        .send(Some(Err("the window is unavailable".into())));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::MobileNavigation(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task = android::native_dialog::mobile_navigation(
+                        request,
+                        state.android_app.clone(),
+                    );
+                    #[cfg(target_os = "ios")]
+                    let task =
+                        ios::application::open_external(request, state.ios_modal_queue.clone());
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::CapturePhoto(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::capture_photo(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::capture_photo(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::LocalNotification(request) => {
+                if let Some(_state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task = android::notifications::present(request, _state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::notifications::present(request);
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
             #[cfg(target_os = "android")]
             UserEvent::AndroidText(edit) => {
                 self.commit_android_text(edit);
                 false
             }
             #[cfg(target_os = "android")]
-            UserEvent::AndroidImeGeometry { token, top } => {
+            UserEvent::AndroidGeometry { token, insets } => {
                 if let Some(state) = self.state.as_mut()
                     && state
                         .android_text
                         .as_ref()
                         .is_some_and(|input| input.owns_token(token))
-                    && state.android_ime_top != top
+                    && state.android_insets != insets
                 {
-                    state.android_ime_top = top;
+                    state.android_insets = insets;
                     self.publish_viewport();
                     self.relayout();
+                }
+                false
+            }
+            #[cfg(target_os = "android")]
+            UserEvent::AndroidBack { token } => {
+                let current = self.state.as_ref().is_some_and(|state| {
+                    state
+                        .android_text
+                        .as_ref()
+                        .is_some_and(|input| input.owns_token(token))
+                });
+                if current
+                    && !self.android_back_key(&KeyEvent {
+                        logical_key: Key::Named(NamedKey::BrowserBack),
+                        unmodified_key: Key::Named(NamedKey::BrowserBack),
+                        text: None,
+                        state: ElementState::Pressed,
+                        repeat: false,
+                    })
+                    && let Some(input) = self
+                        .state
+                        .as_ref()
+                        .and_then(|state| state.android_text.as_ref())
+                    && let Err(error) = input.finish_system_back()
+                {
+                    eprintln!("XRack Android back: {error}");
                 }
                 false
             }
@@ -8690,6 +8880,7 @@ impl<C: Component> HostedWindow for Application<C> {
         }
         #[cfg(target_os = "ios")]
         {
+            state._ios_scene_binding = ios::scene::SceneBinding::new(&state.window, events.clone());
             state._ios_accessibility_observer =
                 Some(ios::AccessibilityObserver::new(events.clone()));
             state._ios_scroll_to_top = ios::ScrollToTop::new(&state.window, events.clone());

@@ -1,0 +1,197 @@
+"""Package one XRack Rust application for Android and iOS."""
+
+load("@rules_android//android:rules.bzl", "android_application", "android_binary")
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
+
+_ANDROID_ACTIVITY = Label("//crates/xrack-platform-winit/android:activity")
+_ANDROID_BUNDLE_CONFIG = Label("//crates/xrack-platform-winit/android:BundleConfig.pb.json")
+_ANDROID_MANIFEST = Label("//bazel:mobile/AndroidManifest.xml.in")
+_IOS_INFO_PLIST = Label("//bazel:mobile/Info.plist.in")
+_IOS_SIM_KEYCHAIN = Label("//bazel:mobile/SimulatorKeychain.entitlements")
+_IOS_SCENE_PLIST = Label("//crates/xrack-platform-winit:ios/SceneInfo.plist")
+_IOS_START = Label("//crates/xrack-platform-winit:ios/start.c")
+_PLATFORM = Label("//crates/xrack-platform-winit:xrack_platform_winit")
+
+XRACK_IOS_LINKOPTS = [
+    "-framework UIKit",
+    "-framework WebKit",
+    "-framework UniformTypeIdentifiers",
+    "-framework Foundation",
+    "-framework CoreFoundation",
+    "-framework CoreGraphics",
+    "-framework CoreText",
+    "-framework ImageIO",
+    "-framework Metal",
+    "-framework PhotosUI",
+    "-framework QuartzCore",
+    "-liconv",
+    "-lobjc",
+]
+
+def _expand_metadata_impl(ctx):
+    ctx.actions.expand_template(
+        template = ctx.file.template,
+        output = ctx.outputs.out,
+        substitutions = ctx.attr.substitutions,
+    )
+
+_expand_metadata = rule(
+    implementation = _expand_metadata_impl,
+    attrs = {
+        "out": attr.output(mandatory = True),
+        "substitutions": attr.string_dict(mandatory = True),
+        "template": attr.label(allow_single_file = True, mandatory = True),
+    },
+)
+
+def _xml(value):
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;")
+
+def _manifest_values(options, application_id, library):
+    values = dict(options.pop("manifest_values", {}))
+    values.update({
+        "applicationId": application_id,
+        "xrackNativeLibrary": library,
+    })
+    return values
+
+def xr_mobile_application(
+        name,
+        src,
+        display_name,
+        android_application_id,
+        ios_bundle_id,
+        deps = [],
+        srcs = [],
+        compile_data = [],
+        version = "0.1.0",
+        build_number = 1,
+        android_manifest = None,
+        android_resources = [],
+        android_apk_options = {},
+        android_bundle_options = {},
+        ios_infoplists = [],
+        ios_options = {},
+        ios_keychain = False,
+        target_compatible_with = [],
+        visibility = None):
+    """Declare android_<name>, android_<name>_bundle and ios_<name>.
+
+    The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
+    manifest can use ${xrackNativeLibrary} for android.app.lib_name. The native-rule
+    options accept app-specific inputs such as Android signing keys and the iOS
+    provisioning profile, entitlements and app icons.
+    Pass ios_keychain = True to give a simulator app its own Keychain
+    access group. App-provided signing inputs take precedence.
+    """
+    android_target = "android_" + name
+    android_native = android_target + "_native"
+    android_library = android_native.replace("-", "_").replace(".", "_")
+    ios_target = "ios_" + name
+    ios_core = ios_target + "_core"
+    android_constraints = [Label("@platforms//os:android")] + target_compatible_with
+    ios_constraints = [Label("@platforms//os:ios")] + target_compatible_with
+    metadata = {
+        "@XRACK_APP_NAME@": _xml(display_name),
+        "@XRACK_BUILD_NUMBER@": str(build_number),
+        "@XRACK_VERSION@": _xml(version),
+    }
+
+    if android_manifest == None:
+        android_manifest = android_target + "_AndroidManifest.xml"
+        manifest_metadata = dict(metadata)
+        manifest_metadata.update({
+            "@XRACK_PACKAGE@": _xml(android_application_id),
+            "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
+        })
+        _expand_metadata(
+            name = android_target + "_manifest",
+            out = android_manifest,
+            template = _ANDROID_MANIFEST,
+            substitutions = manifest_metadata,
+        )
+    if not ios_infoplists:
+        info_plist = ios_target + "_Info.plist"
+        _expand_metadata(
+            name = ios_target + "_info_plist",
+            out = info_plist,
+            template = _IOS_INFO_PLIST,
+            substitutions = metadata,
+        )
+        ios_infoplists = [info_plist]
+
+    rust_shared_library(
+        name = android_native,
+        crate_name = android_library,
+        srcs = [src] + srcs,
+        crate_root = src,
+        compile_data = compile_data,
+        edition = "2024",
+        target_compatible_with = android_constraints,
+        deps = [_PLATFORM] + deps,
+    )
+
+    apk = dict(android_apk_options)
+    apk_values = _manifest_values(apk, android_application_id, android_library)
+    android_binary(
+        name = android_target,
+        manifest = android_manifest,
+        manifest_values = apk_values,
+        resource_files = android_resources,
+        tags = ["manual"],
+        target_compatible_with = android_constraints,
+        visibility = visibility,
+        deps = [":" + android_native, _ANDROID_ACTIVITY],
+        **apk
+    )
+
+    bundle = dict(android_bundle_options)
+    bundle_values = _manifest_values(bundle, android_application_id, android_library)
+    bundle["bundle_config_file"] = bundle.get("bundle_config_file") or _ANDROID_BUNDLE_CONFIG
+    android_application(
+        name = android_target + "_bundle",
+        manifest = android_manifest,
+        manifest_values = bundle_values,
+        resource_files = android_resources,
+        tags = ["manual"],
+        target_compatible_with = android_constraints,
+        visibility = visibility,
+        deps = [":" + android_native, _ANDROID_ACTIVITY],
+        **bundle
+    )
+
+    rust_static_library(
+        name = ios_core,
+        srcs = [src] + srcs,
+        crate_root = src,
+        compile_data = compile_data,
+        edition = "2024",
+        target_compatible_with = ios_constraints,
+        deps = [_PLATFORM] + deps,
+    )
+    cc_library(
+        name = ios_target + "_start",
+        srcs = [_IOS_START],
+        linkopts = XRACK_IOS_LINKOPTS,
+        target_compatible_with = ios_constraints,
+        deps = [":" + ios_core],
+    )
+
+    apple = dict(ios_options)
+    apple.setdefault("bundle_name", display_name)
+    apple.setdefault("families", ["iphone", "ipad"])
+    apple.setdefault("minimum_os_version", "18.2")
+    if ios_keychain and "entitlements" not in apple and "provisioning_profile" not in apple:
+        apple["entitlements"] = _IOS_SIM_KEYCHAIN
+    ios_application(
+        name = ios_target,
+        bundle_id = ios_bundle_id,
+        infoplists = ios_infoplists + [_IOS_SCENE_PLIST],
+        tags = ["manual"],
+        target_compatible_with = target_compatible_with,
+        visibility = visibility,
+        deps = [":" + ios_target + "_start"],
+        **apple
+    )

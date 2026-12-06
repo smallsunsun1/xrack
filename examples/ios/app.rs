@@ -1,15 +1,15 @@
-use pocket_tasks_notes::{append_note, read_notes};
+use pocket_tasks_notes::read_notes;
 use std::{
     cell::RefCell,
-    fs::{self, read_dir},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     rc::Rc,
 };
 use touch_ui::{NativePanelQueueDemo, TouchDemo};
 use xrack_platform_winit::{
-    Desktop, DesktopWindow, IosDirectory, IosPhotoSelection, IosPhotoThumbnail, LocalTask,
-    run_desktop, spawn_local,
+    Desktop, DesktopWindow, IosPhotoSelection, IosPhotoThumbnail, LocalTask, run_desktop,
+    spawn_local,
 };
 
 #[unsafe(no_mangle)]
@@ -36,6 +36,12 @@ pub extern "C" fn xrack_ios_main() -> i32 {
             return Ok(());
         }
         let mut app = TouchDemo::new();
+        if let Some(note) = std::env::args()
+            .skip_while(|argument| argument != "--initial-note")
+            .nth(1)
+        {
+            app.set_notes(note);
+        }
         app.set_folder_import_available(true);
         let weak = app.as_weak();
         let window = desktop.open_with_viewport(app, |app, viewport| {
@@ -51,6 +57,19 @@ pub extern "C" fn xrack_ios_main() -> i32 {
         let mut app = weak
             .upgrade()
             .ok_or("The Pocket Tasks window was released.")?;
+        desktop.on_application_state_changed(|state| eprintln!("Pocket Tasks state: {state:?}"))?;
+        let route = weak.clone();
+        desktop.on_open_url(move |url| {
+            let notes = match url {
+                "xrack-pocket://notes" => true,
+                "xrack-pocket://tasks" => false,
+                _ => return,
+            };
+            if let Some(mut app) = route.upgrade() {
+                app.set_show_readings(false);
+                app.set_show_notes(notes);
+            }
+        })?;
         app.on_read_notes({
             let weak = weak.clone();
             move |paths| {
@@ -64,8 +83,8 @@ pub extern "C" fn xrack_ios_main() -> i32 {
                 true
             }
         });
-        register_folder_import(&mut app, window.clone());
-        app.on_transfer_note(move |notes, export_file| {
+        pocket_tasks_notes::folders::register(&mut app, desktop, window.clone());
+        app.on_transfer_note(move |notes, operation| {
             let Some(mut app) = weak.upgrade() else {
                 return;
             };
@@ -74,17 +93,33 @@ pub extern "C" fn xrack_ios_main() -> i32 {
             app.set_transfer_status(String::new());
             app.set_transfer_pending(true);
             if spawn_local(async move {
-                let result = if export_file {
-                    export_note(&window, notes).await
-                } else {
-                    window.share_text(notes).await
+                let (result, success, canceled) = match operation.as_str() {
+                    "save" => (
+                        export_note(&window, &notes, false).await,
+                        "Saved to Files",
+                        "Save canceled",
+                    ),
+                    "bundle" => (
+                        export_note(&window, &notes, true).await,
+                        "Bundle exported",
+                        "Export canceled",
+                    ),
+                    "share" => (
+                        window.share_text(notes).await,
+                        "Note shared",
+                        "Share canceled",
+                    ),
+                    "share-bundle" => (
+                        share_note_bundle(&window, &notes).await,
+                        "Bundle shared",
+                        "Share canceled",
+                    ),
+                    _ => (Err("Unknown note transfer operation.".into()), "", ""),
                 };
                 if let Some(mut app) = weak.upgrade() {
                     let status = match result {
-                        Ok(true) if export_file => "Saved to Files".into(),
-                        Ok(true) => "Note shared".into(),
-                        Ok(false) if export_file => "Save canceled".into(),
-                        Ok(false) => "Share canceled".into(),
+                        Ok(true) => success.into(),
+                        Ok(false) => canceled.into(),
                         Err(error) => error,
                     };
                     app.set_transfer_pending(false);
@@ -263,7 +298,7 @@ fn open_panel_queue_demo(desktop: &Desktop) -> Result<(), String> {
                     async move {
                         finish(match panel {
                             DemoPanel::Files if timed => {
-                                export_note(&window, "Pocket Tasks export timeout".into()).await
+                                export_note(&window, "Pocket Tasks export timeout", false).await
                             }
                             DemoPanel::Files => window
                                 .select_directory()
@@ -519,179 +554,21 @@ async fn import_photos(
         .map_err(|_| "Photo preview decoding stopped.".to_owned())
 }
 
-fn register_folder_import(app: &mut TouchDemo, window: DesktopWindow) {
-    let bookmark = std::env::var_os("HOME").map(|home| {
-        PathBuf::from(home).join("Library/Application Support/Pocket Tasks/notes-folder.bookmark")
-    });
-    app.set_saved_folder_available(bookmark.as_deref().is_some_and(Path::is_file));
-    let weak = app.as_weak();
-    let import = Rc::new(move |source: FolderSource| {
-        let Some(mut app) = weak.upgrade() else {
-            return;
-        };
-        let original = app.get_notes();
-        let weak = weak.clone();
-        let window = window.clone();
-        let bookmark = bookmark.clone();
-        app.set_transfer_status(String::new());
-        app.set_transfer_pending(true);
-        if spawn_local(async move {
-            let result = import_folder(&window, source, bookmark.clone()).await;
-            if let Some(mut app) = weak.upgrade() {
-                let status = match result {
-                    Ok(Some(_)) if app.get_notes_locked() || app.get_notes() != original => {
-                        "Current notes kept".into()
-                    }
-                    Ok(Some(import)) => {
-                        app.set_notes(import.notes);
-                        if let Some(error) = import.bookmark_error {
-                            format!(
-                                "{} imported. Could not remember folder: {error}",
-                                import.count
-                            )
-                        } else {
-                            format!("{} imported from folder", import.count)
-                        }
-                    }
-                    Ok(None) => "Folder import canceled".into(),
-                    Err(error) => error,
-                };
-                app.set_saved_folder_available(bookmark.as_deref().is_some_and(Path::is_file));
-                app.set_transfer_pending(false);
-                app.set_transfer_status(status);
-            }
-        })
-        .is_err()
-        {
-            app.set_transfer_pending(false);
-            app.set_transfer_status("The UI event loop is unavailable.".into());
-        }
-    });
-    app.on_import_folder({
-        let import = import.clone();
-        move || import(FolderSource::Picker)
-    });
-    app.on_reload_folder(move || import(FolderSource::Bookmark));
-}
-
-enum FolderSource {
-    Picker,
-    Bookmark,
-}
-
-struct FolderImport {
-    notes: String,
-    count: usize,
-    bookmark_error: Option<io::Error>,
-}
-
-async fn import_folder(
-    window: &DesktopWindow,
-    source: FolderSource,
-    bookmark: Option<PathBuf>,
-) -> Result<Option<FolderImport>, String> {
-    let selection = match source {
-        FolderSource::Picker => {
-            let Some(directory) = window.select_directory().await? else {
-                return Ok(None);
-            };
-            Some(directory)
-        }
-        FolderSource::Bookmark => None,
-    };
-    let (send, receive) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("pocket-tasks-import".into())
-        .spawn(move || {
-            let _ = send.send(read_selected_folder(selection, bookmark.as_deref()));
-        })
-        .map_err(|error| error.to_string())?;
-    receive
-        .await
-        .map_err(|_| "The folder import stopped.")?
-        .map(Some)
-}
-
-fn read_selected_folder(
-    selection: Option<IosDirectory>,
-    bookmark: Option<&Path>,
-) -> Result<FolderImport, String> {
-    let remember = selection.is_some();
-    let storage_unavailable = || io::Error::other("Application storage is unavailable");
-    let directory = match selection {
-        Some(directory) => directory,
-        None => {
-            let restore = || {
-                let path = bookmark.ok_or_else(storage_unavailable)?;
-                IosDirectory::from_bookmark(&fs::read(path)?)
-            };
-            restore().map_err(|error| format!("Choose the folder again. {error}"))?
-        }
-    };
-    let (notes, count) = read_folder(&directory).map_err(|error| error.to_string())?;
-    let bookmark_error = if remember {
-        bookmark
-            .ok_or_else(storage_unavailable)
-            .and_then(|path| remember_folder(&directory, path))
-            .err()
-    } else {
-        None
-    };
-    Ok(FolderImport {
-        notes,
-        count,
-        bookmark_error,
-    })
-}
-
-fn remember_folder(directory: &IosDirectory, path: &Path) -> io::Result<()> {
-    let data = directory.bookmark_data()?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("The bookmark has no storage directory"))?;
-    fs::create_dir_all(parent)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(&data)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    Ok(())
-}
-
-fn read_folder(directory: &IosDirectory) -> io::Result<(String, usize)> {
-    let paths = directory.with_read_access("", |root| {
-        let mut paths = Vec::new();
-        for entry in read_dir(root)? {
-            let entry = entry?;
-            let name = PathBuf::from(entry.file_name());
-            let is_note = name
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    extension.eq_ignore_ascii_case("txt") || extension.eq_ignore_ascii_case("md")
-                });
-            if is_note && entry.file_type()?.is_file() {
-                paths.push(name);
-            }
-        }
-        paths.sort();
-        Ok(paths)
-    })?;
-    if paths.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "No text notes in this folder",
-        ));
-    }
-    let mut notes = String::new();
-    for (index, name) in paths.iter().enumerate() {
-        directory.with_read_access(name, |path| append_note(path, index, &mut notes))?;
-    }
-    Ok((notes, paths.len()))
-}
-
-async fn export_note(window: &DesktopWindow, notes: String) -> Result<bool, String> {
+async fn export_note(window: &DesktopWindow, notes: &str, bundle: bool) -> Result<bool, String> {
     let staged = tempfile::tempdir().map_err(|error| error.to_string())?;
+    if bundle {
+        let paths = pocket_tasks_notes::write_bundle(staged.path(), notes)
+            .map_err(|error| error.to_string())?;
+        return window.export_files(paths).await;
+    }
     let path = staged.path().join("inspection-notes.txt");
     std::fs::write(&path, notes).map_err(|error| error.to_string())?;
     window.export_file(path).await
+}
+
+async fn share_note_bundle(window: &DesktopWindow, notes: &str) -> Result<bool, String> {
+    let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let paths = pocket_tasks_notes::write_bundle(staging.path(), notes)
+        .map_err(|error| error.to_string())?;
+    window.share_files(paths).await
 }

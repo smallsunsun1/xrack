@@ -34,11 +34,13 @@ use xrack_runtime::{
     NativeDialogPresentation, NativeDialogResult, StandardButtonKind,
 };
 
+mod camera;
 mod color;
 mod photos;
+pub(crate) use camera::capture_photo;
 pub(crate) use color::ColorRequest;
-pub(crate) use photos::PhotoRequest;
-pub use photos::{IosPhotoSelection, IosPhotoThumbnail};
+pub use photos::IosPhotoThumbnail;
+pub(crate) use photos::select_photos;
 
 // Rust requests and declarative dialogs share the presenting view controller.
 pub(crate) type ModalQueue = Arc<Mutex<()>>;

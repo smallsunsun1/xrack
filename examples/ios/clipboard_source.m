@@ -1,13 +1,17 @@
 #import <UIKit/UIKit.h>
 
-@interface ClipboardFixtureDelegate : UIResponder<UIApplicationDelegate>
+@interface ClipboardFixtureDelegate : UIResponder<UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
 
 @implementation ClipboardFixtureDelegate
 
-- (BOOL)application:(UIApplication *)application
-    didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *)options {
+- (void)scene:(UIScene *)scene
+    willConnectToSession:(UISceneSession *)session
+                 options:(UISceneConnectionOptions *)options {
+  if (![scene isKindOfClass:UIWindowScene.class]) {
+    return;
+  }
   UIViewController *controller = [[UIViewController alloc] init];
   controller.view.backgroundColor = UIColor.systemBackgroundColor;
 
@@ -22,10 +26,9 @@
     [copy.heightAnchor constraintGreaterThanOrEqualToConstant:44],
   ]];
 
-  self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
   self.window.rootViewController = controller;
   [self.window makeKeyAndVisible];
-  return YES;
 }
 
 - (void)copyText:(UIButton *)sender {
@@ -37,6 +40,6 @@
 
 int main(int argc, char *argv[]) {
   @autoreleasepool {
-    return UIApplicationMain(argc, argv, nil, NSStringFromClass(ClipboardFixtureDelegate.class));
+    return UIApplicationMain(argc, argv, nil, nil);
   }
 }

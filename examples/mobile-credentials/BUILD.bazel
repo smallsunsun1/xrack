@@ -1,0 +1,77 @@
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "credentials_ui",
+    src = "credentials.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_apk_options = {"manifest_values": {"xrackCredentialsDebuggable": "true"}},
+    android_application_id = "dev.xrack.mobile_credentials",
+    android_bundle_options = {"manifest_values": {"xrackCredentialsDebuggable": "false"}},
+    android_manifest = "AndroidManifest.xml",
+    display_name = "XRack Credentials",
+    ios_bundle_id = "dev.xrack.mobile-credentials",
+    ios_keychain = True,
+    deps = [":credentials_ui"],
+)
+
+py_test(
+    name = "android_credentials_ui_test",
+    size = "medium",
+    srcs = ["android_credentials_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)
+
+objc_library(
+    name = "ios_credentials_test_source",
+    testonly = True,
+    srcs = ["ios_credentials_ui_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_xctestrun_runner(
+    name = "ios_credentials_runner",
+    reuse_simulator = True,
+    tags = ["manual"],
+)
+
+ios_ui_test(
+    name = "ios_credentials_ui_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = ":ios_credentials_runner",
+    tags = ["local", "manual"],
+    test_host = ":ios_app",
+    deps = [":ios_credentials_test_source"],
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    compile_data = ["credentials.xr"],
+    edition = "2024",
+    deps = [
+        ":credentials_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)

@@ -1069,15 +1069,26 @@ fn transfer_notes<C: Component>(
     let mut ui = UiDriver::headless(component, Size::new(402.0, 680.0));
     ui.click("notes-toggle");
     assert!(!ui.node("share-note").boolean("enabled", true));
+    assert!(!ui.node("share-bundle").boolean("enabled", true));
     assert!(!ui.node("export-note").boolean("enabled", true));
+    assert!(!ui.node("export-bundle").boolean("enabled", true));
     ui.click("notes-editor");
     ui.fill_focused("巡检通过\nValve 7");
     ui.click("share-note");
+    ui.click("share-bundle");
     ui.click("export-note");
+    ui.click("export-bundle");
     let status = "The selected document exceeds the requested byte limit. Choose a folder with fewer inspection notes.";
     ui.update(|app| set_status(app, status.into()));
     assert_eq!(ui.node("transfer-status").text("text"), Some(status));
-    for id in ["import-note", "share-note", "export-note"] {
+    let controls = [
+        "import-note",
+        "share-note",
+        "share-bundle",
+        "export-note",
+        "export-bundle",
+    ];
+    for id in controls {
         let bounds = ui.bounds(id);
         assert!(
             bounds.x + bounds.width <= 402.0,
@@ -1086,7 +1097,7 @@ fn transfer_notes<C: Component>(
         assert!(ui.can_hit(id));
     }
     ui.update(set_pending);
-    for button in ["import-note", "share-note", "export-note"] {
+    for button in controls {
         assert!(!ui.node(button).boolean("enabled", true));
     }
 }
@@ -1095,8 +1106,10 @@ fn transfer_notes<C: Component>(
 fn note_transfer_passes_the_same_text_and_destination_on_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let expected = [
-        ("巡检通过\nValve 7".to_owned(), false),
-        ("巡检通过\nValve 7".to_owned(), true),
+        ("巡检通过\nValve 7".to_owned(), "share".to_owned()),
+        ("巡检通过\nValve 7".to_owned(), "share-bundle".to_owned()),
+        ("巡检通过\nValve 7".to_owned(), "save".to_owned()),
+        ("巡检通过\nValve 7".to_owned(), "bundle".to_owned()),
     ];
     let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut compiled = TouchDemo::new();
@@ -1114,11 +1127,11 @@ fn note_transfer_passes_the_same_text_and_destination_on_both_backends()
     interpreted.on("transfer-note", {
         let calls = calls.clone();
         Rc::new(move |args| match args {
-            [HostValue::String(text), HostValue::Bool(export)] => {
-                calls.borrow_mut().push((text.clone(), *export));
+            [HostValue::String(text), HostValue::String(operation)] => {
+                calls.borrow_mut().push((text.clone(), operation.clone()));
                 Ok(None)
             }
-            _ => Err("expected the note text and export flag".into()),
+            _ => Err("expected the note text and transfer operation".into()),
         })
     })?;
     transfer_notes(

@@ -1,8 +1,23 @@
 use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
 };
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod folders;
+
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("The application data file has no parent directory"))?;
+    fs::create_dir_all(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path)?;
+    Ok(())
+}
 
 pub fn read_notes(paths: &[String]) -> Option<String> {
     let mut notes = String::new();
@@ -10,6 +25,17 @@ pub fn read_notes(paths: &[String]) -> Option<String> {
         append_note(Path::new(path), index, &mut notes).ok()?;
     }
     Some(notes)
+}
+
+pub fn write_bundle(directory: &Path, notes: &str) -> io::Result<[PathBuf; 2]> {
+    let note = directory.join("inspection-notes.txt");
+    fs::write(&note, notes)?;
+    let summary = directory.join("inspection-summary.txt");
+    fs::write(
+        &summary,
+        format!("Pocket Tasks\nNote lines: {}\n", notes.lines().count()),
+    )?;
+    Ok([note, summary])
 }
 
 pub fn append_note(path: &Path, index: usize, notes: &mut String) -> io::Result<()> {

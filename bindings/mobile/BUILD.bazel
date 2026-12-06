@@ -1,0 +1,59 @@
+load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+
+rust_shared_library(
+    name = "xrack_mobile_runtime",
+    srcs = ["android.rs"],
+    crate_name = "xrack_mobile_runtime",
+    edition = "2024",
+    # rustc suppresses the driver's default libraries. The SDK owns the C++
+    # runtime used by LLVM and MLIR inside its shared library.
+    rustc_flags = [
+        "-Clink-arg=-lc++_static",
+        "-Clink-arg=-lc++abi",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:jni",
+    ],
+)
+
+py_binary(
+    name = "package_sdk",
+    srcs = ["package_sdk.py"],
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "android_sdk",
+    srcs = [
+        ":xrack_mobile_runtime",
+        "//crates/xrack-platform-winit/android:activity.aar",
+    ],
+    outs = ["xrack-mobile.aar"],
+    cmd = "$(location :package_sdk) aar " +
+          "--host $(location //crates/xrack-platform-winit/android:activity.aar) " +
+          "--library $(location :xrack_mobile_runtime) --out $@",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    tools = [":package_sdk"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+apple_static_xcframework(
+    name = "XRackMobileCore",
+    bundle_id = "dev.xrack.mobile.sdk",
+    ios = {
+        "device": ["arm64"],
+        "simulator": ["arm64"],
+    },
+    minimum_os_versions = {"ios": "18.2"},
+    public_hdrs = ["//bindings/cpp:include/xrack/host.h"],
+    tags = ["manual"],
+    deps = ["//bindings/cpp:native"],
+)

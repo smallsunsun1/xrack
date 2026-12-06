@@ -2,6 +2,10 @@
 
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
+_COMPILER = Label("//crates/xrack-compiler:xrackc")
+_RUNTIME = Label("//crates/xrack-runtime:xrack_runtime")
+_LIVE_RELOAD = Label("//crates/xrack-preview:xrack_preview_live")
+
 def _rust_generated_source_impl(ctx):
     files = depset([ctx.file.src])
     return [
@@ -15,16 +19,18 @@ rust_generated_source = rule(
     attrs = {"src": attr.label(allow_single_file = [".rs"], mandatory = True)},
 )
 
-def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False):
+def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _COMPILER):
+    """Generate a Rust UI library using the XRack compiler for the execution platform."""
     generated = name + ".rs"
+    compiler = native.package_relative_label(compiler)
     asset_args = "".join([" --asset \"$(location %s)\"" % asset for asset in assets])
     source_args = "".join([" --source \"$(location %s)\"" % file for file in sources])
     native.genrule(
         name = name + "_codegen",
         srcs = [src] + assets + sources,
         outs = [generated],
-        tools = ["//crates/xrack-compiler:xrackc"],
-        cmd = '"$(location //crates/xrack-compiler:xrackc)" --emit %s --restrict-assets --restrict-sources%s%s -o "$@" "$(location %s)"' % ("rust-live" if live_reload else "rust", asset_args, source_args, src),
+        tools = [compiler],
+        cmd = '"$(execpath %s)" --emit %s --restrict-assets --restrict-sources%s%s -o "$@" "$(location %s)"' % (compiler, "rust-live" if live_reload else "rust", asset_args, source_args, src),
     )
     rust_library(
         name = name,
@@ -34,6 +40,6 @@ def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_
         edition = "2024",
         # The compiler tests verify the generated source. Lint the generator itself.
         tags = ["no-clippy"],
-        deps = ["//crates/xrack-runtime:xrack_runtime"] + (["//crates/xrack-preview:xrack_preview_live"] if live_reload else []),
+        deps = [_RUNTIME] + ([_LIVE_RELOAD] if live_reload else []),
         visibility = visibility,
     )

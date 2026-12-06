@@ -1,4 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen")
 load("//bazel:xrack.bzl", "rust_generated_source")
@@ -18,7 +21,8 @@ config_setting(
 
 cc_library(
     name = "audio_device",
-    srcs = ["audio_device.c"],
+    srcs = ["audio_device.c", "audio_device_impl.h"],
+    hdrs = ["audio_device.h"],
     linkopts = select({
         "@platforms//os:macos": [
             "-framework CoreAudio",
@@ -35,6 +39,85 @@ cc_library(
     deps = ["@miniaudio//:headers"],
 )
 
+cc_library(
+    name = "voice_device_c",
+    srcs = ["audio_device.c", "audio_device_impl.h"],
+    hdrs = ["audio_device.h"],
+    defines = ["XRACK_MOBILE_VOICE"],
+    linkopts = select({
+        "@platforms//os:android": ["-ldl", "-llog", "-lm"],
+        "@platforms//os:macos": ["-framework CoreAudio", "-framework AudioToolbox"],
+        "@platforms//os:linux": ["-ldl", "-lpthread", "-lm"],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    deps = ["@miniaudio//:headers"],
+)
+
+objc_library(
+    name = "voice_device_ios",
+    srcs = ["audio_device.m", "audio_device_impl.h"],
+    hdrs = ["audio_device.h"],
+    defines = ["XRACK_MOBILE_VOICE"],
+    # rules_rust deduplicates forwarded link arguments. Keep each required framework
+    # in a single argument that rules_apple won't split into a repeated -framework flag.
+    linkopts = [
+        "-Wl,-needed_framework,AVFoundation",
+        "-Wl,-needed_framework,AudioToolbox",
+        "-Wl,-needed_framework,CoreAudio",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["@miniaudio//:headers"],
+)
+
+alias(
+    name = "voice_device",
+    actual = select({
+        "@platforms//os:ios": ":voice_device_ios",
+        "//conditions:default": ":voice_device_c",
+    }),
+)
+
+cc_library(
+    name = "audio_device_api",
+    hdrs = ["audio_device.h"],
+)
+
+rust_bindgen(
+    name = "audio_bindings",
+    bindgen_flags = [
+        "--allowlist-function",
+        "xr_(audio|voice)_.*",
+        "--allowlist-var",
+        "XRACK_VOICE_.*",
+        "--no-include-path-detection",
+        "--no-layout-tests",
+        "--no-doc-comments",
+        "--rust-edition",
+        "2024",
+    ],
+    cc_lib = ":audio_device_api",
+    clang_flags = ["-x", "c", "-std=c11"],
+    header = "audio_device.h",
+    merge_cc_lib_objects_into_rlib = False,
+    tags = ["manual"],
+)
+
+rust_generated_source(
+    name = "audio_bindings_src",
+    src = ":audio_bindings.rs",
+)
+
+rust_library(
+    name = "xrack_audio_sys",
+    srcs = [":audio_bindings_src"],
+    crate_root = ":audio_bindings.rs",
+    edition = "2024",
+    rustc_flags = ["--allow=nonstandard_style"],
+    tags = ["manual", "no-clippy", "no-rustfmt"],
+)
+
 MEDIA_FEATURES = [
     "bazel_bindings",
     "ffmpeg",
@@ -43,6 +126,7 @@ MEDIA_FEATURES = [
 cc_library(
     name = "ffmpeg_api",
     hdrs = [
+        "audio_device.h",
         "ffmpeg.h",
         "native_api.h",
     ],
@@ -179,31 +263,116 @@ rust_library(
     ],
 )
 
+VOICE_SRCS = [
+    "src/audio_device.rs",
+    "src/lib.rs",
+    "src/voice.rs",
+]
+
+FFMPEG_SRCS = [
+    "src/decoder.rs",
+    "src/native.rs",
+    "src/player.rs",
+    "src/sound.rs",
+    "src/subtitles.rs",
+]
+
+VOICE_DEPS = [":xrack_audio_sys", "@crates//:tokio"]
+
 rust_library(
     name = "xrack_media",
-    srcs = [
-        "src/decoder.rs",
-        "src/lib.rs",
-        "src/native.rs",
-        "src/player.rs",
-        "src/sound.rs",
-        "src/subtitles.rs",
-        "src/voice.rs",
-    ],
-    crate_features = MEDIA_FEATURES,
+    srcs = VOICE_SRCS + select({
+        "@platforms//os:android": [],
+        "@platforms//os:ios": [],
+        "//conditions:default": FFMPEG_SRCS,
+    }),
+    crate_features = select({
+        "@platforms//os:android": ["bazel_bindings"],
+        "@platforms//os:ios": ["bazel_bindings"],
+        "//conditions:default": MEDIA_FEATURES,
+    }),
     crate_root = "src/lib.rs",
-    data = [":native_payload"],
+    data = select({
+        "@platforms//os:android": [],
+        "@platforms//os:ios": [],
+        "//conditions:default": [":native_payload"],
+    }),
     edition = "2024",
-    rustc_env = {"XRACK_MEDIA_RUNFILE": "$(rlocationpath :native_payload)"},
+    link_deps = select({
+        "@platforms//os:android": [":voice_device"],
+        "@platforms//os:ios": [":voice_device"],
+        "//conditions:default": [],
+    }),
+    rustc_env = select({
+        "@platforms//os:android": {},
+        "@platforms//os:ios": {},
+        "//conditions:default": {"XRACK_MEDIA_RUNFILE": "$(rlocationpath :native_payload)"},
+    }),
     tags = ["manual"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":xrack_ffmpeg_sys",
-        "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:libloading",
-        "@crates//:tokio",
-        "@rules_rust//rust/runfiles",
+    deps = select({
+        "@platforms//os:android": VOICE_DEPS,
+        "@platforms//os:ios": VOICE_DEPS,
+        "//conditions:default": [
+            ":xrack_ffmpeg_sys",
+            "//crates/xrack-runtime:xrack_runtime",
+            "@crates//:libloading",
+            "@crates//:tokio",
+            "@rules_rust//rust/runfiles",
+        ],
+    }),
+)
+
+rust_test(
+    name = "mobile_voice_test",
+    size = "small",
+    srcs = VOICE_SRCS,
+    crate_features = ["bazel_bindings"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    link_deps = [":voice_device"],
+    tags = ["manual"],
+    target_compatible_with = select({
+        "@platforms//os:macos": [],
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = VOICE_DEPS,
+)
+
+cc_binary(
+    name = "voice_input_android_probe",
+    srcs = ["tests/voice_input_probe.c"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":voice_device"],
+)
+
+objc_library(
+    name = "voice_input_ios_test_source",
+    testonly = True,
+    srcs = [
+        "tests/voice_input_ios_test.m",
+        "tests/voice_input_probe.c",
     ],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = [":voice_device"],
+)
+
+ios_xctestrun_runner(
+    name = "voice_input_ios_runner",
+    reuse_simulator = True,
+    tags = ["manual"],
+)
+
+ios_unit_test(
+    name = "voice_input_ios_test",
+    size = "small",
+    minimum_os_version = "18.2",
+    runner = ":voice_input_ios_runner",
+    tags = ["local", "manual"],
+    deps = [":voice_input_ios_test_source"],
 )
 
 rust_test(

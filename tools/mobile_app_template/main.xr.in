@@ -1,0 +1,16 @@
+export component App inherits Window {
+    title <- "XRack Starter";
+    in-out property <int> count: 0;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 12px;
+        Label { text <- "XRack Counter"; font-size <- 24px; }
+        Label { text <- Strings.format("Taps: {}", root.count); }
+        add := Button {
+            text <- "Add tap";
+            min-height <- 44px;
+            clicked => { root.count += 1; }
+        }
+    }
+}

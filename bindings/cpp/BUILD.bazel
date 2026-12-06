@@ -12,8 +12,11 @@ rust_static_library(
     name = "native",
     srcs = ["src/embedded.rs", "src/lib.rs"],
     edition = "2024",
+    visibility = ["//bindings/mobile:__pkg__"],
     deps = _RUNTIME_DEPS,
 )
+
+exports_files(["include/xrack/host.h"], visibility = ["//bindings/mobile:__pkg__"])
 
 rust_shared_library(
     name = "xrack_cpp_runtime",

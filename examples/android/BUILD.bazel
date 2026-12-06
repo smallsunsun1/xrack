@@ -1,8 +1,20 @@
-load("@rules_android//android:rules.bzl", "android_binary")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_android//android:rules.bzl", "android_application", "android_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load(":device_test.bzl", "android_device_test")
+
+py_library(
+    name = "uiautomator",
+    testonly = True,
+    srcs = ["uiautomator.py"],
+    visibility = [
+        "//examples/mobile-credentials:__pkg__",
+        "//examples/mobile-location:__pkg__",
+        "//examples/mobile-notifications:__pkg__",
+        "//examples/mobile-permissions:__pkg__",
+    ],
+)
 
 py_binary(
     name = "device_suite",
@@ -1199,14 +1211,53 @@ rust_shared_library(
     ],
 )
 
+_POCKET_TASKS_ANDROID_DEPS = [
+    ":pocket_tasks",
+    "//crates/xrack-platform-winit/android:activity",
+]
+
+_POCKET_TASKS_ANDROID_RESOURCES = ["res/values/styles.xml"]
+
 android_binary(
     name = "app",
     manifest = "AndroidManifest.xml",
-    resource_files = ["res/values/styles.xml"],
+    resource_files = _POCKET_TASKS_ANDROID_RESOURCES,
     tags = ["manual"],
-    deps = [
-        ":pocket_tasks",
-        "//crates/xrack-platform-winit/android:activity",
+    deps = _POCKET_TASKS_ANDROID_DEPS,
+)
+
+android_application(
+    name = "app_bundle",
+    bundle_config_file = "//crates/xrack-platform-winit/android:BundleConfig.pb.json",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {"applicationId": "dev.xrack.android_demo"},
+    resource_files = _POCKET_TASKS_ANDROID_RESOURCES,
+    tags = ["manual"],
+    deps = _POCKET_TASKS_ANDROID_DEPS,
+)
+
+py_binary(
+    name = "check_android_package",
+    srcs = ["check_android_package.py"],
+    main = "check_android_package.py",
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+genrule(
+    name = "app_package_check",
+    srcs = [
+        ":app.apk",
+        ":app_bundle_unsigned.aab",
+    ],
+    outs = ["app_package_check.txt"],
+    cmd = "$(execpath :check_android_package) " +
+          "--bundletool $(execpath @rules_android//tools/android:bundletool) " +
+          "$(locations :app.apk) $(locations :app_bundle_unsigned.aab) > $@",
+    tags = ["manual"],
+    tools = [
+        ":check_android_package",
+        "@rules_android//tools/android:bundletool",
     ],
 )
 
@@ -1367,6 +1418,31 @@ android_device_test(
     args = [
         "--adb=$(rootpath @androidsdk//:platform-tools/adb)",
         "--row-swipes-only",
+    ],
+    data = [
+        "screen_text.swift",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    env_inherit = ["HOME"],
+    main = "simulator_ui_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+android_device_test(
+    name = "application_events_ui_test",
+    size = "medium",
+    srcs = ["simulator_ui_test.py"],
+    apk = "app",
+    args = [
+        "--adb=$(rootpath @androidsdk//:platform-tools/adb)",
+        "--application-events-only",
     ],
     data = [
         "screen_text.swift",

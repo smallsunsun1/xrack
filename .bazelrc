@@ -51,7 +51,7 @@ build:lint-strict --config=lint
 test --test_output=errors
 
 # Versions covered by the Android SDK/NDK license acceptance for this project.
-common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=34
+common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=36
 common --repo_env=ACCEPTED_ANDROID_NDK_LICENSE_VERSION=r28c
 common --downloader_config=bazel/android_downloads.cfg
 
@@ -92,12 +92,19 @@ build:media --@ffmpeg//:enable_aac_decoder=true
 build:media --@ffmpeg//:enable_mpeg4_decoder=true
 build:media --//crates/xrack-media:enabled
 
+# Mobile voice I/O links the native audio device directly.
+build:mobile-voice --//crates/xrack-media:enabled
+
 # Use a downloaded Java runtime for the ANTLR generator in native VSIX builds.
 build:vsix --config=media
 build:vsix --repo_env=CARGO_BAZEL_ISOLATED=false
 build:vsix --java_runtime_version=remotejdk_21
 build:vsix --tool_java_runtime_version=remotejdk_21
 build:vsix --@aspect_rules_js//js:use_hermetic_launcher=true
+
+# Use the Bazel-managed host JDK for compiler tools in SDK builds.
+build:mobile-sdk --java_runtime_version=remotejdk_21
+build:mobile-sdk --tool_java_runtime_version=remotejdk_21
 
 # Apple Silicon iOS Simulator. Apple rules select the simulator SDK from Xcode.
 build:ios-sim --ios_multi_cpus=sim_arm64

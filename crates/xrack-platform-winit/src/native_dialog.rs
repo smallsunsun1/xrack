@@ -9,14 +9,14 @@ pub(crate) use crate::android::native_dialog::{
 };
 
 #[cfg(target_os = "ios")]
-pub(crate) use crate::ios::native_dialog::{
-    ColorRequest, DirectoryRequest, ImportedFolders, IosDialogResult, ModalQueue, PhotoRequest,
-    Transfer, TransferRequest, present,
-};
+pub use crate::ios::native_dialog::IosPhotoThumbnail;
 #[cfg(target_os = "ios")]
-pub use crate::ios::native_dialog::{IosPhotoSelection, IosPhotoThumbnail};
+pub(crate) use crate::ios::native_dialog::{
+    ColorRequest, DirectoryRequest, ImportedFolders, IosDialogResult, ModalQueue, Transfer,
+    TransferRequest, present,
+};
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(super) async fn until_canceled<T>(
     canceled: impl std::future::Future<Output = ()>,
     operation: impl std::future::Future<Output = T>,

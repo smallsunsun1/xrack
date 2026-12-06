@@ -1,21 +1,26 @@
-load("@rules_android//android:rules.bzl", "android_library")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":editor_classpath.bzl", "android_editor_classpath")
 
-android_library(
+exports_files(
+    ["BundleConfig.pb.json"],
+    visibility = ["//visibility:public"],
+)
+
+kt_android_library(
     name = "activity",
-    srcs = [
-        "dev/xrack/platform/XRackAccessibility.java",
-        "dev/xrack/platform/XRackActivity.java",
-        "dev/xrack/platform/XRackTextInput.java",
-        "dev/xrack/platform/XRackWebView.java",
-    ],
+    srcs = glob(["dev/xrack/platform/*.kt"]),
     custom_package = "dev.xrack.platform",
     exports_manifest = 1,
     manifest = "AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
     resource_files = glob(["res/values*/strings.xml"]),
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     visibility = ["//visibility:public"],
+    deps = [
+        "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+    ],
 )
 
 android_editor_classpath(

@@ -2,7 +2,8 @@ use block2::RcBlock;
 use objc2::{rc::Retained, rc::autoreleasepool, runtime::Bool};
 use objc2_foundation::{
     NSData, NSFileCoordinator, NSFileCoordinatorReadingOptions, NSFileCoordinatorWritingOptions,
-    NSFileManager, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
+    NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
+    NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -13,6 +14,35 @@ use std::{
     ptr::NonNull,
 };
 use tempfile::NamedTempFile;
+
+pub(crate) fn application_data_dir() -> Result<PathBuf, String> {
+    application_directory(
+        NSSearchPathDirectory::NSApplicationSupportDirectory,
+        "iOS application storage is unavailable",
+    )
+}
+
+pub(crate) fn application_cache_dir() -> Result<PathBuf, String> {
+    application_directory(
+        NSSearchPathDirectory::NSCachesDirectory,
+        "iOS application cache is unavailable",
+    )
+}
+
+fn application_directory(directory: NSSearchPathDirectory, error: &str) -> Result<PathBuf, String> {
+    autoreleasepool(|_| {
+        // SAFETY: Foundation returns file URLs in the application's local sandbox.
+        let directories = unsafe {
+            NSFileManager::defaultManager()
+                .URLsForDirectory_inDomains(directory, NSSearchPathDomainMask::NSUserDomainMask)
+        };
+        directories
+            .first()
+            .and_then(|directory| unsafe { directory.path() })
+            .map(|path| PathBuf::from(path.to_string()))
+            .ok_or_else(|| error.into())
+    })
+}
 
 /// A directory granted by the iOS Files picker.
 pub struct IosDirectory {

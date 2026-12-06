@@ -3,6 +3,7 @@
     "rust-lang.rust-analyzer",
     "bazelbuild.vscode-bazel",
     "redhat.java",
+    "jetbrains.kotlin-server",
     "vadimcn.vscode-lldb",
     "llvm-vs-code-extensions.vscode-clangd",
     "llvm-vs-code-extensions.vscode-mlir"

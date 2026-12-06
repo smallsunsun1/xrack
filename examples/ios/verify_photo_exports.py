@@ -11,10 +11,11 @@ def main() -> int:
     result = int(os.environ["TEST_EXIT_CODE"])
     device = os.environ["SIMULATOR_UDID"]
     log = Path(os.environ["TEST_LOG_FILE"]).read_text(errors="replace")
-    if (
-        device == "unused"
-        or "testPhotoPickerExportsBothOriginalsAndKeepsThePreviewOnCancel" not in log
-    ):
+    photo_export = (
+        "testPhotoPickerExportsBothOriginalsAndKeepsThePreviewOnCancel" in log
+    )
+    note_export = "testRestoresSelectedNotesFolderAcrossLaunches" in log and result == 0
+    if device == "unused" or not (photo_export or note_export):
         return result
     if result and "2 originals saved" not in log:
         return result
@@ -34,6 +35,38 @@ def main() -> int:
         ).strip()
     )
     documents = app / "Documents"
+    if note_export:
+        bookmark = (
+            app
+            / "Library"
+            / "Application Support"
+            / "Pocket Tasks"
+            / "notes-folder.bookmark"
+        )
+        if not bookmark.is_file() or not bookmark.read_bytes():
+            print("The directory bookmark is missing from private application storage.")
+            return 1
+        original = documents / "inspection-notes.txt"
+        duplicate = documents / "inspection-notes (2).txt"
+        summary = documents / "inspection-summary.txt"
+        outputs = set(documents.glob("inspection-*.txt"))
+        if (
+            outputs != {original, duplicate, summary}
+            or not all(path.is_file() for path in outputs)
+            or original.read_bytes().lower() != b"a"
+            or duplicate.read_bytes() != original.read_bytes()
+            or summary.read_bytes() != b"Pocket Tasks\nNote lines: 1\n"
+        ):
+            print(
+                "The exported note bundle or the existing note has incorrect contents."
+            )
+            return 1
+        print(
+            "Verified the note bundle and the existing note in Pocket Tasks Documents."
+        )
+    if not photo_export:
+        return result
+
     files: list[Path] = sorted(documents.glob("photo-*"))
     originals = [path for path in files if not path.stem.endswith(" (2)")]
     expected: dict[str, tuple[int, int]] = {"png": (96, 64), "heic": (64, 96)}
@@ -79,7 +112,9 @@ def main() -> int:
             f"Expected PNG and HEIC originals in Pocket Tasks Documents, found {actual}."
         )
         return result or 1
-    print(f"Verified both originals and their sibling copies in Pocket Tasks Documents: {actual}")
+    print(
+        f"Verified both originals and their sibling copies in Pocket Tasks Documents: {actual}"
+    )
     return result
 
 

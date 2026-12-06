@@ -1,0 +1,46 @@
+export component CameraDemo inherits Window {
+    title <- "XRack Camera";
+    width <- 390px;
+    height <- 380px;
+    background <- #f4f3ef;
+    color-scheme <- light;
+    accent-color <- #2a6058;
+
+    in property <bool> busy: false;
+    in property <bool> has-photo: false;
+    in property <string> status: "Ready";
+    callback take-photo;
+    callback choose-photos;
+    callback save-photo;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 14px;
+        alignment <- start;
+        Label {
+            text <- "Camera capture";
+            color <- #193932;
+            font-size <- 28px;
+            font-weight <- 700;
+        }
+        status-label := Label { text <- root.status; wrap <- word-wrap; }
+        take := Button {
+            text <- "Take photo";
+            enabled <- !root.busy;
+            min-height <- 44px;
+            clicked => { root.take-photo(); }
+        }
+        choose := Button {
+            text <- "Choose photos";
+            enabled <- !root.busy;
+            min-height <- 44px;
+            clicked => { root.choose-photos(); }
+        }
+        save := Button {
+            text <- "Save to Files";
+            enabled <- root.has-photo && !root.busy;
+            min-height <- 44px;
+            clicked => { root.save-photo(); }
+        }
+    }
+}

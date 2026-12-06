@@ -1,0 +1,68 @@
+export component PermissionsDemo inherits Window {
+    title <- "XRack Permissions";
+    width <- 390px;
+    height <- 520px;
+    background <- #f2f5f0;
+    color-scheme <- light;
+    accent-color <- #27664a;
+
+    in property <string> camera-access: "Unchecked";
+    in property <string> microphone-access: "Unchecked";
+    in property <string> error: "";
+    in property <bool> busy: false;
+
+    callback check-access;
+    callback request-camera;
+    callback request-microphone;
+    callback open-settings;
+    callback open-help;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 14px;
+        Label {
+            text <- "Device access";
+            color <- #173b2c;
+            font-size <- 28px;
+            font-weight <- 700;
+        }
+        camera-value := Label { text <- "Camera: " + root.camera-access; }
+        camera := Button {
+            text <- "Request camera";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.request-camera(); }
+        }
+        microphone-value := Label { text <- "Microphone: " + root.microphone-access; }
+        microphone := Button {
+            text <- "Request microphone";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.request-microphone(); }
+        }
+        refresh := Button {
+            text <- "Check access";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.check-access(); }
+        }
+        settings := Button {
+            text <- "Open app settings";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.open-settings(); }
+        }
+        help := Button {
+            text <- "Open XRack website";
+            min-height <- 44px;
+            enabled <- !root.busy;
+            clicked => { root.open-help(); }
+        }
+        Label {
+            text <- root.error;
+            color <- #993b38;
+            wrap <- word-wrap;
+            visible <- root.error != "";
+        }
+    }
+}

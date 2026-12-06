@@ -1,14 +1,19 @@
-//! Desktop voice input through FFmpeg's device interface and bounded PCM output.
+//! Voice I/O with bounded queues for ten-millisecond PCM frames.
 
 pub use crate::MediaError;
+use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS};
+#[cfg(feature = "ffmpeg")]
 use crate::{
     VideoDecoder,
-    native::AudioDevice,
-    player::{AudioDecoder, CHANNELS, RATE},
+    player::{AudioDecoder, RATE},
 };
+#[cfg(feature = "ffmpeg")]
+use std::ffi::CString;
+#[cfg(not(feature = "ffmpeg"))]
+use std::ptr::NonNull;
 use std::{
     collections::VecDeque,
-    ffi::{CStr, CString, c_void},
+    ffi::{CStr, c_void},
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -17,8 +22,13 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[cfg(feature = "ffmpeg")]
 pub const SAMPLE_RATE: u32 = RATE;
+#[cfg(not(feature = "ffmpeg"))]
+pub const SAMPLE_RATE: u32 = xrack_audio_sys::XRACK_VOICE_RATE;
 pub const SAMPLES_PER_FRAME: usize = SAMPLE_RATE as usize / 100;
+#[cfg(not(feature = "ffmpeg"))]
+const _: () = assert!(SAMPLES_PER_FRAME == xrack_audio_sys::XRACK_VOICE_SAMPLES as usize);
 const QUEUE_FRAMES: usize = 12;
 
 /// Ten milliseconds of normalized mono PCM at 48 kHz.
@@ -103,11 +113,24 @@ pub struct VoiceCapture {
 }
 
 impl VoiceCapture {
-    /// Start opening a desktop microphone without blocking the calling thread.
-    /// Pass a device name accepted by AVFoundation, DirectShow or ALSA, or `None`.
+    /// Start opening a microphone without blocking the calling thread.
+    /// The name selects an FFmpeg device on desktop. Mobile uses the default input and
+    /// requires microphone authorization before capture starts.
     pub fn start(device: Option<&str>) -> Result<Self, MediaError> {
-        let (format, source) = microphone_source(device)?;
-        Self::start_source(format, source)
+        #[cfg(feature = "ffmpeg")]
+        {
+            let (format, source) = microphone_source(device)?;
+            Self::start_source(format, source)
+        }
+        #[cfg(not(feature = "ffmpeg"))]
+        {
+            if device.is_some() {
+                return Err(MediaError(
+                    "Mobile voice capture uses the system's current input route.".into(),
+                ));
+            }
+            Self::start_worker(|queue, cancelled| capture_native(queue, cancelled, false))
+        }
     }
 
     fn opening() -> Self {
@@ -124,14 +147,25 @@ impl VoiceCapture {
         }
     }
 
+    #[cfg(feature = "ffmpeg")]
     fn start_source(format: &'static CStr, source: Option<CString>) -> Result<Self, MediaError> {
+        Self::start_worker(move |queue, cancelled| {
+            capture_voice(format, source.as_deref(), queue, cancelled)
+        })
+    }
+
+    fn start_worker(
+        capture_input: impl FnOnce(&CaptureQueue, &Arc<AtomicBool>) -> Result<(), MediaError>
+        + Send
+        + 'static,
+    ) -> Result<Self, MediaError> {
         let capture = Self::opening();
         let queue = capture.queue.clone();
         let cancelled = capture.cancelled.clone();
         std::thread::Builder::new()
             .name("xrack-microphone".into())
             .spawn(move || {
-                let result = capture_voice(format, source.as_deref(), &queue, &cancelled);
+                let result = capture_input(&queue, &cancelled);
                 let status = match result {
                     Err(error) if !cancelled.load(Ordering::Relaxed) => {
                         CaptureStatus::Failed(error.to_string())
@@ -252,6 +286,7 @@ impl Drop for VoiceCapture {
     }
 }
 
+#[cfg(feature = "ffmpeg")]
 fn microphone_source(device: Option<&str>) -> Result<(&'static CStr, Option<CString>), MediaError> {
     if device.is_some_and(|name| name.is_empty() || name.contains('\0')) {
         return Err(MediaError(
@@ -286,6 +321,7 @@ fn microphone_source(device: Option<&str>) -> Result<(&'static CStr, Option<CStr
     Ok((format, source))
 }
 
+#[cfg(feature = "ffmpeg")]
 fn capture_voice(
     format: &CStr,
     source: Option<&CStr>,
@@ -319,7 +355,58 @@ fn capture_voice(
     Ok(())
 }
 
-/// Plays voice frames on the desktop output device. Keep this handle alive while playing.
+#[cfg(not(feature = "ffmpeg"))]
+struct MobileInput(NonNull<xrack_audio_sys::XrackVoiceInput>);
+
+#[cfg(not(feature = "ffmpeg"))]
+impl Drop for MobileInput {
+    fn drop(&mut self) {
+        // SAFETY: The worker owns the input. Closing it joins the native callback.
+        unsafe { xrack_audio_sys::xr_voice_input_close(self.0.as_ptr()) }
+    }
+}
+
+#[cfg(not(feature = "ffmpeg"))]
+fn capture_native(
+    queue: &CaptureQueue,
+    cancelled: &AtomicBool,
+    fixture: bool,
+) -> Result<(), MediaError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut error = 0;
+    // SAFETY: The error output is valid, and the native device is confined to this worker.
+    let input = unsafe { xrack_audio_sys::xr_voice_input_open(i32::from(fixture), &mut error) };
+    let input = MobileInput(NonNull::new(input).ok_or_else(|| {
+        // SAFETY: Miniaudio provides a static NUL-terminated description for every result code.
+        let reason = unsafe { CStr::from_ptr(xrack_audio_sys::xr_voice_input_error(error)) };
+        MediaError(format!("open microphone: {}", reason.to_string_lossy()))
+    })?);
+    queue.set_status(CaptureStatus::Capturing);
+    while !cancelled.load(Ordering::Relaxed) {
+        let mut frame = VoiceFrame {
+            sequence: 0,
+            samples: [0.0; SAMPLES_PER_FRAME],
+        };
+        // SAFETY: The outputs hold one sequence and exactly XRACK_VOICE_SAMPLES floats.
+        let result = unsafe {
+            xrack_audio_sys::xr_voice_input_read(
+                input.0.as_ptr(),
+                &mut frame.sequence,
+                frame.samples.as_mut_ptr(),
+            )
+        };
+        match result {
+            1 => queue.push(frame, cancelled),
+            0 => std::thread::sleep(Duration::from_millis(3)),
+            _ => return Err(MediaError("the microphone input was interrupted".into())),
+        }
+    }
+    Ok(())
+}
+
+/// Plays voice frames on the default output device. Keep this handle alive while playing.
 pub struct VoicePlayback {
     device: AudioDevice<Mutex<VecDeque<f32>>>,
 }
@@ -370,12 +457,13 @@ impl VoicePlaybackSender {
 unsafe extern "C" fn render_voice(user: *mut c_void, output: *mut f32, frames: u32, _delay: u32) {
     // AudioDevice keeps the queue alive and miniaudio supplies interleaved stereo.
     let queue = unsafe { &*user.cast::<Mutex<VecDeque<f32>>>() };
-    let output = unsafe { std::slice::from_raw_parts_mut(output, frames as usize * CHANNELS) };
+    let output =
+        unsafe { std::slice::from_raw_parts_mut(output, frames as usize * PLAYBACK_CHANNELS) };
     let Ok(mut queue) = queue.try_lock() else {
         output.fill(0.0);
         return;
     };
-    for stereo in output.as_chunks_mut::<CHANNELS>().0 {
+    for stereo in output.as_chunks_mut::<PLAYBACK_CHANNELS>().0 {
         stereo.fill(queue.pop_front().unwrap_or(0.0));
     }
 }
@@ -385,7 +473,6 @@ mod tests {
     use super::*;
     use std::{
         future::Future,
-        io::Write,
         task::{Context, Poll, Wake, Waker},
     };
 
@@ -445,8 +532,10 @@ mod tests {
         assert_eq!(capture.status(), CaptureStatus::Stopping);
     }
 
+    #[cfg(feature = "ffmpeg")]
     #[test]
     fn ffmpeg_input_becomes_10ms_mono_frames_without_opening_a_microphone() {
+        use std::io::Write;
         let mut source = tempfile::NamedTempFile::new().unwrap();
         let frames = 1_764_u32;
         let bytes = frames * 4;
@@ -495,6 +584,22 @@ mod tests {
         assert_eq!(capture.status(), CaptureStatus::Stopped);
         capture.stop();
         assert!(capture.try_frame().is_none());
+    }
+
+    #[cfg(not(feature = "ffmpeg"))]
+    #[test]
+    fn native_null_input_delivers_pcm_and_can_release_the_device() {
+        let capture =
+            VoiceCapture::start_worker(|queue, cancelled| capture_native(queue, cancelled, true))
+                .unwrap();
+        let first = capture.wait_frame(Duration::from_secs(3)).unwrap();
+        let next = capture.wait_frame(Duration::from_secs(3)).unwrap();
+        assert!(next.sequence > first.sequence);
+        assert_eq!(first.samples, [0.0; SAMPLES_PER_FRAME]);
+        assert_eq!(next.samples, [0.0; SAMPLES_PER_FRAME]);
+        capture.stop();
+        assert!(capture.wait_stopped(Duration::from_secs(3)));
+        assert_eq!(capture.status(), CaptureStatus::Stopped);
     }
 
     #[test]

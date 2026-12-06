@@ -1,0 +1,60 @@
+export component LocationDemo inherits Window {
+    title <- "XRack Location";
+    width <- 390px;
+    height <- 400px;
+    background <- #f3f5fa;
+    color-scheme <- light;
+    accent-color <- #345aa6;
+
+    in property <bool> busy: false;
+    in property <bool> allowed: false;
+    in property <bool> tracking: false;
+    in property <string> status: "Location access is unchecked";
+    in property <string> coordinates: "";
+    in property <string> accuracy: "";
+    callback check-access;
+    callback get-location;
+    callback toggle-tracking;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 14px;
+        Label {
+            text <- "Location";
+            font-size <- 28px;
+            font-weight <- 700;
+        }
+        status := Label {
+            text <- root.status;
+            wrap <- word-wrap;
+        }
+        coordinates := Label {
+            text <- root.coordinates;
+            visible <- root.coordinates != "";
+            wrap <- word-wrap;
+        }
+        accuracy := Label {
+            text <- root.accuracy;
+            visible <- root.accuracy != "";
+            wrap <- word-wrap;
+        }
+        access := Button {
+            text <- "Request location access";
+            enabled <- !root.busy && !root.tracking;
+            min-height <- 44px;
+            clicked => { root.check-access(); }
+        }
+        locate := Button {
+            text <- "Get location";
+            enabled <- root.allowed && !root.busy && !root.tracking;
+            min-height <- 44px;
+            clicked => { root.get-location(); }
+        }
+        track := Button {
+            text <- if root.tracking { "Stop tracking" } else { "Track location" };
+            enabled <- root.allowed && !root.busy;
+            min-height <- 44px;
+            clicked => { root.toggle-tracking(); }
+        }
+    }
+}

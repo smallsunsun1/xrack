@@ -7,6 +7,11 @@ pub use xrack_pdf as pdf;
 pub use xrack_platform_winit as platform;
 #[cfg(target_os = "android")]
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use xrack_platform_winit::{
+    ApplicationState, CapturedPhoto, LocalNotification, LocationFix, LocationUpdates,
+    MobileCredentialStore, MobilePermission, PermissionStatus, PhotoSelection, ScreenAwakeGuard,
+};
 pub use xrack_platform_winit::{
     Desktop, DesktopTray, DesktopWindow, FrameProfileOptions, LocalTask, PresentationProfile,
     SpawnLocalError, TaskCancelled, spawn_local,
@@ -63,7 +68,7 @@ pub mod __live {
 }
 
 /// Enable media sessions on the current thread for a custom host.
-#[cfg(feature = "media")]
+#[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
 pub use xrack_platform_winit::install_media;
 #[cfg(feature = "media")]
 pub use xrack_platform_winit::voice;

@@ -1,0 +1,25 @@
+diff --git a/ndk_cc_toolchain_config.bzl b/ndk_cc_toolchain_config.bzl
+--- a/ndk_cc_toolchain_config.bzl
++++ b/ndk_cc_toolchain_config.bzl
+@@ -768,11 +768,6 @@
+                     flags = ["-Wl,--fix-cortex-a8", "-march=armv7-a"],
+                     features = ["crosstool_cpu_arm"],
+                 ),
+-                flag_set(
+-                    actions = actions.all_link,
+-                    flags = ["-Wl,-z,max-page-size=4096"],
+-                    features = ["crosstool_cpu_arm64", "crosstool_linker_lld"],
+-                ),
+ 
+                 # X86 options
+                 flag_set(
+@@ -933,6 +928,9 @@
+                         # Force JNI symbols to be linked.
+                         "-Wl,--undefined-glob='Java_*'",
+                         "-Wl,--undefined-glob='JNI_*'",
++                        # Support both 4 KB and 16 KB Android devices.
++                        "-Wl,-z,max-page-size=16384",
++                        "-Wl,-z,common-page-size=16384",
+                     ],
+                 ),
+                 flag_set(

@@ -1,0 +1,63 @@
+export component Notebook inherits Window {
+    title <- "XRack Notebook";
+    width <- 390px;
+    height <- 550px;
+
+    in-out property <string> draft: "";
+    in property <string> saved-draft: "";
+    in property <bool> busy: true;
+    in property <string> status: "Loading draft";
+    in property <bool> screen-awake: false;
+    callback save-draft;
+    callback export-draft;
+    callback toggle-screen-awake;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 14px;
+
+        Label {
+            text <- "Notebook";
+            font-size <- 28px;
+            font-weight <- 700;
+        }
+        editor := TextEdit {
+            accessible-name <- "Draft";
+            placeholder-text <- "Write a note";
+            text <-> root.draft;
+            read-only <- root.busy;
+            vertical-stretch <- 1;
+            min-height <- 44px;
+            wrap <- word-wrap;
+        }
+        draft-state := Label {
+            text <- if root.draft == root.saved-draft { root.status } else { "Unsaved changes" };
+            wrap <- word-wrap;
+        }
+        operation-status := Label {
+            text <- root.status;
+            visible <- root.draft != root.saved-draft && root.status != "";
+            wrap <- word-wrap;
+        }
+        HorizontalLayout {
+            spacing <- 8px;
+            save := Button {
+                text <- "Save draft";
+                enabled <- !root.busy && root.draft != root.saved-draft;
+                min-height <- 44px;
+                clicked => { root.save-draft(); }
+            }
+            export-copy := Button {
+                text <- "Export copy";
+                enabled <- !root.busy && root.draft != "";
+                min-height <- 44px;
+                clicked => { root.export-draft(); }
+            }
+        }
+        wake := Button {
+            text <- if root.screen-awake { "Allow screen sleep" } else { "Keep screen awake" };
+            min-height <- 44px;
+            clicked => { root.toggle-screen-awake(); }
+        }
+    }
+}

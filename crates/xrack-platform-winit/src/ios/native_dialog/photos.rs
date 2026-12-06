@@ -1,4 +1,5 @@
 use super::{ModalQueue, present_panel, presenter, until_canceled};
+use crate::photo_selection::{PhotoSelection, Request};
 use block2::RcBlock;
 use objc2::{
     ClassType, DeclaredClass, ProtocolType, class, declare_class, extern_class, extern_protocol,
@@ -48,55 +49,43 @@ extern_protocol!(
     unsafe impl ProtocolType for dyn PHPickerViewControllerDelegate {}
 );
 
-/// App-local copies of images explicitly selected in the iOS photo picker.
-pub struct IosPhotoSelection {
-    paths: Vec<PathBuf>,
-    _directory: Arc<TempDir>,
-}
-
-impl IosPhotoSelection {
-    /// Paths in selection order. They are available while this selection is held.
-    pub fn paths(&self) -> &[PathBuf] {
-        &self.paths
-    }
-
+impl PhotoSelection {
     /// Decode a bounded, orientation-correct preview using iOS ImageIO.
     /// This operation performs file I/O and can run on a background thread.
     pub fn thumbnail(&self, index: usize, maximum_edge: u32) -> Result<IosPhotoThumbnail, String> {
         let path = self
-            .paths
+            .paths()
             .get(index)
             .ok_or("The photo index is out of range.")?;
         thumbnail::load(path, maximum_edge)
     }
 }
 
-pub(crate) struct PhotoRequest {
-    pub(crate) limit: isize,
-    pub(crate) reply: oneshot::Sender<Result<Option<IosPhotoSelection>, String>>,
-}
-
-impl PhotoRequest {
-    pub(crate) async fn present(mut self, window: Arc<Window>, queue: ModalQueue) {
-        let Some(permit) = until_canceled(self.reply.closed(), queue.lock_owned()).await else {
-            return;
-        };
-        let selection = select_photo_providers(&window, self.limit, &mut self.reply).await;
-        drop(permit);
-        let result = match selection {
-            Ok(providers) => until_canceled(self.reply.closed(), import_photos(providers)).await,
-            Err(error) => Some(Err(error)),
-        };
-        if let Some(result) = result {
-            let _ = self.reply.send(result);
-        }
+pub(crate) async fn select_photos(mut request: Request, window: Arc<Window>, queue: ModalQueue) {
+    let Ok(limit) = isize::try_from(request.limit) else {
+        let _ = request.reply.send(Err(
+            "The photo selection limit exceeds the iOS integer range.".into(),
+        ));
+        return;
+    };
+    let Some(permit) = until_canceled(request.reply.closed(), queue.lock_owned()).await else {
+        return;
+    };
+    let selection = select_photo_providers(&window, limit, &mut request.reply).await;
+    drop(permit);
+    let result = match selection {
+        Ok(providers) => until_canceled(request.reply.closed(), import_photos(providers)).await,
+        Err(error) => Some(Err(error)),
+    };
+    if let Some(result) = result {
+        let _ = request.reply.send(result);
     }
 }
 
 async fn select_photo_providers(
     window: &Window,
     limit: isize,
-    reply: &mut oneshot::Sender<Result<Option<IosPhotoSelection>, String>>,
+    reply: &mut oneshot::Sender<Result<Option<PhotoSelection>, String>>,
 ) -> Result<Vec<Retained<NSItemProvider>>, String> {
     let (mtm, host) = presenter(window)?;
     let (send, receive) = oneshot::channel();
@@ -132,7 +121,7 @@ async fn select_photo_providers(
 
 async fn import_photos(
     providers: Vec<Retained<NSItemProvider>>,
-) -> Result<Option<IosPhotoSelection>, String> {
+) -> Result<Option<PhotoSelection>, String> {
     if providers.is_empty() {
         return Ok(None);
     }
@@ -146,10 +135,7 @@ async fn import_photos(
     for (index, provider) in providers.iter().enumerate() {
         paths.push(load_photo(provider, directory.clone(), index + 1).await?);
     }
-    Ok(Some(IosPhotoSelection {
-        paths,
-        _directory: directory,
-    }))
+    Ok(Some(PhotoSelection::new(directory, paths)))
 }
 
 declare_class!(

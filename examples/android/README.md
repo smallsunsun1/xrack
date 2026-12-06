@@ -4,9 +4,11 @@
 
 ## 构建与启动
 
-SDK Platform 34、Build Tools 35.0.0、Platform Tools 37.0.0 和 NDK r28c（`28.2.13676358`）由 Bazel 的 `hermetic_android_toolchains` 模块下载并校验，版本声明在 `MODULE.bazel`。构建和设备测试不读取本机 Android SDK／NDK 安装目录，也不需要设置 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 或 `ANDROID_NDK_HOME`。下载归档由 Bazel repository cache 复用，编译产物沿用仓库的 disk cache。SDK／NDK 许可接受版本配置见 `.bazelrc` 的 `ACCEPTED_ANDROID_*_LICENSE_VERSION`。
+SDK Platform 36、Build Tools 36.0.0、Platform Tools 37.0.0 和 NDK r28c（`28.2.13676358`）由 Bazel 的 `hermetic_android_toolchains` 模块下载并校验，版本声明在 `MODULE.bazel`。APK 的目标 API 为 36，最低 API 为 26。构建和设备测试不读取本机 Android SDK／NDK 安装目录，也不需要设置 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 或 `ANDROID_NDK_HOME`。下载归档由 Bazel repository cache 复用，编译产物沿用仓库的 disk cache。SDK／NDK 许可接受版本配置见 `.bazelrc` 的 `ACCEPTED_ANDROID_*_LICENSE_VERSION`。
 
-大型 NDK 归档优先通过 Google 区域 CDN 下载，并保留原地址作为后备，规则位于 `bazel/android_downloads.cfg`。两种地址使用同一个固定版本的归档校验值。
+SDK Platform、Build Tools 和 NDK 归档优先通过 Google 区域 CDN 下载，并保留原地址作为后备。规则位于 `bazel/android_downloads.cfg`，两种地址使用同一个固定版本的归档校验值。
+
+Android 15 及以上的全屏布局由 `XRackActivity` 从 `WindowInsets` 读取系统栏和显示缺口，再与软键盘几何合并。Android 16 上，目标 API 为 36 的应用由系统返回回调进入 XRack 的弹层及导航处理。页面栈回到启动页后继续返回，会按 Android 的启动页规则把任务移到后台。使用 Android 16 设备可以检查边到边画面、键盘避让和系统返回手势。
 
 `rules_rust` 会下载 `aarch64-linux-android` 的 Rust 标准库，`rules_android_ndk` 提供链接器和 Android sysroot，因此无需执行 `rustup target add`。真机需要 arm64 和 Vulkan 支持。
 
@@ -19,7 +21,31 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- shell am start -n
 
 `bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- devices` 使用下载的 ADB 列出设备。连接多个设备时，在 `--` 后加 `-s <设备序列号>`。ADB 命令使用宿主平台，不加 `--config=android`。设备回归连接一台已启动的 Android 34 arm64 模拟器；构建 APK 不依赖模拟器或 AVD。
 
+## Google Play 分发包
+
+`//examples/android:app_bundle` 以同一套应用源码、Manifest 和资源生成未签名的 arm64 Android App Bundle。`//examples/android:app_package_check` 同时构建调试 APK 和 AAB，并检查 64 位动态库的 ELF 段对齐、APK 内未压缩动态库的 ZIP 对齐以及 AAB 的 `PAGE_ALIGNMENT_16K` 设置。[Android 16 KB 兼容指南](https://developer.android.com/guide/practices/page-sizes)
+
+```sh
+bazel build --config=android --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //examples/android:app_package_check
+cat bazel-bin/examples/android/app_package_check.txt
+bundle="$(cd bazel-bin/examples/android && pwd -P)/app_bundle_unsigned.aab"
+bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:bundletool -- \
+  validate --bundle="$bundle"
+```
+
+用 `//bazel:bundletool` 的 `build-apks` 和 `install-apks` 命令在设备上验证 AAB 派生的安装包。该目标会传入 Bazel 下载的 AAPT2 和 ADB。安装验证使用调试签名。接入自己的 Play 应用时设置 `applicationId`、Manifest 的版本号和上传密钥，用 `jarsigner` 给 AAB 签名，再提交到 Play Console 的测试轨道。[bundletool 本地验证](https://developer.android.com/tools/bundletool) · [Google Play 应用签名](https://developer.android.com/studio/publish/app-signing)
+
 ## 模拟器测试
+
+Pocket Tasks 的入口 Activity 使用 `singleTop`。用下面的命令冷启动或从后台打开备注页，随后把 URL 换成 `xrack-pocket://tasks` 可在原有实例中回到任务页。应用状态变更会写入 `Pocket Tasks state` 日志。
+
+```sh
+bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
+  -s emulator-5570 shell am start -W -a android.intent.action.VIEW -d 'xrack-pocket://notes'
+```
+
+`//examples/android:application_events_ui_test` 使用同一 APK 检查冷启动与运行中接收链接，并确认回到前台时沿用原有进程。
 
 在 macOS 上连接 Android 34 arm64 模拟器，从仓库根目录运行全量设备回归。将设备编号替换为设备列表中的实际编号。
 
@@ -52,13 +78,19 @@ bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 Android 的 `FileDialog` 支持 `open-file` 与 `open-files`。Rust 使用 Android 的扩展名映射设置 MIME 筛选和多选选项，Activity 在系统主线程启动选择器并转发结果。Rust 匹配当前请求，从 `Intent` 的单个 URI 或 `ClipData` 读取选择结果，再由后台任务将文档复制到应用私有缓存。回调得到可用普通文件 API 读取的路径。导入失败或请求已失效时清理暂存文件。`MessageDialog` 使用 Android 系统确认框。Rust 按 `buttons` 配置本地化按钮，并将系统的按钮点击或取消事件映射到 `StandardButtonKind`。应用可依赖 `//crates/xrack-platform-winit/android:activity`，并在 Manifest 中使用 `dev.xrack.platform.XRackActivity`。
 
-`DesktopWindow.select_directory()` 打开 Android 系统目录选择器，返回 `AndroidDirectory`。用 `entries()` 列举授权目录，`AndroidDocument.name()` 和 `is_directory()` 读取条目信息，`directory()` 进入子目录，`read_to_string(max_bytes)` 在字节上限内读取 UTF-8 内容。目录内容由文档提供器持有，应用应在工作线程执行 I/O。目录授权随当前运行实例使用。
+`DesktopWindow.select_directory()` 打开 Android 系统目录选择器，返回 `AndroidDirectory`。用 `entries()` 列举授权目录，`AndroidDocument.name()` 和 `is_directory()` 读取条目信息，`directory()` 进入子目录，`read_to_string(max_bytes)` 在字节上限内读取 UTF-8 内容。目录内容由文档提供器持有，应用应在工作线程执行 I/O。
+
+在 **Notes → Folder** 成功导入后，Pocket Tasks 会将 `persist_read_access()` 返回的目录引用保存到应用私有目录。结束进程再启动后，可用 **Reload last folder** 读取目录的最新内容。授权失效时会提示重新选目录。存储回归会修改源文件、结束并重新启动应用，再通过 **Reload last folder** 核对更新后的内容。
 
 `DesktopWindow.export_file(path)` 打开系统保存面板，将已有绝对路径文件复制到用户选择的文档。源文件要保留到异步调用结束。保存完成返回 `true`，取消返回 `false`，失败返回错误。示例的 Folder 从所选目录导入 `.txt` 和 `.md`，Save to Files 导出当前备注。目录和导出回归可用同样的参数运行 `//examples/android:storage_ui_test`。
+
+在 **Notes** 填入备注后，点 **Export bundle**，选一个允许写入的目录，点 **Use this folder** 并确认。`DesktopWindow::export_files` 会将 `inspection-notes.txt` 和 `inspection-summary.txt` 复制到同一目录。重复导出时已有文件保留，副本加数字后缀。存储回归会检查取消和两个文件的实际内容。
 
 Pocket Tasks 对单批备注应用 64 KiB 的文本上限，包含文件之间的分隔符。设备回归从授权目录导入带 Unicode 文件名的备注，跳过后缀为 `.txt` 的子目录和非文本文件，并逐字节检查导出内容。无效 UTF-8 和整批超限时会保留原备注。报错后可继续使用操作按钮，经文本筛选器重新导入刚导出的文件。超限界面保存在 `storage-rejected-note.png`。
 
 `DesktopWindow.share_text(text)` 打开系统分享面板。Rust 构建文本分享请求和一次性回执，Activity 在 Android 主线程启动面板，系统广播由 Rust 按请求匹配。系统回调确认用户已选择接收应用时返回 `true`，关闭面板时返回 `false`，打开失败时返回错误。接收应用后续的发送或保存由它自身处理。示例的 Share 按钮在选中目标后显示 Share target selected，取消后显示 Share canceled，并保留备注。
+
+**Notes → Share files** 使用 `DesktopWindow::share_files` 分享 `inspection-notes.txt` 和 `inspection-summary.txt`。`//examples/android:share_ui_test` 将两份文件交给独立的接收应用，验证文件名、内容、关闭面板后的读取以及只读授权。
 
 分享回归使用本地测试接收应用，交替验证取消和选择同一接收方。测试先发送含中文和 emoji 的多行笔记，再编辑笔记并发起第二次分享，核对接收方得到更新后的内容。两次都检查 MIME 类型和返回原窗口后的结果。先用 Android 配置构建 `//examples/android:app` 和 `//examples/android:share_receiver`，保存两份 APK 的实际路径，再运行以下命令。
 

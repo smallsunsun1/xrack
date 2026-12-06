@@ -1,7 +1,7 @@
 //! Video is presented against the audio device clock when a soundtrack exists.
 use crate::{
-    VideoDecoder, VideoFrame,
-    decoder::{LiveWindow, MediaError, check, is_network},
+    MediaError, VideoDecoder, VideoFrame,
+    decoder::{LiveWindow, check, is_network},
     subtitles,
 };
 use crate::{

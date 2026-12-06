@@ -563,13 +563,13 @@ def exercise_native_dialogs(ui: Emulator) -> None:
 
 def exercise_storage(ui: Emulator) -> None:
     ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
-    ui.tap(ui.visible("Folder"), "Folder")
+    ui.tap_native("Import notes from folder")
     ui.native_position("Use this folder")
     ui.cancel_picker()
-    ui.visible("Folder import canceled", timeout=75)
+    ui.native_position("Folder import canceled")
 
-    def select_folder(name: str) -> None:
-        ui.tap(ui.visible("Folder"), "Folder")
+    def select_folder(name: str, button: str = "Import notes from folder") -> None:
+        ui.tap_native(button)
         opened = f"Files in {name}"
         location, point = ui.native_position_one_of(
             (opened, None), (name, "android:id/title"), ("Documents", None)
@@ -602,17 +602,37 @@ def exercise_storage(ui: Emulator) -> None:
                 path.write_text(content, encoding="utf-8")
                 ui.call("push", str(path), f"{remote}/{destination}")
             select_folder(directory.name)
-            imported = ui.visible(
-                "2 imported from folder",
-                "Android folder note",
-                "Second folder note",
-                timeout=75,
+            ui.native_position("2 imported from folder")
+            ui.native_position(expected)
+
+            first.write_text("Changed after restart\n巡检通过 🚰", encoding="utf-8")
+            ui.call("push", str(first), f"{remote}/{first.name}")
+            previous = ui.call("shell", "pidof", PACKAGE).strip()
+            ui.call("shell", "am", "force-stop", PACKAGE)
+            ui.call("shell", "am", "start", "-W", "-f", "0x10008000", "-n", ACTIVITY)
+            if not previous or ui.call("shell", "pidof", PACKAGE).strip() == previous:
+                raise AssertionError("The test did not start a new app process")
+            ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
+            ui.tap_native("Reload last folder")
+            ui.native_position("2 imported from folder")
+            ui.native_position(
+                expected.replace("Android folder note", "Changed after restart")
             )
-            ui.tap(imported, "Save to Files")
+            print(
+                "PASS reloaded changed content from a remembered folder in a new process",
+                flush=True,
+            )
+
+            first.write_text("Android folder note\n巡检通过 🚰", encoding="utf-8")
+            ui.call("push", str(first), f"{remote}/{first.name}")
+            ui.tap_native("Reload last folder")
+            ui.native_position(expected)
+            ui.tap_native("Save note to Files")
             ui.native_position("inspection-notes.txt")
             ui.cancel_picker()
-            ui.visible("Save canceled", "Android folder note", timeout=75)
-            ui.tap(ui.visible("Save to Files"), "Save to Files")
+            ui.native_position("Save canceled")
+            ui.native_position(expected)
+            ui.tap_native("Save note to Files")
             ui.tap_native("Show roots")
             ui.native_position("Save to")
             ui.tap_native("Downloads", resource_id="android:id/title")
@@ -623,12 +643,8 @@ def exercise_storage(ui: Emulator) -> None:
             ui.type_text(output_name)
             ui.native_position(output_name)
             ui.tap_native("Save")
-            ui.visible(
-                "Saved to Files",
-                "Android folder note",
-                "Second folder note",
-                timeout=75,
-            )
+            ui.native_position("Saved to Files")
+            ui.native_position(expected)
             actual = ui.call("exec-out", "cat", exported).decode()
             if actual != expected:
                 raise AssertionError(
@@ -641,64 +657,65 @@ def exercise_storage(ui: Emulator) -> None:
             for path in (first, second):
                 ui.call("push", str(path), f"{remote}/{path.name}")
             select_folder(directory.name)
-            ui.wait_for(
-                "an invalid UTF-8 note rejects the entire folder import",
-                lambda screen: (
-                    screen.find("Android folder note") is not None
-                    and screen.find("Second folder note") is not None
-                    and any(
-                        "invalid utf-8" in label.text.lower() for label in screen.labels
-                    )
-                    and screen.find("Incomplete batch") is None
-                ),
-                timeout=75,
-            )
+            ui.native_position("invalid utf-8 sequence of 1 bytes from index 0")
+            ui.native_position(expected)
 
             # Each file fits on its own. Their combined bytes and separator do not.
             for path in (first, second):
                 path.write_bytes(b"x" * (32 * 1024))
                 ui.call("push", str(path), f"{remote}/{path.name}")
             select_folder(directory.name)
-            oversized = ui.wait_for(
-                "an oversized folder batch leaves the notes intact",
-                lambda screen: (
-                    screen.find("Android folder note") is not None
-                    and screen.find("Second folder note") is not None
-                    and "exceedstherequestedbytelimit"
-                    in normalize(" ".join(label.text for label in screen.labels))
-                    and screen.find("Folder") is not None
-                    and screen.find("Save to Files") is not None
-                ),
-                timeout=75,
-            )
+            ui.native_position("The document exceeds the requested byte limit.")
+            ui.native_position(expected)
             ui.artifacts.mkdir(parents=True, exist_ok=True)
-            (ui.artifacts / "storage-rejected-note.png").write_bytes(oversized.png)
+            (ui.artifacts / "storage-rejected-note.png").write_bytes(ui.screen().png)
 
-            ui.tap(ui.visible("Android folder note"), "Android folder note")
+            ui.tap_native(expected)
             ui.call(
                 "shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"
             )
             ui.type_text("New draft")
-            draft = ui.wait_for(
-                "the editor displays the replacement draft",
-                lambda screen: (
-                    screen.find("Tasks") is not None
-                    and any(
-                        normalize(label.text).startswith("newdraf")
-                        for label in screen.labels
-                    )
-                ),
-            )
-            ui.tap(draft, "Tasks")
-            ui.tap(ui.visible("Notes", "Open 9"), "Notes")
-            ui.tap(ui.visible("New draft", "Import"), "Import")
+            ui.native_position("New draft")
+            ui.tap(ui.visible("Tasks"), "Tasks")
+            ui.tap(ui.visible("Open 9", "Notes"), "Notes")
+            ui.native_position("New draft")
+            ui.tap_native("Import note")
             ui.tap_native("Show roots")
             ui.tap_native("Downloads", resource_id="android:id/title")
             ui.tap_native(output_name, resource_id="android:id/title")
             ui.native_position("Replace current notes?")
             ui.tap_native("Yes", resource_id="android:id/button1")
-            ui.visible(
-                "Note imported", "Android folder note", "Second folder note", timeout=75
+            ui.native_position("Note imported")
+            ui.native_position(expected)
+
+            ui.tap_native("Export note bundle")
+            ui.native_position("Use this folder")
+            ui.cancel_picker()
+            ui.native_position("Export canceled")
+            ui.native_position(expected)
+            existing = ui.call("shell", "ls", "-1", remote).decode().splitlines()
+            if any(name.startswith("inspection-") for name in existing):
+                raise AssertionError("Canceling export unexpectedly created a document")
+
+            original = directory / "inspection-notes.txt"
+            original.write_text("Existing file stays intact", encoding="utf-8")
+            ui.call("push", str(original), f"{remote}/{original.name}")
+            select_folder(directory.name, "Export note bundle")
+            ui.native_position("Bundle exported")
+            ui.native_position(expected)
+            expected_exports = {
+                "inspection-notes.txt": "Existing file stays intact",
+                "inspection-notes (2).txt": expected,
+                "inspection-summary.txt": "Pocket Tasks\nNote lines: 4\n",
+            }
+            for name, contents in expected_exports.items():
+                pulled = directory / name
+                ui.call("pull", f"{remote}/{name}", str(pulled))
+                actual = pulled.read_bytes()
+                if actual != contents.encode("utf-8"):
+                    raise AssertionError(f"Incorrect contents for {name}: {actual!r}")
+            print(
+                "PASS exported both files and preserved the existing note", flush=True
             )
         finally:
             ui.call("shell", "rm", "-rf", remote)
@@ -723,38 +740,56 @@ def exercise_sharing(ui: Emulator, receiver: Path) -> None:
         ui.tap_native(fixture, resource_id="android:id/title")
         ui.native_position("Import notes?")
         ui.tap_native("Yes", resource_id="android:id/button1")
-        ui.visible(
-            "Note imported", "Android share note", "Second line", "Share", timeout=75
-        )
+        ui.native_position("Note imported")
+        ui.native_position(shared_text)
 
-        def cancel() -> None:
-            ui.tap(ui.visible("Share"), "Share")
+        def cancel(button: str) -> None:
+            ui.tap_native(button)
             ui.native_position("XRack Test Receiver")
             ui.cancel_picker()
-            ui.visible(
-                "Share canceled", "Android share note", "Second line", timeout=75
-            )
+            ui.native_position("Share canceled")
+            ui.native_position(shared_text)
 
-        def choose(expected_text: str, *note_lines: str) -> None:
-            ui.tap(ui.visible("Share"), "Share")
+        def choose(expected_text: str) -> None:
+            ui.tap_native("Share note")
             ui.tap_native("XRack Test Receiver")
             ui.native_position("Received note")
             ui.native_position("text/plain")
             ui.native_position(expected_text)
             ui.tap_native("Return to Pocket Tasks")
-            ui.visible("Share target selected", *note_lines, timeout=75)
+            ui.native_position("Share target selected")
+            ui.native_position(expected_text)
 
-        cancel()
-        choose(shared_text, "Android share note", "Second line")
-        cancel()
-        ui.tap(ui.visible("Second line"), "Second line")
+        cancel("Share note")
+        choose(shared_text)
+        cancel("Share note bundle")
+        ui.tap_native("Share note bundle")
+        ui.tap_native("XRack Test Receiver")
+        ui.native_position("Received files")
+        ui.native_position("text/plain")
+        ui.tap_native("Read shared files")
+        ui.native_position("Two read-only files verified")
+        ui.native_position("inspection-notes.txt")
+        ui.native_position(shared_text)
+        ui.native_position("inspection-summary.txt")
+        ui.native_position("Pocket Tasks\nNote lines: 3\n")
+        ui.tap_native("Return to Pocket Tasks")
+        ui.native_position("Share target selected")
+        print(
+            "PASS shared both file contents with temporary read-only URI grants",
+            flush=True,
+        )
+
+        cancel("Share note")
+        ui.tap_native(shared_text)
         ui.call("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
         revised = "Fresh draft"
         ui.type_text(revised)
-        ui.tap(ui.visible(revised, "Tasks"), "Tasks")
+        ui.native_position(revised)
+        ui.tap(ui.visible("Tasks"), "Tasks")
         ui.tap(ui.visible("Notes", "Open 9"), "Notes")
-        ui.visible(revised, "Share")
-        choose(revised, revised)
+        ui.native_position(revised)
+        choose(revised)
         print(
             "PASS repeated shares support cancellation and send the current note",
             flush=True,
@@ -1460,6 +1495,54 @@ def exercise(
         ui.call("shell", "cmd", "window", "user-rotation", *rotation)
 
 
+def exercise_application_events(ui: Emulator, apk: Path) -> None:
+    def open_page(page: str) -> None:
+        ui.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-a",
+            "android.intent.action.VIEW",
+            "-c",
+            "android.intent.category.BROWSABLE",
+            "-d",
+            f"xrack-pocket://{page}",
+            "-p",
+            PACKAGE,
+        )
+
+    ui.call("install", "-r", str(apk))
+    ui.call("shell", "am", "force-stop", PACKAGE)
+    open_page("notes")
+    cold = ui.visible("Field notes")
+    pid = ui.call("shell", "pidof", PACKAGE).decode().strip()
+
+    def require_state(state: str, after_background: bool = False) -> None:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            log = ui.call("logcat", "-d", "--pid=" + pid).decode(errors="replace")
+            if after_background:
+                log = log.rpartition("Pocket Tasks state: Background")[2]
+            if f"Pocket Tasks state: {state}" in log:
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"Pocket Tasks did not publish {state}")
+
+    open_page("tasks")
+    ui.visible("New task", "Check pump pressure")
+    ui.call("shell", "input", "keyevent", "HOME")
+    require_state("Background")
+    open_page("notes")
+    warm = ui.visible("Field notes")
+    require_state("Active", after_background=True)
+    if ui.call("shell", "pidof", PACKAGE).decode().strip() != pid:
+        raise AssertionError("A warm Pocket Tasks link restarted the Activity process")
+    ui.artifacts.mkdir(parents=True, exist_ok=True)
+    (ui.artifacts / "cold-link.png").write_bytes(cold.png)
+    (ui.artifacts / "warm-link.png").write_bytes(warm.png)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Drive Pocket Tasks on a running Android emulator"
@@ -1472,6 +1555,7 @@ def main() -> None:
     scenario.add_argument("--storage-only", action="store_true")
     scenario.add_argument("--pickers-only", action="store_true")
     scenario.add_argument("--row-swipes-only", action="store_true")
+    scenario.add_argument("--application-events-only", action="store_true")
     scenario.add_argument("--share-receiver-apk", type=Path)
     parser.add_argument("--ime-only", action="store_true")
     parser.add_argument("--contact-ime-only", action="store_true")
@@ -1509,8 +1593,12 @@ def main() -> None:
             ],
             check=True,
         )
+        ui = Emulator(adb, args.serial, recognize, artifacts)
+        if args.application_events_only:
+            exercise_application_events(ui, args.apk.resolve())
+            return
         exercise(
-            Emulator(adb, args.serial, recognize, artifacts),
+            ui,
             args.apk.resolve(),
             args.dialogs_only,
             args.storage_only,

@@ -1,6 +1,5 @@
 use std::{
     ffi::{CStr, CString, c_int, c_void},
-    fmt,
     path::Path,
     ptr,
     sync::{
@@ -11,20 +10,9 @@ use std::{
 };
 
 use crate::{
-    ff,
+    MediaError, ff,
     native::{load, media_function, voice_open},
 };
-
-#[derive(Debug)]
-pub struct MediaError(pub(crate) String);
-
-impl fmt::Display for MediaError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for MediaError {}
 
 pub(crate) fn check(code: i32, stage: &str) -> Result<(), MediaError> {
     if code >= 0 {

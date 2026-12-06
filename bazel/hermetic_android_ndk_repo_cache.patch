@@ -1,0 +1,13 @@
+diff --git a/ndk/repositories.bzl b/ndk/repositories.bzl
+--- a/ndk/repositories.bzl
++++ b/ndk/repositories.bzl
+@@ -183,7 +183,8 @@ def _hermetic_android_ndk_platform_repository_impl(rctx):
+ 
+     rctx.file("ndk/.keep", "")
+     rctx.symlink(rctx.path("sources"), "ndk/sources")
+-    rctx.symlink(Label("//ndk:BUILD.androidndk.bazel"), "BUILD.bazel")
++    # Copy the build file so Bazel can reuse this repository across output bases.
++    rctx.template("BUILD.bazel", Label("//ndk:BUILD.androidndk.bazel"), {})
+     rctx.template(
+         "target_systems.bzl",
+         rctx.attr._template_target_systems,

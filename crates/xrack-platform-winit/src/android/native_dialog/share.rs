@@ -2,11 +2,85 @@ use super::intent::{Context, Intent, IntentSender};
 use super::{DialogKind, PENDING};
 use android_activity::AndroidApp;
 use jni::{
-    EnvUnowned, NativeMethod, bind_java_type, jni_sig, jni_str,
-    objects::{JCharSequence, JClass, JObject, JString, JValue},
+    Env, EnvUnowned, NativeMethod, bind_java_type, jni_sig, jni_str,
+    objects::{JCharSequence, JClass, JObject, JObjectArray, JString, JValue},
     refs::Global,
     sys::jboolean,
 };
+use std::path::PathBuf;
+
+pub(super) type FileIntent = Global<JObject<'static>>;
+
+pub(super) fn stage_files(app: &AndroidApp, paths: &[PathBuf]) -> Result<FileIntent, String> {
+    let paths = paths
+        .iter()
+        .map(|path| {
+            path.to_str()
+                .ok_or("The share source cannot be represented as UTF-8.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::android::directory::with_activity(app, |env, activity| {
+        let sources = JObjectArray::<JString>::new(env, paths.len(), JString::null())?;
+        for (index, path) in paths.into_iter().enumerate() {
+            let source = env.new_string(path)?;
+            sources.set_element(env, index, &source)?;
+            env.delete_local_ref(source);
+        }
+        let target = env
+            .call_method(
+                activity,
+                jni_str!("prepareFileShare"),
+                jni_sig!("([Ljava/lang/String;)Landroid/content/Intent;"),
+                &[JValue::Object(sources.as_ref())],
+            )?
+            .l()?;
+        env.new_global_ref(&target)
+    })
+}
+
+pub(super) fn discard_files(app: &AndroidApp, target: &FileIntent) -> Result<(), String> {
+    crate::android::directory::with_activity(app, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("discardFileShare"),
+            jni_sig!("(Landroid/content/Intent;)V"),
+            &[JValue::Object(target.as_ref())],
+        )?;
+        Ok(())
+    })
+}
+
+pub(super) fn text_intent<'local>(
+    env: &mut Env<'local>,
+    text: &str,
+) -> jni::errors::Result<Intent<'local>> {
+    let action = env.new_string("android.intent.action.SEND")?;
+    let target = Intent::new(env, &action)?;
+    let mime = env.new_string("text/plain")?;
+    target.set_type(env, &mime)?;
+    let extra_text = env.new_string("android.intent.extra.TEXT")?;
+    let text = env.new_string(text)?;
+    target.put_string(env, &extra_text, &text)?;
+    Ok(target)
+}
+
+pub(super) fn show(
+    env: &mut Env<'_>,
+    activity: &JObject<'_>,
+    class: &JClass<'_>,
+    token: i64,
+    target: &JObject<'_>,
+) -> jni::errors::Result<()> {
+    // SAFETY: These callback ABIs match the methods declared by XRackActivity.
+    unsafe { env.register_native_methods(class, &native_methods())? };
+    env.call_method(
+        activity,
+        jni_str!("showShareDialog"),
+        jni_sig!("(JLandroid/content/Intent;)V"),
+        &[JValue::Long(token), JValue::Object(target)],
+    )?;
+    Ok(())
+}
 
 bind_java_type! {
     PendingIntent => android.app.PendingIntent,
@@ -42,13 +116,13 @@ pub(super) struct ShareRequest {
     chooser_took_focus: bool,
 }
 
-pub(super) fn native_methods() -> [NativeMethod<'static>; 3] {
+fn native_methods() -> [NativeMethod<'static>; 3] {
     // SAFETY: Each function uses the JNI ABI and the signature in XRackActivity.
     unsafe {
         [
             NativeMethod::from_raw_parts(
                 jni_str!("launchShare"),
-                jni_str!("(JLjava/lang/String;)Z"),
+                jni_str!("(JLandroid/content/Intent;)Z"),
                 launch as *mut std::ffi::c_void,
             ),
             NativeMethod::from_raw_parts(
@@ -69,7 +143,7 @@ extern "system" fn launch<'local>(
     mut env: EnvUnowned<'local>,
     activity: JObject<'local>,
     token: i64,
-    text: JString<'local>,
+    target: JObject<'local>,
 ) -> jboolean {
     const FLAG_ONE_SHOT: i32 = 0x4000_0000;
     const FLAG_CANCEL_CURRENT: i32 = 0x1000_0000;
@@ -87,9 +161,7 @@ extern "system" fn launch<'local>(
                 return Ok(false);
             };
             let Some(reply) = pending.get_mut(&token).filter(|reply| {
-                reply.kind == DialogKind::ShareText
-                    && reply.share.is_none()
-                    && !reply.send.is_closed()
+                reply.kind == DialogKind::Share && reply.share.is_none() && !reply.send.is_closed()
             }) else {
                 return Ok(false);
             };
@@ -103,12 +175,7 @@ extern "system" fn launch<'local>(
         let receiver = env.new_string("dev.xrack.platform.XRackActivity$ShareResultReceiver")?;
         let result = Intent::new(env, &callback_action)?;
         result.set_class_name(env, &*context, &receiver)?;
-        let action_send = env.new_string("android.intent.action.SEND")?;
-        let target = Intent::new(env, &action_send)?;
-        let mime = env.new_string("text/plain")?;
-        target.set_type(env, &mime)?;
-        let extra_text = env.new_string("android.intent.extra.TEXT")?;
-        target.put_string(env, &extra_text, &text)?;
+        let target = env.cast_local::<Intent>(target)?;
 
         let mut flags = FLAG_ONE_SHOT | FLAG_CANCEL_CURRENT;
         if AndroidApp::sdk_version() >= 31 {

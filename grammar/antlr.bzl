@@ -1,7 +1,9 @@
 """Generate the Rust ANTLR parser using the JDK from the Bazel toolchain."""
 
+load("@rules_java//java/common:java_common.bzl", "java_common")
+
 def _antlr_rust_impl(ctx):
-    runtime = ctx.toolchains["@bazel_tools//tools/jdk:runtime_toolchain_type"].java_runtime
+    runtime = ctx.attr._runtime[java_common.JavaRuntimeInfo]
     args = ctx.actions.args()
     args.add_all([
         "-jar",
@@ -38,6 +40,10 @@ antlr_rust = rule(
         "outs": attr.output_list(mandatory = True),
         "crate_root": attr.output(mandatory = True),
         "_jar": attr.label(default = "@antlr4_rust_tool//file", allow_single_file = True),
+        "_runtime": attr.label(
+            default = "@rules_java//toolchains:current_java_runtime",
+            cfg = "exec",
+            providers = [java_common.JavaRuntimeInfo],
+        ),
     },
-    toolchains = ["@bazel_tools//tools/jdk:runtime_toolchain_type"],
 )

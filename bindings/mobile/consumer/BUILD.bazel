@@ -1,0 +1,45 @@
+load("@rules_android//android:rules.bzl", "aar_import", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+
+aar_import(
+    name = "published_sdk",
+    aar = "//bindings/mobile:android_sdk",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [
+        "@rules_kotlin//kotlin/compiler:kotlin-stdlib",
+        "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@xrack_android_maven//:org_jetbrains_annotations",
+        "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+genrule(
+    name = "compiled_module",
+    srcs = ["consumer.xr"],
+    outs = ["assets/consumer.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location consumer.xr) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+kt_android_library(
+    name = "consumer",
+    srcs = ["MainActivity.kt"],
+    manifest = "AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":published_sdk"],
+)
+
+android_binary(
+    name = "android_sdk_consumer",
+    assets = [":compiled_module"],
+    assets_dir = "assets",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {"applicationId": "dev.xrack.sdk.consumer"},
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":consumer"],
+)

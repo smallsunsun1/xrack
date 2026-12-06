@@ -1,11 +1,17 @@
 mod accessibility_actions;
+pub(super) mod application;
 pub(super) mod back;
+pub(super) mod credentials;
 pub(super) mod directory;
 pub(super) mod edit_menu;
 pub(super) mod file_drop;
 pub(super) mod keyboard;
+pub(super) mod location;
 pub(super) mod native_dialog;
+pub(super) mod notifications;
+pub(super) mod permissions;
 pub(super) mod pointer;
+pub(super) mod scene;
 pub(super) mod text;
 
 use self::accessibility_actions::NativeActions;

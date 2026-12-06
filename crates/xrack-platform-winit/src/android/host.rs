@@ -1,4 +1,4 @@
-use crate::keyboard::KeyEvent;
+use crate::{ApplicationState, keyboard::KeyEvent};
 use android_activity::{
     AndroidApp, AndroidAppWaker, InputStatus, MainEvent, PollEvent, Rect,
     input::{InputEvent, MotionAction},
@@ -52,6 +52,7 @@ pub(crate) enum AndroidEvent {
 
 pub(crate) trait ApplicationHandler<T> {
     fn new_events(&mut self);
+    fn application_state_changed(&mut self, state: ApplicationState);
     fn resumed(&mut self, event_loop: &ActiveEventLoop);
     fn suspended(&mut self, event_loop: &ActiveEventLoop);
     fn exiting(&mut self, event_loop: &ActiveEventLoop);
@@ -240,6 +241,8 @@ impl<T> EventLoop<T> {
         let active = &self.active;
         let mut accent = None;
         let mut foreground = false;
+        let mut visible = false;
+        let mut application_state = ApplicationState::Background;
         while !active.exiting.get() {
             let timeout = match active.control_flow.get() {
                 ControlFlow::Poll => Some(Duration::ZERO),
@@ -252,16 +255,23 @@ impl<T> EventLoop<T> {
                 handler.new_events();
                 match event {
                     PollEvent::Main(MainEvent::InitWindow { .. }) => handler.resumed(active),
+                    PollEvent::Main(MainEvent::Start) => visible = true,
                     PollEvent::Main(MainEvent::Resume { .. }) => {
+                        visible = true;
                         foreground = true;
                         active.signals.redraw.store(true, Ordering::Release);
                     }
                     PollEvent::Main(MainEvent::Pause) => foreground = false,
+                    PollEvent::Main(MainEvent::Stop) => visible = false,
                     PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
                         // Drop the GPU surface before the native-window callback returns.
                         handler.suspended(active);
                     }
-                    PollEvent::Main(MainEvent::Destroy) => active.exit(),
+                    PollEvent::Main(MainEvent::Destroy) => {
+                        foreground = false;
+                        visible = false;
+                        active.exit();
+                    }
                     PollEvent::Main(MainEvent::GainedFocus | MainEvent::LostFocus) => {
                         let focused = matches!(event, PollEvent::Main(MainEvent::GainedFocus));
                         active.signals.focused.store(focused, Ordering::Relaxed);
@@ -291,6 +301,17 @@ impl<T> EventLoop<T> {
                         handler.android_event(active, AndroidEvent::ContentChanged);
                     }
                     _ => {}
+                }
+                let state = if foreground && active.signals.focused.load(Ordering::Relaxed) {
+                    ApplicationState::Active
+                } else if visible {
+                    ApplicationState::Inactive
+                } else {
+                    ApplicationState::Background
+                };
+                if application_state != state {
+                    application_state = state;
+                    handler.application_state_changed(state);
                 }
                 if active.exiting.get() {
                     return;

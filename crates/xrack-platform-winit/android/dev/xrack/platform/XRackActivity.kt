@@ -1,0 +1,507 @@
+package dev.xrack.platform
+
+import android.Manifest
+import android.app.NativeActivity
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.Context
+import android.content.DialogInterface
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.ext.SdkExtensions
+import android.provider.MediaStore
+import android.provider.Settings
+import android.util.LongSparseArray
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import java.util.ArrayDeque
+
+open class XRackActivity : NativeActivity(), LifecycleOwner {
+    companion object {
+        private const val PICK_FILES = 24171
+        private const val REQUEST_PERMISSION = 24172
+        private const val TAKE_PHOTO = 24173
+        private const val CAMERA_GRANTS =
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        private var shareBridgeReady = false
+
+        @JvmStatic
+        private external fun shareSelected(result: Intent)
+    }
+
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+
+    private var pending = 0L
+    private var pickingDocuments = false
+    private var requestingPermission = false
+    private val location = XRackLocation(this)
+    private var cameraOutput: Uri? = null
+    private var shareCallback: PendingIntent? = null
+    private var textInput: XRackTextInput? = null
+    private var accessibility: XRackAccessibility? = null
+    private var systemToken = 0L
+    private var removeBackCallback: (() -> Unit)? = null
+    private var applicationToken = 0L
+    private var addedScreenAwakeFlag = false
+    private val pendingUrls = ArrayDeque<String>()
+    private val webViews = LongSparseArray<XRackWebView>()
+
+    external fun webViewEvent(token: Long, kind: Int, message: String)
+    private external fun openUrl(token: Long, url: String): Boolean
+    external fun editText(
+        token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
+        start: Int, end: Int, anchorStart: Int, anchorEnd: Int,
+    )
+    external fun windowInsets(token: Long, imeTop: Int, left: Int, top: Int, right: Int, bottom: Int)
+    private external fun systemBack(token: Long)
+    external fun accessibilityEnabled(token: Long, enabled: Boolean)
+    external fun accessibilityAction(token: Long, node: Int, action: Int, text: String?, progress: Float): Boolean
+    external fun accessibilitySetSelection(token: Long, node: Int, text: String, anchor: Int, focus: Int): Boolean
+    external fun accessibilityTraverseText(
+        token: Long, node: Int, text: String, anchor: Int, focus: Int, granularity: Int,
+        forward: Boolean, extend: Boolean,
+    ): Boolean
+    private external fun finishDialog(token: Long, result: Int, payload: String)
+    private external fun finishDocumentPicker(token: Long, result: Int, data: Intent?)
+    private external fun launchMessage(
+        token: Long, title: String, text: String, listener: MessageListener, yesLabel: Int, noLabel: Int,
+    ): Boolean
+    private external fun finishMessage(token: Long, button: Int)
+    private external fun launchShare(token: Long, target: Intent): Boolean
+    private external fun shareFocusChanged(token: Long, hasFocus: Boolean): Boolean
+    external fun finishXrackLocation(
+        token: Long, latitude: Double, longitude: Double, accuracy: Double,
+        measuredAtMillis: Long, error: String?,
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        receiveViewIntent(intent)
+        super.onCreate(savedInstanceState)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        location.setForeground(true)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+
+    override fun onPause() {
+        location.setForeground(false)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        removeSystemEvents()
+        location.cancelAll("The Android activity is closing.")
+        while (webViews.size() != 0) {
+            val token = webViews.keyAt(0)
+            removeWebView(token)
+            webViewEvent(token, 3, "")
+        }
+        complete(pending, -1, "The Android activity was closed.")
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveViewIntent(intent)
+    }
+
+    private fun receiveViewIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val url = intent.dataString ?: return
+        if (applicationToken != 0L && openUrl(applicationToken, url)) return
+        if (pendingUrls.size == 32) pendingUrls.removeFirst()
+        pendingUrls.addLast(url)
+    }
+
+    private fun mountApplicationEvents(token: Long) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            applicationToken = token
+            while (pendingUrls.isNotEmpty() && openUrl(token, pendingUrls.first)) {
+                pendingUrls.removeFirst()
+            }
+        }
+    }
+
+    private fun unmountApplicationEvents(token: Long) {
+        runOnUiThread { if (applicationToken == token) applicationToken = 0 }
+    }
+
+    private fun setXrackScreenAwake(awake: Boolean) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (awake) {
+                if (window.attributes.flags and flag == 0) {
+                    window.addFlags(flag)
+                    addedScreenAwakeFlag = true
+                }
+            } else if (addedScreenAwakeFlag) {
+                window.clearFlags(flag)
+                addedScreenAwakeFlag = false
+            }
+        }
+    }
+
+    private fun mountWebView(token: Long, url: String, origin: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                webViewEvent(token, 1, "The Android activity is closing")
+                return@runOnUiThread
+            }
+            try {
+                val child = XRackWebView(this, token, origin)
+                webViews.put(token, child)
+                addContentView(child, FrameLayout.LayoutParams(1, 1))
+                child.loadUrl(url)
+                webViewEvent(token, 0, "")
+            } catch (error: RuntimeException) {
+                removeWebView(token)
+                webViewEvent(token, 1, error.toString())
+            }
+        }
+    }
+
+    private fun navigateWebView(token: Long, url: String) {
+        runOnUiThread { webViews[token]?.loadUrl(url) }
+    }
+
+    private fun evaluateWebView(token: Long, script: String) {
+        runOnUiThread { webViews[token]?.evaluateJavascript(script, null) }
+    }
+
+    private fun placeWebView(token: Long, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {
+        runOnUiThread { webViews[token]?.place(x, y, width, height, visible) }
+    }
+
+    private fun unmountWebView(token: Long) {
+        runOnUiThread { removeWebView(token) }
+    }
+
+    private fun removeWebView(token: Long) {
+        val child = webViews[token] ?: return
+        webViews.remove(token)
+        child.dispose()
+    }
+
+    private fun mountAccessibility(token: Long) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            removeAccessibilityView()
+            val view = XRackAccessibility(this, token)
+            accessibility = view
+            addContentView(view, FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    private fun updateAccessibility(token: Long, focus: Int, nodes: IntArray, ranges: FloatArray, strings: Array<String?>) {
+        runOnUiThread { accessibility?.takeIf { it.token == token }?.publish(focus, nodes, ranges, strings) }
+    }
+
+    private fun publishAccessibilityTraversal(
+        token: Long, node: Int, start: Int, end: Int, granularity: Int, forward: Boolean,
+    ) {
+        runOnUiThread {
+            accessibility?.takeIf { it.token == token }?.publishTraversal(node, start, end, granularity, forward)
+        }
+    }
+
+    private fun unmountAccessibility(token: Long) {
+        runOnUiThread { if (accessibility?.token == token) removeAccessibilityView() }
+    }
+
+    private fun removeAccessibilityView() {
+        val view = accessibility ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        accessibility = null
+    }
+
+    private fun ensureTextInput(): XRackTextInput {
+        val existing = textInput
+        if (existing != null) return existing
+        return XRackTextInput(this).also { view ->
+            textInput = view
+            addContentView(view, FrameLayout.LayoutParams(1, 1))
+        }
+    }
+
+    private fun syncTextInput(
+        token: Long, epoch: Long, serial: Long, value: String, start: Int, end: Int,
+        type: Int, action: Int, active: Boolean,
+    ) {
+        runOnUiThread {
+            if (!isDestroyed) ensureTextInput().sync(token, epoch, serial, value, start, end, type, action, active)
+        }
+    }
+
+    private fun mountSystemEvents(token: Long) {
+        runOnUiThread {
+            if (isDestroyed || token < systemToken) return@runOnUiThread
+            systemToken = token
+            ensureTextInput().watchInsets(token)
+            if (Build.VERSION.SDK_INT >= 36 && applicationInfo.targetSdkVersion >= 36 && removeBackCallback == null) {
+                removeBackCallback = PredictiveBack.register(this)
+            }
+        }
+    }
+
+    private fun finishSystemBack(token: Long) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || token != systemToken) return@runOnUiThread
+            val launch = intent
+            if (isTaskRoot && launch?.action == Intent.ACTION_MAIN &&
+                launch.hasCategory(Intent.CATEGORY_LAUNCHER) && moveTaskToBack(false)
+            ) return@runOnUiThread
+            finishAfterTransition()
+        }
+    }
+
+    private fun unmountSystemEvents(token: Long) {
+        runOnUiThread { if (systemToken == token) removeSystemEvents() }
+    }
+
+    private fun removeSystemEvents() {
+        systemToken = 0
+        textInput?.watchInsets(0)
+        removeBackCallback?.invoke()
+        removeBackCallback = null
+    }
+
+    private object PredictiveBack {
+        fun register(activity: XRackActivity): () -> Unit {
+            val dispatcher = activity.onBackInvokedDispatcher
+            val callback = OnBackInvokedCallback { activity.systemBack(activity.systemToken) }
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            return { dispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
+    }
+
+    private fun startDialog(token: Long, launch: () -> Unit) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || pending != 0L) {
+                finishDialog(token, -1, "The Android activity cannot open another dialog.")
+                return@runOnUiThread
+            }
+            pending = token
+            try { launch() } catch (error: RuntimeException) { complete(token, -1, error.toString()) }
+        }
+    }
+
+    private fun launchExternalTarget(token: Long, url: String?) {
+        startDialog(token) {
+            val target = if (url == null) {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            try {
+                startActivity(target)
+                complete(token, 2, "")
+            } catch (_: ActivityNotFoundException) {
+                complete(token, 0, "")
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showDocumentPicker(token: Long, intent: Intent) {
+        startDialog(token) {
+            pickingDocuments = true
+            startActivityForResult(intent, PICK_FILES)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showPhotoPicker(token: Long, limit: Int) {
+        startDialog(token) {
+            pickingDocuments = true
+            val extension = if (Build.VERSION.SDK_INT >= 30) SdkExtensions.getExtensionVersion(30) else 0
+            if (Build.VERSION.SDK_INT >= 33 || extension >= 2) {
+                val picker = Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                if (limit > 1) {
+                    picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(limit, MediaStore.getPickImagesMaxLimit()))
+                    if (extension >= 12) picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_IN_ORDER, true)
+                }
+                try {
+                    startActivityForResult(picker, PICK_FILES)
+                    return@startDialog
+                } catch (_: ActivityNotFoundException) {
+                    // Some Android distributions ship without the Photo Picker activity.
+                }
+            }
+            val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
+            startActivityForResult(fallback, PICK_FILES)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showCamera(token: Long, directory: String) {
+        startDialog(token) {
+            val output = XRackCameraProvider.output(this, directory)
+            cameraOutput = output
+            val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, output)
+                .addFlags(CAMERA_GRANTS)
+            camera.clipData = ClipData.newRawUri("photo", output)
+            try { startActivityForResult(camera, TAKE_PHOTO) }
+            catch (_: ActivityNotFoundException) { complete(token, -1, "No system camera app is available.") }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun runtimePermissionStatus(permission: String): Int {
+        val notifications = permission == "android.permission.POST_NOTIFICATIONS"
+        if (notifications && Build.VERSION.SDK_INT < 33) return if (XRackNotifications.enabled(this)) 1 else 2
+        val declared = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+        if (declared == null || permission !in declared) return -1
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return 0
+        return if (notifications && !XRackNotifications.enabled(this)) 2 else 1
+    }
+
+    private fun scheduleLocalNotification(id: String, title: String, body: String, route: String, delay: Long) {
+        XRackNotifications.schedule(this, id, title, body, route, delay)
+    }
+
+    private fun cancelLocalNotification(id: String) {
+        XRackNotifications.cancel(this, id)
+    }
+
+    private fun showPermissionDialog(token: Long, permission: String) {
+        startDialog(token) {
+            val permissions = try {
+                if (permission == Manifest.permission.ACCESS_COARSE_LOCATION &&
+                    runtimePermissionStatus(Manifest.permission.ACCESS_FINE_LOCATION) >= 0
+                ) arrayOf(permission, Manifest.permission.ACCESS_FINE_LOCATION) else arrayOf(permission)
+            } catch (error: PackageManager.NameNotFoundException) {
+                throw IllegalStateException(error)
+            }
+            requestingPermission = true
+            requestPermissions(permissions, REQUEST_PERMISSION)
+        }
+    }
+
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, grants: IntArray) {
+        super.onRequestPermissionsResult(request, permissions, grants)
+        if (request != REQUEST_PERMISSION || !requestingPermission) return
+        if (grants.isEmpty() || permissions.size != grants.size) {
+            complete(pending, -1, "The Android permission request was interrupted.")
+        } else {
+            complete(pending, if (grants.any { it == PackageManager.PERMISSION_GRANTED }) 2 else 3, "")
+        }
+    }
+
+    private fun requestXrackLocation(token: Long, continuous: Boolean, distance: Float) {
+        runOnUiThread { location.request(token, continuous, distance) }
+    }
+
+    private fun cancelXrackLocation(token: Long) {
+        runOnUiThread { location.cancel(token) }
+    }
+
+    private fun accessXrackCredentials(operation: Int, name: String, value: ByteArray?): ByteArray? =
+        XRackCredentials.access(applicationContext, operation, name, value)
+
+    private fun prepareFileShare(paths: Array<String>): Intent = XRackShareProvider.prepare(this, paths)
+
+    private fun discardFileShare(target: Intent) {
+        XRackShareProvider.discard(this, target)
+    }
+
+    private fun showShareDialog(token: Long, target: Intent) {
+        startDialog(token) {
+            if (!launchShare(token, target)) complete(token, -1, "The Android share request was closed.")
+        }
+    }
+
+    private fun showMessageDialog(token: Long, title: String, text: String) {
+        startDialog(token) {
+            if (!launchMessage(token, title, text, MessageListener(token), R.string.xrack_dialog_yes, R.string.xrack_dialog_no)) {
+                complete(token, -1, "The Android message request was closed.")
+            }
+        }
+    }
+
+    private fun startShareChooser(chooser: Intent, callback: PendingIntent) {
+        shareBridgeReady = true
+        shareCallback = callback
+        startActivity(chooser)
+    }
+
+    class ShareResultReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, result: Intent) {
+            // A pending broadcast can start a fresh process before JNI registration.
+            if (shareBridgeReady) shareSelected(result)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (shareCallback != null && shareFocusChanged(pending, hasFocus)) complete(pending, 0, "")
+    }
+
+    private inner class MessageListener(private val token: Long) :
+        DialogInterface.OnClickListener, DialogInterface.OnCancelListener {
+        override fun onClick(dialog: DialogInterface, which: Int) {
+            if (releaseDialog(token)) finishMessage(token, which)
+        }
+        override fun onCancel(dialog: DialogInterface) = onClick(dialog, 0)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        super.onActivityResult(request, result, data)
+        if (request == PICK_FILES && pickingDocuments) {
+            val token = pending
+            pending = 0
+            pickingDocuments = false
+            finishDocumentPicker(token, result, data)
+        } else if (request == TAKE_PHOTO && cameraOutput != null) {
+            complete(pending, if (result == RESULT_OK) 2 else 0, "")
+        }
+    }
+
+    private fun complete(token: Long, result: Int, payload: String) {
+        if (releaseDialog(token)) finishDialog(token, result, payload)
+    }
+
+    private fun releaseDialog(token: Long): Boolean {
+        if (pending != token || token == 0L) return false
+        pending = 0
+        pickingDocuments = false
+        requestingPermission = false
+        cameraOutput?.let { revokeUriPermission(it, CAMERA_GRANTS) }
+        cameraOutput = null
+        shareCallback?.cancel()
+        shareCallback = null
+        return true
+    }
+}

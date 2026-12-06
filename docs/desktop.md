@@ -86,6 +86,72 @@ macOS 使用 AVFoundation，`None` 选择系统默认麦克风，显式名称可
 bazel run --config=media //examples/voice:voice
 ```
 
+## 移动端语音输入
+
+Android 和 iOS 的 Bazel 应用用 `--config=mobile-voice` 启用 `xrack::voice`。从用户操作中调用 `window.start_voice_capture().await`，由当前窗口处理麦克风授权，再打开系统输入设备。返回的 `VoiceCapture` 提供与桌面一致的 48 kHz 单声道 `VoiceFrame`，每帧 480 个 `f32` 样本。应用可用 `recv().await` 接入自己的传输或信号处理逻辑。原生音频回调通过固定容量队列向采集线程交付数据，丢帧会留下序号间隔。
+
+Android 应用需在 Manifest 声明 `RECORD_AUDIO`，iOS 应用需在 `Info.plist` 提供 `NSMicrophoneUsageDescription`。进入后台时可调用 `stop()` 或释放采集句柄。移动端也可用 `VoicePlayback::open()` 在默认输出路径播放 `VoiceFrame`。[双平台语音示例](../examples/mobile-voice/README.md)
+
+## 移动端拍照
+
+Android 和 iOS App 可以从点击等用户操作中调用 `window.capture_photo().await`。确认拍摄后返回 `Ok(Some(CapturedPhoto))`，取消时返回 `Ok(None)`，权限不足、相机不可用或输出失败时返回错误。`CapturedPhoto::path()` 指向应用私有目录中的 JPEG，保留 `CapturedPhoto` 直到文件读取、分享或导出结束。释放它时会清理临时文件。[拍照与保存示例](../examples/mobile-camera/README.md)
+
+Android 把拍摄交给系统相机应用，并按本次拍摄授予临时输出 URI 的访问权。应用如果已经在 Manifest 声明 `CAMERA`，XRack 会先处理该权限。iOS 使用 UIKit 的相机界面，在相机可用后请求授权，并要求在 Info.plist 配置 `NSCameraUsageDescription`。[Android 相机 Intent](https://developer.android.com/guide/components/intents-common#Camera) · [UIKit 相机界面](https://developer.apple.com/documentation/uikit/uiimagepickercontroller)
+
+## 移动端应用事件
+
+Android 和 iOS 的 Rust 宿主可以用 `Desktop::application_state()` 查询应用状态，并在启动闭包中用 `on_application_state_changed` 接收后续变化。`Active` 表示应用正在前台接收输入，`Inactive` 包括仍可见但暂时失去输入的状态，`Background` 表示已离开前台。应用可以按这些状态暂停动画轮询、恢复刷新或保存草稿。回调在 UI 线程执行，进入后台后可运行的时间由操作系统决定。
+
+### 移动端屏幕常亮
+
+导航、阅读和播放等需要持续显示的场景可以用 `window.keep_screen_awake()?` 申请屏幕常亮。在任务存续期间保存返回的 `ScreenAwakeGuard`。释放句柄或关闭窗口时会解除对应请求。应用失去前台活跃状态时恢复原有息屏行为，返回前台后重新应用仍有效的请求。多个请求各自管理生命周期。[双平台笔记示例](../examples/mobile-notebook/README.md) · [Android 屏幕常亮](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on) · [iOS 空闲计时器](https://developer.apple.com/documentation/uikit/uiapplication/isidletimerdisabled)
+
+### 移动端应用目录
+
+`Desktop::application_data_dir()` 返回应用的私有持久化目录。Android 使用应用内部数据目录，iOS 使用沙箱里的 `Library/Application Support`。应用可以在工作线程创建所需的子目录和文件。Pocket Tasks 用它保存文件选择器授予的目录引用。[Apple Application Support](https://developer.apple.com/documentation/foundation/url/applicationsupportdirectory) · [Android 应用专属存储](https://developer.android.com/training/data-storage/app-specific)
+
+`Desktop::application_cache_dir()` 返回系统可清理的应用私有缓存目录。Android 使用 `Context.getCacheDir()`，iOS 使用 `Library/Caches`。在工作线程创建所需子目录，并在读取缓存时处理文件缺失。离线笔记示例将原稿保存在持久化目录，用缓存目录准备导出副本。[离线笔记示例](../examples/mobile-notebook/README.md) · [Android 缓存目录](https://developer.android.com/reference/android/content/Context#getCacheDir()) · [Apple Caches](https://developer.apple.com/documentation/foundation/filemanager/searchpathdirectory/cachesdirectory)
+
+### 移动端凭据存储
+
+通过 `desktop.credential_store()?` 获得 `MobileCredentialStore`。在 `spawn_local` 任务里等待 `write(name, bytes)`、`read(name)` 或 `remove(name)`，系统存储操作在工作线程执行。写入同名条目会替换旧值。读取缺失条目返回 `Ok(None)`，读取已存的空字节值返回 `Ok(Some(vec![]))`。退出登录时可删除该会话的凭据，即使条目已经清除，删除也会成功。[双端凭据存储示例](../examples/mobile-credentials/README.md)
+
+iOS 用应用的 Keychain，条目设为设备解锁时可读、仅限当前设备。Android 由 Android Keystore 持有 AES 密钥，私有的 `no_backup` 目录只保存 AES-GCM 加密记录。适用于保存刷新令牌等小段数据，存取内容在内存中仍以原始字节交给应用。[Apple Keychain 可访问级别](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly) · [Android Keystore](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec) · [Android 备份排除目录](https://developer.android.com/reference/android/content/Context#getNoBackupFilesDir())
+
+## 移动端相机和麦克风权限
+
+Android 和 iOS 应用可以从当前窗口用 `permission_status(MobilePermission::Microphone).await` 查询授权，再在用户选择功能时用 `request_permission(...).await` 请求系统授权。相机对应 `MobilePermission::Camera`。在 `spawn_local` 中等待结果，获得 `PermissionStatus::Granted` 后再建立媒体会话。应用重新进入前台时可以重新查询授权。Android 的查询会将尚无授权的情况统一报告为 `Denied`，iOS 也会返回 `Undetermined` 或 `Restricted`。已授权的请求直接返回当前状态。[Android 运行时权限](https://developer.android.com/training/permissions/requesting) · [Apple 媒体授权状态](https://developer.apple.com/documentation/avfoundation/avauthorizationstatus)
+
+应用仍需声明实际使用的权限。Android 在自己的 Manifest 声明 `android.permission.CAMERA` 或 `android.permission.RECORD_AUDIO`，iOS 在自己的 `Info.plist` 提供 `NSCameraUsageDescription` 或 `NSMicrophoneUsageDescription`。配置缺失会作为错误返回。[双平台权限示例](../examples/mobile-permissions/README.md)
+
+在同一个启动闭包中用 `Desktop::on_open_url` 注册链接入口。系统创建应用时送来的链接和运行中打开的链接都会交给同一个回调。XRack 将 URL 传给业务代码，页面选择由业务代码根据允许的协议和路径决定。Pocket Tasks 用 `xrack-pocket://notes` 打开备注，用 `xrack-pocket://tasks` 回到任务页。
+
+Android 使用 `XRackActivity`，在 Manifest 的 Activity 上为链接声明 `VIEW`、`DEFAULT` 和 `BROWSABLE`。单窗口应用可采用 `singleTop`，把新入口传给栈顶的现有 Activity。iOS 将 XRack 的 `SceneInfo.plist` 合并到 App 的 Info.plist，并通过 `CFBundleURLTypes` 声明自定义协议。HTTPS 链接使用系统配置的 Android App Links 或 iOS Universal Links。 [Android 深层链接](https://developer.android.com/guide/navigation/design/deep-link) · [iOS Universal Links](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
+
+### 打开外部链接和应用设置
+
+在用户点击后，可用 `DesktopWindow::open_external_url(url).await` 请系统打开绝对链接。网页、邮件、电话和自定义协议会交给系统注册的应用。`Ok(true)` 表示系统接受了请求，`Ok(false)` 表示系统无法打开该目标。对业务输入可按场景校验协议和目标。文件可通过系统分享接口交给其他应用。[Android 打开链接](https://developer.android.com/training/package-visibility/use-cases#open-urls) · [iOS 打开链接](https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:))
+
+用 `DesktopWindow::open_app_settings().await` 打开当前应用的系统设置。用户可以在那里重新授予相机或麦克风权限，应用恢复前台后可调用 `permission_status` 重新读取状态。[双平台权限与设置示例](../examples/mobile-permissions/README.md) · [iOS 应用设置](https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring)
+
+### 移动端定位
+
+先在用户操作中调用 `window.request_permission(MobilePermission::Location).await`。获准后，在应用前台活跃时用 `window.current_location().await` 获取一次 `LocationFix`，其中包含经纬度、水平精度（米）和系统测量时间。应用失去活跃状态、窗口关闭或调用方释放 Future 时，XRack 会取消正在等待的定位。应用可根据精度决定是否接受这次结果。[双平台定位示例](../examples/mobile-location/README.md) · [Android 定位授权](https://developer.android.com/develop/sensors-and-location/location/permissions/runtime) · [iOS 单次定位](https://developer.apple.com/documentation/corelocation/cllocationmanager/requestlocation())
+
+Android 应用须声明 `ACCESS_COARSE_LOCATION`。同时声明 `ACCESS_FINE_LOCATION` 时会一起请求，用户可在支持的系统上选择大致位置。iOS 应用须在 Info.plist 声明 `NSLocationWhenInUseUsageDescription`，系统按用户选择的精度提供位置。[iOS 使用期间授权](https://developer.apple.com/documentation/corelocation/cllocationmanager/requestwheninuseauthorization())
+
+地图、运动等需要持续更新的页面可以调用 `window.watch_location(5.0)?`，请求按约 5 米的移动距离接收定位。传入 `0.0` 时采用系统的更新节奏。持有返回的 `LocationUpdates`，在 UI 任务中循环调用 `next_fix().await` 即可更新界面。消费速度低于系统回调速度时，这个接口保留最新的一笔位置。
+
+停止追踪时释放 `LocationUpdates`。应用失去前台活跃状态也会结束订阅，恢复后可按业务需要重新订阅。系统服务失败、授权撤销或订阅结束时，`next_fix()` 返回错误。[Android 持续定位](https://developer.android.com/reference/android/location/LocationManager#requestLocationUpdates(java.lang.String,long,float,android.location.LocationListener)) · [iOS 持续定位](https://developer.apple.com/documentation/corelocation/cllocationmanager/startupdatinglocation())
+
+### 移动端本地通知
+
+在 Android 或 iOS 上，用 `window.request_permission(MobilePermission::Notifications).await` 处理用户主动开启通知的操作。获得 `PermissionStatus::Granted` 后，将 `LocalNotification` 交给 `window.schedule_local_notification(reminder).await`。`delay` 为零时请求立即送达。应用可以安排多个 ID。预约相同 ID 会替换待送达的提醒，调用 `window.cancel_local_notification(id).await` 会取消等待中的提醒并移除已显示的同 ID 通知。
+
+通知可携带 `route`，点击后由 `Desktop::on_open_url` 在 UI 线程交给应用。应用根据路由字符串定位业务内容。Android 应用需声明 `POST_NOTIFICATIONS`，Android 13 及以后可从应用内请求授权。在较早的 Android 上查询系统通知开关。系统使用 **Reminders** 通知渠道，延迟触发遵循 Android 的非精确调度。iOS 应用通过 `UserNotifications` 请求授权，XRack 宿主会在启动前注册通知代理。如果宿主已经拥有原生代理，由宿主处理通知呈现与点击。[Android 通知权限](https://developer.android.com/develop/ui/views/notifications/notification-permission) · [iOS 通知代理](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate) · [可运行示例](../examples/mobile-notifications/README.md)
+
+Android 应用可以在自己的 Manifest 中声明 `RECEIVE_BOOT_COMPLETED`，并为 `dev.xrack.platform.XRackNotifications` 添加 `BOOT_COMPLETED` 过滤器，启用重启恢复。恢复从本版新建或更新的预约开始生效。系统解锁后，XRack 读取应用私有存储里的待发提醒。未来提醒按预约时间重新登记，已经到期的提醒进入系统投递队列。系统只恢复每个 ID 最新的未取消预约。[示例 Manifest](../examples/mobile-notifications/AndroidManifest.xml) · [Android 闹钟恢复](https://developer.android.com/develop/background-work/services/alarms#boot)
+
 ## 多窗口
 
 `Window` 可绑定 `no-frame: true;` 隐藏系统标题栏。`WindowMoveArea` 可包住自定义标题栏，空白位置拖过 4 个逻辑像素后开始系统移动，里面的按钮和其他交互控件仍处理各自的输入。设置 `enabled: false;` 只停用该区域的窗口拖动。打开菜单、下拉框或对话框时会暂停窗口手势。
@@ -120,13 +186,31 @@ iOS 上，同一 XRack 窗口的 `.xr` 原生对话框与 Rust 发起的 Files�
 
 `directory.bookmark_data()` 可以生成由应用保存在私有存储中的系统书签。应用下次启动后，在工作线程用 `IosDirectory::from_bookmark(&bytes)` 恢复目录，再协调读取。书签失效、目录不可用或用户撤销授权时会返回错误，应用可以再次打开 Files 请求选择。
 
-`DesktopWindow::select_photos(limit).await` 打开 iOS 系统相册，`limit` 是允许选择的最大数量，必须大于零。成功选择得到 `IosPhotoSelection`，取消得到 `Ok(None)`。选择器只交付用户选中的图片。用 `selection.paths()` 获取按选择顺序排列的应用本地副本，保持 `selection` 存活即可继续使用这些路径。
+### Android 目录授权
 
-`selection.thumbnail(index, maximum_edge)` 可在后台线程用 ImageIO 解码预览，再把结果交回 UI 线程。调用缩略图的 `into_image()` 得到可写入 `.xr` 图像属性的 `Image`。Bazel 构建的 iOS 应用应链接 `PhotosUI` 和 `ImageIO`，[Pocket Tasks](../examples/ios/README.md#系统相册选图) 演示了完整的调用。
+对系统目录选择器返回的 `AndroidDirectory`，可在工作线程调用 `persist_read_access()`，保留该目录的读取授权。把返回值保存在应用私有目录，再次启动时用 `AndroidDirectory::from_persisted_uri(&android_app, &saved)` 恢复目录。Android 会检查保存的读取授权。用户撤销授权、目录被移走或文档提供方不可用时，可以重新打开选择器。应用更换已记住的目录时可以用 `release_persisted_read_access()` 释放旧授权。[Android Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions)
 
-`DesktopWindow::export_files(paths).await` 可以一次将多个本地文件复制到用户在 Files 中选定的目录。路径列表必须非空，所有路径都必须指向已有的绝对路径文件。调用方需保留这些文件直到等待结束，例如直接传入 `selection.paths()` 并保留选择对象。所有副本写入后返回 `Ok(true)`，取消选目录时返回 `Ok(false)`。遇到同名文件，副本会增加数字后缀。写入错误通过 `Err` 返回。
+### Android 和 iOS 相册选图
 
-`DesktopWindow::share_files(paths).await` 将一组已有的本地文件交给同一个 iOS 分享面板。和 Files 导出一样，调用方需保留源文件直到等待结束。系统活动完成时返回 `Ok(true)`，用户关闭面板或取消活动时返回 `Ok(false)`。
+`DesktopWindow::select_photos(limit).await` 打开系统照片选择器，`limit` 必须大于零。成功时返回 `PhotoSelection`，取消时返回 `Ok(None)`。`selection.paths()` 按系统返回的顺序提供图片的应用私有副本。读取、分享或保存这些文件时，保留 `PhotoSelection` 存活。[拍照与选图示例](../examples/mobile-camera/README.md)
+
+Android 优先使用系统 Photo Picker，不需要整个相册的读取权限。设备缺少 Photo Picker 时，使用只显示图片的系统文件选择器。文件选择器返回的数量超过 `limit` 时，XRack 会报错并让应用重新提示选择。[Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
+
+iOS 上，`IosPhotoSelection` 是同一类型的现有名称。`selection.thumbnail(index, maximum_edge)` 可在后台线程用 ImageIO 解码预览，再把结果交回 UI 线程。调用缩略图的 `into_image()` 得到可写入 `.xr` 图像属性的 `Image`。Bazel 构建的 iOS 应用应链接 `PhotosUI` 和 `ImageIO`。[Pocket Tasks 相册示例](../examples/ios/README.md#系统相册选图)
+
+### Android 和 iOS 分享文件
+
+`DesktopWindow::share_file(path).await` 和 `DesktopWindow::share_files(paths).await` 将一个或多个已有的绝对路径文件交给系统分享面板。调用方需保留源文件直到等待结束。iOS 在系统活动完成后返回 `Ok(true)`，Android 在用户选定接收应用后返回 `Ok(true)`。关闭分享面板时返回 `Ok(false)`。
+
+Android 使用应用缓存中的副本和临时只读 `content://` 授权。在应用仍有缓存空间且系统授权有效时，接收应用可以在选择器关闭后读取副本。XRack 的共享副本最长可读取一天，准备新分享时会清理过期副本。Bazel 应用通过 `//crates/xrack-platform-winit/android:activity` 合并对应的 provider 声明。
+
+两个平台都可以用 Pocket Tasks 的 **Notes → Share files** 将备注和摘要交给同一个分享面板。
+
+### Android 和 iOS 批量导出文件
+
+`DesktopWindow::export_files(paths).await` 让用户通过系统文件选择器指定一个目标目录，再在后台复制一批本地文件。路径列表必须非空，所有路径都必须指向已有的绝对路径文件。调用方需保留源文件直到等待结束。所有副本写入后返回 `Ok(true)`，取消选目录时返回 `Ok(false)`。遇到同名文件，副本会增加数字后缀。若文件提供方在写入中途失败，`Err` 包含出错信息，先前成功保存的文件会留在选定目录中。
+
+两个平台的 Pocket Tasks 都可从 **Notes → Export bundle** 导出原始备注和摘要。在 `spawn_local` 中等待结果，再更新界面状态。Android 使用系统授予的目录 URI 写入，iOS 使用 Files 提供的协调访问。
 
 ### 系统托盘
 

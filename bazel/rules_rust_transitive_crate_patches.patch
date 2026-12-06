@@ -1,0 +1,31 @@
+diff --git a/crate_universe/extensions.bzl b/crate_universe/extensions.bzl
+--- a/crate_universe/extensions.bzl
++++ b/crate_universe/extensions.bzl
+@@ -731,6 +731,9 @@ def _generate_hub_and_spokes(
+     )
+ 
+     contents = json.decode(module_ctx.read(lockfile))
++    # Canonical main-repo labels in a lockfile refer to the module that
++    # produced it. That module can be an external repo when consuming it.
++    owner = "@@" + cfg.lockfile.repo_name if cfg.lockfile else "@@"
+ 
+     for crate in contents["crates"].values():
+         repo = crate["repository"]
+@@ -753,7 +756,7 @@ def _generate_hub_and_spokes(
+                 name = crate_repo_name,
+                 patch_args = repo.get("patch_args", None),
+                 patch_tool = repo.get("patch_tool", None),
+-                patches = repo.get("patches", None),
++                patches = [owner + patch[2:] if patch.startswith("@@//") else patch for patch in (repo.get("patches") or [])],
+                 remote_patch_strip = 1,
+                 sha256 = repo.get("sha256", None),
+                 type = "tar.gz",
+@@ -776,7 +779,7 @@ def _generate_hub_and_spokes(
+                 init_submodules = True,
+                 patch_args = repo.get("patch_args", None),
+                 patch_tool = repo.get("patch_tool", None),
+-                patches = repo.get("patches", None),
++                patches = [owner + patch[2:] if patch.startswith("@@//") else patch for patch in (repo.get("patches") or [])],
+                 shallow_since = repo.get("shallow_since", None),
+                 remote = repo["remote"],
+                 build_file_content = build_file_content,

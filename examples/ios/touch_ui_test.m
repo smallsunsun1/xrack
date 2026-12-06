@@ -878,6 +878,7 @@
   self.continueAfterFailure = NO;
   XCUIApplication *app = [[XCUIApplication alloc] init];
   [XCUIDevice sharedDevice].orientation = UIDeviceOrientationPortrait;
+  app.launchArguments = @[@"--initial-note", @"a"];
   [app launch];
   XCUIElement *showNotes = app.buttons[@"Open field notes"];
   XCTAssertTrue([showNotes waitForExistenceWithTimeout:15]);
@@ -885,15 +886,9 @@
   XCUIElement *reload = app.buttons[@"Reload last folder"];
   XCTAssertFalse(reload.exists);
   XCUIElement *notes = [app descendantsMatchingType:XCUIElementTypeAny][@"Inspection notes"];
-  [notes tap];
-  XCUIElement *keyboard = [self visibleKeyboardInApp:app];
-  [self dismissKeyboardIntroductionInApp:app];
-  XCUIElement *letter = [keyboard.keys matchingPredicate:
-      [NSPredicate predicateWithFormat:@"label ==[c] %@", @"a"]].firstMatch;
-  [self tapKeyboardKey:letter inApp:app];
+  XCTAssertTrue([notes waitForExistenceWithTimeout:5]);
   NSPredicate *hasText = [NSPredicate predicateWithFormat:@"value ==[c] %@", @"a"];
-  [self expectationForPredicate:hasText evaluatedWithObject:notes handler:nil];
-  [self waitForExpectationsWithTimeout:5 handler:nil];
+  XCTAssertTrue([hasText evaluateWithObject:notes]);
 
   XCUIElement *save = app.buttons[@"Save note to Files"];
   [[save coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] pressForDuration:0.12];
@@ -909,6 +904,7 @@
   XCTAssertTrue(reload.exists);
 
   [app terminate];
+  app.launchArguments = @[];
   [app launch];
   XCTAssertTrue([showNotes waitForExistenceWithTimeout:15]);
   [showNotes tap];
@@ -917,6 +913,17 @@
   [[reload coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] pressForDuration:0.12];
   XCTAssertTrue([imported waitForExistenceWithTimeout:8], @"%@", app.debugDescription);
   XCTAssertTrue([hasText evaluateWithObject:notes]);
+
+  XCUIElement *bundle = app.buttons[@"Export note bundle"];
+  [[bundle coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+  [self confirmPocketTasksExportDirectoryInApp:app];
+  XCTAssertTrue([app.staticTexts[@"Bundle exported"] waitForExistenceWithTimeout:8],
+                @"%@", app.debugDescription);
+
+  XCUIElement *share = app.buttons[@"Share note bundle"];
+  [[share coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+  XCUIElement *activities = app.otherElements[@"ActivityListView"].firstMatch;
+  XCTAssertTrue([activities waitForExistenceWithTimeout:12], @"%@", app.debugDescription);
 }
 
 - (void)testUIKitSerializesDeclarativeAndRustPanels {

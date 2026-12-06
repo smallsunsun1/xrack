@@ -44,11 +44,17 @@ def crate_notices(
     fallback = sorted((fallback_root / crate).glob("LICENSE*"))
     if fallback:
         return fallback
+    if (
+        crate in {"ndk-0.9.0", "ndk-sys-0.6.0+11769913"}
+        and repository == "https://github.com/rust-mobile/ndk"
+    ):
+        return [fallback_root / "ndk/LICENSE-APACHE", fallback_root / "ndk/LICENSE-MIT"]
     if crate in {
         "accesskit-0.25.2",
         "accesskit_atspi_common-0.21.1",
         "accesskit_consumer-0.39.2",
         "accesskit_macos-0.27.2",
+        "accesskit_ios-0.2.2",
         "accesskit_unix-0.24.1",
         "accesskit_windows-0.35.2",
         "accesskit_winit-0.34.2",

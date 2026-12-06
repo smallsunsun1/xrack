@@ -64,7 +64,7 @@ bool nonvisualSceneComponent(ItemKind kind) {
 
 bool passiveElement(ItemKind kind) {
   return llvm::is_contained(
-      std::initializer_list{
+      std::initializer_list<ItemKind>{
           ItemKind::Rectangle, ItemKind::Text, ItemKind::Label,
           ItemKind::StyledText, ItemKind::Image, ItemKind::Path,
           ItemKind::HorizontalBox, ItemKind::VerticalBox,
@@ -76,7 +76,7 @@ bool passiveElement(ItemKind kind) {
 
 bool ordinaryRepeatContainer(ItemKind kind) {
   return llvm::is_contained(
-      std::initializer_list{
+      std::initializer_list<ItemKind>{
           ItemKind::Window, ItemKind::ApplicationWindow, ItemKind::Rectangle,
           ItemKind::Pane, ItemKind::ControlFrame, ItemKind::HorizontalLayout,
           ItemKind::VerticalLayout, ItemKind::HorizontalBox,
@@ -456,7 +456,7 @@ private:
       if (auto element = dyn_cast<ElementOp>(op);
           element && !passiveElement(element.getItemKind()) &&
           !llvm::is_contained(
-              std::initializer_list{ItemKind::TableRow, ItemKind::TableCell,
+              std::initializer_list<ItemKind>{ItemKind::TableRow, ItemKind::TableCell,
                                     ItemKind::TreeRow, ItemKind::TreeCell},
               element.getItemKind()))
         return WalkResult::interrupt();
@@ -486,7 +486,7 @@ private:
         return WalkResult::skip();
       if (auto element = dyn_cast<ElementOp>(op)) {
         if (passiveElement(element.getItemKind()) ||
-            llvm::is_contained(std::initializer_list{ItemKind::Button,
+            llvm::is_contained(std::initializer_list<ItemKind>{ItemKind::Button,
                                                      ItemKind::ButtonContent,
                                                      ItemKind::Pane},
                                element.getItemKind()))
@@ -526,7 +526,7 @@ bool emptyModel(Value model) {
 bool ordinaryPassiveRepeat(ElementOp element) {
   auto parent = dyn_cast_or_null<ElementOp>(element->getParentOp());
   if (!parent || !llvm::is_contained(
-                     std::initializer_list{
+                     std::initializer_list<ItemKind>{
                          ItemKind::Window, ItemKind::ApplicationWindow,
                          ItemKind::Rectangle, ItemKind::Pane,
                          ItemKind::ControlFrame, ItemKind::HorizontalLayout,
@@ -606,7 +606,7 @@ bool fixedVisualBox(ElementOp element) {
   auto parent = dyn_cast_or_null<ElementOp>(element->getParentOp());
   if (!parent ||
       !llvm::is_contained(
-          std::initializer_list{
+          std::initializer_list<ItemKind>{
               ItemKind::Window, ItemKind::ApplicationWindow,
               ItemKind::Rectangle, ItemKind::Pane, ItemKind::ControlFrame,
               ItemKind::HorizontalLayout, ItemKind::VerticalLayout,

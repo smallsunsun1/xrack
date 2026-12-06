@@ -1,0 +1,159 @@
+package dev.xrack.platform
+
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/** Serves copies of files explicitly shared by the app under temporary read-only grants. */
+class XRackShareProvider : ContentProvider() {
+    companion object {
+        private val keepMillis = TimeUnit.DAYS.toMillis(1)
+        private val batchName = Regex("[0-9a-f-]{36}")
+        private val itemName = Regex("[0-9]+")
+        private val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+
+        @JvmStatic
+        fun prepare(context: Context, sources: Array<String>): Intent {
+            require(sources.isNotEmpty()) { "Choose at least one file to share." }
+            val root = root(context)
+            Files.createDirectories(root.toPath())
+            root.listFiles { file -> batchName.matches(file.name) && expired(file) }?.forEach(::removeBatch)
+            val batch = File(root, UUID.randomUUID().toString())
+            Files.createDirectory(batch.toPath())
+            try {
+                val uris = ArrayList<Uri>(sources.size)
+                var type: String? = null
+                for ((index, path) in sources.withIndex()) {
+                    val source = File(path)
+                    if (!source.isAbsolute || !source.isFile) {
+                        throw IOException("The share source must be an existing file with an absolute path.")
+                    }
+                    val directory = File(batch, index.toString())
+                    Files.createDirectory(directory.toPath())
+                    Files.copy(source.toPath(), File(directory, source.name).toPath())
+                    uris.add(Uri.Builder().scheme("content").authority(authority(context))
+                        .appendPath(batch.name).appendPath(directory.name).appendPath(source.name).build())
+                    type = commonType(type, mimeType(source.name))
+                }
+                val mime = requireNotNull(type)
+                val clip = ClipData(null, arrayOf(mime), ClipData.Item(uris[0]))
+                val intent = if (uris.size == 1) {
+                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                } else {
+                    for (index in 1 until uris.size) clip.addItem(ClipData.Item(uris[index]))
+                    Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
+                Files.setLastModifiedTime(batch.toPath(), FileTime.fromMillis(System.currentTimeMillis()))
+                return intent.setType(mime).apply {
+                    clipData = clip
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } catch (error: Exception) {
+                removeBatch(batch)
+                throw error
+            }
+        }
+
+        @JvmStatic
+        fun discard(context: Context, target: Intent) {
+            val clip = target.clipData ?: return
+            if (clip.itemCount == 0) return
+            val uri = clip.getItemAt(0).uri ?: return
+            if (isShareUri(context, uri)) removeBatch(File(root(context), uri.pathSegments[0]))
+        }
+
+        private fun root(context: Context) = File(context.cacheDir, "xrack-shares")
+        private fun authority(context: Context) = "${context.packageName}.xrack.share"
+        private fun expired(batch: File) = System.currentTimeMillis() - batch.lastModified() >= keepMillis
+
+        private fun removeBatch(batch: File) {
+            if (!Files.isSymbolicLink(batch.toPath())) {
+                batch.listFiles()?.forEach { item ->
+                    if (!Files.isSymbolicLink(item.toPath())) item.listFiles()?.forEach { it.delete() }
+                    item.delete()
+                }
+            }
+            batch.delete()
+        }
+
+        private fun isShareUri(context: Context, uri: Uri): Boolean {
+            if (uri.scheme != "content" || uri.authority != authority(context)) return false
+            val parts = uri.pathSegments
+            return parts.size == 3 && batchName.matches(parts[0]) && itemName.matches(parts[1]) &&
+                '/' !in parts[2] && parts[2] != "." && parts[2] != ".."
+        }
+
+        private fun mimeType(name: String): String {
+            val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        }
+
+        private fun commonType(current: String?, next: String): String {
+            if (current == null || current == next) return next
+            val group = current.substringBefore('/') + "/"
+            return if (next.startsWith(group)) group + "*" else "*/*"
+        }
+    }
+
+    private fun resolve(uri: Uri): File {
+        val application = context
+        if (application != null && isShareUri(application, uri)) {
+            val (batchName, item, file) = uri.pathSegments
+            val root = root(application)
+            val batch = File(root, batchName)
+            val path = File(File(batch, item), file)
+            try {
+                if (!expired(batch) && path.isFile &&
+                    path.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())
+                ) return path
+            } catch (_: IOException) {
+                throw FileNotFoundException("The shared file cannot be resolved.")
+            }
+        }
+        throw FileNotFoundException("The shared file is unavailable.")
+    }
+
+    override fun onCreate() = true
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode != "r") throw FileNotFoundException("The shared file is read-only.")
+        return ParcelFileDescriptor.open(resolve(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun getType(uri: Uri): String? =
+        try { mimeType(resolve(uri).name) } catch (_: FileNotFoundException) { null }
+
+    override fun query(
+        uri: Uri, projection: Array<out String>?, selection: String?,
+        args: Array<out String>?, sort: String?,
+    ): Cursor = MatrixCursor(projection ?: columns, 1).apply {
+        try {
+            val file = resolve(uri)
+            newRow().add(OpenableColumns.DISPLAY_NAME, file.name).add(OpenableColumns.SIZE, file.length())
+        } catch (_: FileNotFoundException) {
+            // A cache eviction can invalidate a URI while the chooser is showing it.
+        }
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?): Int =
+        throw UnsupportedOperationException()
+    override fun delete(uri: Uri, selection: String?, args: Array<out String>?): Int =
+        throw UnsupportedOperationException()
+}

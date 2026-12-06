@@ -228,7 +228,7 @@ static bool isTextSubmissionRule(ItemKind kind, llvm::StringRef name) {
 
 static bool isTextEditor(ItemKind kind) {
   return llvm::is_contained(
-      std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+      std::initializer_list<ItemKind>{ItemKind::TextInput, ItemKind::LineEdit,
                             ItemKind::TextEdit, ItemKind::TextArea,
                             ItemKind::SearchField, ItemKind::ComboBox},
       kind);
@@ -923,7 +923,7 @@ static bool validCompositionBinding(ItemKind kind, llvm::StringRef name,
   return (name == "cache-rendering-hint" ? isa<BoolType>(type)
                                          : isa<FloatType>(type)) &&
          !llvm::is_contained(
-             std::initializer_list{
+             std::initializer_list<ItemKind>{
                  ItemKind::Action, ItemKind::ActionGroup, ItemKind::ButtonGroup,
                  ItemKind::Timer, ItemKind::FrameAnimation,
                  ItemKind::SoundEffect, ItemKind::FileDialog,
@@ -938,7 +938,7 @@ static bool validTransformBinding(ItemKind kind, llvm::StringRef name,
                                   Type type) {
   if (name != "transform" && !name.starts_with("transform-"))
     return true;
-  if (llvm::is_contained(std::initializer_list{ItemKind::Action,
+  if (llvm::is_contained(std::initializer_list<ItemKind>{ItemKind::Action,
                                                ItemKind::Timer,
                                                ItemKind::FrameAnimation,
                                                ItemKind::FileDialog,
@@ -1275,7 +1275,7 @@ LogicalResult ElementOp::verify() {
     for (auto &child : body) {
       if (auto element = dyn_cast<ElementOp>(child)) {
         if (llvm::is_contained(
-                std::initializer_list{
+                std::initializer_list<ItemKind>{
                     ItemKind::Rectangle, ItemKind::Text, ItemKind::Label,
                     ItemKind::Image, ItemKind::Path, ItemKind::StyledText,
                     ItemKind::GridLayout, ItemKind::Row, ItemKind::FlowLayout,
@@ -2443,7 +2443,7 @@ LogicalResult ElementOp::verify() {
         const bool hasFont =
             singleLine ||
             llvm::is_contained(
-                std::initializer_list{
+                std::initializer_list<ItemKind>{
                     ItemKind::Text,          ItemKind::Label,
                     ItemKind::StyledText,    ItemKind::TextArea,
                     ItemKind::TextEdit,      ItemKind::SearchField,
@@ -2869,7 +2869,7 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("accepted-buttons requires PointerButtons on TouchArea");
       if (name == "wheel-enabled" &&
           (!llvm::is_contained(
-               std::initializer_list{ItemKind::Slider, ItemKind::RangeSlider,
+               std::initializer_list<ItemKind>{ItemKind::Slider, ItemKind::RangeSlider,
                                      ItemKind::Dial, ItemKind::SpinBox,
                                      ItemKind::DoubleSpinBox},
                kind) ||
@@ -3455,7 +3455,7 @@ static ElementOp enclosingRepeatedElement(InstanceOp instance) {
 static bool supportsRepeatedChildInstances(ElementOp row) {
   return row &&
          llvm::is_contained(
-             std::initializer_list{ItemKind::TableRow, ItemKind::TreeRow,
+             std::initializer_list<ItemKind>{ItemKind::TableRow, ItemKind::TreeRow,
                                    ItemKind::TabButton, ItemKind::SwipePage,
                                    ItemKind::Tab, ItemKind::StackItem},
              row.getItemKind());
@@ -6658,7 +6658,7 @@ static bool validControlAlias(ElementOp element, llvm::StringRef name, Type type
   auto kind = element.getItemKind();
   if (name == "text" && isa<StringType>(type))
     return llvm::is_contained(
-        std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+        std::initializer_list<ItemKind>{ItemKind::TextInput, ItemKind::LineEdit,
                               ItemKind::SearchField, ItemKind::TextEdit,
                               ItemKind::TextArea},
         kind);
@@ -7129,7 +7129,7 @@ static LogicalResult verifyCallbackAliasCycles(ComponentOp component, const Owne
 }
 
 static bool focusTargetKind(ItemKind kind) {
-  return llvm::is_contained(std::initializer_list{ItemKind::FocusScope,
+  return llvm::is_contained(std::initializer_list<ItemKind>{ItemKind::FocusScope,
                                                   ItemKind::Loader,
                                                   ItemKind::TextInput,
                                                   ItemKind::LineEdit,
@@ -7384,7 +7384,7 @@ static LogicalResult verifyReferences(ComponentOp component,
       if (!target || !staticPropertyOwner(target) ||
           op->getAttrOfType<StringAttr>("value").getValue() != property ||
           !llvm::is_contained(
-              std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+              std::initializer_list<ItemKind>{ItemKind::TextInput, ItemKind::LineEdit,
                                     ItemKind::TextEdit, ItemKind::TextArea,
                                     ItemKind::ComboBox},
               target.getItemKind()))

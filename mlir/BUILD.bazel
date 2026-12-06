@@ -222,18 +222,35 @@ filegroup(
     tags = ["manual"],
 )
 
+genrule(
+    name = "c_bindings_on_host",
+    outs = ["c_bindings_host.rs"],
+    # Apple arm64 shares the host's C ABI for these declarations. This keeps
+    # bindgen on the host compiler toolchain while linking target-native MLIR.
+    cmd = 'cp "$(execpath :c_bindings.rs)" "$@"',
+    tools = [":c_bindings.rs"],
+)
+
+_BINDINGS_SRC = select({
+    "@platforms//os:ios": ":c_bindings_host.rs",
+    "//conditions:default": ":c_bindings.rs",
+})
+
 rust_generated_source(
     name = "c_bindings_src",
-    src = ":c_bindings.rs",
+    src = _BINDINGS_SRC,
 )
 
 rust_library(
     name = "xrack_mlir_bindings",
     srcs = [":c_bindings_src"],
     crate_name = "xrack_mlir_bindings",
-    crate_root = ":c_bindings.rs",
+    crate_root = _BINDINGS_SRC,
     edition = "2024",
-    link_deps = [":c_bindings"],
+    link_deps = select({
+        "@platforms//os:ios": [":xrack_c_api"],
+        "//conditions:default": [":c_bindings"],
+    }),
     rustc_flags = ["--allow=nonstandard_style"],
     tags = [
         "no-clippy",

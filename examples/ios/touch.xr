@@ -820,7 +820,7 @@ export component TouchDemo inherits Window {
     }
 
     callback read-notes(paths: [string]) -> bool;
-    callback transfer-note(text: string, export-file: bool);
+    callback transfer-note(text: string, operation: string);
     callback import-folder;
     callback reload-folder;
 
@@ -1356,15 +1356,34 @@ export component TouchDemo inherits Window {
                             accessible-name <- "Share note";
                             min-height <- 36px;
                             enabled <- root.can-transfer;
-                            clicked => { root.transfer-note(root.notes, false); }
+                            clicked => { root.transfer-note(root.notes, "share"); }
                         }
+                        share-bundle := Button {
+                            text <- "Share files";
+                            accessible-name <- "Share note bundle";
+                            min-height <- 36px;
+                            enabled <- root.can-transfer;
+                            clicked => { root.transfer-note(root.notes, "share-bundle"); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing <- 8px;
+                        alignment <- end;
+                        visible <- !root.compact;
                         export-note := Button {
                             text <- "Save to Files";
                             accessible-name <- "Save note to Files";
                             min-height <- 36px;
                             width <- 112px;
                             enabled <- root.can-transfer;
-                            clicked => { root.transfer-note(root.notes, true); }
+                            clicked => { root.transfer-note(root.notes, "save"); }
+                        }
+                        export-bundle := Button {
+                            text <- "Export bundle";
+                            accessible-name <- "Export note bundle";
+                            min-height <- 36px;
+                            enabled <- root.can-transfer;
+                            clicked => { root.transfer-note(root.notes, "bundle"); }
                         }
                     }
                 }

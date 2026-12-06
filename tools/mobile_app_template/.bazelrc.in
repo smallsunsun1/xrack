@@ -1,0 +1,31 @@
+build --compilation_mode=opt
+build --disk_cache=~/.cache/bazel/xrack
+build --experimental_disk_cache_gc_max_size=20G
+build --experimental_disk_cache_gc_max_age=30d
+build --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+build --repo_env=CARGO_BAZEL_ISOLATED=false
+build --java_runtime_version=remotejdk_21
+build --tool_java_runtime_version=remotejdk_21
+build --cxxopt=-std=c++20
+build --host_cxxopt=-std=c++20
+build --enable_platform_specific_config
+build:macos --features=-layering_check
+build:macos --host_features=-layering_check
+build:macos --macos_minimum_os=13.0
+build:macos --host_macos_minimum_os=13.0
+build:macos --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
+
+common --repo_env=ASPECT_TOOLS_TELEMETRY=-all
+common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=36
+common --repo_env=ACCEPTED_ANDROID_NDK_LICENSE_VERSION=r28c
+common --downloader_config=android_downloads.cfg
+
+build:android --platforms=//:arm64-v8a
+build:android --android_platforms=@@//:arm64-v8a
+build:android --extra_toolchains=@androidndk//:all,@androidsdk//:all
+build:android --java_language_version=17
+build:android --tool_java_language_version=17
+
+build:ios-sim --ios_multi_cpus=sim_arm64
+run:ios-sim --run_env=BAZEL_APPLE_PREFER_PERSISTENT_SIMS=1
+build:ios-device --ios_multi_cpus=arm64

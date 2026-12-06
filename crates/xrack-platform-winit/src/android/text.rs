@@ -4,6 +4,7 @@ use jni::{
     EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str,
     objects::{JObject, JString, JValue},
     refs::Global,
+    strings::JNIStr,
 };
 use std::{
     collections::HashMap,
@@ -69,6 +70,12 @@ pub(crate) struct TextInput {
     keyboard_requested: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WindowInsets {
+    pub ime_top: Option<u32>,
+    pub bars: Option<[u32; 4]>,
+}
+
 impl TextInput {
     pub fn new(app: AndroidApp, events: WindowEvents) -> Result<Self, String> {
         // SAFETY: AndroidApp retains its VM and global Activity reference.
@@ -86,17 +93,25 @@ impl TextInput {
                     edit_text as *mut std::ffi::c_void,
                 )
             };
-            // SAFETY: ime_insets matches XRackActivity's instance JNI descriptor.
+            // SAFETY: window_insets matches XRackActivity's instance JNI descriptor.
             let geometry = unsafe {
                 NativeMethod::from_raw_parts(
-                    jni_str!("imeInsets"),
-                    jni_str!("(JI)V"),
-                    ime_insets as *mut std::ffi::c_void,
+                    jni_str!("windowInsets"),
+                    jni_str!("(JIIIII)V"),
+                    window_insets as *mut std::ffi::c_void,
+                )
+            };
+            // SAFETY: system_back matches XRackActivity's instance JNI descriptor.
+            let back = unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("systemBack"),
+                    jni_str!("(J)V"),
+                    system_back as *mut std::ffi::c_void,
                 )
             };
             // SAFETY: XRackActivity declares these native methods with the descriptors above.
             unsafe {
-                env.register_native_methods(&class, &[method, geometry])?;
+                env.register_native_methods(&class, &[method, geometry, back])?;
             }
             Ok(())
         })
@@ -106,7 +121,7 @@ impl TextInput {
             .lock()
             .map_err(|error| error.to_string())?
             .insert(token, events);
-        Ok(Self {
+        let input = Self {
             app,
             token,
             epoch: 0,
@@ -117,7 +132,31 @@ impl TextInput {
             composing: false,
             applying: false,
             keyboard_requested: false,
+        };
+        input.call_system_method(jni_str!("mountSystemEvents"))?;
+        Ok(input)
+    }
+
+    pub(crate) fn finish_system_back(&self) -> Result<(), String> {
+        self.call_system_method(jni_str!("finishSystemBack"))
+    }
+
+    fn call_system_method(&self, method: &JNIStr) -> Result<(), String> {
+        // SAFETY: AndroidApp retains its VM and global Activity reference.
+        let vm = unsafe { JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let raw = self.app.activity_as_ptr().cast();
+        vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<()> {
+            // SAFETY: The Activity reference is borrowed for this JNI frame.
+            let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+            env.call_method(
+                activity,
+                method,
+                jni_sig!("(J)V"),
+                &[JValue::Long(self.token)],
+            )?;
+            Ok(())
         })
+        .map_err(|error| error.to_string())
     }
 
     pub fn focus(
@@ -222,6 +261,7 @@ impl TextInput {
 impl Drop for TextInput {
     fn drop(&mut self) {
         self.clear_focus();
+        let _ = self.call_system_method(jni_str!("unmountSystemEvents"));
         if let Ok(mut editors) = EDITORS.lock() {
             editors.remove(&self.token);
         }
@@ -248,21 +288,42 @@ fn input_mode(node: &Node, return_key: ReturnKey) -> (i32, i32) {
     (input_type, action)
 }
 
-extern "system" fn ime_insets<'local>(
+extern "system" fn window_insets<'local>(
     _env: EnvUnowned<'local>,
     _activity: JObject<'local>,
     token: i64,
+    ime_top: i32,
+    left: i32,
     top: i32,
+    right: i32,
+    bottom: i32,
 ) {
     let events = EDITORS
         .lock()
         .ok()
         .and_then(|editors| editors.get(&token).cloned());
     if let Some(events) = events {
-        events.post(UserEvent::AndroidImeGeometry {
+        events.post(UserEvent::AndroidGeometry {
             token,
-            top: u32::try_from(top).ok(),
+            insets: WindowInsets {
+                ime_top: u32::try_from(ime_top).ok(),
+                bars: (left >= 0).then_some([left as u32, top as u32, right as u32, bottom as u32]),
+            },
         });
+    }
+}
+
+extern "system" fn system_back<'local>(
+    _env: EnvUnowned<'local>,
+    _activity: JObject<'local>,
+    token: i64,
+) {
+    let events = EDITORS
+        .lock()
+        .ok()
+        .and_then(|editors| editors.get(&token).cloned());
+    if let Some(events) = events {
+        events.post(UserEvent::AndroidBack { token });
     }
 }
 

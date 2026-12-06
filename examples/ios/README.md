@@ -80,6 +80,10 @@ bazel test --config=ios-sim --local_test_jobs=1 --test_timeout=360 \
 
 从仓库根目录在 Apple Silicon Mac 上执行。请使用与当前 macOS 兼容的 Xcode。运行模拟器时，需安装 iOS 18.2 或更高版本的 Simulator 运行时。Bazel 通过默认的 `host_xcodes` 发现 Xcode。有多个版本时，可以用 `xcode-select` 选择默认版本。
 
+使用 iOS 27 SDK 构建时，将 `//crates/xrack-platform-winit:ios/SceneInfo.plist` 加入 `ios_application.infoplists`。该片段声明一个应用场景。XRack 在场景连接时关联 UIKit 窗口，并使用场景自己的坐标范围和激活通知。自建 Xcode 工程可以将这个片段中的 `UIApplicationSceneManifest` 合并到应用的 Info.plist。
+
+该片段中的 XRack 场景代理会转发前后台状态以及系统传入的链接。Pocket Tasks 在 Info.plist 声明了 `xrack-pocket` 协议。安装应用后，用 `xcrun simctl openurl <UDID> 'xrack-pocket://notes'` 验证冷启动或运行中的备注入口，再用 `xrack-pocket://tasks` 返回任务页。首次从外部打开自定义协议时，系统可能要求确认。`//examples/ios:simulator_application_ui_test` 覆盖普通启动和链接入口。
+
 ```sh
 bazel run --config=ios-sim //examples/ios:simulator \
   --@rules_apple//apple/build_settings:ios_simulator_device="iPhone 16 Pro" \
@@ -113,6 +117,8 @@ bazel run --config=ios-device \
   --@rules_apple//apple/build_settings:ios_device="<设备标识>" \
   //examples/ios:simulator
 ```
+
+也可以用相同的 `--config=ios-device` 和 `provisioning_profile` 参数执行 `bazel build`，生成适用于指定设备的签名 `.ipa`。用 `bazel cquery --config=ios-device --output=files //examples/ios:simulator` 加上相同的描述文件参数定位产物。`device_binaries` 适合在无证书的构建机上验证 iPhoneOS 可执行文件。开发安装和 App Store 分发使用各自匹配的证书与描述文件，发布自己的应用还需配置 Bundle ID、应用图标和版本信息。[rules_apple 真机打包](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
 
 ## 测试
 
@@ -267,6 +273,12 @@ xcrun simctl launch --terminate-running-process <设备标识> dev.xrack.ios-dem
 ### 重新读取备注目录
 
 在 **Notes** 点击 **Folder**，选择包含 `.txt` 或 `.md` 的目录。成功读取后，Pocket Tasks 会在应用私有存储中记住该目录。重启应用后，点击 **Reload last folder** 可读取目录里的最新内容。若书签过期或授权被撤销，可以再次点 **Folder** 选择。
+
+试用目录和分享面板时，可以在 `xcrun simctl launch` 命令末尾加上 `--initial-note "Pump inspected"` 来预填备注。
+
+点 **Export bundle** 并在 Files 中选择目录，可以用 `DesktopWindow::export_files` 一次导出 `inspection-notes.txt` 和 `inspection-summary.txt`。已有同名文件会保留，副本加数字后缀。
+
+点 **Share files** 会用 `DesktopWindow::share_files` 将这两个文件交给 iOS 分享面板。
 
 ### 系统面板排队
 

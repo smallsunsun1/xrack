@@ -1,12 +1,9 @@
 #ifndef XRACK_MEDIA_NATIVE_API_H
 #define XRACK_MEDIA_NATIVE_API_H
 
+#include "audio_device.h"
 #include "ffmpeg.h"
 
-typedef void (*xr_audio_render)(void *, float *, unsigned int, unsigned int);
-typedef struct XrackAudioDevice XrackAudioDevice;
-XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user);
-void xr_audio_close(XrackAudioDevice *audio);
 int xr_hls_window(AVFormatContext *format, int stream, int refresh,
                   int64_t *start, int64_t *end, int64_t *edge);
 

@@ -1,0 +1,81 @@
+module(name = "xrack_mobile_app")
+
+bazel_dep(name = "xrack")
+local_path_override(module_name = "xrack", path = @XRACK_SOURCE@)
+
+bazel_dep(name = "hermetic_android_toolchains", version = "0.2.0", dev_dependency = True)
+bazel_dep(name = "rules_android", version = "0.8.1")
+bazel_dep(name = "rules_android_ndk", version = "0.1.5")
+bazel_dep(name = "rules_apple", version = "5.4.0")
+bazel_dep(name = "rules_cc", version = "0.2.27")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["1.99.1"],
+    rustfmt_version = "1.99.1",
+    rust_analyzer_version = "1.99.1",
+    extra_target_triples = [
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
+        "aarch64-linux-android",
+    ],
+)
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
+android.sdk(version = "36", build_tools_version = "36.0.0")
+android.ndk(version = "r28c", api_level = 26)
+use_repo(android, "androidndk", "androidsdk")
+
+android_sdk = use_extension("@rules_android//rules/android_sdk_repository:rule.bzl", "android_sdk_repository_extension")
+override_repo(android_sdk, "androidsdk")
+
+android_ndk = use_extension("@rules_android_ndk//:extension.bzl", "android_ndk_repository_extension")
+override_repo(android_ndk, "androidndk")
+
+# Bazel applies overrides from the application module.
+single_version_override(
+    module_name = "llvm",
+    patches = ["//patches:llvm_mobile_platforms.patch"],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "rules_rust",
+    patches = [
+        "//patches:rust_llvm_msvc_linker.patch",
+        "//patches:rules_rust_transitive_crate_patches.patch",
+    ],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "rules_rust_bindgen",
+    patches = [
+        "//patches:bindgen_libclang_runtime.patch",
+        "//patches:bindgen_toolchain_headers.patch",
+        "//patches:bindgen_windows_imports.patch",
+    ],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "rules_apple",
+    patches = ["//patches:rules_apple_macos_linking.patch"],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "rules_android",
+    patches = ["//patches:rules_android_bundletool_runtime.patch"],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "rules_android_ndk",
+    patches = ["//patches:rules_android_ndk_16k.patch"],
+    patch_strip = 1,
+)
+single_version_override(
+    module_name = "hermetic_android_toolchains",
+    patches = ["//patches:hermetic_android_ndk_repo_cache.patch"],
+    patch_strip = 1,
+)

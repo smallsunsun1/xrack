@@ -1,0 +1,42 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "notebook_ui",
+    src = "notebook.xr",
+)
+
+xr_mobile_application(
+    name = "notebook",
+    src = "app.rs",
+    srcs = ["storage.rs"],
+    android_application_id = "dev.xrack.mobile_notebook",
+    display_name = "XRack Notebook",
+    ios_bundle_id = "dev.xrack.mobile-notebook",
+    deps = [
+        ":notebook_ui",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "notebook_test",
+    size = "small",
+    srcs = [
+        "storage.rs",
+        "tests.rs",
+    ],
+    compile_data = ["notebook.xr"],
+    crate_root = "tests.rs",
+    edition = "2024",
+    deps = [
+        ":notebook_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)

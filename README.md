@@ -33,6 +33,8 @@ bazel test //...
 | [项目构建与验证](docs/development.md) | 工具链、Bazel 目标、缓存和测试 |
 | [iOS 模拟器示例](examples/ios/README.md) | 用 Bazel 构建并运行触屏待办应用 |
 | [Android 模拟器示例](examples/android/README.md) | 用 Bazel 打包同一份触屏待办应用的 arm64 APK |
+| [开发移动 App](docs/mobile.md) | 用同一份 Rust 和 `.xr` 构建 Android APK、AAB 和 iOS App |
+| [移动 SDK](docs/mobile-sdk.md) | 在 Android Gradle 项目或 iOS Swift Package 项目中接入 XRack |
 | [巡检工作台](examples/inspection-workbench/README.md) | 万行虚拟表格、详情表单与后台项目读写 |
 | [桌面应用示例](examples/desktop-notes/README.md) | 笔记编辑、原生文件面板、Cargo 测试与 macOS 应用包 |
 | [应用 UI 测试](docs/testing.md) | Cargo 无窗口测试、双后端回归与 GPU 基准 |

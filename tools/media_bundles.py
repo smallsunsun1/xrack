@@ -36,8 +36,14 @@ def native_inputs(bin_dir, external, host, directory):
     inputs = [
         (payload, "media/library.xz"),
         (native / BINDINGS, "media/" + BINDINGS),
-        (external / "ffmpeg+" / "COPYING.LGPLv2.1", "licenses/media/FFmpeg-LGPL-2.1.txt"),
-        (external / "+http_archive+miniaudio" / "LICENSE", "licenses/media/miniaudio.txt"),
+        (
+            external / "ffmpeg+" / "COPYING.LGPLv2.1",
+            "licenses/media/FFmpeg-LGPL-2.1.txt",
+        ),
+        (
+            external / "+http_archive+miniaudio" / "LICENSE",
+            "licenses/media/miniaudio.txt",
+        ),
         (external / "zlib+" / "LICENSE", "licenses/media/zlib.txt"),
         (external / "bzip2+" / "LICENSE", "licenses/media/bzip2.txt"),
         (external / "openssl+" / "LICENSE.txt", "licenses/media/OpenSSL.txt"),
@@ -59,27 +65,33 @@ def stage_bundle(workspace, archive, host):
                 with bundle.extractfile(entry) as source, artifact.open("xb") as target:
                     shutil.copyfileobj(source, target)
                 with artifact.open("rb") as source:
-                    digests[relative.name] = hashlib.file_digest(source, "sha256").hexdigest()
+                    digests[relative.name] = hashlib.file_digest(
+                        source, "sha256"
+                    ).hexdigest()
             elif relative.parts[:2] == ("licenses", "media"):
                 license_path = package.joinpath(*relative.parts)
                 license_path.parent.mkdir(parents=True, exist_ok=True)
                 data = bundle.extractfile(entry).read()
                 if license_path.exists() and license_path.read_bytes() != data:
-                    raise ValueError(f"{archive}: inconsistent media license {relative}")
+                    raise ValueError(
+                        f"{archive}: inconsistent media license {relative}"
+                    )
                 license_path.write_bytes(data)
     if set(digests) != {"library.xz", BINDINGS}:
         raise ValueError(f"{archive}: incomplete media payload for {host}")
     manifest = package / "Cargo.toml"
     text = manifest.read_text()
-    if 'publish = false' not in text or 'path = "../stub.rs"' not in text:
+    if "publish = false" not in text or 'path = "../stub.rs"' not in text:
         raise ValueError(f"{manifest}: expected a media payload placeholder")
-    manifest.write_text(text.replace("publish = false\n", "").replace("../stub.rs", "src/lib.rs"))
+    manifest.write_text(
+        text.replace("publish = false\n", "").replace("../stub.rs", "src/lib.rs")
+    )
     source = package / "src"
     source.mkdir()
     with lzma.open(package / "library.xz", "rb") as library:
         digest = hashlib.file_digest(library, "sha256").hexdigest()
     (source / "lib.rs").write_text(
-        '#![allow(nonstandard_style, dead_code, unnecessary_transmutes)]\n'
+        "#![allow(nonstandard_style, dead_code, unnecessary_transmutes)]\n"
         'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ffmpeg_bindings.rs"));\n'
         'pub const LIBRARY: &[u8] = include_bytes!("../library.xz");\n'
         f'pub const LIBRARY_SHA256: &str = "{digest}";\n'
@@ -97,7 +109,8 @@ def source_notice(version: str, hosts: Iterable[str] | None = None) -> str:
         "and build inputs for each platform are published with this release:\n\n"
         + "".join(
             f"- https://github.com/smallsunsun1/xrack/releases/download/v{version}/"
-            f"{source_asset(version, host)}\n" for host in sorted(bundles.hosts() if hosts is None else hosts)
+            f"{source_asset(version, host)}\n"
+            for host in sorted(bundles.hosts() if hosts is None else hosts)
         )
         + "\nReplace the native library using an absolute XRACK_MEDIA_LIBRARY path.\n"
     )
@@ -116,8 +129,18 @@ def source_archive(external: Path, bin_dir: Path, destination: Path) -> None:
             bundle.add(miniaudio / name, arcname="miniaudio/" + name)
         for name in CONFIG_HEADERS:
             bundle.add(native / name, arcname="build-config/" + name)
-        for name in ("BUILD.bazel", "ffmpeg.h", "audio_device.c", "native_api.c", "native_api.h"):
-            bundle.add(ROOT / "crates/xrack-media" / name, arcname="xrack-media/" + name)
+        for name in (
+            "BUILD.bazel",
+            "ffmpeg.h",
+            "audio_device.c",
+            "audio_device.h",
+            "audio_device_impl.h",
+            "native_api.c",
+            "native_api.h",
+        ):
+            bundle.add(
+                ROOT / "crates/xrack-media" / name, arcname="xrack-media/" + name
+            )
         for name in (".bazelrc", ".bazelversion", "MODULE.bazel", "MODULE.bazel.lock"):
             bundle.add(ROOT / name, arcname="xrack-build/" + name)
         for name in (

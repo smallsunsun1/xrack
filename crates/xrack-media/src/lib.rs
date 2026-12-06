@@ -1,4 +1,6 @@
-//! FFmpeg-backed media playback and desktop voice input.
+//! FFmpeg-backed media playback and desktop and mobile voice I/O.
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
+mod audio_device;
 #[cfg(feature = "ffmpeg")]
 mod decoder;
 #[cfg(feature = "ffmpeg")]
@@ -9,18 +11,32 @@ mod player;
 mod sound;
 #[cfg(feature = "ffmpeg")]
 mod subtitles;
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
 pub mod voice;
 
 #[cfg(feature = "ffmpeg")]
-pub use decoder::{MediaError, VideoDecoder, VideoFrame};
+pub use decoder::{VideoDecoder, VideoFrame};
 #[cfg(feature = "ffmpeg")]
 pub use native::load as check_native_backend;
 #[cfg(feature = "ffmpeg")]
 pub use player::install;
 
-#[cfg(feature = "bazel_bindings")]
+#[cfg(all(feature = "bazel_bindings", feature = "ffmpeg"))]
 use xrack_ffmpeg_sys as ff;
+
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
+#[derive(Debug)]
+pub struct MediaError(pub(crate) String);
+
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
+impl std::fmt::Display for MediaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
+impl std::error::Error for MediaError {}
 
 #[cfg(all(
     feature = "ffmpeg",

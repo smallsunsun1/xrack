@@ -1,3 +1,4 @@
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
@@ -7,6 +8,15 @@ xr_ui_library(
     name = "counter_ui",
     src = "counter.xr",
     visibility = ["//visibility:public"],
+)
+
+xr_mobile_application(
+    name = "counter",
+    src = "mobile.rs",
+    android_application_id = "dev.xrack.counter",
+    display_name = "XRack Counter",
+    ios_bundle_id = "dev.xrack.counter",
+    deps = [":counter_ui"],
 )
 
 rust_binary(

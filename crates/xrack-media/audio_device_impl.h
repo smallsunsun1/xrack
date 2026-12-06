@@ -1,0 +1,244 @@
+// Shared implementation compiled as C or as Objective-C for the iOS backend.
+#include "audio_device.h"
+#define MA_NO_DECODING
+#define MA_NO_ENCODING
+#define MA_NO_RESOURCE_MANAGER
+#define MA_NO_NODE_GRAPH
+#define MA_NO_ENGINE
+#define MA_NO_GENERATION
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+#include <pthread.h>
+
+// Capture and playback share one iOS audio session. Only the last device close deactivates it.
+static pthread_mutex_t voice_context_lock = PTHREAD_MUTEX_INITIALIZER;
+static ma_context voice_context;
+static unsigned voice_context_users;
+
+static ma_result ios_device_init(const ma_device_config *config, ma_device *device) {
+    pthread_mutex_lock(&voice_context_lock);
+    if (!voice_context_users) {
+        ma_backend backend = ma_backend_coreaudio;
+        ma_context_config context = ma_context_config_init();
+        context.coreaudio.sessionCategory = ma_ios_session_category_play_and_record;
+        ma_result result = ma_context_init(&backend, 1, &context, &voice_context);
+        if (result != MA_SUCCESS) {
+            pthread_mutex_unlock(&voice_context_lock);
+            return result;
+        }
+    }
+    ma_result result = ma_device_init(&voice_context, config, device);
+    if (result == MA_SUCCESS)
+        voice_context_users++;
+    else if (!voice_context_users)
+        ma_context_uninit(&voice_context);
+    pthread_mutex_unlock(&voice_context_lock);
+    return result;
+}
+#endif
+
+static void close_device(ma_device *device, bool fixture) {
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+    if (!fixture) {
+        pthread_mutex_lock(&voice_context_lock);
+        ma_device_uninit(device);
+        if (--voice_context_users == 0)
+            ma_context_uninit(&voice_context);
+        pthread_mutex_unlock(&voice_context_lock);
+        return;
+    }
+#else
+    (void)fixture;
+#endif
+    ma_device_uninit(device);
+}
+
+static ma_result open_device(ma_device *device, const ma_device_config *config, bool fixture) {
+    ma_result result;
+    if (fixture) {
+        ma_backend backend = ma_backend_null;
+        result = ma_device_init_ex(&backend, 1, NULL, config, device);
+    } else {
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+        result = ios_device_init(config, device);
+#else
+        result = ma_device_init(NULL, config, device);
+#endif
+    }
+    if (result != MA_SUCCESS)
+        return result;
+    if (!fixture && device->pContext->backend == ma_backend_null)
+        result = MA_NO_DEVICE;
+    else
+        result = ma_device_start(device);
+    if (result != MA_SUCCESS)
+        close_device(device, fixture);
+    return result;
+}
+
+struct XrackAudioDevice {
+    ma_device device;
+    xr_audio_render render;
+    void *user;
+    bool fixture;
+};
+
+static void output(ma_device *device, void *buffer, const void *input, ma_uint32 frames) {
+    (void)input;
+    XrackAudioDevice *audio = device->pUserData;
+    ma_uint32 rate = device->playback.internalSampleRate;
+    ma_uint32 delay = rate ? (ma_uint32)((ma_uint64)device->playback.internalPeriodSizeInFrames * 48000 / rate) : frames;
+    audio->render(audio->user, buffer, frames, delay);
+}
+
+XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user) {
+    XrackAudioDevice *audio = calloc(1, sizeof(*audio));
+    if (!audio)
+        return NULL;
+    audio->render = render;
+    audio->user = user;
+    ma_device_config config = ma_device_config_init(ma_device_type_playback);
+    config.playback.format = ma_format_f32;
+    config.playback.channels = 2;
+    config.sampleRate = 48000;
+    config.periodSizeInMilliseconds = 10;
+    config.dataCallback = output;
+    config.pUserData = audio;
+    const char *test_device = getenv("XRACK_MEDIA_TEST_AUDIO");
+    audio->fixture = test_device && test_device[0] == '1' && test_device[1] == '\0';
+    if (open_device(&audio->device, &config, audio->fixture) != MA_SUCCESS) {
+        free(audio);
+        return NULL;
+    }
+    return audio;
+}
+
+void xr_audio_close(XrackAudioDevice *audio) {
+    close_device(&audio->device, audio->fixture);
+    free(audio);
+}
+
+#ifdef XRACK_MOBILE_VOICE
+#include <stdatomic.h>
+
+enum { INPUT_PACKETS = 4 };
+
+typedef struct {
+    uint64_t sequence;
+    float samples[XRACK_VOICE_SAMPLES];
+} VoicePacket;
+
+struct XrackVoiceInput {
+    ma_device device;
+    _Atomic uint32_t write_index;
+    _Atomic uint32_t read_index;
+    _Atomic bool interrupted;
+    bool fixture;
+    VoicePacket building;
+    size_t filled;
+    VoicePacket packets[INPUT_PACKETS];
+};
+
+static void input(ma_device *device, void *output_buffer, const void *input_buffer, ma_uint32 frames) {
+    (void)output_buffer;
+    XrackVoiceInput *capture = device->pUserData;
+    const float *samples = input_buffer;
+    if (!samples || atomic_load_explicit(&capture->interrupted, memory_order_relaxed))
+        return;
+    while (frames) {
+        size_t count = XRACK_VOICE_SAMPLES - capture->filled;
+        if (count > frames)
+            count = frames;
+        memcpy(capture->building.samples + capture->filled, samples, count * sizeof(float));
+        capture->filled += count;
+        samples += count;
+        frames -= (ma_uint32)count;
+        if (capture->filled == XRACK_VOICE_SAMPLES) {
+            uint32_t write = atomic_load_explicit(&capture->write_index, memory_order_relaxed);
+            uint32_t read = atomic_load_explicit(&capture->read_index, memory_order_acquire);
+            if (write - read < INPUT_PACKETS) {
+                capture->packets[write % INPUT_PACKETS] = capture->building;
+                atomic_store_explicit(&capture->write_index, write + 1, memory_order_release);
+            }
+            // Preserve the gap when the consumer cannot keep up. The callback never waits.
+            capture->building.sequence++;
+            capture->filled = 0;
+        }
+    }
+}
+
+static void input_notification(const ma_device_notification *notification) {
+    XrackVoiceInput *capture = notification->pDevice->pUserData;
+    if (notification->type == ma_device_notification_type_stopped ||
+        notification->type == ma_device_notification_type_interruption_began) {
+        atomic_store_explicit(&capture->interrupted, true, memory_order_release);
+    }
+}
+
+XrackVoiceInput *xr_voice_input_open(int fixture, int *error) {
+#ifdef MA_APPLE_MOBILE
+    if (!fixture) {
+        @autoreleasepool {
+            if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] !=
+                AVAuthorizationStatusAuthorized) {
+                *error = MA_ACCESS_DENIED;
+                return NULL;
+            }
+        }
+    }
+#endif
+    XrackVoiceInput *capture = calloc(1, sizeof(*capture));
+    if (!capture) {
+        *error = MA_OUT_OF_MEMORY;
+        return NULL;
+    }
+    atomic_init(&capture->write_index, 0);
+    atomic_init(&capture->read_index, 0);
+    atomic_init(&capture->interrupted, false);
+    capture->fixture = fixture != 0;
+    ma_device_config config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.sampleRate = XRACK_VOICE_RATE;
+    config.periodSizeInMilliseconds = 10;
+    config.dataCallback = input;
+    config.notificationCallback = input_notification;
+    config.pUserData = capture;
+
+    ma_result result = open_device(&capture->device, &config, capture->fixture);
+    if (result != MA_SUCCESS) {
+        free(capture);
+        *error = result;
+        return NULL;
+    }
+    return capture;
+}
+
+int xr_voice_input_read(XrackVoiceInput *capture, uint64_t *sequence, float *samples) {
+    if (atomic_load_explicit(&capture->interrupted, memory_order_acquire))
+        return -1;
+    uint32_t read = atomic_load_explicit(&capture->read_index, memory_order_relaxed);
+    uint32_t write = atomic_load_explicit(&capture->write_index, memory_order_acquire);
+    if (read == write)
+        return 0;
+    const VoicePacket *packet = &capture->packets[read % INPUT_PACKETS];
+    *sequence = packet->sequence;
+    memcpy(samples, packet->samples, sizeof(packet->samples));
+    atomic_store_explicit(&capture->read_index, read + 1, memory_order_release);
+    return 1;
+}
+
+const char *xr_voice_input_error(int error) {
+    return ma_result_description(error);
+}
+
+void xr_voice_input_close(XrackVoiceInput *capture) {
+    close_device(&capture->device, capture->fixture);
+    free(capture);
+}
+#endif

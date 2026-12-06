@@ -28,10 +28,32 @@ type WindowKey = u64;
 type UiCallback = Box<dyn FnOnce() + Send>;
 const CALLBACK_CAPACITY: usize = 256;
 
+/// The operating system's current foreground state for a mobile application.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ApplicationState {
+    /// The application is visible and receives foreground input.
+    Active,
+    /// The application is visible or transitioning and does not receive input.
+    Inactive,
+    /// The application is offscreen and may be suspended by the OS.
+    #[default]
+    Background,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+type StateHandler = Rc<dyn Fn(ApplicationState)>;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+type UrlHandler = Rc<dyn Fn(&str)>;
+
 pub(crate) enum DesktopEvent {
     Commands,
     InvokeCallbacks,
     PollTasks,
+    #[cfg(target_os = "ios")]
+    ApplicationState(ApplicationState),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    OpenUrl(String),
     Window(WindowKey, UserEvent),
     Tray(WindowKey, TrayEvent),
 }
@@ -235,6 +257,10 @@ type WindowFactory = Box<dyn FnOnce(WindowEvents, SharedClipboard) -> Box<dyn Ho
 enum Command {
     Open(WindowKey, WindowFactory),
     Close(WindowKey),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    AddScreenAwake(WindowKey, u64),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    RemoveScreenAwake(u64),
     OpenTray(WindowKey, TrayHost),
     CloseTray(WindowKey),
     SetLocale(LocaleId),
@@ -248,6 +274,18 @@ struct Commands {
     checking_close: Cell<Option<WindowKey>>,
     pending: RefCell<Vec<Command>>,
     proxy: EventLoopProxy<DesktopEvent>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    application_data_dir: Result<std::path::PathBuf, String>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    application_cache_dir: Result<std::path::PathBuf, String>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    credential_store: crate::MobileCredentialStore,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    application_state: tokio::sync::watch::Sender<ApplicationState>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    state_handler: RefCell<Option<StateHandler>>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    url_handler: RefCell<Option<UrlHandler>>,
 }
 
 impl Commands {
@@ -299,6 +337,56 @@ impl Commands {
 pub struct Desktop(Weak<Commands>);
 
 impl Desktop {
+    /// Locate private, persistent storage for this Android or iOS application.
+    /// The application can create its own subdirectories and files here.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn application_data_dir(&self) -> Result<std::path::PathBuf, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands.application_data_dir.clone()
+    }
+
+    /// Locate private, discardable storage for this Android or iOS application.
+    /// The system may remove cached files. Create needed directories before writing.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn application_cache_dir(&self) -> Result<std::path::PathBuf, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands.application_cache_dir.clone()
+    }
+
+    /// Open the application's device-local credential store.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn credential_store(&self) -> Result<crate::MobileCredentialStore, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        Ok(commands.credential_store.clone())
+    }
+
+    /// Read the application's last reported mobile lifecycle state.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn application_state(&self) -> Result<ApplicationState, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        Ok(*commands.application_state.borrow())
+    }
+
+    /// Replace the callback for foreground state changes on the UI thread.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn on_application_state_changed(
+        &self,
+        handler: impl Fn(ApplicationState) + 'static,
+    ) -> Result<(), String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands.state_handler.replace(Some(Rc::new(handler)));
+        Ok(())
+    }
+
+    /// Receive URLs delivered by the OS. Register during setup to receive the launch URL.
+    /// The application can validate the URL and use it to select a destination.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn on_open_url(&self, handler: impl Fn(&str) + 'static) -> Result<(), String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands.url_handler.replace(Some(Rc::new(handler)));
+        Ok(())
+    }
+
     /// Select the UI language for windows and tray icons on this desktop.
     pub fn set_locale(&self, locale: &str) -> Result<(), String> {
         let locale = locale
@@ -406,6 +494,282 @@ pub struct DesktopWindow {
     key: WindowKey,
 }
 
+/// A request to keep the screen awake while its window is open and the app is active.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[must_use = "keep this guard alive while the screen should stay awake"]
+pub struct ScreenAwakeGuard {
+    desktop: Desktop,
+    request: u64,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Drop for ScreenAwakeGuard {
+    fn drop(&mut self) {
+        if let Some(commands) = self.desktop.0.upgrade() {
+            let _ = commands.enqueue(Command::RemoveScreenAwake(self.request));
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl DesktopWindow {
+    /// Obtain one foreground position after requesting `MobilePermission::Location`.
+    /// The request ends when the application leaves the foreground.
+    pub async fn current_location(&self) -> Result<crate::LocationFix, String> {
+        let (events, lifecycle) = self.location_context()?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::CurrentLocation(crate::location::Request {
+            lifecycle,
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the location request finished")?
+    }
+
+    /// Subscribe to positions after requesting `MobilePermission::Location`.
+    ///
+    /// Pass zero to receive fixes at the system's cadence, or request a minimum
+    /// movement in meters. Dropping the handle or leaving the foreground ends
+    /// the subscription. Provider errors surface through `next_fix()`.
+    pub fn watch_location(
+        &self,
+        minimum_distance_meters: f32,
+    ) -> Result<crate::LocationUpdates, String> {
+        let (events, lifecycle) = self.location_context()?;
+        let (request, updates) =
+            crate::location::WatchRequest::new(minimum_distance_meters, lifecycle)?;
+        if events.post(UserEvent::WatchLocation(request)) {
+            Ok(updates)
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
+    }
+
+    fn location_context(
+        &self,
+    ) -> Result<(WindowEvents, tokio::sync::watch::Receiver<ApplicationState>), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        let lifecycle = commands.application_state.subscribe();
+        if *lifecycle.borrow() != ApplicationState::Active {
+            return Err("Request a location from the active application.".into());
+        }
+        Ok((commands.events(self.key), lifecycle))
+    }
+
+    /// Request that the system keep the screen awake while this window is open
+    /// and the app is active. Dropping the guard releases the request.
+    pub fn keep_screen_awake(&self) -> Result<ScreenAwakeGuard, String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        let request = commands.key();
+        commands.enqueue(Command::AddScreenAwake(self.key, request))?;
+        Ok(ScreenAwakeGuard {
+            desktop: self.desktop.clone(),
+            request,
+        })
+    }
+
+    /// Ask the operating system to open an absolute link in its registered app.
+    /// Call from a user action. Returns whether the system accepted the launch.
+    pub async fn open_external_url(&self, url: &str) -> Result<bool, String> {
+        let url = crate::mobile_navigation::absolute_external_url(url)?;
+        self.mobile_navigation(crate::mobile_navigation::Target::Url(url))
+            .await
+    }
+
+    /// Open this app's system settings so the user can manage its permissions.
+    /// Returns whether the system accepted the launch.
+    pub async fn open_app_settings(&self) -> Result<bool, String> {
+        self.mobile_navigation(crate::mobile_navigation::Target::AppSettings)
+            .await
+    }
+
+    async fn mobile_navigation(
+        &self,
+        target: crate::mobile_navigation::Target,
+    ) -> Result<bool, String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::MobileNavigation(
+            crate::mobile_navigation::Request { target, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the system handled the link")?
+    }
+
+    /// Query a configured mobile permission from an active window without prompting the user.
+    pub async fn permission_status(
+        &self,
+        permission: crate::MobilePermission,
+    ) -> Result<crate::PermissionStatus, String> {
+        self.permission_operation(permission, crate::permission::Operation::Query)
+            .await
+    }
+
+    /// Ask the operating system for a configured permission from an active window.
+    /// Call in response to a user action. If already granted, returns without prompting.
+    pub async fn request_permission(
+        &self,
+        permission: crate::MobilePermission,
+    ) -> Result<crate::PermissionStatus, String> {
+        self.permission_operation(permission, crate::permission::Operation::Request)
+            .await
+    }
+
+    /// Open the mobile system camera and return its temporary JPEG, if the user takes a photo.
+    /// Call from a user action. iOS requires `NSCameraUsageDescription` in the application's Info.plist.
+    pub async fn capture_photo(&self) -> Result<Option<crate::CapturedPhoto>, String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::CapturePhoto(crate::photo_capture::Request {
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the camera finished")?
+    }
+
+    /// Pick images with the mobile system picker. The selection owns app-local copies.
+    /// The selection limit must be positive. Cancellation returns `Ok(None)`.
+    pub async fn select_photos(
+        &self,
+        selection_limit: usize,
+    ) -> Result<Option<crate::PhotoSelection>, String> {
+        if selection_limit == 0 {
+            return Err("The photo selection limit must be positive.".into());
+        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::SelectPhotos(crate::photo_selection::Request {
+            limit: selection_limit,
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the photo picker finished")?
+    }
+
+    /// Schedule a local notification. The app must already have notification authorization.
+    pub async fn schedule_local_notification(
+        &self,
+        notification: crate::LocalNotification,
+    ) -> Result<(), String> {
+        crate::local_notification::validate_id(&notification.id)?;
+        if notification.title.trim().is_empty() {
+            return Err("A local notification requires a nonempty title.".into());
+        }
+        if self
+            .permission_status(crate::MobilePermission::Notifications)
+            .await?
+            != crate::PermissionStatus::Granted
+        {
+            return Err("Notification permission has not been granted.".into());
+        }
+        self.local_notification(crate::local_notification::Operation::Schedule(notification))
+            .await
+    }
+
+    /// Cancel pending delivery and remove any displayed notification with this ID.
+    pub async fn cancel_local_notification(&self, id: impl Into<String>) -> Result<(), String> {
+        let id = id.into();
+        crate::local_notification::validate_id(&id)?;
+        self.local_notification(crate::local_notification::Operation::Cancel(id))
+            .await
+    }
+
+    async fn local_notification(
+        &self,
+        operation: crate::local_notification::Operation,
+    ) -> Result<(), String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::LocalNotification(
+            crate::local_notification::Request { operation, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the notification operation finished")?
+    }
+
+    /// Request microphone authorization and start receiving voice frames from the current input.
+    /// Call in response to a user action. Keep the returned capture alive while the app uses it.
+    #[cfg(feature = "media")]
+    pub async fn start_voice_capture(&self) -> Result<crate::voice::VoiceCapture, String> {
+        let status = self
+            .request_permission(crate::MobilePermission::Microphone)
+            .await?;
+        if status != crate::PermissionStatus::Granted {
+            return Err(
+                "Microphone access is unavailable. Check the application's permissions.".into(),
+            );
+        }
+        crate::voice::VoiceCapture::start(None).map_err(|error| error.to_string())
+    }
+
+    async fn permission_operation(
+        &self,
+        permission: crate::MobilePermission,
+        operation: crate::permission::Operation,
+    ) -> Result<crate::PermissionStatus, String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::MobilePermission(crate::permission::Request {
+            permission,
+            operation,
+            reply,
+        })) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the permission operation finished")?
+    }
+}
+
 #[cfg(target_os = "ios")]
 impl DesktopWindow {
     /// Present the iOS color picker and return its final color when dismissed.
@@ -460,33 +824,6 @@ impl DesktopWindow {
             return Err("the XRack desktop is closed".into());
         }
         Ok(result)
-    }
-
-    /// Pick images from the iOS photo library. The selection limit must be positive.
-    /// The result owns app-local copies and returns `Ok(None)` on cancellation.
-    pub async fn select_photos(
-        &self,
-        selection_limit: usize,
-    ) -> Result<Option<crate::IosPhotoSelection>, String> {
-        let limit = isize::try_from(selection_limit)
-            .ok()
-            .filter(|limit| *limit > 0)
-            .ok_or("The photo selection limit must be a positive iOS integer.")?;
-        let events = self
-            .desktop
-            .0
-            .upgrade()
-            .ok_or("the XRack desktop is closed")?
-            .events(self.key);
-        let (reply, result) = tokio::sync::oneshot::channel();
-        if !events.post(UserEvent::IosSelectPhotos(
-            crate::native_dialog::PhotoRequest { limit, reply },
-        )) {
-            return Err("the XRack desktop is closed".into());
-        }
-        result
-            .await
-            .map_err(|_| "the window closed before the photo picker finished")?
     }
 
     /// Present the iOS share sheet with text from this window.
@@ -581,6 +918,34 @@ impl DesktopWindow {
 
 #[cfg(target_os = "android")]
 impl DesktopWindow {
+    /// Copy a nonempty batch of local files into a directory selected by the user.
+    /// Keep the source files available until this future completes. Returns false on cancellation.
+    /// Creates new documents, preserving existing files with the same name.
+    pub async fn export_files(
+        &self,
+        paths: impl IntoIterator<Item = impl Into<std::path::PathBuf>>,
+    ) -> Result<bool, String> {
+        let paths: Vec<_> = paths.into_iter().map(Into::into).collect();
+        if paths.is_empty() {
+            return Err("Choose at least one file to export.".into());
+        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::AndroidSystem(
+            crate::native_dialog::AndroidSystemRequest::ExportFiles { paths, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the export finished")?
+    }
+
     /// Share text through Android's system share sheet.
     /// Returns true when the user selects a receiving application, false on dismissal.
     pub async fn share_text(&self, text: impl Into<String>) -> Result<bool, String> {
@@ -596,6 +961,39 @@ impl DesktopWindow {
                 text: text.into(),
                 reply,
             },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the share sheet finished")?
+    }
+
+    /// Present the Android share sheet for an existing file with an absolute path.
+    pub async fn share_file(&self, path: impl Into<std::path::PathBuf>) -> Result<bool, String> {
+        self.share_files([path.into()]).await
+    }
+
+    /// Share a nonempty batch of local files through one Android share sheet.
+    /// Keep the sources available until this future completes. The chosen application receives
+    /// temporary read-only access to copies. Returns false when the chooser is dismissed.
+    pub async fn share_files(
+        &self,
+        paths: impl IntoIterator<Item = impl Into<std::path::PathBuf>>,
+    ) -> Result<bool, String> {
+        let paths: Vec<_> = paths.into_iter().map(Into::into).collect();
+        if paths.is_empty() {
+            return Err("Choose at least one file to share.".into());
+        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::AndroidSystem(
+            crate::native_dialog::AndroidSystemRequest::ShareFiles { paths, reply },
         )) {
             return Err("the XRack desktop is closed".into());
         }
@@ -703,6 +1101,10 @@ struct DesktopRuntime {
     graphics: Option<DesktopGraphics>,
     resumed: bool,
     error: Option<String>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    screen_awake: crate::screen_awake::Requests,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    idle_timer: crate::screen_awake::IdleTimer,
 }
 
 struct OwnedWindow {
@@ -735,6 +1137,31 @@ impl DesktopRuntime {
                 checking_close: Cell::new(None),
                 pending: RefCell::new(Vec::new()),
                 proxy,
+                #[cfg(target_os = "android")]
+                application_data_dir: event_loop
+                    .android_app()
+                    .internal_data_path()
+                    .ok_or_else(|| "Android application storage is unavailable".into()),
+                #[cfg(target_os = "ios")]
+                application_data_dir: crate::ios::directory::application_data_dir(),
+                #[cfg(target_os = "android")]
+                application_cache_dir: crate::android::directory::application_cache_dir(
+                    event_loop.android_app(),
+                ),
+                #[cfg(target_os = "ios")]
+                application_cache_dir: crate::ios::directory::application_cache_dir(),
+                #[cfg(target_os = "android")]
+                credential_store: crate::MobileCredentialStore::new(
+                    event_loop.android_app().clone(),
+                ),
+                #[cfg(target_os = "ios")]
+                credential_store: crate::MobileCredentialStore::new(),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                application_state: tokio::sync::watch::Sender::new(ApplicationState::Background),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                state_handler: RefCell::new(None),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                url_handler: RefCell::new(None),
             }),
             clipboard: Rc::new(RefCell::new(ClipboardPort::new(
                 #[cfg(target_os = "android")]
@@ -747,6 +1174,12 @@ impl DesktopRuntime {
             graphics: None,
             resumed: false,
             error: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            screen_awake: crate::screen_awake::Requests::default(),
+            #[cfg(target_os = "android")]
+            idle_timer: crate::screen_awake::IdleTimer::new(event_loop.android_app().clone()),
+            #[cfg(target_os = "ios")]
+            idle_timer: crate::screen_awake::IdleTimer::default(),
         }
     }
 
@@ -779,6 +1212,51 @@ impl DesktopRuntime {
         }
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn publish_application_state(&mut self, state: ApplicationState) {
+        if self
+            .commands
+            .application_state
+            .send_if_modified(|previous| {
+                if *previous == state {
+                    return false;
+                }
+                *previous = state;
+                true
+            })
+        {
+            self.sync_screen_awake();
+            let handler = self.commands.state_handler.borrow().clone();
+            if let Some(handler) = handler {
+                let _scope = self.tasks.enter();
+                handler(state);
+                self.refresh_windows();
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn sync_screen_awake(&mut self) {
+        let active =
+            self.resumed && *self.commands.application_state.borrow() == ApplicationState::Active;
+        if let Err(error) = self
+            .idle_timer
+            .set_awake(self.screen_awake.effective(active))
+        {
+            eprintln!("XRack screen awake: {error}");
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn deliver_url(&mut self, url: String) {
+        let handler = self.commands.url_handler.borrow().clone();
+        if let Some(handler) = handler {
+            let _scope = self.tasks.enter();
+            handler(&url);
+            self.refresh_windows();
+        }
+    }
+
     fn retire(&mut self, key: WindowKey) {
         let children: Vec<_> = self
             .owned
@@ -794,6 +1272,11 @@ impl DesktopRuntime {
                 self.native.remove(&id);
             }
             window.close();
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            self.screen_awake.close_window(key);
+            self.sync_screen_awake();
         }
     }
 
@@ -848,6 +1331,14 @@ impl DesktopRuntime {
                     self.windows.insert(key, window);
                 }
                 Command::Close(key) => self.request_close(key),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                Command::AddScreenAwake(key, request) => {
+                    if self.windows.contains_key(&key) {
+                        self.screen_awake.add(request, key);
+                    }
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                Command::RemoveScreenAwake(request) => self.screen_awake.remove(request),
                 Command::OpenTray(key, tray) => {
                     self.trays.insert(key, tray);
                 }
@@ -866,6 +1357,8 @@ impl DesktopRuntime {
             self.sync_secondary_windows(event_loop);
             self.sync_trays();
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.sync_screen_awake();
         self.exit_if_empty(event_loop);
     }
 
@@ -976,6 +1469,11 @@ impl DesktopRuntime {
 
 impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
     #[cfg(target_os = "android")]
+    fn application_state_changed(&mut self, state: ApplicationState) {
+        self.publish_application_state(state);
+    }
+
+    #[cfg(target_os = "android")]
     fn new_events(&mut self) {
         let started_at = Instant::now();
         for window in self.windows.values_mut() {
@@ -1008,6 +1506,8 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.resumed = false;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.sync_screen_awake();
         for tray in self.trays.values_mut() {
             tray.suspend();
         }
@@ -1027,6 +1527,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            self.resumed = false;
+            self.sync_screen_awake();
+        }
         self.callbacks.close();
         self.tasks.close();
         self.commands.closed.set(true);
@@ -1052,6 +1557,16 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                 if self.tasks.poll_ready() {
                     self.refresh_windows();
                 }
+                return;
+            }
+            #[cfg(target_os = "ios")]
+            DesktopEvent::ApplicationState(state) => {
+                self.publish_application_state(state);
+                return;
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            DesktopEvent::OpenUrl(url) => {
+                self.deliver_url(url);
                 return;
             }
             DesktopEvent::Window(key, event) => (key, event),
@@ -1212,7 +1727,7 @@ fn run(
     frame_profile: crate::FrameProfileOptions,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
-    #[cfg(feature = "media")]
+    #[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
     xrack_media::install();
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
     let _registration = desktop.register_event_loop()?;
@@ -1220,6 +1735,17 @@ fn run(
         let _scope = desktop.tasks.enter();
         setup(&Desktop(Rc::downgrade(&desktop.commands)))?;
     }
+    #[cfg(target_os = "ios")]
+    let _application_events = crate::ios::application::install(desktop.commands.proxy.clone());
+    #[cfg(target_os = "android")]
+    let _application_events = if desktop.commands.url_handler.borrow().is_some() {
+        Some(crate::android::application::Registration::new(
+            event_loop.android_app().clone(),
+            desktop.commands.proxy.clone(),
+        )?)
+    } else {
+        None
+    };
     event_loop
         .run_app(&mut desktop)
         .map_err(|error| error.to_string())?;
@@ -1232,7 +1758,7 @@ pub(crate) fn run_window<C: Component + 'static>(
     system_color_scheme_handler: Option<crate::SystemColorSchemeHandler<C>>,
     frame_profile: crate::FrameProfileOptions,
 ) -> Result<(), String> {
-    #[cfg(feature = "media")]
+    #[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
     xrack_media::install();
     let event_loop = event_loop()?;
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
@@ -1247,6 +1773,8 @@ pub(crate) fn run_window<C: Component + 'static>(
     window.viewport_handler = viewport_handler;
     window.system_color_scheme_handler = system_color_scheme_handler;
     desktop.windows.insert(key, Box::new(window));
+    #[cfg(target_os = "ios")]
+    let _application_events = crate::ios::application::install(desktop.commands.proxy.clone());
     event_loop
         .run_app(&mut desktop)
         .map_err(|error| error.to_string())?;

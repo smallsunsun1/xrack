@@ -12,6 +12,15 @@
 
 要求 Bazel 9.2.0 / Bazelisk 和 JDK 17+（用于 ANTLR generator）。Bazel 通过 Bzlmod 获取 LLVM 提供的 **C++20** 编译器、链接器和目标平台 SDK。首次构建会从源码编译 LLVM/MLIR，耗时明显多于增量构建。
 
+`Cargo.Bazel.lock` 记录 crate_universe 的依赖图，供独立 Bazel 应用引用 XRack 时使用。修改 Cargo 依赖、crate 注解或支持的 Rust 目标后，更新 `Cargo.lock`，再重新生成 Bazel 的 Rust 依赖锁文件。
+
+```sh
+CARGO_BAZEL_REPIN=workspace CARGO_BAZEL_REPIN_ONLY=crates \
+  bazel query --repo_env=CARGO_BAZEL_ISOLATED=false @crates//:tokio
+```
+
+更新移动端工具链版本或规则补丁时，一并检查 `tools/mobile_app_template/MODULE.bazel.in` 和 `tools/new_mobile_app.py` 里的独立项目配置。
+
 ```sh
 bazel build //:xrackc
 bazel test //...
@@ -117,6 +126,8 @@ xr_ui_library(
 嵌入式浏览器宿主可从 `WindowEffects::collect` 取得经过可见性筛选的计时器注册。收到浏览器帧通知后，用宿主的时钟构造 `FrameTick`，调用 `TimerRegistration::frame_delivery` 收集这一帧的交付，再逐个触发。Canvas 和 `FrameAnimation` 的回调沿用运行时的实例与注册版本检查。在 Canvas 回调中同步读取像素或测量文字时，用 `Renderer::canvas_callback_scope` 为交付绑定窗口上下文。
 
 带图片的目标在 `xr_ui_library` 里用 `assets = ["assets/icon.svg"]` 声明每个资源。Bazel 会在资源内容变化时重新运行代码生成。编译后的程序可以脱离源目录运行。
+
+移动应用可用 `xr_mobile_application` 配置 Android 和 iOS 打包，并用 `mobile_main!` 从同一个 Rust `setup` 函数启动两端宿主。[移动 App 开发](mobile.md)
 
 `import { Card as BaseCard } from "widgets.xr";` 可导入相对路径文件中导出的组件。Bazel 目标用 `sources = ["widgets.xr"]` 声明每个直接或间接导入文件。自定义组件可继承导入的组件，复用子树并覆盖可写输入与根元素绑定。
 

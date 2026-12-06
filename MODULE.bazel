@@ -19,6 +19,8 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "rules_multitool", version = "0.11.0")
 bazel_dep(name = "rules_cc", version = "0.2.27")
 bazel_dep(name = "rules_java", version = "9.3.0")
+bazel_dep(name = "rules_kotlin", version = "2.4.21")
+bazel_dep(name = "rules_jvm_external", version = "7.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "ffmpeg", version = "9.0.1.beta.bcr.6")
@@ -68,11 +70,53 @@ single_version_override(
     patch_strip = 1,
 )
 
+# Backport bazelbuild/rules_android_ndk#121 until a release includes the fix.
+single_version_override(
+    module_name = "rules_android_ndk",
+    patches = ["//bazel:rules_android_ndk_16k.patch"],
+    patch_strip = 1,
+)
+
+# Backport the NDK BUILD template copy so output bases share the extracted archive.
+single_version_override(
+    module_name = "hermetic_android_toolchains",
+    patches = ["//bazel:hermetic_android_ndk_repo_cache.patch"],
+    patch_strip = 1,
+)
+
+# Bundletool's device commands call Kotlin code in its bundled ddmlib.
+single_version_override(
+    module_name = "rules_android",
+    patches = ["//bazel:rules_android_bundletool_runtime.patch"],
+    patch_strip = 1,
+)
+
 register_toolchains("@llvm//toolchain:all")
+
+android_maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+android_maven.install(
+    name = "xrack_android_maven",
+    artifacts = [
+        "androidx.lifecycle:lifecycle-runtime-android:2.10.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+    ],
+    excluded_artifacts = [
+        "org.jetbrains.kotlin:kotlin-stdlib",
+        "org.jetbrains.kotlin:kotlin-stdlib-jdk7",
+        "org.jetbrains.kotlin:kotlin-stdlib-jdk8",
+    ],
+    fail_if_repin_required = True,
+    lock_file = "//bazel:android_maven_install.json",
+    repositories = [
+        "https://repo.maven.apache.org/maven2",
+        "https://dl.google.com/dl/android/maven2",
+    ],
+)
+use_repo(android_maven, "xrack_android_maven")
 
 # Download pinned Android tools instead of discovering a host installation.
 android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
-android.sdk(version = "34", build_tools_version = "35.0.0")
+android.sdk(version = "36", build_tools_version = "36.0.0")
 android.ndk(version = "r28c", api_level = 26)
 use_repo(android, "androidsdk", "androidndk")
 
@@ -88,7 +132,10 @@ go_sdk.download(version = "1.25.6")
 
 single_version_override(
     module_name = "rules_rust",
-    patches = ["//bazel:rust_llvm_msvc_linker.patch"],
+    patches = [
+        "//bazel:rust_llvm_msvc_linker.patch",
+        "//bazel:rules_rust_transitive_crate_patches.patch",
+    ],
     patch_strip = 1,
 )
 
@@ -99,6 +146,13 @@ single_version_override(
         "//bazel:bindgen_toolchain_headers.patch",
         "//bazel:bindgen_windows_imports.patch",
     ],
+    patch_strip = 1,
+)
+
+# Match LLVM Support's fallback implementations to the mobile SDK platforms.
+single_version_override(
+    module_name = "llvm",
+    patches = ["//bazel:llvm_mobile_platforms.patch"],
     patch_strip = 1,
 )
 
@@ -259,6 +313,7 @@ crate.annotation(
 crate.from_cargo(
     name = "crates",
     cargo_lockfile = "//:Cargo.lock",
+    lockfile = "//:Cargo.Bazel.lock",
     manifests = ["//:Cargo.toml"],
     host_tools = "@xrack_rust_host_tools",
     supported_platform_triples = [

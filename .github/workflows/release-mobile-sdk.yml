@@ -1,0 +1,138 @@
+name: Release XRack Mobile SDKs
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xrack-mobile-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            rust_target: aarch64-linux-android
+          - platform: ios
+            rust_target: aarch64-apple-ios
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
+      - name: Check release identity
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([0-9][^"]*\)"$/\1/p' Cargo.toml | head -1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          fi
+          printf 'SDK_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+      - name: Build Android runtime AAR and consumer APK
+        if: matrix.platform == 'android'
+        run: |
+          bazel build --config=android --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false \
+            --lockfile_mode=error //bindings/mobile:android_sdk //bindings/mobile/consumer:android_sdk_consumer
+          printf 'ANDROID_AAR=%s\n' "$(realpath bazel-bin/bindings/mobile/xrack-mobile.aar)" >> "$GITHUB_ENV"
+          consumer="$(realpath bazel-bin/bindings/mobile/consumer/android_sdk_consumer.apk)"
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+            //examples/android:check_android_package -- "$consumer"
+      - name: Build iOS runtime XCFramework
+        if: matrix.platform == 'ios'
+        run: >
+          bazel build --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error
+          //bindings/mobile:XRackMobileCore
+      - name: Package SDKs
+        env:
+          SDK_PLATFORM: ${{ matrix.platform }}
+          SDK_RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          if [[ "$SDK_PLATFORM" == ios ]]; then
+            framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+              --output=files //bindings/mobile:XRackMobileCore | grep '\.zip$')"
+            inputs=(--ios-framework "$(realpath "$framework")")
+          else
+            inputs=(--android-aar "$ANDROID_AAR")
+          fi
+          external="$(bazel info output_base)/external"
+          python3 - "$external" "$SDK_RUST_TARGET" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          from package_cpp_sdk import copy_licenses
+          copy_licenses(Path(".tools/mobile-sdk-notices"), Path(sys.argv[1]), sys.argv[2])
+          PY
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+            //bindings/mobile:package_sdk -- release --version "$SDK_VERSION" \
+            "${inputs[@]}" \
+            --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" \
+            --notices "$PWD/.tools/mobile-sdk-notices" --out "$PWD/.tools/mobile-sdk-release"
+      - name: Resolve and link the iOS SDK as a Swift package
+        if: matrix.platform == 'ios'
+        run: |
+          mkdir -p .tools/mobile-sdk-consumer
+          unzip -q ".tools/mobile-sdk-release/xrack-ios-sdk-$SDK_VERSION.zip" -d .tools/mobile-sdk-consumer
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+            //bindings/mobile:package_sdk -- verify-ios --package "$PWD/.tools/mobile-sdk-consumer"
+          derived="$PWD/.tools/mobile-sdk-derived"
+          cd .tools/mobile-sdk-consumer
+          xcodebuild -scheme XRackMobile \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: mobile-sdk-${{ matrix.platform }}
+          path: .tools/mobile-sdk-release/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: mobile-sdk-*
+          merge-multiple: true
+          path: dist
+      - name: Publish SDK archives on the version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          cd dist
+          for checksum in *.sha256; do sha256sum --check "$checksum"; done
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            args=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then args+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --generate-notes "${args[@]}" ||
+              gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          fi
+          for asset in *; do
+            if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets |
+                jq -e --arg name "$asset" '.assets[] | select(.name == $name)' >/dev/null; then
+              previous="$(mktemp)"
+              gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --output "$previous"
+              cmp "$asset" "$previous"
+            else
+              gh release upload "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+          done

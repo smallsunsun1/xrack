@@ -1,0 +1,22 @@
+load("@xrack//bazel:mobile_app.bzl", "xr_mobile_application")
+load("@xrack//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "app_ui",
+    src = "main.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "main.rs",
+    android_application_id = "dev.xrack.starter",
+    display_name = "XRack Starter",
+    ios_bundle_id = "dev.xrack.starter",
+    deps = [":app_ui"],
+)
+
+# rules_android uses the platform name for the packaged ABI directory.
+platform(
+    name = "arm64-v8a",
+    parents = ["@xrack//bazel:arm64-v8a"],
+)

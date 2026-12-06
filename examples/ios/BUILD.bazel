@@ -5,11 +5,10 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library", "rust_test")
+load("//bazel:mobile_app.bzl", _IOS_LINKOPTS = "XRACK_IOS_LINKOPTS")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(glob(["*.mobileprovision"], allow_empty = True), visibility = ["//visibility:private"])
-
-exports_files(["start.c"], visibility = ["//examples/native-modules:__pkg__"])
 
 filegroup(name = "no_provisioning_profile")
 
@@ -34,22 +33,6 @@ _IOS_DEVICE_CONSTRAINTS = [
     "@platforms//os:ios",
 ]
 
-_IOS_LINKOPTS = [
-    "-framework UIKit",
-    "-framework WebKit",
-    "-framework UniformTypeIdentifiers",
-    "-framework Foundation",
-    "-framework CoreFoundation",
-    "-framework CoreGraphics",
-    "-framework CoreText",
-    "-framework ImageIO",
-    "-framework Metal",
-    "-framework PhotosUI",
-    "-framework QuartzCore",
-    "-liconv",
-    "-lobjc",
-]
-
 xr_ui_library(
     name = "touch_ui",
     src = "touch.xr",
@@ -59,18 +42,32 @@ xr_ui_library(
     ],
 )
 
+_POCKET_TASKS_FOLDER_DEPS = [
+    ":touch_ui",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "@crates//:tokio",
+]
+
 rust_library(
     name = "pocket_tasks_notes",
-    srcs = ["notes.rs"],
+    srcs = [
+        "folders.rs",
+        "notes.rs",
+    ],
+    crate_root = "notes.rs",
     edition = "2024",
     visibility = ["//examples/android:__pkg__"],
+    deps = ["@crates//:tempfile"] + select({
+        "@platforms//os:android": _POCKET_TASKS_FOLDER_DEPS,
+        "@platforms//os:ios": _POCKET_TASKS_FOLDER_DEPS,
+        "//conditions:default": [],
+    }),
 )
 
 rust_test(
     name = "notes_test",
     size = "small",
     crate = ":pocket_tasks_notes",
-    deps = ["@crates//:tempfile"],
 )
 
 rust_static_library(
@@ -90,7 +87,7 @@ rust_static_library(
 
 cc_library(
     name = "start",
-    srcs = ["start.c"],
+    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":touch_core"],
@@ -104,7 +101,10 @@ ios_application(
         "iphone",
         "ipad",
     ],
-    infoplists = ["Info.plist"],
+    infoplists = [
+        "Info.plist",
+        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+    ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,
     tags = ["manual"],
@@ -126,7 +126,7 @@ rust_static_library(
 
 cc_library(
     name = "split_start",
-    srcs = ["start.c"],
+    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":split_core"],
@@ -137,7 +137,10 @@ ios_application(
     bundle_id = "dev.xrack.ios-split",
     bundle_name = "XRackSplit",
     families = ["iphone", "ipad"],
-    infoplists = ["SplitInfo.plist"],
+    infoplists = [
+        "SplitInfo.plist",
+        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+    ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,
     tags = ["manual"],
@@ -177,7 +180,7 @@ rust_static_library(
 
 cc_library(
     name = "controls_start",
-    srcs = ["start.c"],
+    srcs = ["//crates/xrack-platform-winit:ios/start.c"],
     linkopts = _IOS_LINKOPTS,
     target_compatible_with = ["@platforms//os:ios"],
     deps = [":controls_core"],
@@ -188,7 +191,10 @@ ios_application(
     bundle_id = "dev.xrack.ios-controls",
     bundle_name = "XRackControls",
     families = ["iphone", "ipad"],
-    infoplists = ["ControlsInfo.plist"],
+    infoplists = [
+        "ControlsInfo.plist",
+        "//crates/xrack-platform-winit:ios/SceneInfo.plist",
+    ],
     minimum_os_version = "18.2",
     provisioning_profile = _PROVISIONING_PROFILE,
     tags = ["manual"],
@@ -473,6 +479,33 @@ ios_ui_test(
     tags = ["manual"],
     test_host = ":simulator",
     deps = [":touch_ui_test_source"],
+)
+
+objc_library(
+    name = "application_ui_test_source",
+    testonly = True,
+    srcs = ["application_ui_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_xctestrun_runner(
+    name = "application_test_runner",
+    reuse_simulator = True,
+    tags = ["manual"],
+)
+
+ios_ui_test(
+    name = "simulator_application_ui_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = ":application_test_runner",
+    tags = [
+        "local",
+        "manual",
+    ],
+    test_host = ":simulator",
+    deps = [":application_ui_test_source"],
 )
 
 objc_library(
