@@ -15120,7 +15120,7 @@ fn loader3d_checks_declared_candidates_and_nonvisual_interface() {
         ),
         (
             source.replace("Prefab {} loaded", "width: 10px; Prefab {} loaded"),
-            "accepts loading properties",
+            "accepts loading and placement properties",
         ),
         (
             source

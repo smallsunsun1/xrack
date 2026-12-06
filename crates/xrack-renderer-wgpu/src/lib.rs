@@ -18,8 +18,8 @@ use text::color_glyphs;
 #[cfg(target_os = "ios")]
 use text::ios_font;
 use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, styled_text};
-pub mod preview;
 mod embedded;
+pub mod preview;
 pub use embedded::{EmbeddedPointer, EmbeddedView};
 mod preview_pointer;
 mod scene3d;
