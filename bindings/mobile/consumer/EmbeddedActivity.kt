@@ -630,7 +630,7 @@ class EmbeddedActivity : Activity() {
         reminderPanel = view
         updateReminderAuthorization(view)
         view.on("authorize") {
-            if (Build.VERSION.SDK_INT >= 33 && !XRackLocalNotifications.isEnabled(this)) {
+            if (Build.VERSION.SDK_INT >= 33 && !XRackLocalNotifications.isEnabled(this@EmbeddedActivity)) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION)
             }
             null
@@ -651,7 +651,7 @@ class EmbeddedActivity : Activity() {
         }
         view.on("schedule-reminder") {
             submit("Reminder scheduled") {
-                XRackLocalNotifications.schedule(this, XRackLocalNotifications.Request(
+                XRackLocalNotifications.schedule(this@EmbeddedActivity, XRackLocalNotifications.Request(
                     "field-trip", "XRack field trip", "Review the itinerary", "itinerary/42", delayMillis = 1_000,
                 ))
             }
@@ -659,14 +659,14 @@ class EmbeddedActivity : Activity() {
         }
         view.on("schedule-cancelable") {
             submit("Cancelable reminder scheduled") {
-                XRackLocalNotifications.schedule(this, XRackLocalNotifications.Request(
+                XRackLocalNotifications.schedule(this@EmbeddedActivity, XRackLocalNotifications.Request(
                     "discard", "XRack canceled reminder", "This reminder will be canceled", delayMillis = 60_000,
                 ))
             }
             null
         }
         view.on("cancel-reminder") {
-            submit("Reminder canceled") { XRackLocalNotifications.cancel(this, "discard") }
+            submit("Reminder canceled") { XRackLocalNotifications.cancel(this@EmbeddedActivity, "discard") }
             null
         }
         setContentView(view)
