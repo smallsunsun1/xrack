@@ -87,8 +87,8 @@ jobs:
   compiler:
     name: Bazel compiler (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Cold LLVM builds on Windows x64 need time for the release checks and cache upload.
-    timeout-minutes: ${{ matrix.os == 'windows-2025' && 360 || 240 }}
+    # Cold LLVM builds need time for the release checks and cache upload on every runner.
+    timeout-minutes: 360
     env:
       CARGO_BAZEL_ISOLATED: "false"
       PACKAGE_VSIX: ${{ inputs.package-vsix || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
@@ -246,6 +246,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrackc-${{ matrix.os }}
+          overwrite: true
           path: |
             .tools/dist/xrackc-*.tar.gz
             .tools/dist/xrackc-*.sha256
@@ -269,6 +270,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrack-cpp-sdk-${{ matrix.target }}
+          overwrite: true
           path: |
             .tools/cpp-dist/xrack-cpp-sdk-*.tar.gz
             .tools/cpp-dist/xrack-cpp-sdk-*.tar.gz.sha256
