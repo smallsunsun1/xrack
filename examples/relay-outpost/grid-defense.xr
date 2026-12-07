@@ -149,7 +149,8 @@ export component GridDefense inherits Window {
         let document = draft-codec.decode(text);
         root.draft-level = document.level;
         root.draft-cells = document.level.cells;
-        root.map-error = root.map-message(document);
+        root.map-error = document.issue == TileLevelIssue::Valid && root.map-shape(document.level)
+            ? root.map-message(map-codec.decode(text)) : root.map-message(document);
     }
 
     callback toggle-map-wall(cell: int) => {
@@ -576,40 +577,43 @@ export component GridDefense inherits Window {
         clicked => { if root.restoring { root.cancel-restore(); } else { root.live-session(); } }
     }
     map-editor := Dialog {
-        title: "Grid map editor"; width: 565px; height: 385px;
+        title: "Grid map editor"; width: 565px; height: 280px;
         open <-> root.editor-open;
         VerticalLayout {
             spacing: 8px;
-            Label { text: "Click to place walls. Edit S and G in the text to move the entrance and relay."; height: 24px; }
-            Rectangle {
-                width: 256px; height: 120px;
-                if root.map-shape(root.draft-level) : Rectangle {
-                    for tile[cell] in root.draft-cells : Rectangle {
-                        x <- (cell % 8) * 32px; y <- (cell / 8) * 24px;
-                        width: 30px; height: 22px; border-radius: 3px;
-                        background <- cell == root.draft-level.entrance ? #39758c
-                            : cell == root.draft-level.exit ? #3b7e67 : tile == 1 ? #6b7483 : #2b4b64;
-                        Text {
-                            width: 30px; height: 22px; horizontal-alignment: center;
-                            text <- cell == root.draft-level.entrance ? "S" : cell == root.draft-level.exit ? "G" : "";
+            Label { text: "Click to toggle walls. Move S and G by editing the map text."; height: 24px; }
+            HorizontalLayout {
+                spacing: 16px; height: 120px;
+                Rectangle {
+                    width: 256px; height: 120px;
+                    if root.map-shape(root.draft-level) : Rectangle {
+                        for tile[cell] in root.draft-cells : Rectangle {
+                            x <- (cell % 8) * 32px; y <- (cell / 8) * 24px;
+                            width: 30px; height: 22px; border-radius: 3px;
+                            background <- cell == root.draft-level.entrance ? #39758c
+                                : cell == root.draft-level.exit ? #3b7e67 : tile == 1 ? #6b7483 : #2b4b64;
+                            Text {
+                                width: 30px; height: 22px; horizontal-alignment: center;
+                                text <- cell == root.draft-level.entrance ? "S" : cell == root.draft-level.exit ? "G" : "";
+                            }
                         }
-                    }
-                    draft-picking := TouchArea {
-                        width: 256px; height: 120px;
-                        accessible-name: "Toggle map walls";
-                        pointer-event(event) => {
-                            if event.kind == PointerEventKind.up && event.inside {
-                                root.toggle-map-wall(root.cell-in-map(Math.floor(event.x / 32px), Math.floor(event.y / 24px)));
+                        draft-picking := TouchArea {
+                            width: 256px; height: 120px;
+                            accessible-name: "Toggle map walls";
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.up && event.inside {
+                                    root.toggle-map-wall(root.cell-in-map(Math.floor(event.x / 32px), Math.floor(event.y / 24px)));
+                                }
                             }
                         }
                     }
                 }
-            }
-            map-definition-input := TextEdit {
-                text <-> root.map-text;
-                accessible-name: "Map definition";
-                wrap: no-wrap; font-family: "monospace"; vertical-stretch: 1;
-                edited(text) => { root.read-map-draft(text); }
+                map-definition-input := TextEdit {
+                    text <-> root.map-text;
+                    accessible-name: "Map definition";
+                    wrap: no-wrap; font-family: "monospace"; height: 120px; horizontal-stretch: 1;
+                    edited(text) => { root.read-map-draft(text); }
+                }
             }
             Label {
                 text <- root.map-error; color: #ffbd9c; height: 21px;
