@@ -192,7 +192,7 @@ impl Game {
     fn advance(&mut self, seconds: f64) -> TestResult {
         self.aot.update(|app| app.invoke_advance(seconds));
         self.live.update(|app| {
-            app.invoke("advance", &[seconds.into()]).unwrap();
+            assert_eq!(app.invoke("advance", &[seconds.into()]), Ok(None));
         });
         self.check()
     }
@@ -213,8 +213,8 @@ impl Game {
         };
         self.live.update(|app| {
             assert_eq!(
-                app.invoke(method, &[point.into()]).unwrap(),
-                Some(accepted.into())
+                app.invoke(method, &[point.into()]),
+                Ok(Some(accepted.into()))
             );
         });
         self.check()

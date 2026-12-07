@@ -39,7 +39,9 @@ impl Driver {
         let frame = self.prepare(app, true);
         self.input
             .pointer_move(frame.scene(), frame.layout(), Point { x, y });
-        let target = self.input.hovered.clone().unwrap();
+        let Some(target) = self.input.hovered.clone() else {
+            panic!("expected a focus target at ({x}, {y})");
+        };
         self.input
             .focus_target(frame.scene(), frame.layout(), target);
         self.prepare(app, true);
