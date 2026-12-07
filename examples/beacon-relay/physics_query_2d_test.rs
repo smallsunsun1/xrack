@@ -49,6 +49,14 @@ fn check_queries(aot: &PhysicsQueryProbe2D, instance: &Instance) -> TestResult {
     compare_hit!(instance, "second", aot.get_second())?;
     compare_hit!(instance, "third", aot.get_third())?;
     assert_eq!(instance.get("hit-count")?, Value::Int(aot.get_hit_count()));
+    assert_eq!(
+        instance.get("overlap-first")?,
+        aot.get_overlap_first().into()
+    );
+    assert_eq!(
+        instance.get("overlap-second")?,
+        aot.get_overlap_second().into()
+    );
     Ok(())
 }
 
@@ -70,6 +78,10 @@ fn planar_queries_keep_pixel_distances_normals_masks_and_hit_order_in_sync() -> 
     assert!((ray.distance.0 - 130.0).abs() < 0.001);
     assert!((sweep.distance.0 - 120.0).abs() < 0.001);
     assert_eq!(ray.normal, Vector2D::new(Length(-1.0), Length(0.0)));
+    assert_eq!(
+        (aot.get_overlap_first(), aot.get_overlap_second()),
+        (aot.get_wall(), 0)
+    );
 
     aot.set_include_sensors(true);
     instance.set("include-sensors", Value::Bool(true))?;
@@ -87,11 +99,16 @@ fn planar_queries_keep_pixel_distances_normals_masks_and_hit_order_in_sync() -> 
     );
     assert!(aot.get_first().sensor && !aot.get_second().sensor);
     assert_eq!(aot.get_ray().body, aot.get_sensor());
+    assert_eq!(
+        (aot.get_overlap_first(), aot.get_overlap_second()),
+        (aot.get_wall(), aot.get_sensor())
+    );
 
     aot.set_group_mask(4);
     instance.set("group-mask", Value::Int(4))?;
     check_queries(&aot, &instance)?;
     assert_eq!(aot.get_ray().body, aot.get_target());
+    assert_eq!(aot.get_overlap_first(), 0);
 
     aot.set_group_mask(4294967295);
     instance.set("group-mask", Value::Int(4294967295))?;
@@ -101,6 +118,7 @@ fn planar_queries_keep_pixel_distances_normals_masks_and_hit_order_in_sync() -> 
     instance.set("ignore-body", Value::Int(aot.get_wall()))?;
     check_queries(&aot, &instance)?;
     assert_eq!(aot.get_ray().body, aot.get_target());
+    assert_eq!(aot.get_overlap_first(), 0);
     aot.set_distance(Length(50.0));
     instance.set("distance", Length(50.0).into())?;
     check_queries(&aot, &instance)?;

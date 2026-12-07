@@ -9,6 +9,7 @@ pub(super) mod file_drop;
 pub(super) mod keyboard;
 pub(super) mod location;
 pub(super) mod native_dialog;
+pub(super) mod network;
 pub(super) mod notifications;
 pub(super) mod permissions;
 pub(super) mod pointer;

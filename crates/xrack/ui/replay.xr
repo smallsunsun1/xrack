@@ -31,6 +31,18 @@ export global GamepadButtons {
     out property <int> right: 8192;
     out property <int> left-trigger: 16384;
     out property <int> right-trigger: 32768;
+
+    private property <[string]> labels: [
+        "South button", "East button", "West button", "North button", "Left shoulder", "Right shoulder",
+        "Left stick", "Right stick", "Menu", "Options", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
+        "Left trigger", "Right trigger",
+    ];
+
+    pure function label(button: int) -> string {
+        let bit = Math.floor(Math.ln(Math.max(1, button)) / Math.ln(2) + 0.5);
+        button > 0 && button <= root.right-trigger && button == Math.floor(Math.pow(2, bit))
+            ? Model.at(root.labels, bit, "") : ""
+    }
 }
 
 export struct GameInputSource { id: string, dead-zone: float, input: GameInputFrame }
@@ -139,6 +151,15 @@ export component GameInputMixer inherits Rectangle {
         row >= 0
     }
 
+    callback release-actions(id: string) => {
+        let row = Model.index-of(root.devices, "id", id);
+        let device = Model.at(root.devices, row, root.empty-device);
+        if row >= 0 && device.held != 0 {
+            Model.set(root.devices, row, GameInputDevice { held: 0, ..device });
+            root.merge-buttons(id, root.neutral);
+        }
+    }
+
     callback consume() -> GameInputFrame => {
         let frame = GameInputFrame { movement: root.movement, look: root.look, held: root.held,
             pressed: root.pressed, released: root.released,
@@ -154,6 +175,403 @@ export component GameInputMixer inherits Rectangle {
         root.pressed = 0;
         root.released = 0;
         root.refresh-axes();
+    }
+}
+
+export struct GamepadButtonBinding { button: int, action: int }
+export enum GamepadMovement { Horizontal, XY, XZ, Disabled }
+export struct GamepadProfile {
+    movement-mode: GamepadMovement, dead-zone: float, dpad-movement: bool, bindings: [GamepadButtonBinding],
+}
+
+struct MappedGamepad { id: string, buttons: int, muted: int, left-stick: vector3d, right-stick: vector3d }
+
+component GamepadButtonMasks inherits Rectangle {
+    private property <int> common: 0;
+    visible: false;
+
+    callback intersection(first: int, second: int) -> int => {
+        root.common = 0;
+        if first != 0 && second != 0 {
+            for bit in 16 {
+                let flag = Math.floor(Math.pow(2, bit));
+                if GameInput.has(first, flag) && GameInput.has(second, flag) { root.common += flag; }
+            }
+        }
+        root.common
+    }
+}
+
+export component GamepadInputMapper inherits GameInputMixer {
+    in property <[GamepadButtonBinding]> default-bindings;
+    in property <GamepadMovement> movement-mode: GamepadMovement::XZ;
+    in property <float> dead-zone: 0.18;
+    in property <bool> dpad-movement: true;
+    out property <[GamepadButtonBinding]> button-bindings <- root.customized ? root.custom-bindings : root.default-bindings;
+    out property <GamepadProfile> active-profile <- GamepadProfile {
+        movement-mode: root.effective-movement, dead-zone: root.effective-dead-zone,
+        dpad-movement: root.effective-dpad, bindings: root.button-bindings,
+    };
+    out property <int> rebind-action: 0;
+    out property <int> conflicting-button: 0;
+    callback button-rebound(device: int, button: int, action: int);
+
+    private property <bool> customized: false;
+    private property <[GamepadButtonBinding]> custom-bindings;
+    private property <[GamepadButtonBinding]> binding-copy;
+    private property <bool> has-profile: false;
+    private property <GamepadProfile> profile;
+    private property <GamepadMovement> effective-movement <- root.has-profile ? root.profile.movement-mode : root.movement-mode;
+    private property <bool> effective-dpad <- root.has-profile ? root.profile.dpad-movement : root.dpad-movement;
+    private property <float> effective-dead-zone <- root.has-profile ? root.profile.dead-zone :
+        root.dead-zone >= 0 && root.dead-zone < 1 ? root.dead-zone : 0.18;
+    private property <[MappedGamepad]> gamepads;
+    private property <MappedGamepad> missing;
+    private property <GamepadButtonBinding> missing-binding;
+    private property <bool> valid-bindings: true;
+    private property <bool> bindings-changed: false;
+    private property <int> mapped: 0;
+    private property <bool> accepted: false;
+    private property <bool> profile-accepted: false;
+    private property <[string]> profile-tokens;
+    private property <[GamepadButtonBinding]> decoded-bindings;
+    private property <[GamepadButtonBinding]> rebound-bindings;
+    private property <GameInputFrame> neutral-frame;
+    private property <int> candidate-button: 0;
+    button-masks := GamepadButtonMasks {}
+
+    pure function single-bit(flag: int) -> bool {
+        flag > 0 && flag <= 4611686018427387904
+            && flag == Math.floor(Math.pow(2, Math.floor(Math.ln(flag) / Math.ln(2) + 0.5)))
+    }
+
+    pure function valid-binding(binding: GamepadButtonBinding) -> bool {
+        binding.button <= GamepadButtons.right-trigger && root.single-bit(binding.button)
+            && root.single-bit(binding.action)
+    }
+
+    pure function source-id(device: int) -> string { Strings.format("gamepad {}", device) }
+
+    pure function movement-axis(left-stick: vector3d, buttons: int) -> vector3d {
+        let horizontal = root.effective-movement == GamepadMovement::Horizontal;
+        let x = (GameInput.has(buttons, GamepadButtons.right) ? 1 : 0)
+            - (GameInput.has(buttons, GamepadButtons.left) ? 1 : 0);
+        let y = (GameInput.has(buttons, GamepadButtons.down) ? 1 : 0)
+            - (GameInput.has(buttons, GamepadButtons.up) ? 1 : 0);
+        let y-axis = horizontal ? 0 : left-stick.y;
+        let use-dpad = root.effective-dpad && Math.hypot(left-stick.x, y-axis) <= root.effective-dead-zone;
+        let movement-x = use-dpad ? x : left-stick.x;
+        let movement-y = use-dpad ? y : y-axis;
+        match root.effective-movement {
+            Horizontal => Vector3D.new(movement-x, 0, 0),
+            XY => Vector3D.new(movement-x, movement-y, 0),
+            XZ => Vector3D.new(movement-x, 0, movement-y),
+            Disabled => Vector3D.new(0, 0, 0),
+        }
+    }
+
+    callback map-buttons(buttons: int, muted: int) -> int => {
+        root.mapped = 0;
+        for binding in root.button-bindings {
+            if GameInput.has(buttons, binding.button) && !GameInput.has(muted, binding.button)
+                && root.valid-binding(binding) && !GameInput.has(root.mapped, binding.action) {
+                root.mapped += binding.action;
+            }
+        }
+        root.mapped
+    }
+
+    callback submit-mapped(pad: MappedGamepad) -> bool => {
+        let held = root.map-buttons(pad.buttons, pad.muted);
+        root.submit(GameInputSource { id: pad.id, dead-zone: root.effective-dead-zone,
+            input: GameInputFrame { movement: root.movement-axis(pad.left-stick, pad.buttons), look: pad.right-stick,
+                held: held, pressed: 0, released: 0,
+            },
+        })
+    }
+
+    callback submit-neutral(id: string) -> bool => {
+        root.submit(GameInputSource { id: id, dead-zone: 0, input: root.neutral-frame })
+    }
+
+    callback begin-rebind(action: int) -> bool => {
+        let valid = root.single-bit(action);
+        if valid {
+            root.rebind-action = action;
+            root.conflicting-button = 0;
+            for row in Model.count(root.gamepads) {
+                let pad = Model.at(root.gamepads, row, root.missing);
+                root.submit-neutral(pad.id);
+                Model.set(root.gamepads, row, MappedGamepad { muted: pad.buttons, ..pad });
+            }
+        }
+        valid
+    }
+
+    callback cancel-rebind() => {
+        if root.rebind-action != 0 {
+            root.rebind-action = 0;
+            root.conflicting-button = 0;
+            for pad in root.gamepads { root.submit-mapped(pad); }
+        }
+    }
+
+    callback capture-button(device: int, previous: int, buttons: int) => {
+        root.candidate-button = 0;
+        for bit in 16 {
+            let flag = Math.floor(Math.pow(2, bit));
+            if root.candidate-button == 0 && GameInput.has(buttons, flag) && !GameInput.has(previous, flag) {
+                root.candidate-button = flag;
+            }
+        }
+        let button = root.candidate-button;
+        let action = root.rebind-action;
+        if button != 0 {
+            root.conflicting-button = 0;
+            root.rebound-bindings = [];
+            for binding in root.button-bindings {
+                if root.valid-binding(binding) && binding.action != action {
+                    if binding.button == button { root.conflicting-button = button; }
+                    Model.append(root.rebound-bindings, binding);
+                }
+            }
+            if root.conflicting-button == 0 {
+                Model.append(root.rebound-bindings, GamepadButtonBinding { button: button, action: action });
+                if root.configure-buttons(root.rebound-bindings) {
+                    root.cancel-rebind();
+                    root.button-rebound(device, button, action);
+                }
+            }
+            root.rebound-bindings = [];
+        }
+    }
+
+    callback submit-gamepad(device: int, connected: bool, left-stick: vector3d, right-stick: vector3d, buttons: int) -> bool => {
+        let id = root.source-id(device);
+        let row = Model.index-of(root.gamepads, "id", id);
+        root.accepted = false;
+        if !connected {
+            if row >= 0 { Model.remove(root.gamepads, row); }
+            root.accepted = root.disconnect(id);
+        } else if device > 0 && buttons >= 0 && buttons <= 65535
+            && Math.is-finite(left-stick.x) && Math.is-finite(left-stick.y) {
+            let previous = Model.at(root.gamepads, row, root.missing);
+            let capturing = root.rebind-action != 0;
+            let muted = capturing ? buttons : button-masks.intersection(previous.muted, buttons);
+            let pad = MappedGamepad { id: id, buttons: buttons, muted: muted, left-stick: left-stick, right-stick: right-stick };
+            root.accepted = capturing ? root.submit-neutral(id) : root.submit-mapped(pad);
+            if root.accepted {
+                if row < 0 { Model.append(root.gamepads, pad); }
+                else if previous.buttons != pad.buttons || previous.muted != pad.muted
+                    || previous.left-stick != pad.left-stick || previous.right-stick != pad.right-stick {
+                    Model.set(root.gamepads, row, pad);
+                }
+                if capturing && row >= 0 {
+                    root.capture-button(device, previous.buttons, buttons);
+                    root.accepted = true;
+                }
+            }
+        }
+        root.accepted
+    }
+
+    // Rebinding releases every affected pad without turning currently held buttons into new presses.
+    callback configure-buttons(bindings: [GamepadButtonBinding]) -> bool => {
+        root.valid-bindings = true;
+        root.bindings-changed = Model.count(bindings) != Model.count(root.button-bindings);
+        for binding[index] in bindings {
+            if !root.valid-binding(binding) { root.valid-bindings = false; }
+            let previous = Model.at(root.button-bindings, index, root.missing-binding);
+            if previous.button != binding.button || previous.action != binding.action { root.bindings-changed = true; }
+        }
+        if root.valid-bindings && root.bindings-changed {
+            root.binding-copy = [];
+            for binding in bindings { Model.append(root.binding-copy, binding); }
+            root.custom-bindings = root.binding-copy;
+            root.customized = true;
+            for row in Model.count(root.gamepads) {
+                let pad = Model.at(root.gamepads, row, root.missing);
+                root.release-actions(pad.id);
+                Model.set(root.gamepads, row, MappedGamepad { muted: pad.buttons, ..pad });
+            }
+        }
+        root.valid-bindings
+    }
+
+    callback configure-profile(profile: GamepadProfile) -> bool => {
+        root.profile-accepted = false;
+        if profile.dead-zone >= 0 && profile.dead-zone < 1 {
+            let axes-changed = root.effective-movement != profile.movement-mode
+                || root.effective-dead-zone != profile.dead-zone || root.effective-dpad != profile.dpad-movement;
+            root.profile-accepted = root.configure-buttons(profile.bindings);
+            if root.profile-accepted {
+                root.profile = GamepadProfile { bindings: [], ..profile };
+                root.has-profile = true;
+                if axes-changed && root.rebind-action == 0 {
+                    for pad in root.gamepads { root.submit-mapped(pad); }
+                }
+            }
+        }
+        root.profile-accepted
+    }
+
+    pure function movement-token(mode: GamepadMovement) -> string {
+        match mode { Horizontal => "horizontal", XY => "xy", XZ => "xz", Disabled => "disabled" }
+    }
+
+    callback save-profile() -> [string] => {
+        let profile = root.active-profile;
+        root.profile-tokens = [
+            "gamepad-profile-1", root.movement-token(profile.movement-mode),
+            Strings.format("{}", profile.dead-zone), profile.dpad-movement ? "1" : "0",
+            Strings.format("{}", Model.count(profile.bindings)),
+        ];
+        root.valid-bindings = true;
+        for binding in profile.bindings {
+            if root.valid-binding(binding) {
+                Model.append(root.profile-tokens, Strings.format("{}", binding.button));
+                Model.append(root.profile-tokens, Strings.format("{}", binding.action));
+            } else { root.valid-bindings = false; }
+        }
+        let tokens = root.profile-tokens;
+        root.profile-tokens = [];
+        root.valid-bindings ? tokens : []
+    }
+
+    callback load-profile(tokens: [string]) -> bool => {
+        root.profile-accepted = false;
+        let movement = Model.at(tokens, 1, "");
+        let dead-zone = Strings.to-float(Model.at(tokens, 2, ""), -1.0);
+        let dpad = Model.at(tokens, 3, "");
+        let count = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let data-size = Model.count(tokens) - 5;
+        if Model.at(tokens, 0, "") == "gamepad-profile-1" && data-size >= 0 && data-size % 2 == 0
+            && count == data-size / 2 && (dpad == "0" || dpad == "1")
+            && (movement == "horizontal" || movement == "xy" || movement == "xz" || movement == "disabled") {
+            root.decoded-bindings = [];
+            for row in count {
+                Model.append(root.decoded-bindings, GamepadButtonBinding {
+                    button: Strings.to-int(Model.at(tokens, 5 + row * 2, ""), 0),
+                    action: Strings.to-int(Model.at(tokens, 6 + row * 2, ""), 0),
+                });
+            }
+            let mode = movement == "horizontal" ? GamepadMovement::Horizontal
+                : movement == "xy" ? GamepadMovement::XY
+                : movement == "xz" ? GamepadMovement::XZ : GamepadMovement::Disabled;
+            root.profile-accepted = root.configure-profile(GamepadProfile {
+                movement-mode: mode, dead-zone: dead-zone, dpad-movement: dpad == "1", bindings: root.decoded-bindings,
+            });
+            root.decoded-bindings = [];
+        }
+        root.profile-accepted
+    }
+}
+
+export struct GamepadSnapshot {
+    device: int, connected: bool, left-stick: vector3d, right-stick: vector3d,
+    buttons: int, left-trigger: float, right-trigger: float,
+}
+
+struct RoutedGamepad { id: string, device: int, slot: string, player: int, buttons: int, muted: int }
+
+export component GamepadPlayerRouter inherits Rectangle {
+    in property <int> player-count: 2;
+    in property <int> join-button: GamepadButtons.menu;
+    callback player-input(player: int, snapshot: GamepadSnapshot);
+
+    private property <[RoutedGamepad]> devices;
+    private property <RoutedGamepad> missing;
+    private property <int> vacant: 0;
+    private property <vector3d> zero;
+
+    visible: false;
+    button-masks := GamepadButtonMasks {}
+
+    pure function key(number: int) -> string { Strings.format("{}", number) }
+
+    pure function device-for(player: int) -> int {
+        let row = Model.index-of(root.devices, "slot", root.key(player));
+        let pad = Model.at(root.devices, row, root.missing);
+        pad.device
+    }
+
+    pure function player-for(device: int) -> int {
+        let row = Model.index-of(root.devices, "id", root.key(device));
+        let pad = Model.at(root.devices, row, root.missing);
+        pad.player
+    }
+
+    callback emit-neutral(player: int, device: int, connected: bool) => {
+        root.player-input(player, GamepadSnapshot { device: device, connected: connected,
+            left-stick: root.zero, right-stick: root.zero, buttons: 0, left-trigger: 0, right-trigger: 0,
+        });
+    }
+
+    callback assign(device: int, player: int) -> bool => {
+        let row = Model.index-of(root.devices, "id", root.key(device));
+        let occupant = root.device-for(player);
+        let available = row >= 0 && player > 0 && player <= root.player-count && (occupant == 0 || occupant == device);
+        if available && occupant != device {
+            let previous = Model.at(root.devices, row, root.missing);
+            Model.set(root.devices, row, RoutedGamepad { slot: root.key(player), player: player, muted: previous.buttons, ..previous });
+            if previous.player != 0 { root.emit-neutral(previous.player, device, false); }
+            if root.player-for(device) == player { root.emit-neutral(player, device, true); }
+        }
+        available
+    }
+
+    callback release(player: int) -> bool => {
+        let row = Model.index-of(root.devices, "slot", root.key(player));
+        if row >= 0 {
+            let previous = Model.at(root.devices, row, root.missing);
+            Model.set(root.devices, row, RoutedGamepad { slot: "", player: 0, muted: previous.buttons, ..previous });
+            root.emit-neutral(player, previous.device, false);
+        }
+        row >= 0
+    }
+
+    callback first-vacant-player() -> int => {
+        root.vacant = 0;
+        // At most one more candidate than the number of known devices is needed.
+        for index in Math.max(0, Math.min(root.player-count, Model.count(root.devices) + 1)) {
+            if root.vacant == 0 && root.device-for(index + 1) == 0 { root.vacant = index + 1; }
+        }
+        root.vacant
+    }
+
+    callback submit-gamepad(snapshot: GamepadSnapshot) -> bool => {
+        let id = root.key(snapshot.device);
+        let row = Model.index-of(root.devices, "id", id);
+        let accepted = snapshot.connected ? snapshot.device > 0 && snapshot.buttons >= 0 && snapshot.buttons <= 65535
+            && Math.is-finite(snapshot.left-stick.x) && Math.is-finite(snapshot.left-stick.y) && Math.is-finite(snapshot.left-stick.z)
+            && Math.is-finite(snapshot.right-stick.x) && Math.is-finite(snapshot.right-stick.y) && Math.is-finite(snapshot.right-stick.z)
+            && snapshot.left-trigger >= 0 && snapshot.left-trigger <= 1 && snapshot.right-trigger >= 0 && snapshot.right-trigger <= 1
+            : row >= 0;
+        if accepted && !snapshot.connected {
+            let old = Model.at(root.devices, row, root.missing);
+            Model.remove(root.devices, row);
+            if old.player != 0 { root.emit-neutral(old.player, old.device, false); }
+        } else if accepted {
+            if row < 0 {
+                Model.append(root.devices, RoutedGamepad {
+                    id: id, device: snapshot.device, buttons: snapshot.buttons, player: 0, slot: "", muted: 0,
+                });
+            } else {
+                let previous = Model.at(root.devices, row, root.missing);
+                let muted = button-masks.intersection(previous.muted, snapshot.buttons);
+                if previous.buttons != snapshot.buttons || previous.muted != muted {
+                    Model.set(root.devices, row, RoutedGamepad { buttons: snapshot.buttons, muted: muted, ..previous });
+                }
+                if previous.player != 0 {
+                    root.player-input(previous.player, GamepadSnapshot { buttons: snapshot.buttons - muted, ..snapshot });
+                } else if GamepadButtons.label(root.join-button) != "" && GameInput.has(snapshot.buttons, root.join-button)
+                    && !GameInput.has(previous.buttons, root.join-button) {
+                    let player = root.first-vacant-player();
+                    if player != 0 { root.assign(snapshot.device, player); }
+                }
+            }
+        }
+        accepted
     }
 }
 

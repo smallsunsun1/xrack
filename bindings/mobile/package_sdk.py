@@ -17,8 +17,8 @@ import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ANDROID = "http://schemas.android.com/apk/res/android"
-ANDROID_ABI = "arm64-v8a"
-NATIVE = f"jni/{ANDROID_ABI}/libxrack_mobile_runtime.so"
+ABI_BY_MACHINE = {183: "arm64-v8a", 62: "x86_64"}
+NATIVE_LIBRARY = "libxrack_mobile_runtime.so"
 SWIFT_MODULE = "XRackMobileCore"
 MAVEN_GROUP = "io.github.smallsunsun1"
 PROJECT_URL = "https://github.com/smallsunsun1/xrack"
@@ -39,6 +39,7 @@ FRAMEWORKS = (
     "Foundation",
     "ImageIO",
     "Metal",
+    "Network",
     "PhotosUI",
     "QuartzCore",
     "Security",
@@ -61,15 +62,37 @@ def include_file(archive: ZipFile, path: Path, name: str) -> None:
         shutil.copyfileobj(source, target)
 
 
-def check_elf(library: bytes) -> None:
-    # ELF64, little endian, shared object, AArch64.
-    if library[:6] != b"\x7fELF\x02\x01" or library[16:20] != b"\x03\x00\xb7\x00":
-        raise ValueError("expected an Android arm64 shared library")
+def elf_abi(header: bytes) -> str:
+    if (
+        len(header) < 64
+        or header[:6] != b"\x7fELF\x02\x01"
+        or header[16:18] != b"\x03\x00"
+    ):
+        raise ValueError("expected a little-endian ELF64 shared library")
+    machine = int.from_bytes(header[18:20], "little")
+    abi = ABI_BY_MACHINE.get(machine)
+    if abi is None:
+        raise ValueError(f"unsupported Android ELF machine: {machine}")
+    return abi
 
 
 def check_aar(path: Path) -> None:
     with ZipFile(path) as archive:
-        check_elf(archive.read(NATIVE))
+        abis: set[str] = set()
+        for entry in archive.infolist():
+            if not entry.filename.startswith("jni/") or not entry.filename.endswith(
+                f"/{NATIVE_LIBRARY}"
+            ):
+                continue
+            with archive.open(entry) as source:
+                abi = elf_abi(source.read(64))
+            if entry.filename != f"jni/{abi}/{NATIVE_LIBRARY}" or abi in abis:
+                raise ValueError(
+                    f"invalid or repeated AAR runtime entry: {entry.filename}"
+                )
+            abis.add(abi)
+        if not abis:
+            raise ValueError("the AAR has no XRack Android runtime")
         with ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
             for name in ("XRackActivity", "XRackSdk", "XRackSurfaceView"):
                 classes.getinfo(f"dev/xrack/platform/{name}.class")
@@ -84,9 +107,15 @@ def check_aar(path: Path) -> None:
             raise ValueError("expected the private XRack SDK Activity")
 
 
-def assemble_aar(host: Path, library: Path, out: Path) -> None:
-    native = library.read_bytes()
-    check_elf(native)
+def assemble_aar(host: Path, libraries: list[Path], out: Path) -> None:
+    native: dict[str, Path] = {}
+    for library in libraries:
+        with library.open("rb") as source:
+            abi = elf_abi(source.read(64))
+        member = f"jni/{abi}/{NATIVE_LIBRARY}"
+        if member in native:
+            raise ValueError(f"multiple XRack Android runtime inputs for {abi}")
+        native[member] = library
     ET.register_namespace("android", ANDROID)
     with ZipFile(host) as source:
         manifest = ET.fromstring(source.read("AndroidManifest.xml"))
@@ -116,7 +145,10 @@ def assemble_aar(host: Path, library: Path, out: Path) -> None:
         )
         with ZipFile(out, "w", ZIP_DEFLATED) as target:
             for entry in source.infolist():
-                if entry.filename not in ("AndroidManifest.xml", NATIVE):
+                if (
+                    entry.filename != "AndroidManifest.xml"
+                    and entry.filename not in native
+                ):
                     target.writestr(
                         zip_entry(entry.filename, entry.external_attr),
                         source.read(entry),
@@ -125,7 +157,8 @@ def assemble_aar(host: Path, library: Path, out: Path) -> None:
                 zip_entry("AndroidManifest.xml"),
                 ET.tostring(manifest, encoding="utf-8"),
             )
-            target.writestr(zip_entry(NATIVE), native)
+            for member, library in sorted(native.items()):
+                include_file(target, library, member)
     check_aar(out)
 
 
@@ -470,8 +503,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     aar = subcommands.add_parser("aar")
-    for name in ("host", "library", "out"):
+    for name in ("host", "out"):
         aar.add_argument(f"--{name}", required=True, type=Path)
+    aar.add_argument("--library", required=True, action="append", type=Path)
     release = subcommands.add_parser("release")
     release.add_argument("--android-aar", type=Path)
     release.add_argument("--android-sources", type=Path)

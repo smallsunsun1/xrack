@@ -126,6 +126,14 @@ impl MeshAsset3D {
             .map_or(0.0, |asset| asset.animation_duration(selector))
     }
 
+    pub fn animation_node(&self, clip: &str, time: f64, selector: &str) -> crate::MeshNode3D {
+        self.asset
+            .as_ref()
+            .map_or_else(crate::MeshNode3D::default, |asset| {
+                asset.animation_node(clip, time, selector)
+            })
+    }
+
     #[doc(hidden)]
     pub fn asset(&self) -> Option<&MeshAsset> {
         self.asset.as_ref()

@@ -2,9 +2,15 @@
 use crate::android::host::{
     ActiveEventLoop, AndroidEvent, ApplicationHandler, EventLoop, EventLoopProxy, Window,
 };
+#[cfg(target_os = "linux")]
+use crate::linux_gamepad::Monitor as GamepadMonitor;
 #[cfg(target_os = "macos")]
 use crate::macos_gamepad;
+#[cfg(target_os = "macos")]
+use crate::macos_gamepad::Monitor as GamepadMonitor;
 use crate::system_tray::{self, TrayActivation, TrayHost};
+#[cfg(target_os = "windows")]
+use crate::windows_gamepad::Monitor as GamepadMonitor;
 use crate::{Application, ClipboardPort, LocalExecutor, UserEvent, queue::EventQueue};
 use std::{
     cell::{Cell, RefCell},
@@ -228,11 +234,11 @@ impl DesktopGraphics {
 }
 
 pub(crate) trait HostedWindow {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_target(&self) -> Option<u64>;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn source_generation(&self) -> u64;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent);
     fn resume(
         &mut self,
@@ -274,6 +280,7 @@ enum Command {
     OpenTray(WindowKey, TrayHost),
     CloseTray(WindowKey),
     SetLocale(LocaleId),
+    FollowSystemLocale,
 }
 
 struct Commands {
@@ -284,6 +291,8 @@ struct Commands {
     checking_close: Cell<Option<WindowKey>>,
     pending: RefCell<Vec<Command>>,
     proxy: EventLoopProxy<DesktopEvent>,
+    #[cfg(target_os = "android")]
+    android_app: android_activity::AndroidApp,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     application_data_dir: Result<std::path::PathBuf, String>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -370,6 +379,17 @@ impl Desktop {
         Ok(commands.credential_store.clone())
     }
 
+    /// Subscribe to the application's default network path.
+    /// Android apps must declare `android.permission.ACCESS_NETWORK_STATE`.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn watch_network(&self) -> Result<crate::NetworkWatch, String> {
+        let _commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        crate::NetworkWatch::new(
+            #[cfg(target_os = "android")]
+            &_commands.android_app,
+        )
+    }
+
     /// Read the application's last reported mobile lifecycle state.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn application_state(&self) -> Result<ApplicationState, String> {
@@ -395,6 +415,22 @@ impl Desktop {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         commands.url_handler.replace(Some(Rc::new(handler)));
         Ok(())
+    }
+
+    /// Share the desktop's language context with a component from its creation.
+    pub fn locale_context(&self) -> Result<LocaleContext, String> {
+        self.0
+            .upgrade()
+            .map(|commands| commands.locale.clone())
+            .ok_or_else(|| "the XRack desktop is closed".into())
+    }
+
+    /// Use the mobile host's system languages again, or the catalog defaults on desktop.
+    pub fn follow_system_locale(&self) -> Result<(), String> {
+        self.0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .enqueue(Command::FollowSystemLocale)
     }
 
     /// Select the UI language for windows and tray icons on this desktop.
@@ -587,6 +623,22 @@ impl DesktopWindow {
             desktop: self.desktop.clone(),
             request,
         })
+    }
+
+    /// Queue system touch feedback from a user interaction in this mobile window.
+    /// The host rechecks focus when it delivers the request.
+    pub fn perform_haptic_feedback(&self, feedback: crate::HapticFeedback) -> Result<(), String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        if events.post(UserEvent::HapticFeedback(feedback)) {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
     }
 
     /// Ask the operating system to open an absolute link in its registered app.
@@ -1111,9 +1163,9 @@ struct DesktopRuntime {
     graphics: Option<DesktopGraphics>,
     resumed: bool,
     error: Option<String>,
-    #[cfg(target_os = "macos")]
-    gamepad: Option<macos_gamepad::Monitor>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    gamepad: Option<GamepadMonitor>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     gamepad_target: Option<(WindowKey, u64)>,
     #[cfg(target_os = "macos")]
     gamepad_epoch: u64,
@@ -1142,17 +1194,27 @@ impl DesktopRuntime {
         let tasks = LocalExecutor::new(move || {
             let _ = task_events.send_event(DesktopEvent::PollTasks);
         });
+        let locale = LocaleContext::default();
+        #[cfg(target_os = "android")]
+        if let Ok(tags) = crate::android::application::preferred_locale_tags(event_loop.android_app())
+        {
+            locale.set_system_locales(tags.split(','));
+        }
+        #[cfg(target_os = "ios")]
+        locale.set_system_locales(crate::ios_preferred_locales());
         Self {
             callbacks,
             tasks,
             commands: Rc::new(Commands {
                 frame_profile,
-                locale: LocaleContext::default(),
+                locale,
                 next: Cell::new(0),
                 closed: Cell::new(false),
                 checking_close: Cell::new(None),
                 pending: RefCell::new(Vec::new()),
                 proxy,
+                #[cfg(target_os = "android")]
+                android_app: event_loop.android_app().clone(),
                 #[cfg(target_os = "android")]
                 application_data_dir: event_loop
                     .android_app()
@@ -1190,9 +1252,9 @@ impl DesktopRuntime {
             graphics: None,
             resumed: false,
             error: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             gamepad: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             gamepad_target: None,
             #[cfg(target_os = "macos")]
             gamepad_epoch: 0,
@@ -1205,7 +1267,7 @@ impl DesktopRuntime {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn sync_gamepad_target(&mut self) {
         let target = if self.resumed {
             self.windows.iter().find_map(|(&key, window)| {
@@ -1219,7 +1281,10 @@ impl DesktopRuntime {
         }
 
         let previous = std::mem::replace(&mut self.gamepad_target, target);
-        self.gamepad_epoch = self.gamepad_epoch.wrapping_add(1);
+        #[cfg(target_os = "macos")]
+        {
+            self.gamepad_epoch = self.gamepad_epoch.wrapping_add(1);
+        }
         if let Some(previous_monitor) = self.gamepad.take() {
             let disconnects = previous_monitor.stop();
             if let Some((key, generation)) = previous
@@ -1233,12 +1298,17 @@ impl DesktopRuntime {
                 }
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if target.is_some() {
+            self.gamepad = GamepadMonitor::new();
+        }
+        #[cfg(target_os = "macos")]
         if let Some((key, generation)) = target
             && let Some(window) = self.windows.get_mut(&key)
         {
             let proxy = self.commands.proxy.clone();
             let epoch = self.gamepad_epoch;
-            self.gamepad = macos_gamepad::Monitor::new(move |change| {
+            self.gamepad = GamepadMonitor::new(move |change| {
                 let _ = proxy.send_event(DesktopEvent::Gamepad(macos_gamepad::Message {
                     epoch,
                     change,
@@ -1253,6 +1323,20 @@ impl DesktopRuntime {
                 }
             }
         }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn poll_gamepad(&mut self, now: Instant) -> Option<Instant> {
+        let (key, generation) = self.gamepad_target?;
+        let window = self.windows.get_mut(&key)?;
+        let (changes, deadline) = self.gamepad.as_mut()?.poll(now);
+        for event in changes {
+            if window.source_generation() != generation {
+                break;
+            }
+            window.gamepad_changed(event);
+        }
+        Some(deadline)
     }
 
     fn register_event_loop(&self) -> Result<EventLoopRegistration, String> {
@@ -1418,6 +1502,7 @@ impl DesktopRuntime {
                     self.trays.remove(&key);
                 }
                 Command::SetLocale(locale) => self.commands.locale.set_language(locale),
+                Command::FollowSystemLocale => self.commands.locale.follow_system_locale(),
             }
         }
         self.consume_close_requests();
@@ -1555,6 +1640,13 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     #[cfg(target_os = "android")]
     fn android_event(&mut self, event_loop: &ActiveEventLoop, event: AndroidEvent) {
+        if matches!(&event, AndroidEvent::ConfigurationChanged)
+            && let Ok(tags) =
+                crate::android::application::preferred_locale_tags(event_loop.android_app())
+            && self.commands.locale.set_system_locales(tags.split(','))
+        {
+            self.refresh_windows();
+        }
         if let Some(&key) = self.native.get(&WindowId::dummy())
             && let Some(window) = self.windows.get_mut(&key)
         {
@@ -1568,6 +1660,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if let Ok(tags) = crate::android::application::preferred_locale_tags(event_loop.android_app())
+        {
+            self.commands.locale.set_system_locales(tags.split(','));
+        }
         self.resumed = true;
         self.apply_commands(event_loop);
         #[cfg(target_os = "ios")]
@@ -1578,7 +1675,7 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.resumed = false;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         self.sync_gamepad_target();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.sync_screen_awake();
@@ -1651,6 +1748,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             }
             #[cfg(target_os = "ios")]
             DesktopEvent::ApplicationState(state) => {
+                if state == ApplicationState::Active
+                    && self.commands.locale.set_system_locales(crate::ios_preferred_locales())
+                {
+                    self.refresh_windows();
+                }
                 self.publish_application_state(state);
                 return;
             }
@@ -1735,7 +1837,7 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
         if !self.resumed && matches!(event, WindowEvent::RedrawRequested) {
             return;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let gamepad_focus_changed =
             matches!(event, WindowEvent::Focused(_) | WindowEvent::Occluded(_));
         if matches!(event, WindowEvent::CloseRequested) {
@@ -1749,7 +1851,7 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                 self.finish_close(key);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if gamepad_focus_changed {
             self.sync_gamepad_target();
         }
@@ -1759,9 +1861,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.consume_close_requests();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         self.sync_gamepad_target();
         let now = Instant::now();
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let gamepad_deadline = self.poll_gamepad(now);
         for window in self.windows.values_mut() {
             window.tick(now);
         }
@@ -1771,6 +1875,8 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             .values_mut()
             .filter_map(|window| window.refresh_deadline(now))
             .min();
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let deadline = deadline.into_iter().chain(gamepad_deadline).min();
         self.sync_secondary_windows(event_loop);
         self.sync_trays();
         event_loop.set_control_flow(if closes {

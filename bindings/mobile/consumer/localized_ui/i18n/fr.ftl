@@ -1,0 +1,1 @@
+welcome = Préparer la commande

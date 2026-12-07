@@ -19,6 +19,8 @@ pub(super) mod location;
 #[cfg(target_os = "android")]
 pub(super) mod native_dialog;
 #[cfg(target_os = "android")]
+pub(super) mod network;
+#[cfg(target_os = "android")]
 pub(super) mod notifications;
 #[cfg(target_os = "android")]
 pub(super) mod text;

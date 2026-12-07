@@ -1,0 +1,30 @@
+import { GamepadPlayerRouter, GamepadSnapshot } from "../../crates/xrack/ui/replay.xr";
+
+export component GamepadRouterProbe inherits Window {
+    out property <int> one <- router.device-for(1);
+    out property <int> two <- router.device-for(2);
+    out property <int> events: 0;
+    out property <int> released-slot: 0;
+    out property <int> last-slot: 0;
+    out property <int> last-buttons: 0;
+    out property <float> last-x: 0;
+    private property <vector3d> zero;
+
+    router := GamepadPlayerRouter {
+        player-input(player, snapshot) => {
+            root.events += 1;
+            root.last-slot = player;
+            root.last-buttons = snapshot.buttons;
+            root.last-x = snapshot.left-stick.x;
+            if !snapshot.connected { root.released-slot = player; }
+        }
+    }
+
+    callback attach(device: int, buttons: int) -> bool => {
+        router.submit-gamepad(GamepadSnapshot { device: device, connected: true, buttons: buttons,
+            left-stick: Vector3D.new(0.75, 0, 0), right-stick: root.zero, left-trigger: 0, right-trigger: 0,
+        })
+    }
+    callback assign(device: int, player: int) -> bool => { router.assign(device, player) }
+    callback release(player: int) -> bool => { router.release(player) }
+}

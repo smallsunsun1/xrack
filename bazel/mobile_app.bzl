@@ -24,6 +24,7 @@ XRACK_IOS_LINKOPTS = [
     "-framework CoreText",
     "-framework ImageIO",
     "-framework Metal",
+    "-framework Network",
     "-framework PhotosUI",
     "-framework QuartzCore",
     "-liconv",
@@ -76,7 +77,8 @@ def xr_mobile_application(
         ios_options = {},
         ios_keychain = False,
         target_compatible_with = [],
-        visibility = None):
+        visibility = None,
+        android_locale_config = None):
     """Declare android_<name>, android_<name>_bundle and ios_<name>.
 
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
@@ -85,6 +87,8 @@ def xr_mobile_application(
     provisioning profile, entitlements and app icons.
     Pass ios_keychain = True to give a simulator app its own Keychain
     access group. App-provided signing inputs take precedence.
+    For a generated Android manifest, android_locale_config names the locale
+    configuration resource included in android_resources (for example "@xml/locales").
     """
     android_target = "android_" + name
     android_native = android_target + "_native"
@@ -101,8 +105,12 @@ def xr_mobile_application(
 
     if android_manifest == None:
         android_manifest = android_target + "_AndroidManifest.xml"
+        locale_attribute = ""
+        if android_locale_config:
+            locale_attribute = " android:localeConfig=\"%s\"" % _xml(android_locale_config)
         manifest_metadata = dict(metadata)
         manifest_metadata.update({
+            "@XRACK_LOCALE_CONFIG@": locale_attribute,
             "@XRACK_PACKAGE@": _xml(android_application_id),
             "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
         })
@@ -112,6 +120,8 @@ def xr_mobile_application(
             template = _ANDROID_MANIFEST,
             substitutions = manifest_metadata,
         )
+    elif android_locale_config:
+        fail("Set android:localeConfig in the supplied android_manifest")
     if not ios_infoplists:
         info_plist = ios_target + "_Info.plist"
         _expand_metadata(

@@ -1,0 +1,4 @@
+export component Badge inherits Image {
+    source <- @image-url("../assets/images/badge.svg");
+    image-fit <- fill;
+}

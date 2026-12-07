@@ -1,0 +1,226 @@
+import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AttackAction, AttackMarkerTrack, AttackPhase, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { AnimatedSprite2D, PhysicsWorld2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
+import { DamageMode } from "../../crates/xrack/ui/health.xr";
+
+struct ProbeShape { shape: string, size: vector3d }
+
+export component MotionStrike inherits Window {
+    title: "XRack · Motion Strike";
+    width: 744px; height: 407px; background: #101923;
+
+    in property <bool> realtime: true;
+    out property <bool> running <- flat-attack.ticket > 0 || depth-attack.ticket > 0;
+    out property <int> flat-hits: 0;
+    out property <int> depth-hits: 0;
+    out property <bool> flat-overlap: false;
+    out property <bool> depth-overlap: false;
+    out property <point2d> flat-sample: Point2D.new(62px, 110px);
+    out property <point3d> depth-sample: Point3D.new(-0.5, 0.55, 0);
+
+    private property <string> panel: @mesh-url("../puzzle3d/models/animated-panel.glb");
+    private property <float> sprite-fps: 4;
+    private property <physicsworld3d> spatial: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <[ProbeShape]> probe: [ProbeShape { shape: "sphere", size: Vector3D.new(0.16, 0.16, 0.16) }];
+    private property <vector3d> no-rotation;
+    private property <int> planar-target: 0;
+    private property <int> spatial-target: 0;
+    private property <int> flat-ticket: 0;
+    private property <int> depth-ticket: 0;
+    private property <bool> previous-depth: false;
+    private property <AttackTarget> relay: AttackTarget { id: "relay", team: "target" };
+    private property <AttackAction> strike: AttackAction {
+        attacker: "probe", team: "player", friendly-fire: false, damage: 1, damage-mode: DamageMode::ShieldFirst,
+    };
+    private property <point2d> displayed-sprite <- root.sprite-socket(flat-player.time * root.sprite-fps);
+    private property <meshnode3d> displayed-socket <- root.attachment("Slide", depth-player.time, "#0");
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+
+    flat-attack := GameAttack {
+        window-opened(ticket, position) => {
+            root.flat-sample = root.sprite-socket(position);
+            root.sample-flat(ticket, position);
+        }
+        window-closing(ticket, position) => { root.sample-flat(ticket, position); }
+        hit(strike) => { root.flat-hits += 1; }
+    }
+    depth-attack := GameAttack {
+        window-opened(ticket, position) => {
+            root.previous-depth = false;
+            root.sample-depth(ticket, position);
+        }
+        window-closing(ticket, position) => { root.sample-depth(ticket, position); }
+        hit(strike) => { root.depth-hits += 1; }
+    }
+
+    depth-player := AnimationPlayer3D {
+        source <- root.panel;
+        auto-clock: false;
+        markers: [
+            AnimationMarker3D { clip: "Slide", name: "open", time: 0.25 },
+            AnimationMarker3D { clip: "Slide", name: "close", time: 0.75 },
+        ];
+        marker-reached(marker) => { depth-attack.animation-marker(root.depth-ticket, marker.clip, marker.name, marker.time); }
+        finished(clip) => { depth-attack.animation-finished(root.depth-ticket, clip); }
+    }
+
+    pure function sprite-socket(frame: float) -> point2d {
+        Point2D.new(62px + (Math.clamp(frame, 1, 3) - 1) * 119px, 110px)
+    }
+
+    pure function socket-world(node: meshnode3d) -> point3d {
+        Point3D.new(node.origin.x - 1, node.origin.y + 0.55, node.origin.z)
+    }
+
+    pure function attachment(clip: string, time: float, selector: string) -> meshnode3d {
+        Scene3D.mesh-animation-node(root.panel, clip, time, selector)
+    }
+
+    callback sample-flat(ticket: int, frame: float) => {
+        let previous = root.flat-sample;
+        let point = root.sprite-socket(frame);
+        let dx = point.x - previous.x;
+        let distance = Math.abs(dx / 1px) * 1px;
+        let direction = Vector2D.new(dx != 0px ? dx : 1px, 0px);
+        root.flat-sample = point;
+        root.flat-overlap = root.flat-overlap || Model.count(planar.overlap-circle(point, 10px, 4294967295, 0, true)) > 0;
+        for hit in planar.sweep-circle-all(previous, 10px, direction, distance, 4294967295, 0, true) {
+            if hit.body == root.planar-target { flat-attack.contact(ticket, root.relay); }
+        }
+    }
+
+    callback sample-depth(ticket: int, seconds: float) => {
+        let node = root.attachment("Slide", seconds, "#0");
+        if node.valid {
+            let point = root.socket-world(node);
+            let previous = root.previous-depth ? root.depth-sample : point;
+            let dx = point.x - previous.x;
+            let dy = point.y - previous.y;
+            let dz = point.z - previous.z;
+            let distance = Math.hypot(Math.hypot(dx, dy), dz);
+            let direction = distance > 0 ? Vector3D.new(dx, dy, dz) : Vector3D.new(1, 0, 0);
+            root.depth-sample = point;
+            root.previous-depth = true;
+            root.depth-overlap = root.depth-overlap || Model.count(Physics3D.shape-overlap(root.spatial, point,
+                root.no-rotation, root.probe, 4294967295, 0, true)) > 0;
+            for hit in Physics3D.shape-cast-all(root.spatial, previous, root.no-rotation, root.probe,
+                direction, distance, 4294967295, 0, true) {
+                if hit.body == root.spatial-target { depth-attack.contact(ticket, root.relay); }
+            }
+        } else { root.previous-depth = false; }
+    }
+
+    callback start() => {
+        if !root.running {
+            if root.planar-target == 0 {
+                root.planar-target = planar.add-box-sensor(Point2D.new(181px, 110px), Vector2D.new(8px, 52px), 0);
+            }
+            if root.spatial-target == 0 {
+                root.spatial-target = Physics3D.add-box-trigger(root.spatial, Point3D.new(0, 0.55, 0),
+                    Vector3D.new(0.08, 0.68, 0.42), root.no-rotation);
+            }
+            root.flat-hits = 0;
+            root.depth-hits = 0;
+            root.flat-overlap = false;
+            root.depth-overlap = false;
+            root.flat-ticket = flat-attack.begin-marked(root.strike, AttackMarkerTrack {
+                clip: "swing", open-marker: "open", close-marker: "close",
+            });
+            root.depth-ticket = depth-attack.begin-marked(root.strike, AttackMarkerTrack {
+                clip: "Slide", open-marker: "open", close-marker: "close",
+            });
+            flat-player.stop();
+            if !flat-player.play("swing") { flat-attack.cancel(root.flat-ticket); }
+            if !depth-player.play("Slide") { depth-attack.cancel(root.depth-ticket); }
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if root.running && seconds > 0 && Math.is-finite(seconds) {
+            let flat-was-open = flat-attack.phase == AttackPhase::Active;
+            let depth-was-open = depth-attack.phase == AttackPhase::Active;
+            flat-player.advance(seconds);
+            depth-player.advance(seconds);
+            if flat-attack.phase == AttackPhase::Active && (flat-was-open || flat-player.time * root.sprite-fps > 1) {
+                root.sample-flat(root.flat-ticket, flat-player.time * root.sprite-fps);
+            }
+            if depth-attack.phase == AttackPhase::Active && (depth-was-open || depth-player.time > 0.25) {
+                root.sample-depth(root.depth-ticket, depth-player.time);
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.running;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 24px; y: 12px; width: 670px; height: 38px;
+        text: "Motion Strike"; font-size: 28px; color: #f3f8ff;
+    }
+    Text {
+        x: 24px; y: 48px; width: 696px; height: 26px;
+        text: "In one animation step, can a moving probe hit a thin relay between samples?";
+        color: #a8bbcd; font-size: 14px;
+    }
+    Rectangle {
+        x: 24px; y: 87px; width: 338px; height: 222px; border-radius: 10px; background: #182839;
+        Text { x: 13px; y: 9px; width: 230px; height: 28px; text: "2D  ·  AUTHORED SOCKET"; color: #a6c1d9; font-size: 13px; }
+        Rectangle { x: 20px; y: 109px; width: 299px; height: 2px; background: #426078; }
+        Rectangle {
+            x: 177px; y: 84px; width: 8px; height: 52px; border-radius: 3px;
+            background <- root.flat-hits > 0 ? #83eec9 : #d88e5d;
+        }
+        flat-player := AnimatedSprite2D {
+            x <- root.displayed-sprite.x - 19px;
+            y: 91px; width: 38px; height: 38px;
+            atlas: @image-url("../beacon-relay/runner-atlas.png"); columns: 3; rows: 2;
+            auto-clock: false;
+            clips: [SpriteClip2D { name: "swing", frames: [0, 3, 5, 4], fps: root.sprite-fps, looping: false }];
+            markers: [
+                SpriteMarker2D { clip: "swing", name: "open", frame: 1 },
+                SpriteMarker2D { clip: "swing", name: "close", frame: 3 },
+            ];
+            marker-reached(marker) => { flat-attack.animation-marker(root.flat-ticket, marker.clip, marker.name, marker.frame); }
+            finished(clip) => { flat-attack.animation-finished(root.flat-ticket, clip); }
+        }
+        flat-result := Text {
+            x: 13px; y: 173px; width: 310px; height: 28px; color: #c4daef; font-size: 14px;
+            text <- Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.flat-overlap ? "yes" : "no", root.flat-hits);
+        }
+    }
+    SceneView3D {
+        x: 378px; y: 87px; width: 342px; height: 222px;
+        scene-background: #182839; camera: "overview"; ambient-intensity: 0.85; scene-tone-map: none;
+        overview := Camera3D {
+            position: Point3D.new(1.1, 2.8, 4.2); look-at-point: Point3D.new(0, 0.45, 0);
+            orthographic-height: 2.5;
+        }
+        Light3D { kind: "directional"; intensity: 1.15;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.5)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.06, 0);
+            scale: Vector3D.new(2.8, 0.12, 1.4); color: #334b64; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.55, 0);
+            scale: Vector3D.new(0.08, 0.68, 0.42); color <- root.depth-hits > 0 ? #83eec9 : #d88e5d; }
+        Model3D { mesh <- root.panel; position: Point3D.new(-1, 0.55, 0); scale: Vector3D.new(1, 0.3, 0.5);
+            color: #73bbe1; animation <- depth-player.active-clip; animation-time <- depth-player.time; }
+        Model3D { mesh: "primitive:sphere"; position <- root.socket-world(root.displayed-socket);
+            scale: Vector3D.new(0.16, 0.16, 0.16); color: #ffdf96; visible <- root.displayed-socket.valid; }
+    }
+    Text { x: 391px; y: 96px; width: 246px; height: 28px; text: "3D  ·  ANIMATED GLTF NODE"; color: #a6c1d9; font-size: 13px; }
+    depth-result := Text {
+        x: 391px; y: 260px; width: 312px; height: 28px; color: #c4daef; font-size: 14px;
+        text <- Strings.format("Endpoint overlap: {}    ·    Hits: {}", root.depth-overlap ? "yes" : "no", root.depth-hits);
+    }
+    replay-button := Button {
+        x: 24px; y: 337px; width: 146px; height: 41px;
+        text: "Play animation"; enabled <- !root.running; clicked => { root.start(); }
+    }
+    single-step := Button {
+        x: 183px; y: 337px; width: 156px; height: 41px;
+        text: "Step 1 second"; enabled <- !root.running;
+        clicked => { root.start(); root.advance(1); }
+    }
+}

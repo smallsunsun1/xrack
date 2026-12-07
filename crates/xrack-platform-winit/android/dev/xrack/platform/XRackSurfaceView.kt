@@ -130,13 +130,19 @@ class XRackSurfaceView @JvmOverloads constructor(
     fun open(module: File, exportedComponent: String, restoring: ByteArray? = null) {
         checkUiThread()
         System.loadLibrary("xrack_mobile_runtime")
-        val next = nativeOpen(module.absolutePath, exportedComponent, restoring)
+        val next = nativeOpen(module.absolutePath, exportedComponent, restoring, preferredLocaleTags(context))
         close()
         handle = next
         val frame = holder.surfaceFrame
         if (holder.surface.isValid && frame.width() > 0 && frame.height() > 0) {
             updateSurface(holder.surface, frame.width(), frame.height())
         }
+    }
+
+    /** Override the interface language. Passing null switches back to the app's system languages. */
+    fun setLocale(locale: String?) {
+        nativeSetLocale(openHandle(), locale)
+        scheduleFrame()
     }
 
     /** Save the named public writable properties for a future view or Activity. */
@@ -153,6 +159,12 @@ class XRackSurfaceView @JvmOverloads constructor(
         val value = getValue(property)
         check(value is XRackValue.Int) { "XRack property $property is not an int" }
         return value.value
+    }
+
+    /** Request system touch feedback from this focused XRack view. Call on the main thread. */
+    fun performHapticFeedback(feedback: XRackHapticFeedback): Boolean {
+        checkUiThread()
+        return surfaceAttached && XRackHaptics.perform(this, feedback)
     }
 
     fun setInt(property: String, value: Long) = setValue(property, XRackValue.Int(value))
@@ -547,6 +559,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private fun syncAppearance(token: Long) {
         if (!appearanceDirty) return
         val next = appearance.sample()
+        nativeSystemLocales(token, preferredLocaleTags(context))
         nativeAppearance(token, next.textScale, next.dark, next.rightToLeft, next.increasedContrast,
             next.boldText, next.reduceMotion)
         appearanceDirty = false
@@ -608,7 +621,9 @@ class XRackSurfaceView @JvmOverloads constructor(
         "Use XRackSurfaceView on the Android main thread."
     }
 
-    private external fun nativeOpen(path: String, component: String, restoring: ByteArray?): Long
+    private external fun nativeOpen(path: String, component: String, restoring: ByteArray?, preferredLocales: String): Long
+    private external fun nativeSetLocale(handle: Long, locale: String?)
+    private external fun nativeSystemLocales(handle: Long, preferredLocales: String)
     private external fun nativeSaveState(handle: Long, properties: Array<out String>): ByteArray
     private external fun nativeAttach(handle: Long, surface: Surface, width: Int, height: Int, scale: Float)
     private external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)

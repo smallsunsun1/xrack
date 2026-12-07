@@ -2,11 +2,11 @@
     package="@XRACK_PACKAGE@" android:versionName="@XRACK_VERSION@"
     android:versionCode="@XRACK_BUILD_NUMBER@">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
-    <application android:label="@XRACK_APP_NAME@"
+    <application android:label="@XRACK_APP_NAME@" android:supportsRtl="true"@XRACK_LOCALE_CONFIG@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="dev.xrack.platform.XRackActivity"
             android:exported="true" android:launchMode="singleTop"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode">
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection">
             <meta-data android:name="android.app.lib_name" android:value="@XRACK_NATIVE_LIBRARY@" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

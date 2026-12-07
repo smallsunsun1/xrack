@@ -14,9 +14,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import dev.xrack.platform.XRackSdk
+import dev.xrack.platform.XRackNetworkMonitor
 import dev.xrack.platform.XRackSurfaceView
+import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 
 class EmbeddedActivity : Activity() {
     private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path")
@@ -25,16 +31,24 @@ class EmbeddedActivity : Activity() {
     private var workspace: String? = null
     private var xrack: XRackSurfaceView? = null
     private var removeSystemBack: (() -> Unit)? = null
+    private var networkMonitor: XRackNetworkMonitor? = null
+    private var networkUpdates: Job? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val module = File(cacheDir, "consumer.mlir")
-        assets.open("consumer.mlir").use { source ->
-            module.outputStream().use { output -> source.copyTo(output) }
+        val localization = intent.getBooleanExtra("xrack-locales", false)
+        val module = if (localization) XRackSdk.prepareBundledUi(this) else {
+            File(cacheDir, "consumer.mlir").also { file ->
+                assets.open("consumer.mlir").use { source ->
+                    file.outputStream().use { output -> source.copyTo(output) }
+                }
+            }
         }
         val view = XRackSurfaceView(this)
         xrack = view
+        val haptics = intent.getBooleanExtra("xrack-haptics", false)
+        val network = intent.getBooleanExtra("xrack-network", false)
         val appearance = intent.getBooleanExtra("xrack-appearance", false)
         val keyboard = intent.getBooleanExtra("xrack-keyboard", false)
         val gestures = intent.getBooleanExtra("xrack-gestures", false)
@@ -62,6 +76,9 @@ class EmbeddedActivity : Activity() {
         }
         val saved = if (restoration || workspace != null) savedInstanceState?.getByteArray(restorationKey) else null
         view.open(module, when {
+            localization -> "LocalizedConsumer"
+            network -> "NetworkConsumer"
+            haptics -> "HapticConsumer"
             appearance -> "AppearanceConsumer"
             keyboard -> "HardwareKeyboardConsumer"
             workspace != null -> "WorkspaceConsumer"
@@ -72,6 +89,29 @@ class EmbeddedActivity : Activity() {
             textMenuOnly -> "TextMenuConsumer"
             else -> "Consumer"
         }, restoring = saved)
+        if (network) {
+            showNetwork(view)
+            return
+        }
+        if (localization) {
+            view.on("use-english") { setLocale("en-US"); null }
+            view.on("follow-system") { setLocale(null); null }
+            setContentView(view)
+            return
+        }
+        if (haptics) {
+            check(!view.performHapticFeedback(XRackHapticFeedback.Selection))
+            view.on("feedback") { inputs ->
+                val code = (inputs.single() as XRackValue.Int).value
+                val effect = XRackHapticFeedback.entries.getOrNull(code.toInt())
+                val accepted = effect != null && performHapticFeedback(effect)
+                val result = if (accepted) "requested" else "unavailable"
+                setValue("feedback-status", XRackValue.String("Feedback $result: $code"))
+                null
+            }
+            setContentView(view)
+            return
+        }
         if (appearance) {
             setContentView(view)
             return
@@ -332,7 +372,38 @@ class EmbeddedActivity : Activity() {
         }
     }
 
+    private fun showNetwork(view: XRackSurfaceView) {
+        val monitor = XRackNetworkMonitor(this)
+        networkMonitor = monitor
+        networkUpdates = MainScope().launch {
+            monitor.status.collect { status ->
+                view.setValue("network-status", XRackValue.String(status.availability.name))
+                val metered = when (status.metered) {
+                    true -> "Yes"
+                    false -> "No"
+                    null -> "Unknown"
+                }
+                view.setValue("metered", XRackValue.String(metered))
+                view.setInt("samples", view.getInt("samples") + 1)
+            }
+        }
+        view.on("stop-monitoring") {
+            stopNetwork()
+            setValue("monitoring", XRackValue.Bool(false))
+            null
+        }
+        setContentView(view)
+    }
+
+    private fun stopNetwork() {
+        networkUpdates?.cancel()
+        networkUpdates = null
+        networkMonitor?.close()
+        networkMonitor = null
+    }
+
     override fun onDestroy() {
+        stopNetwork()
         removeSystemBack?.invoke()
         removeSystemBack = null
         xrack?.onBackAvailabilityChanged = null

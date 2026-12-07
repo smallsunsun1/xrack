@@ -1,6 +1,8 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
+exports_files(["runner-atlas.png"], visibility = ["//examples/relay-outpost:__pkg__"])
+
 _GAME2D_SOURCES = [
     "//crates/xrack:ui/animation_timeline.xr",
     "//crates/xrack:ui/crowd_motion.xr",
@@ -23,11 +25,52 @@ xr_ui_library(
 
 rust_binary(
     name = "play_input_relay",
-    srcs = ["play_input_relay.rs"],
+    srcs = ["checkpoint_storage.rs", "play_input_relay.rs"],
+    crate_root = "play_input_relay.rs",
     edition = "2024",
     deps = [
         ":input_relay_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+xr_ui_library(
+    name = "duo_relay_ui",
+    src = "duo-relay.xr",
+    assets = ["rover-atlas.png"],
+    sources = ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_binary(
+    name = "play_duo_relay",
+    srcs = ["play_duo_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":duo_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "gamepad_router_probe_ui",
+    src = "gamepad-router-probe.xr",
+    sources = ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_test(
+    name = "duo_relay_test",
+    srcs = ["duo_relay_test.rs"],
+    compile_data = ["duo-relay.xr", "gamepad-router-probe.xr"],
+    data = ["rover-atlas.png", "//crates/xrack:ui/replay.xr"],
+    edition = "2024",
+    deps = [
+        ":duo_relay_ui",
+        ":gamepad_router_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 
@@ -39,7 +82,8 @@ xr_ui_library(
 
 rust_test(
     name = "game_input_mixer_test",
-    srcs = ["game_input_mixer_test.rs"],
+    srcs = ["checkpoint_storage.rs", "game_input_mixer_test.rs"],
+    crate_root = "game_input_mixer_test.rs",
     compile_data = ["input-mixer-probe.xr", "input-relay.xr"],
     data = _GAME2D_SOURCES + ["rover-atlas.png", "//crates/xrack:ui/replay.xr"],
     edition = "2024",
@@ -52,6 +96,7 @@ rust_test(
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
         "@crates//:serde_json",
+        "@crates//:tempfile",
     ],
 )
 
@@ -321,7 +366,10 @@ xr_ui_library(
     name = "checkpoint_courier_ui",
     src = "checkpoint-courier.xr",
     assets = ["terrain-atlas.png"],
-    sources = ["//crates/xrack:ui/checkpoints.xr"],
+    sources = [
+        "//crates/xrack:ui/checkpoints.xr",
+        "//crates/xrack:ui/health.xr",
+    ],
 )
 
 rust_binary(
@@ -346,6 +394,12 @@ xr_ui_library(
     sources = ["//crates/xrack:ui/checkpoints.xr"],
 )
 
+xr_ui_library(
+    name = "game_health_probe_ui",
+    src = "game-health-probe.xr",
+    sources = ["//crates/xrack:ui/health.xr"],
+)
+
 rust_test(
     name = "game_checkpoint_test",
     srcs = [
@@ -355,16 +409,19 @@ rust_test(
     compile_data = [
         "checkpoint-courier.xr",
         "checkpoint-probe-3d.xr",
+        "game-health-probe.xr",
     ],
     crate_root = "game_checkpoint_test.rs",
     data = [
         "terrain-atlas.png",
         "//crates/xrack:ui/checkpoints.xr",
+        "//crates/xrack:ui/health.xr",
     ],
     edition = "2024",
     deps = [
         ":checkpoint_courier_ui",
         ":checkpoint_probe_3d_ui",
+        ":game_health_probe_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",

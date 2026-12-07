@@ -162,6 +162,13 @@ impl MeshAsset {
             .map_or(0.0, f64::from)
     }
 
+    /// Read one node at an explicit time in a glTF clip, in asset space.
+    pub fn animation_node(&self, clip: &str, time: f64, selector: &str) -> crate::MeshNode3D {
+        self.animated_primary()
+            .and_then(|rig| rig.animation_node(clip, time, selector))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn has_cameras(&self) -> bool {
         match self {
             Self::Animated(rig) => !rig.cameras.is_empty(),
@@ -1793,6 +1800,43 @@ impl AnimatedMesh {
             clip: Some(&self.clips[index]),
             time,
         }
+    }
+
+    fn animation_node(&self, clip: &str, time: f64, selector: &str) -> Option<crate::MeshNode3D> {
+        let catalog = self.node_catalog()?;
+        let ordinal = catalog.selector_ordinal(selector)?;
+        let clip = self.clip(clip)?;
+        if !time.is_finite() {
+            return None;
+        }
+        let time = time.clamp(0.0, f64::from(self.clip_durations[clip])) as f32;
+        let tracks = &self.clips[clip].tracks;
+        let mut local_matrices = Vec::new();
+        let mut next = Some(ordinal);
+        while let Some(index) = next {
+            let node = self.nodes.get(index)?;
+            let first = tracks.partition_point(|track| track.node < index);
+            let end = tracks.partition_point(|track| track.node <= index);
+            let mut transform = node.transform;
+            for track in &tracks[first..end] {
+                if let Some(value) = track.sample(time) {
+                    transform.set_channel(track.property, value);
+                }
+            }
+            local_matrices.push(transform.matrix()?);
+            next = node.parent;
+        }
+        let matrix = local_matrices
+            .into_iter()
+            .rev()
+            .reduce(|parent, local| parent * local)?;
+        let node = catalog.entries().get(ordinal)?.clone();
+        matrix.iter().all(|value| value.is_finite()).then(|| {
+            node.with_frame(
+                matrix.fixed_view::<3, 1>(0, 3).into_owned(),
+                matrix.fixed_view::<3, 3>(0, 0).into_owned(),
+            )
+        })
     }
 
     fn motion_samples(

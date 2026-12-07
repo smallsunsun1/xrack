@@ -16,6 +16,7 @@ exports_files(
     [
         "ui/animation3d.xr",
         "ui/animation_timeline.xr",
+        "ui/attack.xr",
         "ui/camera3d.xr",
         "ui/campaign.xr",
         "ui/canvas.xr",
@@ -28,6 +29,7 @@ exports_files(
         "ui/game2d.xr",
         "ui/game3d.xr",
         "ui/game_save.xr",
+        "ui/health.xr",
         "ui/inventory.xr",
         "ui/measure3d.xr",
         "ui/minimap3d.xr",

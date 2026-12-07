@@ -1,4 +1,5 @@
 import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue, GameCheckpoint } from "../../crates/xrack/ui/checkpoints.xr";
+import { DamageMode, DamageOutcome, GameHealth } from "../../crates/xrack/ui/health.xr";
 
 struct CourierKey { action: string, key: string }
 
@@ -16,6 +17,8 @@ export component CheckpointCourier inherits Window {
     out property <int> respawns <- checkpoint.restore-count;
     out property <int> cell <- Tiles2D.cell-index(root.map, 12, 40px, 40px, root.position);
     out property <string> save-status: "";
+    out property <int> hull <- vitals.state.health;
+    out property <int> shield <- vitals.state.shield;
 
     private property <[string]> memory-save;
     private property <point2d> home: Point2D.new(60px, 100px);
@@ -34,6 +37,8 @@ export component CheckpointCourier inherits Window {
         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
 
+    vitals := GameHealth { spawn-health: 3; spawn-shield: 1; }
+
     checkpoint := GameCheckpoint {
         restored(saved) => {
             root.position = match saved.spawn {
@@ -42,6 +47,7 @@ export component CheckpointCourier inherits Window {
             root.has-key = CheckpointData.flag(saved, "key", false);
             root.set-charge(CheckpointData.flag(saved, "charge", false));
             root.steer(0, 0);
+            vitals.respawn();
             root.delivered = false;
         }
     }
@@ -81,6 +87,7 @@ export component CheckpointCourier inherits Window {
         root.has-key = false;
         root.set-charge(false);
         root.steer(0, 0);
+        vitals.respawn();
         root.delivered = false;
         root.save-status = "";
     }
@@ -100,7 +107,11 @@ export component CheckpointCourier inherits Window {
                 ],
             });
         } else if cell == 30 { root.set-charge(true); }
-        else if cell == 32 { root.respawn(); }
+        else if cell == 32 || cell == 43 {
+            let report = cell == 32 ? vitals.apply-damage(3, DamageMode::BypassShield, "red-tile")
+                : vitals.apply-damage(1, DamageMode::ShieldFirst, "shock-tile");
+            if report.outcome == DamageOutcome::Defeated { root.respawn(); }
+        }
         else if cell == 34 && root.has-key && root.charged {
             root.delivered = true;
             root.steer(0, 0);
@@ -108,6 +119,7 @@ export component CheckpointCourier inherits Window {
     }
 
     callback advance(seconds: float) => {
+        vitals.advance(seconds);
         if !root.delivered && Math.is-finite(seconds) && seconds > 0 && (root.move-x != 0 || root.move-y != 0) {
             let before = root.cell;
             let length = Math.hypot(root.move-x, root.move-y);
@@ -120,7 +132,7 @@ export component CheckpointCourier inherits Window {
 
     clock := GameClock {
         steps-per-second: 60;
-        running <- root.realtime && !root.delivered && (root.move-x != 0 || root.move-y != 0);
+        running <- root.realtime && !root.delivered && (root.move-x != 0 || root.move-y != 0 || vitals.invulnerable);
         step(delta, elapsed, tick) => { root.advance(delta); }
     }
 
@@ -133,8 +145,14 @@ export component CheckpointCourier inherits Window {
         ];
 
         Text {
-            x: 34px; y: 10px; width: 482px; height: 37px;
+            x: 34px; y: 10px; width: 290px; height: 37px;
             text: "Checkpoint Courier"; font-size: 27px; color: #e7f3ff;
+        }
+        hull-status := Text {
+            x: 318px; y: 10px; width: 196px; height: 37px;
+            text <- Strings.format("Hull {} / {}  ·  Shield {}", root.hull, vitals.state.max-health, root.shield);
+            color <- root.shield > 0 ? #86e6c6 : #ffba8e; font-size: 14px;
+            horizontal-alignment: right; vertical-alignment: center;
         }
         save-info := Text {
             x: 34px; y: 48px; width: 482px; height: 24px; color: #a8c1d5;
@@ -166,6 +184,10 @@ export component CheckpointCourier inherits Window {
                 background: #8b463a; border-color: #ffab81; border-width: 2px;
             }
             Rectangle {
+                x: 284px; y: 124px; width: 32px; height: 32px; border-radius: 6px;
+                background: #805921; border-color: #ffd37b; border-width: 2px;
+            }
+            Rectangle {
                 x: 364px; y: 84px; width: 32px; height: 32px; border-radius: 5px;
                 background: #6b4936; border-color: #ebb478; border-width: 2px; visible <- !root.charged;
             }
@@ -176,7 +198,8 @@ export component CheckpointCourier inherits Window {
             }
             Rectangle {
                 x <- root.position.x - 11px; y <- root.position.y - 11px; width: 22px; height: 22px;
-                border-radius: 7px; background: #74cce9; border-color: #cef5ff; border-width: 2px;
+                border-radius: 7px; background: #74cce9;
+                border-color <- vitals.invulnerable ? #ffd37b : #cef5ff; border-width: 2px;
             }
         }
 

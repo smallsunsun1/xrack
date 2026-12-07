@@ -4,7 +4,7 @@
 
 ## Android
 
-SDK 支持 Android API 26 及以上的 arm64-v8a 设备。消费项目使用 `compileSdk = 36` 或更高版本，Kotlin 项目使用能读取 Kotlin 2.4 元数据的编译器。Gradle 项目的 `settings.gradle.kts` 保留 `mavenCentral()` 和 `google()`。解压 GitHub Release 上的 Android 归档后，也可以把归档中的 `maven/` 注册为本地 Maven 仓库。[Android AAR 发布说明](https://developer.android.com/build/publish-library)
+SDK 支持 Android API 26 及以上。发布用的 AAR 包含 `arm64-v8a` 和 `x86_64`，Android 会为设备或模拟器选用对应的原生库。消费项目使用 `compileSdk = 36` 或更高版本，Kotlin 项目使用能读取 Kotlin 2.4 元数据的编译器。Gradle 项目的 `settings.gradle.kts` 保留 `mavenCentral()` 和 `google()`。解压 Android SDK 归档后，也可以把其中的 `maven/` 注册为本地 Maven 仓库。[Android ABI](https://developer.android.com/ndk/guides/abis) · [Android AAR 发布说明](https://developer.android.com/build/publish-library)
 
 ```kotlin
 // app/build.gradle.kts
@@ -20,13 +20,10 @@ dependencies {
 }
 ```
 
-在 `gradle.properties` 设置 `xrackVersion=X.Y.Z`，将入口放在 App 模块的 `src/main/xr/main.xr`。Gradle 根据构建机选择编译器，下载该版本的发布归档并校验 SHA-256，再把 `xrack/ui.mlir` 放进 APK 的 assets。可以用 `xrackEntry` 指定同一源码目录下的另一个入口文件，`.xr` 导入仍按相对路径解析。把 MLIR 和运行时需要的资产按相对位置复制到应用私有目录，随后用 `XRackSdk.createIntent` 启动导出的组件。
+在 `gradle.properties` 设置 `xrackVersion=X.Y.Z`，将入口放在 App 模块的 `src/main/xr/main.xr`。Gradle 校验同版本的编译器归档，再把 `xrack/ui.mlir`、接口和资源目录放进 APK。可以用 `xrackEntry` 指定同一源码树里的另一个入口。`prepareBundledUi` 将它们复制到应用私有目录，供独立 Activity 或 `XRackSurfaceView.open` 使用。首次复制大型资源时可在后台执行，再回主线程打开组件。
 
 ```kotlin
-val module = File(cacheDir, "ui.mlir")
-assets.open("xrack/ui.mlir").use { source ->
-    module.outputStream().use { output -> source.copyTo(output) }
-}
+val module = XRackSdk.prepareBundledUi(this)
 startActivity(XRackSdk.createIntent(this, module, "App"))
 ```
 
@@ -62,7 +59,7 @@ targets: [.target(
 )]
 ```
 
-`XRackCompile` 把 `ui.mlir` 和 `ui.json` 加入该 target 的资源包。用 `Bundle.module` 取得两个文件的 URL，再用 Swift API 在主线程加载组件。`XRackView` 是 UIKit 视图，`XRackContent` 可放进 SwiftUI 布局。两者在 `CAMetalLayer` 上直接呈现，跟随视图尺寸和像素密度。视图按所属 `UIWindowScene` 的激活状态暂停或恢复绘制与输入，离开窗口时释放呈现表面。
+`XRackCompile` 把 `ui.mlir`、`ui.json` 和 `XRackResources.bundle` 加入该 target 的资源包。用 `Bundle.module` 取得两个文件的 URL，运行时会从同一资源包读取图片等文件。`XRackView` 是 UIKit 视图，`XRackContent` 可放进 SwiftUI 布局。两者在 `CAMetalLayer` 上直接呈现，跟随视图尺寸和像素密度。视图按所属 `UIWindowScene` 的激活状态暂停或恢复绘制与输入，离开窗口时释放呈现表面。
 
 ```swift
 import XRackMobile
@@ -72,7 +69,13 @@ let view = XRackView(component: component)
 try component.setInt("count", to: 10)
 ```
 
-原生宿主也可用 C ABI 绑定。运行时按 MLIR 所在目录读取资源，打包图片时保留相对路径。含编译器的 iOS SDK ZIP 解压后可用 **Add Local Package** 添加。ZIP 内的 `XRackCompile` 使用自带的 `xrackc` 和 `xrack/ui` 标准模块，可以离线编译 `.xr`。[独立 Xcode 示例](../bindings/mobile/verification/make_ios_consumer.py) · [公开 C ABI](../bindings/cpp/include/xrack/host.h) · [Apple 二进制包分发](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
+原生宿主也可用 C ABI 绑定。含编译器的 iOS SDK ZIP 解压后可用 **Add Local Package** 添加。ZIP 内的 `XRackCompile` 使用自带的 `xrackc` 和 `xrack/ui` 标准模块，可以离线编译 `.xr`。[独立 Xcode 示例](../bindings/mobile/verification/make_ios_consumer.py) · [公开 C ABI](../bindings/cpp/include/xrack/host.h) · [Apple 二进制包分发](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
+
+### App 资源目录
+
+将图片、字体、翻译和通过相对路径打开的本地媒体放在 UI 源码树下。打包会保留资源子目录，导入的 `.xr` 仍可用相对于声明文件的路径引用同一树内的资源。仅把要随 App 分发的文件放在 UI 树里。自动扫描会跳过 `.xr` 源码、隐藏文件和符号链接。编译期引用范围外的资源会报错。宿主在运行时提供的绝对路径或网络媒体地址继续由宿主管理。
+
+自定义构建可调用 `xrackc UI/main.xr --emit runtime-bundle --bundle-root UI -o build/xrack-ui`。随 App 分发输出中的 `ui.mlir`、`ui.json` 和 `XRackResources.bundle`，并保持三个产物相邻。
 
 独立 Xcode 示例的 `XRackConsumer` scheme 带有 XCUITest，验证语义激活、触摸回调、调整尺寸和重新挂载后宿主仍能读取同一组件的状态。
 
@@ -132,6 +135,16 @@ if case .record(let type, var fields) = try orders.row(at: 0) {
     try orders.replace(at: 0, with: .record(type: type, fields: fields))
 }
 ```
+
+### 界面语言
+
+Kotlin 与 Swift SDK 创建组件时会读取应用的系统语言偏好。系统语言改变时，仍挂载的 Android 视图可在配置变更事件中更新译文，UIKit 视图会在所属场景激活时重新读取语言偏好。应用也可以使用 Kotlin 的 `view.setLocale("fr-CA")` 或 Swift 的 `try component.setLocale("fr-CA")` 指定语言，传入 `null` 或 `nil` 恢复跟随系统。在 iOS 上将语言包列入 `CFBundleLocalizations`，Android 应用可通过 `android:localeConfig` 向系统设置声明支持的语言。[移动语言示例](../examples/mobile-localization/README.md) · [Android 应用语言](https://developer.android.com/guide/topics/resources/app-languages) · [iOS 语言选择](https://developer.apple.com/library/archive/qa/qa1828/_index.html)
+
+### 网络状态
+
+Android 用 `XRackNetworkMonitor(context)` 观察默认网络，其 `status` 是 `StateFlow<XRackNetworkStatus>`。在 UI 生命周期内收集状态，结束时取消收集协程并调用 `close()`。消费应用需声明 `android.permission.ACCESS_NETWORK_STATE`。
+
+Swift 用 `XRackNetworkMonitor()` 启动观察，在 `Task` 中通过 `for await status in monitor.updates` 接收更新。保留监视对象直到订阅结束，调用 `cancel()` 会停止观察并结束流。两端可以把状态写入同一组 `.xr` 属性。[网络状态示例](../examples/mobile-network/README.md)
 
 ## 页面状态恢复
 
@@ -244,7 +257,7 @@ Android 消费示例支持 `--ez xrack-back true`，iOS 的 `XRackConsumer` 使�
 
 iOS 的 Dynamic Type 和 Android 的系统字体大小同时影响文字测量和绘制。Android 以 16sp 正文为基准，将系统缩放换算成 XRack 的统一比例。iOS 支持增强对比度、粗体文本、开关标签、按钮形状和无颜色区分设置。Android 12 起支持系统粗体文本，Android 14 起读取系统对比度。系统关闭动画或启用减少动态效果时，声明式属性动画和 `StackView` 过渡直接到达最终状态。
 
-Android 的 `--ez xrack-appearance true` 和 iOS 的 `--appearance` 会打开同一个 `AppearanceConsumer`。可通过系统设置改变主题、字体大小和动画偏好。对照两行文字可以检查继承方向与显式从左到右的区别，点 **Change width** 可以观察动画。iOS 示例的 **Change host traits** 可以在应用内切换视图的主题、字体大小和方向。
+Android 的 `--ez xrack-appearance true` 和 iOS 的 `--appearance` 会打开同一个 `AppearanceConsumer`。 独立 Rust 应用也可以运行这个组件，使用原生设置验证同样的布局和动画行为。可通过系统设置改变主题、字体大小和动画偏好。对照两行文字可以检查继承方向与显式从左到右的区别，点 **Change width** 可以观察动画。iOS 示例的 **Change host traits** 可以在应用内切换视图的主题、字体大小和方向。[独立应用示例与 Android 回归命令](../examples/mobile-appearance/README.md)
 
 在 Android 13 及以上的测试模拟器上，可用 `bazel run //bazel:adb -- -s <模拟器编号> shell cmd locale set-app-locales dev.xrack.sdk.consumer --locales ar` 切到阿拉伯语，再省略 `--locales ar` 恢复跟随系统语言。[Android 应用语言设置](https://developer.android.com/guide/topics/resources/app-languages)
 
@@ -254,14 +267,20 @@ Android 的 `XRackSurfaceView` 和 iOS 的 `XRackView` 会把各触点交给 XRa
 
 SDK 消费示例的 `GestureConsumer` 提供手势画板、触点计数和点击探针。Android 安装 `android_sdk_consumer` APK 后，用 `bazel run //bazel:adb -- shell am start -n dev.xrack.sdk.consumer/.EmbeddedActivity --ez xrack-gestures true` 打开。iOS 的 `XRackConsumer` scheme 使用 `--gestures` 启动参数打开同一份 `.xr` 界面。
 
+## 系统触觉反馈
+
+应用可在 UI 回调中明确选择反馈。Kotlin 使用 `view.performHapticFeedback(XRackHapticFeedback.Selection)`，Swift 使用 `view.performHapticFeedback(.selection)`。还支持轻、中、重三种冲击，以及成功、警告和错误反馈。嵌入视图须附加到当前获得焦点的窗口。Android 使用 `View.performHapticFeedback`，由系统应用用户的触感设置。iOS 的返回值表示请求是否交给了 UIKit，实际反馈由系统和硬件决定。[Android 触觉反馈 API](https://developer.android.com/develop/ui/views/haptics/haptics-apis) · [UIKit 反馈生成器](https://developer.apple.com/documentation/uikit/uifeedbackgenerator)
+
+Android 消费示例用 `--ez xrack-haptics true`，iOS 用 `--haptics`，两者加载同一个 `HapticConsumer`。界面显示请求次数与宿主接收状态。独立 Rust 应用可用 `DesktopWindow::perform_haptic_feedback` 请求同样的反馈。[触觉反馈示例](../examples/mobile-feedback/README.md)
+
 ## 构建和发布
 
 在 macOS 上用 Bazel 构建两个 SDK，并编译一个导入 Android AAR 的消费 APK。
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //bindings/mobile:android_sdk //bindings/mobile/consumer:android_sdk_consumer
-android_aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile.aar)"
+  //bindings/mobile:android_sdk_universal //bindings/mobile/consumer:android_sdk_consumer
+android_aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile-universal.aar)"
 bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   //bindings/mobile:XRackMobileCore //crates/xrack-compiler:xrackc
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
@@ -272,6 +291,8 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk --
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
 ```
+
+平时调试可用 `--config=android` 构建 arm64 APK，用 `--config=android-x86_64` 构建 Intel 模拟器 APK。`//bindings/mobile:android_sdk` 生成对应的单 ABI AAR，适合本地增量开发。
 
 移动发布与 Cargo 和 VS Code 共用 `v<version>` tag。手动启动 **Release XRack Mobile SDKs** 会生成 Actions 产物。推送匹配工作区版本的主干 tag 时，Bazel 构建产物上传到同一个 GitHub Release。之后 Maven Central 发布 AAR、POM 和 Gradle 脚本，SwiftPM 分发仓库发布引用二进制与编译器的同版本 tag。发布后用新缓存运行两个独立的消费者验证。 [发布工作流](../.github/workflows/release-mobile-sdk.yml)
 

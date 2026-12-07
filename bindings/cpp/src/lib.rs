@@ -184,7 +184,43 @@ fn open_component(
     if !program.exported_components().any(|export| export == name) {
         return Err(format!("unknown exported XRack component {name}"));
     }
+    #[cfg(target_os = "ios")]
+    {
+        let locale = xrack_runtime::LocaleContext::default();
+        locale.set_system_locales(xrack_platform_winit::ios_preferred_locales());
+        xrack_mobile_state::open_with_locale(&program, name, saved, locale).map(Handle::new)
+    }
+    #[cfg(not(target_os = "ios"))]
     xrack_mobile_state::open(&program, name, saved).map(Handle::new)
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_component_set_ios_locale(
+    component: *const Handle<Instance>,
+    locale: Bytes,
+) -> i32 {
+    ffi(-1, || {
+        let context = unsafe { handle(component)? }.locale_context();
+        let locale = unsafe { text(locale)? };
+        if locale.is_empty() {
+            context.follow_system_locale();
+        } else {
+            context.set_locale(locale)?;
+        }
+        Ok(0)
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_component_refresh_ios_languages(component: *const Handle<Instance>) {
+    ffi((), || {
+        unsafe { handle(component)? }
+            .locale_context()
+            .set_system_locales(xrack_platform_winit::ios_preferred_locales());
+        Ok(())
+    });
 }
 
 #[unsafe(no_mangle)]

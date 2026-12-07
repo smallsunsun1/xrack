@@ -2036,6 +2036,7 @@ operations!(GeometryFunction {
     MeshMaterialVariants3D => "mesh-material-variants-3d",
     MeshAnimationClips3D => "mesh-animation-clips-3d",
     MeshAnimationDuration3D => "mesh-animation-duration-3d",
+    MeshAnimationNode3D => "mesh-animation-node-3d",
     MeshTextureSelectors3D => "mesh-textures-3d",
     MeshTexture3D => "mesh-texture-3d",
     PrepareInstanceTable3D => "prepare-instance-table-3d",
@@ -2174,7 +2175,7 @@ impl GeometryFunction {
             | Self::CanvasFrameHandle
             | Self::CanvasFrameTimestamp
             | Self::CanvasFrameCutoff => Type::Int,
-            Self::MeshNode3D | Self::SceneNode3D => Type::MeshNode3D,
+            Self::MeshNode3D | Self::SceneNode3D | Self::MeshAnimationNode3D => Type::MeshNode3D,
             Self::MeshMaterial3D
             | Self::MaterialWithMap3D
             | Self::MaterialWithoutMap3D
@@ -2293,6 +2294,7 @@ impl GeometryFunction {
                 | Self::MeshMaterialVariants3D
                 | Self::MeshAnimationClips3D
                 | Self::MeshAnimationDuration3D
+                | Self::MeshAnimationNode3D
                 | Self::MeshTextureSelectors3D
                 | Self::MeshTexture3D
         )
@@ -5531,6 +5533,7 @@ const fn geometry(
         GeometryFunction::MeshAnimationDuration3D => {
             ("Scene3D", "mesh-animation-duration", "float")
         }
+        GeometryFunction::MeshAnimationNode3D => ("Scene3D", "mesh-animation-node", "meshnode3d"),
         GeometryFunction::VolumeRgba8 => ("TextureData3D", "rgba8", "texturedata3d"),
         GeometryFunction::TextureRgba8 => ("TextureData2D", "rgba8", "texturedata2d"),
         GeometryFunction::TileCell => ("Tiles2D", "cell", "int"),
@@ -7088,6 +7091,16 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("clip: string", &Type::String),
         ],
         "Returns the duration of the selected animation in seconds. Missing assets and clips return zero.",
+    ),
+    geometry(
+        GeometryFunction::MeshAnimationNode3D,
+        &[
+            Parameter::new("asset: meshasset3d | string"),
+            Parameter::with_type("clip: string", &Type::String),
+            Parameter::with_type("time: float", &Type::Float),
+            Parameter::with_type("selector: string", &Type::String),
+        ],
+        "Samples the node and its ancestors in one glTF clip at the specified time in seconds. Origin and axes are in asset space. Finite times clamp to the clip, and missing selectors, clips, or invalid times return valid false.",
     ),
     geometry(
         GeometryFunction::MeshTextureSelectors3D,

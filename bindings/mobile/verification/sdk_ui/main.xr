@@ -1,4 +1,5 @@
 import { Canvas } from "xrack/ui/canvas.xr";
+import { Badge } from "components/badge.xr";
 
 export component Consumer inherits Window {
     width <- 340px;
@@ -11,6 +12,7 @@ export component Consumer inherits Window {
         canvas-width <- 124px; canvas-height <- 56px;
         canvas-background <- #326bb5;
     }
+    Badge { x <- 156px; y <- 16px; width <- 112px; height <- 56px; }
     Label { x <- 16px; y <- 82px; text <- "XRack SDK Canvas"; }
     increment := Button {
         x <- 16px; y <- 118px; width <- 136px; height <- 44px;

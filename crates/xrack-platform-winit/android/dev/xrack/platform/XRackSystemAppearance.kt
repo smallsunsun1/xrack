@@ -9,10 +9,28 @@ import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.LocaleList
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.View
+
+private fun applicationLocales(context: Context): LocaleList? =
+    if (Build.VERSION.SDK_INT >= 33) context.getSystemService(LocaleManager::class.java)?.applicationLocales
+    else null
+
+internal fun preferredLocaleTags(context: Context): String {
+    val configuration = context.resources.configuration.locales
+    return buildList {
+        fun collect(locales: LocaleList) {
+            for (index in 0 until locales.size()) {
+                locales[index]?.stripExtensions()?.toLanguageTag()?.let(::add)
+            }
+        }
+        applicationLocales(context)?.let(::collect)
+        collect(configuration)
+    }.distinct().joinToString(",")
+}
 
 internal data class XRackSystemAppearance(
     val dark: Boolean,
@@ -58,10 +76,8 @@ internal class XRackAppearanceObserver(private val view: View, onChange: () -> U
         val pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)
         val unscaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16f, metrics)
         // Native resources can resolve to a fallback translation while XRack uses the selected app language.
-        val selectedLocale = if (Build.VERSION.SDK_INT >= 33)
-            view.context.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)
-        else null
-        val direction = selectedLocale?.let { TextUtils.getLayoutDirectionFromLocale(it) } ?: config.layoutDirection
+        val direction = applicationLocales(view.context)?.get(0)
+            ?.let { TextUtils.getLayoutDirectionFromLocale(it) } ?: config.layoutDirection
         return XRackSystemAppearance(
             dark = config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
             rightToLeft = direction == View.LAYOUT_DIRECTION_RTL,

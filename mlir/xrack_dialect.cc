@@ -5634,6 +5634,7 @@ LogicalResult GeometryFunctionOp::verify() {
              operation == "mesh-material-slots-3d" || operation == "mesh-material-variants-3d" ||
              operation == "mesh-material-3d" ||
              operation == "mesh-animation-clips-3d" || operation == "mesh-animation-duration-3d" ||
+             operation == "mesh-animation-node-3d" ||
              operation == "mesh-textures-3d" || operation == "mesh-texture-3d") {
     auto args = getInputs().getTypes();
     if (args.empty() || !isa<MeshAsset3DType, StringType>(args.front()))
@@ -5653,6 +5654,10 @@ LogicalResult GeometryFunctionOp::verify() {
     } else if (operation == "mesh-animation-duration-3d") {
       inputs.push_back(StringType::get(getContext()));
       output = number;
+    } else if (operation == "mesh-animation-node-3d") {
+      auto string = StringType::get(getContext());
+      inputs.append({string, number, string});
+      output = MeshNode3DType::get(getContext());
     } else if (operation == "mesh-texture-3d") {
       inputs.push_back(StringType::get(getContext()));
       output = TextureData2DType::get(getContext());

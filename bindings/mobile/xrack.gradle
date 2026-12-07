@@ -61,9 +61,14 @@ abstract class DownloadXrackCompiler extends DefaultTask {
         if (contents.matching { include compilerPath }.files.size() != 1) {
             throw new GradleException("Expected ${compilerPath} in ${archive.name}")
         }
+        def output = installation.file("bin/${executable}").get().asFile
+        if (output.isFile() && !output.canWrite() && !output.setWritable(true)) {
+            throw new GradleException("Could not update ${output}")
+        }
         fileSystemOperations.sync {
             from(contents) {
                 include compilerPath, "${stem}/share/xrack/ui/**/*.xr"
+                filePermissions { unix('644') }
                 eachFile { entry ->
                     def relative = entry.path.substring(stem.length() + 1)
                     entry.path = relative == executable ? "bin/${executable}" : relative
@@ -72,7 +77,6 @@ abstract class DownloadXrackCompiler extends DefaultTask {
             }
             into installation.get().asFile
         }
-        def output = installation.file("bin/${executable}").get().asFile
         if (!host.endsWith('windows-msvc') && !output.setExecutable(true)) {
             throw new GradleException("Could not make ${output} executable")
         }
@@ -97,6 +101,7 @@ abstract class CompileXrackUI extends DefaultTask {
     @Input abstract Property<String> getEntry()
     @OutputDirectory abstract DirectoryProperty getAssets()
     @Inject abstract ExecOperations getExecOperations()
+    @Inject abstract FileSystemOperations getFileSystemOperations()
 
     @TaskAction void compile() {
         def source = sourceDirectory.get().asFile
@@ -104,11 +109,16 @@ abstract class CompileXrackUI extends DefaultTask {
         if (!input.toPath().startsWith(source.canonicalFile.toPath()) || !input.name.endsWith('.xr')) {
             throw new GradleException('xrackEntry must name an .xr file in xrackSourceDirectory')
         }
-        def output = new File(assets.get().asFile, 'xrack')
-        output.mkdirs()
+        def output = new File(temporaryDir, 'compiled-ui')
         execOperations.exec {
             executable compilerHome.file("bin/${compilerName.get()}").get().asFile
-            args input, '--emit', 'mlir', '-o', new File(output, 'ui.mlir')
+            args input, '--emit', 'runtime-bundle', '--bundle-root', source, '-o', output
+        }
+        fileSystemOperations.sync {
+            from(output) {
+                exclude '.xrack-runtime-bundle'
+            }
+            into new File(assets.get().asFile, 'xrack')
         }
     }
 }

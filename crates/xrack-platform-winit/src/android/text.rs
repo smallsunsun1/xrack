@@ -1,4 +1,4 @@
-use crate::{UserEvent, desktop::WindowEvents, text_indices::byte_offset};
+use crate::{EmbeddedAppearance, UserEvent, desktop::WindowEvents, text_indices::byte_offset};
 use android_activity::AndroidApp;
 use jni::{
     EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str,
@@ -16,7 +16,9 @@ use std::{
 };
 use xrack_layout::Target;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{InputType, Node, ReturnKey, is_multiline_text_input};
+use xrack_runtime::{
+    ColorScheme, InputType, LayoutDirection, Node, ReturnKey, is_multiline_text_input,
+};
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
 static EDITORS: LazyLock<Mutex<HashMap<i64, WindowEvents>>> =
@@ -109,9 +111,17 @@ impl TextInput {
                     system_back as *mut std::ffi::c_void,
                 )
             };
+            // SAFETY: system_appearance matches XRackActivity's instance JNI descriptor.
+            let appearance = unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("systemAppearance"),
+                    jni_str!("(JFZZZZZ)V"),
+                    system_appearance as *mut std::ffi::c_void,
+                )
+            };
             // SAFETY: XRackActivity declares these native methods with the descriptors above.
             unsafe {
-                env.register_native_methods(&class, &[method, geometry, back])?;
+                env.register_native_methods(&class, &[method, geometry, back, appearance])?;
             }
             Ok(())
         })
@@ -308,6 +318,45 @@ extern "system" fn window_insets<'local>(
             insets: WindowInsets {
                 ime_top: u32::try_from(ime_top).ok(),
                 bars: (left >= 0).then_some([left as u32, top as u32, right as u32, bottom as u32]),
+            },
+        });
+    }
+}
+
+extern "system" fn system_appearance<'local>(
+    _env: EnvUnowned<'local>,
+    _activity: JObject<'local>,
+    token: i64,
+    text_scale: f32,
+    dark: bool,
+    right_to_left: bool,
+    increased_contrast: bool,
+    bold_text: bool,
+    reduce_motion: bool,
+) {
+    let events = EDITORS
+        .lock()
+        .ok()
+        .and_then(|editors| editors.get(&token).cloned());
+    if let Some(events) = events {
+        events.post(UserEvent::AndroidAppearance {
+            token,
+            appearance: EmbeddedAppearance {
+                color_scheme: if dark {
+                    ColorScheme::Dark
+                } else {
+                    ColorScheme::Light
+                },
+                layout_direction: if right_to_left {
+                    LayoutDirection::RightToLeft
+                } else {
+                    LayoutDirection::LeftToRight
+                },
+                text_scale,
+                increased_contrast,
+                bold_text,
+                reduce_motion,
+                ..EmbeddedAppearance::default()
             },
         });
     }

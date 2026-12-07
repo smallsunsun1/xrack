@@ -1,6 +1,7 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library")
+load(":android_sdk.bzl", "android_universal_aar")
 
 rust_library(
     name = "saved_state",
@@ -53,6 +54,18 @@ py_binary(
     tags = ["manual"],
 )
 
+py_test(
+    name = "package_sdk_test",
+    size = "small",
+    srcs = [
+        "package_sdk.py",
+        "package_sdk_test.py",
+    ],
+    imports = ["."],
+    main = "package_sdk_test.py",
+    python_version = "3.11",
+)
+
 genrule(
     name = "android_sdk",
     srcs = [
@@ -67,6 +80,16 @@ genrule(
     target_compatible_with = ["@platforms//os:android"],
     tools = [":package_sdk"],
     visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+android_universal_aar(
+    name = "android_sdk_universal",
+    out = "xrack-mobile-universal.aar",
+    host = "//crates/xrack-platform-winit/android:activity.aar",
+    packager = ":package_sdk",
+    runtime = ":xrack_mobile_runtime",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
 )
 
 apple_static_xcframework(

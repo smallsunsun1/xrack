@@ -1,5 +1,5 @@
 import { TouchActionButton2D, VirtualJoystick2D } from "../../crates/xrack/ui/game2d.xr";
-import { GameInput, GameInputFrame, GameInputMixer, GameInputSource, GamepadButtons, GameReplay, GameReplayMode } from "../../crates/xrack/ui/replay.xr";
+import { GameInput, GameInputFrame, GameInputSource, GamepadButtonBinding, GamepadButtons, GamepadInputMapper, GameReplay, GameReplayMode } from "../../crates/xrack/ui/replay.xr";
 
 struct RelayKey { action: string, key: string }
 
@@ -18,14 +18,29 @@ export component InputRelay inherits Window {
     out property <int> recorded-ticks <- tape.total-ticks;
     out property <bool> replay-ended <- tape.mode == GameReplayMode::Finished;
     out property <float> trigger: 0;
+    in-out property <int> pulse-button: GamepadButtons.south;
+    out property <bool> pulse-on-east <- root.pulse-button == GamepadButtons.east;
+    out property <bool> rebinding-pulse <- mixer.rebind-action != 0;
 
     private property <vector3d> zero: Vector3D.new(0, 0, 0);
     private property <int> key-presses: 0;
     private property <int> key-releases: 0;
     private property <int> touch-presses: 0;
     private property <int> touch-releases: 0;
+    private property <GamepadButtonBinding> no-binding;
+    private property <GamepadButtonBinding> first-binding <- Model.at(mixer.button-bindings, 0, root.no-binding);
+    private property <bool> single-pulse-binding <- Model.count(mixer.button-bindings) == 1 && root.first-binding.action == 1;
 
-    mixer := GameInputMixer {}
+    mixer := GamepadInputMapper {
+        default-bindings <- [GamepadButtonBinding {
+            button: root.pulse-button,
+            action: 1,
+        }];
+        button-rebound(device, button, action) => {
+            root.pulse-button = button;
+            root.store-input-profile(root.save-input-profile());
+        }
+    }
     tape := GameReplay {}
 
     callback reset-scene() => {
@@ -48,28 +63,42 @@ export component InputRelay inherits Window {
     }
 
     gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
-        let source = Strings.format("gamepad {}", device);
         root.trigger = right-trigger;
-        if connected {
-            let left = GameInput.has(buttons, GamepadButtons.left) ? 1 : 0;
-            let right = GameInput.has(buttons, GamepadButtons.right) ? 1 : 0;
-            let up = GameInput.has(buttons, GamepadButtons.up) ? 1 : 0;
-            let down = GameInput.has(buttons, GamepadButtons.down) ? 1 : 0;
-            let use-stick = Math.hypot(left-stick.x, left-stick.y) > 0.18;
-            mixer.submit(GameInputSource { id: source, dead-zone: 0.18, input: GameInputFrame {
-                movement: Vector3D.new(use-stick ? left-stick.x : right - left, 0, use-stick ? left-stick.y : down - up),
-                look: right-stick,
-                held: GameInput.has(buttons, GamepadButtons.south) ? 1 : 0,
-                pressed: 0, released: 0,
-            } });
-        } else {
-            mixer.disconnect(source);
+        mixer.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+    }
+
+    callback toggle-pulse-rebind() => {
+        if root.rebinding-pulse { mixer.cancel-rebind(); }
+        else {
+            mixer.disconnect("pad");
+            root.simulated-right = false;
+            mixer.begin-rebind(1);
         }
     }
 
+    callback store-input-profile(tokens: [string]) -> bool;
+    store-input-profile(tokens) => { false }
+    callback save-input-profile() -> [string] => { mixer.save-profile() }
+    callback load-input-profile(tokens: [string]) -> bool => {
+        let loaded = mixer.load-profile(tokens);
+        if loaded {
+            root.pulse-button = root.single-pulse-binding ? root.first-binding.button : 0;
+        }
+        loaded
+    }
+
     callback simulated-pad(tap: bool) => {
-        root.submit-pad(GameInputFrame { movement: Vector3D.new(root.simulated-right ? 0.82 : 0, 0, 0), look: root.zero,
-            held: 0, pressed: tap ? 1 : 0, released: tap ? 1 : 0 });
+        if root.rebinding-pulse {
+            if tap {
+                let simulator = 2147483647;
+                mixer.submit-gamepad(simulator, true, root.zero, root.zero, 0);
+                mixer.submit-gamepad(simulator, true, root.zero, root.zero, GamepadButtons.east);
+                mixer.submit-gamepad(simulator, false, root.zero, root.zero, 0);
+            }
+        } else {
+            root.submit-pad(GameInputFrame { movement: Vector3D.new(root.simulated-right ? 0.82 : 0, 0, 0), look: root.zero,
+                held: 0, pressed: tap ? 1 : 0, released: tap ? 1 : 0 });
+        }
     }
 
     callback sample-controls() => {
@@ -139,8 +168,11 @@ export component InputRelay inherits Window {
             }
             source-text := Text {
                 x: 16px; y: 147px; width: 524px; height: 23px;
-                text <- tape.mode == GameReplayMode::Playback ? "Playing recorded input"
-                    : root.source == "" ? "Use arrows, touch, or a gamepad. South button pulses."
+                text <- root.rebinding-pulse ? (mixer.conflicting-button != 0
+                        ? GamepadButtons.label(mixer.conflicting-button) + " is in use. Press another button."
+                        : "Press a gamepad button to bind Pulse.")
+                    : tape.mode == GameReplayMode::Playback ? "Playing recorded input"
+                    : root.source == "" ? "Use arrows, touch, or a gamepad."
                     : "Movement source: " + root.source;
                 color: #a8c9de;
             }
@@ -151,18 +183,29 @@ export component InputRelay inherits Window {
         pad-button := Button {
             x: 222px; y: 257px; width: 162px; height: 34px;
             text <- root.simulated-right ? "Center sim pad" : "Sim pad right";
+            enabled <- !root.rebinding-pulse;
             clicked => { root.simulated-right = !root.simulated-right; root.simulated-pad(false); }
         }
-        tap-button := Button { x: 398px; y: 257px; width: 175px; height: 34px; text: "Tap sim pad pulse"; clicked => { root.simulated-pad(true); } }
+        tap-button := Button {
+            x: 398px; y: 257px; width: 175px; height: 34px;
+            text <- root.rebinding-pulse ? "Sim East press" : "Tap sim pad pulse";
+            clicked => { root.simulated-pad(true); }
+        }
         record-button := Button { x: 222px; y: 302px; width: 162px; height: 34px; text: "Record input"; clicked => { root.begin-recording(); } }
         replay-button := Button {
             x: 398px; y: 302px; width: 175px; height: 34px; text: "Replay input";
             enabled <- tape.can-play; clicked => { root.play-recording(); }
         }
         status := Text {
-            x: 222px; y: 350px; width: 351px; height: 28px;
+            x: 222px; y: 350px; width: 162px; height: 28px;
             text <- root.replay-ended ? "Replay finished" : Strings.format("Recorded steps   {}", root.recorded-ticks);
             color: #b8d5e8;
+        }
+        remap-button := Button {
+            x: 398px; y: 348px; width: 175px; height: 34px;
+            text <- root.rebinding-pulse ? "Cancel binding"
+                : root.single-pulse-binding ? "Pulse: " + GamepadButtons.label(root.first-binding.button) : "Pulse: Custom mapping";
+            clicked => { root.toggle-pulse-rebind(); }
         }
     }
 }

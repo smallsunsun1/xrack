@@ -1,5 +1,6 @@
 use checkpoint_courier_ui::CheckpointCourier;
 use checkpoint_probe_3d_ui::CheckpointProbe3D;
+use game_health_probe_ui::GameHealthProbe;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Length, Point2D, Point3D, Value};
 
@@ -43,6 +44,8 @@ fn step(aot: &mut CheckpointCourier, interpreter: &Instance) -> TestResult {
                 Value::String(aot.get_checkpoint_id().into()),
             ),
             ("respawns", aot.get_respawns().into()),
+            ("hull", aot.get_hull().into()),
+            ("shield", aot.get_shield().into()),
         ],
     )
 }
@@ -89,6 +92,7 @@ fn hazard_restores_the_key_and_rolls_back_the_unsaved_charge_and_gate() -> TestR
     );
     assert!(aot.get_has_key());
     assert!(!aot.get_charged() && !aot.get_gate_open());
+    assert_eq!((aot.get_hull(), aot.get_shield()), (3, 1));
 
     drive_until(&mut aot, &instance, [1, 0], |courier| {
         courier.get_position().x.0 >= 300.0
@@ -107,6 +111,152 @@ fn hazard_restores_the_key_and_rolls_back_the_unsaved_charge_and_gate() -> TestR
         courier.get_delivered()
     })?;
     assert_eq!(aot.get_respawns(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_2d_shock_tile_spends_the_shield_and_respawn_restores_it() -> TestResult {
+    let mut aot = CheckpointCourier::new();
+    let instance = interpreted(
+        include_str!("checkpoint-courier.xr"),
+        "examples/beacon-relay/checkpoint-courier.xr",
+        "CheckpointCourier",
+    )?;
+    drive_until(&mut aot, &instance, [1, 0], |courier| {
+        courier.get_position().x.0 >= 300.0
+    })?;
+    drive_until(&mut aot, &instance, [0, 1], |courier| {
+        courier.get_cell() == 43
+    })?;
+    assert_eq!(
+        (aot.get_hull(), aot.get_shield(), aot.get_respawns()),
+        (3, 0, 0)
+    );
+    aot.invoke_steer(0, 0);
+    instance.invoke("steer", &[0_i64.into(), 0_i64.into()])?;
+    for _ in 0..20 {
+        step(&mut aot, &instance)?;
+    }
+    assert_eq!((aot.get_hull(), aot.get_shield()), (3, 0));
+    aot.invoke_respawn();
+    instance.invoke("respawn", &[])?;
+    step(&mut aot, &instance)?;
+    assert_eq!(
+        (aot.get_hull(), aot.get_shield(), aot.get_respawns()),
+        (3, 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn health_applies_damage_once_per_hit_and_restores_only_living_targets() -> TestResult {
+    let mut aot = GameHealthProbe::new();
+    let instance = interpreted(
+        include_str!("game-health-probe.xr"),
+        "examples/beacon-relay/game-health-probe.xr",
+        "GameHealthProbe",
+    )?;
+    let check_health = |native: &GameHealthProbe, hull, shield, protection, events| -> TestResult {
+        assert_eq!(
+            (
+                native.get_health(),
+                native.get_shield(),
+                native.get_protection_left(),
+                native.get_events()
+            ),
+            (hull, shield, protection, events),
+        );
+        check(
+            &instance,
+            [
+                ("health", native.get_health().into()),
+                ("shield", native.get_shield().into()),
+                ("protection-left", native.get_protection_left().into()),
+                ("alive", native.get_alive().into()),
+                ("events", native.get_events().into()),
+                ("last-health-lost", native.get_last_health_lost().into()),
+                ("last-shield-lost", native.get_last_shield_lost().into()),
+                (
+                    "last-source",
+                    Value::String(native.get_last_source().into()),
+                ),
+                (
+                    "committed-before-event",
+                    native.get_committed_before_event().into(),
+                ),
+            ],
+        )
+    };
+    let hit = |native: &mut GameHealthProbe,
+               amount: i64,
+               bypass: bool,
+               source: &str,
+               result: &str|
+     -> TestResult {
+        assert_eq!(native.invoke_damage(amount, bypass, source.into()), result);
+        assert_eq!(
+            instance.invoke(
+                "damage",
+                &[amount.into(), bypass.into(), Value::String(source.into())]
+            )?,
+            Some(Value::String(result.into()))
+        );
+        Ok(())
+    };
+    let advance = |native: &mut GameHealthProbe, seconds: f64| -> TestResult {
+        native.invoke_advance(seconds);
+        instance.invoke("advance", &[seconds.into()])?;
+        Ok(())
+    };
+    let restore =
+        |native: &mut GameHealthProbe, hull: i64, shield: i64, applied: bool| -> TestResult {
+            assert_eq!(native.invoke_restore(hull, shield), applied);
+            assert_eq!(
+                instance.invoke("restore", &[hull.into(), shield.into()])?,
+                Some(Value::Bool(applied))
+            );
+            Ok(())
+        };
+
+    check_health(&aot, 6, 3, 0.0, 0)?;
+    hit(&mut aot, -1, false, "invalid", "invalid")?;
+    hit(&mut aot, 4, false, "blast", "hit")?;
+    assert!(aot.get_committed_before_event());
+    assert_eq!(aot.get_last_source(), "blast");
+    assert_eq!(
+        (aot.get_last_health_lost(), aot.get_last_shield_lost()),
+        (1, 3)
+    );
+    hit(&mut aot, 20, true, "too soon", "blocked")?;
+    advance(&mut aot, f64::INFINITY)?;
+    check_health(&aot, 5, 0, 0.25, 1)?;
+
+    restore(&mut aot, 0, 2, true)?;
+    restore(&mut aot, -1, 1, false)?;
+    advance(&mut aot, 0.125)?;
+    check_health(&aot, 5, 2, 0.125, 1)?;
+    advance(&mut aot, 0.125)?;
+    hit(&mut aot, 2, true, "needle", "hit")?;
+    check_health(&aot, 3, 2, 0.25, 2)?;
+    restore(&mut aot, i64::MAX, 0, true)?;
+    advance(&mut aot, 1.0)?;
+    hit(&mut aot, i64::MAX, false, "overkill", "defeated")?;
+    assert_eq!(
+        (aot.get_last_health_lost(), aot.get_last_shield_lost()),
+        (6, 2)
+    );
+    hit(&mut aot, 1, false, "repeat", "dead")?;
+    restore(&mut aot, 100, 100, false)?;
+    check_health(&aot, 0, 0, 0.0, 3)?;
+
+    aot.set_starting_health(11);
+    instance.set("starting-health", 11_i64.into())?;
+    aot.set_starting_shield(-3);
+    instance.set("starting-shield", (-3_i64).into())?;
+    check_health(&aot, 0, 0, 0.0, 3)?;
+    aot.invoke_respawn();
+    instance.invoke("respawn", &[])?;
+    check_health(&aot, 11, 0, 0.0, 3)?;
     Ok(())
 }
 

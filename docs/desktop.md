@@ -102,6 +102,12 @@ Android 把拍摄交给系统相机应用，并按本次拍摄授予临时输出
 
 Android 和 iOS 的 Rust 宿主可以用 `Desktop::application_state()` 查询应用状态，并在启动闭包中用 `on_application_state_changed` 接收后续变化。`Active` 表示应用正在前台接收输入，`Inactive` 包括仍可见但暂时失去输入的状态，`Background` 表示已离开前台。应用可以按这些状态暂停动画轮询、恢复刷新或保存草稿。回调在 UI 线程执行，进入后台后可运行的时间由操作系统决定。
 
+### 移动端网络状态
+
+`desktop.watch_network()?` 订阅当前应用的默认网络路径。用 `current()` 读取最新状态，或在 `spawn_local` 任务中循环等待 `next().await`。初始状态可能为 `Unknown`，后续由系统报告 `Available` 或 `Unavailable`。短时间内多个更新会合并为最新状态。释放 `NetworkWatch` 会停止原生观察。
+
+`metered` 表示 Android 的计费属性或 iOS 的昂贵路径提示，`constrained` 在 iOS 表示低数据模式。缺少有效值时返回 `None`。Android 应用在 Manifest 声明 `android.permission.ACCESS_NETWORK_STATE`。业务服务的连通性仍以实际请求结果为准。[网络状态示例](../examples/mobile-network/README.md) · [Android 默认网络](https://developer.android.com/develop/connectivity/network-ops/reading-network-state) · [Apple Network.framework](https://developer.apple.com/documentation/network/nwpathmonitor)
+
 ### 移动端屏幕常亮
 
 导航、阅读和播放等需要持续显示的场景可以用 `window.keep_screen_awake()?` 申请屏幕常亮。在任务存续期间保存返回的 `ScreenAwakeGuard`。释放句柄或关闭窗口时会解除对应请求。应用失去前台活跃状态时恢复原有息屏行为，返回前台后重新应用仍有效的请求。多个请求各自管理生命周期。[双平台笔记示例](../examples/mobile-notebook/README.md) · [Android 屏幕常亮](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on) · [iOS 空闲计时器](https://developer.apple.com/documentation/uikit/uiapplication/isidletimerdisabled)

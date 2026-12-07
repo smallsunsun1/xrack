@@ -29,16 +29,14 @@ struct XRackCompile: BuildToolPlugin {
                 }
             }
         }
-        return [ ("mlir", "ui.mlir"), ("interface", "ui.json") ].map { format, name in
-            let file = output.appending(path: name)
-            return .buildCommand(
-                displayName: "Compile XRack UI (\(format))",
-                executable: compiler,
-                arguments: [entry.path, "--emit", format, "-o", file.path],
-                inputFiles: inputs.sorted { $0.path < $1.path },
-                outputFiles: [file]
-            )
-        }
+        let bundle = output.appending(path: "CompiledXRack", directoryHint: .isDirectory)
+        return [.buildCommand(
+            displayName: "Compile XRack UI and resources",
+            executable: compiler,
+            arguments: [entry.path, "--emit", "runtime-bundle", "--bundle-root", source.path, "-o", bundle.path],
+            inputFiles: inputs.sorted { $0.path < $1.path },
+            outputFiles: ["ui.mlir", "ui.json", "XRackResources.bundle"].map { bundle.appending(path: $0) }
+        )]
     }
 }
 

@@ -1,0 +1,43 @@
+import { DamageMode, DamageOutcome, GameHealth } from "../../crates/xrack/ui/health.xr";
+
+export component GameHealthProbe inherits Window {
+    in property <int> starting-health: 6;
+    in property <int> starting-shield: 3;
+    in property <float> protection: 0.25;
+
+    out property <int> health <- vitals.state.health;
+    out property <int> shield <- vitals.state.shield;
+    out property <float> protection-left <- vitals.state.protection;
+    out property <bool> alive <- vitals.alive;
+    out property <int> events: 0;
+    out property <int> last-health-lost: 0;
+    out property <int> last-shield-lost: 0;
+    out property <string> last-source: "";
+    out property <bool> committed-before-event: false;
+
+    vitals := GameHealth {
+        spawn-health <- root.starting-health;
+        spawn-shield <- root.starting-shield;
+        hit-protection <- root.protection;
+        damaged(report) => {
+            root.events += 1;
+            root.last-health-lost = report.health-lost;
+            root.last-shield-lost = report.shield-lost;
+            root.last-source = report.source;
+            root.committed-before-event = vitals.state.health == report.remaining.health
+                && vitals.state.shield == report.remaining.shield
+                && vitals.state.protection == report.remaining.protection;
+        }
+    }
+
+    callback damage(amount: int, bypass: bool, source: string) -> string => {
+        let report = vitals.apply-damage(amount, bypass ? DamageMode::BypassShield : DamageMode::ShieldFirst, source);
+        match report.outcome {
+            Invalid => "invalid", Invulnerable => "blocked", AlreadyDefeated => "dead",
+            Hit => "hit", Defeated => "defeated",
+        }
+    }
+    callback advance(seconds: float) => { vitals.advance(seconds); }
+    callback restore(hull: int, shield: int) -> bool => { vitals.restore(hull, shield) }
+    callback respawn() => { vitals.respawn(); }
+}

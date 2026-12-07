@@ -837,7 +837,7 @@ marker-reached(marker) => {
 
 运行 `bazel run //examples/beacon-relay:play_parcel_yard`，或在 VS Code 打开示例进入预览。点击 **Roll** 推动橙色圆轮。场景用刚体的接触事件统计撞击，用货位触发区的进入事件确认箱子送达。货位通过碰撞层只检测蓝色箱子。 [示例](../examples/beacon-relay/parcel-yard.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
 
-#### 2D 物理射线与扫掠
+#### 2D 物理射线、扫掠与重叠
 
 `PhysicsWorld2D` 可以查询沿某个方向会碰到什么。射线适合做视线检测、激光和落地探测，圆形扫掠适合检测具有半径的物体沿直线移动时的首次接触。
 
@@ -846,6 +846,8 @@ marker-reached(marker) => {
 | `ray-cast(origin, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 返回距离起点最近的命中。 |
 | `ray-cast-all(origin, direction, distance, group-mask, ignore-body, include-sensors) -> [PhysicsHit2D]` | 返回每个刚体的首次命中，按距离从近到远排列。每次调用返回独立列表。 |
 | `sweep-circle(center, radius, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 沿给定方向移动圆形，返回首次接触。命中距离是圆心的移动距离，位置是被命中形状上的接触点。 |
+| `overlap-circle(center, radius, group-mask, ignore-body, include-sensors) -> [int]` | 返回当前与圆形相交的刚体句柄，按句柄排序。 |
+| `overlap-box(center, size, angle, group-mask, ignore-body, include-sensors) -> [int]` | 用带旋转的矩形查询当前重叠。 `size` 使用完整宽高，正角度顺时针。 |
 | `add-oriented-box(center, size, angle, mass, friction, restitution) -> int` | 创建有初始旋转的实心矩形。`size` 是旋转前的完整宽高，正角度顺时针。 |
 
 坐标、半径和距离使用像素长度。方向必须非零，查询会自动归一化。`group-mask` 的每一位对应一个碰撞层，`4294967295` 包含全部 32 层。`ignore-body: 0` 表示没有要忽略的刚体，`include-sensors` 决定是否返回触发区。`PhysicsHit2D` 提供 `body`、`distance`、`position`、`normal` 和 `sensor`。`body` 为 `0` 表示未命中，法线分量除以 `1px` 得到单位方向的数值。
@@ -3146,7 +3148,7 @@ SceneView3D {
 
 每个固定步计算重力下的位移，并沿该段扫掠球体。高速直线运动可命中薄碰撞体，有重力时建议用 60 Hz 或更高频率逼近弧线。命中时 `position` 是球心，`hit.position` 是接触面上的点。状态进入 `Impacted` 后调用一次 `impacted(hit: physicshit3d)`。达到寿命时先推进到最后位置，再进入 `Expired` 并调用一次 `expired(position: point3d)`。可以在事件里施加冲量、更新分数或启动下一次飞行。`reset()` 会清除结果并回到 `Ready`，飞行中再次调用 `launch` 会返回 `false`。
 
-运行 `bazel run //examples/relay-outpost:play_orb_courier`，或在 VS Code 打开示例。直线发射会撞上薄挡板，切换到弧线可以越过它并触发接收区。 [Orb Courier 示例](../examples/relay-outpost/orb-courier.xr)
+运行 `bazel run //examples/relay-outpost:play_orb_courier`，或在 VS Code 打开示例。直线发射会撞上薄挡板。切换到弧线后，第一发命中会消耗接收器的护盾，第二发命中完成充能。 [Orb Courier 示例](../examples/relay-outpost/orb-courier.xr)
 
 #### 正交视口与 SceneMinimap3D
 
@@ -4689,6 +4691,46 @@ simulation := GameClock {
 
 运行 `bazel run //examples/beacon-relay:play_pulse_rover`，或打开示例预览。用摇杆把小车开到绿色停靠点，另一指可按住 Boost。桌面也可用方向键和空格操作。 [Pulse Rover 示例](../examples/beacon-relay/pulse-rover.xr) · [组件源码](../crates/xrack/ui/game2d.xr)
 
+#### 游戏生命值与护盾 GameHealth
+
+从 `xrack/ui/health.xr` 导入 `GameHealth`、`DamageMode` 和 `DamageOutcome`。用 `spawn-health: int` 和 `spawn-shield: int` 设置初次生成和重生的满值，默认分别为 100 和 0。生命值上限最少为 1，护盾上限最少为 0。当前一条命的上限保持出生时采样的值。把 `state.health`、`state.max-health`、`state.shield` 和 `state.max-shield` 绑定到血条或角色材质，可用 `alive` 和 `invulnerable` 控制交互。
+
+| 接口 | 用法 |
+| --- | --- |
+| `apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport` | 正整数伤害。 `ShieldFirst` 先扣护盾，剩余伤害再扣生命。 `BypassShield` 直接扣生命。报告含结果、来源、实际扣除量和命中后的状态快照。 |
+| `damaged(report: DamageReport)` | 状态提交后发送一次。用 `report.outcome == DamageOutcome::Defeated` 触发掉落或检查点重生。无效、无敌期间或已被击败时的攻击只返回对应结果。 |
+| `advance(seconds: float)` | 在 `GameClock.step` 中推进受伤保护。 `hit-protection` 默认 0.25 秒，设为 0 可连续承受命中。暂停游戏时停止推进，剩余时间在 `state.protection` 中。 |
+| `restore(health: int, shield: int) -> bool` | 给活着的目标回复生命和护盾，最多回满。负数请求拒绝，有实际恢复时返回 `true`。 |
+| `respawn()` | 按当前出生配置补满生命、护盾并清除保护时间。位置由游戏决定，可以接到检查点的 `restored` 回调。 |
+
+2D **Checkpoint Courier** 的黄色地砖先耗护盾，红色地砖直接损伤车身并触发检查点重生。3D **Orb Courier** 把弹道命中接到了同一个组件，并用接收器的材质变化显示护盾耗尽。 [2D 示例](../examples/beacon-relay/checkpoint-courier.xr) · [3D 示例](../examples/relay-outpost/orb-courier.xr) · [组件源码](../crates/xrack/ui/health.xr)
+
+#### 游戏攻击窗口 GameAttack
+
+从 `xrack/ui/attack.xr` 导入 `GameAttack`、`AttackSpec` 和 `AttackTarget`。用 `begin(spec) -> int` 启动一次攻击。 `AttackSpec` 包含攻击者 ID、阵营、是否允许友伤、伤害量与模式，以及 `windup`、`active-time`、`recovery` 三段模拟时间，单位为秒。返回值为正数时是本次攻击的票据，返回 `0` 表示忙碌或参数无效。
+
+在 `GameClock.step` 中调用 `advance(seconds)`，再根据 `phase: AttackPhase` 决定是否查询碰撞。 `Active` 阶段从前摇结束时开始，在后摇开始时结束。一步跳过整个命中期就不会留下有效窗口，固定步长应小于命中期。暂停时停止推进即可。
+
+| 接口 | 用法 |
+| --- | --- |
+| `contact(ticket: int, target: AttackTarget) -> AttackContact` | 把碰撞体句柄映射成游戏对象的稳定 `id` 和 `team`，再提交候选。每次攻击对同一 ID 只确认一次。自身始终排除，同一非空阵营默认排除。旧票据、非命中期和空目标 ID 各自返回相应结果。 |
+| `hit(strike: AttackHit)` | 首次确认目标后触发，票据、攻击者、目标和伤害参数都在事件内。用它调用目标的 `GameHealth.apply-damage`。如果目标被无敌时间保护，本次攻击仍已消耗对该目标的命中机会。 |
+| `has-hit(id: string) -> bool` | 查询本次攻击是否已确认该目标。在 `hit` 中读取时已经更新。 |
+| `cancel(ticket: int) -> bool` | 取消当前攻击并回到空闲，旧票据随即失效。 |
+
+#### 用动画标记控制攻击窗口
+
+`begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int` 把攻击锁定到单次正向播放的动画。 `AttackAction` 声明攻击者、阵营、友伤规则和伤害量。 `AttackMarkerTrack` 指定片段 `clip`，以及互不相同的 `open-marker` 和 `close-marker`。票据生成后处于前摇，前摇和后摇的长度随片段及播放速率变化。
+
+| 接口 | 用法 |
+| --- | --- |
+| `animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult` | 从动画的 `marker-reached` 转发标记。 `AnimatedSprite2D` 传 `marker.frame`， `AnimationPlayer3D` 传 `marker.time`。只接受当前票据与片段的正序标记，返回 `Opened`、 `Closed` 或 `Ignored`。 |
+| `animation-finished(ticket: int, clip: string) -> bool` | 从 `finished` 结束当前攻击。即使片段少了关闭标记，播放完成后也会结束命中期。中途跳播、停止或替换片段时用 `cancel(ticket)` 结束旧攻击。 |
+
+在 `Opened` 到达时立即查询一次碰撞，之后可以在命中期逐步补查。这样，动画一次推进跨过打开和关闭标记时，打开标记仍有一次采样机会。播放器会先提交整步的视觉姿态，再按顺序交付标记；如果攻击范围依赖动画骨骼的姿态，可按标记位置单独采样。一次攻击中同一目标仍只接受一次命中。
+
+运行 `bazel run //examples/relay-outpost:play_sparring_yard`，或在 VS Code 打开 **Sparring Yard**。左侧用 `PhysicsWorld2D.overlap-box`，右侧用 `Physics3D.shape-overlap`。使用 **Step in** 可够到远处的练习机，**Query** 可切换查询和标记来源，**Speed** 可比较正常和双倍播放。蓝方队友保持满血。 [练习场示例](../examples/relay-outpost/sparring-yard.xr) · [组件源码](../crates/xrack/ui/attack.xr)
+
 #### 多关卡进度 GameCampaign
 
 从 `xrack/ui/campaign.xr` 导入 `GameCampaign` 和 `GameLevel`。`levels` 按通关顺序声明，每个条目有稳定且唯一的 `id` 及用于显示的 `title`。`start()` 开始新进度并进入第一关。把 `campaign.level.id` 绑定到 `Loader.source`，令候选名称与关卡 ID 对应。候选既可以包含 2D 控件，也可以包含 `SceneView3D`。
@@ -4794,15 +4836,45 @@ Depot Patrol 将调度、开关实体门和移箱操作编码为输入动作。�
 
 一个动作由任一来源按住时就保持 `held`。最后一个来源释放或 `disconnect(id)` 时才产生全局释放。把短按的 `pressed` 和 `released` 一起提交，两个边沿都会保留到下一次 `consume()`。应按输入更新顺序提交边沿。每个固定步调用一次 `consume()` 取出并清除边沿，保留轴和按住状态。返回值可以直接传给 `GameReplay.advance()`。
 
-运行 `bazel run //examples/beacon-relay:play_input_relay`，或在 VS Code 打开示例。方向键和触屏摇杆可以移动小车。macOS 原生窗口和获焦的 VS Code 预览面板都能接收已配对手柄的移动和脉冲。也可以用 **Sim pad right** 和 **Tap sim pad pulse** 模拟手柄输入。点 **Record input** 录下移动和脉冲，再点 **Replay input** 重放。 [Input Relay 示例](../examples/beacon-relay/input-relay.xr)
+运行 `bazel run //examples/beacon-relay:play_input_relay`，或在 VS Code 打开示例。方向键和触屏摇杆可以移动小车。macOS、Windows、Linux 原生窗口和获焦的 VS Code 预览面板可以接收各自平台支持的手柄输入。也可以用 **Sim pad right** 和 **Tap sim pad pulse** 模拟手柄输入。点 **Record input** 录下移动和脉冲，再点 **Replay input** 重放。 [Input Relay 示例](../examples/beacon-relay/input-relay.xr)
 
 #### 原生手柄事件
 
-在根 `Window` 或 `ApplicationWindow` 声明 `gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger)` 即可订阅。macOS 宿主使用系统已连接且支持 Extended Gamepad 的设备。当前焦点窗口收到初始快照和后续变化。断开、失焦和窗口被遮蔽时发送 `connected == false` 的中性快照。设备 ID 在当前窗口输入会话内保持稳定，重新取得焦点后应根据新收到的快照登记来源。
+在根 `Window` 或 `ApplicationWindow` 声明 `gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger)` 即可订阅。macOS 宿主使用系统已连接且支持 Extended Gamepad 的设备。Windows 宿主使用系统 XInput，最多跟踪四个控制器，在获焦的输入会话中采样已连接的设备。当前焦点窗口收到初始快照和后续变化。断开、失焦和窗口被遮蔽时发送 `connected == false` 的中性快照。设备 ID 在当前窗口输入会话内保持稳定，重新取得焦点后应根据新收到的快照登记来源。 [Microsoft XInput 文档](https://learn.microsoft.com/en-us/windows/win32/xinput/getting-started-with-xinput)
+
+Linux x64 和 arm64 宿主从当前用户可读的 `/dev/input/event*` 发现标准 evdev 手柄。数字方向键和 Hat 轴共用同一组方向标志，摇杆与扳机按设备报告的范围归一化。宿主沿内核的事件帧交付状态变化。输入队列发生溢出时，会读取设备的当前状态并重新同步。失焦后关闭该会话的设备句柄。 [Linux 手柄规范](https://docs.kernel.org/input/gamepad.html)
 
 `left-stick`、`right-stick` 是无单位的 `vector3d`，X 向右、Y 向下，范围为 −1 到 1，Z 为 0。模拟扳机范围是 0 到 1。`buttons` 是 `int` 位掩码，用 `GameInput.has(buttons, GamepadButtons.south)` 读取位置对应的按键。向混合器提交每次变化的快照，并用设备 ID 区分多个手柄。遇到断开快照时调用 `disconnect(id)`。死区和按键到游戏动作的映射由 `.xr` 游戏配置，录制文件保存映射后的 `GameInputFrame`。 [Apple Game Controller 设备说明](https://developer.apple.com/documentation/gamecontroller/discovering-game-controllers)
 
 3D 的 Gap Runner 同样使用这套事件。左摇杆或方向键控制移动，下方的面键请求缓冲跳跃。游戏在固定物理步消费短按，断开后移除该手柄的移动输入。 [Gap Runner 示例](../examples/relay-outpost/gap-runner.xr)
+
+#### 手柄动作映射与改键
+
+从 `xrack/ui/replay.xr` 导入 `GamepadInputMapper`、`GamepadButtonBinding`、`GamepadButtons` 与 `GamepadMovement`。在 `default-bindings` 中声明按钮到游戏动作的映射，每个 `action` 是一个正的单比特标志，例如 `1` 表示跳跃。多个按钮可以绑定同一动作，松开其中一个时，其余按钮仍可保持该动作。
+
+在 Window 回调中调用 `submit-gamepad(device, connected, left-stick, right-stick, buttons)`。左摇杆用于移动，右摇杆用于视角。移动可以选择 `Horizontal`、`XY`、`XZ` 或 `Disabled`。摇杆位于死区内时可以用方向键移动，通过 `dpad-movement` 控制。键盘和触屏可以继续向同一个组件调用 `submit(source)`，固定步调用 `consume()`。
+
+`configure-buttons(bindings)` 可以在运行中整体替换映射，并返回配置是否有效。无效配置会保留原映射。换键会释放手柄原有动作，已按住的物理键需要松开后再次按下。摇杆和其他输入来源继续生效。回放保存游戏动作标志，旧录像仍能按原动作播放。
+
+`begin-rebind(action)` 开始等待玩家按键，`cancel-rebind()` 取消。等待期间会将手柄在游戏内的动作和轴归零，键盘与触屏继续沿用各自的输入。已按住的按钮，以及新连接手柄首次报告为按住的按钮，需要松开再按。若按键已分配给其他动作，`conflicting-button` 会给出对应标志，并继续等待。成功时替换目标动作的旧绑定并调用 `button-rebound(device, button, action)`，让设置界面更新提示或保存配置。可以用 `GamepadButtons.label(button)` 显示按键名称。
+
+小车示例中点击 **Pulse** 后可按任意可用手柄键，或点击 **Sim East press** 演示。再次点击 **Cancel binding** 会取消。成功改键后，预览热重载会保留该按键。 [Input Relay 示例](../examples/beacon-relay/input-relay.xr)
+
+#### 保存手柄配置
+
+`active-profile` 可读取当前生效的 `GamepadProfile`。设置界面可用 `configure-profile(profile)` 一次应用按键映射、移动平面、摇杆死区和方向键开关。修改摇杆设置会按当前采样重新计算输入，仍按住的动作继续保持。
+
+`save-profile()` 返回带版本的 `[string]`，可以由宿主存盘，也可以作为 `GameSaveSection.tokens` 写进现有游戏存档。重新启动时调用 `load-profile(tokens)`。版本、字段或映射无效时，函数返回 `false`，当前配置继续生效。存档只包含配置，运行时的按住状态和回放游标在新会话中重新建立。
+
+运行 `bazel run //examples/beacon-relay:play_input_relay -- --profile-file .tools/input-profile.json`。点击 **Pulse** 改键后，示例会保存配置，再次以同一路径启动会恢复。 [小车宿主实现](../examples/beacon-relay/play_input_relay.rs)
+
+#### 本地多人手柄输入
+
+从 `xrack/ui/replay.xr` 导入 `GamepadPlayerRouter` 和 `GamepadSnapshot`。把窗口的手柄事件封装成快照并交给 `submit-gamepad(snapshot)`。路由器通过 `player-input(player, snapshot)` 把每份输入送给持有该手柄的玩家。每位玩家可以有自己的 `GamepadInputMapper`、动作映射和存档配置。
+
+默认有两个槽位。手柄先上报初始状态，之后新按下菜单键才能加入首个空位。加入时已按住的按钮会等到松开再生效。也可以用 `assign(device, player)` 指定空槽，用 `release(player)` 主动离开，或通过 `device-for(player)` 和 `player-for(device)` 查询归属。值为 `0` 表示暂无对应项。手柄断开或离开时，原槽位会收到一次中性断开快照，其余玩家保留原槽位。
+
+运行 `bazel run //examples/beacon-relay:play_duo_relay` 或在 VS Code 打开示例。两台小车分别移动到各自的中继台，玩家一用南侧面键、玩家二用东侧面键发出脉冲。两座中继台都充能后即完成连接。界面也能为两位玩家分别模拟手柄。 [Duo Relay 示例](../examples/beacon-relay/duo-relay.xr)
 
 #### 3D 物理时钟与渲染插值
 

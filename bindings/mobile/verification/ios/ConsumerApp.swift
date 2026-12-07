@@ -14,6 +14,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var window: UIWindow?
     private weak var restorationView: XRackView?
+    private var networkMonitor: XRackNetworkMonitor?
+    private var networkUpdates: Task<Void, Never>?
     private weak var restorationStatus: UILabel?
     private var awaitingRestoration = false
     private var workspace: String?
@@ -36,6 +38,10 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let workspace { session.userInfo = [Self.workspaceKey: workspace] }
         configure(window, saved: saved)
         window.makeKeyAndVisible()
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        stopNetwork()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
@@ -109,6 +115,25 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--network") {
+                try showNetwork(in: content, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--locales") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "LocalizedConsumer")
+                try component.on("use-english") { owner, _ in
+                    try owner.setLocale("en-US")
+                    return nil
+                }
+                try component.on("follow-system") { owner, _ in
+                    try owner.setLocale(nil)
+                    return nil
+                }
+                let view = XRackView(component: component)
+                view.heightAnchor.constraint(equalToConstant: 300).isActive = true
+                content.addArrangedSubview(view)
+                return
+            }
             if let workspace {
                 try showWorkspace(workspace, in: content, status: status, window: window,
                                   module: module, interface: interface, saved: Self.payload(saved))
@@ -119,29 +144,42 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let appearance = arguments.contains("--appearance")
+            let haptics = arguments.contains("--haptics")
             let keyboard = arguments.contains("--keyboard")
             let gestures = arguments.contains("--gestures")
             let geometry = arguments.contains("--geometry")
             let padded = arguments.contains("--geometry-safe-host")
             let textMenuOnly = arguments.contains("--edit-menu")
             let savedState = Self.payload(saved)
-            let hasRequestedDemo = appearance || keyboard || geometry || gestures || textMenuOnly || arguments.contains("--consumer")
+            let hasRequestedDemo = haptics || appearance || keyboard || geometry || gestures || textMenuOnly || arguments.contains("--consumer")
             if arguments.contains("--restore-state") || (savedState != nil && !hasRequestedDemo) {
                 try showRestoration(in: content, status: status, module: module, interface: interface, saved: savedState)
                 return
             }
-            let exportedName = switch (appearance, keyboard, geometry, gestures, textMenuOnly) {
-                case (true, _, _, _, _): "AppearanceConsumer"
-                case (_, true, _, _, _): "HardwareKeyboardConsumer"
-                case (_, _, true, _, _): "GeometryConsumer"
-                case (_, _, _, true, _): "GestureConsumer"
-                case (_, _, _, _, true): "TextMenuConsumer"
+            let exportedName = switch (haptics, appearance, keyboard, geometry, gestures, textMenuOnly) {
+                case (true, _, _, _, _, _): "HapticConsumer"
+                case (_, true, _, _, _, _): "AppearanceConsumer"
+                case (_, _, true, _, _, _): "HardwareKeyboardConsumer"
+                case (_, _, _, true, _, _): "GeometryConsumer"
+                case (_, _, _, _, true, _): "GestureConsumer"
+                case (_, _, _, _, _, true): "TextMenuConsumer"
                 default: "Consumer"
             }
             let component = try XRackComponent(module: module, interface: interface,
                 exportedName: exportedName)
             let view = XRackView(component: component)
             view.accessibilityIdentifier = "xrack-embedded-surface"
+            if haptics {
+                assert(!view.performHapticFeedback(.selection))
+                try component.on("feedback") { [weak view] owner, values in
+                    guard case let .int(code)? = values.first,
+                          let raw = UInt32(exactly: code),
+                          let feedback = XRackHapticFeedback(rawValue: raw) else { return nil }
+                    let result = view?.performHapticFeedback(feedback) == true ? "requested" : "unavailable"
+                    try owner.set("feedback-status", to: .string("Feedback \(result): \(code)"))
+                    return nil
+                }
+            }
             if geometry {
                 content.removeFromSuperview()
                 view.translatesAutoresizingMaskIntoConstraints = false
@@ -176,7 +214,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 content.addArrangedSubview(change)
                 return
             }
-            if keyboard || gestures || textMenuOnly { return }
+            if haptics || keyboard || gestures || textMenuOnly { return }
             let read = UIButton(type: .system)
             read.setTitle("Read XRack count", for: .normal)
             read.addAction(UIAction { _ in
@@ -323,6 +361,54 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             rotate.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 4),
             rotate.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -8),
         ])
+    }
+
+    private func showNetwork(in parent: UIStackView, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "NetworkConsumer")
+        let view = XRackView(component: component)
+        view.heightAnchor.constraint(equalToConstant: 300).isActive = true
+        let monitor = XRackNetworkMonitor()
+        networkMonitor = monitor
+        networkUpdates = Task { @MainActor [weak component] in
+            for await status in monitor.updates {
+                guard !Task.isCancelled, let component else { break }
+                do {
+                    let name = switch status.availability {
+                    case .available: "Available"
+                    case .unavailable: "Unavailable"
+                    case .unknown: "Unknown"
+                    }
+                    try component.set("network-status", to: .string(name))
+                    try component.set("metered", to: .string(Self.describe(status.metered)))
+                    try component.set("low-data", to: .string(Self.describe(status.constrained)))
+                    try component.setInt("samples", to: component.int("samples") + 1)
+                } catch {
+                    NSLog("XRack network display: %@", error.localizedDescription)
+                    break
+                }
+            }
+        }
+        try component.on("stop-monitoring") { [weak self] owner, _ in
+            self?.stopNetwork()
+            try owner.set("monitoring", to: .bool(false))
+            return nil
+        }
+        parent.addArrangedSubview(view)
+    }
+
+    private static func describe(_ value: Bool?) -> String {
+        switch value {
+        case true?: "Yes"
+        case false?: "No"
+        case nil: "Unknown"
+        }
+    }
+
+    private func stopNetwork() {
+        networkUpdates?.cancel()
+        networkUpdates = nil
+        networkMonitor?.cancel()
+        networkMonitor = nil
     }
 
     private static func payload(_ activity: NSUserActivity?) -> Data? {

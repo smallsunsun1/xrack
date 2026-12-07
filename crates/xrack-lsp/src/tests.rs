@@ -20584,6 +20584,10 @@ fn game2d_module_completes_exports_properties_and_controls() {
             "sweep-circle",
         ),
         (
+            r#"import { PhysicsWorld2D as World } from "game2d.xr"; component App inherits Window { physics := World {} property <[int]> hits <- physics.overlap-b|; }"#,
+            "overlap-box",
+        ),
+        (
             r#"import { PhysicsJoi| } from "game2d.xr"; component App inherits Window {}"#,
             "PhysicsJoint2D",
         ),
@@ -20746,6 +20750,192 @@ fn game2d_module_completes_exports_properties_and_controls() {
             "{source}: {items:?}"
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn attack_module_completes_hit_handlers_targets_and_contact_signature() {
+    let root = workspace_fixture("game-attack-completion");
+    for (name, source) in [
+        ("attack.xr", include_str!("../../xrack/ui/attack.xr")),
+        ("health.xr", include_str!("../../xrack/ui/health.xr")),
+    ] {
+        std::fs::write(root.join(name), source).unwrap();
+    }
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameAt| } from "attack.xr"; component App inherits Window {}"#,
+            "GameAttack",
+        ),
+        (
+            r#"import { GameAttack as Swing } from "attack.xr"; component App inherits Window { Swing { hi| } }"#,
+            "hit",
+        ),
+        (
+            r#"import { GameAttack as Swing } from "attack.xr"; component App inherits Window { Swing { hit(strike) => { debug(strike.target.te|); } } }"#,
+            "team",
+        ),
+        (
+            r#"import { AttackSpec } from "attack.xr"; component App inherits Window { property <AttackSpec> config: AttackSpec { active-t| }; }"#,
+            "active-time",
+        ),
+        (
+            r#"import { GameAttack as Swing } from "attack.xr"; component App inherits Window { swing := Swing {} Button { clicked => { swing.begin-mar| } } }"#,
+            "begin-marked",
+        ),
+        (
+            r#"import { AttackMarkerTrack } from "attack.xr"; component App inherits Window { property <AttackMarkerTrack> track: AttackMarkerTrack { close-mar| }; }"#,
+            "close-marker",
+        ),
+        (
+            r#"import { AttackMarkerResult as Result } from "attack.xr"; component App inherits Window { property <Result> marker: Result::Ope|; }"#,
+            "Opened",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { GameAttack as Swing } from "attack.xr"; component App inherits Window { swing := Swing {} Button { clicked => { swing.contact("#;
+    let signature = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "contact(ticket: int, target: AttackTarget) -> AttackContact"
+    );
+    for (method, expected) in [
+        (
+            "begin-marked",
+            "begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int",
+        ),
+        (
+            "animation-marker",
+            "animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult",
+        ),
+    ] {
+        let source = source.replace("swing.contact(", &format!("swing.{method}("));
+        let signature = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+        assert_eq!(signature["signatures"][0]["label"], expected);
+    }
+    let source = r#"import { AttackPhase as Phase } from "attack.xr";
+enum Move { Wait, Dash }
+component App inherits Window {
+    in property <Phase> phase: Phase::Active;
+    in property <Move> move: Move::Dash;
+    in property <Move> incomplete: Move::Unknown;
+}"#;
+    let tokens = completion::query(
+        "textDocument/semanticTokens/full",
+        &uri,
+        source,
+        None,
+        Some(&workspace),
+    );
+    let legend = completion::legend();
+    let positions = analysis::Source::new(source);
+    let mut previous = (0, 0);
+    let tokens = tokens["data"].as_array().unwrap();
+    let mut resolved = Vec::new();
+    for token in tokens.chunks_exact(5) {
+        let number = |i: usize| token[i].as_u64().unwrap() as usize;
+        let lines = number(0);
+        previous.0 += lines;
+        previous.1 = if lines == 0 {
+            previous.1 + number(1)
+        } else {
+            number(1)
+        };
+        let start = positions.offset_at(previous.0, previous.1).unwrap();
+        let end = positions
+            .offset_at(previous.0, previous.1 + number(2))
+            .unwrap();
+        resolved.push((
+            &source[start..end],
+            legend["tokenTypes"][number(3)].as_str().unwrap(),
+            number(4),
+        ));
+    }
+    for expected in [
+        ("Phase", "enum", 0),
+        ("Active", "enumMember", 0),
+        ("Dash", "enumMember", 1),
+        ("Dash", "enumMember", 0),
+    ] {
+        assert!(resolved.contains(&expected), "{expected:?}: {resolved:?}");
+    }
+    assert!(
+        resolved
+            .iter()
+            .all(|(name, kind, _)| *name != "Unknown" || *kind != "enumMember")
+    );
+    let variant = source.find("Phase::Active").unwrap() + "Phase::".len() + 2;
+    let module = workspace.uri(&root.join("attack.xr")).unwrap();
+    assert_eq!(
+        completion::query(
+            "textDocument/definition",
+            &uri,
+            source,
+            Some(positions.coordinates(variant)),
+            Some(&workspace),
+        ),
+        location_at(
+            &module,
+            &include_str!("../../xrack/ui/attack.xr").replace("Windup, Active", "Windup, |Active"),
+            "Active"
+        ),
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn health_module_completes_damage_handlers_enum_variants_and_snapshot_fields() {
+    let root = workspace_fixture("game-health-completion");
+    std::fs::write(
+        root.join("health.xr"),
+        include_str!("../../xrack/ui/health.xr"),
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameHea| } from "health.xr"; component App inherits Window {}"#,
+            "GameHealth",
+        ),
+        (
+            r#"import { GameHealth as Health } from "health.xr"; component App inherits Window { Health { damag| } }"#,
+            "damaged",
+        ),
+        (
+            r#"import { GameHealth as Health } from "health.xr"; component App inherits Window { hp := Health {} out property <int> left <- hp.state.shi|; }"#,
+            "shield",
+        ),
+        (
+            r#"import { DamageMode } from "health.xr"; component App inherits Window { property <DamageMode> mode: DamageMode::Byp|; }"#,
+            "BypassShield",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { GameHealth as Health } from "health.xr"; component App inherits Window { hp := Health {} Button { clicked => { hp.apply-damage("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21040,6 +21230,58 @@ fn replay_module_completes_typed_tapes_and_the_advance_signature() {
             "south",
         ),
         (
+            r#"import { GamepadInputMap| } from "replay.xr"; component App inherits Window {}"#,
+            "GamepadInputMapper",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad { move| } }"#,
+            "movement-mode",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.configure-but| } } }"#,
+            "configure-buttons",
+        ),
+        (
+            r#"import { GamepadProfi| } from "replay.xr"; component App inherits Window {}"#,
+            "GamepadProfile",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} property <float> dz <- pad.active-profile.dead-zo|; }"#,
+            "dead-zone",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.load-prof| } } }"#,
+            "load-profile",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.begin-reb| } } }"#,
+            "begin-rebind",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad { button-reb| } }"#,
+            "button-rebound",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} property <int> conflict <- pad.conflicting-bu|; }"#,
+            "conflicting-button",
+        ),
+        (
+            r#"import { GamepadPlayerRou| } from "replay.xr"; component App inherits Window {}"#,
+            "GamepadPlayerRouter",
+        ),
+        (
+            r#"import { GamepadPlayerRouter as Slots } from "replay.xr"; component App inherits Window { slots := Slots { player-inp| } }"#,
+            "player-input",
+        ),
+        (
+            r#"import { GamepadPlayerRouter as Slots } from "replay.xr"; component App inherits Window { slots := Slots {} property <int> p <- slots.device-fo|; }"#,
+            "device-for",
+        ),
+        (
+            r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.cons| } } }"#,
+            "consume",
+        ),
+        (
             r#"import { GameInputMix| } from "replay.xr"; component App inherits Window {}"#,
             "GameInputMixer",
         ),
@@ -21093,6 +21335,22 @@ fn replay_module_completes_typed_tapes_and_the_advance_signature() {
         signature.contains("GameInputFrame") && signature.contains("GameReplaySample"),
         "{help:?}"
     );
+    let source = r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.configure-buttons("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    let signature = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(signature.contains("[GamepadButtonBinding]"), "{help:?}");
+    let source = r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.configure-profile("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    let signature = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(signature.contains("profile: GamepadProfile"), "{help:?}");
+    let source = r#"import { GamepadInputMapper as Pad } from "replay.xr"; component App inherits Window { pad := Pad {} Button { clicked => { pad.begin-rebind("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    let signature = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(signature.contains("action: int"), "{help:?}");
+    let source = r#"import { GamepadPlayerRouter as Slots } from "replay.xr"; component App inherits Window { slots := Slots {} Button { clicked => { slots.submit-gamepad("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    let signature = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(signature.contains("snapshot: GamepadSnapshot"), "{help:?}");
     std::fs::remove_dir_all(root).unwrap();
 }
 

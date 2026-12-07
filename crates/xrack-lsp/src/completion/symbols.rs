@@ -1,6 +1,6 @@
 use super::{
     FIELD, FUNCTION, Index, Member, Role, VARIABLE, Workspace,
-    imports::{Module, Target, named_imports, normalize},
+    imports::{Module, Target, enum_members, named_imports, normalize},
 };
 use crate::{
     analysis::Source,
@@ -85,7 +85,8 @@ impl Symbol {
 
     fn refactor_site(&self, token: &Token<'_>) -> Option<&Site> {
         // `root` and `self` can navigate to a declaration but are keywords.
-        if matches!(token.text, "root" | "self") {
+        // Variant references in match patterns still need resolution before they can be renamed.
+        if matches!(token.text, "root" | "self") || matches!(self.kind, Kind::EnumMember) {
             return None;
         }
         self.alias_site.as_ref().or(self.site.as_ref())
@@ -575,6 +576,7 @@ struct Symbols<'a, 'w> {
     aliases: BTreeMap<String, Site>,
     modules: RefCell<BTreeMap<PathBuf, Module>>,
     known: BTreeMap<usize, Symbol>,
+    local_enums: BTreeMap<&'a str, Vec<&'a Token<'a>>>,
     elements: BTreeMap<(usize, &'a str), usize>,
 }
 
@@ -611,6 +613,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
             aliases: BTreeMap::new(),
             modules: RefCell::new(modules),
             known: BTreeMap::new(),
+            local_enums: BTreeMap::new(),
             elements,
         };
         if let Some(workspace) = workspace {
@@ -725,17 +728,24 @@ impl<'a, 'w> Symbols<'a, 'w> {
             match scope.role {
                 Role::Component { .. } | Role::Record { .. } => {
                     if let Some(token) = head.get(start + 1) {
-                        let mut symbol = Symbol::declared(
-                            if matches!(scope.role, Role::Component { .. }) {
-                                Kind::Class
-                            } else {
-                                Kind::Struct
-                            },
-                            token.range.clone(),
-                            None,
-                        );
+                        let kind = match head[start].text {
+                            "enum" => Kind::Enum,
+                            "struct" => Kind::Struct,
+                            _ => Kind::Class,
+                        };
+                        let mut symbol = Symbol::declared(kind, token.range.clone(), None);
                         symbol.modifiers |= DECLARATION;
                         self.known.insert(token.range.start, symbol);
+                        if matches!(kind, Kind::Enum) {
+                            let variants = enum_members(&self.code[scope.header.end + 1..]);
+                            for variant in &variants {
+                                let mut symbol =
+                                    Symbol::declared(Kind::EnumMember, variant.range.clone(), None);
+                                symbol.modifiers |= DECLARATION;
+                                self.known.insert(variant.range.start, symbol);
+                            }
+                            self.local_enums.insert(token.text, variants);
+                        }
                     }
                     if matches!(scope.role, Role::Component { .. })
                         && let Some(base) = head.get(start + 3)
@@ -864,7 +874,13 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 } if name == candidate => Kind::Class,
                 Role::Record {
                     name: candidate, ..
-                } if name == candidate => Kind::Struct,
+                } if name == candidate => {
+                    if self.local_enums.contains_key(candidate) {
+                        Kind::Enum
+                    } else {
+                        Kind::Struct
+                    }
+                }
                 _ => continue,
             };
             let head = &self.code[scope.header.clone()];
@@ -894,14 +910,44 @@ impl<'a, 'w> Symbols<'a, 'w> {
     fn external_type(&self, target: &Target) -> Option<Symbol> {
         let mut modules = self.modules.borrow_mut();
         let module = self.workspace?.module(&target.file, &mut modules);
-        let (kind, range) =
-            if let Some(component) = module.components.get(&target.name).filter(|c| c.exported) {
-                (Kind::Class, component.range.clone())
-            } else {
-                let record = module.records.get(&target.name).filter(|r| r.exported)?;
-                (Kind::Struct, record.range.clone())
-            };
+        let (kind, range) = if let Some(component) =
+            module.components.get(&target.name).filter(|c| c.exported)
+        {
+            (Kind::Class, component.range.clone())
+        } else if let Some(enumeration) = module.enums.get(&target.name).filter(|e| e.exported) {
+            (Kind::Enum, enumeration.range.clone())
+        } else {
+            let record = module.records.get(&target.name).filter(|r| r.exported)?;
+            (Kind::Struct, record.range.clone())
+        };
         Some(Symbol::declared(kind, range, Some(normalize(&target.file))))
+    }
+
+    fn enum_variant(&self, enumeration: &str, variant: &str) -> Option<Symbol> {
+        if let Some(variants) = self.local_enums.get(enumeration) {
+            let token = variants.iter().find(|token| token.text == variant)?;
+            return Some(Symbol::declared(
+                Kind::EnumMember,
+                token.range.clone(),
+                None,
+            ));
+        }
+        let target = self.imports.get(enumeration)?;
+        let mut modules = self.modules.borrow_mut();
+        let module = self.workspace?.module(&target.file, &mut modules);
+        let enumeration = module
+            .enums
+            .get(&target.name)
+            .filter(|item| item.exported)?;
+        let (_, range) = enumeration
+            .variants
+            .iter()
+            .find(|(name, _)| name == variant)?;
+        Some(Symbol::declared(
+            Kind::EnumMember,
+            range.clone(),
+            Some(normalize(&target.file)),
+        ))
     }
 
     fn owner(&self, scope: usize, name: &str) -> Option<usize> {
@@ -1176,6 +1222,13 @@ impl<'a, 'w> Symbols<'a, 'w> {
         }
         let scope = self.index.scope_at(token.range.start);
         let next = self.text(i + 1);
+        if i >= 2 && self.text(i - 1) == "::" {
+            return self.enum_variant(self.text(i - 2), word);
+        }
+        if next == "::" {
+            let symbol = self.type_name(word, Kind::Type);
+            return matches!(symbol.kind, Kind::Enum).then_some(symbol);
+        }
         if next == "." && self.code.get(i + 2).is_some() && self.builtin_namespace(i + 2).is_some()
         {
             return Some(Symbol::builtin(Kind::Type, None));

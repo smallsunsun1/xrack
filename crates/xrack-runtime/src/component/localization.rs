@@ -11,10 +11,16 @@ use std::{
 pub use fluent_bundle::FluentValue as TranslationValue;
 pub use unic_langid::LanguageIdentifier as LocaleId;
 
-/// The requested UI language shared by components on the UI thread.
-/// Until a language is selected, each catalog uses its declared default.
+/// The UI language preferences shared by components on the UI thread.
+/// When there are no preferences, each catalog uses its declared default.
 #[derive(Clone, Default)]
-pub struct LocaleContext(Rc<Property<Option<LocaleId>>>);
+pub struct LocaleContext(Rc<LocalePreferences>);
+
+#[derive(Default)]
+struct LocalePreferences {
+    explicit: Property<Option<Rc<[LocaleId]>>>,
+    system: Property<Rc<[LocaleId]>>,
+}
 
 impl LocaleContext {
     /// Select a language for standalone components, such as offscreen renders.
@@ -27,9 +33,29 @@ impl LocaleContext {
         Ok(())
     }
 
+    /// Clear the explicit override and use the most recent system preferences.
+    pub fn follow_system_locale(&self) {
+        self.0.explicit.set_if_changed(None);
+    }
+
     #[doc(hidden)]
     pub fn set_language(&self, locale: LocaleId) {
-        self.0.set_if_changed(Some(locale));
+        self.0.explicit.set_if_changed(Some(Rc::from([locale])));
+    }
+
+    /// Supply the ordered language tags reported by the app's host.
+    #[doc(hidden)]
+    pub fn set_system_locales(&self, tags: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+        let locales = tags
+            .into_iter()
+            .filter_map(|tag| tag.as_ref().parse::<LocaleId>().ok())
+            .collect::<Rc<[_]>>();
+        let mut changed = true;
+        self.0.system.set_if_changed_by(locales, |previous, next| {
+            changed = previous != next;
+            !changed
+        });
+        changed
     }
 }
 
@@ -45,21 +71,33 @@ impl LocaleBinding {
         self.context.set(context);
     }
 
-    fn language(&self) -> Option<LocaleId> {
-        self.context.get(LocaleContext::default).0.get(|| None)
+    #[doc(hidden)]
+    pub fn context(&self) -> LocaleContext {
+        self.context.get(LocaleContext::default)
+    }
+
+    fn languages(&self) -> Rc<[LocaleId]> {
+        let context = self.context();
+        context
+            .0
+            .explicit
+            .get(|| None)
+            .unwrap_or_else(|| context.0.system.get(Rc::default))
     }
 
     #[doc(hidden)]
     pub fn locale(&self, catalog: Option<&TranslationCatalog>) -> String {
-        let requested = self.language();
+        let requested = self.languages();
         match catalog {
             Some(catalog) => catalog
-                .languages(requested)
+                .languages(&requested)
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| &catalog.locales[catalog.default])
                 .to_string(),
-            None => requested.map_or_else(|| "und".to_owned(), |locale| locale.to_string()),
+            None => requested
+                .first()
+                .map_or_else(|| "und".to_owned(), ToString::to_string),
         }
     }
 
@@ -70,7 +108,7 @@ impl LocaleBinding {
     ) -> T {
         // Keep regional number conventions even when the translation catalog
         // resolves a requested language to a less specific tag.
-        let language = self.language().unwrap_or_else(|| {
+        let language = self.languages().first().cloned().unwrap_or_else(|| {
             catalog.map_or_else(LocaleId::default, |catalog| {
                 catalog.locales[catalog.default].clone()
             })
@@ -213,17 +251,10 @@ impl TranslationCatalog {
         Ok(bundle)
     }
 
-    fn languages(&self, requested: Option<LocaleId>) -> Vec<&LocaleId> {
+    fn languages(&self, requested: &[LocaleId]) -> Vec<&LocaleId> {
         let fallback = &self.locales[self.default];
-        let mut locales = match requested {
-            Some(language) => negotiate_languages(
-                &[language],
-                &self.locales,
-                None,
-                NegotiationStrategy::Lookup,
-            ),
-            None => Vec::new(),
-        };
+        let mut locales =
+            negotiate_languages(requested, &self.locales, None, NegotiationStrategy::Lookup);
         if !locales.contains(&fallback) {
             locales.push(fallback);
         }
@@ -237,7 +268,7 @@ impl TranslationCatalog {
         args: &[(&str, TranslationValue<'_>)],
     ) -> String {
         let args: FluentArgs<'_> = args.iter().cloned().collect();
-        for language in self.languages(locale.language()) {
+        for language in self.languages(&locale.languages()) {
             let Some(index) = self
                 .locales
                 .iter()

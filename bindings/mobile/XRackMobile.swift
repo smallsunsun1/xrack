@@ -1,7 +1,50 @@
+import Network
 import QuartzCore
 import SwiftUI
 import UIKit
 import XRackMobileCore
+
+public enum XRackNetworkAvailability: Sendable, Equatable {
+    case unknown, unavailable, available
+}
+
+/// The default network path reported by the operating system.
+public struct XRackNetworkStatus: Sendable, Equatable {
+    public let availability: XRackNetworkAvailability
+    public let metered: Bool?
+    public let constrained: Bool?
+}
+
+/// Keep this object alive while observing its stream. Cancel it to stop native monitoring.
+public final class XRackNetworkMonitor: Sendable {
+    public let updates: AsyncStream<XRackNetworkStatus>
+    private let continuation: AsyncStream<XRackNetworkStatus>.Continuation
+    private let monitor = NWPathMonitor()
+
+    public init() {
+        let stream = AsyncStream<XRackNetworkStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        updates = stream.stream
+        continuation = stream.continuation
+        let sink = stream.continuation
+        sink.yield(XRackNetworkStatus(availability: .unknown, metered: nil, constrained: nil))
+        monitor.pathUpdateHandler = { path in
+            let available = path.status == .satisfied
+            sink.yield(XRackNetworkStatus(
+                availability: available ? .available : .unavailable,
+                metered: available ? path.isExpensive : nil,
+                constrained: available ? path.isConstrained : nil
+            ))
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.xrack.network"))
+    }
+
+    public func cancel() {
+        monitor.cancel()
+        continuation.finish()
+    }
+
+    deinit { cancel() }
+}
 
 /// The ABI version implemented by the bundled XRack host runtime.
 public enum XRackMobile {
@@ -198,6 +241,14 @@ public final class XRackComponent {
         native = NativeHandle(component) { xrack_close($0) }
     }
 
+    /// Override the interface language. Pass nil to use the app's system languages again.
+    public func setLocale(_ locale: String?) throws {
+        guard withBytes(locale ?? "", { xrack_component_set_ios_locale(pointer, $0) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        for view in views.allObjects { view.requestFrame() }
+    }
+
     /// Save the named public writable properties for a new component or scene.
     public func saveState(_ properties: [String]) throws -> Data {
         guard let value = withFieldNames(properties, {
@@ -385,6 +436,11 @@ private func printableHardwareText(_ value: String) -> String? {
     return value
 }
 
+/// System touch feedback associated with a user interaction.
+public enum XRackHapticFeedback: UInt32 {
+    case selection = 0, lightImpact, mediumImpact, heavyImpact, success, warning, error
+}
+
 /// A UIKit view that presents XRack directly to a Metal drawable.
 @MainActor
 public final class XRackView: UIView {
@@ -521,6 +577,13 @@ public final class XRackView: UIView {
         handleBack() || super.accessibilityPerformEscape()
     }
 
+    /// Request system touch feedback from this focused XRack view.
+    @discardableResult
+    public func performHapticFeedback(_ feedback: XRackHapticFeedback) -> Bool {
+        guard acceptsWindowInput, attached else { return false }
+        return xrack_ios_haptic_feedback(Unmanaged.passUnretained(self).toOpaque(), feedback.rawValue) == 1
+    }
+
     /// Request a frame after the host changes the component's properties.
     public func requestFrame() { scheduleFrame(after: 0) }
 
@@ -606,6 +669,7 @@ public final class XRackView: UIView {
     }
 
     private func activate() {
+        xrack_component_refresh_ios_languages(component.pointer)
         setInputActive(acceptsWindowInput)
         appearanceChanged()
     }

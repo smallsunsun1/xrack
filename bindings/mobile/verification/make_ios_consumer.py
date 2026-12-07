@@ -11,10 +11,11 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 
 
-def make_project(output: Path) -> None:
+def make_project(output: Path, *, localization: bool = False) -> None:
     (output / "Info.plist").write_bytes(
         plistlib.dumps(
             {
+                **({"CFBundleLocalizations": ["en", "fr"]} if localization else {}),
                 "NSUserActivityTypes": [
                     "dev.xrack.consumer.restoration",
                     "dev.xrack.consumer.workspace",
@@ -212,11 +213,16 @@ def main() -> None:
     dependency.add_argument("--local-package", type=Path)
     dependency.add_argument("--package-url")
     parser.add_argument("--version", required=True)
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "--source",
         type=Path,
-        default=HERE.parent / "consumer/consumer.xr",
-        help="Use this .xr file as UI/main.xr",
+        help="Use an .xr entry file or a complete directory containing main.xr",
+    )
+    source.add_argument(
+        "--localization",
+        action="store_true",
+        help="Generate the app language fixture and its XCUITest",
     )
     args = parser.parse_args()
     if args.local_package is not None:
@@ -232,8 +238,17 @@ def main() -> None:
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
     shutil.copy2(HERE / "ios/ConsumerApp.swift", args.out)
-    shutil.copy2(HERE / "ios/ConsumerUITests.swift", args.out)
-    shutil.copy2(args.source, target / "UI/main.xr")
+    tests: str = (
+        "LocalizationUITests.swift" if args.localization else "ConsumerUITests.swift"
+    )
+    shutil.copy2(HERE / "ios" / tests, args.out / "ConsumerUITests.swift")
+    ui_source: Path = args.source or HERE.parent / "consumer" / (
+        "localized_ui" if args.localization else "consumer.xr"
+    )
+    if ui_source.is_dir():
+        shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
+    else:
+        shutil.copy2(ui_source, target / "UI/main.xr")
     (root / "Package.swift").write_text(
         f'''// swift-tools-version: 6.0
 import PackageDescription
@@ -263,7 +278,7 @@ public enum UIResources {
 """,
         encoding="utf-8",
     )
-    make_project(args.out)
+    make_project(args.out, localization=args.localization)
 
 
 if __name__ == "__main__":

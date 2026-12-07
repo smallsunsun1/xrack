@@ -1,4 +1,4 @@
-import { GameInput, GameInputFrame, GameInputMixer, GameInputSource, GamepadButtons } from "../../crates/xrack/ui/replay.xr";
+import { GameInput, GamepadButtonBinding, GamepadButtons, GamepadInputMapper, GamepadMovement } from "../../crates/xrack/ui/replay.xr";
 
 export component GapRunner inherits Window {
     title: "XRack · Gap Runner";
@@ -24,33 +24,26 @@ export component GapRunner inherits Window {
     private property <vector3d> dock-size: Vector3D.new(2.72, 0.38, 2.18);
     private property <bool> pad-driving: false;
 
-    controls := GameInputMixer {}
+    controls := GamepadInputMapper {
+        movement-mode: GamepadMovement::Horizontal;
+        default-bindings: [GamepadButtonBinding { button: GamepadButtons.south, action: 1 }];
+    }
 
     gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
-        let source = Strings.format("gamepad {}", device);
-        if connected {
-            let direction = Math.abs(left-stick.x) > 0.18 ? left-stick.x
-                : (GameInput.has(buttons, GamepadButtons.right) ? 1 : 0)
-                    - (GameInput.has(buttons, GamepadButtons.left) ? 1 : 0);
-            let jump = GameInput.has(buttons, GamepadButtons.south);
-            if direction != 0 || jump {
-                if root.body == 0 { root.reset(false); }
-                root.pad-driving = true;
-            }
-            controls.submit(GameInputSource { id: source, dead-zone: 0.18, input: GameInputFrame {
-                movement: Vector3D.new(direction, 0, 0),
-                look: right-stick,
-                held: jump ? 1 : 0,
-                pressed: 0, released: 0,
-            } });
-        } else {
-            controls.disconnect(source);
+        let accepted = controls.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+        if accepted && connected && (controls.movement.x != 0 || controls.held != 0) {
+            if root.body == 0 { root.place-player(false); }
+            root.pad-driving = true;
         }
     }
 
     callback reset(drop: bool) => {
         root.pad-driving = false;
         controls.consume();
+        root.place-player(drop);
+    }
+
+    callback place-player(drop: bool) => {
         if root.body == 0 {
             Physics3D.add-box(root.world, root.start-dock, root.dock-size, 0, 0.5, 0);
             Physics3D.add-box(root.world, root.end-dock, root.dock-size, 0, 0.5, 0);

@@ -64,6 +64,15 @@ int xrack_view_present(xrack_view *view);
    action. The function consumes context, including on failure. */
 int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
                                      xrack_job_fn wake, void *context, xrack_drop_fn release);
+enum xrack_haptic_feedback {
+    XRACK_HAPTIC_SELECTION = 0, XRACK_HAPTIC_LIGHT_IMPACT, XRACK_HAPTIC_MEDIUM_IMPACT,
+    XRACK_HAPTIC_HEAVY_IMPACT, XRACK_HAPTIC_SUCCESS, XRACK_HAPTIC_WARNING, XRACK_HAPTIC_ERROR
+};
+/* An empty locale restores the system preference. */
+int xrack_component_set_ios_locale(const xrack_component *component, xrack_bytes locale);
+void xrack_component_refresh_ios_languages(const xrack_component *component);
+/* Main-thread UIView. Returns 1 if sent to UIKit, 0 if inactive, or -1 on error. */
+int xrack_ios_haptic_feedback(void *host, uint32_t feedback);
 #endif
 #endif
 void xrack_view_drop(xrack_view *view);

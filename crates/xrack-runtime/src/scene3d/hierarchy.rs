@@ -3046,26 +3046,10 @@ impl AssetNodeFrame {
             .then_some((origin, linear))
     }
 
-    fn pose_node(&self, mut node: MeshNode3D) -> Option<MeshNode3D> {
+    fn pose_node(&self, node: MeshNode3D) -> Option<MeshNode3D> {
         let ordinal = self.catalog.ordinal(node.source_index)?;
         let (origin, linear) = self.world_axes(ordinal)?;
-        let axis = |i| {
-            let column: Vector3<f32> = linear.column(i).into_owned();
-            Vector3D::new(
-                f64::from(column.x),
-                f64::from(column.y),
-                f64::from(column.z),
-            )
-        };
-        node.origin = Point3D::new(
-            f64::from(origin.x),
-            f64::from(origin.y),
-            f64::from(origin.z),
-        );
-        node.axis_x = axis(0);
-        node.axis_y = axis(1);
-        node.axis_z = axis(2);
-        Some(node)
+        Some(node.with_frame(origin, linear))
     }
 }
 

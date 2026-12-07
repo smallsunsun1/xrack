@@ -178,7 +178,13 @@ impl<'a> Workspace<'a> {
         let mut modules = BTreeMap::new();
         let module = self.module(&target.file, &mut modules);
         let declaration = module.enums.get(&target.name)?;
-        declaration.exported.then(|| declaration.variants.clone())
+        declaration.exported.then(|| {
+            declaration
+                .variants
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
     }
 
     pub(super) fn record_fields<'m>(
@@ -328,7 +334,7 @@ pub(super) struct Target {
 pub(super) struct Module {
     pub(super) components: BTreeMap<String, Component>,
     pub(super) records: BTreeMap<String, Record>,
-    enums: BTreeMap<String, Enum>,
+    pub(super) enums: BTreeMap<String, Enum>,
     pub(super) imports: BTreeMap<String, Target>,
 }
 
@@ -348,13 +354,13 @@ pub(super) struct Record {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Enum {
-    exported: bool,
-    range: Range<usize>,
-    variants: Vec<String>,
+pub(super) struct Enum {
+    pub(super) exported: bool,
+    pub(super) range: Range<usize>,
+    pub(super) variants: Vec<(String, Range<usize>)>,
 }
 
-pub(super) fn enum_members<'a>(code: &[&Token<'a>]) -> Vec<&'a str> {
+pub(super) fn enum_members<'a>(code: &[&'a Token<'a>]) -> Vec<&'a Token<'a>> {
     let mut variants = Vec::new();
     let mut depth = 0_usize;
     let mut next_variant = true;
@@ -365,7 +371,7 @@ pub(super) fn enum_members<'a>(code: &[&Token<'a>]) -> Vec<&'a str> {
             ")" | "}" => depth = depth.saturating_sub(1),
             "," if depth == 0 => next_variant = true,
             variant if depth == 0 && next_variant && name(variant) => {
-                variants.push(variant);
+                variants.push(*token);
                 next_variant = false;
             }
             _ => {}
@@ -382,6 +388,7 @@ impl Module {
             .chain(
                 self.records
                     .iter()
+                    .filter(|(name, _)| !self.enums.contains_key(*name))
                     .map(|(name, item)| (name.as_str(), STRUCT, &item.range, item.exported)),
             )
             .chain(
@@ -407,7 +414,7 @@ impl Module {
                     .is_some_and(|previous| code[previous].text == "export");
                 let variants = enum_members(&code[index + 3..])
                     .into_iter()
-                    .map(str::to_owned)
+                    .map(|token| (token.text.to_owned(), token.range.clone()))
                     .collect();
                 (
                     head[1].text.into(),
@@ -6129,6 +6136,7 @@ pub(super) fn mesh_asset_query_values(
                         | "mesh-material-slots"
                         | "mesh-material"
                         | "mesh-animation-duration"
+                        | "mesh-animation-node"
                         | "mesh-texture"
                 )
                 || open.text != "("
@@ -6137,7 +6145,13 @@ pub(super) fn mesh_asset_query_values(
                 return None;
             }
             let mut depth = 0usize;
-            let mut commas = None;
+            let max_argument = match method.text {
+                "mesh-material" => 2,
+                "mesh-animation-node" => 3,
+                _ => 1,
+            };
+            let mut asset_comma = None;
+            let mut argument = 0;
             for (offset, token) in tokens[index + 4..].iter().enumerate() {
                 if token.range.start >= cursor {
                     return None;
@@ -6151,16 +6165,15 @@ pub(super) fn mesh_asset_query_values(
                     ")" | "]" | "}" => depth -= 1,
                     "," if depth == 0 => {
                         let comma = index + 4 + offset;
+                        let first = *asset_comma.get_or_insert(comma);
+                        argument += 1;
                         let literal = tokens.get(comma + 1)?;
                         if literal.text.starts_with('"') && literal.blocks_completion(cursor) {
-                            let (asset_comma, argument) =
-                                commas.map_or((comma, 1), |first| (first, 2));
-                            return Some((index, method.text, asset_comma, argument, literal));
+                            return Some((index, method.text, first, argument, literal));
                         }
-                        if method.text != "mesh-material" || commas.is_some() {
+                        if argument == max_argument {
                             return None;
                         }
-                        commas = Some(comma);
                     }
                     _ => {}
                 }
@@ -6252,9 +6265,10 @@ pub(super) fn mesh_asset_query_values(
                 "Source material slot",
             ))
         }
-        "mesh-animation-duration" => {
+        "mesh-animation-duration" | "mesh-animation-node" if argument == 1 => {
             gltf_selector_items(source, literal, cursor, &path, workspace, false)
         }
+        "mesh-animation-node" if argument == 2 => None,
         "mesh-texture" => {
             let metadata = scene_metadata(&path, workspace)?;
             let mut selectors = metadata.texture_selectors();

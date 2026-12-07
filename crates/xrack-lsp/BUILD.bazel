@@ -36,6 +36,7 @@ rust_test(
     compile_data = [
         "//crates/xrack:ui/animation3d.xr",
         "//crates/xrack:ui/animation_timeline.xr",
+        "//crates/xrack:ui/attack.xr",
         "//crates/xrack:ui/camera3d.xr",
         "//crates/xrack:ui/campaign.xr",
         "//crates/xrack:ui/canvas.xr",
@@ -47,6 +48,7 @@ rust_test(
         "//crates/xrack:ui/game2d.xr",
         "//crates/xrack:ui/game3d.xr",
         "//crates/xrack:ui/game_save.xr",
+        "//crates/xrack:ui/health.xr",
         "//crates/xrack:ui/inventory.xr",
         "//crates/xrack:ui/measure3d.xr",
         "//crates/xrack:ui/minimap3d.xr",

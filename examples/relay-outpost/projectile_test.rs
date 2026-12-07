@@ -185,7 +185,7 @@ fn lifetime_clips_the_last_step_and_stationary_overlaps_are_reported() -> TestRe
 }
 
 #[test]
-fn orb_courier_can_lob_over_the_barrier_into_the_receiver() -> TestResult {
+fn two_arcing_hits_can_drain_the_receiver_shield_and_complete_delivery() -> TestResult {
     let mut native = OrbCourier::new();
     let interpreted = interpret(
         include_str!("orb-courier.xr"),
@@ -194,8 +194,8 @@ fn orb_courier_can_lob_over_the_barrier_into_the_receiver() -> TestResult {
     )?;
     native.set_realtime(false);
     interpreted.set("realtime", false.into())?;
-    for arc in [false, true] {
-        if arc {
+    for shot in 0..3 {
+        if shot == 1 {
             native.invoke_switch_path();
             interpreted.invoke("switch-path", &[])?;
         }
@@ -213,14 +213,31 @@ fn orb_courier_can_lob_over_the_barrier_into_the_receiver() -> TestResult {
                     ("in-flight", native.get_in_flight().into()),
                     ("delivered", native.get_delivered().into()),
                     ("stopped", native.get_stopped().into()),
+                    ("receiver-shield", native.get_receiver_shield().into()),
                 ],
             )?;
         }
-        assert_eq!(native.get_delivered(), arc);
-        assert_eq!(native.get_stopped(), !arc);
-        assert_eq!(native.get_impact().sensor, arc);
+        assert_eq!(native.get_delivered(), shot == 2);
+        assert_eq!(native.get_stopped(), shot == 0);
+        assert_eq!(native.get_impact().sensor, shot > 0);
+        assert_eq!(native.get_receiver_shield(), if shot == 0 { 1 } else { 0 });
         assert!(!native.get_in_flight());
     }
-    assert_eq!(native.get_impacts(), 2);
+    assert_eq!(native.get_impacts(), 3);
+    native.invoke_launch();
+    interpreted.invoke("launch", &[])?;
+    assert!(!native.get_in_flight());
+    native.invoke_reset();
+    interpreted.invoke("reset", &[])?;
+    assert_eq!(native.get_receiver_shield(), 1);
+    assert!(!native.get_delivered());
+    compare(
+        &interpreted,
+        &[
+            ("in-flight", native.get_in_flight().into()),
+            ("receiver-shield", native.get_receiver_shield().into()),
+            ("delivered", native.get_delivered().into()),
+        ],
+    )?;
     Ok(())
 }

@@ -55,8 +55,10 @@ jobs:
         # Refresh Bazel's extension metadata on clean hosted runners, as in CI.
         run: |
           bazel build --config=android --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false \
-            --lockfile_mode=update //bindings/mobile:android_sdk //bindings/mobile/consumer:android_sdk_consumer
-          printf 'ANDROID_AAR=%s\n' "$(realpath bazel-bin/bindings/mobile/xrack-mobile.aar)" >> "$GITHUB_ENV"
+            --lockfile_mode=update //bindings/mobile:android_sdk_universal //bindings/mobile/consumer:android_sdk_consumer
+          aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile-universal.aar)"
+          unzip -t "$aar" jni/arm64-v8a/libxrack_mobile_runtime.so jni/x86_64/libxrack_mobile_runtime.so
+          printf 'ANDROID_AAR=%s\n' "$aar" >> "$GITHUB_ENV"
           consumer="$(realpath bazel-bin/bindings/mobile/consumer/android_sdk_consumer.apk)"
           bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
             //examples/android:check_android_package -- "$consumer"
@@ -250,13 +252,17 @@ jobs:
           ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/platform-tools/darwin" "$sdk/platform-tools"
           cp -R bindings/mobile/verification/android "$work/android"
           mkdir -p "$work/android/src/main/xr"
-          cp bindings/mobile/verification/sdk_consumer.xr "$work/android/src/main/xr/main.xr"
+          cp -R bindings/mobile/verification/sdk_ui/. "$work/android/src/main/xr/"
           printf 'sdk.dir=%s\n' "$sdk" > "$work/android/local.properties"
           export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
           export GRADLE_USER_HOME="$work/gradle-cache"
           cd "$work/android"
           "$work/gradle-8.14.3/bin/gradle" --no-daemon -PxrackVersion="$version" assembleDebug
-          unzip -t build/outputs/apk/debug/XRackGradleConsumer-debug.apk assets/xrack/ui.mlir
+          apk="build/outputs/apk/debug/XRackGradleConsumer-debug.apk"
+          unzip -t "$apk" assets/xrack/ui.mlir \
+            assets/xrack/XRackResources.bundle/assets/images/badge.svg \
+            lib/arm64-v8a/libxrack_mobile_runtime.so lib/x86_64/libxrack_mobile_runtime.so
+          python3 "$GITHUB_WORKSPACE/examples/android/check_android_package.py" "$apk"
 
   verify-xcode:
     needs: swift-package
@@ -274,7 +280,7 @@ jobs:
           work="$(mktemp -d)"
           python3 bindings/mobile/verification/make_ios_consumer.py \
             --out "$work/app" --version "${RELEASE_TAG#v}" \
-            --source bindings/mobile/verification/sdk_consumer.xr \
+            --source bindings/mobile/verification/sdk_ui \
             --package-url "https://github.com/$DISTRIBUTION_REPO.git"
           cd "$work/app"
           xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
@@ -283,6 +289,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
           app="$work/build/Build/Products/Debug-iphonesimulator/XRackConsumer.app"
           test -s "$app/ConsumerUI_ConsumerUI.bundle/ui.mlir"
+          test -s "$app/ConsumerUI_ConsumerUI.bundle/XRackResources.bundle/assets/images/badge.svg"
           device="$(xcrun simctl list -j devices available | jq -er '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "$app"

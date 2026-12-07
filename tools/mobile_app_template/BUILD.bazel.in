@@ -20,3 +20,8 @@ platform(
     name = "arm64-v8a",
     parents = ["@xrack//bazel:arm64-v8a"],
 )
+
+platform(
+    name = "x86_64",
+    parents = ["@xrack//bazel:x86_64"],
+)

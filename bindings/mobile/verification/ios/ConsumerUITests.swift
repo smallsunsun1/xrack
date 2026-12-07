@@ -3,6 +3,38 @@ import XCTest
 
 final class ConsumerUITests: XCTestCase {
     @MainActor
+    func testEmbeddedNetworkMonitorStopsOnRequest() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--network"]
+        app.launch()
+        let observedPath = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["Network path: Available", "Network path: Unavailable"]
+        )).firstMatch
+        XCTAssertTrue(observedPath.waitForExistence(timeout: 30))
+        let button = app.buttons["Stop monitoring"]
+        button.tap()
+        XCTAssertTrue(app.staticTexts["Monitor: Stopped"].waitForExistence(timeout: 5))
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertTrue(observedPath.exists)
+    }
+
+    @MainActor
+    func testEmbeddedHapticCallbacksReachUIKit() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--haptics"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Ready for feedback"].waitForExistence(timeout: 30))
+        for (index, request) in [("Selection feedback", 0), ("Light impact", 1),
+                                 ("Success feedback", 4), ("Error feedback", 6)].enumerated() {
+            app.buttons[request.0].tap()
+            XCTAssertTrue(app.staticTexts["Feedback count: \(index + 1)"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Feedback requested: \(request.1)"].exists)
+        }
+    }
+
+    @MainActor
     func testNativeEmbeddingKeepsStateAcrossResize() {
         continueAfterFailure = false
         let app = XCUIApplication()

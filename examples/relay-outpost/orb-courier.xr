@@ -1,4 +1,5 @@
 import { Projectile3D, ProjectileState3D } from "../../crates/xrack/ui/game3d.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
 
 struct OrbSurface { unlit: bool }
 
@@ -9,12 +10,13 @@ export component OrbCourier inherits Window {
 
     in property <bool> realtime: true;
     out property <bool> arc: false;
-    out property <bool> delivered: false;
+    out property <bool> delivered <- !receiver-health.alive;
     out property <bool> stopped: false;
     out property <int> impacts: 0;
     out property <point3d> orb-position <- orb.position;
     out property <physicshit3d> impact <- orb.hit;
     out property <bool> in-flight <- orb.state == ProjectileState3D::Flying;
+    out property <int> receiver-shield <- receiver-health.state.shield;
 
     private property <point3d> pad: Point3D.new(-3.1, 0.63, 0);
     private property <point3d> receiver: Point3D.new(3.1, 0.63, 0);
@@ -27,20 +29,28 @@ export component OrbCourier inherits Window {
     callback switch-path() => { if !root.in-flight { root.arc = !root.arc; } }
 
     callback launch() => {
-        if !root.in-flight {
+        if !root.in-flight && !root.delivered {
             if root.target-body == 0 {
                 Physics3D.add-box(root.world, root.barrier, root.barrier-size, 0, 0.4, 0);
                 Physics3D.add-box(root.world, Point3D.new(0, -0.13, 0), Vector3D.new(8.7, 0.26, 4.1), 0, 0.4, 0);
                 root.target-body = Physics3D.add-box-trigger(root.world, root.receiver, Vector3D.new(0.4, 0.68, 0.76),
                     Vector3D.new(0, 0, 0));
             }
-            root.delivered = false;
             root.stopped = false;
             orb.launch(root.pad, root.arc ? Vector3D.new(6.2, 4.9, 0) : Vector3D.new(16, 0, 0));
         }
     }
 
     callback advance(delta: float) => { orb.step(delta); }
+
+    callback reset() => {
+        orb.reset();
+        receiver-health.respawn();
+        root.stopped = false;
+        root.impacts = 0;
+    }
+
+    receiver-health := GameHealth { spawn-health: 1; spawn-shield: 1; hit-protection: 0; }
 
     orb := Projectile3D {
         world <- root.world;
@@ -50,8 +60,8 @@ export component OrbCourier inherits Window {
         include-sensors: true;
         impacted(contact) => {
             root.impacts += 1;
-            root.delivered = contact.body == root.target-body;
-            root.stopped = !root.delivered;
+            root.stopped = contact.body != root.target-body;
+            if !root.stopped { receiver-health.apply-damage(1, DamageMode::ShieldFirst, "orb"); }
         }
         expired(position) => { root.stopped = true; }
     }
@@ -68,7 +78,7 @@ export component OrbCourier inherits Window {
     }
     Text {
         x: 22px; y: 50px; width: 676px; height: 24px;
-        text: "Deliver the orb to the receiver. Choose a flight path to clear the gate.";
+        text: "Lob two orbs over the gate to drain the shield and charge the receiver.";
         font-size: 14px; color: #a4b6cd;
     }
 
@@ -115,12 +125,14 @@ export component OrbCourier inherits Window {
         Model3D {
             mesh: "primitive:box"; position <- Point3D.new(root.receiver.x, 0.64, -0.37);
             scale: Vector3D.new(0.34, 0.58, 0.065);
-            color <- root.delivered ? #8af7c7 : #a2c7ec; material <- root.unlit;
+            color <- root.delivered ? #8af7c7 : root.receiver-shield == 0 ? #ffb681 : #a2c7ec;
+            material <- root.unlit;
         }
         Model3D {
             mesh: "primitive:box"; position <- Point3D.new(root.receiver.x, 0.64, 0.37);
             scale: Vector3D.new(0.34, 0.58, 0.065);
-            color <- root.delivered ? #8af7c7 : #a2c7ec; material <- root.unlit;
+            color <- root.delivered ? #8af7c7 : root.receiver-shield == 0 ? #ffb681 : #a2c7ec;
+            material <- root.unlit;
         }
         Model3D {
             mesh: "primitive:sphere";
@@ -133,17 +145,19 @@ export component OrbCourier inherits Window {
     path-button := Button {
         x: 22px; y: 401px; width: 134px; height: 37px;
         text <- root.arc ? "Path: arc" : "Path: straight";
-        enabled <- !root.in-flight; clicked => { root.switch-path(); }
+        enabled <- !root.in-flight && !root.delivered; clicked => { root.switch-path(); }
     }
     launch-button := Button {
         x: 167px; y: 401px; width: 112px; height: 37px;
-        text: "Launch orb"; enabled <- !root.in-flight; clicked => { root.launch(); }
+        text <- root.delivered ? "Play again" : "Launch orb";
+        enabled <- !root.in-flight; clicked => { if root.delivered { root.reset(); } else { root.launch(); } }
     }
     status := Text {
         x: 300px; y: 401px; width: 398px; height: 37px;
         horizontal-alignment: right; vertical-alignment: center;
         text <- root.delivered ? "Receiver charged" : root.stopped ? "Orb stopped"
-            : root.in-flight ? "Orb in flight" : "Ready to launch";
+            : root.in-flight ? "Orb in flight" : root.receiver-shield == 0 ? "Shield drained · one more hit"
+            : "Receiver shield online";
         color <- root.delivered ? #93f4c8 : root.stopped ? #ffc299 : #c7dbed;
     }
 }

@@ -12,6 +12,84 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn runtime_bundle_relocates_imported_assets_and_replaces_previous_outputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, path::PathBuf};
+    let work = std::env::var_os("TEST_TMPDIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join(format!("xrack-runtime-bundle-{}", std::process::id()));
+    let ui = work.join("UI");
+    let entry = ui.join("main.xr");
+    let image = ui.join("assets/panel.svg");
+    let font = ui.join("assets/demo.ttc");
+    let output = work.join("bundle");
+    let resource = output.join("XRackResources.bundle");
+    fs::create_dir_all(&output)?;
+    fs::create_dir_all(ui.join("components"))?;
+    fs::create_dir_all(ui.join("assets"))?;
+    fs::write(
+        &image,
+        include_bytes!("../examples/media/assets/nine-slice.svg"),
+    )?;
+    fs::write(&font, include_bytes!("../examples/layout/fonts/demo.ttc"))?;
+    fs::write(ui.join("assets/a.wav"), b"runtime payload")?;
+    fs::write(ui.join("assets/old.txt"), b"will be removed")?;
+    fs::write(ui.join(".local"), b"excluded")?;
+    fs::write(
+        ui.join("components/panel.xr"),
+        r#"
+        import "../assets/demo.ttc";
+        export component Panel inherits Rectangle {
+            player := SoundEffect { source: "../assets/a.wav"; }
+            play := Button { clicked => { player.play(); } }
+            Image { source: @image-url("../assets/panel.svg"); }
+        }
+    "#,
+    )?;
+    let source = r#"
+        import { Panel } from "components/panel.xr";
+        export component App inherits Window { Panel {} }
+    "#;
+    fs::write(&entry, source)?;
+    xrack_compiler::pack_runtime_bundle(&entry, None, &output, None, None)?;
+    assert!(resource.join("assets/old.txt").is_file());
+    assert!(!resource.join(".local").exists());
+    assert!(!resource.join("components/panel.xr").exists());
+    assert!(resource.join("components").is_dir());
+    assert_eq!(fs::read(resource.join("assets/a.wav"))?, b"runtime payload");
+    fs::remove_file(ui.join("assets/old.txt"))?;
+    xrack_compiler::pack_runtime_bundle(&entry, None, &output, None, None)?;
+    assert!(!resource.join("assets/old.txt").exists());
+
+    let module = fs::read_to_string(output.join("ui.mlir"))?;
+    assert!(module.contains("XRackResources.bundle/components/panel.xr"));
+    fs::write(
+        work.join("external.svg"),
+        include_bytes!("../examples/media/assets/nine-slice.svg"),
+    )?;
+    fs::write(
+        &entry,
+        r#"export component App inherits Window { Image { source: @image-url("../external.svg"); } }"#,
+    )?;
+    let error = xrack_compiler::pack_runtime_bundle(&entry, None, &output, None, None).unwrap_err();
+    assert!(
+        error.to_string().contains("outside the XRack bundle root"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(output.join("ui.mlir"))?, module);
+
+    let relocated = work.join("installed");
+    fs::rename(&output, &relocated)?;
+    fs::remove_dir_all(&ui)?;
+    let path = relocated.join("ui.mlir");
+    let parsed = mlir::process(&module)?;
+    xrack_compiler::check_resources(&parsed, path.to_str().unwrap(), None)?;
+    assert!(relocated.join("ui.json").is_file());
+    fs::remove_dir_all(work)?;
+    Ok(())
+}
+
+#[test]
 fn named_capture_subpasses_require_typed_fields_and_inherit_the_projection() {
     let source = r#"
         struct Region { x: float, y: float, width: float, height: float }

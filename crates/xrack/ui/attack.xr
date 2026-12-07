@@ -1,0 +1,145 @@
+import { DamageMode } from "health.xr";
+
+export enum AttackPhase { Idle, Windup, Active, Recovery }
+export enum AttackContact { Accepted, Stale, Closed, Invalid, SelfHit, Friendly, Duplicate }
+export enum AttackMarkerResult { Ignored, Opened, Closed }
+
+export struct AttackSpec {
+    attacker: string, team: string, friendly-fire: bool, damage: int, damage-mode: DamageMode,
+    windup: float, active-time: float, recovery: float,
+}
+
+export struct AttackAction {
+    attacker: string, team: string, friendly-fire: bool, damage: int, damage-mode: DamageMode,
+}
+
+export struct AttackMarkerTrack { clip: string, open-marker: string, close-marker: string }
+export struct AttackTarget { id: string, team: string }
+export struct AttackHit {
+    ticket: int, attacker: string, target: AttackTarget, damage: int, damage-mode: DamageMode,
+}
+
+struct AttackRun {
+    ticket: int, action: AttackAction, windup: float, active-end: float, end: float,
+    track: AttackMarkerTrack, marked-phase: AttackPhase, marker-position: float,
+}
+
+export component GameAttack inherits Rectangle {
+    out property <int> ticket <- root.current.ticket;
+    out property <AttackPhase> phase <- root.ticket == 0 ? AttackPhase::Idle
+        : root.current.track.clip != "" ? root.current.marked-phase
+        : root.elapsed < root.current.windup ? AttackPhase::Windup
+        : root.elapsed < root.current.active-end ? AttackPhase::Active : AttackPhase::Recovery;
+
+    private property <float> elapsed: 0;
+    private property <int> sequence: 0;
+    private property <AttackRun> current;
+    private property <AttackRun> idle;
+    private property <[AttackTarget]> touched;
+
+    visible: false;
+
+    callback hit(strike: AttackHit);
+    callback window-opened(ticket: int, position: float);
+    callback window-closing(ticket: int, position: float);
+
+    pure function has-hit(id: string) -> bool { Model.index-of(root.touched, "id", id) >= 0 }
+
+    callback begin(spec: AttackSpec) -> int => {
+        let active-end = spec.windup + spec.active-time;
+        let end = active-end + spec.recovery;
+        let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && spec.attacker != "" && spec.damage > 0
+            && spec.windup >= 0 && spec.active-time > 0 && spec.recovery >= 0
+            && Math.is-finite(end) && active-end > spec.windup && (spec.recovery == 0 || end > active-end);
+        if valid {
+            root.sequence += 1;
+            root.current = AttackRun {
+                ticket: root.sequence, windup: spec.windup, active-end: active-end, end: end,
+                action: AttackAction {
+                    attacker: spec.attacker, team: spec.team, friendly-fire: spec.friendly-fire,
+                    damage: spec.damage, damage-mode: spec.damage-mode,
+                },
+                ..root.idle
+            };
+        }
+        valid ? root.sequence : 0
+    }
+
+    callback begin-marked(action: AttackAction, track: AttackMarkerTrack) -> int => {
+        let valid = root.ticket == 0 && root.sequence < 9223372036854775807 && action.attacker != "" && action.damage > 0
+            && track.clip != "" && track.open-marker != "" && track.close-marker != ""
+            && track.open-marker != track.close-marker;
+        if valid {
+            root.sequence += 1;
+            root.current = AttackRun {
+                ticket: root.sequence, action: action, track: track, marked-phase: AttackPhase::Windup,
+                ..root.idle
+            };
+        }
+        valid ? root.sequence : 0
+    }
+
+    callback animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult => {
+        let current = root.current;
+        let track = current.track;
+        let matches = ticket > 0 && ticket == current.ticket && track.clip != "" && clip == track.clip
+            && Math.is-finite(position) && position >= current.marker-position;
+        let opens = matches && current.marked-phase == AttackPhase::Windup && name == track.open-marker;
+        let closes = matches && current.marked-phase != AttackPhase::Recovery && name == track.close-marker;
+        if opens {
+            root.current = AttackRun {
+                marked-phase: AttackPhase::Active,
+                marker-position: position, ..current
+            };
+            root.window-opened(ticket, position);
+        } else if closes {
+            if current.marked-phase == AttackPhase::Active { root.window-closing(ticket, position); }
+            if root.ticket == ticket {
+                root.current = AttackRun {
+                    marked-phase: AttackPhase::Recovery, marker-position: position, ..current
+                };
+            }
+        }
+        opens ? AttackMarkerResult::Opened : closes ? AttackMarkerResult::Closed : AttackMarkerResult::Ignored
+    }
+
+    callback animation-finished(ticket: int, clip: string) -> bool => {
+        root.current.track.clip != "" && clip == root.current.track.clip && root.cancel(ticket)
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        let accepted = ticket > 0 && ticket == root.ticket;
+        if accepted {
+            root.current = root.idle;
+            root.elapsed = 0;
+            root.touched = [];
+        }
+        accepted
+    }
+
+    callback advance(seconds: float) => {
+        if root.ticket != 0 && root.current.track.clip == "" && seconds > 0 && Math.is-finite(seconds) {
+            let elapsed = root.elapsed + seconds;
+            if elapsed >= root.current.end { root.cancel(root.ticket); }
+            else { root.elapsed = elapsed; }
+        }
+    }
+
+    callback contact(ticket: int, target: AttackTarget) -> AttackContact => {
+        let action = root.current.action;
+        let result = ticket <= 0 || ticket != root.ticket ? AttackContact::Stale
+            : root.phase != AttackPhase::Active ? AttackContact::Closed
+            : target.id == "" ? AttackContact::Invalid
+            : target.id == action.attacker ? AttackContact::SelfHit
+            : !action.friendly-fire && action.team != "" && target.team == action.team ? AttackContact::Friendly
+            : root.has-hit(target.id) ? AttackContact::Duplicate
+            : AttackContact::Accepted;
+        if result == AttackContact::Accepted {
+            Model.append(root.touched, target);
+            root.hit(AttackHit {
+                ticket: ticket, attacker: action.attacker, target: target, damage: action.damage, damage-mode: action.damage-mode,
+            });
+        }
+        result
+    }
+}

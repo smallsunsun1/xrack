@@ -27,6 +27,51 @@ genrule(
     tools = ["//crates/xrack-compiler:xrackc"],
 )
 
+LOCALIZED_ASSETS = [
+    "localized_ui/i18n/catalog.toml",
+    "localized_ui/i18n/en-US.ftl",
+    "localized_ui/i18n/fr.ftl",
+]
+
+filegroup(
+    name = "localization_catalog_files",
+    srcs = LOCALIZED_ASSETS,
+)
+
+genrule(
+    name = "localization_module",
+    srcs = ["localized_ui/main.xr", ":localization_catalog_files"],
+    outs = [
+        "assets/xrack/XRackResources.bundle/i18n/catalog.toml",
+        "assets/xrack/XRackResources.bundle/i18n/en-US.ftl",
+        "assets/xrack/XRackResources.bundle/i18n/fr.ftl",
+        "assets/xrack/ui.json",
+        "assets/xrack/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/localization-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir -p "$$stage/source/i18n"
+        cp "$(location localized_ui/main.xr)" "$$stage/source/main.xr"
+        cp $(locations :localization_catalog_files) "$$stage/source/i18n/"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" \
+            --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/xrack/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/xrack/"
+        cp -R "$$stage/bundle/XRackResources.bundle/." "$(@D)/assets/xrack/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+xr_ui_library(
+    name = "localized_aot",
+    src = "localized_ui/main.xr",
+    assets = LOCALIZED_ASSETS,
+    visibility = ["//examples/mobile-localization:__pkg__"],
+)
+
 kt_android_library(
     name = "consumer",
     srcs = ["EmbeddedActivity.kt", "MainActivity.kt"],
@@ -38,7 +83,10 @@ kt_android_library(
 
 android_binary(
     name = "android_sdk_consumer",
-    assets = [":compiled_module"],
+    assets = [
+        ":compiled_module",
+        ":localization_module",
+    ],
     assets_dir = "assets",
     manifest = "AndroidManifest.xml",
     manifest_values = {"applicationId": "dev.xrack.sdk.consumer"},
@@ -50,16 +98,25 @@ android_binary(
 xr_ui_library(
     name = "consumer_aot",
     src = "consumer.xr",
+    visibility = [
+        "//examples/mobile-appearance:__pkg__",
+        "//examples/mobile-feedback:__pkg__",
+        "//examples/mobile-network:__pkg__",
+    ],
 )
 
 rust_test(
     name = "embedded_parity_test",
     srcs = ["embedded_parity_test.rs"],
-    data = [":compiled_module"],
+    data = [
+        ":compiled_module",
+        ":localization_module",
+    ],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":consumer_aot",
+        ":localized_aot",
         "//bindings/mobile:saved_state",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-platform-winit:xrack_platform_winit",

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -52,6 +53,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private var textInput: XRackTextInput? = null
     private var accessibility: XRackAccessibility? = null
     private var systemToken = 0L
+    private var appearance: XRackAppearanceObserver? = null
+    private var lastAppearance: XRackSystemAppearance? = null
     private var removeBackCallback: (() -> Unit)? = null
     private var applicationToken = 0L
     private var addedScreenAwakeFlag = false
@@ -60,12 +63,17 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     external fun webViewEvent(token: Long, kind: Int, message: String)
     private external fun openUrl(token: Long, url: String): Boolean
+    private external fun publishXrackNetwork(token: Long, availability: Int, metered: Int)
     external fun editText(
         token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
         start: Int, end: Int, anchorStart: Int, anchorEnd: Int,
     )
     external fun windowInsets(token: Long, imeTop: Int, left: Int, top: Int, right: Int, bottom: Int)
     private external fun systemBack(token: Long)
+    private external fun systemAppearance(
+        token: Long, textScale: Float, dark: Boolean, rightToLeft: Boolean,
+        increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean,
+    )
     external fun accessibilityEnabled(token: Long, enabled: Boolean)
     external fun accessibilityAction(token: Long, node: Int, action: Int, text: String?, progress: Float): Boolean
     external fun accessibilitySetSelection(token: Long, node: Int, text: String, anchor: Int, focus: Int): Boolean
@@ -101,6 +109,12 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         super.onResume()
         location.setForeground(true)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        publishAppearance()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        publishAppearance()
     }
 
     override fun onPause() {
@@ -141,6 +155,18 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         pendingUrls.addLast(url)
     }
 
+    private fun xrackPreferredLocaleTags(): String = preferredLocaleTags(this)
+
+    private fun startXrackNetworkWatch(token: Long): XRackNetworkMonitor =
+        XRackNetworkMonitor(this) { status ->
+            val metered = when (status.metered) {
+                true -> 1
+                false -> 0
+                null -> -1
+            }
+            publishXrackNetwork(token, status.availability.code, metered)
+        }
+
     private fun mountApplicationEvents(token: Long) {
         runOnUiThread {
             if (isDestroyed) return@runOnUiThread
@@ -168,6 +194,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
                 window.clearFlags(flag)
                 addedScreenAwakeFlag = false
             }
+        }
+    }
+
+    private fun performXrackHapticFeedback(code: Int) {
+        val feedback = XRackHapticFeedback.entries.firstOrNull { it.code == code } ?: return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) XRackHaptics.perform(window.decorView, feedback)
         }
     }
 
@@ -267,6 +300,11 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             if (isDestroyed || token < systemToken) return@runOnUiThread
             systemToken = token
             ensureTextInput().watchInsets(token)
+            if (appearance == null) {
+                appearance = XRackAppearanceObserver(window.decorView, ::publishAppearance).also { it.attach() }
+            }
+            lastAppearance = null
+            publishAppearance()
             if (Build.VERSION.SDK_INT >= 36 && applicationInfo.targetSdkVersion >= 36 && removeBackCallback == null) {
                 removeBackCallback = PredictiveBack.register(this)
             }
@@ -291,8 +329,21 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun removeSystemEvents() {
         systemToken = 0
         textInput?.watchInsets(0)
+        appearance?.detach()
+        appearance = null
+        lastAppearance = null
         removeBackCallback?.invoke()
         removeBackCallback = null
+    }
+
+    private fun publishAppearance() {
+        val token = systemToken
+        if (token == 0L) return
+        val next = appearance?.sample() ?: return
+        if (next == lastAppearance) return
+        lastAppearance = next
+        systemAppearance(token, next.textScale, next.dark, next.rightToLeft,
+            next.increasedContrast, next.boldText, next.reduceMotion)
     }
 
     private object PredictiveBack {
@@ -465,6 +516,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) publishAppearance()
         if (shareCallback != null && shareFocusChanged(pending, hasFocus)) complete(pending, 0, "")
     }
 

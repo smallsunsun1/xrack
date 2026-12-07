@@ -276,6 +276,23 @@ pub unsafe extern "C" fn xrack_view_set_ios_accessibility(
     })
 }
 
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_haptic_feedback(
+    host: *mut std::ffi::c_void,
+    feedback: u32,
+) -> i32 {
+    ffi(-1, || {
+        let host = ptr::NonNull::new(host).ok_or("missing XRack UIKit feedback host")?;
+        let feedback = xrack_platform_winit::HapticFeedback::from_code(feedback)
+            .ok_or("invalid XRack haptic feedback")?;
+        // SAFETY: The caller supplies a live UIView on its owning UIKit thread.
+        Ok(i32::from(unsafe {
+            xrack_platform_winit::embedded_ios_haptic_feedback(host, feedback)
+        }))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_resize(
     view: *const Handle<View>,

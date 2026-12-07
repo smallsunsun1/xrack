@@ -12,7 +12,8 @@ use xrack_platform_winit::{
     MobileEmbeddedView, MobileSurfaceTarget, android_embedded_action_request,
 };
 use xrack_runtime::{
-    ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, RecordList, RecordValue, Value,
+    ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, LocaleContext, RecordList, RecordValue,
+    Value,
 };
 
 #[link(name = "android")]
@@ -86,6 +87,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
     path: JString<'local>,
     component: JString<'local>,
     saved: JByteArray<'local>,
+    preferred_locales: JString<'local>,
 ) -> i64 {
     env.with_env(|env| {
         let path = path.try_to_string(env)?;
@@ -93,9 +95,17 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
         let saved = (!saved.is_null())
             .then(|| env.convert_byte_array(&saved))
             .transpose()?;
+        let tags = preferred_locales.try_to_string(env)?;
         let open = || {
             let program = load_mlir_file(path).map_err(|error| error.to_string())?;
-            let instance = xrack_mobile_state::open(&program, &component, saved.as_deref())?;
+            let locale = LocaleContext::default();
+            locale.set_system_locales(tags.split(','));
+            let instance = xrack_mobile_state::open_with_locale(
+                &program,
+                &component,
+                saved.as_deref(),
+                locale,
+            )?;
             VIEWS.with_borrow_mut(|registry| {
                 let id = registry
                     .next_id
@@ -115,6 +125,54 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
         jni_result(env, open())
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSetLocale<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    locale: JString<'local>,
+) {
+    env.with_env(|env| {
+        let name = (!locale.is_null())
+            .then(|| locale.try_to_string(env))
+            .transpose()?;
+        jni_result(
+            env,
+            state(token).and_then(|view| {
+                let context = view.component.locale_context();
+                if let Some(name) = name {
+                    context.set_locale(&name)?;
+                } else {
+                    context.follow_system_locale();
+                }
+                Ok(())
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSystemLocales<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    tags: JString<'local>,
+) {
+    env.with_env(|env| {
+        let tags = tags.try_to_string(env)?;
+        jni_result(
+            env,
+            state(token).map(|view| {
+                view.component
+                    .locale_context()
+                    .set_system_locales(tags.split(','));
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[unsafe(no_mangle)]

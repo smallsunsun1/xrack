@@ -11,6 +11,8 @@ mod desktop;
 mod file_drop;
 mod frame;
 mod frame_profiler;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod haptics;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -19,6 +21,10 @@ mod local_notification;
 mod location;
 #[cfg(target_os = "macos")]
 mod macos_gamepad;
+#[cfg(any(target_os = "linux", test))]
+mod linux_gamepad;
+#[cfg(any(target_os = "windows", test))]
+mod windows_gamepad;
 #[cfg(target_os = "ios")]
 use ios::file_drop;
 use xrack_runtime::ItemKind;
@@ -34,6 +40,8 @@ mod mobile_navigation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_view;
 mod native_dialog;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod network;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod permission;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -78,6 +86,12 @@ pub use desktop::{
     Desktop, DesktopTray, DesktopWindow, run_desktop, run_desktop_with_frame_profile,
 };
 pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use haptics::HapticFeedback;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use network::{NetworkAvailability, NetworkStatus, NetworkWatch};
+#[cfg(target_os = "ios")]
+pub use haptics::embedded_ios_haptic_feedback;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use local_notification::LocalNotification;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -135,6 +149,9 @@ use desktop::{DesktopGraphics, HostedWindow, WindowEvents};
 use frame::FrameCache;
 #[cfg(target_os = "ios")]
 pub use ios::directory::IosDirectory;
+#[cfg(target_os = "ios")]
+#[doc(hidden)]
+pub use ios::application::preferred_locales as ios_preferred_locales;
 use keyboard::KeyEvent;
 use local_task::LocalExecutor;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
@@ -246,8 +263,8 @@ struct WindowState {
     inspection_revision: Option<u64>,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     safe_area: [f64; 4],
-    #[cfg(target_os = "ios")]
-    ios_layout_direction: xrack_runtime::LayoutDirection,
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    system_layout_direction: xrack_runtime::LayoutDirection,
     #[cfg(target_os = "ios")]
     ios_modal_queue: native_dialog::ModalQueue,
     #[cfg(target_os = "ios")]
@@ -513,7 +530,9 @@ impl WindowState {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             safe_area: [0.0; 4],
             #[cfg(target_os = "ios")]
-            ios_layout_direction: appearance.layout_direction,
+            system_layout_direction: appearance.layout_direction,
+            #[cfg(target_os = "android")]
+            system_layout_direction: xrack_runtime::LayoutDirection::LeftToRight,
             #[cfg(target_os = "ios")]
             ios_modal_queue: native_dialog::ModalQueue::default(),
             #[cfg(target_os = "ios")]
@@ -685,6 +704,8 @@ pub(crate) enum UserEvent {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     MobileNavigation(mobile_navigation::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
+    HapticFeedback(HapticFeedback),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     CapturePhoto(photo_capture::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     LocalNotification(local_notification::Request),
@@ -694,6 +715,11 @@ pub(crate) enum UserEvent {
     AndroidGeometry {
         token: i64,
         insets: android::text::WindowInsets,
+    },
+    #[cfg(target_os = "android")]
+    AndroidAppearance {
+        token: i64,
+        appearance: EmbeddedAppearance,
     },
     #[cfg(target_os = "android")]
     AndroidBack {
@@ -1027,7 +1053,7 @@ struct Application<C> {
     scroll_requests: ScrollRequests,
     viewport_observers: ViewportObservers,
     focus_active: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     gamepad_occluded: bool,
     #[cfg(target_os = "ios")]
     ios_application_active: bool,
@@ -1111,7 +1137,7 @@ impl<C: Component> Application<C> {
             scroll_requests: ScrollRequests::default(),
             viewport_observers: ViewportObservers::default(),
             focus_active: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             gamepad_occluded: false,
             #[cfg(target_os = "ios")]
             ios_application_active: true,
@@ -1414,6 +1440,18 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::HapticFeedback(feedback) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    haptics::android(&state.android_app, feedback);
+                    #[cfg(target_os = "ios")]
+                    if let Some(view) = ios::view(&state.window) {
+                        haptics::ios(view, feedback);
+                    }
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             UserEvent::CapturePhoto(request) => {
                 if let Some(state) = &self.state {
                     #[cfg(target_os = "android")]
@@ -1461,6 +1499,18 @@ impl<C: Component> Application<C> {
                     state.android_insets = insets;
                     self.publish_viewport();
                     self.relayout();
+                }
+                false
+            }
+            #[cfg(target_os = "android")]
+            UserEvent::AndroidAppearance { token, appearance } => {
+                if self.state.as_ref().is_some_and(|state| {
+                    state
+                        .android_text
+                        .as_ref()
+                        .is_some_and(|input| input.owns_token(token))
+                }) {
+                    self.update_android_appearance(appearance);
                 }
                 false
             }
@@ -2697,12 +2747,12 @@ impl<C: Component> Application<C> {
             .input
             .has_overscroll()
             .then(|| (base.clone(), self.input.overscroll_frame()));
-        #[cfg(target_os = "ios")]
-        let direction = state.ios_layout_direction;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let direction = state.system_layout_direction;
         let prepare_base = |base| {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             let base = inset_content(base, insets);
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             let base = xrack_layout::apply_system_layout_direction(base, direction);
             base
         };
@@ -2872,14 +2922,36 @@ impl<C: Component> Application<C> {
             return;
         };
         let appearance = ios::system_appearance(&state.window);
-        let direction_changed = state.ios_layout_direction != appearance.layout_direction;
-        state.ios_layout_direction = appearance.layout_direction;
+        let direction_changed = state.system_layout_direction != appearance.layout_direction;
+        state.system_layout_direction = appearance.layout_direction;
         let layout_changed = direction_changed && self.base_scene.layout_direction().is_none();
         if layout_changed {
             state.frame = FrameCache::default();
         }
         self.update_system_appearance(appearance.scheme, Some(appearance.increased_contrast));
         if layout_changed && self.frame.layout().is_some() {
+            self.relayout();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn update_android_appearance(&mut self, appearance: EmbeddedAppearance) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let direction_changed = state.system_layout_direction != appearance.layout_direction;
+        state.system_layout_direction = appearance.layout_direction;
+        let scale_changed = state.renderer.set_text_scale(appearance.text_scale);
+        let weight_changed = state.renderer.set_system_bold_text(appearance.bold_text);
+        let layout_changed = scale_changed
+            || weight_changed
+            || direction_changed && self.base_scene.layout_direction().is_none();
+        if layout_changed {
+            state.frame = FrameCache::default();
+        }
+        let motion_changed = self.set_reduce_motion(appearance.reduce_motion);
+        self.update_system_appearance(appearance.color_scheme, Some(appearance.increased_contrast));
+        if layout_changed || motion_changed {
             self.relayout();
         }
     }
@@ -2940,7 +3012,7 @@ impl<C: Component> Application<C> {
         reduced || text_changed
     }
 
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     fn set_reduce_motion(&mut self, reduced: bool) -> bool {
         if self.reduce_motion == reduced {
             return false;
@@ -8708,7 +8780,7 @@ impl<C: Component> Application<C> {
 }
 
 impl<C: Component> HostedWindow for Application<C> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_target(&self) -> Option<u64> {
         (!self.gamepad_occluded
             && self
@@ -8719,12 +8791,12 @@ impl<C: Component> HostedWindow for Application<C> {
             .then(|| self.component.source_generation())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn source_generation(&self) -> u64 {
         self.component.source_generation()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
         let _canvas = self.canvas_callback_scope();
         let _scope = self.tasks.enter();
@@ -8916,7 +8988,7 @@ impl<C: Component> HostedWindow for Application<C> {
     }
     fn suspend(&mut self) {
         self.web_views.suspend();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             self.gamepad_occluded = false;
         }
@@ -10101,7 +10173,7 @@ impl<C: Component> Application<C> {
                 }
             }
             WindowEvent::Occluded(occluded) => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
                 {
                     self.gamepad_occluded = occluded;
                 }

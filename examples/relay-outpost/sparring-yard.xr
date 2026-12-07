@@ -1,0 +1,324 @@
+import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AttackAction, AttackMarkerResult, AttackMarkerTrack, AttackPhase, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { AnimatedSprite2D, PhysicsWorld2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+
+struct YardHurtbox { target: AttackTarget, planar: int, spatial: int }
+struct YardProbe { shape: string, size: vector3d }
+
+component YardToken inherits Rectangle {
+    in property <color> tint;
+    in property <bool> alive: true;
+    width: 35px; height: 35px;
+    border-radius: 9px; border-width: 2px;
+    background <- root.alive ? root.tint : #263340;
+    border-color <- root.alive ? #e1edf8 : #455361;
+}
+
+export component SparringYard inherits Window {
+    title: "XRack · Sparring Yard";
+    width: 744px; height: 435px; background: #101923;
+
+    in property <bool> realtime: true;
+    in-out property <float> playback-rate: 1;
+    out property <int> guard-hull <- guard.state.health;
+    out property <int> guard-shield <- guard.state.shield;
+    out property <int> drone-hull <- drone.state.health;
+    out property <int> wing-hull <- wing.state.health;
+    out property <int> landed: 0;
+    out property <int> contacts-2d: 0;
+    out property <int> contacts-3d: 0;
+    out property <string> mode: "Both";
+    out property <bool> close: false;
+    out property <bool> running <- attack.phase != AttackPhase::Idle;
+    out property <bool> clear <- !guard.alive && !drone.alive;
+    out property <string> last-marker: "";
+    out property <string> animation-driver <- root.mode == "3D" ? "3D" : "2D";
+
+    private property <length> guard-x: 165px;
+    private property <length> drone-x: 245px;
+    private property <length> wing-x: 105px;
+    private property <length> actor-x <- root.close ? 128px : 54px;
+    private property <length> probe-x <- root.actor-x + 67px;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <[YardHurtbox]> hurtboxes;
+    private property <[YardProbe]> volume: [YardProbe { shape: "box", size: Vector3D.new(110.0 / 56, 1.0, 62.0 / 56) }];
+    private property <string> panel-mesh: @mesh-url("../puzzle3d/models/animated-panel.glb");
+    private property <int> swing-ticket: 0;
+    private property <float> speed <- Math.is-finite(root.playback-rate) ? Math.clamp(root.playback-rate, 0.25, 4) : 1;
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    guard := GameHealth { spawn-health: 2; spawn-shield: 1; hit-protection: 0; }
+    drone := GameHealth { spawn-health: 2; hit-protection: 0; }
+    wing := GameHealth { spawn-health: 3; hit-protection: 0; }
+    attack := GameAttack {
+        hit(strike) => {
+            if strike.target.id == "guard" {
+                guard.apply-damage(strike.damage, strike.damage-mode, strike.attacker);
+            } else if strike.target.id == "drone" {
+                drone.apply-damage(strike.damage, strike.damage-mode, strike.attacker);
+            } else {
+                wing.apply-damage(strike.damage, strike.damage-mode, strike.attacker);
+            }
+            root.landed += 1;
+        }
+    }
+
+    depth-swing := AnimationPlayer3D {
+        source <- root.panel-mesh;
+        auto-clock: false;
+        rate <- root.speed;
+        markers: [
+            AnimationMarker3D { clip: "Slide", name: "open", time: 0.25 },
+            AnimationMarker3D { clip: "Slide", name: "close", time: 0.625 },
+        ];
+        marker-reached(marker) => {
+            if root.animation-driver == "3D" { root.apply-marker(marker.clip, marker.name, marker.time); }
+        }
+        finished(clip) => {
+            if root.animation-driver == "3D" { attack.animation-finished(root.swing-ticket, clip); }
+        }
+    }
+
+    pure function world-position(x: length, height: float) -> point3d {
+        Point3D.new((x - 166px) / 56px, height, 0)
+    }
+
+    callback add-hurtbox(target: AttackTarget, x: length, width: length) => {
+        let flat = planar.add-box-sensor(Point2D.new(x, 113px), Vector2D.new(width, 32px), 0);
+        let depth = Physics3D.add-box-trigger(root.world, root.world-position(x, 0.5),
+            Vector3D.new(width / 56px, 1, 32.0 / 56), Vector3D.new(0, 0, 0));
+        Model.append(root.hurtboxes, YardHurtbox { target: target, planar: flat, spatial: depth });
+    }
+
+    pure function target-alive(id: string) -> bool {
+        id == "guard" ? guard.alive : id == "drone" ? drone.alive : wing.alive
+    }
+
+    callback submit(hits: [int], is-planar: bool) => {
+        for body in hits {
+            for hurtbox in root.hurtboxes {
+                let candidate = is-planar ? hurtbox.planar : hurtbox.spatial;
+                if body == candidate && root.target-alive(hurtbox.target.id) {
+                    attack.contact(attack.ticket, hurtbox.target);
+                }
+            }
+        }
+    }
+
+    callback strike() => {
+        if !root.running && !root.clear {
+            if Model.count(root.hurtboxes) == 0 {
+                let guard = AttackTarget { id: "guard", team: "orange" };
+                root.add-hurtbox(guard, root.guard-x - 9px, 17px);
+                root.add-hurtbox(guard, root.guard-x + 9px, 17px);
+                root.add-hurtbox(AttackTarget { id: "drone", team: "orange" }, root.drone-x, 35px);
+                root.add-hurtbox(AttackTarget { id: "wing", team: "blue" }, root.wing-x, 35px);
+            }
+            root.contacts-2d = 0;
+            root.contacts-3d = 0;
+            root.last-marker = "";
+            root.swing-ticket = attack.begin-marked(AttackAction {
+                attacker: "trainee", team: "blue", friendly-fire: false, damage: 1,
+                damage-mode: DamageMode::ShieldFirst,
+            }, AttackMarkerTrack {
+                clip: root.animation-driver == "3D" ? "Slide" : "swing", open-marker: "open", close-marker: "close",
+            });
+            if root.swing-ticket > 0 {
+                flat-swing.stop();
+                if !(flat-swing.play("swing") && depth-swing.play("Slide")) { attack.cancel(root.swing-ticket); }
+            }
+        }
+    }
+
+    callback sample-contacts() => {
+        if root.mode != "3D" {
+            let hits = planar.overlap-box(Point2D.new(root.probe-x, 113px), Vector2D.new(110px, 62px), 0,
+                4294967295, 0, true);
+            root.contacts-2d = Model.count(hits);
+            root.submit(hits, true);
+        }
+        if root.mode != "2D" {
+            let hits = Physics3D.shape-overlap(root.world, root.world-position(root.probe-x, 0.5),
+                Vector3D.new(0, 0, 0), root.volume, 4294967295, 0, true);
+            root.contacts-3d = Model.count(hits);
+            root.submit(hits, false);
+        }
+    }
+
+    callback apply-marker(clip: string, name: string, position: float) => {
+        let result = attack.animation-marker(root.swing-ticket, clip, name, position);
+        if result != AttackMarkerResult::Ignored { root.last-marker = name; }
+        if result == AttackMarkerResult::Opened { root.sample-contacts(); }
+    }
+
+    callback advance(seconds: float) => {
+        if root.running && seconds > 0 && Math.is-finite(seconds) {
+            let was-active = attack.phase == AttackPhase::Active;
+            flat-swing.advance(seconds);
+            depth-swing.advance(seconds);
+            if was-active && attack.phase == AttackPhase::Active { root.sample-contacts(); }
+        }
+    }
+
+    callback change-speed() => { if !root.running { root.playback-rate = root.speed == 1 ? 2 : 1; } }
+    callback step-in() => { if !root.running { root.close = !root.close; } }
+    callback cycle-mode() => {
+        if !root.running { root.mode = root.mode == "Both" ? "2D" : root.mode == "2D" ? "3D" : "Both"; }
+    }
+    callback reset() => {
+        attack.cancel(attack.ticket);
+        flat-swing.stop();
+        depth-swing.stop();
+        guard.respawn();
+        drone.respawn();
+        wing.respawn();
+        root.close = false;
+        root.landed = 0;
+        root.contacts-2d = 0;
+        root.contacts-3d = 0;
+        root.last-marker = "";
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && root.running;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 24px; y: 12px; width: 410px; height: 38px;
+        text: "Sparring Yard"; font-size: 28px; color: #f3f8ff;
+    }
+    top-status := Text {
+        x: 469px; y: 12px; width: 251px; height: 38px;
+        horizontal-alignment: right; vertical-alignment: center;
+        text <- root.clear ? "Drill complete" : Strings.format("Confirmed hits  {}", root.landed);
+        color: #7be2c1; font-size: 14px;
+    }
+    Text {
+        x: 24px; y: 49px; width: 696px; height: 26px;
+        text: "Drain the guard's shield, then step in to reach the drone. Your wingmate is protected.";
+        color: #a8bbcd; font-size: 14px;
+    }
+
+    Rectangle {
+        x: 24px; y: 86px; width: 338px; height: 233px;
+        background: #182839; border-radius: 10px; clip: true;
+        Text { x: 13px; y: 10px; width: 130px; height: 25px; text: "2D  ·  TOP VIEW"; color: #a6c1d9; font-size: 13px; }
+        Rectangle {
+            x: 13px; y: 81px; width: 312px; height: 64px;
+            background: #203448; border-radius: 8px;
+        }
+        Rectangle {
+            x <- root.probe-x - 55px; y: 82px; width: 110px; height: 62px;
+            background <- attack.phase == AttackPhase::Active ? #875730 : #4d513b;
+            border-color <- attack.phase == AttackPhase::Active ? #ffd084 : #b6a36b; border-width: 1px;
+            border-radius: 6px;
+            visible <- attack.phase == AttackPhase::Windup || attack.phase == AttackPhase::Active;
+        }
+        YardToken { x <- root.actor-x - 17px; y: 96px; tint: #318fce; }
+        flat-swing := AnimatedSprite2D {
+            x <- root.actor-x - 15px; y: 98px; width: 31px; height: 31px;
+            atlas: @image-url("../beacon-relay/runner-atlas.png");
+            columns: 3; rows: 2; auto-clock: false; rate <- root.speed;
+            clips: [SpriteClip2D { name: "swing", frames: [0, 3, 5, 5, 5, 4, 4, 0], fps: 8, looping: false }];
+            markers: [
+                SpriteMarker2D { clip: "swing", name: "open", frame: 2 },
+                SpriteMarker2D { clip: "swing", name: "close", frame: 5 },
+            ];
+            marker-reached(marker) => {
+                if root.animation-driver == "2D" { root.apply-marker(marker.clip, marker.name, marker.frame); }
+            }
+            finished(clip) => {
+                if root.animation-driver == "2D" { attack.animation-finished(root.swing-ticket, clip); }
+            }
+        }
+        YardToken { x <- root.wing-x - 17px; y: 96px; tint: #2b9c85; alive <- wing.alive; }
+        YardToken { x <- root.guard-x - 17px; y: 96px; tint <- root.guard-shield > 0 ? #9772c8 : #c57943; alive <- guard.alive; }
+        YardToken { x <- root.drone-x - 17px; y: 96px; tint: #c5684f; alive <- drone.alive; }
+
+        wing-meter := Text {
+            x: 17px; y: 180px; width: 112px; height: 26px;
+            text <- Strings.format("Ally  {}", root.wing-hull); color: #93ead0; font-size: 14px;
+        }
+        guard-meter := Text {
+            x: 111px; y: 180px; width: 129px; height: 26px;
+            text <- Strings.format("Guard  {} + {}", root.guard-hull, root.guard-shield);
+            color: #ebc2fd; font-size: 14px;
+        }
+        drone-meter := Text {
+            x: 240px; y: 180px; width: 80px; height: 26px;
+            text <- Strings.format("Drone  {}", root.drone-hull); color: #ffd0aa; font-size: 14px;
+        }
+    }
+
+    viewport := SceneView3D {
+        x: 378px; y: 86px; width: 342px; height: 233px;
+        scene-background: #182839; scene-tone-map: none; ambient-intensity: 0.65; camera: "overview";
+        overview := Camera3D {
+            position: Point3D.new(1.95, 5.0, 7);
+            look-at-point: Point3D.new(0, 0.5, 0);
+            field-of-view: 41;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.85, -0.6));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.09, 0);
+            scale: Vector3D.new(6.15, 0.18, 2.3); color: #344b62; }
+        Model3D { mesh: "primitive:box"; position <- root.world-position(root.probe-x, 0.04);
+            scale: Vector3D.new(110.0 / 56, 0.08, 62.0 / 56);
+            color <- attack.phase == AttackPhase::Active ? #d9904a : #a29252;
+            visible <- attack.phase == AttackPhase::Windup || attack.phase == AttackPhase::Active; }
+        Model3D { mesh: "primitive:cylinder"; position <- root.world-position(root.actor-x, 0.5);
+            scale: Vector3D.new(0.58, 1, 0.58); color: #37abd8; }
+        Model3D {
+            mesh <- root.panel-mesh; position <- root.world-position(root.actor-x + 15px, 0.65);
+            scale: Vector3D.new(0.48, 0.32, 0.42); color: #f5cd88;
+            animation <- depth-swing.active-clip; animation-time <- depth-swing.time;
+            visible <- root.running;
+        }
+        Model3D { mesh: "primitive:cylinder"; position <- root.world-position(root.wing-x, 0.5);
+            scale: Vector3D.new(0.58, 1, 0.58); color <- wing.alive ? #45bf9f : #384c60; }
+        Model3D { mesh: "primitive:box"; position <- root.world-position(root.guard-x, 0.5);
+            scale: Vector3D.new(0.62, 1, 0.58); color <- !guard.alive ? #384c60 : root.guard-shield > 0 ? #a886dd : #cd8e64; }
+        Model3D { mesh: "primitive:box"; position <- root.world-position(root.drone-x, 0.5);
+            scale: Vector3D.new(0.62, 1, 0.58); color <- drone.alive ? #dd7f60 : #384c60; }
+    }
+    Text { x: 393px; y: 96px; width: 160px; height: 25px; text: "3D  ·  SCENE VIEW"; color: #a6c1d9; font-size: 13px; }
+
+    phase-label := Text {
+        x: 24px; y: 327px; width: 105px; height: 28px; color: #a8bfd4; font-size: 14px;
+        text <- match attack.phase { Idle => "Ready", Windup => "Windup", Active => "Active", Recovery => "Recovery" };
+    }
+    marker-label := Text {
+        x: 140px; y: 327px; width: 260px; height: 28px; color: #a8bfd4; font-size: 14px;
+        text <- root.animation-driver + " animation" + (root.last-marker == "" ? "" : "  ·  " + root.last-marker);
+    }
+    overlaps-label := Text {
+        x: 409px; y: 327px; width: 311px; height: 28px;
+        horizontal-alignment: right; color: #a8bfd4; font-size: 14px;
+        text <- Strings.format("Overlaps   2D {}   ·   3D {}", root.contacts-2d, root.contacts-3d);
+    }
+    strike-button := Button {
+        x: 24px; y: 375px; width: 146px; height: 38px;
+        text: "Strike"; enabled <- !root.running && !root.clear; clicked => { root.strike(); }
+    }
+    distance-button := Button {
+        x: 181px; y: 375px; width: 131px; height: 38px;
+        text <- root.close ? "Step back" : "Step in"; enabled <- !root.running; clicked => { root.step-in(); }
+    }
+    mode-button := Button {
+        x: 323px; y: 375px; width: 151px; height: 38px;
+        text <- "Query: " + root.mode; enabled <- !root.running; clicked => { root.cycle-mode(); }
+    }
+    reset-button := Button {
+        x: 485px; y: 375px; width: 133px; height: 38px; text: "Reset drill"; clicked => { root.reset(); }
+    }
+    speed-button := Button {
+        x: 629px; y: 375px; width: 91px; height: 38px;
+        text <- Strings.format("{}× speed", root.speed); enabled <- !root.running;
+        clicked => { root.change-speed(); }
+    }
+}

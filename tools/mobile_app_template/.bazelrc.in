@@ -26,6 +26,10 @@ build:android --extra_toolchains=@androidndk//:all,@androidsdk//:all
 build:android --java_language_version=17
 build:android --tool_java_language_version=17
 
+build:android-x86_64 --config=android
+build:android-x86_64 --platforms=//:x86_64
+build:android-x86_64 --android_platforms=@@//:x86_64
+
 build:ios-sim --ios_multi_cpus=sim_arm64
 run:ios-sim --run_env=BAZEL_APPLE_PREFER_PERSISTENT_SIMS=1
 build:ios-device --ios_multi_cpus=arm64

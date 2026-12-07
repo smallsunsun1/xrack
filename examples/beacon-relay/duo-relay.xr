@@ -1,0 +1,177 @@
+import { GameInput, GamepadButtonBinding, GamepadButtons, GamepadInputMapper, GamepadPlayerRouter, GamepadSnapshot } from "../../crates/xrack/ui/replay.xr";
+
+export component DuoRelay inherits Window {
+    title: "XRack · Duo Relay";
+    width: 720px; height: 438px; background: #0f1b28;
+
+    in property <bool> realtime: true;
+    out property <int> player-one <- players.device-for(1);
+    out property <int> player-two <- players.device-for(2);
+    out property <point2d> one-position: Point2D.new(96px, 62px);
+    out property <point2d> two-position: Point2D.new(96px, 153px);
+    out property <int> one-pulses: 0;
+    out property <int> two-pulses: 0;
+    out property <bool> one-powered: false;
+    out property <bool> two-powered: false;
+    out property <bool> linked <- root.one-powered && root.two-powered;
+
+    private property <point2d> one-relay: Point2D.new(308px, 62px);
+    private property <point2d> two-relay: Point2D.new(512px, 153px);
+    private property <bool> one-driving: false;
+    private property <bool> two-driving: false;
+    private property <vector3d> zero;
+    private property <bool> one-sim <- root.player-one == root.sim-device(1);
+    private property <bool> two-sim <- root.player-two == root.sim-device(2);
+
+    one-input := GamepadInputMapper {
+        default-bindings: [GamepadButtonBinding { button: GamepadButtons.south, action: 1 }];
+    }
+    two-input := GamepadInputMapper {
+        default-bindings: [GamepadButtonBinding { button: GamepadButtons.east, action: 1 }];
+    }
+    players := GamepadPlayerRouter {
+        player-input(player, snapshot) => {
+            if player == 1 {
+                one-input.submit-gamepad(snapshot.device, snapshot.connected, snapshot.left-stick, snapshot.right-stick, snapshot.buttons);
+            } else if player == 2 {
+                two-input.submit-gamepad(snapshot.device, snapshot.connected, snapshot.left-stick, snapshot.right-stick, snapshot.buttons);
+            }
+        }
+    }
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        players.submit-gamepad(GamepadSnapshot { device: device, connected: connected, left-stick: left-stick,
+            right-stick: right-stick, buttons: buttons, left-trigger: left-trigger, right-trigger: right-trigger,
+        });
+    }
+
+    pure function sim-device(player: int) -> int { 2147483600 + player }
+
+    callback simulated-input(player: int, connected: bool, buttons: int) => {
+        let moving = player == 1 ? root.one-driving : root.two-driving;
+        let device = root.sim-device(player);
+        players.submit-gamepad(GamepadSnapshot { device: device, connected: connected, buttons: buttons,
+            left-stick: Vector3D.new(moving ? 1 : 0, 0, 0), right-stick: root.zero, left-trigger: 0, right-trigger: 0,
+        });
+    }
+
+    callback toggle-sim-player(player: int) => {
+        let device = root.sim-device(player);
+        if players.device-for(player) == device {
+            root.simulated-input(player, false, 0);
+            if player == 1 { root.one-driving = false; } else { root.two-driving = false; }
+        } else if players.device-for(player) == 0 {
+            root.simulated-input(player, true, 0);
+            players.assign(device, player);
+        }
+    }
+
+    callback toggle-drive(player: int) => {
+        if players.device-for(player) == root.sim-device(player) {
+            if player == 1 { root.one-driving = !root.one-driving; } else { root.two-driving = !root.two-driving; }
+            root.simulated-input(player, true, 0);
+        }
+    }
+
+    callback sim-pulse(player: int) => {
+        if players.device-for(player) == root.sim-device(player) {
+            root.simulated-input(player, true, player == 1 ? GamepadButtons.south : GamepadButtons.east);
+            root.simulated-input(player, true, 0);
+        }
+    }
+
+    pure function move-rover(position: point2d, direction: vector3d, seconds: float) -> point2d {
+        Point2D.new(Math.clamp(position.x + 168px * direction.x * seconds, 20px, 660px),
+            Math.clamp(position.y + 168px * direction.z * seconds, 20px, 198px))
+    }
+
+    pure function on-relay(position: point2d, relay: point2d) -> bool {
+        Math.abs(position.x - relay.x) < 24px && Math.abs(position.y - relay.y) < 24px
+    }
+
+    callback advance(seconds: float) => {
+        if Math.is-finite(seconds) && seconds > 0 {
+            let p1 = one-input.consume();
+            let p2 = two-input.consume();
+            root.one-position = root.move-rover(root.one-position, p1.movement, seconds);
+            root.two-position = root.move-rover(root.two-position, p2.movement, seconds);
+            if GameInput.has(p1.pressed, 1) {
+                root.one-pulses += 1;
+                if root.on-relay(root.one-position, root.one-relay) { root.one-powered = true; }
+            }
+            if GameInput.has(p2.pressed, 1) {
+                root.two-pulses += 1;
+                if root.on-relay(root.two-position, root.two-relay) { root.two-powered = true; }
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 12px; width: 323px; height: 42px; text: "Duo Relay"; font-size: 31px; color: #f4f9fd; }
+    relay-state := Text {
+        x: 347px; y: 23px; width: 353px; height: 25px; horizontal-alignment: right;
+        text <- root.linked ? "Relay linked" : "Move onto your relay, then pulse.";
+        color <- root.linked ? #9df2c7 : #b3cedf;
+    }
+
+    field := Rectangle {
+        x: 20px; y: 65px; width: 680px; height: 218px; border-radius: 14px; clip: true;
+        border-color: #294860; border-width: 1px;
+        background: @linear-gradient(145deg, #172e43, #1b3f50);
+        Rectangle { x: 24px; y: 62px; width: 632px; height: 1px; background: #45c5e04d; }
+        Rectangle { x: 24px; y: 153px; width: 632px; height: 1px; background: #ffb66d4d; }
+        one-pad := Rectangle {
+            x <- root.one-relay.x - 25px; y <- root.one-relay.y - 25px;
+            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #75e0f8;
+            background <- root.one-powered ? #4ca6b9 : #224e63;
+            Text { width: 100%; height: 100%; text: "1"; horizontal-alignment: center; vertical-alignment: center; color: #baf1ff; }
+        }
+        two-pad := Rectangle {
+            x <- root.two-relay.x - 25px; y <- root.two-relay.y - 25px;
+            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #ffc182;
+            background <- root.two-powered ? #ad7248 : #604332;
+            Text { width: 100%; height: 100%; text: "2"; horizontal-alignment: center; vertical-alignment: center; color: #ffe6c9; }
+        }
+        one-rover := Rectangle {
+            x <- root.one-position.x - 19px; y <- root.one-position.y - 19px;
+            width: 38px; height: 38px; border-radius: 19px; background: #4fc4dc63;
+            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; }
+        }
+        two-rover := Rectangle {
+            x <- root.two-position.x - 19px; y <- root.two-position.y - 19px;
+            width: 38px; height: 38px; border-radius: 19px; background: #f9af6463;
+            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; frame-index: 1; }
+        }
+    }
+
+    Text { x: 20px; y: 298px; width: 320px; height: 25px; text: "Player 1 · South button"; color: #9ee8fa; }
+    Text { x: 375px; y: 298px; width: 325px; height: 25px; text: "Player 2 · East button"; color: #ffd0a2; }
+    one-state := Text {
+        x: 20px; y: 326px; width: 320px; height: 22px; color: #adc4d7;
+        text <- root.player-one == 0 ? "Press Menu to join"
+            : root.one-sim ? Strings.format("Sim pad · Pulses {}", root.one-pulses)
+            : Strings.format("Pad {} · Pulses {}", root.player-one, root.one-pulses);
+    }
+    two-state := Text {
+        x: 375px; y: 326px; width: 325px; height: 22px; color: #adc4d7;
+        text <- root.player-two == 0 ? "Press Menu to join"
+            : root.two-sim ? Strings.format("Sim pad · Pulses {}", root.two-pulses)
+            : Strings.format("Pad {} · Pulses {}", root.player-two, root.two-pulses);
+    }
+    one-sim := Button { x: 20px; y: 362px; width: 110px; height: 35px; enabled <- root.player-one == 0 || root.one-sim;
+        text <- root.one-sim ? "Leave sim" : "Sim pad"; clicked => { root.toggle-sim-player(1); } }
+    one-drive := Button { x: 141px; y: 362px; width: 100px; height: 35px; enabled <- root.one-sim;
+        text <- root.one-driving ? "Stop" : "Drive right"; clicked => { root.toggle-drive(1); } }
+    one-pulse := Button { x: 252px; y: 362px; width: 88px; height: 35px; enabled <- root.one-sim;
+        text: "Pulse"; clicked => { root.sim-pulse(1); } }
+    two-sim := Button { x: 375px; y: 362px; width: 110px; height: 35px; enabled <- root.player-two == 0 || root.two-sim;
+        text <- root.two-sim ? "Leave sim" : "Sim pad"; clicked => { root.toggle-sim-player(2); } }
+    two-drive := Button { x: 496px; y: 362px; width: 100px; height: 35px; enabled <- root.two-sim;
+        text <- root.two-driving ? "Stop" : "Drive right"; clicked => { root.toggle-drive(2); } }
+    two-pulse := Button { x: 607px; y: 362px; width: 93px; height: 35px; enabled <- root.two-sim;
+        text: "Pulse"; clicked => { root.sim-pulse(2); } }
+}

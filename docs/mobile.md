@@ -17,7 +17,7 @@ bazel run --config=ios-sim //:ios_app \
 
 在 macOS 上用 Xcode 编译 iOS 应用。Android SDK、NDK 和 JDK 由 Bazel 提供，编译器的 LLVM 和 MLIR 也由 Bazel 提供。应用的根模块配置了目标 Rust 工具链和 Bazel 规则补丁。移动 XRack 源码后，在应用的 `MODULE.bazel` 更新引用路径。[脚手架模块配置](../tools/mobile_app_template/MODULE.bazel.in) · [Bazel 模块覆盖](https://bazel.build/versions/9.2.0/external/module#overrides)
 
-保持 Android 平台目标名 `arm64-v8a`，`rules_android` 会用它命名 APK 和 AAB 中的原生库目录。主仓库和脚手架使用相同的 NDK 规则补丁，Bazel 可以在不同输出目录间复用同版本、同配置的解包结果。
+`--config=android` 面向 `arm64-v8a`。在 Intel 模拟器上开发时，可用 `bazel build --config=android-x86_64 //:android_app` 构建 `x86_64` APK。保持平台目标名与实际 ABI 一致，`rules_android` 用它命名 APK 和 AAB 的原生库目录。主仓库和脚手架使用相同的 NDK 规则补丁。
 
 在独立应用目录中，可用 Bazel 下载的 ADB 安装调试 APK。先在 `BUILD.bazel` 修改应用标识和显示名称，若已修改标识，也更新启动命令中的包名。
 
@@ -86,7 +86,9 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
 
 替换设备编号后，上述 APK 可用于调试安装。`android_counter_bundle` 生成 `android_counter_bundle_unsigned.aab`，默认配置要求拆分包里的原生库按 16 KB 对齐。`bazel run //bazel:bundletool` 使用 Bazel 下载的 AAPT2 和 ADB 来生成、安装拆分包。上传 Play 时用项目的上传密钥签署 AAB。[Android 打包验证](../examples/android/README.md) · [bundletool](https://developer.android.com/tools/bundletool) · [Play 签名](https://developer.android.com/studio/publish/app-signing)
 
-默认 Manifest 声明启动 Activity 和配置变更，并为生成的原生库填好 `android.app.lib_name`。需要权限、深层链接、重启接收器或主题时，传入自己的 `android_manifest`，并在 `XRackActivity` 中保留如下元数据。`android_resources` 接收图标和主题等 Android 资源。`android_apk_options` 与 `android_bundle_options` 可分别设置底层 Bazel 规则的参数。[提醒示例 Manifest](../examples/mobile-notifications/AndroidManifest.xml)
+默认 Manifest 声明启动 Activity 和配置变更，并为生成的原生库填好 `android.app.lib_name`。独立 Rust 应用在运行时接收主题、字体大小、粗体文本、布局方向、对比度和动画偏好。自定义 Manifest 时，为应用保留 `android:supportsRtl="true"`，并在 Activity 的 `android:configChanges` 中保留 `uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection`，让这些设置可以在同一 Activity 中更新。[系统外观示例](../examples/mobile-appearance/README.md)
+
+需要权限、深层链接、重启接收器或主题时，传入自己的 `android_manifest`，并在 `XRackActivity` 中保留如下元数据。`android_resources` 接收图标和主题等 Android 资源。`android_apk_options` 与 `android_bundle_options` 可分别设置底层 Bazel 规则的参数。[提醒示例 Manifest](../examples/mobile-notifications/AndroidManifest.xml)
 
 ```xml
 <meta-data android:name="android.app.lib_name" android:value="${xrackNativeLibrary}" />
@@ -109,6 +111,10 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 `version` 和 `build_number` 分别设置规则生成的 Manifest 与 plist 中的版本和构建号。使用自己的文件时，在其中维护对应的版本字段。
 
+## 界面语言
+
+独立 Rust 应用默认使用系统提供的应用语言偏好。Fluent 语言包按偏好顺序协商，数字格式使用首选语言的地区规则。需要在组件初始化时读取翻译时，使用 `MyApp::new_with_locale(desktop.locale_context()?)`。应用内的语言选择使用 `Desktop::set_locale`，再用 `Desktop::follow_system_locale` 恢复系统偏好。Android 可在当前 Activity 中更新语言，前提是清单处理 `locale|layoutDirection`。在默认 Android Manifest 中可用 `android_locale_config = "@xml/app_locales"` 注册应用语言，并通过 `android_resources` 提供 XML。iOS 根据系统和应用声明的语言偏好选择语言。[移动语言示例](../examples/mobile-localization/README.md)
+
 ## 接入系统功能
 
 需要打开系统面板或申请授权时，在界面回调中用 `spawn_local` 等待 `DesktopWindow` 的异步接口。系统面板关闭后，可以在同一个任务中更新界面状态。
@@ -121,7 +127,9 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 | 读取文件、记住目录、导出或分享文件 | [文件与分享接口](desktop.md#ios-文件与相册) |
 | 申请麦克风权限、接入语音输入 | [移动端语音输入](desktop.md#移动端语音输入) · [权限示例](../examples/mobile-permissions/README.md) |
 | 打开浏览器、其他应用或当前应用的系统设置 | [外部链接和设置接口](desktop.md#打开外部链接和应用设置) |
+| 显示离线状态，在按流量计费时调整同步策略 | [网络状态示例](../examples/mobile-network/README.md) |
 | 在导航、阅读或播放期间保持屏幕常亮 | [屏幕常亮接口](desktop.md#移动端屏幕常亮) |
 | 签到时读取当前坐标，在地图页面持续追踪位置 | [前台单次和连续定位](desktop.md#移动端定位) |
 | 在前后台切换时保存状态、从链接打开指定页面 | [应用事件](desktop.md#移动端应用事件) |
 | 计划本地提醒、点击通知跳转 | [本地通知示例](../examples/mobile-notifications/README.md) |
+| 在选择变化、确认或错误时请求系统触觉反馈 | [触觉反馈示例](../examples/mobile-feedback/README.md) |

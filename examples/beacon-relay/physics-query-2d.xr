@@ -17,11 +17,15 @@ export component PhysicsQueryProbe2D inherits Window {
     out property <PhysicsHit2D> first <- Model.at(root.hits, 0, root.miss);
     out property <PhysicsHit2D> second <- Model.at(root.hits, 1, root.miss);
     out property <PhysicsHit2D> third <- Model.at(root.hits, 2, root.miss);
+    out property <int> overlap-first <- Model.at(root.overlaps, 0, 0);
+    out property <int> overlap-second <- Model.at(root.overlaps, 1, 0);
 
     private property <point2d> origin: Point2D.new(0px, 60px);
     private property <PhysicsHit2D> miss;
     private property <[PhysicsHit2D]> hits;
     private property <[PhysicsHit2D]> copy;
+    private property <[int]> overlaps <- world.overlap-circle(Point2D.new(116px, 60px), 65px,
+        root.group-mask, root.ignore-body, root.include-sensors);
 
     world := PhysicsWorld2D {}
 

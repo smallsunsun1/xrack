@@ -22,6 +22,8 @@ enum Emit {
     Mlir,
     /// Package the UI library, source inputs and runtime artifacts into a new directory.
     Package,
+    /// Generate portable MLIR, a host interface and a resource tree for app packaging.
+    RuntimeBundle,
     /// Bake a SceneView3D lightmap atlas and an importable XRack module.
     Lightmaps,
     /// Rebuild a lightmap atlas and module from a samples.xrlm file.
@@ -70,6 +72,10 @@ struct Args {
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
 
+    /// Source and resource tree to package with --emit runtime-bundle. Defaults to the entry directory.
+    #[arg(long, value_name = "DIRECTORY")]
+    bundle_root: Option<PathBuf>,
+
     /// Generate Rust and print Cargo rebuild directives for sources and assets.
     #[arg(long, requires = "output", conflicts_with_all = ["emit", "check"])]
     cargo: bool,
@@ -104,6 +110,11 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.bundle_root.is_some() && !matches!(args.emit, Emit::RuntimeBundle) {
+        return Err(CompilerError::Resources(
+            "--bundle-root requires --emit runtime-bundle".into(),
+        ));
+    }
     if matches!(args.emit, Emit::UiTest | Emit::UiTestRust) {
         if args.check {
             return Err(CompilerError::UiTest(
@@ -193,6 +204,19 @@ fn run(args: Args) -> Result<(), CompilerError> {
         xrack_compiler::pack_module(std::path::Path::new(&args.input), output, sources, assets)?;
         return Ok(());
     }
+    if matches!(args.emit, Emit::RuntimeBundle) && !args.check {
+        let output = args.output.as_deref().ok_or_else(|| {
+            CompilerError::Resources("--emit runtime-bundle requires --output DIRECTORY".into())
+        })?;
+        xrack_compiler::pack_runtime_bundle(
+            std::path::Path::new(&args.input),
+            args.bundle_root.as_deref(),
+            output,
+            sources,
+            assets,
+        )?;
+        return Ok(());
+    }
     if matches!(args.emit, Emit::Lightmaps) && !args.check {
         let output = args.output.as_deref().ok_or_else(|| {
             CompilerError::Resources("--emit lightmaps requires --output DIRECTORY".into())
@@ -263,6 +287,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
         Emit::Preview
         | Emit::LiveModule
         | Emit::Package
+        | Emit::RuntimeBundle
         | Emit::Lightmaps
         | Emit::LightmapsFromSamples
         | Emit::UiTest

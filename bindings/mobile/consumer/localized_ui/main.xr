@@ -1,0 +1,31 @@
+translations "i18n/catalog.toml";
+
+export component LocalizedConsumer inherits Window {
+    width <- 360px;
+    height <- 280px;
+    out property <string> opening-locale: I18n.locale();
+    out property <int> items: 0;
+    out property <string> locale <- I18n.locale();
+    out property <string> greeting <- @tr("welcome");
+    out property <string> total <- I18n.format-number(1234.5, 2);
+    callback add-item();
+    add-item => { root.items += 1; }
+    callback use-english();
+    callback follow-system();
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- root.greeting; }
+        Label { text <- "Locale: " + root.locale; }
+        Label { text <- "Opened in: " + root.opening-locale; }
+        Label { text <- "Total: " + root.total; }
+        Label { text <- "Items: " + root.items; }
+        add := Button { text <- "Add item"; clicked => { root.add-item(); } }
+        HorizontalLayout {
+            spacing <- 8px;
+            choose-english := Button { text <- "Use English"; clicked => { root.use-english(); } }
+            choose-system := Button { text <- "Follow system"; clicked => { root.follow-system(); } }
+        }
+    }
+}

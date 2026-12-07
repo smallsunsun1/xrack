@@ -5,6 +5,8 @@ use xrack_renderer_wgpu::preview::{GamepadInput, PreviewScene};
 use xrack_runtime::{Component, GamepadEvent, Value, Vector3D};
 use xrack_testing::{Size, UiDriver};
 
+mod checkpoint_storage;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
@@ -17,7 +19,11 @@ fn preview_gamepad_batch_routes_to_generated_and_interpreted_windows() -> TestRe
     )?;
     native.set_realtime(false);
     live.set("realtime", false.into())?;
-    let mut native_preview = PreviewScene::new(Box::new(native.clone()));
+    let weak = native.as_weak();
+    let mut native_preview = PreviewScene::new(Box::new(native));
+    let mut native = weak
+        .upgrade()
+        .ok_or("preview lost its generated component")?;
     let mut live_preview = PreviewScene::new(Box::new(live.clone()));
     let sample = |buttons| {
         serde_json::json!({
@@ -81,6 +87,362 @@ fn probe() -> TestResult<(InputMixerProbe, Instance)> {
             "InputMixerProbe",
         )?,
     ))
+}
+
+#[test]
+fn a_loaded_profile_reprojects_live_axes_and_rejects_invalid_payloads() -> TestResult {
+    let (mut native, live) = probe()?;
+    let high = (1_i64 << 62).to_string();
+    let profile = |movement: &str, dead_zone: &str, dpad: &str| {
+        [
+            "gamepad-profile-1",
+            movement,
+            dead_zone,
+            dpad,
+            "1",
+            "1",
+            &high,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    };
+    let load = |native: &mut InputMixerProbe, tokens: Vec<String>, expected| -> TestResult {
+        assert_eq!(native.invoke_load_pad_profile(tokens.clone()), expected);
+        assert_eq!(
+            live.invoke("load-pad-profile", &[Value::StringList(tokens)])?,
+            Some(Value::Bool(expected))
+        );
+        Ok(())
+    };
+    let baseline = profile("xy", "0", "1");
+    load(&mut native, baseline.clone(), true)?;
+    let left = Vector3D::new(0.2, 0.6, 0.0);
+    let right = Vector3D::new(0.0, 0.6, 0.0);
+    assert!(native.invoke_feed_pad(1, true, 1 | 8192, left, right));
+    assert_eq!(
+        live.invoke(
+            "feed-pad",
+            &[
+                1.into(),
+                true.into(),
+                8193.into(),
+                left.into(),
+                right.into()
+            ]
+        )?,
+        Some(Value::Bool(true))
+    );
+    frame(&mut native, &live, [1_i64 << 62, 1_i64 << 62, 0])?;
+    assert_eq!(native.get_movement(), left);
+
+    let invalid = |index: usize, value: &str| {
+        let mut tokens = baseline.clone();
+        tokens[index] = value.into();
+        tokens
+    };
+    for tokens in [
+        invalid(0, "gamepad-profile-2"),
+        invalid(1, "unknown-plane"),
+        invalid(2, "NaN"),
+        invalid(2, "1.0"),
+        invalid(3, "2"),
+        invalid(4, "9223372036854775807"),
+        invalid(5, "3"),
+        invalid(6, "4611686018427387905"),
+        baseline[..6].to_vec(),
+    ] {
+        load(&mut native, tokens, false)?;
+        assert_eq!(native.invoke_save_pad_profile(), baseline);
+        assert_eq!(
+            live.invoke("save-pad-profile", &[])?,
+            Some(Value::StringList(baseline.clone()))
+        );
+    }
+    frame(&mut native, &live, [1_i64 << 62, 0, 0])?;
+
+    let updated = profile("horizontal", "0.4", "0");
+    load(&mut native, updated.clone(), true)?;
+    frame(&mut native, &live, [1_i64 << 62, 0, 0])?;
+    assert_eq!(native.get_movement(), ZERO);
+    assert!((native.get_look().y - (0.6 - 0.4) / (1.0 - 0.4)).abs() < 1e-12);
+    assert_eq!(native.invoke_save_pad_profile(), updated);
+    assert_eq!(
+        live.invoke("save-pad-profile", &[])?,
+        Some(Value::StringList(updated))
+    );
+    Ok(())
+}
+
+#[test]
+fn capture_ignores_held_buttons_rejects_conflicts_and_preserves_other_actions() -> TestResult {
+    let (mut native, live) = probe()?;
+    let profile: Vec<String> = [
+        "gamepad-profile-1",
+        "xz",
+        "0.18",
+        "1",
+        "2",
+        "1",
+        "1",
+        "2",
+        "2",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert!(native.invoke_load_pad_profile(profile.clone()));
+    assert_eq!(
+        live.invoke("load-pad-profile", &[Value::StringList(profile.clone())])?,
+        Some(Value::Bool(true))
+    );
+    let direction = Vector3D::new(0.8, 0.0, 0.0);
+    let pad = |native: &mut InputMixerProbe, device, connected, buttons| -> TestResult {
+        assert!(native.invoke_feed_pad(device, connected, buttons, direction, direction));
+        assert_eq!(
+            live.invoke(
+                "feed-pad",
+                &[
+                    device.into(),
+                    connected.into(),
+                    buttons.into(),
+                    direction.into(),
+                    direction.into()
+                ]
+            )?,
+            Some(Value::Bool(true))
+        );
+        Ok(())
+    };
+    let begin = |native: &mut InputMixerProbe| -> TestResult {
+        assert!(native.invoke_begin_binding(1));
+        assert_eq!(
+            live.invoke("begin-binding", &[1.into()])?,
+            Some(Value::Bool(true))
+        );
+        Ok(())
+    };
+    let state = |native: &InputMixerProbe, action, conflict, button, device| -> TestResult {
+        for (name, actual, expected) in [
+            ("rebind-action", native.get_rebind_action(), action),
+            (
+                "conflicting-button",
+                native.get_conflicting_button(),
+                conflict,
+            ),
+            ("rebound-button", native.get_rebound_button(), button),
+            ("rebound-device", native.get_rebound_device(), device),
+        ] {
+            assert_eq!(actual, expected, "{name}");
+            assert_eq!(live.get(name)?, Value::Int(expected), "{name}");
+        }
+        Ok(())
+    };
+
+    pad(&mut native, 1, true, 1)?;
+    frame(&mut native, &live, [1, 1, 0])?;
+    begin(&mut native)?;
+    frame(&mut native, &live, [0, 0, 1])?;
+    assert_eq!(native.get_movement(), ZERO);
+    assert_eq!(native.get_look(), ZERO);
+    pad(&mut native, 1, true, 1)?;
+    state(&native, 1, 0, 0, 0)?;
+    pad(&mut native, 1, true, 3)?;
+    state(&native, 1, 2, 0, 0)?;
+    assert_eq!(native.invoke_save_pad_profile(), profile);
+    frame(&mut native, &live, [0, 0, 0])?;
+
+    pad(&mut native, 1, false, 0)?;
+    pad(&mut native, 2, true, 4)?;
+    state(&native, 1, 2, 0, 0)?;
+    pad(&mut native, 2, true, 0)?;
+    pad(&mut native, 2, true, 4)?;
+    state(&native, 0, 0, 4, 2)?;
+    assert_eq!(native.get_rebound_action(), 1);
+    assert_eq!(live.get("rebound-action")?, Value::Int(1));
+    frame(&mut native, &live, [0, 0, 0])?;
+    assert!(native.get_movement().x > 0.5);
+
+    pad(&mut native, 2, true, 0)?;
+    pad(&mut native, 2, true, 4)?;
+    frame(&mut native, &live, [1, 1, 0])?;
+    pad(&mut native, 2, true, 0)?;
+    pad(&mut native, 2, true, 2)?;
+    frame(&mut native, &live, [2, 2, 1])?;
+
+    begin(&mut native)?;
+    native.invoke_cancel_binding();
+    live.invoke("cancel-binding", &[])?;
+    state(&native, 0, 0, 4, 2)?;
+    pad(&mut native, 2, true, 2)?;
+    frame(&mut native, &live, [0, 0, 2])?;
+    pad(&mut native, 2, true, 0)?;
+    pad(&mut native, 2, true, 2)?;
+    frame(&mut native, &live, [2, 2, 0])
+}
+
+#[test]
+fn input_profile_can_be_restored_in_another_process() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("pad.json");
+    let mut native = InputRelay::new();
+    let output = path.clone();
+    native
+        .on_store_input_profile(move |tokens| checkpoint_storage::write(&output, &tokens).is_ok());
+    native.invoke_toggle_pulse_rebind();
+    native.invoke_simulated_pad(true);
+    let tokens = checkpoint_storage::read(&path)?;
+    assert_eq!(
+        tokens,
+        ["gamepad-profile-1", "xz", "0.18", "1", "1", "2", "1"]
+    );
+    for backend in ["aot", "interpreter"] {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "input_profile_process_worker"])
+            .env("XRACK_TEST_INPUT_PROFILE", &path)
+            .env("XRACK_TEST_INPUT_BACKEND", backend)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn input_profile_process_worker() -> TestResult {
+    let Some(path) = std::env::var_os("XRACK_TEST_INPUT_PROFILE") else {
+        return Ok(());
+    };
+    let tokens = checkpoint_storage::read(std::path::Path::new(&path))?;
+    let press = GamepadEvent {
+        device: 1,
+        connected: true,
+        buttons: 1,
+        ..GamepadEvent::default()
+    };
+    if std::env::var("XRACK_TEST_INPUT_BACKEND")? == "aot" {
+        let mut relay = InputRelay::new();
+        relay.set_realtime(false);
+        assert!(relay.invoke_load_input_profile(tokens.clone()));
+        assert!(relay.get_pulse_on_east());
+        relay.gamepad_changed(press);
+        relay.invoke_advance(1.0 / 60.0);
+        assert_eq!(relay.get_pulses(), 0);
+        relay.gamepad_changed(GamepadEvent {
+            buttons: 2,
+            ..press
+        });
+        relay.invoke_advance(1.0 / 60.0);
+        assert_eq!(relay.get_pulses(), 1);
+        assert_eq!(relay.invoke_save_input_profile(), tokens);
+    } else {
+        let mut relay = interpret(
+            include_str!("input-relay.xr"),
+            "input-relay.xr",
+            "InputRelay",
+        )?;
+        relay.set("realtime", false.into())?;
+        assert_eq!(
+            relay.invoke("load-input-profile", &[Value::StringList(tokens.clone())])?,
+            Some(Value::Bool(true))
+        );
+        assert_eq!(relay.get("pulse-on-east")?, Value::Bool(true));
+        relay.gamepad_changed(press);
+        relay.invoke("advance", &[Value::Float(1.0 / 60.0)])?;
+        assert_eq!(relay.get("pulses")?, Value::Int(0));
+        relay.gamepad_changed(GamepadEvent {
+            buttons: 2,
+            ..press
+        });
+        relay.invoke("advance", &[Value::Float(1.0 / 60.0)])?;
+        assert_eq!(relay.get("pulses")?, Value::Int(1));
+        assert_eq!(
+            relay.invoke("save-input-profile", &[])?,
+            Some(Value::StringList(tokens))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mapped_pad_aliases_release_and_rearm_without_phantom_presses() -> TestResult {
+    let (mut native, live) = probe()?;
+    let high = 1_i64 << 62;
+    let configure = |native: &mut InputMixerProbe, first, second, action, accepted| -> TestResult {
+        assert_eq!(native.invoke_configure(first, second, action), accepted);
+        assert_eq!(
+            live.invoke("configure", &[first.into(), second.into(), action.into()])?,
+            Some(Value::Bool(accepted))
+        );
+        Ok(())
+    };
+    let pad = |native: &mut InputMixerProbe, device, connected, buttons| -> TestResult {
+        let look = Vector3D::new(0.0, 0.8, 0.0);
+        assert!(native.invoke_feed_pad(device, connected, buttons, ZERO, look));
+        assert_eq!(
+            live.invoke(
+                "feed-pad",
+                &[
+                    device.into(),
+                    connected.into(),
+                    buttons.into(),
+                    ZERO.into(),
+                    look.into()
+                ]
+            )?,
+            Some(Value::Bool(true))
+        );
+        Ok(())
+    };
+    configure(&mut native, 1, 2, high, true)?;
+    pad(&mut native, 1, true, 1 | 8192 | 1024)?;
+    frame(&mut native, &live, [high, high, 0])?;
+    let movement = native.get_movement();
+    assert!((movement.x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+    assert!((movement.z + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+    assert_eq!(native.get_movement_source(), "gamepad 1");
+    let look = native.get_look();
+    assert_eq!((look.x, look.z), (0.0, 0.0));
+    assert!((look.y - (0.8 - 0.18) / (1.0 - 0.18)).abs() < 1e-12);
+
+    pad(&mut native, 1, true, 3)?;
+    frame(&mut native, &live, [high, 0, 0])?;
+    pad(&mut native, 1, true, 2 | 8192)?;
+    frame(&mut native, &live, [high, 0, 0])?;
+    configure(&mut native, 1, 2, high + 1, false)?;
+    configure(&mut native, 3, 2, 1, false)?;
+    configure(&mut native, 1, 2, high, true)?;
+    frame(&mut native, &live, [high, 0, 0])?;
+
+    configure(&mut native, 2, 4, 1, true)?;
+    frame(&mut native, &live, [0, 0, high])?;
+    assert_eq!(native.get_movement(), Vector3D::new(1.0, 0.0, 0.0));
+    pad(&mut native, 1, true, 2)?;
+    frame(&mut native, &live, [0, 0, 0])?;
+    pad(&mut native, 1, true, 2 | 4)?;
+    frame(&mut native, &live, [1, 1, 0])?;
+    pad(&mut native, 1, true, 2)?;
+    frame(&mut native, &live, [0, 0, 1])?;
+    pad(&mut native, 1, true, 0)?;
+    pad(&mut native, 1, true, 2)?;
+    pad(&mut native, 2, true, 2)?;
+    frame(&mut native, &live, [1, 1, 0])?;
+    pad(&mut native, 1, false, 0)?;
+    frame(&mut native, &live, [1, 0, 0])?;
+    pad(&mut native, 2, false, 0)?;
+    frame(&mut native, &live, [0, 0, 1])?;
+
+    feed(&mut native, &live, "keys", [ZERO; 2], 0.0, [1, 0, 0], true)?;
+    pad(&mut native, 1, true, 2)?;
+    frame(&mut native, &live, [1, 1, 0])?;
+    configure(&mut native, 1, 4, 1, true)?;
+    frame(&mut native, &live, [1, 0, 0])?;
+    assert!(native.invoke_disconnect("keys".into()));
+    live.invoke("disconnect", &["keys".to_owned().into()])?;
+    frame(&mut native, &live, [0, 0, 1])
 }
 
 fn feed(
@@ -301,6 +663,92 @@ fn mixed_input_can_be_recorded_and_replayed_with_the_same_motion_and_pulse() -> 
         interpreter.component().get("recorded-ticks")?,
         Value::Int(24)
     );
+    Ok(())
+}
+
+#[test]
+fn live_remap_button_changes_the_physical_pulse_in_both_backends() -> TestResult {
+    fn run<C: Component>(component: C, advance: impl Fn(&mut C)) {
+        let mut ui = UiDriver::headless(component, Size::new(596.0, 405.0));
+        let pad = GamepadEvent {
+            device: 1,
+            connected: true,
+            buttons: 3,
+            ..GamepadEvent::default()
+        };
+        ui.update(|game| {
+            game.gamepad_changed(pad);
+            advance(game);
+        });
+        assert_eq!(ui.node("pulse-count").text("text"), Some("Pulses   1"));
+        ui.click("remap-button");
+        assert_eq!(ui.node("remap-button").text("text"), Some("Cancel binding"));
+        ui.update(|game| {
+            game.gamepad_changed(GamepadEvent { buttons: 2, ..pad });
+            advance(game);
+        });
+        assert_eq!(ui.node("pulse-count").text("text"), Some("Pulses   1"));
+        ui.update(|game| {
+            game.gamepad_changed(GamepadEvent { buttons: 0, ..pad });
+            game.gamepad_changed(GamepadEvent { buttons: 2, ..pad });
+            advance(game);
+        });
+        assert_eq!(
+            ui.node("remap-button").text("text"),
+            Some("Pulse: East button")
+        );
+        assert_eq!(ui.node("pulse-count").text("text"), Some("Pulses   1"));
+        ui.update(|game| {
+            game.gamepad_changed(GamepadEvent { buttons: 0, ..pad });
+            game.gamepad_changed(GamepadEvent { buttons: 2, ..pad });
+            advance(game);
+        });
+        assert_eq!(ui.node("pulse-count").text("text"), Some("Pulses   2"));
+    }
+
+    let mut native = InputRelay::new();
+    native.set_realtime(false);
+    run(native, |game| game.invoke_advance(1.0 / 60.0));
+    let live = interpret(
+        include_str!("input-relay.xr"),
+        "input-relay.xr",
+        "InputRelay",
+    )?;
+    live.set("realtime", false.into())?;
+    run(live, |game| {
+        game.invoke("advance", &[Value::Float(1.0 / 60.0)]).unwrap();
+    });
+    Ok(())
+}
+
+#[test]
+fn a_restored_pulse_setting_is_used_by_the_reloaded_mapper() -> TestResult {
+    let relay = || {
+        interpret(
+            include_str!("input-relay.xr"),
+            "input-relay.xr",
+            "InputRelay",
+        )
+    };
+    let previous = relay()?;
+    previous.set("realtime", false.into())?;
+    previous.invoke("toggle-pulse-rebind", &[])?;
+    previous.invoke("simulated-pad", &[true.into()])?;
+    let mut live = relay()?;
+    live.restore_preview_state(&previous)?;
+    assert_eq!(live.get("pulse-on-east")?, Value::Bool(true));
+    let pad = GamepadEvent {
+        device: 1,
+        connected: true,
+        buttons: 1,
+        ..GamepadEvent::default()
+    };
+    live.gamepad_changed(pad);
+    live.invoke("advance", &[Value::Float(1.0 / 60.0)])?;
+    assert_eq!(live.get("pulses")?, Value::Int(0));
+    live.gamepad_changed(GamepadEvent { buttons: 2, ..pad });
+    live.invoke("advance", &[Value::Float(1.0 / 60.0)])?;
+    assert_eq!(live.get("pulses")?, Value::Int(1));
     Ok(())
 }
 

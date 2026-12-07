@@ -1,4 +1,4 @@
-import { GameInputFrame, GameInputMixer, GameInputSource } from "../../crates/xrack/ui/replay.xr";
+import { GameInputFrame, GameInputSource, GamepadButtonBinding, GamepadInputMapper } from "../../crates/xrack/ui/replay.xr";
 
 export component InputMixerProbe inherits Window {
     out property <vector3d> movement <- root.frame.movement;
@@ -8,9 +8,20 @@ export component InputMixerProbe inherits Window {
     out property <int> released <- root.frame.released;
     out property <string> movement-source <- mixer.movement-source;
     out property <string> look-source <- mixer.look-source;
+    out property <int> rebind-action <- mixer.rebind-action;
+    out property <int> conflicting-button <- mixer.conflicting-button;
+    out property <int> rebound-device: 0;
+    out property <int> rebound-button: 0;
+    out property <int> rebound-action: 0;
     private property <GameInputFrame> frame;
 
-    mixer := GameInputMixer {}
+    mixer := GamepadInputMapper {
+        button-rebound(device, button, action) => {
+            root.rebound-device = device;
+            root.rebound-button = button;
+            root.rebound-action = action;
+        }
+    }
 
     callback feed(id: string, movement: vector3d, look: vector3d, dead-zone: float,
         held: int, pressed: int, released: int) -> bool => {
@@ -19,5 +30,18 @@ export component InputMixerProbe inherits Window {
         } })
     }
     callback disconnect(id: string) -> bool => { mixer.disconnect(id) }
+    callback configure(first: int, second: int, action: int) -> bool => {
+        mixer.configure-buttons([
+            GamepadButtonBinding { button: first, action: action },
+            GamepadButtonBinding { button: second, action: action },
+        ])
+    }
+    callback save-pad-profile() -> [string] => { mixer.save-profile() }
+    callback load-pad-profile(tokens: [string]) -> bool => { mixer.load-profile(tokens) }
+    callback begin-binding(action: int) -> bool => { mixer.begin-rebind(action) }
+    callback cancel-binding() => { mixer.cancel-rebind(); }
+    callback feed-pad(device: int, connected: bool, buttons: int, left: vector3d, right: vector3d) -> bool => {
+        mixer.submit-gamepad(device, connected, left, right, buttons)
+    }
     callback consume() => { root.frame = mixer.consume(); }
 }

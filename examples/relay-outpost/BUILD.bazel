@@ -6,6 +6,83 @@ _GAME3D_SOURCES = [
     "//crates/xrack:ui/game3d.xr",
 ]
 
+_ATTACK_SOURCES = [
+    "//crates/xrack:ui/attack.xr",
+    "//crates/xrack:ui/health.xr",
+]
+
+_SPARRING_YARD_SOURCES = _ATTACK_SOURCES + [
+    "//crates/xrack:ui/animation3d.xr",
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game2d.xr",
+]
+
+_SPARRING_YARD_ASSETS = [
+    "//examples/beacon-relay:runner-atlas.png",
+    "//examples/puzzle3d:models/animated-panel.glb",
+]
+
+xr_ui_library(
+    name = "sparring_yard_ui",
+    src = "sparring-yard.xr",
+    assets = _SPARRING_YARD_ASSETS,
+    sources = _SPARRING_YARD_SOURCES,
+)
+
+rust_binary(
+    name = "play_sparring_yard",
+    srcs = ["play_sparring_yard.rs"],
+    edition = "2024",
+    deps = [
+        ":sparring_yard_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "motion_strike_ui",
+    src = "motion-strike.xr",
+    assets = _SPARRING_YARD_ASSETS,
+    sources = _SPARRING_YARD_SOURCES,
+)
+
+rust_binary(
+    name = "play_motion_strike",
+    srcs = ["play_motion_strike.rs"],
+    edition = "2024",
+    deps = [
+        ":motion_strike_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "attack_probe_ui",
+    src = "attack-probe.xr",
+    sources = _ATTACK_SOURCES,
+)
+
+rust_test(
+    name = "game_attack_test",
+    srcs = ["game_attack_test.rs"],
+    compile_data = [
+        "attack-probe.xr",
+        "motion-strike.xr",
+        "sparring-yard.xr",
+    ],
+    data = _SPARRING_YARD_SOURCES + _SPARRING_YARD_ASSETS,
+    edition = "2024",
+    deps = [
+        ":attack_probe_ui",
+        ":motion_strike_ui",
+        ":sparring_yard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 xr_ui_library(
     name = "cross_dock_ui",
     src = "cross-dock.xr",
@@ -207,7 +284,7 @@ rust_test(
 xr_ui_library(
     name = "orb_courier_ui",
     src = "orb-courier.xr",
-    sources = _GAME3D_SOURCES,
+    sources = _GAME3D_SOURCES + ["//crates/xrack:ui/health.xr"],
 )
 
 rust_binary(
@@ -233,7 +310,7 @@ rust_test(
         "orb-courier.xr",
         "projectile-probe.xr",
     ],
-    data = _GAME3D_SOURCES,
+    data = _GAME3D_SOURCES + ["//crates/xrack:ui/health.xr"],
     edition = "2024",
     deps = [
         ":orb_courier_ui",

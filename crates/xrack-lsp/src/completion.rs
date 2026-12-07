@@ -1922,7 +1922,7 @@ pub(crate) fn complete_with_imports(
             tokens[0].text == "enum" && tokens[1].text == type_name.text && tokens[2].text == "{"
         }) {
             for variant in imports::enum_members(&code[declaration + 3..]) {
-                items.add(variant, ENUM_MEMBER, type_name.text);
+                items.add(variant.text, ENUM_MEMBER, type_name.text);
             }
             return items.values;
         }

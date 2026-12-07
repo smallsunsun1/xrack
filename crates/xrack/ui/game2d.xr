@@ -82,6 +82,32 @@ export component PhysicsWorld2D inherits Rectangle {
             group-mask, ignore-body, include-sensors))
     }
 
+    callback sweep-circle-all(center: point2d, radius: length, direction: vector2d, distance: length,
+        group-mask: int, ignore-body: int, include-sensors: bool) -> [PhysicsHit2D] => {
+        root.query-hits = [];
+        for hit in Physics3D.shape-cast-all(root.world, root.planar-point(center), Vector3D.new(0, 0, 0),
+            [root.circle-shape(radius)], root.planar-direction(direction), distance / 100px,
+            group-mask, ignore-body, include-sensors) {
+            Model.append(root.query-hits, root.planar-hit(hit));
+        }
+        let hits = root.query-hits;
+        root.query-hits = [];
+        hits
+    }
+
+    pure function overlap-circle(center: point2d, radius: length, group-mask: int,
+        ignore-body: int, include-sensors: bool) -> [int] {
+        Physics3D.shape-overlap(root.world, root.planar-point(center), Vector3D.new(0, 0, 0),
+            [root.circle-shape(radius)], group-mask, ignore-body, include-sensors)
+    }
+
+    pure function overlap-box(center: point2d, size: vector2d, angle: float, group-mask: int,
+        ignore-body: int, include-sensors: bool) -> [int] {
+        Physics3D.shape-overlap(root.world, root.planar-point(center), Vector3D.new(0, 0, angle),
+            [PlanarShape3D { shape: "box", position: Point3D.new(0, 0, 0), size: root.planar-box-size(size) }],
+            group-mask, ignore-body, include-sensors)
+    }
+
     pure function pose(body: int) -> BodyPose2D {
         let center = Physics3D.position(root.world, body);
         let rotation = Physics3D.rotation(root.world, body);

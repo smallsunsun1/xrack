@@ -6067,6 +6067,22 @@ impl<'a> Generator<'a> {
                             quote!((#asset).material(&(#slot), #variant))
                         }
                     }
+                    (MeshAnimationNode3D, [asset, clip, time, selector]) => {
+                        if value_type(self.operand(op, 0)?)? == Type::String {
+                            quote!({
+                                let __key = #asset;
+                                let __clip = #clip;
+                                let __time = #time;
+                                let __selector = #selector;
+                                __xr_scene_mesh(&__key).map_or_else(
+                                    ::core::default::Default::default,
+                                    |asset| asset.animation_node(&__clip, __time, &__selector),
+                                )
+                            })
+                        } else {
+                            quote!((#asset).animation_node(&(#clip), #time, &(#selector)))
+                        }
+                    }
                     (kind, [asset, selector @ ..]) if kind.uses_mesh_asset() => {
                         let static_key = value_type(self.operand(op, 0)?)? == Type::String;
                         let optional = |fallback| {

@@ -551,7 +551,15 @@ rust_binary(
     ],
 )
 
-exports_files(["puzzle.xr"] + ASSETS + ANIMATION_ASSETS, visibility = ["//tests:__pkg__"])
+exports_files(
+    ["puzzle.xr"] + ASSETS + [asset for asset in ANIMATION_ASSETS if asset != "models/animated-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+exports_files(
+    ["models/animated-panel.glb"],
+    visibility = ["//examples/relay-outpost:__pkg__", "//tests:__pkg__"],
+)
 
 xr_ui_library(
     name = "puzzle_ui",

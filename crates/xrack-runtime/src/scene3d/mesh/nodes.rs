@@ -1,5 +1,5 @@
 use crate::{Point3D, VecModel, Vector3D, scene3d::SceneMeshInputs};
-use nalgebra::Matrix4;
+use nalgebra::{Matrix3, Matrix4, Vector3};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A glTF node and its affine transform in the query's coordinate frame.
@@ -21,6 +21,25 @@ pub struct MeshNode3D {
 impl MeshNode3D {
     pub fn valid(&self) -> bool {
         self.source_index >= 0
+    }
+
+    pub(crate) fn with_frame(mut self, origin: Vector3<f32>, linear: Matrix3<f32>) -> Self {
+        let axis = |column| {
+            Vector3D::new(
+                f64::from(linear[(0, column)]),
+                f64::from(linear[(1, column)]),
+                f64::from(linear[(2, column)]),
+            )
+        };
+        self.origin = Point3D::new(
+            f64::from(origin.x),
+            f64::from(origin.y),
+            f64::from(origin.z),
+        );
+        self.axis_x = axis(0);
+        self.axis_y = axis(1);
+        self.axis_z = axis(2);
+        self
     }
 
     pub(crate) fn rest_matrix(&self) -> Matrix4<f32> {

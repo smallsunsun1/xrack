@@ -10,8 +10,11 @@ py_library(
     srcs = ["uiautomator.py"],
     visibility = [
         "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-appearance:__pkg__",
         "//examples/mobile-credentials:__pkg__",
+        "//examples/mobile-localization:__pkg__",
         "//examples/mobile-location:__pkg__",
+        "//examples/mobile-network:__pkg__",
         "//examples/mobile-notifications:__pkg__",
         "//examples/mobile-permissions:__pkg__",
     ],

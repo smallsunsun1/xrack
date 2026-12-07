@@ -126,3 +126,7 @@ build:android --android_platforms=@@//bazel:arm64-v8a
 build:android --extra_toolchains=@androidndk//:all,@androidsdk//:all
 build:android --java_language_version=17
 build:android --tool_java_language_version=17
+
+build:android-x86_64 --config=android
+build:android-x86_64 --platforms=//bazel:x86_64
+build:android-x86_64 --android_platforms=@@//bazel:x86_64

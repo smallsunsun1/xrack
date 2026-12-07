@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{RecordList, RecordValue, Value};
+use xrack_runtime::{LocaleContext, RecordList, RecordValue, Value};
 
 type Result<T> = std::result::Result<T, String>;
 const VERSION: u32 = 1;
@@ -158,9 +158,19 @@ pub fn decode(component: &str, saved: &[u8]) -> Result<BTreeMap<String, Value>> 
 
 /// Restore before the instance is attached or made available to the native host.
 pub fn open(program: &Program, component: &str, saved: Option<&[u8]>) -> Result<Instance> {
+    open_with_locale(program, component, saved, LocaleContext::default())
+}
+
+/// Restore a component that starts with the native host's language preferences.
+pub fn open_with_locale(
+    program: &Program,
+    component: &str,
+    saved: Option<&[u8]>,
+    locale: LocaleContext,
+) -> Result<Instance> {
     let saved = saved.map(|bytes| decode(component, bytes)).transpose()?;
     let instance = program
-        .create(component)
+        .create_with_locale(component, locale)
         .map_err(|error| error.to_string())?;
     if let Some(values) = saved {
         for (name, value) in values {

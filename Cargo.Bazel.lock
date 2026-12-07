@@ -1,5 +1,5 @@
 {
-  "checksum": "a92bccf939f0e1b67c4a540b289b61c405e14325da337ef4d0ac82f672321140",
+  "checksum": "fe894c5b40b78597fa098c65a138e9b74456cc43495067e8bde282b9f754c1b1",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -36,14 +36,17 @@
       "x86_64-pc-windows-msvc"
     ],
     "cfg(all(any(target_os = \"android\", target_os = \"linux\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))": [
-      "aarch64-linux-android"
+      "aarch64-linux-android",
+      "x86_64-linux-android"
     ],
     "cfg(all(any(target_os = \"linux\", target_os = \"android\"), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", any(target_arch = \"s390x\", target_arch = \"powerpc\")), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc\"), all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))": [
-      "aarch64-linux-android"
+      "aarch64-linux-android",
+      "x86_64-linux-android"
     ],
     "cfg(all(any(target_os = \"linux\", target_os = \"android\"), not(any(all(target_os = \"linux\", target_env = \"\"), getrandom_backend = \"custom\", getrandom_backend = \"linux_raw\", getrandom_backend = \"rdrand\", getrandom_backend = \"rndr\"))))": [
       "aarch64-linux-android",
       "aarch64-unknown-linux-gnu",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -64,7 +67,8 @@
       "aarch64-linux-android",
       "wasm32-unknown-unknown",
       "wasm32-wasip1",
-      "x86_64-apple-darwin"
+      "x86_64-apple-darwin",
+      "x86_64-linux-android"
     ],
     "cfg(all(not(windows), any(rustix_use_libc, miri, not(all(target_os = \"linux\", any(target_endian = \"little\", target_arch = \"s390x\"), any(target_arch = \"arm\", all(target_arch = \"aarch64\", target_pointer_width = \"64\"), target_arch = \"riscv64\", all(rustix_use_experimental_asm, target_arch = \"powerpc64\"), all(rustix_use_experimental_asm, target_arch = \"s390x\"), all(rustix_use_experimental_asm, target_arch = \"mips\"), all(rustix_use_experimental_asm, target_arch = \"mips32r6\"), all(rustix_use_experimental_asm, target_arch = \"mips64\"), all(rustix_use_experimental_asm, target_arch = \"mips64r6\"), target_arch = \"x86\", all(target_arch = \"x86_64\", target_pointer_width = \"64\")))))))": [
       "aarch64-apple-darwin",
@@ -73,7 +77,8 @@
       "aarch64-linux-android",
       "wasm32-unknown-unknown",
       "wasm32-wasip1",
-      "x86_64-apple-darwin"
+      "x86_64-apple-darwin",
+      "x86_64-linux-android"
     ],
     "cfg(all(target_arch = \"aarch64\", target_env = \"msvc\", not(windows_raw_dylib)))": [
       "aarch64-pc-windows-msvc"
@@ -131,12 +136,14 @@
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
     "cfg(any(target_arch = \"x86_64\", target_arch = \"x86\"))": [
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -189,6 +196,7 @@
       "aarch64-linux-android",
       "aarch64-unknown-linux-gnu",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -200,6 +208,7 @@
       "aarch64-unknown-linux-gnu",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -211,6 +220,7 @@
       "aarch64-unknown-linux-gnu",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -225,6 +235,7 @@
       "aarch64-linux-android",
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -239,6 +250,7 @@
       "wasm32-unknown-unknown",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -252,6 +264,7 @@
       "aarch64-unknown-linux-gnu",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -277,6 +290,7 @@
       "wasm32-unknown-unknown",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -289,6 +303,7 @@
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -304,6 +319,7 @@
       "wasm32-unknown-unknown",
       "wasm32-wasip1",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -315,6 +331,7 @@
     "cfg(target_arch = \"x86\")": [],
     "cfg(target_arch = \"x86_64\")": [
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
@@ -324,7 +341,8 @@
       "wasm32-wasip1"
     ],
     "cfg(target_os = \"android\")": [
-      "aarch64-linux-android"
+      "aarch64-linux-android",
+      "x86_64-linux-android"
     ],
     "cfg(target_os = \"emscripten\")": [],
     "cfg(target_os = \"hermit\")": [],
@@ -365,6 +383,7 @@
       "aarch64-linux-android",
       "aarch64-unknown-linux-gnu",
       "x86_64-apple-darwin",
+      "x86_64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-nixos-gnu"
     ],
@@ -381,6 +400,9 @@
     ],
     "x86_64-apple-darwin": [
       "x86_64-apple-darwin"
+    ],
+    "x86_64-linux-android": [
+      "x86_64-linux-android"
     ],
     "x86_64-pc-windows-gnullvm": [],
     "x86_64-pc-windows-msvc": [
@@ -3107,6 +3129,9 @@
               "std"
             ],
             "x86_64-apple-darwin": [
+              "std"
+            ],
+            "x86_64-linux-android": [
               "std"
             ],
             "x86_64-unknown-linux-gnu": [
@@ -6749,6 +6774,12 @@
                 "target": "objc2_foundation"
               }
             ],
+            "x86_64-linux-android": [
+              {
+                "id": "roxmltree 0.21.2",
+                "target": "roxmltree"
+              }
+            ],
             "x86_64-pc-windows-msvc": [
               {
                 "id": "windows 0.62.2",
@@ -6937,6 +6968,9 @@
             "x86_64-apple-darwin": [
               "default"
             ],
+            "x86_64-linux-android": [
+              "default"
+            ],
             "x86_64-pc-windows-msvc": [
               "default"
             ],
@@ -7048,6 +7082,9 @@
               "default"
             ],
             "x86_64-apple-darwin": [
+              "default"
+            ],
+            "x86_64-linux-android": [
               "default"
             ],
             "x86_64-pc-windows-msvc": [
@@ -12977,6 +13014,10 @@
             "x86_64-apple-darwin": [
               "msl-out"
             ],
+            "x86_64-linux-android": [
+              "hlsl-out",
+              "spv-out"
+            ],
             "x86_64-pc-windows-msvc": [
               "hlsl-out",
               "spv-out"
@@ -13076,6 +13117,12 @@
               }
             ],
             "aarch64-unknown-linux-gnu": [
+              {
+                "id": "spirv 0.4.0+sdk-1.4.341.0",
+                "target": "spirv"
+              }
+            ],
+            "x86_64-linux-android": [
               {
                 "id": "spirv 0.4.0+sdk-1.4.341.0",
                 "target": "spirv"
@@ -14601,6 +14648,7 @@
             "NSFormatter",
             "NSGeometry",
             "NSItemProvider",
+            "NSLocale",
             "NSNotification",
             "NSObjCRuntime",
             "NSObject",
@@ -14627,7 +14675,6 @@
               "NSException",
               "NSFileWrapper",
               "NSKeyValueObserving",
-              "NSLocale",
               "NSRunLoop",
               "NSScriptCommand",
               "NSScriptStandardSuiteCommands",
@@ -14660,7 +14707,6 @@
               "NSException",
               "NSFileWrapper",
               "NSKeyValueObserving",
-              "NSLocale",
               "NSRunLoop",
               "NSScriptCommand",
               "NSScriptStandardSuiteCommands",
@@ -15222,12 +15268,14 @@
           "UIDropInteraction",
           "UIEditMenuInteraction",
           "UIEvent",
+          "UIFeedbackGenerator",
           "UIFontMetrics",
           "UIGeometry",
           "UIGestureRecognizer",
           "UIGestureRecognizerSubclass",
           "UIHoverGestureRecognizer",
           "UIHoverStyle",
+          "UIImpactFeedbackGenerator",
           "UIInteraction",
           "UIInterface",
           "UIKey",
@@ -15238,6 +15286,7 @@
           "UILongPressGestureRecognizer",
           "UIMenu",
           "UIMenuElement",
+          "UINotificationFeedbackGenerator",
           "UIOpenURLContext",
           "UIOrientation",
           "UIPanGestureRecognizer",
@@ -15260,6 +15309,7 @@
           "UIScreen",
           "UIScreenMode",
           "UIScrollView",
+          "UISelectionFeedbackGenerator",
           "UITapGestureRecognizer",
           "UITextField",
           "UITextInput",
@@ -20430,6 +20480,17 @@
                 "id": "libc 0.2.191",
                 "target": "libc"
               }
+            ],
+            "x86_64-linux-android": [
+              {
+                "alias": "libc_errno",
+                "id": "errno 0.3.14",
+                "target": "errno"
+              },
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              }
             ]
           }
         },
@@ -22997,6 +23058,12 @@
                 "target": "getrandom"
               }
             ],
+            "x86_64-linux-android": [
+              {
+                "id": "getrandom 0.4.3",
+                "target": "getrandom"
+              }
+            ],
             "x86_64-pc-windows-msvc": [
               {
                 "id": "getrandom 0.4.3",
@@ -23760,6 +23827,14 @@
               "net",
               "socket2"
             ],
+            "x86_64-linux-android": [
+              "bytes",
+              "io-util",
+              "libc",
+              "mio",
+              "net",
+              "socket2"
+            ],
             "x86_64-pc-windows-msvc": [
               "bytes",
               "io-util",
@@ -23904,6 +23979,24 @@
               }
             ],
             "x86_64-apple-darwin": [
+              {
+                "id": "bytes 1.12.1",
+                "target": "bytes"
+              },
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              },
+              {
+                "id": "mio 1.2.3",
+                "target": "mio"
+              },
+              {
+                "id": "socket2 0.6.5",
+                "target": "socket2"
+              }
+            ],
+            "x86_64-linux-android": [
               {
                 "id": "bytes 1.12.1",
                 "target": "bytes"
@@ -27264,6 +27357,20 @@
                 "target": "wgpu_hal"
               }
             ],
+            "x86_64-linux-android": [
+              {
+                "id": "smallvec 1.16.5",
+                "target": "smallvec"
+              },
+              {
+                "id": "wgpu-core 30.0.1",
+                "target": "wgpu_core"
+              },
+              {
+                "id": "wgpu-hal 30.0.1",
+                "target": "wgpu_hal"
+              }
+            ],
             "x86_64-pc-windows-msvc": [
               {
                 "id": "smallvec 1.16.5",
@@ -27440,6 +27547,15 @@
               "wgpu-core-deps-apple",
               "wgsl"
             ],
+            "x86_64-linux-android": [
+              "dx12",
+              "metal",
+              "portable-atomic",
+              "renderdoc",
+              "vulkan",
+              "wgpu-core-deps-windows-linux-android",
+              "wgsl"
+            ],
             "x86_64-pc-windows-msvc": [
               "dx12",
               "metal",
@@ -27611,6 +27727,12 @@
               {
                 "id": "wgpu-core-deps-apple 30.0.1",
                 "target": "wgpu_core_deps_apple"
+              }
+            ],
+            "x86_64-linux-android": [
+              {
+                "id": "wgpu-core-deps-windows-linux-android 30.0.1",
+                "target": "wgpu_core_deps_windows_linux_android"
               }
             ],
             "x86_64-pc-windows-msvc": [
@@ -27855,6 +27977,12 @@
             "x86_64-apple-darwin": [
               "metal",
               "portable-atomic"
+            ],
+            "x86_64-linux-android": [
+              "dx12",
+              "portable-atomic",
+              "renderdoc",
+              "vulkan"
             ],
             "x86_64-pc-windows-msvc": [
               "dx12",
@@ -28342,6 +28470,56 @@
               {
                 "id": "raw-window-metal 1.1.0",
                 "target": "raw_window_metal"
+              },
+              {
+                "id": "smallvec 1.16.5",
+                "target": "smallvec"
+              }
+            ],
+            "x86_64-linux-android": [
+              {
+                "id": "android_system_properties 0.1.6",
+                "target": "android_system_properties"
+              },
+              {
+                "id": "arrayvec 0.7.8",
+                "target": "arrayvec"
+              },
+              {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
+                "id": "bytemuck 1.25.2",
+                "target": "bytemuck"
+              },
+              {
+                "id": "gpu-allocator 0.28.0",
+                "target": "gpu_allocator"
+              },
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              },
+              {
+                "id": "libloading 0.8.9",
+                "target": "libloading"
+              },
+              {
+                "id": "ordered-float 5.5.1",
+                "target": "ordered_float"
+              },
+              {
+                "id": "parking_lot 0.12.5",
+                "target": "parking_lot"
+              },
+              {
+                "id": "profiling 1.0.18",
+                "target": "profiling"
+              },
+              {
+                "id": "renderdoc-sys 1.1.0",
+                "target": "renderdoc_sys"
               },
               {
                 "id": "smallvec 1.16.5",
@@ -29852,6 +30030,9 @@
           ],
           "selects": {
             "aarch64-linux-android": [
+              "android-native-activity"
+            ],
+            "x86_64-linux-android": [
               "android-native-activity"
             ]
           }

@@ -1,0 +1,79 @@
+export enum DamageMode { ShieldFirst, BypassShield }
+export enum DamageOutcome { Invalid, Invulnerable, AlreadyDefeated, Hit, Defeated }
+
+export struct GameHealthState {
+    health: int, max-health: int, shield: int, max-shield: int, protection: float,
+}
+
+export struct DamageReport {
+    outcome: DamageOutcome, source: string, health-lost: int, shield-lost: int, remaining: GameHealthState,
+}
+
+export component GameHealth inherits Rectangle {
+    in property <int> spawn-health: 100;
+    in property <int> spawn-shield: 0;
+    in property <float> hit-protection: 0.25;
+
+    out property <GameHealthState> state <- root.current;
+    out property <bool> alive <- root.current.health > 0;
+    out property <bool> invulnerable <- root.current.protection > 0;
+
+    private property <GameHealthState> full <- GameHealthState {
+        health: Math.max(1, root.spawn-health), max-health: Math.max(1, root.spawn-health),
+        shield: Math.max(0, root.spawn-shield), max-shield: Math.max(0, root.spawn-shield), protection: 0,
+    };
+    private property <GameHealthState> current: root.full;
+
+    visible: false;
+
+    callback damaged(report: DamageReport);
+
+    callback apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport => {
+        let before = root.current;
+        let accepted = amount > 0 && before.health > 0 && before.protection == 0;
+        let shield-lost = accepted && mode == DamageMode::ShieldFirst ? Math.min(before.shield, amount) : 0;
+        let health-lost = accepted ? Math.min(before.health, amount - shield-lost) : 0;
+        let defeated = accepted && health-lost == before.health;
+        let protection = root.hit-protection;
+        let after = accepted ? GameHealthState {
+            health: before.health - health-lost,
+            shield: before.shield - shield-lost,
+            protection: !defeated && Math.is-finite(protection) ? Math.max(0, protection) : 0,
+            ..before
+        } : before;
+        let outcome = amount <= 0 ? DamageOutcome::Invalid : before.health == 0 ? DamageOutcome::AlreadyDefeated
+            : before.protection > 0 ? DamageOutcome::Invulnerable
+            : defeated ? DamageOutcome::Defeated : DamageOutcome::Hit;
+        let report = DamageReport {
+            outcome: outcome, source: source, health-lost: health-lost, shield-lost: shield-lost, remaining: after,
+        };
+        if accepted {
+            root.current = after;
+            root.damaged(report);
+        }
+        report
+    }
+
+    callback restore(health: int, shield: int) -> bool => {
+        let current = root.current;
+        let valid = current.health > 0 && health >= 0 && shield >= 0;
+        let restored-health = valid ? Math.min(health, current.max-health - current.health) : 0;
+        let restored-shield = valid ? Math.min(shield, current.max-shield - current.shield) : 0;
+        let changed = restored-health > 0 || restored-shield > 0;
+        if changed {
+            root.current = GameHealthState {
+                health: current.health + restored-health, shield: current.shield + restored-shield, ..current
+            };
+        }
+        changed
+    }
+
+    callback advance(seconds: float) => {
+        let current = root.current;
+        if current.protection > 0 && seconds > 0 && Math.is-finite(seconds) {
+            root.current = GameHealthState { protection: Math.max(0, current.protection - seconds), ..current };
+        }
+    }
+
+    callback respawn() => { root.current = root.full; }
+}

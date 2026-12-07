@@ -8,9 +8,11 @@ use std::{
 mod error;
 mod modules;
 mod package;
+mod runtime_bundle;
 pub use error::CompilerError;
 pub use modules::parse_document;
 pub use package::pack_module;
+pub use runtime_bundle::pack_runtime_bundle;
 
 pub use xrack_codegen as codegen;
 pub use xrack_ir as ir;

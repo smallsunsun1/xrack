@@ -1,0 +1,51 @@
+import { AttackAction, AttackContact, AttackMarkerTrack, AttackSpec, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { DamageMode } from "../../crates/xrack/ui/health.xr";
+
+export component AttackProbe inherits Window {
+    out property <int> ticket <- attack.ticket;
+    out property <string> phase <- match attack.phase {
+        Idle => "idle", Windup => "windup", Active => "active", Recovery => "recovery",
+    };
+    out property <int> events: 0;
+    out property <bool> hit-current: false;
+    out property <bool> seen-before-event: false;
+    out property <string> last-target: "";
+
+    attack := GameAttack {
+        hit(strike) => {
+            root.events += 1;
+            root.last-target = strike.target.id;
+            root.hit-current = strike.ticket == attack.ticket && strike.damage == 3
+                && strike.attacker == "blade" && strike.damage-mode == DamageMode::BypassShield;
+            root.seen-before-event = attack.has-hit(strike.target.id);
+        }
+    }
+
+    callback begin(windup: float, active: float, recovery: float, friendly-fire: bool) -> int => {
+        attack.begin(AttackSpec {
+            attacker: "blade", team: "blue", friendly-fire: friendly-fire, damage: 3,
+            damage-mode: DamageMode::BypassShield, windup: windup, active-time: active, recovery: recovery,
+        })
+    }
+
+    callback advance(seconds: float) => { attack.advance(seconds); }
+    callback cancel(ticket: int) -> bool => { attack.cancel(ticket) }
+    callback begin-marked(clip: string, open: string, close: string) -> int => {
+        attack.begin-marked(AttackAction {
+            attacker: "blade", team: "blue", friendly-fire: false, damage: 3, damage-mode: DamageMode::BypassShield,
+        }, AttackMarkerTrack { clip: clip, open-marker: open, close-marker: close })
+    }
+    callback marker(ticket: int, clip: string, name: string, position: float) -> string => {
+        match attack.animation-marker(ticket, clip, name, position) {
+            Ignored => "ignored", Opened => "opened", Closed => "closed",
+        }
+    }
+    callback finish(ticket: int, clip: string) -> bool => { attack.animation-finished(ticket, clip) }
+
+    callback submit(ticket: int, id: string, team: string) -> string => {
+        match attack.contact(ticket, AttackTarget { id: id, team: team }) {
+            Accepted => "accepted", Stale => "stale", Closed => "closed", Invalid => "invalid",
+            SelfHit => "self", Friendly => "friendly", Duplicate => "duplicate",
+        }
+    }
+}

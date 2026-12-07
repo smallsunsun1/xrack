@@ -296,6 +296,7 @@ impl Module {
                 | "xr.mesh_lod_url"
                 | "xr.mesh_lightmap_url"
                 | "xr.mesh_lod_lightmap_url"
+                | "xr.instance_table_url"
                 | "xr.texture_url"
                 | "xr.texture_mip_url"
                 | "xr.shader_url"

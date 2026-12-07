@@ -51,7 +51,7 @@ bazel run //:xrackc -- --emit mlir examples/counter/counter.xr -o .tools/ir/coun
 
 在仓库中用 `bazel build //crates/xrack-preview` 构建预览宿主，或安装平台 VSIX。打开 `.xr` 文件后运行 **XRack: Open Live Preview**。宿主会读取当前编辑缓冲区和打开的导入文件，执行校验及优化，再由解释器创建组件。可点击按钮，也可点击文本框后输入或粘贴。预览支持 PNG、SVG、九宫格图像和 GIF 播放。后续编辑复用宿主和 GPU 渲染器，语法错误时保留上一个可交互的画面。使用解释器尚未覆盖的控件、资源或操作时，扩展使用生成 Rust 的预览路径。
 
-带 `gamepad-changed` 回调的窗口可以在预览中接收浏览器识别为标准映射的手柄。点击预览面板让它获得焦点，然后拨动摇杆或按下面键。失焦、切换预览窗口或热重载会释放旧输入。布局刷新稍慢时，预览会保持已采到的短按和释放顺序。可以使用 [Input Relay](../examples/beacon-relay/input-relay.xr) 验证移动和录制，或者用 [Gap Runner](../examples/relay-outpost/gap-runner.xr) 验证 3D 跳跃。
+带 `gamepad-changed` 回调的窗口可以在预览中接收浏览器识别为标准映射的手柄。点击预览面板让它获得焦点，然后拨动摇杆或按下面键。失焦、切换预览窗口或热重载会释放旧输入。布局刷新稍慢时，预览会保持已采到的短按和释放顺序。可以使用 [Input Relay](../examples/beacon-relay/input-relay.xr) 验证移动、录制和按键捕获，或者用 [Gap Runner](../examples/relay-outpost/gap-runner.xr) 验证 3D 跳跃。
 
 在解释器预览中编辑同一文件、同一组件时，交互已写入的兼容公开可写属性会带到新画面，例如 3D 相机角度和机关开关。原地修改过的公开可写列表字面量也会保留内容和行标识，例如用 `Model.append` 记录的 3D 粒子爆发。其余属性按新源码绑定求值。切换文件或组件会使用新场景的初始值。
 

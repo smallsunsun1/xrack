@@ -272,7 +272,7 @@ export component ResultsDemo inherits Window {
 - **Model.min-field(model, "field", fallback)** 和 **Model.max-field(model, "field", fallback)** 求有限数值字段的最小值和最大值，无匹配项时返回默认值。极值和 `sum-prefix` 可以用 `rows[].field` 遍历一层嵌套记录列表，极值还可用 `rows[]` 比较其行数。**Model.nearest-index(model, "field", target)** 返回数字最接近目标的首行索引。**Model.index-of(model, "field", key)** 返回字符串字段完全匹配的首行索引。索引从零开始，无匹配时返回 `-1`。
 - **Model** 的 `append(model, value)`、`insert(model, index, value)`、`set(model, index, value)`、`remove(model, index)`、`move(model, from, to)` 和 `clear(model)` 可在有副作用的回调中编辑模型。第一个参数必须是可写的列表属性，行值必须匹配列表的元素类型。索引从零开始，`insert` 接受当前行数作为追加位置，`move` 的目标是行移动后的索引。无效索引会忽略。
 - **Colors** 提供 `rgb`、`rgba`、`with-alpha` 和 `mix`，例如 `Colors.rgba(30, 120, 200, 75%)`。RGB 通道限制在 0 到 255，透明度与混合系数限制在 0 到 1。`mix` 对 RGBA 四个通道做线性插值。
-- **I18n.locale()** 返回协商后的语言标识，例如 `"fr"`。调用会跟踪 UI 语言变化。有 Fluent 语言包时使用匹配语言或语言包的默认语言。没有语言包时返回应用设置的语言，尚未设置时返回 `"und"`。词条翻译使用 `@tr`。
+- **I18n.locale()** 返回协商后的语言标识，例如 `"fr"`。调用会跟踪 UI 语言变化。有 Fluent 语言包时使用匹配语言或语言包的默认语言。没有语言包时返回应用显式选择的语言或系统偏好的首选语言，两者都缺失时返回 `"und"`。词条翻译使用 `@tr`。
 
 ### 二维点、向量和变换
 
@@ -393,6 +393,6 @@ export component Counter inherits Window {
 
 清单的 `default` 指定默认语言，`[locales]` 把语言标识映射到相对清单的 `.ftl` 路径。例如 `en-US = "en-US.ftl"` 和 `zh-CN = "zh-CN.ftl"`。中文语言包可以写 `counter-count = 计数：{ $count }`。编译器检查默认语言的词条和各译文引用的参数。其他语言缺少词条时，按条回退到默认语言。
 
-Bazel 的 `xr_ui_library` 用 `assets` 声明清单和全部语言文件。Cargo 使用 `xrackc --cargo` 时会跟踪这些输入，语言包随生成代码嵌入应用。桌面宿主用 `Desktop::set_locale("zh-CN")` 更新已打开的窗口和托盘。无窗口渲染也可以通过生成组件的 `new_with_locale(context)` 共享 `LocaleContext`，随后调用 `context.set_locale("zh-CN")`。
+Bazel 的 `xr_ui_library` 用 `assets` 声明清单和全部语言文件。Cargo 使用 `xrackc --cargo` 时会跟踪这些输入，语言包随生成代码嵌入应用。桌面宿主用 `Desktop::set_locale("zh-CN")` 更新已打开的窗口和托盘。 Android 和 iOS 应用默认使用系统语言偏好，也可以调用同一接口指定应用语言。[移动端用法](mobile.md#界面语言)无窗口渲染也可以通过生成组件的 `new_with_locale(context)` 共享 `LocaleContext`，随后调用 `context.set_locale("zh-CN")`。
 
 运行 `bazel run //examples/tray:tray`，打开托盘菜单中的计数窗口，再用 **Language** 子菜单切换中英文。窗口标题、计数文案、托盘菜单和提示文字会更新，已有计数会保留。中文包有意省略窗口提示语，便于看到词条回退。

@@ -10,7 +10,7 @@ use objc2::{
     runtime::{NSObject, NSObjectProtocol},
 };
 use objc2_foundation::{
-    MainThreadMarker, NSDictionary, NSSet, NSString, NSURL, NSUserActivity,
+    MainThreadMarker, NSDictionary, NSLocale, NSSet, NSString, NSURL, NSUserActivity,
     NSUserActivityTypeBrowsingWeb,
 };
 use objc2_ui_kit::{
@@ -27,6 +27,16 @@ thread_local! {
 
 pub(crate) struct Registration {
     _notifications: Option<Retained<super::notifications::NotificationDelegate>>,
+}
+
+/// Read the ordered languages selected for this process by Foundation.
+#[doc(hidden)]
+pub fn preferred_locales() -> Vec<String> {
+    // SAFETY: Foundation returns values retained by the array for this call.
+    unsafe { NSLocale::preferredLanguages() }
+        .iter()
+        .map(|language| language.to_string())
+        .collect()
 }
 
 pub(crate) fn install(proxy: EventLoopProxy<DesktopEvent>) -> Registration {

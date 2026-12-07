@@ -34,7 +34,7 @@ public final class ControlsProbe extends Instrumentation {
         super.onCreate(arguments);
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
-            case "embedded-sdk", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard" -> "dev.xrack.sdk.consumer";
+            case "embedded-sdk", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
             default -> "dev.xrack.android_controls";
@@ -60,6 +60,10 @@ public final class ControlsProbe extends Instrumentation {
                 case "embedded-keyboard" -> {
                     verifyEmbeddedHardwareKeyboard();
                     coverage = "embedded SDK hardware typing, caret, Tab, activation and primary shortcut";
+                }
+                case "embedded-haptics" -> {
+                    verifyEmbeddedHaptics();
+                    coverage = "embedded SDK haptic selection, impact, success and error requests";
                 }
                 case "embedded-windows" -> {
                     AccessibilityServiceInfo service = automation.getServiceInfo();
@@ -116,6 +120,18 @@ public final class ControlsProbe extends Instrumentation {
             error.printStackTrace(new PrintWriter(details));
             result.putString("stream", "\nFAIL " + details + "\n");
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void verifyEmbeddedHaptics() {
+        String[] labels = {"Selection feedback", "Light impact", "Success feedback", "Error feedback"};
+        int[] codes = {0, 1, 4, 6};
+        for (int i = 0; i < labels.length; i++) {
+            click(waitFor(labels[i], AccessibilityNodeInfo::isClickable));
+            waitFor("Feedback count: " + (i + 1), node -> true);
+            require(find("Feedback requested: " + codes[i], node -> true) != null
+                    || find("Feedback unavailable: " + codes[i], node -> true) != null,
+                    "the host did not handle feedback " + codes[i]);
         }
     }
 

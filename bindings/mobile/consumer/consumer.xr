@@ -422,3 +422,62 @@ export component AppearanceConsumer inherits Window {
         clicked => { root.expanded = !root.expanded; }
     }
 }
+
+export component HapticConsumer inherits Window {
+    width: 360px;
+    height: 256px;
+    color-scheme: system;
+    out property <int> request-count: 0;
+    in-out property <string> feedback-status: "Ready for feedback";
+    callback feedback(int);
+
+    Label { x: 16px; y: 12px; text: "Touch feedback"; font-size: 22px; }
+    selection := Button {
+        x: 16px; y: 54px; width: 156px; height: 42px;
+        text: "Selection feedback";
+        clicked => { root.request-count += 1; root.feedback(0); }
+    }
+    impact := Button {
+        x: 184px; y: 54px; width: 156px; height: 42px;
+        text: "Light impact";
+        clicked => { root.request-count += 1; root.feedback(1); }
+    }
+    confirm := Button {
+        x: 16px; y: 110px; width: 156px; height: 42px;
+        text: "Success feedback";
+        clicked => { root.request-count += 1; root.feedback(4); }
+    }
+    reject := Button {
+        x: 184px; y: 110px; width: 156px; height: 42px;
+        text: "Error feedback";
+        clicked => { root.request-count += 1; root.feedback(6); }
+    }
+    Label { x: 16px; y: 176px; text <- "Feedback count: " + root.request-count; }
+    Label { x: 16px; y: 206px; text <- root.feedback-status; }
+}
+
+export component NetworkConsumer inherits Window {
+    width <- 360px;
+    height <- 270px;
+    in-out property <string> network-status: "Unknown";
+    in-out property <string> metered: "Unknown";
+    in-out property <string> low-data: "Unknown";
+    in-out property <int> samples: 0;
+    in-out property <bool> monitoring: true;
+    callback stop-monitoring();
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- "Network path: " + root.network-status; }
+        Label { text <- "Metered: " + root.metered; }
+        Label { text <- "Low data mode: " + root.low-data; }
+        Label { text <- "Samples: " + root.samples; }
+        Label { text <- root.monitoring ? "Monitor: Running" : "Monitor: Stopped"; }
+        stop := Button {
+            text <- "Stop monitoring";
+            enabled <- root.monitoring;
+            clicked => { root.stop-monitoring(); }
+        }
+    }
+}

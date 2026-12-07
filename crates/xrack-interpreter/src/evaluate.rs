@@ -1022,6 +1022,12 @@ impl Element {
 }
 
 impl Instance {
+    /// Access the language context shared by this instance and its children.
+    #[doc(hidden)]
+    pub fn locale_context(&self) -> xrack_runtime::LocaleContext {
+        self.0.locale.context()
+    }
+
     #[cfg(all(feature = "live-reload", unix))]
     pub(crate) fn trace(&self) -> Option<&Rc<live_trace::Trace>> {
         self.0.trace.get()
@@ -9624,6 +9630,9 @@ fn geometry_function(
                     .into(),
                 (MeshAnimationDuration3D, [Value::String(clip)]) => asset
                     .map_or(0.0, |asset| asset.animation_duration(clip))
+                    .into(),
+                (MeshAnimationNode3D, [Value::String(clip), Value::Float(time), Value::String(selector)]) => asset
+                    .map_or_else(xrack_runtime::MeshNode3D::default, |asset| asset.animation_node(clip, *time, selector))
                     .into(),
                 _ => return Err(evaluation("invalid mesh asset query arguments")),
             }

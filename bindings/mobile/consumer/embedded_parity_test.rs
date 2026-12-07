@@ -1,5 +1,5 @@
 use consumer_aot::{
-    AppearanceConsumer, BackConsumer, Consumer, GeometryConsumer, GestureConsumer,
+    AppearanceConsumer, BackConsumer, Consumer, GeometryConsumer, GestureConsumer, HapticConsumer,
     HardwareKeyboardConsumer, MultilineSelectionConsumer, RestorationConsumer,
     ScrollGeometryConsumer, TextMenuConsumer, WorkspaceConsumer,
 };
@@ -10,6 +10,59 @@ use xrack_platform_winit::{
     EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTouchPhase, EmbeddedView, offscreen_view,
 };
 use xrack_runtime::Value;
+
+#[test]
+fn haptic_requests_have_the_same_callback_sequence_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("HapticConsumer")?;
+    let mut generated = HapticConsumer::new();
+    let weak = generated.as_weak();
+    let aot_feedback = Rc::new(RefCell::new(Vec::new()));
+    let interpreter_feedback = Rc::new(RefCell::new(Vec::new()));
+    let aot_calls = aot_feedback.clone();
+    generated.on_feedback(move |kind| aot_calls.borrow_mut().push(kind));
+    let interpreter_calls = interpreter_feedback.clone();
+    interpreted.on(
+        "feedback",
+        Rc::new(move |args| {
+            let [Value::Int(kind)] = args else {
+                return Err("invalid haptic request".into());
+            };
+            interpreter_calls.borrow_mut().push(*kind);
+            Ok(None)
+        }),
+    )?;
+    let mut views = [
+        offscreen_view(generated, [360, 256], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 256], 1.0)?,
+    ];
+    for view in &mut views {
+        let mut previous = view.snapshot()?;
+        for (id, (x, y)) in [(90., 70.), (250., 70.), (90., 124.), (250., 124.)]
+            .into_iter()
+            .enumerate()
+        {
+            let point = EmbeddedPoint { x, y };
+            assert!(view.touch(id as u64, EmbeddedTouchPhase::Begin, point));
+            assert!(view.touch(id as u64, EmbeddedTouchPhase::End, point));
+            let current = view.snapshot()?;
+            assert_ne!(previous.rgba, current.rgba);
+            previous = current;
+        }
+    }
+    assert_eq!(*aot_feedback.borrow(), [0, 1, 4, 6]);
+    assert_eq!(*interpreter_feedback.borrow(), [0, 1, 4, 6]);
+    assert_eq!(
+        weak.upgrade()
+            .ok_or("missing generated haptic consumer")?
+            .get_request_count(),
+        4
+    );
+    assert_eq!(interpreted.get("request-count")?, Value::Int(4));
+    Ok(())
+}
 
 #[test]
 fn embedded_consumers_dispatch_the_same_button_before_and_after_resize()
@@ -1039,5 +1092,53 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
         view.set_appearance(dark_rtl)?;
         assert!(view.snapshot()?.layout.children[2].bounds.width > 32.0);
     }
+    Ok(())
+}
+
+#[test]
+fn mobile_language_preferences_and_overrides_match_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use localized_aot::LocalizedConsumer;
+    use xrack_runtime::LocaleContext;
+
+    let context = LocaleContext::default();
+    context.set_system_locales(["ja-JP", "fr-CA", "en-US"]);
+    let mut aot = LocalizedConsumer::new_with_locale(context.clone());
+    let program = load_mlir_file("bindings/mobile/consumer/assets/xrack/ui.mlir")?;
+    let interpreted =
+        xrack_mobile_state::open_with_locale(&program, "LocalizedConsumer", None, context.clone())?;
+    assert_eq!(aot.get_opening_locale(), "fr");
+    assert_eq!(
+        interpreted.get("opening-locale")?,
+        Value::String("fr".into())
+    );
+    let check = |aot: &LocalizedConsumer,
+                 locale: &str,
+                 greeting: &str|
+     -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(aot.get_locale(), locale);
+        assert_eq!(aot.get_greeting(), greeting);
+        assert_eq!(interpreted.get("locale")?, Value::String(locale.into()));
+        assert_eq!(interpreted.get("greeting")?, Value::String(greeting.into()));
+        assert_eq!(interpreted.get("total")?, Value::String(aot.get_total()));
+        Ok(())
+    };
+    check(&aot, "fr", "Préparer la commande")?;
+    let initial_total = aot.get_total();
+    aot.invoke_add_item();
+    interpreted.invoke("add-item", &[])?;
+
+    context.set_locale("en-US")?;
+    context.set_system_locales(["fr-CA"]);
+    check(&aot, "en-US", "Prepare the order")?;
+    assert_eq!(aot.get_total(), initial_total);
+    context.follow_system_locale();
+    check(&aot, "fr", "Préparer la commande")?;
+    assert!(aot.get_total().ends_with(",50"));
+    context.set_system_locales(["ja-JP"]);
+    check(&aot, "en-US", "Prepare the order")?;
+    assert_eq!(aot.get_items(), 1);
+    assert_eq!(interpreted.get("items")?, Value::Int(1));
+    assert_eq!(aot.get_opening_locale(), "fr");
     Ok(())
 }

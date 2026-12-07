@@ -16,6 +16,20 @@ use std::{
     },
 };
 
+pub(crate) fn preferred_locale_tags(app: &AndroidApp) -> Result<String, String> {
+    super::directory::with_activity(app, |env, activity| {
+        let tags = env
+            .call_method(
+                activity,
+                jni_str!("xrackPreferredLocaleTags"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        env.cast_local::<JString>(tags)?.try_to_string(env)
+    })
+}
+
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
 static HOSTS: LazyLock<Mutex<HashMap<i64, EventLoopProxy<DesktopEvent>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
