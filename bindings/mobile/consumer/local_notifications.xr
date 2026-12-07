@@ -14,18 +14,18 @@ export component LocalNotificationsConsumer inherits Window {
         spacing <- 8px;
         Label { text <- root.status; }
         Label { text <- root.activation; }
-        Button { text <- "Enable reminders"; clicked => { root.authorize(); } }
-        Button {
+        authorize-button := Button { text <- "Enable reminders"; clicked => { root.authorize(); } }
+        schedule-button := Button {
             text <- "Schedule reminder";
             enabled <- root.authorized;
             clicked => { root.schedule-reminder(); }
         }
-        Button {
+        schedule-cancelable-button := Button {
             text <- "Schedule cancelable reminder";
             enabled <- root.authorized;
             clicked => { root.schedule-cancelable(); }
         }
-        Button {
+        cancel-button := Button {
             text <- "Cancel reminder";
             enabled <- root.authorized;
             clicked => { root.cancel-reminder(); }
