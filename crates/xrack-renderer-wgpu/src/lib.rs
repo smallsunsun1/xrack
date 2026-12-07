@@ -20,7 +20,11 @@ use text::ios_font;
 use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, styled_text};
 mod embedded;
 pub mod preview;
-pub use embedded::{EmbeddedPointer, EmbeddedView};
+pub use embedded::{
+    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedKeyboard, EmbeddedPointer,
+    EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
+    EmbeddedView,
+};
 mod preview_pointer;
 mod scene3d;
 pub use scene3d::SceneDrawStats;
@@ -41,7 +45,7 @@ pub use color_glyphs::GlyphBitmap as AndroidGlyphBitmap;
 pub use display_list::DisplayBatchStats;
 use display_list::DisplayList;
 #[doc(hidden)]
-pub use entry::{PointerCaret, TouchSelectionHandle};
+pub use entry::{PointerCaret, TouchSelectionDrag, TouchSelectionHandle};
 /// Low-level drawing and text types used by the renderer.
 pub use xrack_painter as painter;
 

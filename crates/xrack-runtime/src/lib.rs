@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 115;
+pub const CODEGEN_ABI_VERSION: u32 = 116;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -306,8 +306,9 @@ pub use scene::custom_item::{
     CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
 };
 pub use scene::tiles::{
-    TileCells, TileGrid, find_tile_path, move_tile_box, tile_cell, tile_cell_index,
-    tile_contact_cell, tile_map_cell_size,
+    TileCells, TileGrid, TileSurfaces, find_tile_path, move_tile_box, move_tile_box_with_surfaces,
+    tile_cell, tile_cell_index, tile_contact_cell, tile_contact_cell_with_surfaces,
+    tile_map_cell_size,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -418,6 +419,7 @@ pub use viewport::{
 pub use viewport::{
     ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll, ViewportTarget,
 };
+pub use input::gamepad::GamepadEvent;
 pub use visual_transform::{Point2D, Transform2D, Vector2D};
 pub use window_status::{WindowCommand, WindowStatus};
 #[doc(hidden)]
@@ -481,6 +483,14 @@ pub trait Component {
 
     /// Publish native state after reading it from the window backend.
     fn publish_window_status(&self, _status: WindowStatus) {}
+
+    /// Subscribes this window to gamepad events while it has native input focus.
+    fn accepts_gamepad(&self) -> bool {
+        false
+    }
+
+    /// Deliver a host snapshot to the window's gamepad handler.
+    fn gamepad_changed(&mut self, _event: GamepadEvent) {}
 
     /// Native child windows currently requested by this component.
     #[doc(hidden)]
@@ -711,6 +721,14 @@ impl<T: Component + ?Sized> Component for Box<T> {
     fn publish_window_status(&self, status: WindowStatus) {
         (**self).publish_window_status(status);
     }
+
+    fn accepts_gamepad(&self) -> bool {
+        (**self).accepts_gamepad()
+    }
+
+    fn gamepad_changed(&mut self, event: GamepadEvent) {
+        (**self).gamepad_changed(event);
+    }
     fn secondary_windows(&self) -> Option<Rc<[SecondaryWindowRegistration]>> {
         (**self).secondary_windows()
     }
@@ -934,6 +952,15 @@ impl<'a> InputRoute<'a> {
 
     pub fn is_current(self) -> bool {
         self.reads.is_none_or(|reads| !reads.changed())
+    }
+
+    /// Run a handler without making the input target depend on reads made by its body.
+    /// Writes to dependencies that were already observed still invalidate the route.
+    pub fn without_new_reads<T>(self, handler: impl FnOnce() -> T) -> T {
+        match self.reads {
+            Some(reads) => reads.without_new_reads(handler),
+            None => handler(),
+        }
     }
 
     pub fn can_open_drawer(self, node: &Node, is_target: bool) -> bool {
@@ -2566,6 +2593,7 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
         "check-state-changed"
             | "canvas-frame-result"
             | "close-requested"
+            | xrack_syntax::builtins::GAMEPAD_CHANGED
             | "editing-finished"
             | "hit-test"
             | "pointer-event"

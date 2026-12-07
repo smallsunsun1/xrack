@@ -1,0 +1,95 @@
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue, GameCheckpoint } from "../../crates/xrack/ui/checkpoints.xr";
+
+export component CheckpointProbe3D inherits Window {
+    out property <point3d> position <- Physics3D.position(root.world, root.character);
+    out property <bool> has-fuse: true;
+    out property <int> charges: 3;
+    out property <int> attempts: 0;
+    out property <string> active-id <- checkpoint.active-id;
+    out property <int> restores <- checkpoint.restore-count;
+    out property <bool> committed-before-event: true;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <point3d> bay: Point3D.new(1.25, 0.72, -0.8);
+    private property <int> character: 0;
+    private property <[CheckpointField]> input-fields;
+    private property <[CheckpointField]> copied-fields;
+
+    checkpoint := GameCheckpoint {
+        captured(id) => {
+            root.committed-before-event = root.committed-before-event && id == checkpoint.active-id;
+        }
+        restored(saved) => {
+            root.committed-before-event = root.committed-before-event && checkpoint.restore-count > 0;
+            let center = match saved.spawn {
+                At3D(point) => point, At2D(_) => root.bay, Unset => root.bay,
+            };
+            Physics3D.teleport-character(root.world, root.character, center);
+            root.has-fuse = CheckpointData.flag(saved, "fuse", false);
+            root.charges = match CheckpointData.value(saved, "charges") {
+                Count(count) => count, Missing => 0, Flag(_) => 0, Number(_) => 0,
+                Text(_) => 0, Position2D(_) => 0, Position3D(_) => 0,
+            };
+        }
+    }
+
+    callback setup() -> bool => {
+        root.character = Physics3D.add-character(root.world, root.bay, 0.28, 0.84);
+        root.input-fields = [
+            CheckpointField { key: "fuse", value: CheckpointValue::Flag(root.has-fuse) },
+            CheckpointField { key: "charges", value: CheckpointValue::Count(root.charges) },
+            CheckpointField { key: "counter-limit", value: CheckpointValue::Count(9223372036854775807) },
+            CheckpointField { key: "precise", value: CheckpointValue::Number(0.1234567891234567) },
+            CheckpointField { key: "note", value: CheckpointValue::Text("北门 · \"relay\"\n| 🚀") },
+            CheckpointField { key: "empty-note", value: CheckpointValue::Text("") },
+            CheckpointField { key: "map-position", value: CheckpointValue::Position2D(Point2D.new(-3.5px, 2.125px)) },
+            CheckpointField { key: "beacon", value: CheckpointValue::Position3D(Point3D.new(7.25, -1.5, 0.12)) },
+        ];
+        root.character > 0 && checkpoint.capture(CheckpointSnapshot {
+            id: "bay", spawn: CheckpointSpawn::At3D(root.bay), fields: root.input-fields,
+        })
+    }
+
+    callback corrupt-input-and-copy() => {
+        Model.clear(root.input-fields);
+        let copy = checkpoint.snapshot();
+        root.copied-fields = copy.fields;
+        Model.clear(root.copied-fields);
+    }
+
+    callback leave() => {
+        root.attempts += 1;
+        root.has-fuse = false;
+        root.charges = 0;
+        Physics3D.teleport-character(root.world, root.character, Point3D.new(4, 0.72, 3));
+    }
+
+    callback capture-duplicate() -> bool => {
+        checkpoint.capture(CheckpointSnapshot {
+            id: "invalid", spawn: CheckpointSpawn::At3D(root.bay),
+            fields: [
+                CheckpointField { key: "fuse", value: CheckpointValue::Flag(false) },
+                CheckpointField { key: "fuse", value: CheckpointValue::Flag(true) },
+            ],
+        })
+    }
+
+    callback capture-bad-number(value: float) -> bool => {
+        checkpoint.capture(CheckpointSnapshot {
+            id: "invalid", spawn: CheckpointSpawn::At3D(root.bay),
+            fields: [CheckpointField { key: "charge", value: CheckpointValue::Number(value) }],
+        })
+    }
+
+    callback capture-unset() -> bool => {
+        checkpoint.capture(CheckpointSnapshot {
+            id: "invalid", spawn: CheckpointSpawn::Unset, fields: [],
+        })
+    }
+
+    callback restore() -> bool => { checkpoint.restore() }
+    callback clear() => { checkpoint.clear(); }
+    callback save-state() -> [string] => { checkpoint.save-state() }
+    callback can-load-state(state: [string]) -> bool => { checkpoint.can-load-state(state) }
+    callback load-state(state: [string]) -> bool => { checkpoint.load-state(state) }
+}

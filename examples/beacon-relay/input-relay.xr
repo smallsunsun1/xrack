@@ -1,0 +1,168 @@
+import { TouchActionButton2D, VirtualJoystick2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameInput, GameInputFrame, GameInputMixer, GameInputSource, GamepadButtons, GameReplay, GameReplayMode } from "../../crates/xrack/ui/replay.xr";
+
+struct RelayKey { action: string, key: string }
+
+export component InputRelay inherits Window {
+    title: "XRack · Input Relay";
+    width: 596px; height: 405px; background: #101d2b;
+
+    in property <bool> realtime: true;
+    out property <point2d> position: Point2D.new(100px, 90px);
+    out property <int> pulses: 0;
+    out property <string> source <- mixer.movement-source;
+    out property <int> held: 0;
+    out property <int> pressed: 0;
+    out property <int> released: 0;
+    out property <bool> simulated-right: false;
+    out property <int> recorded-ticks <- tape.total-ticks;
+    out property <bool> replay-ended <- tape.mode == GameReplayMode::Finished;
+    out property <float> trigger: 0;
+
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <int> key-presses: 0;
+    private property <int> key-releases: 0;
+    private property <int> touch-presses: 0;
+    private property <int> touch-releases: 0;
+
+    mixer := GameInputMixer {}
+    tape := GameReplay {}
+
+    callback reset-scene() => {
+        mixer.disconnect("pad");
+        mixer.consume();
+        root.position = Point2D.new(100px, 90px);
+        root.pulses = 0; root.held = 0; root.pressed = 0; root.released = 0;
+        root.simulated-right = false;
+        root.key-presses = keys.action-press-count("pulse");
+        root.key-releases = keys.action-release-count("pulse");
+        root.touch-presses = pulse.press-count;
+        root.touch-releases = pulse.release-count;
+    }
+
+    callback begin-recording() => { root.reset-scene(); tape.record(); }
+    callback play-recording() => { if tape.play() { root.reset-scene(); } }
+
+    callback submit-pad(frame: GameInputFrame) -> bool => {
+        mixer.submit(GameInputSource { id: "pad", dead-zone: 0.18, input: frame })
+    }
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        let source = Strings.format("gamepad {}", device);
+        root.trigger = right-trigger;
+        if connected {
+            let left = GameInput.has(buttons, GamepadButtons.left) ? 1 : 0;
+            let right = GameInput.has(buttons, GamepadButtons.right) ? 1 : 0;
+            let up = GameInput.has(buttons, GamepadButtons.up) ? 1 : 0;
+            let down = GameInput.has(buttons, GamepadButtons.down) ? 1 : 0;
+            let use-stick = Math.hypot(left-stick.x, left-stick.y) > 0.18;
+            mixer.submit(GameInputSource { id: source, dead-zone: 0.18, input: GameInputFrame {
+                movement: Vector3D.new(use-stick ? left-stick.x : right - left, 0, use-stick ? left-stick.y : down - up),
+                look: right-stick,
+                held: GameInput.has(buttons, GamepadButtons.south) ? 1 : 0,
+                pressed: 0, released: 0,
+            } });
+        } else {
+            mixer.disconnect(source);
+        }
+    }
+
+    callback simulated-pad(tap: bool) => {
+        root.submit-pad(GameInputFrame { movement: Vector3D.new(root.simulated-right ? 0.82 : 0, 0, 0), look: root.zero,
+            held: 0, pressed: tap ? 1 : 0, released: tap ? 1 : 0 });
+    }
+
+    callback sample-controls() => {
+        let presses = keys.action-press-count("pulse");
+        let releases = keys.action-release-count("pulse");
+        mixer.submit(GameInputSource { id: "keyboard", dead-zone: 0, input: GameInputFrame {
+            movement: Vector3D.new(keys.action-axis("west", "east"), 0, keys.action-axis("north", "south")),
+            look: root.zero, held: keys.action-pressed("pulse") ? 1 : 0,
+            pressed: presses != root.key-presses ? 1 : 0, released: releases != root.key-releases ? 1 : 0,
+        } });
+        root.key-presses = presses;
+        root.key-releases = releases;
+        mixer.submit(GameInputSource { id: "touch", dead-zone: 0, input: GameInputFrame {
+            movement: Vector3D.new(stick.horizontal, 0, stick.vertical), look: root.zero,
+            held: pulse.held ? 1 : 0, pressed: pulse.press-count != root.touch-presses ? 1 : 0,
+            released: pulse.release-count != root.touch-releases ? 1 : 0,
+        } });
+        root.touch-presses = pulse.press-count;
+        root.touch-releases = pulse.release-count;
+    }
+
+    callback advance(seconds: float) => {
+        if Math.is-finite(seconds) && seconds > 0 {
+            root.sample-controls();
+            let frame = mixer.consume();
+            let sample = tape.advance(frame);
+            if sample.available {
+                let input = sample.input;
+                let direction = input.movement;
+                root.position = Point2D.new(Math.clamp(root.position.x + 150px * direction.x * seconds, 18px, 538px),
+                    Math.clamp(root.position.y + 150px * direction.z * seconds, 18px, 166px));
+                root.held = input.held;
+                root.pressed = input.pressed;
+                root.released = input.released;
+                if GameInput.has(input.pressed, 1) { root.pulses += 1; }
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- pad-button;
+        game-actions: [
+            RelayKey { action: "west", key: "ArrowLeft" }, RelayKey { action: "east", key: "ArrowRight" },
+            RelayKey { action: "north", key: "ArrowUp" }, RelayKey { action: "south", key: "ArrowDown" },
+            RelayKey { action: "west", key: "a" }, RelayKey { action: "east", key: "d" },
+            RelayKey { action: "north", key: "w" }, RelayKey { action: "south", key: "s" }, RelayKey { action: "pulse", key: "Space" },
+        ];
+
+        Text { x: 20px; y: 10px; width: 387px; height: 37px; text: "Input Relay"; font-size: 28px; color: #eff9ff; }
+        pulse-count := Text {
+            x: 417px; y: 20px; width: 158px; height: 25px; horizontal-alignment: right;
+            text <- Strings.format("Pulses   {}", root.pulses); color: #a4e8ce;
+        }
+        field := Rectangle {
+            x: 20px; y: 57px; width: 556px; height: 184px; clip: true; border-radius: 12px; background: #1b344b;
+            Rectangle { x: 18px; y: 91px; width: 520px; height: 2px; background: #496b86; }
+            Rectangle { x: 88px; y: 77px; width: 24px; height: 26px; border-radius: 7px; border-width: 1px; border-color: #7593ae; }
+            Sprite2D {
+                x <- root.position.x - 16px; y <- root.position.y - 16px; width: 32px; height: 32px;
+                source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2;
+                frame-index <- root.pressed > 0 ? 1 : 0; image-rendering: pixelated;
+            }
+            source-text := Text {
+                x: 16px; y: 147px; width: 524px; height: 23px;
+                text <- tape.mode == GameReplayMode::Playback ? "Playing recorded input"
+                    : root.source == "" ? "Use arrows, touch, or a gamepad. South button pulses."
+                    : "Movement source: " + root.source;
+                color: #a8c9de;
+            }
+        }
+        stick := VirtualJoystick2D { x: 20px; y: 260px; width: 98px; height: 98px; diameter: 98px; }
+        pulse := TouchActionButton2D { x: 132px; y: 273px; width: 70px; height: 70px; diameter: 70px; label: "Pulse"; }
+
+        pad-button := Button {
+            x: 222px; y: 257px; width: 162px; height: 34px;
+            text <- root.simulated-right ? "Center sim pad" : "Sim pad right";
+            clicked => { root.simulated-right = !root.simulated-right; root.simulated-pad(false); }
+        }
+        tap-button := Button { x: 398px; y: 257px; width: 175px; height: 34px; text: "Tap sim pad pulse"; clicked => { root.simulated-pad(true); } }
+        record-button := Button { x: 222px; y: 302px; width: 162px; height: 34px; text: "Record input"; clicked => { root.begin-recording(); } }
+        replay-button := Button {
+            x: 398px; y: 302px; width: 175px; height: 34px; text: "Replay input";
+            enabled <- tape.can-play; clicked => { root.play-recording(); }
+        }
+        status := Text {
+            x: 222px; y: 350px; width: 351px; height: 28px;
+            text <- root.replay-ended ? "Replay finished" : Strings.format("Recorded steps   {}", root.recorded-ticks);
+            color: #b8d5e8;
+        }
+    }
+}

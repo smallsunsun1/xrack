@@ -1,0 +1,233 @@
+use animation_cues_ui::AnimationCueDemo;
+use xrack_interpreter::{Instance, Program};
+use xrack_runtime::Value;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct Players {
+    aot: AnimationCueDemo,
+    interpreted: Instance,
+}
+
+impl Players {
+    fn new() -> TestResult<Self> {
+        const FILE: &str = "examples/puzzle3d/animation_cues.xr";
+        let preview = xrack_compiler::prepare_preview(
+            include_str!("animation_cues.xr"),
+            FILE,
+            Default::default(),
+        )?;
+        let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+        let interpreted = program.create("AnimationCueDemo")?;
+        let mut aot = AnimationCueDemo::new();
+        aot.set_auto_clock(false);
+        interpreted.set("auto-clock", false.into())?;
+        Ok(Self { aot, interpreted })
+    }
+
+    fn play(&mut self, clip: &str) -> TestResult {
+        assert!(self.aot.invoke_play(clip.into()));
+        assert_eq!(
+            self.interpreted
+                .invoke("play", &[Value::String(clip.into())])?,
+            Some(true.into())
+        );
+        Ok(())
+    }
+
+    fn fade(&mut self, clip: &str, duration: f64) -> TestResult {
+        assert!(self.aot.invoke_transition(clip.into(), duration));
+        assert_eq!(
+            self.interpreted
+                .invoke("transition", &[Value::String(clip.into()), duration.into()])?,
+            Some(true.into())
+        );
+        Ok(())
+    }
+
+    fn seek(&mut self, seconds: f64) -> TestResult {
+        self.aot.invoke_seek(seconds);
+        self.interpreted.invoke("seek", &[seconds.into()])?;
+        Ok(())
+    }
+
+    fn tick(&mut self, seconds: f64) -> TestResult {
+        self.aot.invoke_advance(seconds);
+        self.interpreted.invoke("advance", &[seconds.into()])?;
+        for (property, expected) in [
+            ("clip", Value::String(self.aot.get_clip().into())),
+            ("time", self.aot.get_time().into()),
+            ("running", self.aot.get_running().into()),
+            ("markers-truncated", self.aot.get_markers_truncated().into()),
+            ("gate-open", self.aot.get_gate_open().into()),
+            ("delivered", self.aot.get_delivered().into()),
+        ] {
+            assert_eq!(self.interpreted.get(property)?, expected, "{property}");
+        }
+        assert_eq!(self.interpreted.take_error(), None);
+        Ok(())
+    }
+
+    fn log(&self) -> TestResult<Vec<String>> {
+        let native = self.aot.get_events();
+        let actual = match self.interpreted.get("events")? {
+            Value::StringList(events) => events,
+            Value::StringModel(events) => events.into_snapshot(),
+            value => return Err(format!("expected an event list, got {value:?}").into()),
+        };
+        assert_eq!(native, actual);
+        Ok(actual)
+    }
+
+    fn clear(&mut self) -> TestResult {
+        self.aot.invoke_clear_log();
+        self.interpreted.invoke("clear-log", &[])?;
+        Ok(())
+    }
+
+    fn rate(&mut self, rate: f64) -> TestResult {
+        self.aot.set_rate(rate);
+        self.interpreted.set("rate", rate.into())?;
+        Ok(())
+    }
+}
+
+#[test]
+fn markers_follow_sampled_boundaries_and_seek_never_replays_them() -> TestResult {
+    let mut players = Players::new()?;
+    players.play("Slide")?;
+    players.tick(0.25)?;
+    assert_eq!(players.log()?, ["Slide/latch", "Slide/flash"]);
+    assert!(players.aot.get_gate_open());
+    players.aot.invoke_pause();
+    players.interpreted.invoke("pause", &[])?;
+    players.tick(2.0)?;
+    players.seek(0.7)?;
+    assert_eq!(players.log()?.len(), 2);
+    players.aot.invoke_resume();
+    players.interpreted.invoke("resume", &[])?;
+    players.tick(0.05)?;
+    assert_eq!(players.aot.get_time(), 0.75);
+    assert!(players.aot.get_delivered());
+    players.tick(0.25)?;
+    players.tick(1.0)?;
+    assert_eq!(
+        players.log()?,
+        [
+            "Slide/latch",
+            "Slide/flash",
+            "Slide/accept",
+            "Slide/seam-end",
+            "finished/Slide"
+        ]
+    );
+
+    players.clear()?;
+    players.rate(-1.0)?;
+    players.play("Slide")?;
+    players.tick(0.25)?;
+    players.tick(0.75)?;
+    assert_eq!(
+        players.log()?,
+        [
+            "Slide/accept",
+            "Slide/latch",
+            "Slide/flash",
+            "Slide/seam-start",
+            "finished/Slide"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn forward_and_reverse_loops_keep_seam_and_tied_marker_order() -> TestResult {
+    let mut players = Players::new()?;
+    players.aot.set_looping(true);
+    players.interpreted.set("looping", true.into())?;
+    for (rate, cycle, tail) in [
+        (
+            1.0,
+            [
+                "Slide/latch",
+                "Slide/flash",
+                "Slide/accept",
+                "Slide/seam-end",
+                "Slide/seam-start",
+            ],
+            &["Slide/latch", "Slide/flash"][..],
+        ),
+        (
+            -1.0,
+            [
+                "Slide/accept",
+                "Slide/latch",
+                "Slide/flash",
+                "Slide/seam-end",
+                "Slide/seam-start",
+            ],
+            &["Slide/accept"][..],
+        ),
+    ] {
+        players.clear()?;
+        players.rate(rate)?;
+        players.play("Slide")?;
+        players.tick(2.25)?;
+        let expected: Vec<_> = cycle
+            .into_iter()
+            .chain(cycle)
+            .chain(tail.iter().copied())
+            .collect();
+        assert_eq!(players.aot.get_time(), if rate > 0.0 { 0.25 } else { 0.75 });
+        assert_eq!(players.log()?, expected);
+    }
+    players.clear()?;
+    players.rate(1.0)?;
+    players.play("Step")?;
+    players.seek(0.5)?;
+    players.tick(1.0)?;
+    assert_eq!(players.log()?, ["Step/critical", "Step/confirm"]);
+    players.clear()?;
+    players.rate(1.0)?;
+    players.play("Slide")?;
+    players.tick(10_000_000.5)?;
+    assert_eq!(players.aot.get_time(), 0.5);
+    assert_eq!(players.log()?.len(), 128);
+    assert!(players.aot.get_markers_truncated());
+    players.tick(0.25)?;
+    assert_eq!(
+        players.log()?.last().map(String::as_str),
+        Some("Slide/accept")
+    );
+    assert!(!players.aot.get_markers_truncated());
+    Ok(())
+}
+
+#[test]
+fn fade_cues_follow_the_primary_clip_and_replacement_cancels_pending_events() -> TestResult {
+    let mut players = Players::new()?;
+    players.play("Slide")?;
+    players.seek(0.125)?;
+    players.fade("Turn", 0.5)?;
+    players.fade("Slide", 0.25)?;
+    players.tick(1.0)?;
+    assert_eq!(players.aot.get_clip(), "Slide");
+    assert_eq!(players.aot.get_time(), 0.5);
+    assert_eq!(
+        players.log()?,
+        ["Slide/latch", "Slide/flash", "Turn/turn-ready"]
+    );
+
+    players.clear()?;
+    players.aot.set_replace_on_latch(true);
+    players.interpreted.set("replace-on-latch", true.into())?;
+    players.play("Slide")?;
+    players.tick(1.25)?;
+    assert_eq!(players.aot.get_clip(), "Turn");
+    assert_eq!(players.aot.get_time(), 0.0);
+    assert!(players.aot.get_running());
+    assert_eq!(players.log()?, ["Slide/latch"]);
+    players.tick(0.125)?;
+    assert_eq!(players.log()?, ["Slide/latch", "Turn/turn-started"]);
+    Ok(())
+}

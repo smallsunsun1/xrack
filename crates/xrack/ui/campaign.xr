@@ -1,0 +1,141 @@
+export struct GameLevel { id: string, title: string }
+
+component CampaignCatalog inherits Rectangle {
+    private property <[GameLevel]> staging;
+    private property <bool> matching: false;
+    private property <GameLevel> missing;
+
+    visible: false;
+
+    callback copy-levels(levels: [GameLevel]) -> [GameLevel] => {
+        root.staging = [];
+        for level in levels {
+            if level.id != "" && Model.index-of(root.staging, "id", level.id) < 0 {
+                Model.append(root.staging, level);
+            }
+        }
+        if Model.count(root.staging) != Model.count(levels) { root.staging = []; }
+        let result = root.staging;
+        root.staging = [];
+        result
+    }
+
+    callback matches-prefix(levels: [GameLevel], state: [string], count: int) -> bool => {
+        root.matching = count >= 0 && count <= Model.count(levels);
+        if root.matching {
+            for row in count {
+                let level = Model.at(levels, row, root.missing);
+                if level.id != Model.at(state, row + 2, "") { root.matching = false; }
+            }
+        }
+        root.matching
+    }
+
+    callback accepts(levels: [GameLevel], state: [string], version: string) -> bool => {
+        let id = Model.at(state, 1, "");
+        let row = Model.index-of(levels, "id", id);
+        let completed = Model.count(state) - 2;
+        Model.at(state, 0, "") == version && row >= 0 && row <= completed && root.matches-prefix(levels, state, completed)
+    }
+}
+
+export component GameCampaign inherits Rectangle {
+    in property <[GameLevel]> levels;
+
+    out property <GameLevel> level <- Model.at(root.catalog, root.index, root.missing);
+    out property <int> index: -1;
+    out property <int> ticket: 0;
+    out property <int> completed-count: 0;
+    out property <int> level-count <- Model.count(root.catalog);
+    out property <bool> cleared: false;
+    out property <bool> finished <- root.level-count > 0 && root.completed-count == root.level-count;
+    out property <bool> can-advance <- root.cleared && root.index + 1 < root.level-count;
+
+    private property <[GameLevel]> catalog;
+    private property <[string]> save-entries;
+    private property <GameLevel> missing;
+    private property <string> version: "xrack-campaign-1";
+
+    visible: false;
+
+    codec := CampaignCatalog {}
+
+    callback entered(level: GameLevel, ticket: int);
+    callback level-cleared(level: GameLevel, ticket: int);
+
+    pure function unlocked(id: string) -> bool {
+        let row = Model.index-of(root.catalog, "id", id);
+        row >= 0 && row <= root.completed-count
+    }
+
+    callback play(id: string) -> bool => {
+        let row = Model.index-of(root.catalog, "id", id);
+        let accepted = row >= 0 && row <= root.completed-count;
+        if accepted {
+            root.index = row;
+            root.cleared = false;
+            root.ticket += 1;
+            root.entered(root.level, root.ticket);
+        }
+        accepted
+    }
+
+    callback start() -> bool => {
+        let next = codec.copy-levels(root.levels);
+        let first = Model.at(next, 0, root.missing);
+        if first.id != "" {
+            root.catalog = next;
+            root.completed-count = 0;
+            root.play(first.id);
+        }
+        first.id != ""
+    }
+
+    callback retry() -> bool => { root.play(root.level.id) }
+
+    callback complete(ticket: int) -> bool => {
+        let accepted = root.index >= 0 && ticket == root.ticket && !root.cleared;
+        if accepted {
+            root.completed-count = Math.max(root.completed-count, root.index + 1);
+            root.cleared = true;
+            root.level-cleared(root.level, ticket);
+        }
+        accepted
+    }
+
+    callback advance() -> bool => {
+        let next = Model.at(root.catalog, root.index + 1, root.missing);
+        root.can-advance && root.play(next.id)
+    }
+
+    callback save-state() -> [string] => {
+        root.save-entries = [];
+        if root.index >= 0 {
+            Model.append(root.save-entries, root.version);
+            Model.append(root.save-entries, root.level.id);
+            for row in root.completed-count {
+                let level = Model.at(root.catalog, row, root.missing);
+                Model.append(root.save-entries, level.id);
+            }
+        }
+        let state = root.save-entries;
+        root.save-entries = [];
+        state
+    }
+
+    callback can-load-state(state: [string]) -> bool => {
+        let levels = codec.copy-levels(root.levels);
+        codec.accepts(levels, state, root.version)
+    }
+
+    callback load-state(state: [string]) -> bool => {
+        let levels = codec.copy-levels(root.levels);
+        let accepted = codec.accepts(levels, state, root.version);
+        if accepted {
+            root.catalog = levels;
+            root.completed-count = Model.count(state) - 2;
+            root.play(Model.at(state, 1, ""));
+        }
+        accepted
+    }
+}

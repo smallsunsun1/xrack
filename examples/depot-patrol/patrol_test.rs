@@ -1,6 +1,6 @@
 use patrol_ui::DepotPatrol;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::Value;
+use xrack_runtime::{Point3D, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -22,6 +22,10 @@ fn check(aot: &DepotPatrol, interpreted: &Instance) -> TestResult {
         ("blocked", Value::Bool(aot.get_blocked())),
         ("arrived", Value::Bool(aot.get_arrived())),
         ("deliveries", Value::Int(aot.get_deliveries())),
+        ("gate-open", Value::Bool(aot.get_gate_open())),
+        ("crate-in-lane", Value::Bool(aot.get_crate_in_lane())),
+        ("replay-ticks", Value::Int(aot.get_replay_ticks())),
+        ("replay-cursor", Value::Int(aot.get_replay_cursor())),
     ] {
         assert_eq!(interpreted.get(name)?, expected, "{name}");
     }
@@ -33,6 +37,95 @@ fn tick(aot: &mut DepotPatrol, interpreted: &Instance) -> TestResult {
     aot.invoke_advance();
     interpreted.invoke("advance", &[])?;
     check(aot, interpreted)
+}
+
+#[derive(Debug, PartialEq)]
+struct RecordedState {
+    position: Point3D,
+    gates: [bool; 4],
+    route: Vec<i64>,
+    deliveries: i64,
+}
+
+fn state(app: &DepotPatrol) -> RecordedState {
+    RecordedState {
+        position: app.get_position(),
+        gates: [
+            app.get_gate_open(),
+            app.get_crate_in_lane(),
+            app.get_direct_clear(),
+            app.get_blocked(),
+        ],
+        route: app.model_route().snapshot(),
+        deliveries: app.get_deliveries(),
+    }
+}
+
+fn sample_step(aot: &mut DepotPatrol, interpreted: &Instance) -> TestResult {
+    aot.invoke_sample_step();
+    interpreted.invoke("sample-step", &[])?;
+    check(aot, interpreted)
+}
+
+#[test]
+fn depot_replays_physical_targets_and_can_step_the_gate_change_while_paused() -> TestResult {
+    let (mut aot, interpreted) = instances()?;
+    aot.invoke_toggle_recording();
+    interpreted.invoke("toggle-recording", &[])?;
+    aot.invoke_queue_dispatch();
+    interpreted.invoke("queue-dispatch", &[])?;
+    aot.invoke_queue_crate();
+    interpreted.invoke("queue-crate", &[])?;
+    let mut track = Vec::new();
+    for tick in 0..480 {
+        if tick == 80 {
+            assert!(aot.get_blocked() && aot.get_direct_clear());
+            aot.invoke_queue_gate();
+            interpreted.invoke("queue-gate", &[])?;
+        }
+        if tick == 104 {
+            assert!(aot.get_blocked() && !aot.get_direct_clear());
+            aot.invoke_queue_crate();
+            interpreted.invoke("queue-crate", &[])?;
+        }
+        sample_step(&mut aot, &interpreted)?;
+        track.push(state(&aot));
+        if aot.get_arrived() {
+            break;
+        }
+    }
+    assert!(aot.get_arrived() && track.iter().any(|frame| frame.position.z < -1.2));
+    assert_eq!(aot.get_replay_ticks(), track.len() as i64);
+
+    aot.invoke_start_replay();
+    interpreted.invoke("start-replay", &[])?;
+    for (index, expected) in track.iter().enumerate() {
+        if index == 80 {
+            let previous = state(&aot);
+            aot.invoke_toggle_pause();
+            interpreted.invoke("toggle-pause", &[])?;
+            aot.invoke_queue_crate(); // Live controls are ignored throughout playback.
+            interpreted.invoke("queue-crate", &[])?;
+            sample_step(&mut aot, &interpreted)?;
+            assert_eq!(aot.get_replay_cursor(), 80);
+            assert_eq!(state(&aot), previous);
+            aot.invoke_single_step();
+            interpreted.invoke("single-step", &[])?;
+            check(&aot, &interpreted)?;
+            assert_eq!(aot.get_replay_cursor(), 81);
+            assert!(!aot.get_direct_clear());
+            sample_step(&mut aot, &interpreted)?;
+            assert_eq!(aot.get_replay_cursor(), 81);
+            aot.invoke_toggle_pause();
+            interpreted.invoke("toggle-pause", &[])?;
+        } else {
+            sample_step(&mut aot, &interpreted)?;
+        }
+        assert_eq!(state(&aot), *expected, "replay tick {index}");
+    }
+    assert_eq!(aot.get_deliveries(), 1);
+    assert!(aot.get_arrived());
+    Ok(())
 }
 
 #[test]

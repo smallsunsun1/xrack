@@ -1,9 +1,10 @@
 use std::io::Cursor;
 
 use camera_2d_ui::Camera2DProbe;
+use follow_camera_ui::FollowCameraProbe;
 use xrack_layout::Point;
 use xrack_renderer_wgpu::{RenderDevice, Renderer, preview::PreviewScene};
-use xrack_runtime::{Length, Point2D, Value};
+use xrack_runtime::{Length, Point2D, Value, Vector2D};
 
 fn point(x: f64, y: f64) -> Point2D {
     Point2D::new(Length(x), Length(y))
@@ -103,5 +104,67 @@ fn camera_projection_matches_pixels_clipping_and_clicks_in_both_backends()
         Value::Point2D(point(-2.0, -2.0))
     );
     assert_eq!(dynamic.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn the_follow_center_moves_pixels_and_preserves_the_viewport_limits()
+-> Result<(), Box<dyn std::error::Error>> {
+    const SOURCE: &str = "examples/beacon-relay/follow-camera.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("follow-camera.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("FollowCameraProbe")?;
+    let native = FollowCameraProbe::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut native = weak.upgrade().ok_or("follow camera detached")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+
+    native.invoke_snap();
+    dynamic.invoke("snap", &[])?;
+    let first = aot.render(&mut gpu)?;
+    assert!(first == interpreted.render(&mut other)?);
+    expect_pixel(first, 140, 64, [255, 158, 87, 255])?;
+
+    native.set_target(point(200.0, 94.0));
+    native.set_velocity(Vector2D::new(Length(40.0), Length(200.0)));
+    dynamic.set("target", point(200.0, 94.0).into())?;
+    dynamic.set(
+        "velocity",
+        Vector2D::new(Length(40.0), Length(200.0)).into(),
+    )?;
+    native.invoke_advance(1.0);
+    dynamic.invoke("advance", &[1.0.into()])?;
+    let moved = aot.render(&mut gpu)?;
+    assert!(moved == interpreted.render(&mut other)?);
+    assert_eq!(native.get_marker_point(), point(96.0, 55.0));
+    assert_eq!(
+        dynamic.get("marker-point")?,
+        Value::Point2D(point(96.0, 55.0))
+    );
+    expect_pixel(moved, 96, 55, [255, 158, 87, 255])?;
+    expect_pixel(moved, 140, 64, [33, 54, 73, 255])?;
+
+    native.set_target(point(950.0, 94.0));
+    dynamic.set("target", point(950.0, 94.0).into())?;
+    native.invoke_snap();
+    dynamic.invoke("snap", &[])?;
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut other)?);
+    assert_eq!(native.get_center(), point(950.0, 94.0));
+    assert_eq!(native.get_screen_center(), point(320.0, 94.0));
+    assert_eq!(
+        dynamic.get("screen-center")?,
+        Value::Point2D(point(320.0, 94.0))
+    );
     Ok(())
 }

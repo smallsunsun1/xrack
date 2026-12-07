@@ -1,6 +1,600 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
+_GAME2D_SOURCES = [
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game2d.xr",
+]
+
+_GAME_SAVE_SOURCES = [
+    "//crates/xrack:ui/campaign.xr",
+    "//crates/xrack:ui/game_save.xr",
+    "//crates/xrack:ui/inventory.xr",
+    "//crates/xrack:ui/objectives.xr",
+]
+
+xr_ui_library(
+    name = "input_relay_ui",
+    src = "input-relay.xr",
+    assets = ["rover-atlas.png"],
+    sources = _GAME2D_SOURCES + ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_binary(
+    name = "play_input_relay",
+    srcs = ["play_input_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":input_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "input_mixer_probe_ui",
+    src = "input-mixer-probe.xr",
+    sources = ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_test(
+    name = "game_input_mixer_test",
+    srcs = ["game_input_mixer_test.rs"],
+    compile_data = ["input-mixer-probe.xr", "input-relay.xr"],
+    data = _GAME2D_SOURCES + ["rover-atlas.png", "//crates/xrack:ui/replay.xr"],
+    edition = "2024",
+    deps = [
+        ":input_mixer_probe_ui",
+        ":input_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:serde_json",
+    ],
+)
+
+xr_ui_library(
+    name = "archive_run_ui",
+    src = "archive-run.xr",
+    sources = _GAME_SAVE_SOURCES,
+)
+
+rust_binary(
+    name = "play_archive_run",
+    srcs = ["checkpoint_storage.rs", "play_archive_run.rs"],
+    crate_root = "play_archive_run.rs",
+    edition = "2024",
+    deps = [
+        ":archive_run_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "game_save_test",
+    srcs = ["checkpoint_storage.rs", "game_save_test.rs"],
+    compile_data = ["archive-run.xr"],
+    crate_root = "game_save_test.rs",
+    data = _GAME_SAVE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":archive_run_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+xr_ui_library(
+    name = "aisle_crossing_ui",
+    src = "aisle-crossing.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_aisle_crossing",
+    srcs = ["play_aisle_crossing.rs"],
+    edition = "2024",
+    deps = [
+        ":aisle_crossing_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "tile_crowd_probe_ui",
+    src = "tile-crowd-probe.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "tile_crowd_steering_test",
+    srcs = ["tile_crowd_steering_test.rs"],
+    compile_data = ["aisle-crossing.xr", "tile-crowd-probe.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":aisle_crossing_ui",
+        ":tile_crowd_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "dock_hop_ui",
+    src = "dock-hop.xr",
+    assets = ["runner-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_dock_hop",
+    srcs = ["play_dock_hop.rs"],
+    edition = "2024",
+    deps = [
+        ":dock_hop_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "tile_character_jump_test",
+    srcs = ["tile_character_jump_test.rs"],
+    compile_data = ["dock-hop.xr"],
+    data = ["runner-atlas.png"] + _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":dock_hop_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "beacon_survey_ui",
+    src = "beacon-survey.xr",
+    assets = ["rover-atlas.png"],
+    sources = ["//crates/xrack:ui/objectives.xr"],
+)
+
+rust_binary(
+    name = "play_beacon_survey",
+    srcs = ["play_beacon_survey.rs"],
+    edition = "2024",
+    deps = [
+        ":beacon_survey_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "objective_probe_ui",
+    src = "objective-probe.xr",
+    sources = ["//crates/xrack:ui/objectives.xr"],
+)
+
+rust_test(
+    name = "game_objectives_test",
+    srcs = ["game_objectives_test.rs"],
+    compile_data = [
+        "beacon-survey.xr",
+        "objective-probe.xr",
+    ],
+    data = [
+        "rover-atlas.png",
+        "//crates/xrack:ui/objectives.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":beacon_survey_ui",
+        ":objective_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_strike_ui",
+    src = "relay-strike.xr",
+    assets = ["runner-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_relay_strike",
+    srcs = ["play_relay_strike.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_strike_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "relay_strike_test",
+    srcs = ["relay_strike_test.rs"],
+    compile_data = ["relay-strike.xr"],
+    data = ["runner-atlas.png"] + _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":relay_strike_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_circuit_ui",
+    src = "relay-circuit.xr",
+    sources = ["//crates/xrack:ui/campaign.xr"],
+)
+
+rust_binary(
+    name = "play_relay_circuit",
+    srcs = ["play_relay_circuit.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_circuit_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "campaign_probe_ui",
+    src = "campaign-probe.xr",
+    sources = ["//crates/xrack:ui/campaign.xr"],
+)
+
+rust_test(
+    name = "game_campaign_test",
+    srcs = ["game_campaign_test.rs"],
+    compile_data = [
+        "campaign-probe.xr",
+        "relay-circuit.xr",
+    ],
+    data = ["//crates/xrack:ui/campaign.xr"],
+    edition = "2024",
+    deps = [
+        ":campaign_probe_ui",
+        ":relay_circuit_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "mirror_relay_ui",
+    src = "mirror-relay.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_mirror_relay",
+    srcs = ["play_mirror_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":mirror_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "physics_query_2d_ui",
+    src = "physics-query-2d.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "physics_query_2d_test",
+    srcs = ["physics_query_2d_test.rs"],
+    compile_data = [
+        "mirror-relay.xr",
+        "physics-query-2d.xr",
+    ],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":mirror_relay_ui",
+        ":physics_query_2d_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "checkpoint_courier_ui",
+    src = "checkpoint-courier.xr",
+    assets = ["terrain-atlas.png"],
+    sources = ["//crates/xrack:ui/checkpoints.xr"],
+)
+
+rust_binary(
+    name = "play_checkpoint_courier",
+    srcs = [
+        "checkpoint_storage.rs",
+        "play_checkpoint_courier.rs",
+    ],
+    crate_root = "play_checkpoint_courier.rs",
+    edition = "2024",
+    deps = [
+        ":checkpoint_courier_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+xr_ui_library(
+    name = "checkpoint_probe_3d_ui",
+    src = "checkpoint-probe-3d.xr",
+    sources = ["//crates/xrack:ui/checkpoints.xr"],
+)
+
+rust_test(
+    name = "game_checkpoint_test",
+    srcs = [
+        "checkpoint_storage.rs",
+        "game_checkpoint_test.rs",
+    ],
+    compile_data = [
+        "checkpoint-courier.xr",
+        "checkpoint-probe-3d.xr",
+    ],
+    crate_root = "game_checkpoint_test.rs",
+    data = [
+        "terrain-atlas.png",
+        "//crates/xrack:ui/checkpoints.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":checkpoint_courier_ui",
+        ":checkpoint_probe_3d_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+xr_ui_library(
+    name = "pulse_rover_ui",
+    src = "pulse-rover.xr",
+    assets = ["terrain-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_pulse_rover",
+    srcs = ["play_pulse_rover.rs"],
+    edition = "2024",
+    deps = [
+        ":pulse_rover_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "virtual_game_input_test",
+    srcs = ["virtual_game_input_test.rs"],
+    compile_data = ["pulse-rover.xr"],
+    data = [
+        "terrain-atlas.png",
+        "//crates/xrack:ui/animation_timeline.xr",
+        "//crates/xrack:ui/crowd_motion.xr",
+        "//crates/xrack:ui/game2d.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":pulse_rover_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "crossing_shift_ui",
+    src = "crossing-shift.xr",
+    assets = ["terrain-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_crossing_shift",
+    srcs = ["play_crossing_shift.rs"],
+    edition = "2024",
+    deps = [
+        ":crossing_shift_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "tile_traffic_probe_ui",
+    src = "tile-traffic-probe.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "tile_traffic_gate_test",
+    srcs = ["tile_traffic_gate_test.rs"],
+    compile_data = [
+        "crossing-shift.xr",
+        "tile-traffic-probe.xr",
+    ],
+    data = [
+        "terrain-atlas.png",
+        "//crates/xrack:ui/animation_timeline.xr",
+        "//crates/xrack:ui/crowd_motion.xr",
+        "//crates/xrack:ui/game2d.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":crossing_shift_ui",
+        ":tile_traffic_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "gate_dispatch_ui",
+    src = "gate-dispatch.xr",
+    assets = ["terrain-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_gate_dispatch",
+    srcs = ["play_gate_dispatch.rs"],
+    edition = "2024",
+    deps = [
+        ":gate_dispatch_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "tile_navigation_probe_ui",
+    src = "tile-navigation-probe.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "tile_navigation_agent_test",
+    srcs = ["tile_navigation_agent_test.rs"],
+    compile_data = [
+        "gate-dispatch.xr",
+        "tile-navigation-probe.xr",
+    ],
+    data = [
+        "terrain-atlas.png",
+        "//crates/xrack:ui/animation_timeline.xr",
+        "//crates/xrack:ui/crowd_motion.xr",
+        "//crates/xrack:ui/game2d.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":gate_dispatch_ui",
+        ":tile_navigation_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "signal_works_ui",
+    src = "signal-works.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_signal_works",
+    srcs = ["play_signal_works.rs"],
+    edition = "2024",
+    deps = [
+        ":signal_works_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "joint_range_2d_ui",
+    src = "joint-range-2d.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "signal_works_test",
+    srcs = ["signal_works_test.rs"],
+    compile_data = [
+        "joint-range-2d.xr",
+        "signal-works.xr",
+    ],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":joint_range_2d_ui",
+        ":signal_works_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "parcel_yard_ui",
+    src = "parcel-yard.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_parcel_yard",
+    srcs = ["play_parcel_yard.rs"],
+    edition = "2024",
+    deps = [
+        ":parcel_yard_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "parcel_yard_test",
+    srcs = ["parcel_yard_test.rs"],
+    compile_data = ["parcel-yard.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":parcel_yard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "physics_events_2d_ui",
+    src = "physics-events-2d.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "physics_events_2d_test",
+    srcs = ["physics_events_2d_test.rs"],
+    compile_data = ["physics-events-2d.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":physics_events_2d_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 xr_ui_library(
     name = "relay_ui",
     src = "relay.xr",
@@ -20,22 +614,22 @@ rust_binary(
 xr_ui_library(
     name = "ledge_hop_ui",
     src = "ledge-hop.xr",
-    assets = ["runner-atlas.png", "terrain-atlas.png"],
-    sources = ["//crates/xrack:ui/game2d.xr"],
+    assets = ["ledge-terrain.png", "runner-atlas.png"],
+    sources = _GAME2D_SOURCES + ["//crates/xrack:ui/replay.xr"],
 )
 
 xr_ui_library(
     name = "sprite_animation_ui",
     src = "sprite-animation.xr",
     assets = ["atlas-fixture.png"],
-    sources = ["//crates/xrack:ui/game2d.xr"],
+    sources = _GAME2D_SOURCES,
 )
 
 rust_test(
     name = "sprite_animation_test",
     srcs = ["sprite_animation_test.rs"],
     compile_data = ["sprite-animation.xr"],
-    data = ["atlas-fixture.png", "//crates/xrack:ui/game2d.xr"],
+    data = ["atlas-fixture.png"] + _GAME2D_SOURCES,
     edition = "2024",
     deps = [
         ":sprite_animation_ui",
@@ -56,16 +650,119 @@ rust_binary(
 )
 
 xr_ui_library(
+    name = "cargo_lift_ui",
+    src = "cargo-lift.xr",
+    assets = ["ledge-terrain.png", "runner-atlas.png"],
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_cargo_lift",
+    srcs = ["play_cargo_lift.rs"],
+    edition = "2024",
+    deps = [
+        ":cargo_lift_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "cargo_lift_test",
+    srcs = ["cargo_lift_test.rs"],
+    compile_data = ["cargo-lift.xr"],
+    data = ["ledge-terrain.png", "runner-atlas.png"] + _GAME2D_SOURCES,
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":cargo_lift_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "moving_platform_ui",
+    src = "moving-platform.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "moving_platform_test",
+    srcs = ["moving_platform_test.rs"],
+    compile_data = ["moving-platform.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":moving_platform_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "game_replay_ui",
+    src = "game-replay.xr",
+    sources = ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_test(
+    name = "game_replay_test",
+    srcs = ["game_replay_test.rs"],
+    compile_data = ["game-replay.xr"],
+    data = ["//crates/xrack:ui/replay.xr"],
+    edition = "2024",
+    deps = [
+        ":game_replay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "ledge_replay_test",
+    srcs = ["ledge_replay_test.rs"],
+    compile_data = ["ledge-hop.xr"],
+    data = [
+        "ledge-terrain.png",
+        "runner-atlas.png",
+        "//crates/xrack:ui/animation_timeline.xr",
+        "//crates/xrack:ui/crowd_motion.xr",
+        "//crates/xrack:ui/game2d.xr",
+        "//crates/xrack:ui/replay.xr",
+    ],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":ledge_hop_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:png",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
     name = "particles_2d_ui",
     src = "particles-2d.xr",
-    sources = ["//crates/xrack:ui/game2d.xr"],
+    sources = _GAME2D_SOURCES,
 )
 
 rust_test(
     name = "particles_2d_test",
     srcs = ["particles_2d_test.rs"],
     compile_data = ["particles-2d.xr"],
-    data = ["//crates/xrack:ui/game2d.xr"],
+    data = _GAME2D_SOURCES,
     edition = "2024",
     deps = [
         ":particles_2d_ui",
@@ -79,7 +776,7 @@ rust_test(
     name = "particles_2d_render_test",
     srcs = ["particles_2d_render_test.rs"],
     compile_data = ["particles-2d.xr"],
-    data = ["//crates/xrack:ui/game2d.xr"],
+    data = _GAME2D_SOURCES,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
@@ -97,14 +794,14 @@ rust_test(
 xr_ui_library(
     name = "tile_character_ui",
     src = "tile-character.xr",
-    sources = ["//crates/xrack:ui/game2d.xr"],
+    sources = _GAME2D_SOURCES,
 )
 
 rust_test(
     name = "tile_character_test",
     srcs = ["tile_character_test.rs"],
     compile_data = ["tile-character.xr"],
-    data = ["//crates/xrack:ui/game2d.xr"],
+    data = _GAME2D_SOURCES,
     edition = "2024",
     deps = [
         ":tile_character_ui",
@@ -167,14 +864,36 @@ rust_test(
     ],
 )
 
+xr_ui_library(
+    name = "follow_camera_ui",
+    src = "follow-camera.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_test(
+    name = "follow_camera_test",
+    srcs = ["follow_camera_test.rs"],
+    compile_data = ["follow-camera.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":follow_camera_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 rust_test(
     name = "camera_2d_test",
     srcs = ["camera_2d_test.rs"],
-    compile_data = ["camera-2d.xr"],
+    compile_data = ["camera-2d.xr", "follow-camera.xr"],
+    data = _GAME2D_SOURCES,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":camera_2d_ui",
+        ":follow_camera_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
@@ -229,7 +948,7 @@ rust_test(
     name = "sprite_atlas_test",
     srcs = ["sprite_atlas_test.rs"],
     compile_data = ["sprite-animation.xr", "sprite-atlas.xr"],
-    data = ["atlas-fixture.png", "//crates/xrack:ui/game2d.xr"],
+    data = ["atlas-fixture.png"] + _GAME2D_SOURCES,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [

@@ -703,6 +703,104 @@ impl<'a> Index<'a> {
             .map(|ty| (ty, None))
     }
 
+    fn local_binding_type(
+        &self,
+        scope: usize,
+        declaration: &[&Token<'_>],
+    ) -> Option<(Type, Option<PathBuf>)> {
+        if let [colon, annotation @ ..] = declaration
+            && colon.text == ":"
+        {
+            return Some((read_type(annotation)?, None));
+        }
+        let [equals, receiver, dot, method, open, arguments @ ..] = declaration else {
+            return None;
+        };
+        if equals.text != "=" || dot.text != "." || open.text != "(" {
+            return None;
+        }
+        let mut depth = 1;
+        let closing = arguments.iter().position(|token| {
+            match token.text {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        if closing + 1 != arguments.len() {
+            return None;
+        }
+        let owner = match receiver.text {
+            "root" => self.component(scope),
+            "self" => self.element(scope),
+            id => self.named_element(scope, id),
+        }?;
+        let callable = self
+            .members(owner, false)
+            .into_iter()
+            .find(|member| member.kind == FUNCTION && member.name == method.text)?;
+        Some((
+            Type::from_source(callable.return_label.as_deref()?),
+            callable.type_file.clone(),
+        ))
+    }
+
+    fn infer_local_bindings(&mut self, scope: usize, prior: &[&Token<'_>], items: &mut Items) {
+        let end = prior
+            .iter()
+            .rposition(|token| token.text == ";")
+            .unwrap_or(0);
+        let mut seen = BTreeSet::new();
+        for (start, tokens) in prior[..end].windows(3).enumerate().rev() {
+            let [keyword, binding, operator] = tokens else {
+                continue;
+            };
+            if keyword.text != "let" || !matches!(operator.text, "=" | ":") {
+                continue;
+            }
+            let declaration_scope = self.scope_at(keyword.range.start);
+            if !self
+                .ancestors(scope)
+                .any(|ancestor| ancestor == declaration_scope)
+                || !seen.insert(binding.text)
+            {
+                continue;
+            }
+            let tail = &prior[start + 2..=end];
+            let terminator = tail
+                .iter()
+                .position(|token| token.text == ";")
+                .unwrap_or(tail.len());
+            let (ty, type_file) = self
+                .local_binding_type(declaration_scope, &tail[..terminator])
+                .map_or((None, None), |(ty, file)| (Some(ty), file));
+            items.add(
+                binding.text,
+                VARIABLE,
+                &ty.as_ref()
+                    .map_or_else(|| "immutable local binding".into(), Type::name),
+            );
+            self.scopes[declaration_scope].members.insert(
+                0,
+                Member {
+                    name: binding.text.into(),
+                    ty,
+                    visibility: "private".into(),
+                    kind: VARIABLE,
+                    is_callback: false,
+                    range: binding.range.clone(),
+                    file: None,
+                    type_file,
+                    parameters: vec![],
+                    parameter_labels: vec![],
+                    return_label: None,
+                    callback_alias: None,
+                },
+            );
+        }
+    }
+
     fn builtin_base(&self, mut kind: &'a str) -> Option<builtins::ItemKind> {
         let mut visited = BTreeSet::new();
         while visited.insert(kind) {
@@ -1837,33 +1935,6 @@ pub(crate) fn complete_with_imports(
             return items.values;
         }
     }
-    if matches!(
-        index.scopes[scope].role,
-        Role::Handler | Role::StatementBlock
-    ) {
-        let end = prior
-            .iter()
-            .rposition(|token| token.text == ";")
-            .unwrap_or(0);
-        for (index_in_prior, declaration) in prior[..end].windows(3).enumerate().rev() {
-            if declaration[0].text == "let"
-                && matches!(declaration[2].text, "=" | ":")
-                && index
-                    .ancestors(scope)
-                    .any(|ancestor| ancestor == index.scope_at(declaration[0].range.start))
-            {
-                let detail = if declaration[2].text == ":" {
-                    read_type(&prior[index_in_prior + 3..]).map_or_else(
-                        || "immutable local binding".into(),
-                        |ty| ty.name().into_owned(),
-                    )
-                } else {
-                    "immutable local binding".into()
-                };
-                items.add(declaration[1].text, VARIABLE, &detail);
-            }
-        }
-    }
     if scope != 0 {
         if let Some(workspace) = workspace
             && !index.imports.is_empty()
@@ -1881,6 +1952,12 @@ pub(crate) fn complete_with_imports(
         index.infer_repeat_items(false);
         index.infer_choice_roles(&tokens);
         index.infer_handler_parameters(&code);
+        if matches!(
+            index.scopes[scope].role,
+            Role::Handler | Role::StatementBlock
+        ) {
+            index.infer_local_bindings(scope, prior, &mut items);
+        }
         index.infer_repeat_items(true);
     }
     let head = statement_head(prior);
@@ -2926,6 +3003,22 @@ fn suggest<'a>(
             for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
                 builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
             }) {
+                if event == builtins::GAMEPAD_CHANGED {
+                    let types = builtins::GAMEPAD_PARAMETER_TYPES;
+                    let labels = builtins::GAMEPAD_PARAMETER_NAMES
+                        .iter()
+                        .zip(types)
+                        .map(|(name, ty)| format!("{name}: {}", ty.name()))
+                        .collect::<Vec<_>>();
+                    items.handler(
+                        event,
+                        &format!("{event}({})", labels.join(", ")),
+                        Some(types),
+                        &labels,
+                        None,
+                    );
+                    continue;
+                }
                 if builtins::AREA_2D_EVENTS.contains(&event) {
                     let labels = ["other: string".to_owned(), "handle: int".to_owned()];
                     items.handler(

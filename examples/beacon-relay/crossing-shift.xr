@@ -1,0 +1,203 @@
+import { TileNavigationAgent2D, TileTrafficGate2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component CrossingShift inherits Window {
+    title: "XRack · Crossing Shift";
+    width: 572px; height: 472px; background: #101927;
+
+    in property <bool> realtime: true;
+    out property <string> holder <- passage.holder;
+    out property <int> waiting-count <- passage.waiting-count;
+    out property <int> deliveries: 0;
+    out property <bool> blue-waiting <- blue.waiting-for-transit;
+    out property <bool> gold-waiting <- gold.waiting-for-transit;
+    out property <point2d> blue-position <- blue.position;
+    out property <point2d> gold-position <- gold.position;
+    out property <int> blue-anchor <- blue.anchor;
+    out property <int> gold-anchor <- gold.anchor;
+
+    private property <bool> blue-moving: false;
+    private property <bool> gold-moving: false;
+    private property <bool> blue-delivered: false;
+    private property <bool> gold-delivered: false;
+    private property <int> blue-start: 14;
+    private property <int> blue-dock: 21;
+    private property <int> gold-start: 69;
+    private property <int> gold-dock: 62;
+    private property <[int]> tiles: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1,
+        1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    passage := TileTrafficGate2D {
+        mask: [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
+        ];
+    }
+
+    callback dispatch-blue() -> bool => {
+        let ready = !root.blue-moving && !root.blue-delivered && blue.place(root.blue-start);
+        if ready {
+            blue.destination = root.blue-dock;
+            root.blue-moving = true;
+        }
+        ready
+    }
+
+    callback dispatch-gold() -> bool => {
+        let ready = !root.gold-moving && !root.gold-delivered && gold.place(root.gold-start);
+        if ready {
+            gold.destination = root.gold-dock;
+            root.gold-moving = true;
+        }
+        ready
+    }
+
+    callback dispatch-both() => {
+        root.dispatch-blue();
+        root.dispatch-gold();
+    }
+
+    callback reset() => {
+        root.blue-moving = false;
+        root.gold-moving = false;
+        root.blue-delivered = false;
+        root.gold-delivered = false;
+        root.deliveries = 0;
+        blue.destination = -1;
+        gold.destination = -1;
+        blue.place(root.blue-start);
+        gold.place(root.gold-start);
+        passage.reset();
+        clock.restart();
+    }
+
+    callback finish-crossing(actor: string, source: int, target: int) => {
+        if passage.covers(source) && !passage.covers(target) { passage.release(actor); }
+    }
+
+    callback advance(seconds: float) => {
+        if root.blue-moving {
+            let source = blue.anchor;
+            blue.step(seconds);
+            root.finish-crossing("blue", source, blue.anchor);
+        }
+        if root.gold-moving {
+            let source = gold.anchor;
+            gold.step(seconds);
+            root.finish-crossing("gold", source, gold.anchor);
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && (root.blue-moving || root.gold-moving);
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 34px; y: 12px; width: 420px; height: 36px; text: "Crossing Shift";
+        font-size: 28px; color: #e8f3fc;
+    }
+    Text {
+        x: 34px; y: 50px; width: 504px; height: 25px; color: #b1c5d5;
+        text: "Send both couriers through one narrow passage.";
+    }
+
+    Rectangle {
+        x: 34px; y: 82px; width: 504px; height: 294px;
+        border-radius: 12px; clip: true; background: #1b2d3f;
+        TileMap2D {
+            source: @image-url("terrain-atlas.png");
+            frame-columns: 2; frame-rows: 1; tiles <- root.tiles;
+            map-columns: 12; tile-width: 42px; tile-height: 42px;
+        }
+        Rectangle {
+            x: 86px; y: 128px; width: 332px; height: 38px; border-radius: 6px;
+            background <- root.holder == "blue" ? #214d64 : root.holder == "gold" ? #5b462e : #243d4d;
+            border-width: 1px;
+            border-color <- root.holder == "blue" ? #62d5f4 : root.holder == "gold" ? #efb47a : #567587;
+        }
+        for mark in [1, 2, 3, 4, 5, 6, 7] : Rectangle {
+            x <- 84px + mark * 42px; y: 131px; width: 1px; height: 32px; background: #567587;
+        }
+        Rectangle {
+            x: 88px; y: 46px; width: 34px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #67bfd9; background: #204258;
+        }
+        Rectangle {
+            x: 382px; y: 46px; width: 34px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #67bfd9; background <- root.blue-delivered ? #2f7779 : #204258;
+        }
+        Rectangle {
+            x: 382px; y: 214px; width: 34px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #efb47a; background: #5b462e;
+        }
+        Rectangle {
+            x: 88px; y: 214px; width: 34px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #efb47a; background <- root.gold-delivered ? #7d633b : #5b462e;
+        }
+
+        blue := TileNavigationAgent2D {
+            tiles <- root.tiles; map-columns: 12; tile-width: 42px; tile-height: 42px;
+            body-width: 22px; body-height: 22px; speed: 112px;
+            allow-transition(source, target) => { !passage.covers(target) || passage.request("blue") }
+            reached(cell) => {
+                root.blue-moving = false;
+                root.blue-delivered = true;
+                root.deliveries += 1;
+            }
+            Rectangle {
+                width: 22px; height: 22px; border-radius: 7px;
+                background: #66cbe7; border-width: 2px; border-color: #d1f8ff;
+                Rectangle { x: 8px; y: 8px; width: 6px; height: 6px; border-radius: 3px; background: #255067; }
+            }
+        }
+        gold := TileNavigationAgent2D {
+            tiles <- root.tiles; map-columns: 12; tile-width: 42px; tile-height: 42px;
+            body-width: 22px; body-height: 22px; speed: 112px;
+            allow-transition(source, target) => { !passage.covers(target) || passage.request("gold") }
+            reached(cell) => {
+                root.gold-moving = false;
+                root.gold-delivered = true;
+                root.deliveries += 1;
+            }
+            Rectangle {
+                width: 22px; height: 22px; border-radius: 7px;
+                background: #efb47a; border-width: 2px; border-color: #ffdfb5;
+                Rectangle { x: 8px; y: 8px; width: 6px; height: 6px; border-radius: 3px; background: #634023; }
+            }
+        }
+    }
+
+    status := Text {
+        x: 34px; y: 387px; width: 504px; height: 26px; color: #c0e1de;
+        text <- root.deliveries == 2 ? "Both couriers delivered"
+            : root.holder == "blue" ? (root.gold-waiting ? "Blue crossing · Gold queued" : "Blue crossing")
+            : root.holder == "gold" ? (root.blue-waiting ? "Gold crossing · Blue queued" : "Gold crossing")
+            : root.blue-moving || root.gold-moving ? "Couriers approaching" : "Couriers ready";
+    }
+    blue-button := Button {
+        x: 34px; y: 423px; width: 104px; height: 36px; text: "Send blue";
+        enabled <- !root.blue-moving && !root.blue-delivered; clicked => { root.dispatch-blue(); }
+    }
+    gold-button := Button {
+        x: 149px; y: 423px; width: 104px; height: 36px; text: "Send gold";
+        enabled <- !root.gold-moving && !root.gold-delivered; clicked => { root.dispatch-gold(); }
+    }
+    both-button := Button {
+        x: 264px; y: 423px; width: 113px; height: 36px; text: "Dispatch both";
+        enabled <- !root.blue-moving && !root.gold-moving && root.deliveries == 0;
+        clicked => { root.dispatch-both(); }
+    }
+    reset-button := Button {
+        x: 451px; y: 423px; width: 87px; height: 36px; text: "Reset"; clicked => { root.reset(); }
+    }
+}

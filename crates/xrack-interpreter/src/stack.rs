@@ -107,7 +107,12 @@ impl Instance {
                     return Ok(input.is_none_or(|input| input.is_current()));
                 };
                 let arguments = [Value::String(destination.into()), Value::Bool(removing)];
-                match self.execute(handler, &arguments, None)? {
+                let execute = || self.execute(handler, &arguments, None);
+                let result = match input {
+                    Some(input) => input.without_new_reads(execute),
+                    None => execute(),
+                }?;
+                match result {
                     Some(Value::Bool(allow)) => {
                         Ok(allow && input.is_none_or(|input| input.is_current()))
                     }

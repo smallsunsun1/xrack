@@ -1,0 +1,64 @@
+import { GameInput, GameInputFrame, GameReplay, GameReplayMode, GameReplayRun, GameReplaySample } from "../../crates/xrack/ui/replay.xr";
+
+export component GameReplayProbe inherits Window {
+    in-out property <int> rate: 60;
+    in-out property <int> limit: 6;
+    out property <int> ticks <- tape.total-ticks;
+    out property <int> cursor <- tape.cursor;
+    out property <int> runs <- tape.run-count;
+    out property <int> tape-rate <- tape.recorded-rate;
+    out property <bool> full <- tape.full;
+    out property <bool> available: false;
+    out property <bool> accepted: false;
+    out property <float> movement: 0;
+    out property <int> pressed: 0;
+    out property <bool> drop <- GameInput.has(root.pressed, 2);
+    out property <string> mode <- tape.mode == GameReplayMode::Recording ? "recording"
+        : tape.mode == GameReplayMode::Playback ? "playback" : tape.mode == GameReplayMode::Paused ? "paused"
+        : tape.mode == GameReplayMode::Finished ? "finished" : "live";
+    private property <[GameReplayRun]> captured;
+    private property <GameInputFrame> neutral;
+
+    tape := GameReplay { steps-per-second <- root.rate; capacity <- root.limit; }
+
+    callback record();
+    record() => { tape.record(); }
+    callback play();
+    play() => { root.accepted = tape.play(); }
+    callback stop();
+    stop() => { tape.stop(); }
+    callback pause();
+    pause() => { root.accepted = tape.pause(); }
+    callback resume();
+    resume() => { root.accepted = tape.resume(); }
+    callback single-step();
+    single-step() => { root.use-sample(tape.step()); }
+
+    callback feed(float, int);
+    feed(x, bits) => {
+        root.use-sample(tape.advance(GameInputFrame {
+            movement: Vector3D.new(x, 0, 0), look: Vector3D.new(0, 0, 0), held: 0, pressed: bits, released: 0,
+        }));
+    }
+
+    callback use-sample(sample: GameReplaySample) => {
+        root.available = sample.available;
+        root.movement = sample.input.movement.x;
+        root.pressed = sample.input.pressed;
+    }
+
+    callback change-snapshot();
+    change-snapshot() => {
+        root.captured = tape.snapshot();
+        Model.set(root.captured, 0, GameReplayRun { ticks: 1, input: root.neutral });
+    }
+
+    callback load-plan(int, int);
+    load-plan(run-ticks, hz) => {
+        root.captured = [GameReplayRun { ticks: run-ticks, input: GameInputFrame {
+            movement: Vector3D.new(0.5, 0, 0), pressed: 2, ..root.neutral
+        } }];
+        root.accepted = tape.load(root.captured, hz);
+        Model.clear(root.captured);
+    }
+}

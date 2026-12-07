@@ -1,0 +1,24 @@
+import { TileCrowdActor2D, TileCrowdMove2D, TileCrowdSteering2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component TileCrowdProbe inherits Window {
+    in property <int> columns: 3;
+    out property <int> count <- Model.count(root.moves);
+    out property <vector2d> velocity <- root.selected.velocity;
+    out property <bool> diverted <- root.selected.diverted;
+    out property <point2d> axis-sweep <- Tiles2D.move-box(root.tiles, 3, 40px, 40px,
+        Point2D.new(20px, 20px), Vector2D.new(8px, 8px), Vector2D.new(80px, 80px), [1]);
+
+    private property <[int]> tiles: [-1, -1, -1, -1, 1, -1, -1, -1, -1];
+    private property <[TileCrowdMove2D]> moves;
+    private property <TileCrowdMove2D> missing;
+    private property <TileCrowdMove2D> selected <- Model.at(root.moves, 0, root.missing);
+
+    steering := TileCrowdSteering2D { tiles <- root.tiles; map-columns <- root.columns; tile-width: 40px; tile-height: 40px; }
+
+    callback solve(tangent: bool) => {
+        root.moves = steering.plan([
+            TileCrowdActor2D { id: "cart", radius: 8px, position: Point2D.new(20px, tangent ? 32px : 20px),
+                preferred: Vector2D.new(80px, tangent ? 0px : 80px) },
+        ], 1);
+    }
+}

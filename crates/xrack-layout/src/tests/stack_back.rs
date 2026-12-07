@@ -52,6 +52,10 @@ fn sibling_stacks_require_focus_instead_of_choosing_by_declaration_order() {
     let frame = frame(&scene);
     let mut input = Interaction::default();
     assert!(input.stack_back_in_window(&scene, &frame).is_none());
+    assert_eq!(
+        input.window_stack_back(&scene, &frame),
+        WindowStackBack::Ambiguous
+    );
     let target = input
         .accessibility_target(&scene, &frame, &[1, 1, 0])
         .unwrap();

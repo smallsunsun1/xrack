@@ -85,7 +85,95 @@ impl TouchSelectionHandle {
     }
 }
 
+/// A dragged endpoint bound to the live editor and text it was picked from.
+#[doc(hidden)]
+pub struct TouchSelectionDrag {
+    pub target: Target,
+    pub origin: Point,
+    pub finger_offset: Point,
+    pub value: String,
+}
+
+impl TouchSelectionDrag {
+    pub fn begin(
+        text: &TextSystem,
+        input: &mut Interaction,
+        scene: &Node,
+        layout: &LayoutNode,
+        point: Point,
+    ) -> Option<Self> {
+        let target = input.touch_selection_target()?.clone();
+        let handle = text.touch_selection_handle_at(scene, layout, input, point)?;
+        let value = input.editor_value(target.node_in(scene)?).into_owned();
+        let editor = input.editor.as_mut()?;
+        let selection = editor.selection(&value);
+        let anchor = if handle.position.trailing {
+            selection.start
+        } else {
+            selection.end
+        };
+        editor.set_selection(&value, anchor, handle.position);
+        Some(Self {
+            target,
+            value,
+            origin: handle.caret,
+            finger_offset: Point {
+                x: point.x - handle.caret.x,
+                y: point.y - handle.caret.y,
+            },
+        })
+    }
+
+    pub fn is_current(&self, input: &Interaction, scene: &Node) -> bool {
+        input.touch_selection_target() == Some(&self.target)
+            && input.editor_active(&self.target.path)
+            && input
+                .editor
+                .as_ref()
+                .is_some_and(|editor| !editor.is_composing())
+            && self
+                .target
+                .node_in(scene)
+                .is_some_and(|node| input.editor_value(node) == self.value)
+    }
+
+    pub fn update(
+        &self,
+        text: &TextSystem,
+        input: &mut Interaction,
+        scene: &Node,
+        layout: &LayoutNode,
+        point: Point,
+    ) -> bool {
+        let caret = Point {
+            x: point.x - self.finger_offset.x,
+            y: point.y - self.finger_offset.y,
+        };
+        if let Some(hit) =
+            PointerCaret::new(input, scene, layout, &self.target, self.origin, caret, true)
+        {
+            hit.during_touch_drag().place(text, input, scene, layout)
+        } else {
+            input.finish_touch_selection_scroll();
+            false
+        }
+    }
+}
+
 impl TextSystem {
+    fn touch_selection_handle_at(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        input: &Interaction,
+        point: Point,
+    ) -> Option<TouchSelectionHandle> {
+        self.touch_selection_handles(scene, layout, input)
+            .into_iter()
+            .filter(|handle| handle.distance(point) <= 17.0)
+            .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
+    }
+
     /// Use the same row-constrained font size for the cell value and its editor.
     #[doc(hidden)]
     pub fn entry_font_size(&self, node: &Node, bounds: Rect) -> f32 {

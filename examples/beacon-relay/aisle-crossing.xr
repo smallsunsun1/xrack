@@ -1,0 +1,126 @@
+import { TileCrowdActor2D, TileCrowdMove2D, TileCrowdSteering2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component AisleCrossing inherits Window {
+    title: "XRack · Aisle Crossing";
+    width: 600px; height: 390px; background: #111e2c;
+
+    in property <bool> realtime: true;
+    out property <bool> head-on: false;
+    out property <bool> moving: false;
+    out property <bool> arrived <- root.red-arrived && root.blue-arrived;
+    out property <point2d> red: Point2D.new(76px, 120px);
+    out property <point2d> blue: Point2D.new(280px, 180px);
+    out property <float> closest: 220;
+    out property <int> adjustments: 0;
+    out property <string> message: "Dispatch both carts through the aisle.";
+
+    private property <point2d> red-goal: Point2D.new(484px, 120px);
+    private property <point2d> blue-start <- root.head-on ? root.red-goal : Point2D.new(280px, 180px);
+    private property <point2d> blue-goal <- root.head-on ? Point2D.new(76px, 120px) : Point2D.new(280px, 67px);
+    private property <bool> red-arrived <- root.distance(root.red, root.red-goal) < 0.8;
+    private property <bool> blue-arrived <- root.distance(root.blue, root.blue-goal) < 0.8;
+    private property <TileCrowdMove2D> missing;
+    private property <[int]> tiles: [
+        1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1, 1,
+        1, -1,  1,  1, -1, -1, -1, -1, -1, -1,  1,  1, -1, 1,
+        1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1,
+        1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1,
+        1, -1,  1,  1, -1, -1, -1, -1, -1, -1,  1,  1, -1, 1,
+        1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1, 1,
+    ];
+
+    steering := TileCrowdSteering2D {
+        tiles <- root.tiles; map-columns: 14; tile-width: 40px; tile-height: 40px;
+        lookahead: 0.43; margin: 2px;
+    }
+
+    pure function distance(a: point2d, b: point2d) -> float { Math.hypot((a.x - b.x) / 1px, (a.y - b.y) / 1px) }
+
+    pure function toward(start: point2d, goal: point2d, delta: float, speed: float) -> vector2d {
+        let remaining = root.distance(start, goal);
+        let limit = Math.min(speed, remaining / delta);
+        remaining >= 0.8 ? Vector2D.new((goal.x - start.x) * limit / remaining, (goal.y - start.y) * limit / remaining)
+            : Vector2D.new(0px, 0px)
+    }
+
+    callback reset() => {
+        root.moving = false;
+        root.red = Point2D.new(76px, 120px);
+        root.blue = root.blue-start;
+        root.closest = root.distance(root.red, root.blue);
+        root.adjustments = 0;
+        root.message = "Dispatch both carts through the aisle.";
+    }
+
+    callback switch-routes() => { if !root.moving { root.head-on = !root.head-on; root.reset(); } }
+    callback dispatch() => { root.reset(); root.moving = true; root.message = "Carts en route"; }
+
+    callback advance(delta: float) => {
+        if root.moving && delta > 0 && Math.is-finite(delta) {
+            let moves = steering.plan([
+                TileCrowdActor2D { id: "red", position: root.red, radius: 11px, preferred: root.toward(root.red, root.red-goal, delta, 148) },
+                TileCrowdActor2D { id: "blue", position: root.blue, radius: 11px,
+                    preferred: root.toward(root.blue, root.blue-goal, delta, root.head-on ? 148 : 44) },
+            ], delta);
+            let red: TileCrowdMove2D = Model.at(moves, 0, root.missing);
+            let blue: TileCrowdMove2D = Model.at(moves, 1, root.missing);
+            root.red = Point2D.new(root.red.x + red.velocity.x * delta, root.red.y + red.velocity.y * delta);
+            root.blue = Point2D.new(root.blue.x + blue.velocity.x * delta, root.blue.y + blue.velocity.y * delta);
+            root.closest = Math.min(root.closest, root.distance(root.red, root.blue));
+            if red.diverted || blue.diverted { root.adjustments += 1; root.message = "Adjusting course"; }
+            if root.arrived { root.moving = false; root.message = "Both carts arrived"; }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.moving; steps-per-second: 60;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 9px; width: 350px; height: 37px; text: "Aisle Crossing"; font-size: 28px; color: #eef7ff; }
+    Text {
+        x: 365px; y: 18px; width: 215px; height: 25px; horizontal-alignment: right;
+        text <- Strings.format("Closest spacing   {} px", I18n.format-number(root.closest, 1)); color: #accce4;
+    }
+    board := Rectangle {
+        x: 20px; y: 55px; width: 560px; height: 240px; clip: true; border-radius: 12px; background: #1d384d;
+        for tile[index] in root.tiles : Rectangle {
+            x <- 40px * (index % 14); y <- 40px * (index / 14); width: 40px; height: 40px;
+            visible <- tile == 1; background: #304f68; border-width: 1px; border-color: #385872;
+        }
+        Rectangle {
+            x: 59px; y: 119px; width: 440px; height: 2px; background: #b98b66;
+        }
+        Rectangle { x: 279px; y: 60px; width: 2px; height: 120px; background: #548c90; visible <- !root.head-on; }
+        Rectangle {
+            x <- root.red-goal.x - 14px; y <- root.red-goal.y - 14px; width: 28px; height: 28px;
+            border-radius: 9px; border-width: 1px; border-color: #f5b980; background <- root.red-arrived ? #cc9160 : #594c49;
+        }
+        Rectangle {
+            x <- root.blue-goal.x - 14px; y <- root.blue-goal.y - 14px; width: 28px; height: 28px;
+            border-radius: 9px; border-width: 1px; border-color: #83e5dd; background <- root.blue-arrived ? #56c6ba : #3a5b68;
+        }
+        red-cart := Rectangle {
+            x <- root.red.x - 11px; y <- root.red.y - 11px; width: 22px; height: 22px;
+            border-radius: 11px; background: #ffc987; border-width: 2px; border-color: #fff0ca;
+        }
+        blue-cart := Rectangle {
+            x <- root.blue.x - 11px; y <- root.blue.y - 11px; width: 22px; height: 22px;
+            border-radius: 11px; background: #86e2dc; border-width: 2px; border-color: #bcf3ed;
+        }
+    }
+
+    mode-button := Button {
+        x: 20px; y: 309px; width: 158px; height: 36px;
+        text <- root.head-on ? "Head-on routes" : "Crossing routes";
+        enabled <- !root.moving; clicked => { root.switch-routes(); }
+    }
+    dispatch-button := Button {
+        x: 192px; y: 309px; width: 128px; height: 36px; text: "Dispatch";
+        enabled <- !root.moving; clicked => { root.dispatch(); }
+    }
+    status := Text {
+        x: 20px; y: 352px; width: 560px; height: 27px; text <- root.message;
+        color <- root.arrived ? #9decd5 : #bdd7e9;
+    }
+}

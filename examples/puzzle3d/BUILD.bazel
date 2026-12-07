@@ -1,5 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(
@@ -3380,7 +3380,7 @@ xr_ui_library(
     name = "animation_player_ui",
     src = "animation_player.xr",
     assets = ["models/animated-panel.glb"],
-    sources = ["//crates/xrack:ui/animation3d.xr"],
+    sources = ["//crates/xrack:ui/animation3d.xr", "//crates/xrack:ui/animation_timeline.xr"],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -3391,6 +3391,41 @@ rust_binary(
     deps = [
         ":animation_player_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "animation_cues_ui",
+    src = "animation_cues.xr",
+    assets = ["models/animated-panel.glb"],
+    sources = ["//crates/xrack:ui/animation3d.xr", "//crates/xrack:ui/animation_timeline.xr"],
+)
+
+rust_binary(
+    name = "play_animation_cues",
+    srcs = ["play_animation_cues.rs"],
+    edition = "2024",
+    deps = [
+        ":animation_cues_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "animation_cues_test",
+    srcs = ["animation_cues_test.rs"],
+    compile_data = ["animation_cues.xr"],
+    data = [
+        "models/animated-panel.glb",
+        "//crates/xrack:ui/animation3d.xr",
+        "//crates/xrack:ui/animation_timeline.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":animation_cues_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 

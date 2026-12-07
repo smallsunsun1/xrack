@@ -1,0 +1,57 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component PhysicsEvents2DProbe inherits Window {
+    out property <int> ticks: 0;
+    out property <int> circle-enters: 0;
+    out property <int> circle-exits: 0;
+    out property <int> box-enters: 0;
+    out property <int> box-exits: 0;
+    out property <int> ignored-enters: 0;
+    out property <int> contact-enters: 0;
+    out property <int> contact-exits: 0;
+    out property <bool> circle-overlap <- world.sensor-overlaps(root.circle-sensor, root.mover);
+    out property <int> touching <- Model.count(world.touching(root.mover));
+    out property <point2d> mover-position <- root.mover-pose.position;
+    private property <BodyPose2D> mover-pose <- world.pose(root.mover);
+    private property <int> mover: 0;
+    private property <int> wall: 0;
+    private property <int> circle-sensor: 0;
+    private property <int> box-sensor: 0;
+    private property <int> ignored-sensor: 0;
+
+    world := PhysicsWorld2D {
+        gravity: Vector2D.new(0px, 0px);
+        stepped => {
+            root.ticks += 1;
+            root.step-observed();
+            let circle-changes = world.sensor-changes(root.circle-sensor);
+            let box-changes = world.sensor-changes(root.box-sensor);
+            let ignored-changes = world.sensor-changes(root.ignored-sensor);
+            let contact-changes = world.contact-changes(root.mover);
+            root.circle-enters += Model.count(circle-changes.entered);
+            root.circle-exits += Model.count(circle-changes.exited);
+            root.box-enters += Model.count(box-changes.entered);
+            root.box-exits += Model.count(box-changes.exited);
+            root.ignored-enters += Model.count(ignored-changes.entered);
+            root.contact-enters += Model.count(contact-changes.entered);
+            root.contact-exits += Model.count(contact-changes.exited);
+        }
+    }
+
+    callback setup() -> bool => {
+        root.mover = world.add-circle(Point2D.new(0px, 0px), 6px, 1, 0, 0);
+        root.wall = world.add-box(Point2D.new(115px, 0px), Vector2D.new(10px, 36px), 0, 0, 0);
+        root.circle-sensor = world.add-circle-sensor(Point2D.new(32px, 0px), 12px);
+        root.box-sensor = world.add-box-sensor(Point2D.new(66px, 0px), Vector2D.new(16px, 20px), 45);
+        root.ignored-sensor = world.add-circle-sensor(Point2D.new(32px, 0px), 12px);
+        world.set-collision-filter(root.mover, 1, 0)
+            && world.set-collision-filter(root.ignored-sensor, 2, 2)
+            && world.watch-contacts(root.mover, true)
+            && world.impulse(root.mover, Vector2D.new(120px, 0px))
+    }
+
+    callback step-observed();
+    callback advance() -> bool => { world.step() }
+    callback remove-mover() -> bool => { world.remove(root.mover) }
+    callback remove-wall() -> bool => { world.remove(root.wall) }
+}

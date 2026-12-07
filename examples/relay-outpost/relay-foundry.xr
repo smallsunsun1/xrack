@@ -1,0 +1,162 @@
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+struct BenchLight { unlit: bool }
+
+export component RelayFoundry inherits Window {
+    title: "XRack · Relay Foundry";
+    width: 710px; height: 469px; background: #101b27;
+
+    out property <int> slots <- pack.slots-used;
+    out property <int> sheets <- pack.quantity("sheet");
+    out property <int> cells <- pack.quantity("cell");
+    out property <int> scrap <- pack.quantity("scrap");
+    out property <int> relays <- pack.quantity("relay");
+    out property <int> sheet-stock: 2;
+    out property <bool> cell-ready: true;
+    out property <bool> scrap-ready: true;
+    out property <bool> powered: false;
+    out property <string> status-text: "Build a relay from two plates and one cell.";
+
+    private property <BenchLight> unlit: BenchLight { unlit: true };
+
+    pack := GameInventory {
+        capacity: 2;
+        catalog: [InventoryItem { id: "sheet", stack-limit: 2 }, InventoryItem { id: "cell", stack-limit: 1 },
+            InventoryItem { id: "scrap", stack-limit: 1 }, InventoryItem { id: "relay", stack-limit: 1 }];
+    }
+
+    pure function explain(result: InventoryResult, success: string) -> string {
+        match result {
+            Applied => success, Invalid => "Invalid part request",
+            MissingItems => "Parts missing", NoSpace => "Pack full",
+        }
+    }
+
+    callback pickup(id: string) => {
+        let available = id == "sheet" && root.sheet-stock > 0 || id == "cell" && root.cell-ready
+            || id == "scrap" && root.scrap-ready;
+        if available && !root.powered {
+            let result = pack.add(id, 1);
+            root.status-text = root.explain(result, id == "sheet" ? "Plate packed" : id == "cell" ? "Cell packed" : "Scrap packed");
+            if result == InventoryResult::Applied {
+                if id == "sheet" { root.sheet-stock -= 1; }
+                if id == "cell" { root.cell-ready = false; }
+                if id == "scrap" { root.scrap-ready = false; }
+            }
+        }
+    }
+
+    callback discard() => {
+        if !root.powered && pack.take("scrap", 1) == InventoryResult::Applied {
+            root.scrap-ready = true;
+            root.status-text = "Scrap returned to the bench";
+        }
+    }
+
+    callback assemble() => {
+        if !root.powered {
+            let result = pack.exchange([InventoryStack { id: "sheet", count: 2 }, InventoryStack { id: "cell", count: 1 }],
+                [InventoryStack { id: "relay", count: 1 }]);
+            root.status-text = root.explain(result, "Relay assembled");
+        }
+    }
+
+    callback install() => {
+        if !root.powered {
+            let result = pack.take("relay", 1);
+            root.powered = result == InventoryResult::Applied;
+            root.status-text = root.explain(result, "Foundry online");
+        }
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 410px; height: 38px;
+        text: "Relay Foundry"; font-size: 28px; color: #ecf7ff;
+    }
+    Text {
+        x: 467px; y: 18px; width: 223px; height: 29px;
+        text <- Strings.format("Pack slots   {} / 2", root.slots);
+        color <- root.slots >= 2 ? #ffd198 : #a9d9eb; horizontal-alignment: right;
+    }
+
+    view := SceneView3D {
+        x: 20px; y: 60px; width: 670px; height: 253px;
+        scene-background: #1a293a; scene-tone-map: none; camera: "eye"; ambient-intensity: 0.83;
+        eye := Camera3D {
+            position: Point3D.new(1, 3.8, 8.3); look-at-point: Point3D.new(0, 0.55, 0); orthographic-height: 3.65;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.78, -0.62));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.21, 0);
+            scale: Vector3D.new(7.2, 0.4, 2.3); color: #38556c;
+        }
+        sheet := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-2.45, 0.29, 0);
+            scale <- Vector3D.new(1.12, root.sheet-stock == 2 ? 0.55 : 0.27, 0.96);
+            color: #72bbe3; visible <- root.sheet-stock > 0;
+        }
+        cell := Model3D {
+            mesh: "primitive:cylinder"; position: Point3D.new(-0.99, 0.46, 0);
+            scale: Vector3D.new(0.66, 0.93, 0.66); color: #edac60; visible <- root.cell-ready;
+        }
+        scrap := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0.62, 0.35, 0);
+            scale: Vector3D.new(0.96, 0.68, 0.68); color: #8494a4; visible <- root.scrap-ready;
+        }
+        console := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2.36, 0.53, 0);
+            scale: Vector3D.new(0.98, 1.07, 0.89); color <- root.powered ? #76ddb4 : #526b89;
+        }
+        beacon := Model3D {
+            mesh: "primitive:sphere"; position: Point3D.new(2.36, 1.25, 0);
+            scale: Vector3D.new(0.34, 0.34, 0.34);
+            color <- root.powered ? #a5ffd6 : root.relays > 0 ? #f5d990 : #687d97;
+            material <- root.unlit;
+        }
+    }
+    bench-picking := TouchArea {
+        x: 20px; y: 60px; width: 670px; height: 253px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside {
+                let hit = view.hit(Point2D.new(event.x, event.y));
+                if hit.valid {
+                    if hit.object-id == "console" || hit.object-id == "beacon" { root.install(); }
+                    else { root.pickup(hit.object-id); }
+                }
+            }
+        }
+    }
+
+    Text {
+        x: 20px; y: 323px; width: 670px; height: 25px; color: #c3dcec;
+        text <- Strings.format("Plates {}     Cell {}     Scrap {}     Relay {}", root.sheets, root.cells, root.scrap, root.relays);
+    }
+    plate-button := Button {
+        x: 20px; y: 357px; width: 105px; height: 38px;
+        text: "Take plate"; enabled <- root.sheet-stock > 0 && !root.powered; clicked => { root.pickup("sheet"); }
+    }
+    cell-button := Button {
+        x: 135px; y: 357px; width: 105px; height: 38px;
+        text: "Take cell"; enabled <- root.cell-ready && !root.powered; clicked => { root.pickup("cell"); }
+    }
+    scrap-button := Button {
+        x: 250px; y: 357px; width: 120px; height: 38px;
+        text <- root.scrap > 0 ? "Return scrap" : "Take scrap"; enabled <- !root.powered;
+        clicked => { if root.scrap > 0 { root.discard(); } else { root.pickup("scrap"); } }
+    }
+    build-button := Button {
+        x: 380px; y: 357px; width: 133px; height: 38px;
+        text: "Build relay"; enabled <- !root.powered; clicked => { root.assemble(); }
+    }
+    install-button := Button {
+        x: 523px; y: 357px; width: 167px; height: 38px;
+        text: "Install relay"; enabled <- !root.powered; clicked => { root.install(); }
+    }
+    status := Text {
+        x: 20px; y: 405px; width: 670px; height: 36px;
+        text <- root.status-text; color <- root.powered ? #91ebc4 : #bed4e4;
+    }
+}

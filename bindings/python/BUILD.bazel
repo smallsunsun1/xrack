@@ -93,6 +93,12 @@ copy_file(
 )
 
 copy_file(
+    name = "animation_timeline_module",
+    src = "//crates/xrack:ui/animation_timeline.xr",
+    out = "xrack/ui/animation_timeline.xr",
+)
+
+copy_file(
     name = "drag3d_module",
     src = "//crates/xrack:ui/drag3d.xr",
     out = "xrack/ui/drag3d.xr",
@@ -105,15 +111,57 @@ copy_file(
 )
 
 copy_file(
+    name = "checkpoints_module",
+    src = "//crates/xrack:ui/checkpoints.xr",
+    out = "xrack/ui/checkpoints.xr",
+)
+
+copy_file(
+    name = "dialogue_module",
+    src = "//crates/xrack:ui/dialogue.xr",
+    out = "xrack/ui/dialogue.xr",
+)
+
+copy_file(
+    name = "crowd_motion_module",
+    src = "//crates/xrack:ui/crowd_motion.xr",
+    out = "xrack/ui/crowd_motion.xr",
+)
+
+copy_file(
+    name = "campaign_module",
+    src = "//crates/xrack:ui/campaign.xr",
+    out = "xrack/ui/campaign.xr",
+)
+
+copy_file(
     name = "game3d_module",
     src = "//crates/xrack:ui/game3d.xr",
     out = "xrack/ui/game3d.xr",
 )
 
 copy_file(
+    name = "inventory_module",
+    src = "//crates/xrack:ui/inventory.xr",
+    out = "xrack/ui/inventory.xr",
+)
+
+copy_file(
+    name = "game_save_module",
+    src = "//crates/xrack:ui/game_save.xr",
+    out = "xrack/ui/game_save.xr",
+)
+
+copy_file(
     name = "minimap3d_module",
     src = "//crates/xrack:ui/minimap3d.xr",
     out = "xrack/ui/minimap3d.xr",
+)
+
+copy_file(
+    name = "objectives_module",
+    src = "//crates/xrack:ui/objectives.xr",
+    out = "xrack/ui/objectives.xr",
 )
 
 copy_file(
@@ -129,6 +177,12 @@ copy_file(
 )
 
 copy_file(
+    name = "replay_module",
+    src = "//crates/xrack:ui/replay.xr",
+    out = "xrack/ui/replay.xr",
+)
+
+copy_file(
     name = "transform_gizmo3d_module",
     src = "//crates/xrack:ui/transform_gizmo3d.xr",
     out = "xrack/ui/transform_gizmo3d.xr",
@@ -138,16 +192,25 @@ filegroup(
     name = "ui_modules",
     srcs = [
         ":animation3d_module",
+        ":animation_timeline_module",
         ":camera3d_module",
+        ":campaign_module",
         ":canvas_module",
         ":charts_module",
         ":charts3d_module",
+        ":checkpoints_module",
+        ":crowd_motion_module",
+        ":dialogue_module",
         ":drag3d_module",
         ":game2d_module",
         ":game3d_module",
+        ":game_save_module",
+        ":inventory_module",
         ":measure3d_module",
         ":minimap3d_module",
+        ":objectives_module",
         ":pdf_module",
+        ":replay_module",
         ":transform_gizmo3d_module",
     ],
 )

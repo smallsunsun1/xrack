@@ -1639,7 +1639,8 @@ LogicalResult ElementOp::verify() {
               ((name == "volume" || name == "reference-distance" ||
                 name == "distance-cutoff" || name == "manual-attenuation" ||
                 name == "directivity" || name == "directivity-order" ||
-                name == "occlusion-attenuation") && isa<FloatType>(type)) ||
+                name == "occlusion-attenuation" || name == "low-pass-cutoff") &&
+               isa<FloatType>(type)) ||
               ((name == "muted" || name == "spatial") && isa<BoolType>(type)) ||
               (name == "loops" && isa<IntType>(type)) ||
               ((name == "position" || name == "listener-position") && isa<Point3DType>(type)) ||
@@ -4860,6 +4861,15 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::AnimatedImage &&
         (handler.getName() != "finished" || !args->empty()))
       return handler.emitOpError("AnimatedImage requires finished() without parameters");
+    if (handler.getName() == "gamepad-changed") {
+      if (!isWindow(kind) || !isa<ComponentOp>(element->getParentOp()))
+        return handler.emitOpError("gamepad-changed requires the component's root Window");
+      if (args->size() != 7 || !results.empty() || !argIs(0, "int") ||
+          !argIs(1, "bool") || !argIs(2, "vector3d") ||
+          !argIs(3, "vector3d") || !argIs(4, "int") ||
+          !argIs(5, "float") || !argIs(6, "float"))
+        return handler.emitOpError("invalid gamepad-changed signature");
+    }
     if (kind == ItemKind::Rectangle && handler.getName() == "canvas-frame-result" &&
         (args->size() != 6 || !argIs(0, "int") || !argIs(1, "texturedata2d") ||
          !argIs(2, "string") || !argIs(3, "length") || !argIs(4, "string") || !argIs(5, "image")))
@@ -5278,7 +5288,7 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "set-mass-properties", "set-inertia-matrix",
                      "add-character", "set-character-movement", "set-character-gravity",
                      "set-character-mid-air-control", "set-character-options",
-                     "jump-character", "teleport-character", "set-character-hit-reports"}, true)
+                     "jump-character", "request-character-jump", "teleport-character", "set-character-hit-reports"}, true)
              .Default(false);
 }
 
@@ -5448,6 +5458,8 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, vector, point};
   } else if (operation == "set-continuous-load") {
     expected = {world, integer, vector, vector};
+  } else if (operation == "request-character-jump") {
+    expected = {world, integer, number, number, number};
   } else if (operation == "set-gravity-scale" || operation == "jump-character" ||
              operation == "set-mass" || operation == "set-density" || operation == "set-soft-ccd") {
     expected = {world, integer, number};
@@ -5462,7 +5474,7 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "clear-forces" || operation == "is-sleeping" || operation == "is-kinematic" ||
              operation == "character-grounded" || operation == "character-hit-wall" ||
              operation == "character-hit-ceiling" || operation == "character-collisions" ||
-             operation == "character-support") {
+             operation == "character-support" || operation == "character-jump-count") {
     expected = {world, integer};
     if (operation == "position" || operation == "interpolated-position" ||
         operation == "center-of-mass" || operation == "local-center-of-mass")
@@ -5471,7 +5483,8 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "angular-velocity" || operation == "principal-inertia" ||
              operation == "interpolated-rotation" || operation == "character-gravity")
       result = vector;
-    else if (operation == "character-collisions" || operation == "character-support")
+    else if (operation == "character-collisions" || operation == "character-support" ||
+             operation == "character-jump-count")
       result = integer;
   } else {
     return emitOpError("unknown physics function");
@@ -5890,16 +5903,28 @@ LogicalResult GeometryFunctionOp::verify() {
               LengthType::get(getContext()), LengthType::get(getContext()),
               Point2DType::get(getContext()), Vector2DType::get(getContext()),
               Vector2DType::get(getContext()), IntListType::get(getContext())};
+    if (getInputs().size() >= 9)
+      inputs.push_back(IntListType::get(getContext()));
+    if (getInputs().size() >= 10)
+      inputs.push_back(IntType::get(getContext()));
     output = operation == "tile-move-box" ? Type(Point2DType::get(getContext()))
                                          : Type(IntType::get(getContext()));
-  } else if (operation == "find-navigation-path-3d") {
-    if (getInputs().size() != 4 ||
+  } else if (operation == "find-navigation-path-3d" ||
+             operation == "nearest-reachable-waypoint-3d") {
+    bool nearest = operation == "nearest-reachable-waypoint-3d";
+    if (getInputs().size() != (nearest ? 5u : 4u) ||
         !isa<RecordListType>(getInputs()[0].getType()) ||
         !isa<RecordListType>(getInputs()[1].getType()))
-      return emitOpError("navigation requires point and link record lists and two node indices");
+      return emitOpError("navigation query requires point and link record lists");
     inputs = {getInputs()[0].getType(), getInputs()[1].getType(),
-              IntType::get(getContext()), IntType::get(getContext())};
-    output = IntListType::get(getContext());
+              IntType::get(getContext())};
+    if (nearest) {
+      inputs.append({Point3DType::get(getContext()), FloatType::get(getContext())});
+      output = IntType::get(getContext());
+    } else {
+      inputs.push_back(IntType::get(getContext()));
+      output = IntListType::get(getContext());
+    }
   } else if (operation == "texture-rgba8") {
     inputs = {IntType::get(getContext()), IntType::get(getContext()), IntListType::get(getContext())};
     output = TextureData2DType::get(getContext());
@@ -10434,7 +10459,8 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         return WalkResult::interrupt();
       }
     } else if (auto geometry = dyn_cast<GeometryFunctionOp>(op);
-               geometry && geometry.getValue() == "find-navigation-path-3d") {
+               geometry && (geometry.getValue() == "find-navigation-path-3d" ||
+                            geometry.getValue() == "nearest-reachable-waypoint-3d")) {
       auto points = cast<RecordListType>(op->getOperand(0).getType()).getName();
       auto links = cast<RecordListType>(op->getOperand(1).getType()).getName();
       if (recordFieldType(records, enums, points, "position") != "point3d" ||

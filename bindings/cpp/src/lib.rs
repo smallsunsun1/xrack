@@ -10,7 +10,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
-use xrack_interpreter::{Instance, load_checked_mlir_file};
+use xrack_interpreter::{Instance, RecordRowEdit, load_checked_mlir_file};
 use xrack_platform_winit::DesktopWindow;
 use xrack_runtime::{Color, Length, RecordList, RecordValue, Value};
 
@@ -149,15 +149,58 @@ pub unsafe extern "C" fn xrack_open(
     name: Bytes,
     interface: Bytes,
 ) -> *mut Handle<Instance> {
+    ffi(ptr::null_mut(), || unsafe {
+        open_component(text(path)?, text(name)?, text(interface)?, None)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_open_with_state(
+    path: Bytes,
+    name: Bytes,
+    interface: Bytes,
+    saved: Bytes,
+) -> *mut Handle<Instance> {
     ffi(ptr::null_mut(), || {
-        let (path, name, interface) = unsafe { (text(path)?, text(name)?, text(interface)?) };
-        let program = load_checked_mlir_file(path, interface).map_err(|e| e.to_string())?;
-        if !program.exported_components().any(|export| export == name) {
-            return Err(format!("unknown exported XRack component {name}"));
-        }
-        Ok(Handle::new(
-            program.create(name).map_err(|e| e.to_string())?,
-        ))
+        let (path, name, interface, saved) = unsafe {
+            (
+                text(path)?,
+                text(name)?,
+                text(interface)?,
+                array(saved.data, saved.size)?,
+            )
+        };
+        open_component(path, name, interface, Some(saved))
+    })
+}
+
+fn open_component(
+    path: &str,
+    name: &str,
+    interface: &str,
+    saved: Option<&[u8]>,
+) -> Result<*mut Handle<Instance>> {
+    let program = load_checked_mlir_file(path, interface).map_err(|error| error.to_string())?;
+    if !program.exported_components().any(|export| export == name) {
+        return Err(format!("unknown exported XRack component {name}"));
+    }
+    xrack_mobile_state::open(&program, name, saved).map(Handle::new)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_component_save_state(
+    component: *const Handle<Instance>,
+    properties: *const Bytes,
+    count: usize,
+) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        let component = unsafe { handle(component)? };
+        let properties: Vec<_> = unsafe { array(properties, count)? }
+            .iter()
+            .map(|property| unsafe { text(*property) })
+            .collect::<Result<_>>()?;
+        let state = xrack_mobile_state::save(component, &properties)?;
+        Ok(Handle::new(Value::String(state)))
     })
 }
 
@@ -255,6 +298,16 @@ pub unsafe extern "C" fn xrack_invoke(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_check_events(component: *const Handle<Instance>) -> i32 {
+    ffi(-1, || {
+        let component = unsafe { handle(component)? };
+        component
+            .take_error()
+            .map_or(Ok(0), |error| Err(error.to_string()))
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_on(
     component: *const Handle<Instance>,
     name: Bytes,
@@ -330,6 +383,36 @@ macro_rules! scalar {
             })
         }
     };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_scalar_kind(value: *const Handle<Value>) -> i32 {
+    ffi(-1, || Ok(scalar_kind(unsafe { handle(value)? })))
+}
+
+fn scalar_kind(value: &Value) -> i32 {
+    match value {
+        Value::Bool(_) => 1,
+        Value::Int(_) => 2,
+        Value::Float(_) => 3,
+        Value::String(_) => 4,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
+    ffi(-1, || {
+        Ok(match unsafe { handle(value)? } {
+            Value::Record(_) => 5,
+            Value::StringList(_)
+            | Value::StringModel(_)
+            | Value::IntList(_)
+            | Value::IntModel(_)
+            | Value::RecordList(_) => 6,
+            value => scalar_kind(value),
+        })
+    })
 }
 scalar!(xrack_bool, xrack_read_bool, u8, Bool, |v| v != 0, u8::from);
 scalar!(xrack_int, xrack_read_int, i64, Int, |v| v, |v| v);
@@ -467,7 +550,9 @@ pub unsafe extern "C" fn xrack_list_length(value: *const Handle<Value>, out: *mu
     ffi(-1, || {
         let length = match unsafe { handle(value)? } {
             Value::IntList(items) => items.len(),
+            Value::IntModel(items) => items.len(),
             Value::StringList(items) => items.len(),
+            Value::StringModel(items) => items.len(),
             Value::RecordList(items) => items.model().len(),
             _ => return Err("expected XRack list".into()),
         };
@@ -483,7 +568,9 @@ pub unsafe extern "C" fn xrack_list_at(
     ffi(ptr::null_mut(), || {
         let item = match unsafe { handle(value)? } {
             Value::IntList(items) => items.get(index).copied().map(Value::Int),
+            Value::IntModel(items) => items.row(index).map(Value::Int),
             Value::StringList(items) => items.get(index).cloned().map(Value::String),
+            Value::StringModel(items) => items.row(index).map(Value::String),
             Value::RecordList(items) => i64::try_from(index)
                 .ok()
                 .and_then(|index| items.model().row_at(index))
@@ -492,5 +579,144 @@ pub unsafe extern "C" fn xrack_list_at(
         };
         item.map(Handle::new)
             .ok_or_else(|| "XRack list index out of bounds".into())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_collection_type(
+    value: *const Handle<Value>,
+    out: *mut Bytes,
+) -> i32 {
+    ffi(-1, || {
+        let name = match unsafe { handle(value)? } {
+            Value::Record(record) => record.name(),
+            Value::RecordList(records) => records.name(),
+            Value::IntList(_) | Value::IntModel(_) => "int",
+            Value::StringList(_) | Value::StringModel(_) => "string",
+            _ => return Err("expected an XRack record or list".into()),
+        };
+        unsafe {
+            write(
+                out,
+                Bytes {
+                    data: name.as_ptr(),
+                    size: name.len(),
+                },
+            )
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_field_count(
+    value: *const Handle<Value>,
+    out: *mut usize,
+) -> i32 {
+    ffi(-1, || {
+        let Value::Record(record) = (unsafe { handle(value)? }) else {
+            return Err("expected an XRack record".into());
+        };
+        unsafe { write(out, record.fields().len()) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_entry(
+    value: *const Handle<Value>,
+    index: usize,
+    name: *mut Bytes,
+    out: *mut *mut Handle<Value>,
+) -> i32 {
+    ffi(-1, || {
+        if out.is_null() {
+            return Err("missing XRack record entry output".into());
+        }
+        let Value::Record(record) = (unsafe { handle(value)? }) else {
+            return Err("expected an XRack record".into());
+        };
+        let (field, value) = record
+            .fields()
+            .nth(index)
+            .ok_or("XRack record index out of bounds")?;
+        unsafe {
+            write(
+                name,
+                Bytes {
+                    data: field.as_ptr(),
+                    size: field.len(),
+                },
+            )?;
+            write(out, Handle::new(value.clone()))
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_model_length(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    out: *mut usize,
+) -> i32 {
+    ffi(-1, || {
+        let instance = unsafe { handle(component)? }.clone();
+        let list = instance
+            .record_model(unsafe { text(name)? })
+            .map_err(|error| error.to_string())?;
+        unsafe { write(out, list.model().len()) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_model_row(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    index: usize,
+) -> *mut Handle<Value> {
+    ffi(ptr::null_mut(), || {
+        let instance = unsafe { handle(component)? }.clone();
+        let list = instance
+            .record_model(unsafe { text(name)? })
+            .map_err(|error| error.to_string())?;
+        let row = list
+            .model()
+            .row(index)
+            .ok_or("XRack model index out of bounds")?;
+        Ok(Handle::new(Value::Record(row)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_model_edit(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    action: u32,
+    index: usize,
+    destination: usize,
+    row: *const Handle<Value>,
+) -> i32 {
+    ffi(-1, || {
+        let edit = match action {
+            0 | 1 => {
+                let Value::Record(row) = (unsafe { handle(row)? }) else {
+                    return Err("expected an XRack model row".into());
+                };
+                if action == 0 {
+                    RecordRowEdit::Insert(index, row.clone())
+                } else {
+                    RecordRowEdit::Replace(index, row.clone())
+                }
+            }
+            2 => RecordRowEdit::Remove(index),
+            3 => RecordRowEdit::Move {
+                from: index,
+                to: destination,
+            },
+            _ => return Err("unknown XRack model edit".into()),
+        };
+        let instance = unsafe { handle(component)? }.clone();
+        instance
+            .edit_record_rows(unsafe { text(name)? }, edit)
+            .map_err(|error| error.to_string())?;
+        Ok(0)
     })
 }

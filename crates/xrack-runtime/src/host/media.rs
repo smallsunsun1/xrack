@@ -148,6 +148,8 @@ pub trait MediaSession {
     fn configure(&mut self, _options: &MediaOptions) {}
     /// Update a sound's routing without altering the current playback cursor.
     fn set_sound_spatial(&mut self, _stereo_gains: Option<[f32; 2]>) {}
+    /// Set a sound's low-pass cutoff in hertz. Zero bypasses the filter.
+    fn set_sound_low_pass(&mut self, _cutoff_hz: f64) {}
     fn sample(&mut self, now: Instant) -> MediaState;
     fn active(&self) -> bool;
 
@@ -339,6 +341,7 @@ impl MediaSlot {
             path,
             sound_effect: false,
             spatial: None,
+            cutoff_hz: 0.0,
             autoplay: node.boolean("autoplay", false),
             options: MediaOptions {
                 playback_rate: if rate.is_finite() {
@@ -373,6 +376,7 @@ impl MediaSlot {
             path: local_source(file, source),
             sound_effect: true,
             spatial: None,
+            cutoff_hz: 0.0,
             autoplay: false,
             volume: effective_volume(volume, muted),
             options: MediaOptions::default(),
@@ -403,6 +407,7 @@ pub struct MediaRegistration {
     path: Option<PathBuf>,
     sound_effect: bool,
     spatial: Option<[f32; 2]>,
+    cutoff_hz: f64,
     autoplay: bool,
     volume: f64,
     options: MediaOptions,
@@ -416,6 +421,15 @@ impl MediaRegistration {
 
     pub fn with_sound_spatial(mut self, stereo_gains: Option<[f32; 2]>) -> Self {
         self.spatial = stereo_gains;
+        self
+    }
+
+    pub fn with_sound_low_pass(mut self, cutoff_hz: f64) -> Self {
+        self.cutoff_hz = if cutoff_hz.is_finite() && cutoff_hz > 0.0 {
+            cutoff_hz
+        } else {
+            0.0
+        };
         self
     }
 
@@ -441,6 +455,7 @@ impl PartialEq for MediaRegistration {
             && self.path == other.path
             && self.sound_effect == other.sound_effect
             && self.spatial == other.spatial
+            && self.cutoff_hz == other.cutoff_hz
             && self.autoplay == other.autoplay
             && self.volume == other.volume
             && self.options == other.options
@@ -499,6 +514,9 @@ impl MediaQueue {
                                     if registration.spatial.is_some() {
                                         session.set_sound_spatial(registration.spatial);
                                     }
+                                    if registration.cutoff_hz > 0.0 {
+                                        session.set_sound_low_pass(registration.cutoff_hz);
+                                    }
                                     Some(session)
                                 }
                                 Err(error) => {
@@ -528,6 +546,11 @@ impl MediaQueue {
                 && let Some(session) = &mut entry.session
             {
                 session.set_sound_spatial(registration.spatial);
+            }
+            if entry.registration.cutoff_hz != registration.cutoff_hz
+                && let Some(session) = &mut entry.session
+            {
+                session.set_sound_low_pass(registration.cutoff_hz);
             }
             entry.registration = registration.clone();
             self.entries.insert(key, entry);

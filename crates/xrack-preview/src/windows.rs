@@ -108,6 +108,10 @@ impl Windows {
         }
     }
 
+    pub(crate) fn release_restored_gamepads(&mut self, previous: &Self) {
+        self.root.release_restored_gamepads(&previous.root);
+    }
+
     pub(crate) fn render(
         &mut self,
         renderer: &mut Renderer,

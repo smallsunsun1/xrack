@@ -1,0 +1,104 @@
+export struct PlanarCrowdActor {
+    id: string, position: point3d, preferred: vector3d, radius: float, segment-height: float,
+}
+export struct PlanarCrowdMove { id: string, velocity: vector3d, diverted: bool }
+
+export component PlanarCrowdPlanner inherits Rectangle {
+    in property <float> margin: 0.06;
+    in property <float> lookahead: 0.45;
+
+    private property <[PlanarCrowdMove]> moves;
+    private property <PlanarCrowdMove> holding;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <[int]> angles: [0, 30, -30, 60, -60, 90, -90];
+    private property <bool> valid: false;
+    private property <bool> clear: false;
+    private property <bool> found: false;
+    private property <vector3d> chosen;
+
+    visible: false;
+
+    callback clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool;
+
+    pure function valid-actor(actor: PlanarCrowdActor) -> bool {
+        let position = actor.position;
+        let speed = actor.preferred;
+        actor.id != "" && Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
+            && Math.is-finite(Math.hypot(speed.x, speed.z)) && actor.radius > 0 && actor.segment-height >= 0
+            && Math.is-finite(actor.segment-height + 2 * actor.radius)
+    }
+
+    pure function turn(velocity: vector3d, angle: float) -> vector3d {
+        let theta = Math.to-radians(angle);
+        let cosine = Math.cos(theta);
+        let sine = Math.sin(theta);
+        Vector3D.new(velocity.x * cosine - velocity.z * sine, 0,
+            velocity.x * sine + velocity.z * cosine)
+    }
+
+    pure function separated(actor: PlanarCrowdActor, velocity: vector3d, peer: PlanarCrowdActor,
+        peer-velocity: vector3d, seconds: float) -> bool {
+        let first = actor.position;
+        let second = peer.position;
+        let x = first.x - second.x;
+        let z = first.z - second.z;
+        let vx = velocity.x - peer-velocity.x;
+        let vz = velocity.z - peer-velocity.z;
+        let relative-speed = Math.hypot(vx, vz);
+        let closest-time = relative-speed > 0
+            ? Math.clamp(-(x * (vx / relative-speed) + z * (vz / relative-speed)) / relative-speed, 0, seconds) : 0;
+        let radii = actor.radius + peer.radius;
+        let vertical = radii + (actor.segment-height + peer.segment-height) / 2;
+        let limit = Math.min(Math.hypot(x, z), radii + root.margin);
+        Math.abs(first.y - second.y) >= vertical
+            || Math.is-finite(relative-speed) && Math.hypot(x + vx * closest-time, z + vz * closest-time) >= limit * 0.999999999999
+    }
+
+    callback test-course(actors: [PlanarCrowdActor], actor: PlanarCrowdActor, index: int,
+        candidate: vector3d, seconds: float, predict: bool) => {
+        root.clear = true;
+        for peer[row] in actors {
+            if root.clear && row != index {
+                let prior = Model.at(root.moves, row, root.holding);
+                // A later actor can still choose to stop. Earlier reservations are already fixed.
+                let expected = row < index ? prior.velocity : peer.preferred;
+                root.clear = root.separated(actor, candidate, peer, prior.velocity, seconds)
+                    && (!predict || root.separated(actor, candidate, peer, expected, root.lookahead));
+            }
+        }
+        if root.clear && root.clears-world(actor, candidate, seconds) {
+            root.chosen = candidate;
+            root.found = true;
+        }
+    }
+
+    callback plan(actors: [PlanarCrowdActor], seconds: float) -> [PlanarCrowdMove] => {
+        root.moves = [];
+        root.valid = seconds > 0 && Math.is-finite(seconds) && Model.count(actors) <= 64
+            && root.margin >= 0 && Math.is-finite(root.margin) && root.lookahead >= 0 && Math.is-finite(root.lookahead);
+        if root.valid {
+            for actor[index] in actors {
+                if !root.valid-actor(actor) || Model.index-of(actors, "id", actor.id) != index { root.valid = false; }
+            }
+        }
+        if root.valid {
+            for actor[index] in actors {
+                let preferred = Vector3D.new(actor.preferred.x, 0, actor.preferred.z);
+                root.chosen = root.zero;
+                root.found = preferred == root.zero;
+                for pass in 2 {
+                    let predict = pass == 0;
+                    if !root.found && (!predict || root.lookahead > seconds) {
+                        for turn in root.angles {
+                            if !root.found { root.test-course(actors, actor, index, root.turn(preferred, turn), seconds, predict); }
+                        }
+                    }
+                }
+                Model.append(root.moves, PlanarCrowdMove { id: actor.id, velocity: root.chosen, diverted: root.chosen != preferred });
+            }
+        }
+        let result = root.moves;
+        root.moves = [];
+        result
+    }
+}

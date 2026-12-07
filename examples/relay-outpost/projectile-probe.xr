@@ -1,0 +1,58 @@
+import { Projectile3D, ProjectileState3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component ProjectileProbe inherits Window {
+    in property <float> projectile-radius: 0.2;
+    in property <float> lifetime: 1;
+    in property <vector3d> gravity: Vector3D.new(0, 0, 0);
+    in property <bool> detect-sensors: false;
+    in property <int> mask: 4294967295;
+    in property <int> ignored: 0;
+    in property <bool> relaunch-on-impact: false;
+    out property <point3d> center <- orb.position;
+    out property <vector3d> velocity <- orb.velocity;
+    out property <float> age <- orb.age;
+    out property <physicshit3d> hit <- orb.hit;
+    out property <int> impact-count: 0;
+    out property <int> expired-count: 0;
+    out property <bool> committed: false;
+    out property <bool> flying <- orb.state == ProjectileState3D::Flying;
+    out property <bool> expired <- orb.state == ProjectileState3D::Expired;
+    out property <int> wall: 0;
+    out property <int> sensor: 0;
+    out property <bool> relaunched: false;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+
+    orb := Projectile3D {
+        world <- root.world;
+        radius <- root.projectile-radius;
+        gravity <- root.gravity;
+        lifetime <- root.lifetime;
+        include-sensors <- root.detect-sensors;
+        group-mask <- root.mask;
+        ignore-body <- root.ignored;
+        impacted(contact) => {
+            root.impact-count += 1;
+            root.committed = orb.state == ProjectileState3D::Impacted && orb.hit.body == contact.body;
+            if root.relaunch-on-impact {
+                root.relaunched = orb.launch(Point3D.new(-1, 2, 0), Vector3D.new(-2, 0, 0));
+            }
+        }
+        expired(at) => {
+            root.expired-count += 1;
+            root.committed = orb.state == ProjectileState3D::Expired && orb.position.x == at.x;
+        }
+    }
+
+    callback setup() => {
+        root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(2, 0, 0), Vector3D.new(0.2, 1, 1),
+            Vector3D.new(0, 0, 0));
+        Physics3D.set-collision-filter(root.world, root.sensor, 2, 0);
+        root.wall = Physics3D.add-box(root.world, Point3D.new(4, 0, 0.22), Vector3D.new(0.04, 1, 0.2), 0, 0.4, 0);
+        Physics3D.set-collision-filter(root.world, root.wall, 1, 0);
+    }
+
+    callback start(at: point3d, velocity: vector3d) -> bool => { orb.launch(at, velocity) }
+    callback tick(delta: float) => { orb.step(delta); }
+    callback clear() => { orb.reset(); }
+}

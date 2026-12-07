@@ -1483,6 +1483,20 @@ pub fn camera_2d_methods(enabled: bool) -> &'static [BuiltinSignature] {
 
 pub const GAME_ACTION_FIELDS: &[(&str, Type)] = &[("action", Type::String), ("key", Type::String)];
 
+pub const GAMEPAD_CHANGED: &str = "gamepad-changed";
+pub const GAMEPAD_PARAMETER_NAMES: &[&str] = &[
+    "device", "connected", "left-stick", "right-stick", "buttons", "left-trigger", "right-trigger",
+];
+pub const GAMEPAD_PARAMETER_TYPES: &[Type] = &[
+    Type::Int,
+    Type::Bool,
+    Type::Vector3D,
+    Type::Vector3D,
+    Type::Int,
+    Type::Float,
+    Type::Float,
+];
+
 pub fn game_action_methods(kind: &str) -> &'static [BuiltinSignature] {
     if kind != "FocusScope" {
         return &[];
@@ -2030,6 +2044,7 @@ operations!(GeometryFunction {
     TileCellIndex => "tile-cell-index",
     TileFindPath => "tile-find-path",
     FindNavigationPath3D => "find-navigation-path-3d",
+    NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
     TileMoveBox => "tile-move-box",
     TileContactCell => "tile-contact-cell",
     TexturePixel => "texture-pixel",
@@ -2155,6 +2170,7 @@ impl GeometryFunction {
             | Self::TileCell
             | Self::TileContactCell
             | Self::TileCellIndex
+            | Self::NearestReachableWaypoint3D
             | Self::CanvasFrameHandle
             | Self::CanvasFrameTimestamp
             | Self::CanvasFrameCutoff => Type::Int,
@@ -2458,12 +2474,14 @@ operations!(PhysicsFunction {
     SetCharacterMidAirControl => "set-character-mid-air-control",
     SetCharacterOptions => "set-character-options",
     JumpCharacter => "jump-character",
+    RequestCharacterJump => "request-character-jump",
     TeleportCharacter => "teleport-character",
     CharacterGrounded => "character-grounded",
     CharacterHitWall => "character-hit-wall",
     CharacterHitCeiling => "character-hit-ceiling",
     CharacterCollisions => "character-collisions",
     CharacterSupport => "character-support",
+    CharacterJumpCount => "character-jump-count",
     SetCharacterHitReports => "set-character-hit-reports",
     CharacterHits => "character-hits",
     RayCast => "ray-cast",
@@ -2496,6 +2514,7 @@ impl PhysicsFunction {
             | Self::AddCharacter
             | Self::CharacterCollisions
             | Self::CharacterSupport
+            | Self::CharacterJumpCount
             | Self::TriggerCount
             | Self::Advance
             | Self::AdvanceRealtime
@@ -2589,6 +2608,7 @@ impl PhysicsFunction {
             | Self::SetCharacterMidAirControl
             | Self::SetCharacterOptions
             | Self::JumpCharacter
+            | Self::RequestCharacterJump
             | Self::TeleportCharacter
             | Self::CharacterGrounded
             | Self::CharacterHitWall
@@ -2639,6 +2659,7 @@ impl PhysicsFunction {
                 | Self::SetCharacterMidAirControl
                 | Self::SetCharacterOptions
                 | Self::JumpCharacter
+                | Self::RequestCharacterJump
                 | Self::TeleportCharacter
                 | Self::ApplyForce
                 | Self::ApplyForceAt
@@ -5516,6 +5537,7 @@ const fn geometry(
         GeometryFunction::TileCellIndex => ("Tiles2D", "cell-index", "int"),
         GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
+        GeometryFunction::NearestReachableWaypoint3D => ("Navigation3D", "nearest-reachable", "int"),
         GeometryFunction::TileMoveBox => ("Tiles2D", "move-box", "point2d"),
         GeometryFunction::TileContactCell => ("Tiles2D", "contact-cell", "int"),
         GeometryFunction::TexturePixel => ("TextureData2D", "pixel", "color"),
@@ -5760,6 +5782,7 @@ const fn physics(
         | PhysicsFunction::AddCharacter
         | PhysicsFunction::CharacterCollisions
         | PhysicsFunction::CharacterSupport
+        | PhysicsFunction::CharacterJumpCount
         | PhysicsFunction::TriggerCount
         | PhysicsFunction::Advance
         | PhysicsFunction::AdvanceRealtime
@@ -6745,6 +6768,17 @@ pub const FUNCTIONS: &[Function] = &[
         "Start a jump along world Y when the character is grounded.",
     ),
     physics(
+        PhysicsFunction::RequestCharacterJump,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("speed: float", &Type::Float),
+            Parameter::with_type("buffer-seconds: float", &Type::Float),
+            Parameter::with_type("coyote-seconds: float", &Type::Float),
+        ],
+        "Jump immediately from support or shortly after leaving it. An airborne request may wait for the next landing within its simulated time buffer.",
+    ),
+    physics(
         PhysicsFunction::TeleportCharacter,
         &[PHYSICS_WORLD, PHYSICS_BODY, PHYSICS_CENTER],
         "Move the character directly to a center and clear falling speed and contact state.",
@@ -6773,6 +6807,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::CharacterSupport,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Read the body handle supporting the character, or zero when unsupported.",
+    ),
+    physics(
+        PhysicsFunction::CharacterJumpCount,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Count actual jump launches since creation or teleportation, including jumps released from the buffer.",
     ),
     physics(
         PhysicsFunction::SetCharacterHitReports,
@@ -7479,8 +7518,10 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("half-size: vector2d", &Type::Vector2D),
             Parameter::with_type("motion: vector2d", &Type::Vector2D),
             Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("one-way?: [int]", &Type::IntList),
+            Parameter::optional("ignored-platform-row?: int", &Type::Int),
         ],
-        "Sweeps an axis-aligned box in local tile coordinates, first along X and then Y, and returns the new center. Solid tiles stop the box at their nearest edge. Start in a clear position with positive half-sizes.",
+        "Sweeps an axis-aligned box in local tile coordinates, first along X and then Y, and returns the new center. Optional one-way tiles stop only a descent from above. Ignore one platform row by its zero-based index, or use −1 to keep all rows active. Blocking tiles stay solid on every face.",
     ),
     geometry(
         GeometryFunction::FindNavigationPath3D,
@@ -7493,6 +7534,17 @@ pub const FUNCTIONS: &[Function] = &[
         "Finds a minimum-cost path through authored 3D links. Points require position: point3d. Links require from-node and to-node indices, and may set enabled, two-way and a nonnegative penalty. Returns both endpoints or an empty list.",
     ),
     geometry(
+        GeometryFunction::NearestReachableWaypoint3D,
+        &[
+            Parameter::new("points: [record]"),
+            Parameter::new("links: [record]"),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("target: point3d", &Type::Point3D),
+            Parameter::with_type("max-distance: float", &Type::Float),
+        ],
+        "Finds the closest waypoint to a world-space target that is reachable from start. Limits the projection to max-distance and returns −1 when no waypoint qualifies. Ties use the lowest waypoint index.",
+    ),
+    geometry(
         GeometryFunction::TileContactCell,
         &[
             Parameter::with_type("tiles: [int]", &Type::IntList),
@@ -7503,8 +7555,10 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("half-size: vector2d", &Type::Vector2D),
             Parameter::with_type("face: vector2d", &Type::Vector2D),
             Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("one-way?: [int]", &Type::IntList),
+            Parameter::optional("ignored-platform-row?: int", &Type::Int),
         ],
-        "Returns the first solid cell touching the selected face of the box, or −1. Use a nonzero cardinal face vector such as Vector2D.new(0px, 1px) for floor support, including while stationary.",
+        "Returns a cell touching the selected cardinal face, or −1. A downward face can also detect optional one-way top surfaces, even while stationary. Solid contact takes priority and the optional ignored row only affects one-way surfaces.",
     ),
     geometry(
         GeometryFunction::TextureRgba8,

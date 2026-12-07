@@ -1,0 +1,181 @@
+use gate_dispatch_ui::GateDispatch;
+use tile_navigation_probe_ui::TileNavigationProbe;
+use xrack_interpreter::{Instance, Program};
+use xrack_runtime::{Length, Point2D, Value};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn interpreter(
+    source: &str,
+    filename: &str,
+    component: &str,
+) -> Result<Instance, Box<dyn std::error::Error>> {
+    let preview = xrack_compiler::prepare_preview(source, filename, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, filename, None)?;
+    Ok(program.create(component)?)
+}
+
+fn parity<const N: usize>(instance: &Instance, expected: [(&str, Value); N]) -> TestResult {
+    for (name, value) in expected {
+        assert_eq!(instance.get(name)?, value, "{name}");
+    }
+    assert_eq!(instance.take_error(), None);
+    Ok(())
+}
+
+fn gate_instances() -> Result<(GateDispatch, Instance), Box<dyn std::error::Error>> {
+    let mut aot = GateDispatch::new();
+    let instance = interpreter(
+        include_str!("gate-dispatch.xr"),
+        "examples/beacon-relay/gate-dispatch.xr",
+        "GateDispatch",
+    )?;
+    aot.invoke_dispatch();
+    instance.invoke("dispatch", &[])?;
+    Ok((aot, instance))
+}
+
+fn gate_step(aot: &mut GateDispatch, instance: &Instance) -> TestResult {
+    let dt = 1.0 / 60.0;
+    let before = aot.get_courier_position();
+    aot.invoke_advance(dt);
+    instance.invoke("advance", &[dt.into()])?;
+    let moved = aot.get_courier_position();
+    assert!((moved.x.0 - before.x.0).hypot(moved.y.0 - before.y.0) <= 112.0 * dt + 1e-6);
+    parity(
+        instance,
+        [
+            ("courier-position", moved.into()),
+            ("courier-cell", aot.get_courier_cell().into()),
+            ("gate-occupied", aot.get_gate_occupied().into()),
+            ("gate-closed", aot.get_gate_closed().into()),
+            ("gate-pending", aot.get_gate_pending().into()),
+            ("replanning", aot.get_replanning().into()),
+            ("used-bypass", aot.get_used_bypass().into()),
+            ("delivered", aot.get_delivered().into()),
+        ],
+    )
+}
+
+#[test]
+fn a_gate_closed_mid_leg_replans_and_the_courier_takes_the_bypass() -> TestResult {
+    let (mut aot, instance) = gate_instances()?;
+    for _ in 0..150 {
+        gate_step(&mut aot, &instance)?;
+        if aot.get_approaching_gate() && aot.get_courier_position().x.0 > 189.0 {
+            break;
+        }
+    }
+    let before = aot.get_courier_position();
+    assert!(aot.get_approaching_gate() && !aot.get_gate_occupied());
+    assert!((189.0..199.0).contains(&before.x.0));
+    aot.invoke_toggle_gate();
+    instance.invoke("toggle-gate", &[])?;
+    assert!(aot.get_gate_closed() && aot.get_replanning());
+    assert_eq!(aot.get_courier_position(), before);
+    gate_step(&mut aot, &instance)?;
+    assert!(aot.get_courier_position().x.0 < before.x.0);
+    for _ in 0..420 {
+        gate_step(&mut aot, &instance)?;
+        assert_ne!(aot.get_courier_cell(), 29);
+        if aot.get_delivered() {
+            break;
+        }
+    }
+    assert!(aot.get_delivered() && aot.get_used_bypass());
+    Ok(())
+}
+
+#[test]
+fn a_close_request_waits_for_the_courier_to_clear_the_gate() -> TestResult {
+    let (mut aot, instance) = gate_instances()?;
+    for _ in 0..150 {
+        gate_step(&mut aot, &instance)?;
+        if aot.get_gate_occupied() {
+            break;
+        }
+    }
+    assert!(aot.get_gate_occupied());
+    aot.invoke_toggle_gate();
+    instance.invoke("toggle-gate", &[])?;
+    assert!(aot.get_gate_pending() && !aot.get_gate_closed());
+    let mut saw_gate_cell = false;
+    for _ in 0..300 {
+        gate_step(&mut aot, &instance)?;
+        assert!(!(aot.get_gate_closed() && aot.get_gate_occupied()));
+        saw_gate_cell |= aot.get_courier_cell() == 29;
+        if aot.get_delivered() {
+            break;
+        }
+    }
+    assert!(saw_gate_cell && aot.get_gate_closed() && aot.get_delivered());
+    assert!(!aot.get_gate_pending() && !aot.get_used_bypass());
+    Ok(())
+}
+
+fn probe_step(aot: &mut TileNavigationProbe, instance: &Instance, seconds: f64) -> TestResult {
+    aot.invoke_advance(seconds);
+    instance.invoke("advance", &[seconds.into()])?;
+    parity(
+        instance,
+        [
+            ("position", aot.get_position().into()),
+            ("anchor", aot.get_anchor().into()),
+            ("cell", aot.get_cell().into()),
+            ("next-cell", aot.get_next_cell().into()),
+            ("reachable", aot.get_reachable().into()),
+            ("replanning", aot.get_replanning().into()),
+            ("overlaps-side", aot.get_overlaps_side().into()),
+            ("arrivals", aot.get_arrivals().into()),
+            ("last-arrival", aot.get_last_arrival().into()),
+        ],
+    )
+}
+
+#[test]
+fn diagonal_replanning_can_recenter_in_the_already_entered_cell() -> TestResult {
+    let mut aot = TileNavigationProbe::new();
+    let instance = interpreter(
+        include_str!("tile-navigation-probe.xr"),
+        "examples/beacon-relay/tile-navigation-probe.xr",
+        "TileNavigationProbe",
+    )?;
+    assert!(!aot.invoke_place(9));
+    assert_eq!(
+        instance.invoke("place", &[9_i64.into()])?,
+        Some(Value::Bool(false))
+    );
+    assert!(aot.invoke_place(0));
+    assert_eq!(
+        instance.invoke("place", &[0_i64.into()])?,
+        Some(Value::Bool(true))
+    );
+    aot.set_destination(4);
+    instance.set("destination", Value::Int(4))?;
+
+    for cell in [1_i64, 3] {
+        aot.invoke_set_tile(cell, 1);
+        instance.invoke("set-tile", &[cell.into(), 1_i64.into()])?;
+    }
+    let start = aot.get_position();
+    probe_step(&mut aot, &instance, 0.1)?;
+    assert!(!aot.get_reachable());
+    assert_eq!(aot.get_position(), start);
+    for cell in [1_i64, 3] {
+        aot.invoke_set_tile(cell, 0);
+        instance.invoke("set-tile", &[cell.into(), 0_i64.into()])?;
+    }
+    probe_step(&mut aot, &instance, 0.35)?;
+    assert_eq!((aot.get_anchor(), aot.get_cell()), (0, 4));
+    assert!(!aot.get_overlaps_side());
+    aot.invoke_set_tile(1, 1);
+    instance.invoke("set-tile", &[1_i64.into(), 1_i64.into()])?;
+    assert!(aot.get_replanning());
+    assert_eq!(aot.get_next_cell(), 4);
+    probe_step(&mut aot, &instance, 0.2)?;
+    assert_eq!(aot.get_position(), Point2D::new(Length(60.0), Length(45.0)));
+    assert_eq!((aot.get_anchor(), aot.get_arrivals()), (4, 1));
+    probe_step(&mut aot, &instance, 0.2)?;
+    assert_eq!((aot.get_arrivals(), aot.get_last_arrival()), (1, 4));
+    Ok(())
+}

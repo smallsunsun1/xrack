@@ -207,6 +207,15 @@ impl NativeTextMenu {
                 })
         })
     }
+
+    pub fn commands(&self) -> impl Iterator<Item = (usize, TextCommand)> + '_ {
+        self.entries().filter_map(|(index, _)| {
+            TEXT_ENTRIES
+                .get(index)
+                .and_then(|entry| *entry)
+                .map(|(command, _, _)| (index, command))
+        })
+    }
 }
 
 #[derive(Clone, Debug)]

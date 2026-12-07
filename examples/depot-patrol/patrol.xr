@@ -1,4 +1,5 @@
 import { CapsulePathProbe3D, NavigationAgent3D, NavigationLink3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { GameInput, GameInputFrame, GameReplay, GameReplayMode } from "../../crates/xrack/ui/replay.xr";
 
 struct DepotFinish { unlit: bool }
 struct WorkerShell { shape: string, radius: float, height: float }
@@ -17,14 +18,22 @@ export component DepotPatrol inherits Window {
     out property <int> deliveries: 0;
     out property <[int]> route <- navigator.route;
     out property <point3d> position <- root.worker > 0 ? Physics3D.position(root.world, root.worker) : root.point(0);
+    out property <GameReplayMode> replay-mode <- replay.mode;
+    out property <int> replay-ticks <- replay.total-ticks;
+    out property <int> replay-cursor <- replay.cursor;
 
-    private property <float> step-time: 1.0 / 60.0;
+    private property <int> clock-rate: 60;
+    private property <float> step-time <- 1.0 / root.clock-rate;
     private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), root.step-time);
     private property <vector3d> zero: Vector3D.new(0, 0, 0);
     private property <int> worker: 0;
     private property <int> gate: 0;
     private property <int> crate-body: 0;
     private property <bool> pending: false;
+    private property <bool> live-controls <- replay.mode == GameReplayMode::Live || replay.mode == GameReplayMode::Recording;
+    private property <bool> dispatch-queued: false;
+    private property <bool> gate-queued: false;
+    private property <bool> crate-queued: false;
     private property <vector3d> gate-size: Vector3D.new(0.28, 1.48, 1.24);
     private property <vector3d> crate-size: Vector3D.new(0.7, 0.94, 0.7);
     private property <point3d> gate-target <- Point3D.new(0, root.gate-open ? 2.48 : 0.74, 0.65);
@@ -59,13 +68,21 @@ export component DepotPatrol inherits Window {
 
     callback reset();
     reset() => {
+        replay.stop();
+        root.reset-world();
+    }
+
+    callback reset-world() => {
         navigator.destination = -1;
         navigator.place(0);
         root.gate-open = true;
         root.crate-in-lane = false;
         root.pending = false;
+        root.dispatch-queued = false;
+        root.gate-queued = false;
+        root.crate-queued = false;
         root.deliveries = 0;
-        Physics3D.clear(root.world);
+        root.world = Physics3D.new(Vector3D.new(0, -9.81, 0), root.step-time);
         Physics3D.add-box(root.world, Point3D.new(0, -0.18, 0), Vector3D.new(10, 0.36, 5.6), 0, 0.5, 0);
         root.gate = Physics3D.add-kinematic-box(root.world, root.gate-target, root.gate-size, root.zero, 0.5, 0);
         Physics3D.set-collision-filter(root.world, root.gate, 1, 0);
@@ -75,7 +92,7 @@ export component DepotPatrol inherits Window {
 
     callback dispatch();
     dispatch() => {
-        if root.worker == 0 { root.reset(); }
+        if root.worker == 0 { root.reset-world(); }
         Physics3D.set-character-movement(root.world, root.worker, root.zero);
         Physics3D.teleport-character(root.world, root.worker, root.point(0));
         navigator.place(0);
@@ -84,14 +101,14 @@ export component DepotPatrol inherits Window {
 
     callback set-gate(bool);
     set-gate(open) => {
-        if root.worker == 0 { root.reset(); }
+        if root.worker == 0 { root.reset-world(); }
         root.gate-open = open;
         if Physics3D.set-kinematic-target(root.world, root.gate, root.gate-target, root.zero) { root.pending = true; }
     }
 
     callback set-crate(bool);
     set-crate(in-lane) => {
-        if root.worker == 0 { root.reset(); }
+        if root.worker == 0 { root.reset-world(); }
         root.crate-in-lane = in-lane;
         if Physics3D.set-kinematic-target(root.world, root.crate-body, root.crate-target, root.zero) { root.pending = true; }
     }
@@ -106,6 +123,55 @@ export component DepotPatrol inherits Window {
                 navigator.observe-ground(root.position);
             }
         }
+    }
+
+    replay := GameReplay { steps-per-second <- root.clock-rate; }
+
+    callback queue-dispatch() => { if root.live-controls { root.dispatch-queued = true; } }
+    callback queue-gate() => { if root.live-controls { root.gate-queued = !root.gate-queued; } }
+    callback queue-crate() => { if root.live-controls { root.crate-queued = !root.crate-queued; } }
+
+    callback apply-input(input: GameInputFrame) => {
+        if GameInput.has(input.pressed, 1) { root.dispatch(); }
+        if GameInput.has(input.pressed, 2) { root.set-gate(!root.gate-open); }
+        if GameInput.has(input.pressed, 4) { root.set-crate(!root.crate-in-lane); }
+        root.advance();
+        if root.arrived && replay.mode == GameReplayMode::Recording { replay.stop(); }
+    }
+
+    callback sample-step() => {
+        let pressed = (root.dispatch-queued ? 1 : 0) + (root.gate-queued ? 2 : 0) + (root.crate-queued ? 4 : 0);
+        root.dispatch-queued = false;
+        root.gate-queued = false;
+        root.crate-queued = false;
+        let sample = replay.advance(GameInputFrame { movement: root.zero, look: root.zero, held: 0, pressed: pressed, released: 0 });
+        if sample.available { root.apply-input(sample.input); }
+    }
+
+    callback toggle-recording() => {
+        if replay.mode == GameReplayMode::Recording { replay.stop(); }
+        else {
+            replay.record();
+            root.reset-world();
+            simulation.restart();
+        }
+    }
+
+    callback start-replay() => {
+        if replay.play() {
+            root.reset-world();
+            simulation.restart();
+        }
+    }
+
+    callback toggle-pause() => {
+        if replay.mode == GameReplayMode::Paused { replay.resume(); }
+        else { replay.pause(); }
+    }
+
+    callback single-step() => {
+        let sample = replay.step();
+        if sample.available { root.apply-input(sample.input); }
     }
 
     clearance := CapsulePathProbe3D {
@@ -124,17 +190,44 @@ export component DepotPatrol inherits Window {
     }
 
     simulation := GameClock {
-        running <- root.running && (root.pending || navigator.next-node >= 0);
-        step(delta, elapsed, tick) => { root.advance(); }
+        steps-per-second <- root.clock-rate;
+        running <- root.running && (replay.mode == GameReplayMode::Playback || replay.mode == GameReplayMode::Recording
+            || root.live-controls && (root.pending || navigator.next-node >= 0 || root.dispatch-queued || root.gate-queued || root.crate-queued));
+        step(delta, elapsed, tick) => { root.sample-step(); }
     }
 
-    Text { x: 22px; y: 12px; width: 310px; height: 36px; text: "Depot Patrol"; font-size: 28px; color: #f4fbff; }
-    Text {
-        x: 345px; y: 19px; width: 393px; height: 24px; horizontal-alignment: right;
-        text: "Move the gate or the crate during a delivery."; color: #b0c0cf;
+    Text { x: 22px; y: 12px; width: 302px; height: 36px; text: "Depot Patrol"; font-size: 28px; color: #f4fbff; }
+    record-button := Button {
+        x: 334px; y: 10px; width: 97px; height: 36px;
+        text <- replay.mode == GameReplayMode::Recording ? "Stop" : "Record";
+        clicked => { root.toggle-recording(); }
+    }
+    replay-button := Button {
+        x: 438px; y: 10px; width: 95px; height: 36px; text: "Replay";
+        enabled <- replay.can-play && replay.mode != GameReplayMode::Recording;
+        clicked => { root.start-replay(); }
+    }
+    pause-button := Button {
+        x: 540px; y: 10px; width: 108px; height: 36px;
+        text <- replay.mode == GameReplayMode::Paused ? "Resume" : "Pause";
+        enabled <- replay.mode == GameReplayMode::Playback || replay.mode == GameReplayMode::Paused;
+        clicked => { root.toggle-pause(); }
+    }
+    step-button := Button {
+        x: 656px; y: 10px; width: 82px; height: 36px; text: "Step";
+        enabled <- replay.mode == GameReplayMode::Paused && replay.can-play;
+        clicked => { root.single-step(); }
+    }
+    replay-status := Text {
+        x: 468px; y: 52px; width: 270px; height: 22px; horizontal-alignment: right; color: #b0c0cf;
+        text <- replay.mode == GameReplayMode::Recording ? "Recording " + replay.total-ticks
+            : replay.mode == GameReplayMode::Playback ? "Replay " + replay.cursor + " / " + replay.total-ticks
+            : replay.mode == GameReplayMode::Paused ? "Paused " + replay.cursor + " / " + replay.total-ticks
+            : replay.mode == GameReplayMode::Finished ? "Replay complete"
+            : replay.total-ticks > 0 ? replay.total-ticks + " recorded steps" : "Record, dispatch, and move the gate.";
     }
     status := Text {
-        x: 22px; y: 52px; width: 716px; height: 22px; color: #b6eddc;
+        x: 22px; y: 52px; width: 438px; height: 22px; color: #b6eddc;
         text <- (root.arrived ? "Delivered" : navigator.destination < 0 ? "At dock"
             : root.returning ? "Returning to junction" : root.blocked ? "Stopped by collision"
             : root.direct-clear ? "Walking direct" : "Walking bypass")
@@ -182,14 +275,17 @@ export component DepotPatrol inherits Window {
         }
     }
 
-    dispatch-button := Button { x: 22px; y: 426px; width: 126px; height: 40px; text: "Dispatch"; clicked => { root.dispatch(); } }
+    dispatch-button := Button {
+        x: 22px; y: 426px; width: 126px; height: 40px; text: "Dispatch";
+        enabled <- root.live-controls; clicked => { root.queue-dispatch(); }
+    }
     gate-button := Button {
         x: 159px; y: 426px; width: 142px; height: 40px; text <- root.gate-open ? "Lower gate" : "Lift gate";
-        clicked => { root.set-gate(!root.gate-open); }
+        enabled <- root.live-controls; clicked => { root.queue-gate(); }
     }
     crate-button := Button {
         x: 312px; y: 426px; width: 149px; height: 40px; text <- root.crate-in-lane ? "Clear crate" : "Slide crate in";
-        clicked => { root.set-crate(!root.crate-in-lane); }
+        enabled <- root.live-controls; clicked => { root.queue-crate(); }
     }
     reset-button := Button { x: 656px; y: 426px; width: 82px; height: 40px; text: "Reset"; clicked => { root.reset(); } }
 }

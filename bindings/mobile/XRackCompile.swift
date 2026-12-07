@@ -18,11 +18,15 @@ struct XRackCompile: BuildToolPlugin {
         guard FileManager.default.fileExists(atPath: entry.path) else {
             throw BuildError(message: "XRackCompile expects UI/main.xr in the target directory")
         }
-        let entries = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey])
+        let modules = compiler.deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "share/xrack/ui", directoryHint: .isDirectory)
         var inputs: [URL] = []
-        while let file = entries?.nextObject() as? URL {
-            if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
-                inputs.append(file)
+        for directory in [source, modules] {
+            let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+            while let file = entries?.nextObject() as? URL {
+                if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+                    inputs.append(file)
+                }
             }
         }
         return [ ("mlir", "ui.mlir"), ("interface", "ui.json") ].map { format, name in

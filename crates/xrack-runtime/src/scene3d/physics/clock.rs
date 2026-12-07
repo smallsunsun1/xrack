@@ -45,6 +45,10 @@ impl PhysicsClock {
         self.changed = true;
     }
 
+    pub(super) const fn timestep(&self) -> f64 {
+        self.timestep
+    }
+
     pub(super) fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
     }

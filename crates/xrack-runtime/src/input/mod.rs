@@ -2,6 +2,7 @@ pub(crate) mod document;
 pub(crate) mod drag;
 pub(crate) mod focus;
 mod game_actions;
+pub(crate) mod gamepad;
 pub(crate) mod hover;
 pub(crate) mod input_mask;
 pub(crate) mod input_pattern;

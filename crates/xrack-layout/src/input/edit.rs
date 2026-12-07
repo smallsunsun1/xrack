@@ -408,6 +408,45 @@ impl TextEdit {
         self.update_preedit(value, cursor);
     }
 
+    /// Project a native marked range without updating the component's committed text.
+    #[doc(hidden)]
+    pub fn set_native_preedit(
+        &mut self,
+        committed: &str,
+        value: &str,
+        marked: Range<usize>,
+        selection: Range<usize>,
+    ) {
+        let prefix = &value[..marked.start];
+        let suffix = &value[marked.end..];
+        let text = &value[marked];
+        // IMEs can mark only part of an existing grapheme when reconverting text.
+        if let Some(replaced) = committed
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+        {
+            let end = prefix.len() + replaced.len();
+            let start = boundary(committed, prefix.len());
+            let finish = boundary_after(committed, end);
+            let before = &committed[start..prefix.len()];
+            let after = &committed[end..finish];
+            self.set_selection(
+                committed,
+                start,
+                TextPosition {
+                    offset: finish,
+                    trailing: false,
+                },
+            );
+            self.set_preedit(
+                [before, text, after].concat(),
+                Some((selection.start + before.len(), selection.end + before.len())),
+            );
+        } else {
+            self.set_preedit(text.to_owned(), Some((selection.start, selection.end)));
+        }
+    }
+
     fn update_preedit(&mut self, value: String, cursor: Option<(usize, usize)>) {
         self.password_echo = None;
         self.horizontal_drag_scroll = None;

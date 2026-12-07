@@ -1563,6 +1563,7 @@ rust_test(
         "//examples/puzzle3d:section_shadows.xr",
         "//examples/puzzle3d:particle_sections.xr",
         "//crates/xrack:ui/animation3d.xr",
+        "//crates/xrack:ui/animation_timeline.xr",
         "//crates/xrack:ui/minimap3d.xr",
         "//examples/puzzle3d:animation_player.xr",
         "//examples/puzzle3d:minimap.xr",

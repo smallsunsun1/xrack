@@ -15,6 +15,7 @@ use xrack_runtime::{
 };
 
 use xrack_syntax::ast::PropertyMode;
+use xrack_syntax::builtins::GAMEPAD_CHANGED;
 
 fn read_canvas_source(
     row: &RecordValue,
@@ -1034,6 +1035,11 @@ impl Instance {
     #[cfg(all(feature = "live-reload", unix))]
     pub(crate) fn cached_property(&self, member: &Member) -> Option<Value> {
         self.0.values.get(member)?.value.cached_value()
+    }
+
+    /// The name of this component's definition.
+    pub fn component_name(&self) -> &str {
+        &self.0.name
     }
 
     pub(super) fn program(&self) -> &Program {
@@ -5514,6 +5520,10 @@ impl Instance {
                 Some(Value::Int(value)) => value,
                 _ => 1,
             };
+            let cutoff = match self.binding_value(effect, "low-pass-cutoff")? {
+                Some(Value::Float(value)) => value,
+                _ => 0.0,
+            };
             let spatial = if self.binding_value(effect, "spatial")? == Some(Value::Bool(true)) {
                 let mut settings = xrack_runtime::SoundSpatial::default();
                 for (name, _) in xrack_syntax::builtins::SOUND_SPATIAL_FIELDS {
@@ -5530,7 +5540,8 @@ impl Instance {
                 self.media_slot(&effect.key)
                     .sound_effect(file, &source, volume, muted)
                     .with_sound_loops(loops)
-                    .with_sound_spatial(spatial),
+                    .with_sound_spatial(spatial)
+                    .with_sound_low_pass(cutoff),
             );
         }
         for timer in &element.timers {
@@ -7505,6 +7516,25 @@ impl Component for Instance {
         self.0.window.publish(status);
     }
 
+    fn accepts_gamepad(&self) -> bool {
+        self.definition().root.handlers.contains_key(GAMEPAD_CHANGED)
+    }
+
+    fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
+        if let Some(handler) = self.definition().root.handlers.get(GAMEPAD_CHANGED) {
+            let arguments = [
+                Value::Int(event.device),
+                Value::Bool(event.connected),
+                Value::Vector3D(event.left_stick),
+                Value::Vector3D(event.right_stick),
+                Value::Int(event.buttons),
+                Value::Float(event.left_trigger),
+                Value::Float(event.right_trigger),
+            ];
+            self.capture_result(self.execute(handler, &arguments, None));
+        }
+    }
+
     fn list_rows(&self, path: &[usize], range: std::ops::Range<usize>) -> Vec<Node> {
         self.render_shared().list_rows_at(path, range)
     }
@@ -9341,6 +9371,18 @@ fn physics_function(
             ],
         ) => world.jump_character(*body, *speed).into(),
         (
+            RequestCharacterJump,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Float(speed),
+                Value::Float(buffer_seconds),
+                Value::Float(coyote_seconds),
+            ],
+        ) => world
+            .request_character_jump(*body, *speed, *buffer_seconds, *coyote_seconds)
+            .into(),
+        (
             TeleportCharacter,
             [
                 Value::PhysicsWorld3D(world),
@@ -9362,6 +9404,9 @@ fn physics_function(
         }
         (CharacterSupport, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_support(*body).into()
+        }
+        (CharacterJumpCount, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_jump_count(*body).into()
         }
         (
             SetCharacterHitReports,
@@ -10003,23 +10048,24 @@ fn geometry_function(
             ))
         }
         (
-            FindNavigationPath3D,
+            kind @ (FindNavigationPath3D | NearestReachableWaypoint3D),
             [
                 Value::RecordList(points),
                 Value::RecordList(links),
                 Value::Int(start),
-                Value::Int(goal),
+                target @ ..,
             ],
-        ) => Value::IntModel(xrack_runtime::scene3d::find_navigation_path(
-            points
-                .model()
-                .snapshot()
-                .into_iter()
-                .map(|row| match row.field("position") {
-                    Some(Value::Point3D(point)) => Some(*point),
-                    _ => None,
-                }),
-            links.model().snapshot().into_iter().filter_map(|row| {
+        ) => {
+            let points =
+                points
+                    .model()
+                    .snapshot()
+                    .into_iter()
+                    .map(|row| match row.field("position") {
+                        Some(Value::Point3D(point)) => Some(*point),
+                        _ => None,
+                    });
+            let links = links.model().snapshot().into_iter().filter_map(|row| {
                 let (Some(Value::Int(from)), Some(Value::Int(to))) =
                     (row.field("from-node"), row.field("to-node"))
                 else {
@@ -10036,10 +10082,20 @@ fn geometry_function(
                     two_way: row.field("two-way") != Some(&Value::Bool(false)),
                     penalty,
                 })
-            }),
-            *start,
-            *goal,
-        )),
+            });
+            match (kind, target) {
+                (FindNavigationPath3D, [Value::Int(goal)]) => Value::IntModel(
+                    xrack_runtime::scene3d::find_navigation_path(points, links, *start, *goal),
+                ),
+                (
+                    NearestReachableWaypoint3D,
+                    [Value::Point3D(position), Value::Float(distance)],
+                ) => Value::Int(xrack_runtime::scene3d::nearest_reachable_navigation_point(
+                    points, links, *start, *position, *distance,
+                )),
+                _ => return Err(evaluation("invalid navigation query arguments")),
+            }
+        }
         (
             kind @ (TileMoveBox | TileContactCell),
             [
@@ -10051,19 +10107,34 @@ fn geometry_function(
                 Value::Vector2D(half),
                 Value::Vector2D(motion),
                 blocking,
+                options @ ..,
             ],
         ) => {
             let cells = tile_cells(cells)?;
-            let blocking = tile_cells(blocking)?;
+            let (one_way, ignored_platform_row) = match options {
+                [] => (xrack_runtime::TileCells::Slice(&[]), -1),
+                [tiles] => (tile_cells(tiles)?, -1),
+                [tiles, Value::Int(row)] => (tile_cells(tiles)?, *row),
+                _ => {
+                    return Err(evaluation(
+                        "expected optional one-way tiles and an ignored row index",
+                    ));
+                }
+            };
+            let surfaces = xrack_runtime::TileSurfaces {
+                blocking: tile_cells(blocking)?,
+                one_way,
+                ignored_platform_row,
+            };
             let tile_size = [*width, *height];
             if kind == TileContactCell {
-                xrack_runtime::tile_contact_cell(
-                    cells, *columns, tile_size, *center, *half, *motion, blocking,
+                xrack_runtime::tile_contact_cell_with_surfaces(
+                    cells, *columns, tile_size, *center, *half, *motion, surfaces,
                 )
                 .into()
             } else {
-                xrack_runtime::move_tile_box(
-                    cells, *columns, tile_size, *center, *half, *motion, blocking,
+                xrack_runtime::move_tile_box_with_surfaces(
+                    cells, *columns, tile_size, *center, *half, *motion, surfaces,
                 )
                 .into()
             }

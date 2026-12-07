@@ -24,22 +24,24 @@ fn patrol_draws_the_stopped_and_detouring_character_with_backend_parity()
     let mut interpreter_renderer = Renderer::with_device(device)?;
     native.set_running(false);
     interpreted.set("running", false.into())?;
-    native.invoke_dispatch();
-    interpreted.invoke("dispatch", &[])?;
-    native.invoke_set_crate(true);
-    interpreted.invoke("set-crate", &[true.into()])?;
+    native.invoke_toggle_recording();
+    interpreted.invoke("toggle-recording", &[])?;
+    native.invoke_queue_dispatch();
+    interpreted.invoke("queue-dispatch", &[])?;
+    native.invoke_queue_crate();
+    interpreted.invoke("queue-crate", &[])?;
 
     let mut previous = Vec::new();
     for bypass in [false, true] {
         if bypass {
-            native.invoke_set_gate(false);
-            interpreted.invoke("set-gate", &[false.into()])?;
-            native.invoke_set_crate(false);
-            interpreted.invoke("set-crate", &[false.into()])?;
+            native.invoke_queue_gate();
+            interpreted.invoke("queue-gate", &[])?;
+            native.invoke_queue_crate();
+            interpreted.invoke("queue-crate", &[])?;
         }
         for _ in 0..160 {
-            native.invoke_advance();
-            interpreted.invoke("advance", &[])?;
+            native.invoke_sample_step();
+            interpreted.invoke("sample-step", &[])?;
             if bypass && native.get_position().z < -1.15 || !bypass && native.get_blocked() {
                 break;
             }
@@ -59,21 +61,54 @@ fn patrol_draws_the_stopped_and_detouring_character_with_backend_parity()
             image != previous.as_slice(),
             "the rendered position should change with the route"
         );
-        let mut reader = png::Decoder::new(Cursor::new(image)).read_info()?;
-        let mut pixels = vec![0; 760 * 482 * 4];
-        let frame = reader.next_frame(&mut pixels)?;
-        assert_eq!(
-            (frame.width, frame.height, frame.color_type),
-            (760, 482, png::ColorType::Rgba)
-        );
         assert!(
-            pixels
+            viewport_pixels(image)?
                 .chunks_exact(4)
                 .any(|pixel| pixel == [109, 240, 213, 255]),
             "worker mesh missing at bypass={bypass}"
         );
         previous = image.to_vec();
     }
+    let recorded = viewport_pixels(&previous)?;
+    native.invoke_toggle_recording();
+    interpreted.invoke("toggle-recording", &[])?;
+    native.invoke_start_replay();
+    interpreted.invoke("start-replay", &[])?;
+    native.invoke_toggle_pause();
+    interpreted.invoke("toggle-pause", &[])?;
+    assert_eq!(native.get_replay_cursor(), 0);
+    let ticks = native.get_replay_ticks();
+    for cursor in 1..=ticks {
+        native.invoke_single_step();
+        interpreted.invoke("single-step", &[])?;
+        assert_eq!(native.get_replay_cursor(), cursor);
+    }
+    let image = aot_scene.render(&mut native_renderer)?;
+    assert!(
+        image == interpreter_scene.render(&mut interpreter_renderer)?,
+        "replay draw mismatch"
+    );
+    assert!(
+        recorded == viewport_pixels(image)?,
+        "single-stepped replay changed the recorded 3D viewport"
+    );
     assert_eq!(interpreted.take_error(), None);
     Ok(())
+}
+
+fn viewport_pixels(image: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut reader = png::Decoder::new(Cursor::new(image)).read_info()?;
+    let mut pixels = vec![0; 760 * 482 * 4];
+    let frame = reader.next_frame(&mut pixels)?;
+    assert_eq!(
+        (frame.width, frame.height, frame.color_type),
+        (760, 482, png::ColorType::Rgba)
+    );
+    Ok((83..411)
+        .flat_map(|y| {
+            pixels[(y * 760 + 22) * 4..(y * 760 + 738) * 4]
+                .iter()
+                .copied()
+        })
+        .collect())
 }

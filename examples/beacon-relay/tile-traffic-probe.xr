@@ -1,0 +1,30 @@
+import { TileNavigationAgent2D, TileTrafficGate2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component TileTrafficProbe inherits Window {
+    in property <bool> open: true;
+    in-out property <int> destination <-> agent.destination;
+    out property <string> holder <- passage.holder;
+    out property <int> waiting-count <- passage.waiting-count;
+    out property <point2d> position <- agent.position;
+    out property <int> anchor <- agent.anchor;
+    out property <bool> waiting <- agent.waiting-for-transit;
+    out property <int> checks: 0;
+
+    passage := TileTrafficGate2D { mask: [0, 1, 0]; }
+    agent := TileNavigationAgent2D {
+        tiles: [0, 0, 0];
+        map-columns: 3; tile-width: 40px; tile-height: 30px;
+        body-width: 12px; body-height: 12px; speed: 100px;
+        allow-transition(source, target) => {
+            root.checks += 1;
+            root.open
+        }
+    }
+
+    callback request(actor: string) -> bool => { passage.request(actor) }
+    callback withdraw(actor: string) -> bool => { passage.withdraw(actor) }
+    callback release(actor: string) -> bool => { passage.release(actor) }
+    callback reset() => { passage.reset(); }
+    callback place(cell: int) -> bool => { agent.place(cell) }
+    callback advance(seconds: float) => { agent.step(seconds); }
+}

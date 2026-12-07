@@ -1,0 +1,91 @@
+import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component RelayStrike inherits Window {
+    title: "XRack · Relay Strike";
+    width: 552px; height: 366px; background: #111b27;
+
+    in property <bool> realtime: true;
+    out property <bool> in-reach: true;
+    out property <int> hits: 0;
+    out property <int> misses: 0;
+    out property <bool> striking <- actor.active-clip == "strike" && actor.playing;
+    out property <int> contact-frame: -1;
+    out property <string> outcome: "Move the relay, then try a strike.";
+
+    callback strike() => {
+        if !root.striking {
+            root.contact-frame = -1;
+            root.outcome = "Winding up";
+            actor.play("strike");
+        }
+    }
+
+    callback move-relay() => { root.in-reach = !root.in-reach; }
+    callback advance(seconds: float) => { actor.advance(seconds); }
+
+    Text {
+        x: 20px; y: 14px; width: 310px; height: 40px;
+        text: "Relay Strike"; font-size: 28px; color: #f0f7ff;
+    }
+    Text {
+        x: 334px; y: 18px; width: 198px; height: 32px;
+        text <- Strings.format("{} hits   /   {} misses", root.hits, root.misses);
+        horizontal-alignment: right; color: #add2dd;
+    }
+
+    Rectangle {
+        x: 20px; y: 68px; width: 512px; height: 190px;
+        background: #192b3e; border-radius: 12px;
+        Rectangle { x: 22px; y: 139px; width: 468px; height: 2px; background: #47677e; }
+        Rectangle { x: 197px; y: 33px; width: 1px; height: 106px; background: #6a8397; }
+        Text {
+            x: 207px; y: 149px; width: 205px; height: 23px;
+            text <- root.in-reach ? "Relay within reach" : "Relay outside reach";
+            font-size: 13px; color: #adc0d2;
+        }
+        relay := Rectangle {
+            x <- root.in-reach ? 144px : 354px; y: 79px;
+            width: 35px; height: 60px; border-radius: 7px;
+            background <- root.contact-frame == 2 && root.in-reach && root.outcome == "Relay charged" ? #77e9b8 : #507e9e;
+            border-width: 1px; border-color: #83a4bd;
+            Rectangle { x: 10px; y: 9px; width: 13px; height: 13px; border-radius: 7px; background: #d7ebff; }
+        }
+        actor := AnimatedSprite2D {
+            x: 45px; y: 57px; width: 94px; height: 83px;
+            atlas: @image-url("runner-atlas.png"); columns: 3; rows: 2;
+            animation: "idle";
+            auto-clock <- root.realtime;
+            clips: [
+                SpriteClip2D { name: "idle", frames: [0], fps: 1, looping: true },
+                SpriteClip2D { name: "strike", frames: [0, 3, 5, 4], fps: 4, looping: false },
+            ];
+            markers: [SpriteMarker2D { clip: "strike", name: "contact", frame: 2 }];
+            marker-reached(marker) => {
+                if marker.name == "contact" {
+                    root.contact-frame = marker.frame;
+                    if root.in-reach {
+                        root.hits += 1;
+                        root.outcome = "Relay charged";
+                    } else {
+                        root.misses += 1;
+                        root.outcome = "Strike missed";
+                    }
+                }
+            }
+            finished(clip) => { if clip == "strike" { actor.play("idle"); } }
+        }
+    }
+
+    status := Text {
+        x: 20px; y: 267px; width: 512px; height: 27px;
+        text <- root.outcome; color <- root.outcome == "Relay charged" ? #83efc4 : #a9c8da;
+    }
+    strike-button := Button {
+        x: 20px; y: 308px; width: 120px; height: 39px;
+        text: "Strike"; enabled <- !root.striking; clicked => { root.strike(); }
+    }
+    move-button := Button {
+        x: 153px; y: 308px; width: 143px; height: 39px;
+        text: "Move relay"; clicked => { root.move-relay(); }
+    }
+}

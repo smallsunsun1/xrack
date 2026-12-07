@@ -15,7 +15,7 @@ pub(crate) fn checked_byte_offset(value: &str, units: usize) -> Option<usize> {
     (value[..offset].encode_utf16().count() == units).then_some(offset)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn cover_graphemes(
     value: &str,
     range: std::ops::Range<usize>,

@@ -250,7 +250,7 @@ jobs:
           ln -s "$external/hermetic_android_toolchains++android+androidsdk_darwin/platform-tools/darwin" "$sdk/platform-tools"
           cp -R bindings/mobile/verification/android "$work/android"
           mkdir -p "$work/android/src/main/xr"
-          cp bindings/mobile/consumer/consumer.xr "$work/android/src/main/xr/main.xr"
+          cp bindings/mobile/verification/sdk_consumer.xr "$work/android/src/main/xr/main.xr"
           printf 'sdk.dir=%s\n' "$sdk" > "$work/android/local.properties"
           export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
           export GRADLE_USER_HOME="$work/gradle-cache"
@@ -274,6 +274,7 @@ jobs:
           work="$(mktemp -d)"
           python3 bindings/mobile/verification/make_ios_consumer.py \
             --out "$work/app" --version "${RELEASE_TAG#v}" \
+            --source bindings/mobile/verification/sdk_consumer.xr \
             --package-url "https://github.com/$DISTRIBUTION_REPO.git"
           cd "$work/app"
           xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \

@@ -1,4 +1,241 @@
+import { PlanarCrowdActor, PlanarCrowdPlanner } from "crowd_motion.xr";
+
 struct GameProbeShape3D { shape: string, size: vector3d }
+
+export enum ProjectileState3D { Ready, Flying, Impacted, Expired }
+
+export component Projectile3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <vector3d> gravity: Vector3D.new(0, -9.81, 0);
+    in property <float> radius: 0.1;
+    in property <float> lifetime: 4;
+    in property <int> group-mask: 4294967295;
+    in property <int> ignore-body: 0;
+    in property <bool> include-sensors: false;
+
+    out property <ProjectileState3D> state: ProjectileState3D::Ready;
+    out property <point3d> position;
+    out property <vector3d> velocity;
+    out property <float> age: 0;
+    out property <physicshit3d> hit;
+
+    private property <float> flight-duration: 0;
+    private property <float> diameter: 0;
+    private property <physicshit3d> miss;
+    private property <[GameProbeShape3D]> probe <- [
+        GameProbeShape3D { shape: "sphere", size: Vector3D.new(root.diameter, root.diameter, root.diameter) },
+    ];
+
+    visible: false;
+
+    callback impacted(hit: physicshit3d);
+    callback expired(position: point3d);
+
+    pure function finite-vector(value: vector3d) -> bool {
+        Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
+    }
+
+    callback reset() => {
+        root.state = ProjectileState3D::Ready;
+        root.age = 0;
+        root.position = Point3D.new(0, 0, 0);
+        root.velocity = Vector3D.new(0, 0, 0);
+        root.hit = root.miss;
+    }
+
+    callback launch(origin: point3d, initial-velocity: vector3d) -> bool => {
+        let size = 2 * root.radius;
+        let accepted = root.state != ProjectileState3D::Flying && size > 0 && Math.is-finite(size)
+            && root.lifetime > 0 && Math.is-finite(root.lifetime) && root.finite-vector(initial-velocity)
+            && root.finite-vector(root.gravity)
+            && Math.is-finite(origin.x) && Math.is-finite(origin.y) && Math.is-finite(origin.z);
+        if accepted {
+            root.diameter = size;
+            root.flight-duration = root.lifetime;
+            root.age = 0;
+            root.position = origin;
+            root.velocity = initial-velocity;
+            root.hit = root.miss;
+            root.state = ProjectileState3D::Flying;
+        }
+        accepted
+    }
+
+    callback step(seconds: float) => {
+        if root.state == ProjectileState3D::Flying && seconds > 0 && Math.is-finite(seconds)
+            && root.finite-vector(root.gravity) {
+            let remaining = root.flight-duration - root.age;
+            let duration = Math.min(seconds, remaining);
+            let velocity = root.velocity;
+            let gravity = root.gravity;
+            let offset = Vector3D.new(duration * (velocity.x + gravity.x * duration / 2),
+                duration * (velocity.y + gravity.y * duration / 2),
+                duration * (velocity.z + gravity.z * duration / 2));
+            let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
+            let start = root.position;
+            if Math.is-finite(distance) && Math.is-finite(start.x + offset.x)
+                && Math.is-finite(start.y + offset.y) && Math.is-finite(start.z + offset.z) {
+                // A zero-length cast still detects a collider already touching the orb.
+                let direction = distance > 0 ? offset : Vector3D.new(1, 0, 0);
+                let contact = Physics3D.shape-cast(root.world, start, Vector3D.new(0, 0, 0), root.probe,
+                    direction, distance, root.group-mask, root.ignore-body, root.include-sensors);
+                let ratio = contact.body == 0 ? 1 : distance > 0 ? Math.clamp(contact.distance / distance, 0, 1) : 0;
+                let travel = duration * ratio;
+                root.position = Point3D.new(start.x + offset.x * ratio, start.y + offset.y * ratio,
+                    start.z + offset.z * ratio);
+                root.age = Math.min(root.flight-duration, root.age + travel);
+                root.velocity = Vector3D.new(velocity.x + gravity.x * travel, velocity.y + gravity.y * travel,
+                    velocity.z + gravity.z * travel);
+                if contact.body > 0 {
+                    root.hit = contact;
+                    root.state = ProjectileState3D::Impacted;
+                    root.impacted(contact);
+                } else if duration >= remaining {
+                    root.state = ProjectileState3D::Expired;
+                    root.expired(root.position);
+                }
+            }
+        }
+    }
+}
+
+export enum SightState3D { Hidden, Acquiring, Tracking, Remembering }
+
+export component SightSensor3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> origin;
+    in property <vector3d> forward: Vector3D.new(0, 0, -1);
+    in property <point3d> target;
+    in property <int> target-body: 0;
+    in property <int> ignore-body: 0;
+    in property <int> group-mask: 4294967295;
+    in property <float> field-of-view: 90;
+    in property <float> max-distance: 8;
+    in property <float> acquire-delay: 0.25;
+    in property <float> forget-delay: 0.5;
+    in property <bool> enabled: true;
+
+    visible: false;
+
+    private property <vector3d> offset <- Vector3D.new(root.target.x - root.origin.x,
+        root.target.y - root.origin.y, root.target.z - root.origin.z);
+    private property <float> forward-length <- root.magnitude(root.forward);
+    private property <float> seen-for: 0;
+    private property <float> unseen-for: 0;
+    private property <bool> sample-visible: false;
+    private property <int> sampled-body: 0;
+    private property <physicshit3d> miss;
+
+    out property <float> distance <- root.magnitude(root.offset);
+    out property <bool> in-cone <- root.enabled && Math.is-finite(root.distance)
+        && Math.is-finite(root.max-distance) && root.max-distance > 0 && root.distance <= root.max-distance
+        && Math.is-finite(root.forward-length) && root.forward-length > 0
+        && root.field-of-view > 0 && root.field-of-view <= 360
+        && (root.distance == 0 || root.field-of-view == 360
+            || Vector3D.dot(root.unit(root.offset, root.distance), root.unit(root.forward, root.forward-length))
+                >= Math.cos(Math.to-radians(root.field-of-view) / 2) - 0.000000000001);
+    private property <physicshit3d> hit <- root.in-cone && root.distance > 0
+        ? Physics3D.ray-cast(root.world, root.origin, root.unit(root.offset, root.distance), root.distance,
+            root.group-mask, root.ignore-body, false) : root.miss;
+    out property <physicshit3d> occluder <- root.hit.body == root.target-body ? root.miss : root.hit;
+    out property <bool> sees-target <- root.in-cone && root.occluder.body == 0
+        && root.group-mask >= 0 && root.group-mask <= 4294967295;
+    out property <bool> tracking: false;
+    out property <point3d> last-seen;
+    out property <bool> has-last-seen: false;
+    out property <SightState3D> state <- root.tracking
+        ? (root.sample-visible ? SightState3D::Tracking : SightState3D::Remembering)
+        : (root.sample-visible ? SightState3D::Acquiring : SightState3D::Hidden);
+
+    pure function magnitude(value: vector3d) -> float {
+        Math.hypot(Math.hypot(value.x, value.y), value.z)
+    }
+
+    pure function unit(value: vector3d, magnitude: float) -> vector3d {
+        Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
+    }
+
+    pure function delay(value: float) -> float {
+        Math.is-finite(value) ? Math.max(0, value) : 0
+    }
+
+    callback acquired(position: point3d);
+    callback lost(last-position: point3d);
+
+    callback reset() => {
+        root.seen-for = 0;
+        root.unseen-for = 0;
+        root.sample-visible = false;
+        root.sampled-body = root.target-body;
+        root.tracking = false;
+        root.has-last-seen = false;
+        root.last-seen = Point3D.new(0, 0, 0);
+    }
+
+    callback step(seconds: float) => {
+        if !root.enabled || root.sampled-body != root.target-body { root.reset(); }
+        if root.enabled && seconds > 0 && Math.is-finite(seconds) {
+            root.sample-visible = root.sees-target;
+            if root.sample-visible {
+                root.last-seen = root.target;
+                root.has-last-seen = true;
+                root.unseen-for = 0;
+                if !root.tracking {
+                    let limit = root.delay(root.acquire-delay);
+                    root.seen-for = Math.min(limit, root.seen-for + seconds);
+                    if root.seen-for >= limit {
+                        root.tracking = true;
+                        root.acquired(root.last-seen);
+                    }
+                }
+            } else {
+                root.seen-for = 0;
+                if root.tracking {
+                    let limit = root.delay(root.forget-delay);
+                    root.unseen-for = Math.min(limit, root.unseen-for + seconds);
+                    if root.unseen-for >= limit {
+                        root.tracking = false;
+                        root.lost(root.last-seen);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AcousticOcclusion3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> source-position;
+    in property <point3d> listener-position;
+    in property <int> source-body: 0;
+    in property <int> listener-body: 0;
+    in property <int> group-mask: 4294967295;
+    in property <float> max-distance: 32;
+    in property <float> blocked-gain: 0.35;
+    in property <float> blocked-cutoff: 850;
+    in property <bool> enabled: true;
+
+    out property <physicshit3d> occluder <- ray.occluder;
+    out property <bool> occluded <- root.occluder.body > 0;
+    out property <float> attenuation <- root.occluded
+        ? (Math.is-finite(root.blocked-gain) ? Math.clamp(root.blocked-gain, 0, 1) : 1) : 1;
+    out property <float> low-pass-cutoff <- root.occluded && Math.is-finite(root.blocked-cutoff)
+        ? Math.max(0, root.blocked-cutoff) : 0;
+
+    visible: false;
+
+    ray := SightSensor3D {
+        world <- root.world;
+        origin <- root.listener-position;
+        target <- root.source-position;
+        field-of-view: 360;
+        max-distance <- root.max-distance;
+        ignore-body <- root.listener-body;
+        target-body <- root.source-body;
+        group-mask <- root.group-mask;
+        enabled <- root.enabled;
+    }
+}
 
 export component SpringArm3D inherits Rectangle {
     in property <physicsworld3d> world;
@@ -43,6 +280,140 @@ export component SpringArm3D inherits Rectangle {
 
 export struct NavigationPoint3D { position: point3d }
 export struct NavigationLink3D { from-node: int, to-node: int, enabled: bool, two-way: bool, penalty: float }
+
+struct NavigationSample3D { valid: bool, position: point3d }
+struct NavigationGridSnapshot3D {
+    origin: point3d, columns: int, rows: int, cell-size: float,
+    cells: [int], points: [NavigationPoint3D], links: [NavigationLink3D],
+}
+
+export component NavigationGrid3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> origin;
+    in property <int> columns: 8;
+    in property <int> rows: 8;
+    in property <float> cell-size: 1;
+    in property <float> probe-depth: 6;
+    in property <float> radius: 0.28;
+    in property <float> segment-height: 0.84;
+    in property <float> clearance: 0.02;
+    in property <float> max-slope: 42;
+    in property <float> max-rise: 0.45;
+    in property <int> ground-mask: 4294967295;
+    in property <int> obstacle-mask: 4294967295;
+    in property <int> ignore-body: 0;
+
+    out property <[NavigationPoint3D]> points <- root.snapshot.points;
+    out property <[NavigationLink3D]> links <- root.snapshot.links;
+
+    private property <NavigationGridSnapshot3D> snapshot;
+    private property <[int]> cells;
+    private property <[NavigationPoint3D]> staged-points;
+    private property <[NavigationLink3D]> staged-links;
+    private property <NavigationPoint3D> missing;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <float> diameter <- 2 * root.radius;
+    private property <float> span <- root.diameter + root.segment-height;
+    private property <float> min-normal-y <- Math.cos(Math.to-radians(root.max-slope));
+    private property <[GameProbeShape3D]> capsule <- [
+        GameProbeShape3D { shape: "capsule", size: Vector3D.new(root.diameter, root.span, root.diameter) },
+    ];
+
+    visible: false;
+
+    pure function valid-mask(mask: int) -> bool { mask >= 0 && mask <= 4294967295 }
+
+    pure function configured() -> bool {
+        root.columns >= 1 && root.columns <= 64 && root.rows >= 1 && root.rows <= 64
+            && root.cell-size > 0 && Math.is-finite(root.cell-size)
+            && root.probe-depth > 0 && Math.is-finite(root.probe-depth)
+            && Math.is-finite(root.origin.y) && Math.is-finite(root.origin.x) && Math.is-finite(root.origin.z)
+            && Math.is-finite(root.origin.x + root.columns * root.cell-size)
+            && Math.is-finite(root.origin.z + root.rows * root.cell-size)
+            && root.radius > 0 && root.segment-height >= 0 && Math.is-finite(root.span)
+            && root.clearance >= 0 && Math.is-finite(root.clearance)
+            && root.max-slope >= 0 && root.max-slope < 90
+            && root.max-rise >= 0 && Math.is-finite(root.max-rise)
+            && root.valid-mask(root.ground-mask) && root.valid-mask(root.obstacle-mask) && root.ignore-body >= 0
+    }
+
+    pure function sample(x: float, z: float) -> NavigationSample3D {
+        let ray = Physics3D.ray-cast(root.world, Point3D.new(x, root.origin.y, z), Vector3D.new(0, -1, 0),
+            root.probe-depth, root.ground-mask, root.ignore-body, false);
+        let supported = ray.body > 0 && ray.normal.y >= root.min-normal-y;
+        let height = supported ? root.segment-height / 2 + root.radius / ray.normal.y + root.clearance : 0;
+        let center = Point3D.new(x, ray.position.y + height, z);
+        let valid = supported && Math.is-finite(center.y) && Model.is-empty(
+            Physics3D.shape-overlap(root.world, center, root.zero, root.capsule, root.obstacle-mask, root.ignore-body, false));
+        NavigationSample3D { valid: valid, position: center }
+    }
+
+    pure function clear-leg(from: point3d, to: point3d) -> bool {
+        let offset = Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z);
+        let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
+        let hit = Physics3D.shape-cast(root.world, from, root.zero, root.capsule, offset, distance,
+            root.obstacle-mask, root.ignore-body, false);
+        hit.body == 0
+    }
+
+    callback connect(from: int, to: int) => {
+        if from >= 0 && to >= 0 {
+            let first = Model.at(root.staged-points, from, root.missing);
+            let last = Model.at(root.staged-points, to, root.missing);
+            let a = first.position;
+            let b = last.position;
+            if Math.abs(b.y - a.y) <= root.max-rise {
+                let middle = root.sample(a.x + (b.x - a.x) / 2, a.z + (b.z - a.z) / 2);
+                let m = middle.position;
+                if middle.valid && Math.abs(m.y - a.y) <= root.max-rise && Math.abs(m.y - b.y) <= root.max-rise
+                    && root.clear-leg(a, b) {
+                    Model.append(root.staged-links, NavigationLink3D {
+                        from-node: from, to-node: to, enabled: true, two-way: true, penalty: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    callback bake() -> bool => {
+        let accepted = root.configured();
+        if accepted {
+            let count = root.columns * root.rows;
+            for index in count {
+                let x = root.origin.x + (index % root.columns + 0.5) * root.cell-size;
+                let z = root.origin.z + (index / root.columns + 0.5) * root.cell-size;
+                let sampled = root.sample(x, z);
+                Model.append(root.cells, sampled.valid ? Model.count(root.staged-points) : -1);
+                if sampled.valid { Model.append(root.staged-points, NavigationPoint3D { position: sampled.position }); }
+            }
+            for node[index] in root.cells {
+                if node >= 0 && index % root.columns + 1 < root.columns {
+                    root.connect(node, Model.at(root.cells, index + 1, -1));
+                }
+                if node >= 0 && index + root.columns < count {
+                    root.connect(node, Model.at(root.cells, index + root.columns, -1));
+                }
+            }
+            root.snapshot = NavigationGridSnapshot3D {
+                origin: root.origin, cell-size: root.cell-size, columns: root.columns, rows: root.rows,
+                cells: root.cells, points: root.staged-points, links: root.staged-links,
+            };
+            root.cells = [];
+            root.staged-points = [];
+            root.staged-links = [];
+        }
+        accepted
+    }
+
+    pure function node-at(x: float, z: float) -> int {
+        let grid = root.snapshot;
+        let column = (x - grid.origin.x) / grid.cell-size;
+        let row = (z - grid.origin.z) / grid.cell-size;
+        if grid.cell-size > 0 && column >= 0 && column < grid.columns && row >= 0 && row < grid.rows {
+            Model.at(grid.cells, Math.floor(row) * grid.columns + Math.floor(column), -1)
+        } else { -1 }
+    }
+}
 
 export component CapsulePathProbe3D inherits Rectangle {
     in property <physicsworld3d> world;
@@ -194,5 +565,193 @@ export component NavigationAgent3D inherits Rectangle {
         }
         let speed = valid ? Math.min(root.speed, distance / seconds) : 0;
         valid && distance > 0 ? Vector3D.new(x / distance * speed, 0, z / distance * speed) : Vector3D.new(0, 0, 0)
+    }
+}
+
+export struct CrowdActor3D {
+    id: string, position: point3d, preferred: vector3d, radius: float, segment-height: float,
+}
+export struct CrowdMove3D { id: string, velocity: vector3d, diverted: bool }
+
+export component CrowdSteering3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> obstacle-mask: 4294967295;
+    in property <float> margin: 0.06;
+    in property <float> lookahead: 0.45;
+
+    private property <[PlanarCrowdActor]> staged;
+    private property <[CrowdMove3D]> moves;
+    private property <physicshit3d> miss;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    planner := PlanarCrowdPlanner {
+        margin <- root.margin;
+        lookahead <- root.lookahead;
+        clears-world(actor, velocity, seconds) => { root.clears-world(actor, velocity, seconds) }
+    }
+
+    pure function clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool {
+        let speed = Math.hypot(velocity.x, velocity.z);
+        let distance = speed * seconds;
+        let position = actor.position;
+        let diameter = 2 * actor.radius;
+        let finite = Math.is-finite(distance) && Math.is-finite(position.x + velocity.x * seconds)
+            && Math.is-finite(position.z + velocity.z * seconds);
+        let hit = finite && distance > 0 && root.obstacle-mask != 0
+            ? Physics3D.shape-cast(root.world, position, root.zero, [
+                GameProbeShape3D { shape: "capsule", size: Vector3D.new(diameter, diameter + actor.segment-height, diameter) },
+            ], velocity, distance, root.obstacle-mask, 0, false) : root.miss;
+        finite && hit.body == 0
+    }
+
+    callback plan(actors: [CrowdActor3D], seconds: float) -> [CrowdMove3D] => {
+        root.staged = [];
+        root.moves = [];
+        if Model.count(actors) <= 64 && root.obstacle-mask >= 0 && root.obstacle-mask <= 4294967295 {
+            for actor in actors {
+                Model.append(root.staged, PlanarCrowdActor {
+                    id: actor.id, position: actor.position, preferred: actor.preferred,
+                    radius: actor.radius, segment-height: actor.segment-height,
+                });
+            }
+            for move in planner.plan(root.staged, seconds) {
+                Model.append(root.moves, CrowdMove3D { id: move.id, velocity: move.velocity, diverted: move.diverted });
+            }
+        }
+        let result = root.moves;
+        root.staged = [];
+        root.moves = [];
+        result
+    }
+}
+
+export enum PatrolState3D { Idle, Patrolling, Dwelling, Pursuing, Investigating, Searching }
+
+export component PatrolAgent3D inherits Rectangle {
+    in property <[NavigationPoint3D]> points;
+    in property <[NavigationLink3D]> links;
+    in property <[int]> stations;
+    in property <float> patrol-speed: 1.5;
+    in property <float> investigation-speed: 2.6;
+    in property <float> dwell-time: 0.4;
+    in property <float> search-time: 1;
+    in property <float> projection-radius: 3;
+    in property <vector3d> initial-forward: Vector3D.new(0, 0, -1);
+    in property <SightState3D> sight-state: SightState3D::Hidden;
+    in property <bool> has-last-seen: false;
+    in property <point3d> last-seen;
+
+    out property <PatrolState3D> state: PatrolState3D::Idle;
+    out property <point3d> position <- guide.position;
+    out property <int> anchor <- guide.anchor;
+    out property <vector3d> forward: root.initial-forward;
+    out property <int> destination <- root.state == PatrolState3D::Patrolling
+        ? Model.at(root.stations, root.station-index, -1)
+        : root.state == PatrolState3D::Pursuing || root.state == PatrolState3D::Investigating
+            ? Navigation3D.nearest-reachable(root.points, root.links, guide.anchor,
+                root.investigation-point, root.projection-radius)
+            : -1;
+    out property <bool> reachable <- guide.reachable;
+    out property <bool> has-investigated-point: false;
+    out property <point3d> investigation-point;
+
+    private property <bool> active: false;
+    private property <int> station-index: 0;
+    private property <float> remaining: 0;
+
+    visible: false;
+
+    guide := NavigationAgent3D {
+        points <- root.points;
+        links <- root.links;
+        destination <- root.destination;
+        speed <- root.state == PatrolState3D::Patrolling ? root.patrol-speed : root.investigation-speed;
+    }
+
+    pure function duration(value: float) -> float {
+        Math.is-finite(value) ? Math.max(0, value) : 0
+    }
+
+    callback state-changed(state: PatrolState3D);
+
+    callback change-state(next: PatrolState3D) => {
+        if root.state != next {
+            root.state = next;
+            root.state-changed(next);
+        }
+    }
+
+    callback resume-patrol() => {
+        let count = Model.count(root.stations);
+        if count > 0 {
+            root.station-index = root.station-index % count;
+            root.change-state(PatrolState3D::Patrolling);
+        } else {
+            root.change-state(PatrolState3D::Idle);
+        }
+    }
+
+    callback start(node: int) -> bool => {
+        let valid = guide.place(node);
+        if valid {
+            root.active = true;
+            root.station-index = 0;
+            root.remaining = 0;
+            root.forward = root.initial-forward;
+            root.has-investigated-point = false;
+            root.investigation-point = Point3D.new(0, 0, 0);
+            root.resume-patrol();
+        }
+        valid
+    }
+
+    callback stop() => {
+        root.active = false;
+        root.remaining = 0;
+        root.change-state(PatrolState3D::Idle);
+    }
+
+    callback walk(seconds: float) => {
+        let before = guide.position;
+        guide.step(seconds);
+        let after = guide.position;
+        let movement = Vector3D.new(after.x - before.x, after.y - before.y, after.z - before.z);
+        if Vector3D.dot(movement, movement) > 0.0000000001 {
+            root.forward = Vector3D.normalized(movement);
+        }
+    }
+
+    callback step(seconds: float) => {
+        if root.active && seconds > 0 && Math.is-finite(seconds) {
+            if root.sight-state == SightState3D::Tracking && root.has-last-seen {
+                root.investigation-point = root.last-seen;
+                root.has-investigated-point = true;
+                root.remaining = 0;
+                root.change-state(PatrolState3D::Pursuing);
+            } else if root.state == PatrolState3D::Pursuing {
+                root.change-state(PatrolState3D::Investigating);
+            } else if root.state == PatrolState3D::Idle {
+                root.resume-patrol();
+            }
+
+            if root.state == PatrolState3D::Dwelling || root.state == PatrolState3D::Searching {
+                root.remaining = Math.max(0, root.remaining - seconds);
+                if root.remaining == 0 {
+                    if root.state == PatrolState3D::Dwelling { root.station-index += 1; }
+                    root.resume-patrol();
+                }
+            } else if root.state != PatrolState3D::Idle {
+                root.walk(seconds);
+                if root.state == PatrolState3D::Patrolling && guide.arrived {
+                    root.remaining = root.duration(root.dwell-time);
+                    root.change-state(PatrolState3D::Dwelling);
+                } else if root.state == PatrolState3D::Investigating && (guide.arrived || root.destination < 0) {
+                    root.remaining = root.duration(root.search-time);
+                    root.change-state(PatrolState3D::Searching);
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,26 @@
+import { TileNavigationAgent2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component TileNavigationProbe inherits Window {
+    in-out property <int> destination <-> agent.destination;
+    out property <point2d> position <- agent.position;
+    out property <int> anchor <- agent.anchor;
+    out property <int> cell <- agent.cell;
+    out property <int> next-cell <- agent.next-cell;
+    out property <bool> reachable <- agent.reachable;
+    out property <bool> replanning <- agent.replanning;
+    out property <bool> overlaps-side <- agent.occupies-cell(1);
+    out property <int> arrivals: 0;
+    out property <int> last-arrival: -1;
+    private property <[int]> map: [0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    agent := TileNavigationAgent2D {
+        tiles <- root.map;
+        map-columns: 3; tile-width: 40px; tile-height: 30px;
+        body-width: 8px; body-height: 8px; speed: 100px; diagonal: true;
+        reached(cell) => { root.arrivals += 1; root.last-arrival = cell; }
+    }
+
+    callback place(cell: int) -> bool => { agent.place(cell) }
+    callback advance(seconds: float) => { agent.step(seconds); }
+    callback set-tile(cell: int, tile: int) => { Model.set(root.map, cell, tile); }
+}

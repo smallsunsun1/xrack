@@ -1,4 +1,5 @@
-import { AnimatedSprite2D, ParticleEmitter2D, ParticleStyle2D, SpriteClip2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { AnimatedSprite2D, FollowCamera2D, ParticleEmitter2D, ParticleStyle2D, SpriteClip2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameInput, GameInputFrame, GameReplay, GameReplayMode } from "../../crates/xrack/ui/replay.xr";
 
 struct GameKey { action: string, key: string }
 
@@ -7,11 +8,18 @@ export component LedgeHop inherits Window {
     width: 620px; height: 418px; background: #101922;
 
     out property <float> player-x <- runner.position.x / 1px;
+    out property <point2d> player-position <- runner.position;
+    out property <point2d> camera-center <- follow.center;
     out property <bool> grounded <- runner.on-floor;
     out property <bool> wall <- runner.hit-wall;
     out property <int> landings: 0;
     out property <bool> won: false;
     out property <int> effect-particles <- effects.particle-count;
+    out property <GameReplayMode> replay-mode <- replay.mode;
+    out property <int> replay-ticks <- replay.total-ticks;
+    out property <int> replay-cursor <- replay.cursor;
+    private property <int> clock-rate: 60;
+    private property <bool> live-controls <- replay.mode == GameReplayMode::Live || replay.mode == GameReplayMode::Recording;
     private property <ParticleStyle2D> dust: ParticleStyle2D {
         amount: 16, lifetime: 0.42, lifetime-variation: 0.35,
         direction: -90, spread: 152, speed-min: 25px, speed-max: 68px,
@@ -24,59 +32,135 @@ export component LedgeHop inherits Window {
     };
     private property <int> jump-presses: 0;
     private property <bool> jump-queued: false;
+    private property <int> drop-presses: 0;
+    private property <bool> drop-queued: false;
     private property <bool> facing-left: false;
+    private property <point2d> spawn: Point2D.new(64px, 170px);
     private property <int> columns: 22;
     private property <[int]> level: [
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1,  1,  1,  1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,  1,  1, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-         1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,
+        -1, -1, -1, -1, -1,  2,  2,  2,  2, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+         1, -1,  2,  2,  2,  2,  2, -1, -1, -1,  1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,
          1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
          0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
     ];
 
+    replay := GameReplay { steps-per-second <- root.clock-rate; }
+
+    follow := FollowCamera2D {
+        target <- Point2D.new(runner.position.x, 128px);
+        velocity <- Vector2D.new(runner.velocity.x, 0px);
+        dead-zone: Vector2D.new(12px, 0px);
+        look-ahead: 0.22;
+        look-ahead-limit: Vector2D.new(44px, 0px);
+        shake-seed: 1021;
+    }
+
+    callback read-controls() -> GameInputFrame => {
+        let jump-count = keys.action-press-count("jump");
+        let drop-count = keys.action-press-count("drop");
+        let jump = root.jump-queued || jump-count != root.jump-presses;
+        let drop = root.drop-queued || drop-count != root.drop-presses;
+        root.jump-queued = false;
+        root.drop-queued = false;
+        root.jump-presses = jump-count;
+        root.drop-presses = drop-count;
+        GameInputFrame {
+            movement: Vector3D.new(keys.action-axis("left", "right"), 0, 0),
+            look: Vector3D.new(0, 0, 0),
+            held: (keys.action-pressed("jump") ? 1 : 0) + (keys.action-pressed("drop") ? 2 : 0),
+            pressed: (jump ? 1 : 0) + (drop ? 2 : 0), released: 0,
+        }
+    }
+
+    callback reset-round() => {
+        effects.reset();
+        runner.teleport(root.spawn);
+        follow.snap();
+        root.landings = 0;
+        root.facing-left = false;
+        root.jump-queued = false;
+        root.jump-presses = keys.action-press-count("jump");
+        root.drop-queued = false;
+        root.drop-presses = keys.action-press-count("drop");
+        root.won = false;
+        avatar.stop();
+        avatar.resume();
+        simulation.restart();
+        keys.focus();
+    }
+
     simulation := GameClock {
-        running <- !root.won || effects.active;
+        steps-per-second <- root.clock-rate;
+        running <- (!root.won && replay.mode != GameReplayMode::Finished) || effects.active || follow.shaking;
         step(delta, elapsed, tick) => {
             effects.advance(delta);
-            if !root.won {
-                let presses = keys.action-press-count("jump");
-                let jump = root.jump-queued || presses != root.jump-presses;
-                root.jump-queued = false;
-                root.jump-presses = presses;
-                let movement = keys.action-axis("left", "right");
-                if movement != 0 { root.facing-left = movement < 0; }
-                runner.step(delta, movement, jump);
-                avatar.advance(delta);
+            if !root.won && replay.mode != GameReplayMode::Finished {
+                let sample = replay.advance(root.read-controls());
+                if sample.available {
+                    let movement = sample.input.movement.x;
+                    if movement != 0 { root.facing-left = movement < 0; }
+                    let dropping = GameInput.has(sample.input.pressed, 2) && runner.drop-through();
+                    runner.step(delta, movement, GameInput.has(sample.input.pressed, 1) && !dropping);
+                    avatar.advance(delta);
+                }
             }
+            follow.advance(delta);
         }
     }
 
     keys := FocusScope {
         width: 620px; height: 418px;
         initial-focus <- jump-button;
-        game-enabled <- !root.won;
+        game-enabled <- !root.won && root.live-controls;
         game-actions: [
             GameKey { action: "left", key: "ArrowLeft" }, GameKey { action: "left", key: "a" },
             GameKey { action: "right", key: "ArrowRight" }, GameKey { action: "right", key: "d" },
             GameKey { action: "jump", key: "ArrowUp" }, GameKey { action: "jump", key: "w" },
+            GameKey { action: "drop", key: "ArrowDown" }, GameKey { action: "drop", key: "s" },
         ];
 
-        Text { x: 22px; y: 12px; width: 570px; height: 36px; text: "Ledge Hop"; color: #f4faf9; font-size: 28px; }
-        Text { x: 22px; y: 49px; width: 576px; height: 20px; text: "Cross the ledge and reach the relay."; color: #a1b5b8; }
+        Text { x: 22px; y: 12px; width: 370px; height: 36px; text: "Ledge Hop"; color: #f4faf9; font-size: 28px; }
+        Text { x: 22px; y: 49px; width: 392px; height: 20px; text: "Jump through blue platforms and reach the relay."; color: #a1b5b8; }
+        record-button := Button {
+            x: 422px; y: 11px; width: 84px; height: 36px;
+            text <- replay.mode == GameReplayMode::Recording ? "Stop" : "Record";
+            clicked => {
+                if replay.mode == GameReplayMode::Recording { replay.stop(); }
+                else {
+                    replay.record();
+                    root.reset-round();
+                }
+                keys.focus();
+            }
+        }
+        replay-button := Button {
+            x: 514px; y: 11px; width: 84px; height: 36px; text: "Replay";
+            enabled <- replay.can-play && replay.mode != GameReplayMode::Recording;
+            clicked => { if replay.play() { root.reset-round(); } }
+        }
+        replay-status := Text {
+            x: 408px; y: 50px; width: 190px; height: 20px;
+            horizontal-alignment: right; color: #aeeedc;
+            text <- replay.mode == GameReplayMode::Recording ? "Recording " + replay.total-ticks
+                : replay.mode == GameReplayMode::Playback ? "Replay " + replay.cursor + " / " + replay.total-ticks
+                : replay.mode == GameReplayMode::Finished ? "Replay complete"
+                : replay.total-ticks > 0 ? replay.total-ticks + " recorded steps" : "";
+        }
 
         Camera2D {
             x: 22px; y: 82px; width: 576px; height: 256px;
             background: #1d3539;
-            center <- Point2D.new(runner.position.x, 128px);
-            limit-min: Point2D.new(0px, 0px);
-            limit-max: Point2D.new(704px, 256px);
+            center <- follow.center;
+            limit-min: Point2D.new(0px, -14px);
+            limit-max: Point2D.new(704px, 270px);
 
             TileMap2D {
-                source: @image-url("terrain-atlas.png");
-                frame-columns: 2;
+                source: @image-url("ledge-terrain.png");
+                frame-columns: 3;
                 map-columns <- root.columns;
                 tiles <- root.level;
             }
@@ -88,18 +172,22 @@ export component LedgeHop inherits Window {
                 area-entered(tag, handle) => {
                     if tag == "runner" && !root.won {
                         root.won = true;
+                        if replay.mode == GameReplayMode::Recording { replay.stop(); }
                         effects.burst(Point2D.new(653px, 164px), root.sparks);
+                        follow.shake(7px, 0.30);
                     }
                 }
             }
             runner := TileCharacter2D {
-                position: Point2D.new(64px, 128px);
+                position: root.spawn;
                 tiles <- root.level;
                 map-columns <- root.columns;
+                one-way: [2];
                 body-width: 22px;
                 landed(cell) => {
                     root.landings += 1;
                     effects.burst(Point2D.new(runner.position.x, runner.position.y + 12px), root.dust);
+                    follow.shake(5px, 0.22);
                 }
                 avatar := AnimatedSprite2D {
                     width: 22px; height: 26px;
@@ -128,28 +216,24 @@ export component LedgeHop inherits Window {
 
         status := Text {
             x: 22px; y: 344px; width: 430px; height: 23px; color: #aeeedc;
-            text <- (root.won ? "Relay reached" : (root.wall ? "Blocked" : (root.grounded ? "Grounded" : "Airborne")))
+            text <- (root.won ? "Relay reached" : root.wall ? "Blocked" : runner.dropping ? "Dropping through"
+                : runner.on-one-way ? "On a platform" : root.grounded ? "Grounded" : "Airborne")
                 + "    ·    Landings " + root.landings + "    ·    " + avatar.active-clip;
         }
-        Text { x: 22px; y: 375px; width: 440px; height: 26px; text: "← / → or A / D move     ↑ or W jumps"; color: #a1b5b8; }
+        Text { x: 22px; y: 375px; width: 330px; height: 26px; text: "← / → move     ↑ jump     ↓ drop"; color: #a1b5b8; }
+        drop-button := Button {
+            x: 382px; y: 366px; width: 64px; height: 40px; text: "Drop";
+            enabled <- root.live-controls && !root.won;
+            clicked => { root.drop-queued = true; keys.focus(); }
+        }
         jump-button := Button {
             x: 454px; y: 366px; width: 68px; height: 40px; text: "Jump";
+            enabled <- root.live-controls && !root.won;
             clicked => { root.jump-queued = true; keys.focus(); }
         }
         reset-button := Button {
             x: 530px; y: 366px; width: 68px; height: 40px; text: "Reset";
-            clicked => {
-                effects.reset();
-                runner.teleport(Point2D.new(64px, 128px));
-                root.landings = 0;
-                root.facing-left = false;
-                root.jump-queued = false;
-                root.jump-presses = keys.action-press-count("jump");
-                root.won = false;
-                avatar.stop();
-                avatar.resume();
-                keys.focus();
-            }
+            clicked => { replay.stop(); root.reset-round(); }
         }
     }
 }

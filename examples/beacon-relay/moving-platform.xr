@@ -1,0 +1,42 @@
+import { MovingPlatform2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component MovingPlatformProbe inherits Window {
+    out property <point2d> position <- actor.position;
+    out property <string> support <- actor.supporting-platform;
+    out property <bool> grounded <- actor.on-floor;
+    out property <bool> wall <- actor.hit-wall;
+    out property <bool> ceiling <- actor.hit-ceiling;
+    out property <bool> dropping <- actor.dropping;
+    out property <bool> drop-accepted: false;
+    out property <int> landed-cell: -2;
+    private property <[int]> tiles: [
+        -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1,  1, -1, -1,  1, -1, -1,
+        -1, -1, -1, -1, -1,  1, -1, -1,
+        -1, -1, -1, -1, -1,  1, -1, -1,
+        -1, -1, -1, -1, -1,  1, -1, -1,
+        -1, -1, -1, -1, -1,  1, -1, -1,
+         1,  1,  1,  1,  1,  1,  1,  1,
+    ];
+
+    callback move-primary(point2d);
+    move-primary(destination) => { primary.move-to(destination); }
+    callback teleport-primary(point2d);
+    teleport-primary(destination) => { primary.teleport(destination); }
+    callback place(point2d);
+    place(at) => { actor.teleport(at); }
+    callback step(float, bool);
+    step(seconds, jump) => { actor.step(seconds, 0, jump); }
+    callback drop();
+    drop() => { root.drop-accepted = actor.drop-through(); }
+
+    primary := MovingPlatform2D { platform-id: "primary"; position: Point2D.new(30px, 70px); platform-width: 42px; }
+    lower := MovingPlatform2D { platform-id: "lower"; position: Point2D.new(24px, 95px); platform-width: 52px; }
+    actor := TileCharacter2D {
+        position: Point2D.new(45px, 45px);
+        tiles <- root.tiles; map-columns: 8; tile-width: 20px; tile-height: 20px;
+        body-width: 10px; body-height: 10px;
+        moving-platforms <- [primary.surface, lower.surface];
+        landed(cell) => { root.landed-cell = cell; }
+    }
+}

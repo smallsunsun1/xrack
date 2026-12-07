@@ -1,0 +1,145 @@
+import { GameObjectives, ObjectiveDefinition, ObjectiveProgress, ObjectiveResult, ObjectiveState } from "../../crates/xrack/ui/objectives.xr";
+
+component SurveyStation inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> cleared: false;
+    in property <bool> locked: false;
+    callback arrived();
+
+    width: 128px; height: 92px; border-radius: 12px;
+    background <- root.cleared ? #204945 : root.locked ? #243248 : #24445c;
+    border-width: 1px;
+    border-color <- root.cleared ? #6ac4a7 : root.locked ? #52617a : #719ab4;
+    Text { x: 11px; y: 10px; width: 109px; height: 23px; text <- root.title; color: #eff8ff; }
+    Text {
+        x: 11px; y: 62px; width: 109px; height: 20px; font-size: 13px;
+        text <- root.cleared ? "Complete" : root.locked ? "Locked" : root.hint;
+        color <- root.cleared ? #a6edce : #c3d5e8;
+    }
+    sensor := Area2D {
+        x: 0px; y: 0px; width: 128px; height: 92px;
+        area-tag: "station"; collision-layer: 2; collision-mask: 1;
+        area-entered(tag, handle) => { if tag == "rover" && handle > 0 { root.arrived(); } }
+    }
+}
+
+export component BeaconSurvey inherits Window {
+    title: "XRack · Beacon Survey";
+    width: 680px; height: 418px; background: #111b29;
+
+    out property <int> scanned <- root.scan-progress.count;
+    out property <bool> powered <- root.power-progress.state == ObjectiveState::Complete;
+    out property <bool> uploaded <- log.finished;
+    out property <bool> uplink-open <- root.uplink-progress.state == ObjectiveState::Active;
+    out property <int> events: 0;
+    out property <string> message: "Start a survey, then send the rover to each station.";
+
+    private property <point2d> position: Point2D.new(74px, 172px);
+    private property <ObjectiveProgress> scan-progress <- log.progress("scan");
+    private property <ObjectiveProgress> power-progress <- log.progress("power");
+    private property <ObjectiveProgress> uplink-progress <- log.progress("upload");
+    private property <bool> started <- log.ticket > 0;
+    private property <bool> west-done: false;
+    private property <bool> east-done: false;
+
+    log := GameObjectives {
+        objectives: [
+            ObjectiveDefinition { id: "upload", title: "Upload the survey", target: 1, requires: ["scan", "power"] },
+            ObjectiveDefinition { id: "scan", title: "Scan both beacons", target: 2, requires: [] },
+            ObjectiveDefinition { id: "power", title: "Activate the generator", target: 1, requires: [] },
+        ];
+        recorded(progress) => { root.events += 1; }
+    }
+
+    callback begin() => {
+        if log.begin() {
+            root.position = Point2D.new(74px, 172px);
+            root.events = 0;
+            root.west-done = false;
+            root.east-done = false;
+            root.message = "Scan both beacons and activate the generator.";
+        }
+    }
+
+    callback dispatch(x: length, y: length) => {
+        if root.started && !root.uploaded { root.position = Point2D.new(x, y); }
+    }
+
+    callback arrive(id: string, station: string) => {
+        let result = log.record(log.ticket, id, station, 1);
+        if result == ObjectiveResult::Recorded && station == "west" { root.west-done = true; }
+        if result == ObjectiveResult::Recorded && station == "east" { root.east-done = true; }
+        root.message = match result {
+            Recorded => root.uploaded ? "Survey uploaded" : root.uplink-open ? "Uplink unlocked" : "Station logged",
+            Duplicate => "Station already logged", Complete => "Objective already complete",
+            Locked => "Uplink needs both scans and generator power",
+            Invalid => "Station unavailable", Stale => "Survey has changed",
+        };
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 310px; height: 40px;
+        text: "Beacon Survey"; font-size: 29px; color: #eef7ff;
+    }
+    Text {
+        x: 316px; y: 21px; width: 344px; height: 25px; horizontal-alignment: right;
+        text <- Strings.format("Scans {} / 2     Generator {}", root.scanned, root.powered ? "online" : "offline");
+        color: #a9cadc;
+    }
+    board := Rectangle {
+        x: 20px; y: 64px; width: 640px; height: 235px;
+        background: #193046; border-radius: 14px;
+        Rectangle { x: 32px; y: 104px; width: 576px; height: 3px; background: #42617c; }
+        west := SurveyStation {
+            x: 17px; y: 53px; title: "West beacon"; hint: "Scan"; cleared <- root.west-done;
+            arrived => { root.arrive("scan", "west"); }
+        }
+        east := SurveyStation {
+            x: 176px; y: 53px; title: "East beacon"; hint: "Scan"; cleared <- root.east-done;
+            arrived => { root.arrive("scan", "east"); }
+        }
+        generator := SurveyStation {
+            x: 335px; y: 53px; title: "Generator"; hint: "Power"; cleared <- root.powered;
+            arrived => { root.arrive("power", "generator"); }
+        }
+        uplink := SurveyStation {
+            x: 494px; y: 53px; title: "Uplink"; hint: "Upload";
+            cleared <- root.uploaded; locked <- !root.uplink-open && !root.uploaded;
+            arrived => { root.arrive("upload", "uplink"); }
+        }
+        rover := Area2D {
+            x <- root.position.x; y <- root.position.y;
+            width: 18px; height: 18px; area-tag: "rover"; monitoring: false;
+        }
+        Sprite2D {
+            x <- root.position.x - 7px; y <- root.position.y - 8px;
+            width: 32px; height: 32px; source: @image-url("rover-atlas.png");
+            frame-columns: 2; frame-rows: 2;
+        }
+    }
+    start-button := Button {
+        x: 20px; y: 314px; width: 119px; height: 38px;
+        text: "New survey"; clicked => { root.begin(); }
+    }
+    west-button := Button {
+        x: 151px; y: 314px; width: 110px; height: 38px; text: "West";
+        enabled <- root.started && !root.uploaded; clicked => { root.dispatch(73px, 93px); }
+    }
+    east-button := Button {
+        x: 273px; y: 314px; width: 110px; height: 38px; text: "East";
+        enabled <- root.started && !root.uploaded; clicked => { root.dispatch(232px, 93px); }
+    }
+    power-button := Button {
+        x: 395px; y: 314px; width: 127px; height: 38px; text: "Generator";
+        enabled <- root.started && !root.uploaded; clicked => { root.dispatch(391px, 93px); }
+    }
+    uplink-button := Button {
+        x: 534px; y: 314px; width: 126px; height: 38px; text: "Uplink";
+        enabled <- root.started && !root.uploaded; clicked => { root.dispatch(550px, 93px); }
+    }
+    status := Text {
+        x: 20px; y: 364px; width: 640px; height: 30px;
+        text <- root.message; color <- root.uploaded ? #98f2cc : #c6d7ea;
+    }
+}

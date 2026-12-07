@@ -1,0 +1,173 @@
+import { TileNavigationAgent2D, TileRouteState2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component GateDispatch inherits Window {
+    title: "XRack · Gate Dispatch";
+    width: 572px; height: 426px; background: #0e1924;
+
+    in property <bool> realtime: true;
+    out property <bool> delivered: false;
+    out property <bool> gate-closed: false;
+    out property <bool> gate-pending <- root.close-requested && !root.gate-closed;
+    out property <bool> gate-occupied <- courier.occupies-cell(root.gate);
+    out property <bool> replanning <- courier.replanning;
+    out property <bool> used-bypass: false;
+    out property <bool> approaching-gate <- courier.next-cell == root.gate && !root.gate-occupied;
+    out property <point2d> courier-position <- courier.position;
+    out property <int> courier-cell <- courier.cell;
+    out property <int> destination <- courier.destination;
+
+    private property <int> gate: 29;
+    private property <int> entry: 25;
+    private property <int> dock: 34;
+    private property <bool> close-requested: false;
+    private property <bool> flying: false;
+    private property <[int]> map: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1,
+        1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    pure function route-dot(cell: int, horizontal: bool) -> length {
+        let center = courier.cell-center(cell);
+        (horizontal ? center.x : center.y) - 3px
+    }
+
+    callback update-gate() => {
+        if root.close-requested && !root.gate-closed && !root.gate-occupied {
+            Model.set(root.map, root.gate, 1);
+            root.gate-closed = true;
+        } else if !root.close-requested && root.gate-closed {
+            Model.set(root.map, root.gate, 0);
+            root.gate-closed = false;
+        }
+    }
+
+    callback toggle-gate() => {
+        root.close-requested = !root.close-requested;
+        root.update-gate();
+    }
+
+    callback reset() => {
+        root.close-requested = false;
+        root.update-gate();
+        courier.destination = -1;
+        courier.place(root.entry);
+        root.flying = false;
+        root.delivered = false;
+        root.used-bypass = false;
+        clock.restart();
+    }
+
+    callback dispatch() => {
+        if !root.flying {
+            courier.place(root.entry);
+            root.used-bypass = false;
+            root.delivered = false;
+            courier.destination = root.dock;
+            root.flying = true;
+        }
+    }
+
+    callback advance(seconds: float) => {
+        root.update-gate();
+        if root.flying {
+            courier.step(seconds);
+            if courier.anchor >= 48 { root.used-bypass = true; }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && (root.flying || root.gate-pending);
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 34px; y: 13px; width: 420px; height: 37px; text: "Gate Dispatch";
+        font-size: 28px; color: #e7f2fa;
+    }
+    Text {
+        x: 34px; y: 53px; width: 492px; height: 22px; color: #b3c7d7;
+        text: "Dispatch the courier, then switch the gate to change its route.";
+    }
+
+    bay := Rectangle {
+        x: 34px; y: 83px; width: 504px; height: 252px;
+        border-radius: 12px; clip: true; background: #1a2e3d;
+        TileMap2D {
+            source: @image-url("terrain-atlas.png");
+            frame-columns: 2; frame-rows: 1;
+            tiles <- root.map; map-columns: 12; tile-width: 42px; tile-height: 42px;
+        }
+        Rectangle {
+            x: 46px; y: 88px; width: 34px; height: 34px; border-radius: 8px;
+            border-color: #62bbd7; border-width: 1px; background: #1e3d51;
+        }
+        Rectangle {
+            x: 424px; y: 88px; width: 34px; height: 34px; border-radius: 8px;
+            background <- root.delivered ? #24654d : #1c453d;
+            border-color: #82e4bb; border-width: 1px;
+        }
+        for cell in courier.route : Rectangle {
+            x <- root.route-dot(cell, true);
+            y <- root.route-dot(cell, false);
+            width: 6px; height: 6px; border-radius: 3px; background: #87cdbc;
+        }
+        Rectangle {
+            x: 211px; y: 85px; width: 40px; height: 40px; border-radius: 4px;
+            background <- root.gate-closed ? #743a35 : #254c46;
+            border-color <- root.gate-pending ? #ffcf82 : root.gate-closed ? #ff9c75 : #75cfa9;
+            border-width: 2px;
+            Rectangle {
+                x: 7px; y: 6px; width: 8px; height: 28px; border-radius: 2px;
+                visible <- root.gate-closed; background: #f4ab71;
+            }
+            Rectangle {
+                x: 25px; y: 6px; width: 8px; height: 28px; border-radius: 2px;
+                visible <- root.gate-closed; background: #f4ab71;
+            }
+        }
+
+        courier := TileNavigationAgent2D {
+            tiles <- root.map; map-columns: 12; tile-width: 42px; tile-height: 42px;
+            body-width: 22px; body-height: 22px; speed: 112px;
+            reached(cell) => {
+                if cell == root.dock {
+                    root.flying = false;
+                    root.delivered = true;
+                }
+            }
+            Rectangle {
+                width: 22px; height: 22px; border-radius: 8px;
+                background: #64cce6; border-color: #c7f5ff; border-width: 2px;
+                Rectangle { x: 8px; y: 8px; width: 6px; height: 6px; border-radius: 3px; background: #24475e; }
+            }
+        }
+    }
+
+    status := Text {
+        x: 34px; y: 347px; width: 500px; height: 24px; color: #addcd0;
+        text <- root.gate-pending ? "Waiting for the courier to clear the gate"
+            : root.delivered ? (root.used-bypass ? "Delivered via the bypass" : "Delivered via the direct lane")
+            : root.replanning ? "Replanning from the current lane"
+            : courier.state == TileRouteState2D::Waiting ? "Waiting for a route"
+            : root.flying ? (root.approaching-gate ? "Approaching the gate"
+                : root.gate-closed ? "Following the bypass" : "Following the direct lane")
+            : "Courier ready";
+    }
+    dispatch-button := Button {
+        x: 34px; y: 380px; width: 109px; height: 36px; text: "Dispatch";
+        enabled <- !root.flying; clicked => { root.dispatch(); }
+    }
+    gate-button := Button {
+        x: 155px; y: 380px; width: 130px; height: 36px;
+        text <- root.gate-pending ? "Cancel close" : root.gate-closed ? "Open gate" : "Close gate";
+        clicked => { root.toggle-gate(); }
+    }
+    reset-button := Button {
+        x: 451px; y: 380px; width: 87px; height: 36px; text: "Reset"; clicked => { root.reset(); }
+    }
+}

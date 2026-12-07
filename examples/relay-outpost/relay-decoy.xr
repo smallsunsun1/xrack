@@ -1,0 +1,205 @@
+import { NavigationLink3D, NavigationPoint3D, PatrolAgent3D, PatrolState3D, SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct DecoyFinish { unlit: bool }
+
+export component RelayDecoy inherits Window {
+    title: "XRack · Relay Decoy";
+    width: 732px; height: 474px; background: #101923;
+
+    in property <bool> realtime: true;
+    out property <bool> recovered: false;
+    out property <bool> pursuing <- guard.state == PatrolState3D::Pursuing;
+    out property <bool> investigating <- guard.state == PatrolState3D::Investigating;
+    out property <bool> searching <- guard.state == PatrolState3D::Searching;
+    out property <bool> can-recover <- root.searching && guard.anchor == 3 && !root.recovered;
+    out property <int> visits: 0;
+    out property <int> destination <- guard.destination;
+    out property <point3d> guard-position <- guard.anchor >= 0 ? guard.position : root.guard-start;
+    out property <point3d> investigation-point <- guard.investigation-point;
+
+    private property <float> beacon-time: 0;
+    private property <bool> beacon-active <- root.beacon-time > 0;
+    private property <int> obstacle: 0;
+    private property <point3d> guard-start: Point3D.new(-3.3, 0.52, -1.35);
+    private property <point3d> beacon: Point3D.new(2.78, 0.72, 1.5);
+    private property <point3d> housing: Point3D.new(0, 0.8, -1.05);
+    private property <vector3d> housing-size: Vector3D.new(0.56, 1.6, 1.12);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <DecoyFinish> unlit: DecoyFinish { unlit: true };
+    private property <NavigationPoint3D> missing;
+    private property <[NavigationPoint3D]> nodes: [
+        NavigationPoint3D { position: root.guard-start },
+        NavigationPoint3D { position: Point3D.new(-3.3, 0.52, 1.5) },
+        NavigationPoint3D { position: Point3D.new(-0.85, 0.52, 1.5) },
+        NavigationPoint3D { position: Point3D.new(2.6, 0.52, 1.5) },
+    ];
+
+    pure function floor-point(index: int) -> NavigationPoint3D {
+        let node = Model.at(root.nodes, index, root.missing);
+        NavigationPoint3D { position: Point3D.new(node.position.x, 0.03, node.position.z) }
+    }
+
+    pure function link(first: int, second: int) -> NavigationLink3D {
+        NavigationLink3D { from-node: first, to-node: second, enabled: true, two-way: true, penalty: 0 }
+    }
+
+    callback reset() => {
+        if root.obstacle == 0 {
+            root.obstacle = Physics3D.add-box(root.world, root.housing, root.housing-size, 0, 0.4, 0);
+        }
+        root.beacon-time = 0;
+        root.recovered = false;
+        root.visits = 0;
+        observer.reset();
+        guard.start(0);
+        clock.restart();
+    }
+
+    callback deploy() -> bool => {
+        if guard.anchor < 0 { root.reset(); }
+        let accepted = !root.beacon-active && !root.recovered
+            && (guard.state == PatrolState3D::Patrolling || guard.state == PatrolState3D::Dwelling);
+        if accepted { root.beacon-time = 0.72; }
+        accepted
+    }
+
+    callback recover() -> bool => {
+        let accepted = root.can-recover;
+        if accepted { root.recovered = true; }
+        accepted
+    }
+
+    callback advance(seconds: float) => {
+        if seconds > 0 && Math.is-finite(seconds) {
+            if guard.anchor < 0 { root.reset(); }
+            observer.step(seconds);
+            guard.step(seconds);
+            if root.beacon-active {
+                root.beacon-time = Math.max(0, root.beacon-time - seconds);
+            }
+        }
+    }
+
+    observer := SightSensor3D {
+        world <- root.world;
+        origin <- Point3D.new(root.guard-position.x, root.guard-position.y + 0.46, root.guard-position.z);
+        forward: Vector3D.new(1, 0, 0);
+        target <- root.beacon;
+        enabled <- root.beacon-active;
+        field-of-view: 100;
+        max-distance: 8;
+        acquire-delay: 0.18;
+    }
+
+    guard := PatrolAgent3D {
+        points <- root.nodes;
+        links <- [root.link(0, 1), root.link(1, 2), root.link(2, 3)];
+        stations: [0, 1];
+        initial-forward: Vector3D.new(0, 0, 1);
+        patrol-speed: 2;
+        investigation-speed: 3.6;
+        search-time: 2;
+        projection-radius: 0.9;
+        sight-state <- observer.state;
+        has-last-seen <- observer.has-last-seen;
+        last-seen <- observer.last-seen;
+        state-changed(state) => {
+            if state == PatrolState3D::Searching { root.visits += 1; }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 22px; y: 12px; width: 340px; height: 39px; text: "Relay Decoy";
+        font-size: 28px; color: #e8f3ff;
+    }
+    status := Text {
+        x: 22px; y: 54px; width: 420px; height: 22px; color: #a4dfd2;
+        text <- match guard.state {
+            Idle => "Waiting at the depot",
+            Patrolling => "Patrolling the supply lane",
+            Dwelling => "Waiting at a patrol station",
+            Pursuing => "Following the decoy signal",
+            Investigating => "Investigating the last signal",
+            Searching => "Searching the decoy site",
+        };
+    }
+    supply-status := Text {
+        x: 451px; y: 54px; width: 258px; height: 22px; horizontal-alignment: right; color: #b9ecfa;
+        text <- root.recovered ? "Supply recovered" : root.can-recover ? "Supply lane clear" : "Deploy a decoy to clear the lane";
+    }
+
+    viewport := SceneView3D {
+        x: 22px; y: 86px; width: 688px; height: 315px; scene-background: #192f46;
+        scene-tone-map: none; ambient-intensity: 0.75; multisampling: true; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(1.2, 7.7, 9.8);
+            look-at-point: Point3D.new(0, 0.52, 0);
+            field-of-view: 37;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.35, -0.88, -0.5));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.14, 0);
+            scale: Vector3D.new(9.05, 0.28, 5.5); color: #344d64;
+        }
+        for stripe in [1, 2, 3, 4, 5, 6, 7, 8] : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(stripe - 4.5, 0.012, 0);
+            scale: Vector3D.new(0.014, 0.02, 5.25); color: #43637a;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.housing; scale <- root.housing-size; color: #566b90;
+        }
+        Path3D {
+            path-points <- [root.floor-point(0), root.floor-point(1)];
+            sweep-profile: "tube"; sweep-width: 0.043; color: #eab673; material <- root.unlit;
+        }
+        Path3D {
+            path-points <- [root.floor-point(1), root.floor-point(2), root.floor-point(3)];
+            sweep-profile: "tube"; sweep-width: 0.032; color: #6db8d6; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-3.28, 0.03, -1.35); scale: Vector3D.new(0.9, 0.06, 0.9);
+            color <- root.recovered ? #7ee8b5 : #d3a55e; material <- root.unlit;
+        }
+        if !root.recovered : Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-3.28, 0.24, -1.35);
+            scale: Vector3D.new(0.42, 0.4, 0.42); color: #f6bd68;
+        }
+        officer := Model3D {
+            mesh: "primitive:sphere"; position <- root.guard-position; scale: Vector3D.new(0.39, 0.47, 0.39);
+            color <- root.pursuing ? #ffad7a : root.searching ? #b6a6ee : #c2dbf2;
+        }
+        if root.beacon-active : Model3D {
+            mesh: "primitive:sphere"; position <- root.beacon; scale: Vector3D.new(0.21, 0.21, 0.21);
+            color: #8ff4e9; material <- root.unlit;
+        }
+        if guard.has-investigated-point : Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(root.investigation-point.x, 0.043, root.investigation-point.z);
+            scale: Vector3D.new(0.85, 0.086, 0.85); color: #9083ca; material <- root.unlit;
+        }
+    }
+
+    deploy-button := Button {
+        x: 22px; y: 417px; width: 136px; height: 39px; text: "Deploy decoy";
+        enabled <- !root.beacon-active && !root.recovered
+            && (guard.anchor < 0 || guard.state == PatrolState3D::Patrolling || guard.state == PatrolState3D::Dwelling);
+        clicked => { root.deploy(); }
+    }
+    supply-button := Button {
+        x: 169px; y: 417px; width: 153px; height: 39px; text: "Collect supply";
+        enabled <- root.can-recover; clicked => { root.recover(); }
+    }
+    reset-button := Button {
+        x: 624px; y: 417px; width: 86px; height: 39px; text: "Reset";
+        clicked => { root.reset(); }
+    }
+}

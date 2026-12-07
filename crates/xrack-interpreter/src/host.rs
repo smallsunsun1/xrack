@@ -1,8 +1,51 @@
 use crate::{
-    Error, Program, RecordList, RecordRowValidator, RecordSchemas, RecordValue, Result, Value,
-    ValueType,
+    Error, Instance, Member, Program, RecordList, RecordRowValidator, RecordSchemas, RecordValue,
+    Result, Value, ValueType,
 };
 use std::{fmt::Display, rc::Rc};
+
+/// An edit of a component's live record list. Replacing and moving preserve row identities.
+pub enum RecordRowEdit {
+    Insert(usize, RecordValue),
+    Replace(usize, RecordValue),
+    Remove(usize),
+    Move { from: usize, to: usize },
+}
+
+impl Instance {
+    /// Edit the model currently bound to a public writable record-list property.
+    pub fn edit_record_rows(&self, name: &str, edit: RecordRowEdit) -> Result<()> {
+        self.require_public(&Member::root(name), true)?;
+        let list = self.record_model(name)?;
+        if let RecordRowEdit::Insert(_, row) | RecordRowEdit::Replace(_, row) = &edit {
+            self.validate_record_row(name, row)?;
+        }
+        let model = list.model();
+        let len = model.len();
+        let valid = match edit {
+            RecordRowEdit::Insert(index, row) => model.insert(index, row),
+            RecordRowEdit::Replace(index, row) => match model.row(index) {
+                Some(current) if current == row => true,
+                Some(_) => model.set_row(index, row),
+                None => false,
+            },
+            RecordRowEdit::Remove(index) if index < len => {
+                model.remove(index);
+                model.len() < len
+            }
+            RecordRowEdit::Remove(_) => false,
+            RecordRowEdit::Move { from, to } if from == to => from < len,
+            RecordRowEdit::Move { from, to } => model.move_row(from, to),
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::Evaluation(format!(
+                "property {name}: invalid row edit for a model with {len} rows"
+            )))
+        }
+    }
+}
 
 pub(super) fn record_validator(records: Rc<RecordSchemas>) -> Rc<RecordRowValidator> {
     Rc::new(move |name, row| {

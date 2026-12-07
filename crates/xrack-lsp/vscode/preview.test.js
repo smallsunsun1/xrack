@@ -30,6 +30,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 if (message.sceneEdit) events.emit('sceneEdit', message.sceneEdit);
                 if (message.sceneInstanceError) events.emit('sceneInstanceError', message);
                 if (message.sceneMeasurement) events.emit('sceneMeasurement', message);
+                if (message.gamepadAcknowledged) events.emit('gamepadAck', message.gamepadAcknowledged);
             },
         },
         onDidDispose: on('dispose'),
@@ -62,7 +63,10 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 case 'load':
                     if (message.text === 'invalid') return { error: 'syntax error' };
                     return { image: 'image', size: [120, 80], component: 'Probe', components: ['Probe'],
-                        inputs: [], scene_editing: true };
+                        inputs: [], scene_editing: true, gamepad_enabled: true };
+                case 'gamepad':
+                    events.emit('gamepadRequest', message.input);
+                    return {};
                 case 'activate':
                     return new Promise(resolve => events.emit('activating', resolve, message.scene_selection));
                 case 'click':
@@ -230,6 +234,19 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const frame = messages.find(message => message.image);
         assert.equal(frame?.status, 'Live preview');
         await new Promise(resolve => setImmediate(resolve));
+        assert.ok(frame.gamepadTarget);
+        const delivered = once(events, 'gamepadRequest');
+        const ack = once(events, 'gamepadAck');
+        const input = { reset: true, samples: [] };
+        events.emit('incoming', { type: 'gamepad', target: frame.gamepadTarget, batch: 1, input });
+        assert.deepEqual(await delivered, [input]);
+        assert.deepEqual(await ack, [{ target: frame.gamepadTarget, batch: 1 }]);
+        let stale = false;
+        events.once('gamepadRequest', () => { stale = true; });
+        const staleAck = once(events, 'gamepadAck');
+        events.emit('incoming', { type: 'gamepad', target: frame.gamepadTarget + 1, batch: 2, input });
+        await staleAck;
+        assert.equal(stale, false);
         events.emit('incoming', { type: 'scene_edit_mode', enabled: true });
         const edit = once(events, 'sceneEdit');
         const address = { type: 'select_scene_instance', frame: frame.frame, viewport_path: [0], row: 2, mesh_node: -1 };

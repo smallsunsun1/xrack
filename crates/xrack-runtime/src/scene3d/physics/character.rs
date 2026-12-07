@@ -27,6 +27,12 @@ const SIDE: i64 = 1;
 const UP: i64 = 2;
 const DOWN: i64 = 4;
 
+struct BufferedJump {
+    speed: f32,
+    seconds: f64,
+    waited_steps: u64,
+}
+
 #[derive(Clone)]
 pub(crate) struct CharacterBodyObservation {
     world: Weak<WorldState>,
@@ -74,6 +80,9 @@ pub(super) struct Character {
     push_mass: f32,
     flags: i64,
     support: i64,
+    steps_since_ground: Option<u64>,
+    buffered_jump: Option<BufferedJump>,
+    jump_count: i64,
     hits: Vec<CharacterCollision>,
     report_hits: bool,
     reports: Vec<PhysicsContact3D>,
@@ -153,20 +162,46 @@ impl PhysicsWorld3D {
     }
 
     pub fn jump_character(&self, body: i64, speed: f64) -> bool {
+        self.request_character_jump(body, speed, 0.0, 0.0)
+    }
+
+    /// Jump now when supported or inside the grace window, or buffer until a later landing.
+    /// Both windows are measured in simulated seconds. A newer accepted request replaces a queued one.
+    pub fn request_character_jump(
+        &self,
+        body: i64,
+        speed: f64,
+        buffer_seconds: f64,
+        coyote_seconds: f64,
+    ) -> bool {
         let speed = speed as f32;
-        if !(speed.is_finite() && speed > 0.0) {
+        if !(speed.is_finite() && speed > 0.0)
+            || ![buffer_seconds, coyote_seconds]
+                .into_iter()
+                .all(|seconds| seconds.is_finite() && seconds >= 0.0)
+        {
             return false;
         }
-        self.update(|simulation| {
+        self.update_selectively(|simulation| {
+            let timestep = simulation.clock.timestep();
             let character = simulation.characters.get_mut(&body)?;
-            if character.flags & DOWN == 0 {
-                return None;
+            let in_grace = coyote_seconds > 0.0
+                && character
+                    .steps_since_ground
+                    .is_some_and(|steps| steps as f64 * timestep <= coyote_seconds);
+            if character.flags & DOWN != 0 || in_grace {
+                character.launch_jump(speed);
+                Some(((), true))
+            } else if buffer_seconds > 0.0 {
+                character.buffered_jump = Some(BufferedJump {
+                    speed,
+                    seconds: buffer_seconds,
+                    waited_steps: 0,
+                });
+                Some(((), false))
+            } else {
+                None
             }
-            character.gravity_velocity.y = speed;
-            character.airborne_movement = character.movement;
-            character.flags &= !DOWN;
-            character.support = 0;
-            Some(())
         })
         .is_some()
     }
@@ -187,6 +222,9 @@ impl PhysicsWorld3D {
             character.airborne_movement = character.movement;
             character.flags = 0;
             character.support = 0;
+            character.steps_since_ground = None;
+            character.buffered_jump = None;
+            character.jump_count = 0;
             simulation.character_hits_changed |= !character.reports.is_empty();
             character.reports.clear();
             simulation.snap_pose_history(body, Pose::from_translation(center));
@@ -216,6 +254,11 @@ impl PhysicsWorld3D {
     /// The body supporting this character after its last move, or zero.
     pub fn character_support(&self, body: i64) -> i64 {
         self.read_character(body, |character| character.support)
+    }
+
+    /// Number of jumps initiated since the character was created or teleported.
+    pub fn character_jump_count(&self, body: i64) -> i64 {
+        self.read_character(body, |character| character.jump_count)
     }
 
     pub(in crate::scene3d) fn observe_character(
@@ -300,6 +343,7 @@ impl Simulation {
         }
         self.prepare_query_bvh();
         let world = &mut self.world;
+        let timestep = self.clock.timestep();
         let dt = world.integration_parameters.dt;
         for (id, character) in &mut self.characters {
             let Some(&body) = self.bodies.get(id) else {
@@ -340,6 +384,7 @@ impl Simulation {
                 )
             };
             let report_start = character.reports.len();
+            character.advance_jump_windows(timestep);
             let next = character.move_step(&mut query, &*shape, pose, dt);
             self.character_hits_changed |= !character.reports.is_empty();
             if character.reports.len() > report_start
@@ -413,6 +458,9 @@ impl Character {
                 push_mass: 1.0,
                 flags: 0,
                 support: 0,
+                steps_since_ground: None,
+                buffered_jump: None,
+                jump_count: 0,
                 hits: Vec::new(),
                 report_hits: false,
                 reports: Vec::new(),
@@ -457,6 +505,31 @@ impl Character {
         if gravity == Vector::ZERO {
             self.gravity_velocity = Vector::ZERO;
         }
+    }
+
+    fn launch_jump(&mut self, speed: f32) {
+        self.gravity_velocity.y = speed;
+        self.airborne_movement = self.movement;
+        self.flags &= !DOWN;
+        self.support = 0;
+        self.steps_since_ground = None;
+        self.buffered_jump = None;
+        self.jump_count = self.jump_count.saturating_add(1);
+    }
+
+    fn advance_jump_windows(&mut self, timestep: f64) {
+        if let Some(mut pending) = self.buffered_jump.take() {
+            if self.flags & DOWN != 0 {
+                self.launch_jump(pending.speed);
+            } else {
+                pending.waited_steps = pending.waited_steps.saturating_add(1);
+                // A request can still use support reached exactly at the expiry boundary.
+                if pending.waited_steps as f64 * timestep <= pending.seconds {
+                    self.buffered_jump = Some(pending);
+                }
+            }
+        }
+        self.steps_since_ground = self.steps_since_ground.map(|steps| steps.saturating_add(1));
     }
 
     fn move_step(
@@ -591,8 +664,11 @@ impl Character {
                 self.gravity_velocity -= normal * into;
             }
         }
-        if self.flags & DOWN != 0 && self.gravity_velocity.y < 0.0 {
-            self.gravity_velocity.y = 0.0;
+        if self.flags & DOWN != 0 {
+            self.steps_since_ground = Some(0);
+            if self.gravity_velocity.y < 0.0 {
+                self.gravity_velocity.y = 0.0;
+            }
         }
         let solve_impulses = self.push_mass > 0.0
             && self.hits.iter().any(|hit| {

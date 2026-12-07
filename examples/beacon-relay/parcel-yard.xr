@@ -1,0 +1,164 @@
+import { BodyPose2D, PhysicsWorld2D, RigidBody2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component ParcelYard inherits Window {
+    title: "XRack · Parcel Yard";
+    width: 576px; height: 434px; background: #0e1824;
+
+    in property <bool> realtime: true;
+    out property <int> tick: 0;
+    out property <bool> running: false;
+    out property <bool> delivered: false;
+    out property <int> roller-impacts: 0;
+    out property <int> dock-entries: 0;
+    out property <BodyPose2D> roller-pose <- root.roller > 0 ? yard.pose(root.roller)
+        : BodyPose2D { position: root.roller-start, angle: 0 };
+    out property <vector2d> roller-velocity <- yard.velocity(root.roller);
+    out property <BodyPose2D> parcel-pose <- root.parcel > 0 ? yard.pose(root.parcel)
+        : BodyPose2D { position: root.parcel-start, angle: 0 };
+    out property <BodyPose2D> falling-pose <- root.falling > 0 ? yard.pose(root.falling)
+        : BodyPose2D { position: root.falling-start, angle: 0 };
+    private property <point2d> roller-start: Point2D.new(80px, 235px);
+    private property <point2d> parcel-start: Point2D.new(221px, 235px);
+    private property <point2d> falling-start: Point2D.new(139px, 104px);
+    private property <bool> initialized: false;
+    private property <int> roller: 0;
+    private property <int> parcel: 0;
+    private property <int> falling: 0;
+    private property <int> dock-sensor: 0;
+
+    yard := PhysicsWorld2D {
+        stepped => {
+            root.tick += 1;
+            let contact = yard.contact-changes(root.parcel);
+            for other in contact.entered {
+                if other == root.roller { root.roller-impacts += 1; }
+            }
+            let dock = yard.sensor-changes(root.dock-sensor);
+            for body in dock.entered {
+                if body == root.parcel {
+                    root.dock-entries += 1;
+                    root.delivered = true;
+                    root.running = false;
+                }
+            }
+        }
+    }
+
+    callback reset() => {
+        root.running = false;
+        root.delivered = false;
+        root.roller-impacts = 0;
+        root.dock-entries = 0;
+        root.tick = 0;
+        yard.clear();
+        yard.add-box(Point2D.new(264px, 271px), Vector2D.new(528px, 28px), 0, 0.32, 0);
+        yard.add-box(Point2D.new(6px, 126px), Vector2D.new(12px, 252px), 0, 0.3, 0.2);
+        yard.add-box(Point2D.new(522px, 126px), Vector2D.new(12px, 252px), 0, 0.3, 0.2);
+        root.roller = yard.add-circle(root.roller-start, 22px, 4, 0.18, 0.24);
+        root.parcel = yard.add-box(root.parcel-start, Vector2D.new(44px, 44px), 1, 0.28, 0.1);
+        root.falling = yard.add-box(root.falling-start, Vector2D.new(36px, 36px), 0.7, 0.28, 0.1);
+        root.dock-sensor = yard.add-box-sensor(Point2D.new(472px, 239px), Vector2D.new(60px, 32px), 0);
+        yard.set-collision-filter(root.parcel, 1, 0);
+        yard.set-collision-filter(root.dock-sensor, 2, 1);
+        yard.watch-contacts(root.parcel, true);
+        root.initialized = true;
+        yard.set-ccd(root.roller, true);
+        clock.restart();
+    }
+
+    callback roll() -> bool => {
+        if root.roller == 0 { root.reset(); }
+        let center = root.roller-pose.position;
+        let pushed = !root.delivered && yard.impulse-at(root.roller, Vector2D.new(2120px, 0px),
+            Point2D.new(center.x, center.y - 9px));
+        if pushed { root.running = true; }
+        pushed
+    }
+
+    callback step() => {
+        if root.running { yard.step(); }
+    }
+
+    callback remove-falling() -> bool => {
+        let removed = yard.remove(root.falling);
+        if removed { root.falling = 0; }
+        removed
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && root.running;
+        step(delta, elapsed, frame) => { root.step(); }
+    }
+
+    Text {
+        x: 24px; y: 16px; width: 320px; height: 38px;
+        text: "Parcel Yard"; font-size: 28px; color: #e9f4ff;
+    }
+    Text {
+        x: 24px; y: 57px; width: 492px; height: 21px;
+        text: "Roll the orange wheel to push the blue crate into the dock."; color: #a3b7cb;
+    }
+
+    Rectangle {
+        x: 24px; y: 90px; width: 528px; height: 284px;
+        background: #142337; border-radius: 14px; clip: true;
+        for column in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : Rectangle {
+            x <- column * 48px; width: 1px; height: 257px; background: #21344a;
+        }
+        for row in [1, 2, 3, 4, 5] : Rectangle {
+            y <- row * 44px; width: 528px; height: 1px; background: #21344a;
+        }
+        Rectangle { width: 12px; height: 257px; background: #2b4056; }
+        Rectangle { x: 516px; width: 12px; height: 257px; background: #2b4056; }
+        Rectangle {
+            x: 396px; y: 185px; width: 114px; height: 72px;
+            background <- root.delivered ? #144e46 : #203b47;
+            border-color: #51c9aa; border-width: 1px; border-radius: 6px;
+            Text { x: 11px; y: 5px; width: 86px; height: 17px; text: "DOCK"; color: #91ead2; }
+        }
+        Rectangle { y: 257px; width: 528px; height: 27px; background: #2b4056; }
+        Rectangle { y: 257px; width: 528px; height: 2px; background: #708da7; }
+
+        RigidBody2D {
+            body-width: 36px; body-height: 36px; pose <- root.falling-pose;
+            visible <- root.falling != 0 || !root.initialized;
+            Rectangle {
+                width: 36px; height: 36px;
+                background: #885cbe; border-color: #d1b1fb; border-width: 2px; border-radius: 5px;
+                Rectangle { x: 8px; y: 8px; width: 20px; height: 5px; background: #d1b1fb; border-radius: 2px; }
+            }
+        }
+        RigidBody2D {
+            body-width: 44px; body-height: 44px; pose <- root.parcel-pose;
+            Rectangle {
+                width: 44px; height: 44px;
+                background: #2387ca; border-color: #95dcff; border-width: 2px; border-radius: 6px;
+                Rectangle { x: 9px; y: 9px; width: 26px; height: 5px; background: #95dcff; border-radius: 2px; }
+            }
+        }
+        RigidBody2D {
+            body-width: 44px; body-height: 44px; pose <- root.roller-pose;
+            Rectangle {
+                width: 44px; height: 44px;
+                background: #efab4e; border-color: #ffd58e; border-width: 2px; border-radius: 22px;
+                Rectangle { x: 20px; y: 6px; width: 4px; height: 16px; background: #643b20; border-radius: 2px; }
+            }
+        }
+    }
+
+    status := Text {
+        x: 24px; y: 389px; width: 308px; height: 32px; color: #a3dccc;
+        text <- root.delivered ? "Parcel delivered" : root.running
+            ? "Simulation running  ·  Impacts " + root.roller-impacts : "Ready to roll";
+    }
+    roll-button := Button {
+        x: 367px; y: 385px; width: 87px; height: 36px; text: "Roll";
+        enabled <- !root.delivered;
+        clicked => { root.roll(); }
+    }
+    reset-button := Button {
+        x: 464px; y: 385px; width: 88px; height: 36px; text: "Reset";
+        clicked => { root.reset(); }
+    }
+}

@@ -1,0 +1,41 @@
+import { BodyPose2D, PhysicsJoint2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component JointRange2DProbe inherits Window {
+    out property <length> span <- rig.joint-length(root.tether);
+    out property <point2d> bob-position <- root.pose.position;
+    private property <BodyPose2D> pose <- rig.pose(root.bob);
+    private property <point2d> origin: Point2D.new(0px, 0px);
+    private property <point2d> start: Point2D.new(145px, 0px);
+    private property <int> mount: 0;
+    private property <int> bob: 0;
+    private property <PhysicsJoint2D> tether: PhysicsJoint2D::Invalid;
+
+    rig := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+
+    callback setup() -> bool => {
+        rig.clear();
+        root.mount = rig.add-circle(root.origin, 6px, 0, 0, 0);
+        root.bob = rig.add-circle(root.start, 8px, 1, 0, 0);
+        root.tether = rig.add-distance-joint(root.mount, root.bob, root.origin, root.start, 100px, 170px);
+        match root.tether {
+            Invalid => false, Fixed(_) => false, Hinge(_) => false, Slider(_) => false, Distance(_) => true,
+        }
+    }
+
+    callback rejects-invalid-joints() -> bool => {
+        let invalid = rig.add-slider(root.mount, root.bob, root.origin, Vector2D.new(0px, 0px), 0px, 100px);
+        let rejected = match invalid {
+            Invalid => true, Fixed(_) => false, Hinge(_) => false, Slider(_) => false, Distance(_) => false,
+        };
+        rejected && !rig.drive-hinge(root.tether, 100, 20)
+            && !rig.drive-slider(root.tether, 100px, 20)
+            && !rig.set-hinge-limits(root.tether, -10, 15)
+            && !rig.set-length-limits(root.tether, 160px, 120px)
+    }
+
+    callback impulse(amount: length) -> bool => { rig.impulse(root.bob, Vector2D.new(amount, 0px)) }
+    callback advance() -> bool => { rig.step() }
+    callback cap-distance(distance: length) -> bool => { rig.set-length-limits(root.tether, 100px, distance) }
+    callback remove-mount() -> bool => { rig.remove(root.mount) }
+    callback remove-tether() -> bool => { rig.remove-joint(root.tether) }
+}

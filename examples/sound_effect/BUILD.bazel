@@ -1,5 +1,49 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
+
+_GAME3D_SOURCES = [
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game3d.xr",
+]
+
+xr_ui_library(
+    name = "acoustic_lab_ui",
+    src = "sound-occlusion.xr",
+    assets = ["beacon.wav"],
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_acoustic_lab",
+    srcs = ["play_acoustic_lab.rs"],
+    data = ["beacon.wav"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":acoustic_lab_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "sound_occlusion_test",
+    srcs = ["sound_occlusion_test.rs"],
+    compile_data = ["sound-occlusion.xr"],
+    data = [
+        "beacon.wav",
+        "//crates/xrack:ui/crowd_motion.xr",
+        "//crates/xrack:ui/game3d.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":acoustic_lab_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
 
 exports_files(
     ["click.wav", "sound_effect.xr"],

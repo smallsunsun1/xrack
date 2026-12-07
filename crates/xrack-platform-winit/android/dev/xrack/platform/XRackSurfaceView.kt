@@ -1,0 +1,666 @@
+package dev.xrack.platform
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.PointF
+import android.graphics.Rect
+import android.os.Looper
+import android.util.AttributeSet
+import android.view.Choreographer
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import java.io.File
+import java.lang.ref.WeakReference
+
+/** Embeds an XRack component in a native Android layout on the main thread. */
+class XRackSurfaceView @JvmOverloads constructor(
+    context: Context,
+    attributes: AttributeSet? = null,
+) : SurfaceView(context, attributes), SurfaceHolder.Callback, AutoCloseable {
+    /** Whether an editor automatically opens the on-screen keyboard when it receives focus. */
+    var showSoftInputOnFocus: Boolean = true
+
+    var onRenderError: ((IllegalStateException) -> Unit)? = null
+    var lastRenderError: IllegalStateException? = null
+        private set
+
+    /** Called on the main thread when the presented scene starts or stops consuming system Back. */
+    var onBackAvailabilityChanged: ((Boolean) -> Unit)? = null
+    var canHandleBack: Boolean = false
+        private set
+
+    private var handle = 0L
+    private var surfaceAttached = false
+    private var framePending = false
+    private val pressedHardwareKeys = mutableMapOf<Long, Boolean>()
+    private var deadKey: Pair<Int, Int>? = null
+    private var tapStart: PointF? = null
+    private var ownsTouchStream = false
+    private val deferredWindowTouches = ArrayDeque<MotionEvent>()
+    private val expireWindowTouches = Runnable { discardWindowTouches() }
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val callbacks = mutableMapOf<String, XRackSurfaceView.(List<XRackValue>) -> XRackValue?>()
+    private val density get() = resources.displayMetrics.density
+    private var geometryDirty = true
+    private val appearance = XRackAppearanceObserver(this) { invalidateAppearance() }
+    private var appearanceDirty = true
+    private val geometryOrigin = IntArray(2)
+    private val geometryBounds = Rect()
+    private val geometryListener = ViewTreeObserver.OnGlobalLayoutListener { invalidateGeometry() }
+    private val editor = XRackEmbeddedEditor(this, { state, text, anchor, caret, markedStart, markedEnd ->
+        val token = handle
+        val handled = nativeText(token, state.session, state.text, text, anchor, caret, markedStart, markedEnd)
+        if (token == handle) {
+            scheduleFrame()
+            Pair(handled, nativeEditor(token))
+        } else Pair(false, null)
+    }, {
+        val handled = nativeKey(handle, "Enter", "", 0, pressed = true, repeat = false)
+        scheduleFrame()
+        handled
+    }, { showSoftInputOnFocus })
+    private val textEditing = XRackTextEditing(this, { token, x, y ->
+        if (surfaceAttached && token == handle) nativeBeginTextMenu(token, x / density, y / density)?.also {
+            tapStart = null
+            scheduleFrame()
+        } else null
+    }, { token, session, command ->
+        val handled = surfaceAttached && token == handle && nativeTextMenuAction(token, session, command)
+        if (handled) {
+            syncClipboard(token)
+            scheduleFrame()
+        }
+        handled
+    }, { token, session -> if (token == handle) nativeDismissTextMenu(token, session) })
+    private val accessibility = XRackAccessibilityBridge(this, false, object : XRackAccessibilityActions {
+        override fun enabled(active: Boolean) {
+            if (handle != 0L) nativeResetAccessibility(handle)
+            if (active) scheduleFrame()
+        }
+
+        override fun perform(id: Int, code: Int, value: String?, progress: Float): Boolean {
+            if (!surfaceAttached) return false
+            if (!nativeAccessibilityAction(handle, id, code, value, progress)) return false
+            scheduleFrame()
+            return true
+        }
+    })
+    private val frameCallback = Choreographer.FrameCallback {
+        framePending = false
+        if (surfaceAttached && isShown && windowVisibility == View.VISIBLE) {
+            val token = handle
+            val delay = try {
+                syncContentGeometry(token)
+                syncAppearance(token)
+                nativePresent(token).also {
+                    if (handle != token || !surfaceAttached) return@FrameCallback
+                    lastRenderError = null
+                    if (accessibility.active) nativePublishAccessibility(token)
+                    if (hasWindowFocus()) editor.sync(nativeEditor(token))
+                    textEditing.reconcile { nativeTextMenuIsCurrent(token, it) }
+                    nativeTakeTextMenu(token)?.let { textEditing.present(token, it) }
+                    syncClipboard(token)
+                    if (handle == token && surfaceAttached) publishBackAvailability(nativeCanHandleBack(token))
+                }
+            } catch (error: IllegalStateException) {
+                report(error)
+                -1L
+            }
+            if (delay >= 0) scheduleFrame(delay)
+        }
+    }
+
+    init {
+        holder.addCallback(this)
+        isFocusableInTouchMode = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    /** Keep the module and its adjacent resources available until [close]. */
+    @JvmOverloads
+    fun open(module: File, exportedComponent: String, restoring: ByteArray? = null) {
+        checkUiThread()
+        System.loadLibrary("xrack_mobile_runtime")
+        val next = nativeOpen(module.absolutePath, exportedComponent, restoring)
+        close()
+        handle = next
+        val frame = holder.surfaceFrame
+        if (holder.surface.isValid && frame.width() > 0 && frame.height() > 0) {
+            updateSurface(holder.surface, frame.width(), frame.height())
+        }
+    }
+
+    /** Save the named public writable properties for a future view or Activity. */
+    fun saveState(vararg properties: String): ByteArray = nativeSaveState(openHandle(), properties)
+
+    fun getValue(property: String): XRackValue = nativeValue(nativeGetValue(openHandle(), property))
+
+    fun setValue(property: String, value: XRackValue) {
+        nativeSetValue(openHandle(), property, value.toNative())
+        scheduleFrame()
+    }
+
+    fun getInt(property: String): Long {
+        val value = getValue(property)
+        check(value is XRackValue.Int) { "XRack property $property is not an int" }
+        return value.value
+    }
+
+    fun setInt(property: String, value: Long) = setValue(property, XRackValue.Int(value))
+
+    /** Invoke a declared callback with typed arguments on the Android UI thread. */
+    fun invoke(name: String, vararg arguments: XRackValue): XRackValue? = try {
+        nativeInvoke(openHandle(), name, Array(arguments.size) { arguments[it].toNative() })?.let(::nativeValue)
+    } finally {
+        scheduleFrame()
+    }
+
+    /** Replace the handler for this callback. Closing the view releases all handlers. */
+    fun on(name: String, handler: XRackSurfaceView.(List<XRackValue>) -> XRackValue?) {
+        val owner = WeakReference(this)
+        nativeOn(openHandle(), name, XRackHostCallback { arguments ->
+            val view = owner.get() ?: return@XRackHostCallback null
+            view.callbacks[name]?.invoke(view, arguments.map(::nativeValue))?.toNative()
+        })
+        callbacks[name] = handler
+        scheduleFrame()
+    }
+
+    /** Read and edit the list currently bound to this public record-list property. */
+    fun recordModel(property: String) = XRackRecordModel(this, openHandle(), property).also { it.count() }
+
+    private fun checkModel(token: Long) {
+        check(openHandle() == token) { "The XRack model belongs to a previously opened component" }
+    }
+
+    internal fun modelCount(token: Long, property: String): Int {
+        checkModel(token)
+        return nativeModelCount(token, property)
+    }
+
+    internal fun modelRow(token: Long, property: String, index: Int): XRackValue.Record {
+        checkModel(token)
+        return nativeValue(nativeModelRow(token, property, index)) as XRackValue.Record
+    }
+
+    internal fun modelEdit(token: Long, property: String, operation: Int, index: Int, destination: Int,
+                           row: XRackValue.Record?) {
+        checkModel(token)
+        nativeModelEdit(token, property, operation, index, destination, row?.toNative())
+        scheduleFrame()
+    }
+
+    /** Dispatch one completed Back action; false leaves navigation to the native host. */
+    fun handleBack(): Boolean {
+        checkUiThread()
+        if (!surfaceAttached || !hasWindowFocus() || !isShown) return false
+        val handled = nativeHandleBack(handle)
+        scheduleFrame()
+        return handled
+    }
+
+    private fun publishBackAvailability(next: Boolean) {
+        if (canHandleBack == next) return
+        canHandleBack = next
+        onBackAvailabilityChanged?.invoke(next)
+    }
+
+    /** Discards the component. Ordinary surface recreation keeps its state. */
+    override fun close() {
+        checkUiThread()
+        detachSurface()
+        if (handle != 0L) {
+            nativeClose(handle)
+            handle = 0
+        }
+        callbacks.clear()
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (handle != 0L && width > 0 && height > 0) updateSurface(holder.surface, width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) = detachSurface()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        accessibility.attach()
+        appearance.attach()
+        viewTreeObserver.addOnGlobalLayoutListener(geometryListener)
+        requestApplyInsets()
+    }
+
+    override fun onDetachedFromWindow() {
+        if (viewTreeObserver.isAlive) viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
+        accessibility.detach()
+        appearance.detach()
+        detachSurface()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onConfigurationChanged(configuration: Configuration) {
+        super.onConfigurationChanged(configuration)
+        appearanceDirty = true
+        invalidateGeometry()
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        invalidateGeometry()
+        return super.onApplyWindowInsets(insets)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == View.VISIBLE) invalidateGeometry() else {
+            cancelFrame()
+            discardWindowTouches()
+            publishBackAvailability(false)
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == View.VISIBLE) invalidateGeometry() else publishBackAvailability(false)
+    }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (handle != 0L) nativeFocus(handle, focused)
+        if (focused) {
+            replayWindowTouches()
+            appearanceDirty = true
+            invalidateGeometry()
+        } else {
+            discardWindowTouches()
+            clearHardwareKeys()
+            finishTouchStream()
+            textEditing.dismiss()
+            editor.sync(null)
+            publishBackAvailability(false)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (surfaceAttached && hasWindowFocus() && hasFocus() &&
+            event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 && routeHardwareKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun routeHardwareKey(event: KeyEvent): Boolean {
+        val pressed = event.action == KeyEvent.ACTION_DOWN
+        if (!pressed && event.action != KeyEvent.ACTION_UP) return false
+        val id = (event.deviceId.toLong() shl 32) or event.keyCode.toLong()
+        val held = pressedHardwareKeys[id]
+        if (!pressed) pressedHardwareKeys.remove(id)
+        if (event.isCanceled) {
+            if (held != null) {
+                deadKey = null
+                nativeCancelKeys(handle)
+                scheduleFrame()
+            }
+            return held == true
+        }
+        if ((!pressed && held == null) || (pressed && editor.composing && !KeyEvent.isModifierKey(event.keyCode))) {
+            return held == true
+        }
+
+        val raw = event.unicodeChar
+        val accent = raw and KeyCharacterMap.COMBINING_ACCENT != 0
+        if (pressed && accent && !event.isCtrlPressed && !event.isMetaPressed) {
+            deadKey = Pair(event.deviceId, raw and KeyCharacterMap.COMBINING_ACCENT_MASK)
+            pressedHardwareKeys[id] = true
+            return true
+        }
+        if (!pressed && accent) return held == true
+        val base = printableCharacter(event.getUnicodeChar(0))
+        val key = namedHardwareKey(event.keyCode) ?: base ?: return held == true
+        val text = if (pressed && !event.isMetaPressed && (!event.isCtrlPressed || event.isAltPressed)) {
+            val printable = printableCharacter(raw)
+            if (printable != null && (!event.isAltPressed || printable != base)) {
+                composeHardwareText(event.deviceId, raw, printable)
+            } else ""
+        } else ""
+        val modifiers = (if (event.isShiftPressed) 1 else 0) or
+            (if (event.isCtrlPressed) 2 else 0) or (if (event.isAltPressed) 4 else 0) or
+            (if (event.isMetaPressed) 8 else 0)
+        val handled = nativeKey(handle, key, text, modifiers, pressed, event.repeatCount > 0)
+        if (pressed) pressedHardwareKeys[id] = held == true || handled
+        scheduleFrame()
+        return if (pressed) held == true || handled else held == true
+    }
+
+    private fun composeHardwareText(device: Int, character: Int, text: String): String {
+        val accent = deadKey
+        deadKey = null
+        if (accent == null || accent.first != device) return text
+        return printableCharacter(KeyCharacterMap.getDeadChar(accent.second, character))
+            ?: String(Character.toChars(accent.second)) + text
+    }
+
+    private fun printableCharacter(value: Int): String? =
+        if (value > 0 && Character.isValidCodePoint(value) && !Character.isISOControl(value))
+            String(Character.toChars(value)) else null
+
+    private fun namedHardwareKey(code: Int): String? = when (code) {
+        KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
+        KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
+        KeyEvent.KEYCODE_MOVE_HOME -> "Home"
+        KeyEvent.KEYCODE_MOVE_END -> "End"
+        KeyEvent.KEYCODE_PAGE_UP -> "PageUp"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "PageDown"
+        KeyEvent.KEYCODE_SPACE -> " "
+        KeyEvent.KEYCODE_TAB -> "Tab"
+        KeyEvent.KEYCODE_DEL -> "Backspace"
+        KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
+        KeyEvent.KEYCODE_ESCAPE -> "Escape"
+        KeyEvent.KEYCODE_INSERT -> "Insert"
+        KeyEvent.KEYCODE_MENU -> "ContextMenu"
+        KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> "Shift"
+        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT -> "Control"
+        KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> "Alt"
+        KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> "Meta"
+        in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "F${code - KeyEvent.KEYCODE_F1 + 1}"
+        else -> null
+    }
+
+    private fun clearHardwareKeys() {
+        pressedHardwareKeys.clear()
+        deadKey = null
+    }
+
+    private enum class TouchPhase(val code: Int) { Begin(0), Move(1), End(2), Cancel(3) }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!surfaceAttached) return false
+        // Android can deliver the tap selecting a split window before its focus callback.
+        if (!hasWindowFocus()) {
+            deferWindowTouch(event)
+            return true
+        }
+        replayWindowTouches()
+        return dispatchWindowTouch(event)
+    }
+
+    private fun deferWindowTouch(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                discardWindowTouches()
+                postDelayed(expireWindowTouches, ViewConfiguration.getTapTimeout().toLong())
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                discardWindowTouches()
+                return
+            }
+            else -> if (deferredWindowTouches.isEmpty()) return
+        }
+        if (event.actionMasked == MotionEvent.ACTION_MOVE &&
+            deferredWindowTouches.lastOrNull()?.actionMasked == MotionEvent.ACTION_MOVE) {
+            deferredWindowTouches.removeLast().recycle()
+        }
+        deferredWindowTouches.addLast(MotionEvent.obtain(event))
+    }
+
+    private fun discardWindowTouches() {
+        removeCallbacks(expireWindowTouches)
+        while (deferredWindowTouches.isNotEmpty()) deferredWindowTouches.removeFirst().recycle()
+    }
+
+    private fun replayWindowTouches() {
+        if (deferredWindowTouches.isEmpty()) return
+        removeCallbacks(expireWindowTouches)
+        while (surfaceAttached && hasWindowFocus() && deferredWindowTouches.isNotEmpty()) {
+            val event = deferredWindowTouches.removeFirst()
+            try {
+                dispatchWindowTouch(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        discardWindowTouches()
+    }
+
+    private fun dispatchWindowTouch(event: MotionEvent): Boolean {
+        if (!surfaceAttached) return false
+        val token = handle
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                requestFocus()
+                tapStart = PointF(event.x, event.y)
+                ownsTouchStream = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                forwardContact(token, event, index, TouchPhase.Begin)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                tapStart = null
+                forwardContact(token, event, index, TouchPhase.Begin)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!withinTapSlop(event.x, event.y)) tapStart = null
+                for (pointer in 0 until event.pointerCount) forwardContact(token, event, pointer, TouchPhase.Move)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val cancelled = event.flags and MotionEvent.FLAG_CANCELED != 0
+                forwardContact(token, event, index, if (cancelled) TouchPhase.Cancel else TouchPhase.End)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (!cancelled && token == handle && withinTapSlop(event.x, event.y)) performClick()
+                    finishTouchStream()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                nativeCancelContacts(token)
+                finishTouchStream()
+            }
+        }
+        if (token == handle && surfaceAttached) textEditing.touch(token, event)
+        scheduleFrame()
+        return true
+    }
+
+    private fun forwardContact(token: Long, event: MotionEvent, index: Int, phase: TouchPhase) {
+        if (handle != token || !surfaceAttached) return
+        nativeContact(token, phase.code, event.getPointerId(index), event.getX(index) / density,
+            event.getY(index) / density, event.getToolType(index) != MotionEvent.TOOL_TYPE_MOUSE)
+    }
+
+    private fun withinTapSlop(x: Float, y: Float): Boolean {
+        val start = tapStart ?: return false
+        val dx = x - start.x
+        val dy = y - start.y
+        return dx * dx + dy * dy <= touchSlop * touchSlop
+    }
+
+    private fun finishTouchStream() {
+        tapStart = null
+        if (ownsTouchStream) {
+            ownsTouchStream = false
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun getAccessibilityNodeProvider() = accessibility.provider
+
+    override fun dispatchHoverEvent(event: MotionEvent) =
+        accessibility.hover(event) || super.dispatchHoverEvent(event)
+
+    private fun updateAccessibility(token: Long, focus: Int, nodes: IntArray, ranges: FloatArray, strings: Array<String?>) {
+        if (token == handle) accessibility.publish(focus, nodes, ranges, strings)
+    }
+
+    override fun onCheckIsTextEditor() = surfaceAttached && hasWindowFocus() && editor.active
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo) =
+        if (onCheckIsTextEditor()) editor.connection(outAttrs) else null
+
+    private fun updateSurface(surface: Surface, width: Int, height: Int) {
+        try {
+            if (surfaceAttached) {
+                syncContentGeometry(handle)
+                nativeResize(handle, width, height, density)
+            }
+            else {
+                nativeAttach(handle, surface, width, height, density)
+                surfaceAttached = true
+                nativeFocus(handle, hasWindowFocus())
+            }
+            scheduleFrame()
+        } catch (error: IllegalStateException) {
+            detachSurface()
+            report(error)
+        }
+    }
+
+    private fun syncContentGeometry(token: Long) {
+        getLocationInWindow(geometryOrigin)
+        val (x, y) = geometryOrigin
+        if (!geometryDirty && geometryBounds.left == x && geometryBounds.top == y &&
+            geometryBounds.width() == width && geometryBounds.height() == height) return
+        val geometry = XRackWindowGeometry.sample(this)
+        val keyboard = geometry.keyboard
+        nativeGeometry(token, geometry.left, geometry.top, geometry.right, geometry.bottom,
+            keyboard?.left ?: 0f, keyboard?.top ?: 0f, keyboard?.width() ?: 0f, keyboard?.height() ?: 0f)
+        geometryBounds.set(x, y, x + width, y + height)
+        geometryDirty = false
+    }
+
+    private fun invalidateGeometry() {
+        geometryDirty = true
+        scheduleFrame()
+    }
+
+    private fun syncAppearance(token: Long) {
+        if (!appearanceDirty) return
+        val next = appearance.sample()
+        nativeAppearance(token, next.textScale, next.dark, next.rightToLeft, next.increasedContrast,
+            next.boldText, next.reduceMotion)
+        appearanceDirty = false
+    }
+
+    private fun invalidateAppearance() {
+        appearanceDirty = true
+        scheduleFrame()
+    }
+
+    private fun report(error: IllegalStateException) {
+        lastRenderError = error
+        onRenderError?.invoke(error)
+    }
+
+    private fun detachSurface() {
+        discardWindowTouches()
+        clearHardwareKeys()
+        cancelFrame()
+        textEditing.dismiss()
+        if (surfaceAttached) {
+            nativeDetach(handle)
+            accessibility.publish(-1, IntArray(0), FloatArray(0), emptyArray())
+        }
+        surfaceAttached = false
+        geometryDirty = true
+        appearanceDirty = true
+        editor.sync(null)
+        finishTouchStream()
+        publishBackAvailability(false)
+    }
+
+    private fun syncClipboard(token: Long) {
+        if (!surfaceAttached || token != handle || !hasWindowFocus()) return
+        val request = nativeTakeClipboard(token) ?: return
+        val text = textEditing.clipboard(request)
+        nativeFinishClipboard(token, request.id, text != null, text.orEmpty())
+    }
+
+    private fun scheduleFrame(delay: Long = 0) {
+        if (!surfaceAttached || !isShown || windowVisibility != View.VISIBLE) return
+        cancelFrame()
+        framePending = true
+        Choreographer.getInstance().postFrameCallbackDelayed(frameCallback, delay)
+    }
+
+    private fun cancelFrame() {
+        if (framePending) Choreographer.getInstance().removeFrameCallback(frameCallback)
+        framePending = false
+    }
+
+    private fun openHandle(): Long {
+        checkUiThread()
+        check(handle != 0L) { "Open an XRack component before accessing its properties." }
+        return handle
+    }
+
+    private fun checkUiThread() = check(Looper.myLooper() == Looper.getMainLooper()) {
+        "Use XRackSurfaceView on the Android main thread."
+    }
+
+    private external fun nativeOpen(path: String, component: String, restoring: ByteArray?): Long
+    private external fun nativeSaveState(handle: Long, properties: Array<out String>): ByteArray
+    private external fun nativeAttach(handle: Long, surface: Surface, width: Int, height: Int, scale: Float)
+    private external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)
+    private external fun nativeGeometry(handle: Long, left: Float, top: Float, right: Float, bottom: Float,
+                                        keyboardX: Float, keyboardY: Float, keyboardWidth: Float, keyboardHeight: Float)
+    private external fun nativeAppearance(handle: Long, textScale: Float, dark: Boolean, rightToLeft: Boolean,
+                                          increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean)
+    private external fun nativeDetach(handle: Long)
+    private external fun nativeClose(handle: Long)
+    private external fun nativePresent(handle: Long): Long
+    private external fun nativeContact(handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean)
+    private external fun nativeCancelContacts(handle: Long)
+    private external fun nativeBeginTextMenu(handle: Long, x: Float, y: Float): XRackTextMenu?
+    private external fun nativeTakeTextMenu(handle: Long): XRackTextMenu?
+    private external fun nativeTextMenuIsCurrent(handle: Long, session: Long): Boolean
+    private external fun nativeTextMenuAction(handle: Long, session: Long, command: Int): Boolean
+    private external fun nativeDismissTextMenu(handle: Long, session: Long)
+    private external fun nativeTakeClipboard(handle: Long): XRackClipboardRequest?
+    private external fun nativeFinishClipboard(handle: Long, id: Long, success: Boolean, text: String)
+    private external fun nativeCanHandleBack(handle: Long): Boolean
+    private external fun nativeHandleBack(handle: Long): Boolean
+    private external fun nativeFocus(handle: Long, focused: Boolean)
+    private external fun nativeResetAccessibility(handle: Long)
+    private external fun nativePublishAccessibility(handle: Long)
+    private external fun nativeAccessibilityAction(handle: Long, id: Int, code: Int, value: String?, progress: Float): Boolean
+    private external fun nativeEditor(handle: Long): XRackEditorState?
+    private external fun nativeText(handle: Long, session: Long, expected: String, text: String,
+                                    anchor: Int, caret: Int, markedStart: Int, markedEnd: Int): Boolean
+    private external fun nativeKey(handle: Long, key: String, text: String, modifiers: Int,
+                                   pressed: Boolean, repeat: Boolean): Boolean
+    private external fun nativeCancelKeys(handle: Long)
+    private external fun nativeGetValue(handle: Long, property: String): Any
+    private external fun nativeSetValue(handle: Long, property: String, value: Any)
+    private external fun nativeInvoke(handle: Long, name: String, arguments: Array<Any>): Any?
+    private external fun nativeOn(handle: Long, name: String, callback: XRackHostCallback)
+    private external fun nativeModelCount(handle: Long, property: String): Int
+    private external fun nativeModelRow(handle: Long, property: String, index: Int): Any
+    private external fun nativeModelEdit(handle: Long, property: String, operation: Int, index: Int,
+                                         destination: Int, row: Any?)
+}
+
+/** Model edits mutate rows in place and keep the identities of existing rows. */
+class XRackRecordModel internal constructor(view: XRackSurfaceView, private val token: Long, private val property: String) {
+    private val owner = WeakReference(view)
+    private fun view() = checkNotNull(owner.get()) { "XRack surface view was released" }
+
+    fun count() = view().modelCount(token, property)
+    fun row(index: Int) = view().modelRow(token, property, index)
+
+    fun append(row: XRackValue.Record) = insert(count(), row)
+    fun insert(index: Int, row: XRackValue.Record) = view().modelEdit(token, property, 0, index, 0, row)
+    fun replace(index: Int, row: XRackValue.Record) = view().modelEdit(token, property, 1, index, 0, row)
+    fun remove(index: Int) = view().modelEdit(token, property, 2, index, 0, null)
+    fun move(from: Int, to: Int) = view().modelEdit(token, property, 3, from, to, null)
+}

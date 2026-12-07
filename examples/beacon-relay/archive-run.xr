@@ -1,0 +1,155 @@
+import { GameCampaign, GameLevel } from "../../crates/xrack/ui/campaign.xr";
+import { GameInventory, InventoryItem, InventoryResult } from "../../crates/xrack/ui/inventory.xr";
+import { GameObjectives, ObjectiveDefinition, ObjectiveProgress, ObjectiveResult } from "../../crates/xrack/ui/objectives.xr";
+import { GameSaveCodec, GameSaveSection } from "../../crates/xrack/ui/game_save.xr";
+
+struct ArchiveLamp { unlit: bool }
+
+export component ArchiveRun inherits Window {
+    title: "XRack · Archive Run";
+    width: 710px; height: 481px; background: #101b2a;
+
+    out property <string> level-id <- campaign.level.id;
+    out property <int> cleared <- campaign.completed-count;
+    out property <int> scanners <- pack.quantity("scanner");
+    out property <int> progress <- tasks.completed-count;
+    out property <bool> uploaded <- tasks.finished;
+    out property <string> message: "Begin a run, or continue a saved one.";
+
+    private property <ObjectiveProgress> scanner <- tasks.progress("recover");
+    private property <[string]> local-save;
+    private property <ArchiveLamp> light-on: ArchiveLamp { unlit: true };
+
+    campaign := GameCampaign {
+        levels: [GameLevel { id: "dock", title: "Recovery dock" }, GameLevel { id: "tower", title: "Archive tower" }];
+    }
+    pack := GameInventory { capacity: 1; catalog: [InventoryItem { id: "scanner", stack-limit: 1 }]; }
+    tasks := GameObjectives {
+        objectives: [
+            ObjectiveDefinition { id: "recover", title: "Recover the scanner", target: 1, requires: [] },
+            ObjectiveDefinition { id: "upload", title: "Upload at the tower", target: 1, requires: ["recover"] },
+        ];
+    }
+    codec := GameSaveCodec {}
+
+    callback store-save(tokens: [string]) -> bool;
+    store-save(tokens) => { root.local-save = tokens; true }
+    callback read-save() -> [string];
+    read-save => { root.local-save }
+
+    callback begin() => {
+        campaign.start();
+        pack.restore([]);
+        tasks.begin();
+        root.message = "Recover the scanner at the dock.";
+    }
+
+    callback recover() => {
+        if root.level-id == "dock" && root.scanner.count == 0 && pack.add("scanner", 1) == InventoryResult::Applied {
+            if tasks.record(tasks.ticket, "recover", "dock/scanner", 1) == ObjectiveResult::Recorded {
+                campaign.complete(campaign.ticket);
+                root.message = "Scanner recovered. The tower is unlocked.";
+            }
+        }
+    }
+
+    callback enter-tower() => {
+        if campaign.advance() { root.message = "Tower ready. Use the scanner to upload."; }
+    }
+
+    callback upload() => {
+        if root.level-id == "tower" && root.scanners > 0
+            && tasks.record(tasks.ticket, "upload", "tower/upload", 1) == ObjectiveResult::Recorded {
+            campaign.complete(campaign.ticket);
+            root.message = "Archive uploaded";
+        }
+    }
+
+    callback save-game() -> bool => {
+        let saved = root.level-id != "" && root.store-save(codec.encode([
+            GameSaveSection { id: "campaign", tokens: campaign.save-state() },
+            GameSaveSection { id: "inventory", tokens: codec.encode-inventory(pack.snapshot()) },
+            GameSaveSection { id: "objectives", tokens: codec.encode-objectives(tasks.snapshot()) },
+        ]));
+        root.message = saved ? "Run saved" : "Cannot save this run";
+        saved
+    }
+
+    callback continue-game() -> bool => {
+        let tokens = root.read-save();
+        let bundle = codec.decode(tokens);
+        let profile = codec.section(bundle, "campaign");
+        let equipment = codec.section(bundle, "inventory");
+        let objectives = codec.section(bundle, "objectives");
+        let inventory = codec.decode-inventory(equipment.tokens);
+        let journal = codec.decode-objectives(objectives.tokens);
+        let accepted = bundle.valid && inventory.valid && journal.valid
+            && campaign.can-load-state(profile.tokens) && pack.can-restore(inventory.stacks) == InventoryResult::Applied
+            && tasks.can-restore(journal.events);
+        // No gameplay callbacks are attached to these child restores. All three commit in this handler.
+        let loaded = accepted && pack.restore(inventory.stacks) == InventoryResult::Applied
+            && tasks.restore(journal.events) && campaign.load-state(profile.tokens);
+        root.message = loaded ? "Run restored" : Model.is-empty(tokens) ? "No saved run" : "Saved run is invalid";
+        loaded
+    }
+
+    Text { x: 20px; y: 12px; width: 390px; height: 37px; text: "Archive Run"; font-size: 28px; color: #f0f8ff; }
+    location := Text {
+        x: 425px; y: 18px; width: 265px; height: 26px; horizontal-alignment: right; color: #b1cfdf;
+        text <- root.level-id == "" ? "No run active" : campaign.level.title;
+    }
+
+    view := SceneView3D {
+        x: 20px; y: 58px; width: 670px; height: 250px;
+        scene-background: #1d3248; scene-tone-map: none; ambient-intensity: 0.84; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(1.0, 4.2, 7.8); look-at-point: Point3D.new(0, 0.37, 0); orthographic-height: 3.65;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.42, -0.82, -0.55));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.15, 0); scale: Vector3D.new(7.3, 0.3, 2.38); color: #36536f; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-2, 0.17, 0); scale: Vector3D.new(1.58, 0.34, 1.2); color: #567999; }
+        recovery := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-2, 0.53, 0); scale: Vector3D.new(0.55, 0.38, 0.84);
+            color: #efba70; visible <- root.scanner.count == 0;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2, 0.68, 0); scale: Vector3D.new(0.82, 1.36, 1.0);
+            color <- root.level-id == "tower" ? #75c4c3 : #517391;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position: Point3D.new(2, 1.52, 0); scale: Vector3D.new(0.34, 0.34, 0.34);
+            color <- root.uploaded ? #a1ffc8 : #617d99; material <- root.light-on;
+        }
+        rover := Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.level-id == "tower" ? 0.88 : -1.05, 0.25, 0.64);
+            scale: Vector3D.new(0.42, 0.5, 0.42); color: #d7eef9;
+        }
+    }
+
+    summary := Text {
+        x: 20px; y: 319px; width: 670px; height: 26px; color: #c5dcec;
+        text <- Strings.format("Scanner {}    ·    Objectives {} / 2    ·    Stages {} / 2", root.scanners, root.progress, root.cleared);
+    }
+    begin-button := Button { x: 20px; y: 352px; width: 115px; height: 37px; text: "New run"; clicked => { root.begin(); } }
+    recover-button := Button {
+        x: 146px; y: 352px; width: 125px; height: 37px; text: "Recover scanner";
+        enabled <- root.level-id == "dock" && root.scanner.count == 0; clicked => { root.recover(); }
+    }
+    tower-button := Button {
+        x: 282px; y: 352px; width: 115px; height: 37px; text: "Enter tower";
+        enabled <- campaign.can-advance; clicked => { root.enter-tower(); }
+    }
+    upload-button := Button {
+        x: 408px; y: 352px; width: 111px; height: 37px; text: "Upload";
+        enabled <- root.level-id == "tower" && !root.uploaded; clicked => { root.upload(); }
+    }
+    save-button := Button {
+        x: 20px; y: 400px; width: 115px; height: 37px; text: "Save";
+        enabled <- root.level-id != ""; clicked => { root.save-game(); }
+    }
+    continue-button := Button { x: 146px; y: 400px; width: 125px; height: 37px; text: "Continue"; clicked => { root.continue-game(); } }
+    status := Text { x: 20px; y: 447px; width: 670px; height: 24px; text <- root.message; color: #aae4d2; }
+}

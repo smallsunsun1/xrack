@@ -1,0 +1,152 @@
+export struct DialogueFlag { id: string, enabled: bool }
+export struct DialogueChoice { id: string, text: string, next: string, requires: string, action: string }
+export struct DialogueLine { id: string, speaker: string, text: string, next: string, choices: [DialogueChoice] }
+export struct DialogueOption { id: string, text: string, enabled: bool, ticket: int }
+export enum DialogueResult { Accepted, Inactive, Stale, NeedsChoice, UnknownChoice, Locked }
+export enum DialogueEnd { Open, Finished, Cancelled }
+export struct DialogueTransition {
+    previous: string, line: string, choice: string, action: string, end: DialogueEnd, ticket: int,
+}
+
+component DialogueCatalog inherits Rectangle {
+    private property <[DialogueLine]> staging;
+    private property <[DialogueChoice]> options;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure function destination(next: string) -> bool {
+        next == "" || Model.index-of(root.staging, "id", next) >= 0
+    }
+
+    callback compile(lines: [DialogueLine]) -> [DialogueLine] => {
+        root.staging = [];
+        root.valid = true;
+        for line in lines {
+            if line.id == "" || Model.index-of(root.staging, "id", line.id) >= 0
+                || (line.next != "" && !Model.is-empty(line.choices)) {
+                root.valid = false;
+            }
+            if root.valid {
+                root.options = [];
+                for choice in line.choices {
+                    if choice.id == "" || choice.text == "" || Model.index-of(root.options, "id", choice.id) >= 0 {
+                        root.valid = false;
+                    } else { Model.append(root.options, choice); }
+                }
+                Model.append(root.staging, DialogueLine { choices: root.options, ..line });
+                root.options = [];
+            }
+        }
+        if root.valid {
+            for line in root.staging {
+                if !root.destination(line.next) { root.valid = false; }
+                for choice in line.choices {
+                    if !root.destination(choice.next) { root.valid = false; }
+                }
+            }
+        }
+        if !root.valid { root.staging = []; }
+        let graph = root.staging;
+        root.staging = [];
+        graph
+    }
+}
+
+export component GameDialogue inherits Rectangle {
+    in property <[DialogueLine]> lines;
+    in property <[DialogueFlag]> flags;
+
+    out property <int> ticket: 0;
+    out property <bool> active <- root.current.id != "";
+    out property <string> line-id <- root.current.id;
+    out property <string> speaker <- root.current.speaker;
+    out property <string> text <- root.current.text;
+    out property <int> choice-count <- Model.count(root.current.choices);
+    out property <bool> can-advance <- root.active && root.choice-count == 0;
+
+    private property <[DialogueLine]> graph;
+    private property <int> position: -1;
+    private property <DialogueLine> missing-line;
+    private property <DialogueChoice> missing-choice;
+    private property <DialogueFlag> missing-flag;
+    private property <DialogueLine> current <- Model.at(root.graph, root.position, root.missing-line);
+
+    visible: false;
+
+    catalog := DialogueCatalog {}
+
+    callback transitioned(transition: DialogueTransition);
+
+    pure function allowed(flag: string) -> bool {
+        let found = Model.at(root.flags, Model.index-of(root.flags, "id", flag), root.missing-flag);
+        flag == "" || found.enabled
+    }
+
+    pure function option(index: int) -> DialogueOption {
+        let choice = Model.at(root.current.choices, index, root.missing-choice);
+        DialogueOption {
+            id: choice.id, text: choice.text, enabled: choice.id != "" && root.allowed(choice.requires),
+            ticket: root.ticket,
+        }
+    }
+
+    pure function gate(ticket: int) -> DialogueResult {
+        ticket != root.ticket ? DialogueResult::Stale : root.active ? DialogueResult::Accepted : DialogueResult::Inactive
+    }
+
+    pure function notice(previous: string, choice: string, action: string, end: DialogueEnd) -> DialogueTransition {
+        DialogueTransition { previous: previous, line: root.line-id, choice: choice, action: action, end: end, ticket: root.ticket }
+    }
+
+    callback start(id: string) -> bool => {
+        let graph = catalog.compile(root.lines);
+        let index = Model.index-of(graph, "id", id);
+        if index >= 0 {
+            let previous = root.line-id;
+            root.graph = graph;
+            root.position = index;
+            root.ticket += 1;
+            root.transitioned(root.notice(previous, "", "", DialogueEnd::Open));
+        }
+        index >= 0
+    }
+
+    callback choose(ticket: int, id: string) -> DialogueResult => {
+        let gate = root.gate(ticket);
+        let index = Model.index-of(root.current.choices, "id", id);
+        let choice = Model.at(root.current.choices, index, root.missing-choice);
+        let result = gate != DialogueResult::Accepted ? gate : index < 0 ? DialogueResult::UnknownChoice
+            : root.allowed(choice.requires) ? DialogueResult::Accepted : DialogueResult::Locked;
+        if result == DialogueResult::Accepted {
+            let previous = root.line-id;
+            root.position = Model.index-of(root.graph, "id", choice.next);
+            root.ticket += 1;
+            root.transitioned(root.notice(previous, choice.id, choice.action, root.active ? DialogueEnd::Open : DialogueEnd::Finished));
+        }
+        result
+    }
+
+    callback advance(ticket: int) -> DialogueResult => {
+        let gate = root.gate(ticket);
+        let result = gate == DialogueResult::Accepted && !root.can-advance ? DialogueResult::NeedsChoice : gate;
+        if result == DialogueResult::Accepted {
+            let previous = root.line-id;
+            root.position = Model.index-of(root.graph, "id", root.current.next);
+            root.ticket += 1;
+            root.transitioned(root.notice(previous, "", "", root.active ? DialogueEnd::Open : DialogueEnd::Finished));
+        }
+        result
+    }
+
+    callback cancel(ticket: int) -> DialogueResult => {
+        let result = root.gate(ticket);
+        if result == DialogueResult::Accepted {
+            let previous = root.line-id;
+            root.position = -1;
+            root.ticket += 1;
+            root.transitioned(root.notice(previous, "", "", DialogueEnd::Cancelled));
+        }
+        result
+    }
+}

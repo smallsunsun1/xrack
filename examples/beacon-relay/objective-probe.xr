@@ -1,0 +1,61 @@
+import { GameObjectives, ObjectiveDefinition, ObjectiveEvent, ObjectiveProgress, ObjectiveResult, ObjectiveState } from "../../crates/xrack/ui/objectives.xr";
+
+export component ObjectiveProbe inherits Window {
+    in property <int> invalid-graph: 0;
+    out property <int> ticket <- quest.ticket;
+    out property <int> west <- root.west-progress.count;
+    out property <bool> east-open <- root.east-progress.state == ObjectiveState::Active;
+    out property <bool> upload-open <- root.upload-progress.state == ObjectiveState::Active;
+    out property <int> complete <- quest.completed-count;
+    out property <bool> ended <- quest.finished;
+    out property <int> notifications: 0;
+    out property <bool> commits-before-event: false;
+
+    private property <ObjectiveProgress> west-progress <- quest.progress("west");
+    private property <ObjectiveProgress> east-progress <- quest.progress("east");
+    private property <ObjectiveProgress> upload-progress <- quest.progress("upload");
+    private property <[ObjectiveEvent]> saved;
+    private property <[ObjectiveEvent]> copy;
+    private property <[string]> no-requirements;
+
+    quest := GameObjectives {
+        objectives <- [
+            ObjectiveDefinition { id: "upload", title: "Upload", target: 1, requires: ["east", "power"] },
+            ObjectiveDefinition { id: "east", title: "East", target: 1, requires: ["west"] },
+            ObjectiveDefinition { id: root.invalid-graph == 3 ? "west" : "power", title: "Power", target: 1, requires: [] },
+            ObjectiveDefinition { id: "west", title: "West", target: 2,
+                requires: root.invalid-graph == 1 ? ["upload"] : root.invalid-graph == 2 ? ["unknown"] : root.no-requirements },
+        ];
+        recorded(progress) => {
+            root.notifications += 1;
+            let committed = quest.progress(progress.id);
+            root.commits-before-event = committed.count == progress.count && committed.state == progress.state;
+        }
+    }
+
+    pure function label(result: ObjectiveResult) -> string {
+        match result {
+            Recorded => "recorded", Invalid => "invalid", Locked => "locked",
+            Complete => "complete", Duplicate => "duplicate", Stale => "stale",
+        }
+    }
+
+    callback begin() -> bool => { quest.begin() }
+    callback report(ticket: int, id: string, key: string, count: int) -> string => {
+        root.label(quest.record(ticket, id, key, count))
+    }
+    callback save() => { root.saved = quest.snapshot(); }
+    callback restore() -> bool => { quest.restore(root.saved) }
+    callback alter-copy() => {
+        root.copy = quest.snapshot();
+        Model.set(root.copy, 0, ObjectiveEvent { id: "missing", key: "x", amount: 1 });
+    }
+    callback restore-copy() -> bool => { quest.restore(root.copy) }
+    callback restore-locked() -> bool => {
+        quest.restore([ObjectiveEvent { id: "east", key: "e1", amount: 1 }])
+    }
+    callback restore-duplicate() -> bool => {
+        quest.restore([ObjectiveEvent { id: "west", key: "w1", amount: 1 },
+            ObjectiveEvent { id: "west", key: "w1", amount: 1 }])
+    }
+}

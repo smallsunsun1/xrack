@@ -92,6 +92,7 @@ import { Bars3D, Scatter3D, Surface3D } from "xrack/ui/charts3d.xr";
 | --- | --- |
 | 2D 图块角色、精灵帧动画和游戏粒子 | `xrack/ui/game2d.xr` |
 | 3D 第三人称相机避障和路点导航 | `xrack/ui/game3d.xr` |
+| 按固定步进记录和回放游戏输入 | `xrack/ui/replay.xr` |
 | 正交小地图 | `xrack/ui/minimap3d.xr` |
 | glTF 动画 | `xrack/ui/animation3d.xr` |
 | 3D 拖拽和框选 | `xrack/ui/drag3d.xr` |

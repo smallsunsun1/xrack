@@ -5,7 +5,10 @@ mod ui {
 
 use std::io::{self, BufRead, Write};
 use xrack_layout::Point;
-use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
+use xrack_renderer_wgpu::{
+    Renderer,
+    preview::{GamepadInput, PreviewScene},
+};
 use xrack_runtime::Component;
 
 fn send_frame(
@@ -14,6 +17,10 @@ fn send_frame(
     scale: f32,
     output: &mut impl Write,
 ) -> Result<(), String> {
+    let gamepad = preview.accepts_gamepad();
+    if gamepad {
+        preview.advance(renderer);
+    }
     let png = preview.render_scaled(renderer, scale)?;
     let length = u32::try_from(png.len()).map_err(|error| error.to_string())?;
     output
@@ -21,9 +28,16 @@ fn send_frame(
         .and_then(|()| output.write_all(png))
         .map_err(|error| error.to_string())?;
     let [width, height] = preview.logical_size();
+    let next_frame = preview
+        .next_frame_delay()
+        .filter(|_| gamepad)
+        .and_then(|delay| u32::try_from(delay.as_millis()).ok())
+        .unwrap_or(u32::MAX);
     output
         .write_all(&width.to_be_bytes())
         .and_then(|()| output.write_all(&height.to_be_bytes()))
+        .and_then(|()| output.write_all(&u32::from(gamepad).to_be_bytes()))
+        .and_then(|()| output.write_all(&next_frame.to_be_bytes()))
         .and_then(|()| output.flush())
         .map_err(|error| error.to_string())
 }
@@ -52,6 +66,13 @@ fn run() -> Result<(), String> {
         let (command, args) = line.split_once('\t').ok_or("invalid preview command")?;
         match command {
             "select" => preview = PreviewScene::new(component(args)?),
+            "frame" => {}
+            "gamepad" => {
+                let input = serde_json::from_str(args).map_err(|error| error.to_string())?;
+                let input = GamepadInput::decode(input)?;
+                let _canvas = preview.canvas_callback_scope(&mut renderer);
+                preview.gamepad_input(input);
+            }
             "scale" => scale = args.parse().map_err(|_| "invalid preview scale")?,
             "click" => {
                 let (x, y) = args.split_once('\t').ok_or("invalid click position")?;

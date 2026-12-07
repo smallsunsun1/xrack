@@ -1,7 +1,10 @@
 //! Interactive offscreen scenes for editor previews.
+mod gamepad;
+pub use gamepad::GamepadInput;
 pub use crate::preview_pointer::Contact as PointerContact;
 use crate::{
-    PointerCaret, Renderer, TextSystem,
+    EmbeddedEditor, EmbeddedKeyboard, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu,
+    EmbeddedTouchPhase, PointerCaret, Renderer, TextSystem, TouchSelectionDrag,
     preview_pointer::{Captures, Context as PointerContext},
 };
 use std::{
@@ -12,18 +15,19 @@ use std::{
 use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
     FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, LayoutObservers,
-    MenuKey, MenuShortcut, NavigationKey, Point, PreparedFrame, RangeInput, Rect, ScrollBarUpdate,
-    ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, SplitResize,
-    StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, TextAreaMotion,
-    TextEditContext, TextMeasurer, TumblerScroll, WheelAdjustment,
+    MenuKey, MenuShortcut, NativeTextMenu, NavigationKey, Point, PreparedFrame, RangeInput, Rect,
+    ScrollBarUpdate, ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size,
+    SplitResize, StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination,
+    TextAreaMotion, TextEditContext, TextMeasurer, TextPosition, TumblerScroll, WheelAdjustment,
+    WindowStackBack,
     scale_rotate_gestures::{self, TouchPhase},
 };
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue, KeyEvent,
-    KeyPhase, NativeDialogPresentation, NativeDialogQueue, NativeDialogResult, Node, PointerButton,
-    RowSelection, SceneTransition, ScrollRequests, SpinAction, TablePaste, TextCommand, TimerQueue,
-    WheelEvent,
+    Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue,
+    InputType, KeyEvent, KeyPhase, NativeDialogPresentation, NativeDialogQueue, NativeDialogResult,
+    Node, PointerButton, RowSelection, SceneTransition, ScrollRequests, SpinAction, TablePaste,
+    TextCommand, TimerQueue, WheelEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -50,6 +54,13 @@ pub struct ClipboardRequest {
     pub id: u64,
     /// The text to write. A missing value requests the clipboard contents.
     pub text: Option<String>,
+}
+
+enum EmbeddedBack {
+    NativeTextMenu(u64),
+    Focused,
+    Control(ControlInput),
+    Blocked,
 }
 
 enum ClipboardEdit {
@@ -94,11 +105,19 @@ pub struct PreviewScene {
     hover_pointer: Option<Point>,
     clipboard_request: Option<ClipboardRequest>,
     clipboard_edit: Option<(u64, ClipboardEdit)>,
+    embedded_text_menu: Option<NativeTextMenu>,
+    pending_text_menu: Option<EmbeddedTextMenu>,
+    embedded_selection_drag: Option<(u64, TouchSelectionDrag)>,
     pointer_carets: Vec<PointerCaret>,
     ime_area: Option<Rect>,
     reveal_editor_caret: bool,
     frame: Option<PreparedFrame>,
     embedded_viewport: Option<Size>,
+    embedded_insets: [f32; 4],
+    embedded_keyboard: Option<Rect>,
+    system_layout_direction: xrack_runtime::LayoutDirection,
+    content_insets: [f32; 4],
+    embedded_keyboard_visible: bool,
     viewport_camera: Option<ViewportCameraOverride>,
     frame_cache: xrack_layout::FrameCache,
     png: Vec<u8>,
@@ -113,6 +132,7 @@ pub struct PreviewScene {
     window_closed: bool,
     window_selected: bool,
     window_status: xrack_runtime::WindowStatus,
+    gamepads: std::collections::BTreeMap<i64, xrack_runtime::GamepadEvent>,
     renderer_needs_redraw: bool,
     loader_redraw: bool,
     pointer_capture: Option<PointerCapture>,
@@ -151,11 +171,19 @@ impl PreviewScene {
             hover_pointer: None,
             clipboard_request: None,
             clipboard_edit: None,
+            embedded_text_menu: None,
+            pending_text_menu: None,
+            embedded_selection_drag: None,
             pointer_carets: Vec::new(),
             ime_area: None,
             reveal_editor_caret: false,
             frame: None,
             embedded_viewport: None,
+            embedded_insets: [0.0; 4],
+            embedded_keyboard: None,
+            system_layout_direction: xrack_runtime::LayoutDirection::LeftToRight,
+            content_insets: [0.0; 4],
+            embedded_keyboard_visible: false,
             viewport_camera: None,
             frame_cache: xrack_layout::FrameCache::default(),
             png: Vec::new(),
@@ -170,6 +198,7 @@ impl PreviewScene {
             window_closed: false,
             window_selected: true,
             window_status,
+            gamepads: Default::default(),
             renderer_needs_redraw: false,
             loader_redraw: false,
             pointer_capture: None,
@@ -187,7 +216,36 @@ impl PreviewScene {
     }
 
     pub fn keyboard(&mut self, renderer: &mut Renderer, event: &KeyEvent, pressed: bool) -> bool {
-        self.keyboard_for_platform(renderer, event, pressed, cfg!(target_os = "macos"))
+        self.keyboard_for_platform(
+            renderer,
+            event,
+            pressed,
+            cfg!(any(target_os = "macos", target_os = "ios")),
+        )
+    }
+
+    pub(crate) fn cancel_keyboard(&mut self) {
+        self.cancel_delay_key();
+        self.input.cancel_press();
+        self.input.cancel_shortcut_sequence();
+    }
+
+    pub(crate) fn set_system_layout_direction(
+        &mut self,
+        direction: xrack_runtime::LayoutDirection,
+    ) {
+        if self.system_layout_direction != direction {
+            self.system_layout_direction = direction;
+            self.frame_cache.invalidate_geometry();
+        }
+    }
+
+    pub(crate) fn set_reduce_motion(&mut self, reduced: bool) {
+        if self.input.reduce_motion() != reduced {
+            self.input.set_reduce_motion(reduced);
+            self.transition = SceneTransition::default();
+            self.stack_transitions = StackTransitions::default();
+        }
     }
 
     #[doc(hidden)]
@@ -1061,6 +1119,149 @@ impl PreviewScene {
 
     pub fn ime_area(&self) -> Option<Rect> {
         self.ime_area
+    }
+
+    pub(crate) fn native_editor(&self) -> Option<(&xrack_layout::Target, EmbeddedEditor)> {
+        if !self.window_status.active || self.input.menu_open() {
+            return None;
+        }
+        let frame = self.frame.as_ref()?;
+        if let Some(target) = self.input.list_typeahead_focus(frame.scene()) {
+            return Some((
+                target,
+                EmbeddedEditor {
+                    session: 0,
+                    text: String::new(),
+                    selection: [0, 0],
+                    keyboard: EmbeddedKeyboard::Search,
+                    multiline: false,
+                },
+            ));
+        }
+        let target = self.input.focused.as_ref()?;
+        let node = target.node_in(frame.scene())?;
+        if node.text_read_only()
+            || !(self.input.is_text_editor(node, target) || xrack_runtime::spin_editable(node))
+        {
+            return None;
+        }
+        let editor = self.input.editor.as_ref()?;
+        let text = self.input.editor_value(node);
+        let selection = [editor.anchor(&text), editor.caret(&text)]
+            .map(|byte| text[..byte].encode_utf16().count());
+        let keyboard = match (node.kind, node.input_type()) {
+            (ItemKind::SpinBox, _) | (_, InputType::Number) => EmbeddedKeyboard::Number,
+            (ItemKind::DoubleSpinBox, _) | (_, InputType::Decimal) => EmbeddedKeyboard::Decimal,
+            (_, InputType::Password) => EmbeddedKeyboard::Password,
+            (ItemKind::SearchField, _) | (_, InputType::Search) => EmbeddedKeyboard::Search,
+            (_, InputType::Email) => EmbeddedKeyboard::Email,
+            (_, InputType::Url) => EmbeddedKeyboard::Url,
+            (_, InputType::Tel) => EmbeddedKeyboard::Tel,
+            (_, InputType::Text) => EmbeddedKeyboard::Text,
+        };
+        Some((
+            target,
+            EmbeddedEditor {
+                session: 0,
+                text: text.into_owned(),
+                selection,
+                keyboard,
+                multiline: xrack_runtime::is_multiline_text_input(node.kind),
+            },
+        ))
+    }
+
+    pub(crate) fn refresh_native_editor(&mut self, renderer: &mut Renderer) {
+        if self.component.scene_dirty() || !self.focus.is_empty() || !self.scroll.is_empty() {
+            self.refresh_input_frame(renderer);
+        }
+        self.flush_pointer_carets(renderer, Instant::now());
+        if let Some(frame) = &self.frame {
+            self.input.sync_editor(frame.scene());
+        }
+    }
+
+    pub(crate) fn apply_native_edit(
+        &mut self,
+        renderer: &mut Renderer,
+        edit: EmbeddedTextEdit<'_>,
+    ) -> bool {
+        let Some([anchor, focus]) = embedded_text_offsets(edit.text, edit.selection) else {
+            return false;
+        };
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| self.input.list_typeahead_focus(frame.scene()).is_some())
+        {
+            if edit.marked.is_none() && !edit.text.is_empty() {
+                self.list_typeahead_text(edit.text);
+            }
+            return true;
+        }
+        if let Some(marked) = edit.marked {
+            let Some([start, end]) = embedded_text_offsets(edit.text, marked) else {
+                return false;
+            };
+            let Some(editor) = self.input.editor.as_mut().filter(|_| start <= end) else {
+                return false;
+            };
+            let cursor = |position: usize| position.clamp(start, end) - start;
+            editor.set_native_preedit(
+                edit.expected,
+                edit.text,
+                start..end,
+                cursor(anchor.min(focus))..cursor(anchor.max(focus)),
+            );
+            self.clipboard_edit = None;
+            self.reveal_editor_caret = true;
+            return true;
+        }
+        let target = self.input.focused.clone();
+        if let Some(editor) = &mut self.input.editor {
+            editor.set_preedit(String::new(), None);
+        }
+        let text_changed = edit.text != edit.expected;
+        if text_changed {
+            self.edit_from(EditAction::ReplaceAll(edit.text), EditSource::Ime);
+            self.refresh_native_editor(renderer);
+        }
+        if self.input.focused != target {
+            // A text-written callback can legitimately move focus to a different editor.
+            return text_changed;
+        }
+        let Some((_, editor)) = self.native_editor() else {
+            return false;
+        };
+        if editor.text != edit.text {
+            // Validators, input masks, and edited callbacks can normalize the buffer.
+            return text_changed && editor.text != edit.expected;
+        }
+        if editor.selection != edit.selection {
+            if let Some(editor) = &mut self.input.editor {
+                editor.set_selection(
+                    edit.text,
+                    anchor,
+                    TextPosition {
+                        offset: focus,
+                        trailing: false,
+                    },
+                );
+            }
+            if !text_changed {
+                self.input.break_text_edit_group();
+            }
+        }
+        self.clipboard_edit = None;
+        self.reveal_editor_caret = true;
+        true
+    }
+
+    pub(crate) fn clear_native_preedit(&mut self) {
+        if let Some(editor) = &mut self.input.editor {
+            editor.set_preedit(String::new(), None);
+            self.reveal_editor_caret = true;
+        }
     }
 
     fn edit_from(&mut self, action: EditAction<'_>, source: EditSource) {
@@ -2164,6 +2365,16 @@ impl PreviewScene {
         changed
     }
 
+    pub(crate) fn cancel_touch_stream(&mut self) -> bool {
+        let selection = self.embedded_selection_drag.take().is_some();
+        self.pending_text_menu = None;
+        self.input.finish_touch_selection_scroll();
+        let changed = self.cancel_pointer();
+        // A host-wide cancel ends every physical contact, so no later up will release held IDs.
+        self.scale_rotate.reset();
+        changed || selection
+    }
+
     fn cancel_pointer_captures(&mut self) -> bool {
         let widgets = self.cancel_widget_capture();
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
@@ -2393,6 +2604,88 @@ impl PreviewScene {
             return true;
         }
         self.cancel_pointer() || self.cancel_delay_key()
+    }
+
+    fn back_action(&self) -> Option<EmbeddedBack> {
+        if !self.window_status.active {
+            return None;
+        }
+        let (scene, layout) = self.prepared_frame()?.parts();
+        if let Some(menu) = &self.embedded_text_menu
+            && self.embedded_text_menu_is_current(menu.session())
+        {
+            return Some(EmbeddedBack::NativeTextMenu(menu.session()));
+        }
+        if self.input.menu_open() || self.input.choice_open() {
+            return Some(EmbeddedBack::Focused);
+        }
+        if self
+            .input
+            .focused
+            .as_ref()
+            .is_some_and(|target| self.input.table_cell_editing(&target.path))
+        {
+            return Some(EmbeddedBack::Focused);
+        }
+        if self
+            .input
+            .editor
+            .as_ref()
+            .is_some_and(|editor| !editor.preedit.is_empty())
+        {
+            return Some(EmbeddedBack::Blocked);
+        }
+        if let Some(action) = self
+            .input
+            .dismiss_focused_swipe(scene, layout)
+            .or_else(|| self.input.dialog_escape(scene, layout))
+        {
+            return Some(EmbeddedBack::Control(action));
+        }
+        if self
+            .input
+            .overlay_layers(layout)
+            .any(|path| self.input.allows_popup(layout, path))
+        {
+            return Some(EmbeddedBack::Blocked);
+        }
+        match self.input.window_stack_back(scene, layout) {
+            WindowStackBack::None => None,
+            WindowStackBack::Ambiguous => Some(EmbeddedBack::Blocked),
+            WindowStackBack::Pop(action) => Some(EmbeddedBack::Control(action)),
+        }
+    }
+
+    pub(crate) fn can_handle_back(&self) -> bool {
+        self.back_action().is_some()
+    }
+
+    pub(crate) fn handle_back(&mut self, renderer: &mut Renderer) -> bool {
+        if !self.window_status.active {
+            return false;
+        }
+        self.refresh_native_editor(renderer);
+        let _canvas = self.canvas_callback_scope(renderer);
+        let _scroll = self.scroll.enter();
+        let _focus = self.focus.enter();
+        match self.back_action() {
+            Some(EmbeddedBack::NativeTextMenu(session)) => {
+                self.dismiss_embedded_text_menu(session);
+                self.input.set_touch_selection_handles(false);
+            }
+            Some(EmbeddedBack::Focused) => {
+                self.escape_focused();
+            }
+            Some(EmbeddedBack::Control(action)) => {
+                if let Some(frame) = &self.frame {
+                    let scene = frame.scene().clone();
+                    self.apply_control(&scene, action);
+                }
+            }
+            Some(EmbeddedBack::Blocked) => {}
+            None => return false,
+        }
+        true
     }
 
     fn escape_focused(&mut self) -> bool {
@@ -2693,8 +2986,360 @@ impl PreviewScene {
         self.embedded_viewport = Some(viewport);
     }
 
+    pub(crate) fn set_embedded_geometry(&mut self, insets: [f32; 4], keyboard: Option<Rect>) {
+        self.embedded_insets = insets;
+        self.embedded_keyboard = keyboard;
+    }
+
     pub(crate) fn interaction(&self) -> &Interaction {
         &self.input
+    }
+
+    pub(crate) fn embedded_accessibility_action(
+        &mut self,
+        target: xrack_layout::Target,
+        action: crate::EmbeddedAccessAction<'_>,
+    ) -> bool {
+        use crate::EmbeddedAccessAction;
+        let Some((scene, layout)) = self.prepared_frame().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let (scene, layout) = (scene.clone(), layout.clone());
+        if self
+            .input
+            .accessibility_target(&scene, &layout, &target.path)
+            .as_ref()
+            != Some(&target)
+            || !layout
+                .at_path(&target.path)
+                .is_some_and(|item| item.enabled)
+        {
+            return false;
+        }
+        let Some(node) = target.node_in(&scene) else {
+            return false;
+        };
+        let _scroll = self.scroll.enter();
+        let _focus = self.focus.enter();
+        match action {
+            EmbeddedAccessAction::Focus => {
+                self.input.focus_target(&scene, &layout, target);
+                true
+            }
+            EmbeddedAccessAction::Edit(value) => {
+                self.input.focus_target(&scene, &layout, target);
+                self.input.edit_text(
+                    &mut self.component,
+                    &scene,
+                    EditAction::ReplaceAll(value),
+                    EditSource::Atomic,
+                    Instant::now(),
+                )
+            }
+            EmbeddedAccessAction::Control(action) => self.apply_control(
+                &scene,
+                ControlInput {
+                    path: target.path,
+                    action,
+                },
+            ),
+            EmbeddedAccessAction::Range(action) => {
+                self.component.adjust_range_at(&scene, &target.path, action)
+            }
+            EmbeddedAccessAction::Scroll(offsets) => [
+                xrack_runtime::Orientation::Horizontal,
+                xrack_runtime::Orientation::Vertical,
+            ]
+            .into_iter()
+            .zip(offsets)
+            .fold(false, |moved, (axis, offset)| {
+                offset.is_some_and(|offset| {
+                    self.input
+                        .accessibility_scroll_to(&layout, &target.path, axis, offset)
+                }) || moved
+            }),
+            EmbeddedAccessAction::Activate => {
+                if node.boolean("focus-on-click", true) {
+                    self.input.accessibility_focus(target.clone());
+                }
+                if let Some(command) = self
+                    .input
+                    .dialog_button(&scene, &layout, &target)
+                    .or_else(|| self.input.calendar_activate(&scene, &layout, &target))
+                    .or_else(|| self.input.select_group_option(&scene, &layout, &target))
+                {
+                    self.apply_control(&scene, command)
+                } else {
+                    self.component.dispatch_at(&scene, &target.path, "clicked");
+                    true
+                }
+            }
+        }
+    }
+
+    pub(crate) fn begin_embedded_text_menu(
+        &mut self,
+        renderer: &mut Renderer,
+        point: Point,
+    ) -> Option<EmbeddedTextMenu> {
+        self.refresh_native_editor(renderer);
+        if self.embedded_selection_drag.is_some()
+            || self.input.direct_pointer_claimed()
+            || self.input.drag_position().is_some()
+        {
+            return None;
+        }
+        let (scene, layout) = self.prepared_frame()?.parts();
+        let (scene, layout) = (scene.clone(), layout.clone());
+        if self
+            .input
+            .touch_context_menu_target(&scene, &layout, point)
+            .is_some()
+        {
+            return None;
+        }
+        let target = self.input.touch_text_target(&scene, &layout, point)?;
+        let caret = PointerCaret::new(&self.input, &scene, &layout, &target, point, point, false)?;
+        let node = target.node_in(&scene)?;
+        let item = layout.at_path(&target.path)?;
+        let inside_selection = self.input.focused.as_ref() == Some(&target)
+            && renderer
+                .text
+                .editor_selection_rects(node, item, &self.input, &target)
+                .into_iter()
+                .any(|rect| item.visible_window_bounds(rect).contains(point));
+
+        self.cancel_touch_stream();
+        let _scroll = self.scroll.enter();
+        let _focus = self.focus.enter();
+        if !self
+            .input
+            .focus_text_from_touch(&scene, &layout, target.clone())
+        {
+            return None;
+        }
+        self.input.sync_editor(&scene);
+        if !inside_selection {
+            if !caret.place(&renderer.text, &mut self.input, &scene, &layout) {
+                return None;
+            }
+            self.input
+                .apply_text_selection(&scene, TextCommand::SelectWord);
+        }
+        self.input.set_touch_selection_handles(true);
+        self.clipboard_request = None;
+        self.clipboard_edit = None;
+        self.prepare_embedded_text_menu(renderer, &scene, &layout, target, point)
+    }
+
+    pub(crate) fn embedded_committed_suggestion_at(&self, point: Point) -> bool {
+        let Some((scene, layout)) = self.prepared_frame().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let Some(target) = &self.input.focused else {
+            return false;
+        };
+        target
+            .node_in(scene)
+            .zip(layout.at_path(&target.path))
+            .is_some_and(|(node, item)| {
+                item.visible_window_bounds(item.bounds).contains(point)
+                    && self.input.editor.as_ref().is_some_and(|editor| {
+                        editor.has_committed_suggestion(&self.input.editor_value(node))
+                    })
+            })
+    }
+
+    pub(crate) fn embedded_selection_controls_active(&self) -> bool {
+        self.embedded_text_menu.is_some() || self.embedded_selection_drag.is_some()
+    }
+
+    fn prepare_embedded_text_menu(
+        &mut self,
+        renderer: &Renderer,
+        scene: &Node,
+        layout: &LayoutNode,
+        target: xrack_layout::Target,
+        point: Point,
+    ) -> Option<EmbeddedTextMenu> {
+        if !self
+            .input
+            .open_touch_text_menu(scene, layout, target, point)
+        {
+            return None;
+        }
+        let menu = self.input.take_native_text_menu()?;
+        let keyboard = self.input.floating_keyboard();
+        let mut anchor =
+            renderer
+                .text
+                .editor_menu_anchor(scene, layout, &mut self.input, keyboard)?;
+        if !renderer
+            .text
+            .touch_selection_handles(scene, layout, &self.input)
+            .is_empty()
+        {
+            // Keep the native toolbar outside the hit area of both selection knobs.
+            anchor = Rect::new(
+                anchor.x,
+                anchor.y - 12.0,
+                anchor.width,
+                anchor.height + 24.0,
+            )
+            .intersect(layout.bounds);
+        }
+        let commands = EmbeddedTextCommand::ALL
+            .into_iter()
+            .filter(|action| {
+                menu.commands()
+                    .any(|(_, command)| command == action.command())
+            })
+            .fold(0, |mask, action| mask | (1 << action as u32));
+        if commands == 0 {
+            return None;
+        }
+        let session = menu.session();
+        self.embedded_text_menu = Some(menu);
+        Some(EmbeddedTextMenu {
+            session,
+            commands,
+            anchor,
+        })
+    }
+
+    pub(crate) fn dismiss_embedded_text_menu(&mut self, session: u64) {
+        self.embedded_text_menu
+            .take_if(|menu| menu.session() == session);
+        self.pending_text_menu
+            .take_if(|menu| menu.session == session);
+    }
+
+    pub(crate) fn take_embedded_text_menu(&mut self) -> Option<EmbeddedTextMenu> {
+        self.pending_text_menu
+            .take()
+            .filter(|menu| self.embedded_text_menu_is_current(menu.session))
+    }
+
+    pub(crate) fn embedded_selection_touch(
+        &mut self,
+        renderer: &mut Renderer,
+        contact: PointerContact,
+        phase: EmbeddedTouchPhase,
+        point: Point,
+    ) -> bool {
+        if let Some((owner, drag)) = self.embedded_selection_drag.take() {
+            if owner != contact.id {
+                self.embedded_selection_drag = Some((owner, drag));
+                return true;
+            }
+            self.update_embedded_selection_drag(renderer, owner, drag, phase, point);
+            return true;
+        }
+        if phase != EmbeddedTouchPhase::Begin
+            || !contact.primary
+            || self.input.touch_selection_target().is_none()
+        {
+            return false;
+        }
+        self.refresh_native_editor(renderer);
+        let Some(frame) = &self.frame else {
+            return false;
+        };
+        let (scene, layout) = frame.parts();
+        let drag = TouchSelectionDrag::begin(&renderer.text, &mut self.input, scene, layout, point);
+        if let Some(drag) = drag {
+            self.embedded_text_menu = None;
+            self.pending_text_menu = None;
+            self.clipboard_request = None;
+            self.clipboard_edit = None;
+            self.embedded_selection_drag = Some((contact.id, drag));
+            true
+        } else {
+            self.input.set_touch_selection_handles(false);
+            false
+        }
+    }
+
+    fn update_embedded_selection_drag(
+        &mut self,
+        renderer: &mut Renderer,
+        owner: u64,
+        drag: TouchSelectionDrag,
+        phase: EmbeddedTouchPhase,
+        point: Point,
+    ) {
+        self.refresh_native_editor(renderer);
+        let valid = self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| drag.is_current(&self.input, frame.scene()));
+        if valid
+            && matches!(phase, EmbeddedTouchPhase::Move | EmbeddedTouchPhase::End)
+            && let Some(frame) = &self.frame
+        {
+            let (scene, layout) = frame.parts();
+            let (scene, layout) = (scene.clone(), layout.clone());
+            drag.update(&renderer.text, &mut self.input, &scene, &layout, point);
+            self.focus_observers.sync_text_editor(&self.input, &scene);
+            if phase == EmbeddedTouchPhase::End {
+                self.pending_text_menu =
+                    self.prepare_embedded_text_menu(renderer, &scene, &layout, drag.target, point);
+                self.input.finish_touch_selection_scroll();
+                return;
+            }
+        } else {
+            self.input.finish_touch_selection_scroll();
+            if !valid {
+                self.input.set_touch_selection_handles(false);
+            }
+        }
+        if phase == EmbeddedTouchPhase::Move {
+            self.embedded_selection_drag = Some((owner, drag));
+        }
+    }
+
+    pub(crate) fn embedded_text_menu_is_current(&self, session: u64) -> bool {
+        self.embedded_text_menu.as_ref().is_some_and(|menu| {
+            menu.session() == session
+                && self
+                    .prepared_frame()
+                    .map(PreparedFrame::parts)
+                    .is_some_and(|(scene, layout)| {
+                        self.input.native_text_menu_is_current(menu, scene, layout)
+                    })
+        })
+    }
+
+    pub(crate) fn embedded_text_menu_command(
+        &mut self,
+        session: u64,
+        command: EmbeddedTextCommand,
+    ) -> bool {
+        let Some(menu) = self
+            .embedded_text_menu
+            .take_if(|menu| menu.session() == session)
+        else {
+            return false;
+        };
+        let Some((entry, _)) = menu
+            .commands()
+            .find(|(_, candidate)| *candidate == command.command())
+        else {
+            return false;
+        };
+        let Some((scene, layout)) = self.prepared_frame().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let scene = scene.clone();
+        let Some(action) = self
+            .input
+            .native_text_menu_input(menu, &scene, layout, entry)
+        else {
+            return false;
+        };
+        let _scroll = self.scroll.enter();
+        let _focus = self.focus.enter();
+        self.apply_control(&scene, action)
     }
 
     pub(crate) fn draw_embedded(
@@ -2961,6 +3606,10 @@ impl PreviewScene {
         if !animated {
             return target;
         }
+        if self.input.reduce_motion() {
+            self.target = Some(target.clone());
+            return target;
+        }
         if let Some(previous) = &self.target
             && !Rc::ptr_eq(previous, &target)
         {
@@ -2986,19 +3635,40 @@ impl PreviewScene {
                 dimension("height", 480.0) as f32,
             )
         });
+        let (insets, floating, docked) =
+            resolve_embedded_geometry(size, self.embedded_insets, self.embedded_keyboard);
+        let resized = self
+            .frame
+            .as_ref()
+            .is_none_or(|frame| frame.viewport() != size);
+        let changed_insets = self.content_insets != insets;
+        if changed_insets {
+            self.content_insets = insets;
+            self.frame_cache.invalidate_geometry();
+        }
         self.frame_cache
             .update_typography(renderer.text.typography_revision());
-        let mut frame =
-            self.frame_cache
-                .prepare_reusing(scene, size, &self.input, |base, previous| {
-                    renderer.prepare_scene_recycling(
-                        &self.component,
-                        base,
-                        size,
-                        &self.input,
-                        previous,
-                    )
-                });
+        self.embedded_keyboard_visible = docked || floating.is_some();
+        self.input.set_floating_keyboard(floating);
+        let mut frame = self.layout_preview(renderer, scene.clone(), size);
+        let (content, layout) = frame.parts();
+        let mut shifted = false;
+        if floating.is_some() || self.input.keyboard_avoidance().is_some() {
+            let caret = floating.and_then(|_| {
+                renderer
+                    .text
+                    .visible_multiline_caret_rect(&self.input, content, layout)
+            });
+            shifted = self
+                .input
+                .avoid_floating_keyboard(content, layout, floating, caret);
+        }
+        if docked && (changed_insets || resized) {
+            shifted |= self.input.reveal_focused_editor(content, layout);
+        }
+        if shifted {
+            frame = self.layout_preview(renderer, scene, size);
+        }
         if let Some(view) = &self.viewport_camera
             && !(view.lens.as_ref().is_none_or(|lens| {
                 frame.apply_preview_camera(&view.target, &lens.name, &lens.reference)
@@ -3011,11 +3681,40 @@ impl PreviewScene {
         frame
     }
 
+    fn layout_preview(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: Rc<Node>,
+        size: Size,
+    ) -> PreparedFrame {
+        self.frame_cache
+            .prepare_reusing(scene, size, &self.input, |mut base, previous| {
+                if self.content_insets != [0.0; 4] {
+                    xrack_layout::set_window_safe_area(
+                        Rc::make_mut(&mut base),
+                        self.content_insets.map(f64::from),
+                    );
+                }
+                let base =
+                    xrack_layout::apply_system_layout_direction(base, self.system_layout_direction);
+                renderer.prepare_scene_recycling(&self.component, base, size, &self.input, previous)
+            })
+    }
+
+    fn reconcile_preview_frame(&mut self, frame: &PreparedFrame) {
+        let editor = if self.embedded_keyboard_visible {
+            self.input.focused.clone()
+        } else {
+            None
+        };
+        self.input.reconcile_frame(frame, editor.as_ref());
+    }
+
     fn settle_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {
         const MAX_SETTLING_PASSES: usize = 8;
         let mut prepared = self.prepare_frame(renderer, animated);
         let (mut scene, mut layout) = prepared.parts();
-        self.input.reconcile_frame(&prepared, None);
+        self.reconcile_preview_frame(&prepared);
         let deliveries = self.input.take_scroll_events(scene, layout);
         // Layout reads can invalidate bindings. Bound the settling loop for
         // scenes that use their own measured size to drive their constraints.
@@ -3029,7 +3728,7 @@ impl PreviewScene {
             ) {
                 prepared = self.prepare_frame(renderer, animated);
                 (scene, layout) = prepared.parts();
-                self.input.reconcile_frame(&prepared, None);
+                self.reconcile_preview_frame(&prepared);
             }
             self.observers.sync_frame(&prepared);
             self.observers.sync_scroll_activity(
@@ -3101,7 +3800,7 @@ impl PreviewScene {
             previous = Some(scene.clone());
             prepared = self.prepare_frame(renderer, animated);
             (scene, layout) = prepared.parts();
-            self.input.reconcile_frame(&prepared, None);
+            self.reconcile_preview_frame(&prepared);
         }
         prepared
     }
@@ -3234,7 +3933,7 @@ impl PreviewScene {
                 {
                     prepared = self.prepare_frame(renderer, animated);
                     (scene, layout) = prepared.parts();
-                    self.input.reconcile_frame(&prepared, None);
+                    self.reconcile_preview_frame(&prepared);
                     self.observers.sync_frame(&prepared);
                     self.observers.sync_scroll_activity(
                         scene,
@@ -3295,6 +3994,15 @@ impl PreviewScene {
             Instant::now()
         };
         let placed = self.flush_pointer_carets(renderer, now);
+        if let Some((_, drag)) = &self.embedded_selection_drag
+            && self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| !drag.is_current(&self.input, frame.scene()))
+        {
+            self.input.finish_touch_selection_scroll();
+            self.input.set_touch_selection_handles(false);
+        }
         let scrolled = animated
             && self
                 .frame
@@ -3358,7 +4066,7 @@ impl PreviewScene {
     }
 
     fn update_stack_transitions(&mut self, scene: &Node, layout: &LayoutNode, animated: bool) {
-        if animated {
+        if animated && !self.input.reduce_motion() {
             let now = Instant::now();
             self.stack_transitions.advance(now);
             if let Some((previous_scene, previous_layout)) =
@@ -3534,10 +4242,14 @@ impl PreviewScene {
         status.active = self.window_selected && status.minimized != Some(true);
         let deactivated = self.window_status.active && !status.active;
         if deactivated {
+            self.release_gamepads();
+            self.clipboard_request = None;
+            self.clipboard_edit = None;
+            self.embedded_text_menu = None;
+            self.input.set_touch_selection_handles(false);
             self.input.cancel_text_composition(None);
-            self.cancel_pointer();
+            self.cancel_touch_stream();
             self.direct_pointers.clear();
-            self.scale_rotate.reset();
             self.drag_contact = None;
             self.cancel_delay_key();
             self.input.cancel_press();
@@ -3630,6 +4342,57 @@ impl PreviewScene {
         self.image_playback
             .sync(self.clock + self.sampled_at, effects.playback())
             || media_changed
+    }
+}
+
+fn embedded_text_offsets(text: &str, positions: [usize; 2]) -> Option<[usize; 2]> {
+    let byte = |position| {
+        let mut utf16 = 0;
+        for (offset, character) in text.char_indices() {
+            if utf16 == position {
+                return Some(offset);
+            }
+            utf16 += character.len_utf16();
+            if utf16 > position {
+                return None;
+            }
+        }
+        (utf16 == position).then_some(text.len())
+    };
+    Some([byte(positions[0])?, byte(positions[1])?])
+}
+
+fn resolve_embedded_geometry(
+    size: Size,
+    [left, top, right, bottom]: [f32; 4],
+    keyboard: Option<Rect>,
+) -> ([f32; 4], Option<Rect>, bool) {
+    let left = left.min(size.width);
+    let top = top.min(size.height);
+    let right = right.min(size.width - left);
+    let bottom = bottom.min(size.height - top);
+    let mut insets = [left, top, right, bottom];
+    let safe = Rect::new(
+        left,
+        top,
+        size.width - left - right,
+        size.height - top - bottom,
+    );
+    let Some(keyboard) = keyboard
+        .map(|rect| rect.intersect(safe))
+        .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+    else {
+        return (insets, None, false);
+    };
+    // A keyboard that spans this view's safe content can reserve its bottom edge.
+    // Partial overlap stays in view coordinates for the focused editor and popups.
+    if keyboard.width >= safe.width - 1.0
+        && keyboard.y + keyboard.height >= safe.y + safe.height - 1.0
+    {
+        insets[3] = size.height - keyboard.y;
+        (insets, None, true)
+    } else {
+        (insets, Some(keyboard), false)
     }
 }
 

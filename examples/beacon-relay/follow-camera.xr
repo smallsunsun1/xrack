@@ -1,0 +1,34 @@
+import { FollowCamera2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component FollowCameraProbe inherits Window {
+    width: 160px; height: 120px;
+    in-out property <point2d> target: Point2D.new(100px, 64px);
+    in-out property <vector2d> velocity: Vector2D.new(0px, 0px);
+    out property <point2d> follow-center <- rig.follow-center;
+    out property <point2d> center <- rig.center;
+    out property <vector2d> shake-offset <- rig.shake-offset;
+    out property <bool> shaking <- rig.shaking;
+    out property <point2d> screen-center <- camera.screen-center;
+    out property <point2d> marker-point <- camera.map-from-world(Point2D.new(160px, 68px));
+
+    callback advance(float);
+    advance(seconds) => { rig.advance(seconds); }
+    callback snap();
+    snap() => { rig.snap(); }
+    callback shake(length, float);
+    shake(magnitude, seconds) => { rig.shake(magnitude, seconds); }
+
+    rig := FollowCamera2D {
+        target <- root.target; velocity <- root.velocity;
+        dead-zone: Vector2D.new(20px, 12px); half-life: 1;
+        look-ahead: 0.5; look-ahead-limit: Vector2D.new(8px, 0px); shake-seed: 963;
+    }
+
+    camera := Camera2D {
+        width: 160px; height: 120px; center <- rig.center; background: #213649;
+        limit-min: Point2D.new(0px, 0px); limit-max: Point2D.new(400px, 228px);
+        marker := Rectangle {
+            x: 156px; y: 64px; width: 8px; height: 8px; background: #ff9e57;
+        }
+    }
+}

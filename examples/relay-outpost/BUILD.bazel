@@ -1,10 +1,333 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
+_GAME3D_SOURCES = [
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game3d.xr",
+]
+
+xr_ui_library(
+    name = "cross_dock_ui",
+    src = "cross-dock.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_cross_dock",
+    srcs = ["play_cross_dock.rs"],
+    edition = "2024",
+    deps = [
+        ":cross_dock_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "crowd_motion_probe_ui",
+    src = "crowd-motion-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "crowd_steering_test",
+    srcs = ["crowd_steering_test.rs"],
+    compile_data = [
+        "cross-dock.xr",
+        "crowd-motion-probe.xr",
+    ],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":cross_dock_ui",
+        ":crowd_motion_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "grid_courier_ui",
+    src = "grid-courier.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_grid_courier",
+    srcs = ["play_grid_courier.rs"],
+    edition = "2024",
+    deps = [
+        ":grid_courier_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "navigation_grid_probe_ui",
+    src = "navigation-grid-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "navigation_grid_test",
+    srcs = ["navigation_grid_test.rs"],
+    compile_data = [
+        "grid-courier.xr",
+        "navigation-grid-probe.xr",
+    ],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":grid_courier_ui",
+        ":navigation_grid_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "gap_runner_ui",
+    src = "gap-runner.xr",
+    sources = ["//crates/xrack:ui/replay.xr"],
+)
+
+rust_binary(
+    name = "play_gap_runner",
+    srcs = ["play_gap_runner.rs"],
+    edition = "2024",
+    deps = [
+        ":gap_runner_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "character_jump_test",
+    srcs = ["character_jump_test.rs"],
+    compile_data = ["gap-runner.xr"],
+    data = ["//crates/xrack:ui/replay.xr"],
+    edition = "2024",
+    deps = [
+        ":gap_runner_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "harbor_signal_ui",
+    src = "harbor-signal.xr",
+    sources = [
+        "//crates/xrack:ui/dialogue.xr",
+        "//crates/xrack:ui/inventory.xr",
+    ],
+)
+
+rust_binary(
+    name = "play_harbor_signal",
+    srcs = ["play_harbor_signal.rs"],
+    edition = "2024",
+    deps = [
+        ":harbor_signal_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "dialogue_probe_ui",
+    src = "dialogue-probe.xr",
+    sources = ["//crates/xrack:ui/dialogue.xr"],
+)
+
+rust_test(
+    name = "game_dialogue_test",
+    srcs = ["game_dialogue_test.rs"],
+    compile_data = [
+        "dialogue-probe.xr",
+        "harbor-signal.xr",
+    ],
+    data = [
+        "//crates/xrack:ui/dialogue.xr",
+        "//crates/xrack:ui/inventory.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":dialogue_probe_ui",
+        ":harbor_signal_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_foundry_ui",
+    src = "relay-foundry.xr",
+    sources = ["//crates/xrack:ui/inventory.xr"],
+)
+
+rust_binary(
+    name = "play_relay_foundry",
+    srcs = ["play_relay_foundry.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_foundry_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "inventory_probe_ui",
+    src = "inventory-probe.xr",
+    sources = ["//crates/xrack:ui/inventory.xr"],
+)
+
+rust_test(
+    name = "game_inventory_test",
+    srcs = ["game_inventory_test.rs"],
+    compile_data = [
+        "inventory-probe.xr",
+        "relay-foundry.xr",
+    ],
+    data = ["//crates/xrack:ui/inventory.xr"],
+    edition = "2024",
+    deps = [
+        ":inventory_probe_ui",
+        ":relay_foundry_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "orb_courier_ui",
+    src = "orb-courier.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_orb_courier",
+    srcs = ["play_orb_courier.rs"],
+    edition = "2024",
+    deps = [
+        ":orb_courier_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "projectile_probe_ui",
+    src = "projectile-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "projectile_test",
+    srcs = ["projectile_test.rs"],
+    compile_data = [
+        "orb-courier.xr",
+        "projectile-probe.xr",
+    ],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":orb_courier_ui",
+        ":projectile_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_decoy_ui",
+    src = "relay-decoy.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_relay_decoy",
+    srcs = ["play_relay_decoy.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_decoy_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "patrol_probe_ui",
+    src = "patrol-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "patrol_agent_test",
+    srcs = ["patrol_agent_test.rs"],
+    compile_data = [
+        "patrol-probe.xr",
+        "relay-decoy.xr",
+    ],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":patrol_probe_ui",
+        ":relay_decoy_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "shadow_relay_ui",
+    src = "shadow-relay.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_shadow_relay",
+    srcs = ["play_shadow_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":shadow_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "sight_probe_ui",
+    src = "sight-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "sight_sensor_test",
+    srcs = ["sight_sensor_test.rs"],
+    compile_data = [
+        "shadow-relay.xr",
+        "sight-probe.xr",
+    ],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":shadow_relay_ui",
+        ":sight_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 xr_ui_library(
     name = "outpost_ui",
     src = "outpost.xr",
-    sources = ["//crates/xrack:ui/game3d.xr"],
+    sources = _GAME3D_SOURCES,
 )
 
 rust_binary(
@@ -21,7 +344,7 @@ rust_test(
     name = "outpost_play_test",
     srcs = ["outpost_play_test.rs"],
     compile_data = ["outpost.xr"],
-    data = ["//crates/xrack:ui/game3d.xr"],
+    data = _GAME3D_SOURCES,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
@@ -39,14 +362,14 @@ rust_test(
 xr_ui_library(
     name = "spring_arm_ui",
     src = "spring-arm.xr",
-    sources = ["//crates/xrack:ui/game3d.xr"],
+    sources = _GAME3D_SOURCES,
 )
 
 rust_test(
     name = "spring_arm_test",
     srcs = ["spring_arm_test.rs"],
     compile_data = ["spring-arm.xr"],
-    data = ["//crates/xrack:ui/game3d.xr"],
+    data = _GAME3D_SOURCES,
     edition = "2024",
     deps = [
         ":spring_arm_ui",

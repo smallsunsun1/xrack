@@ -1,0 +1,303 @@
+export enum GameReplayMode { Live, Recording, Playback, Finished, Paused }
+
+export struct GameInputFrame {
+    movement: vector3d, look: vector3d, held: int, pressed: int, released: int,
+}
+
+export struct GameReplayRun { ticks: int, input: GameInputFrame }
+export struct GameReplaySample { available: bool, input: GameInputFrame }
+
+export global GameInput {
+    pure function has(mask: int, flag: int) -> bool {
+        mask >= 0 && flag > 0 && (mask / flag) % 2 == 1
+    }
+}
+
+// Positional buttons from a native Window's gamepad-changed event.
+export global GamepadButtons {
+    out property <int> south: 1;
+    out property <int> east: 2;
+    out property <int> west: 4;
+    out property <int> north: 8;
+    out property <int> left-shoulder: 16;
+    out property <int> right-shoulder: 32;
+    out property <int> left-stick: 64;
+    out property <int> right-stick: 128;
+    out property <int> menu: 256;
+    out property <int> options: 512;
+    out property <int> up: 1024;
+    out property <int> down: 2048;
+    out property <int> left: 4096;
+    out property <int> right: 8192;
+    out property <int> left-trigger: 16384;
+    out property <int> right-trigger: 32768;
+}
+
+export struct GameInputSource { id: string, dead-zone: float, input: GameInputFrame }
+struct GameInputDevice { id: string, movement: vector3d, look: vector3d, held: int }
+
+export component GameInputMixer inherits Rectangle {
+    out property <vector3d> movement;
+    out property <vector3d> look;
+    out property <string> movement-source: "";
+    out property <string> look-source: "";
+    out property <int> held: 0;
+
+    private property <[GameInputDevice]> devices;
+    private property <GameInputFrame> neutral;
+    private property <GameInputDevice> empty-device;
+    private property <GameInputDevice> movement-candidate;
+    private property <GameInputDevice> look-candidate;
+    private property <int> pressed: 0;
+    private property <int> released: 0;
+    private property <int> next-held: 0;
+    private property <int> flag: 1;
+    private property <bool> other-holds: false;
+
+    visible: false;
+
+    pure function strength(axis: vector3d) -> float { Math.hypot(Math.hypot(axis.x, axis.y), axis.z) }
+
+    pure function normalize(axis: vector3d, dead-zone: float) -> vector3d {
+        let magnitude = root.strength(axis);
+        let scale = magnitude > dead-zone ? (Math.min(1, magnitude) - dead-zone) / ((1 - dead-zone) * magnitude) : 0;
+        Vector3D.new(axis.x * scale, axis.y * scale, axis.z * scale)
+    }
+
+    callback merge-buttons(id: string, input: GameInputFrame) => {
+        let highest = Math.max(Math.max(root.held, input.held), Math.max(input.pressed, input.released));
+        let bits = highest > 0 ? Math.min(63, 1 + Math.ceil(Math.ln(highest) / Math.ln(2))) : 0;
+        root.flag = 1;
+        root.next-held = 0;
+        for bit in bits {
+            let flag = root.flag;
+            let was-held = GameInput.has(root.held, flag);
+            let source-held = GameInput.has(input.held, flag);
+            let pressed = GameInput.has(input.pressed, flag);
+            let released = GameInput.has(input.released, flag);
+            if was-held || source-held || pressed || released {
+                root.other-holds = false;
+                for device in root.devices {
+                    if device.id != id && GameInput.has(device.held, flag) { root.other-holds = true; }
+                }
+                let held = source-held || root.other-holds;
+                if held { root.next-held += flag; }
+                if (!was-held && held || pressed && !root.other-holds) && !GameInput.has(root.pressed, flag) {
+                    root.pressed += flag;
+                }
+                if (was-held && !held || released && !root.other-holds) && !GameInput.has(root.released, flag) {
+                    root.released += flag;
+                }
+            }
+            if bit + 1 < bits { root.flag += flag; }
+        }
+        root.held = root.next-held;
+    }
+
+    callback refresh-axes() => {
+        root.movement-candidate = root.empty-device;
+        root.look-candidate = root.empty-device;
+        for device in root.devices {
+            if root.strength(device.movement) > root.strength(root.movement-candidate.movement) { root.movement-candidate = device; }
+            if root.strength(device.look) > root.strength(root.look-candidate.look) { root.look-candidate = device; }
+        }
+        root.movement = root.movement-candidate.movement;
+        root.look = root.look-candidate.look;
+        root.movement-source = root.movement-candidate.id;
+        root.look-source = root.look-candidate.id;
+    }
+
+    callback submit(source: GameInputSource) -> bool => {
+        let row = Model.index-of(root.devices, "id", source.id);
+        let frame = source.input;
+        let dead-zone = source.dead-zone;
+        let accepted = source.id != "" && (row >= 0 || Model.count(root.devices) < 32)
+            && dead-zone >= 0 && dead-zone < 1 && Math.is-finite(root.strength(frame.movement))
+            && Math.is-finite(root.strength(frame.look)) && frame.held >= 0 && frame.pressed >= 0 && frame.released >= 0;
+        if accepted {
+            let device = GameInputDevice { id: source.id, held: frame.held,
+                movement: root.normalize(frame.movement, dead-zone), look: root.normalize(frame.look, dead-zone),
+            };
+            let previous = Model.at(root.devices, row, root.empty-device);
+            let axes-changed = previous.movement != device.movement || previous.look != device.look;
+            let held-changed = previous.held != frame.held;
+            if row < 0 { Model.append(root.devices, device); }
+            else if axes-changed || held-changed { Model.set(root.devices, row, device); }
+            if held-changed || frame.pressed != 0 || frame.released != 0 { root.merge-buttons(source.id, frame); }
+            if axes-changed { root.refresh-axes(); }
+        }
+        accepted
+    }
+
+    callback disconnect(id: string) -> bool => {
+        let row = Model.index-of(root.devices, "id", id);
+        if row >= 0 {
+            Model.remove(root.devices, row);
+            root.merge-buttons(id, root.neutral);
+            root.refresh-axes();
+        }
+        row >= 0
+    }
+
+    callback consume() -> GameInputFrame => {
+        let frame = GameInputFrame { movement: root.movement, look: root.look, held: root.held,
+            pressed: root.pressed, released: root.released,
+        };
+        root.pressed = 0;
+        root.released = 0;
+        frame
+    }
+
+    callback reset() => {
+        Model.clear(root.devices);
+        root.held = 0;
+        root.pressed = 0;
+        root.released = 0;
+        root.refresh-axes();
+    }
+}
+
+export component GameReplay inherits Rectangle {
+    in property <int> steps-per-second: 60;
+    in property <int> capacity: 36000;
+    out property <GameReplayMode> mode: GameReplayMode::Live;
+    out property <int> recorded-rate: 0;
+    out property <int> total-ticks: 0;
+    out property <int> cursor: 0;
+    out property <int> run-count <- Model.count(root.runs);
+    out property <bool> full <- root.total-ticks >= root.limit;
+    out property <bool> can-play <- root.total-ticks > 0 && root.recorded-rate == root.rate;
+
+    private property <int> limit <- Math.clamp(root.capacity, 1, 360000);
+    private property <int> rate <- Math.clamp(root.steps-per-second, 1, 1000);
+    private property <int> run-index: 0;
+    private property <int> in-run: 0;
+    private property <GameInputFrame> neutral;
+    private property <GameReplaySample> empty-sample;
+    private property <GameReplayRun> missing;
+    private property <[GameReplayRun]> runs;
+    private property <[GameReplayRun]> copy;
+    private property <int> load-size: 0;
+    private property <bool> load-valid: false;
+
+    visible: false;
+
+    pure function valid-frame(input: GameInputFrame) -> bool {
+        Math.is-finite(input.movement.x) && Math.is-finite(input.movement.y) && Math.is-finite(input.movement.z)
+            && Math.is-finite(input.look.x) && Math.is-finite(input.look.y) && Math.is-finite(input.look.z)
+            && input.held >= 0 && input.pressed >= 0 && input.released >= 0
+    }
+
+    pure function same-frame(a: GameInputFrame, b: GameInputFrame) -> bool {
+        a.movement == b.movement && a.look == b.look && a.held == b.held
+            && a.pressed == b.pressed && a.released == b.released
+    }
+
+    callback record() => {
+        root.stop();
+        Model.clear(root.runs);
+        root.total-ticks = 0;
+        root.recorded-rate = root.rate;
+        root.mode = GameReplayMode::Recording;
+    }
+
+    callback stop() => {
+        root.mode = GameReplayMode::Live;
+        root.cursor = 0;
+        root.run-index = 0;
+        root.in-run = 0;
+    }
+
+    callback play() -> bool => {
+        let valid = root.can-play;
+        if valid {
+            root.stop();
+            root.mode = GameReplayMode::Playback;
+        }
+        valid
+    }
+
+    callback pause() -> bool => {
+        let was-playing = root.mode == GameReplayMode::Playback;
+        if was-playing { root.mode = GameReplayMode::Paused; }
+        was-playing
+    }
+
+    callback resume() -> bool => {
+        let valid = root.mode == GameReplayMode::Paused && root.can-play;
+        if valid { root.mode = GameReplayMode::Playback; }
+        valid
+    }
+
+    callback snapshot() -> [GameReplayRun] => {
+        root.copy = [];
+        for run in root.runs { Model.append(root.copy, run); }
+        let captured = root.copy;
+        root.copy = [];
+        captured
+    }
+
+    callback load(tape: [GameReplayRun], rate: int) -> bool => {
+        root.copy = [];
+        root.load-size = 0;
+        root.load-valid = rate >= 1 && rate <= 1000 && Model.count(tape) > 0 && Model.count(tape) <= root.limit;
+        if root.load-valid {
+            for run in tape {
+                if root.load-valid && run.ticks > 0 && run.ticks <= root.limit - root.load-size && root.valid-frame(run.input) {
+                    Model.append(root.copy, run);
+                    root.load-size += run.ticks;
+                } else { root.load-valid = false; }
+            }
+        }
+        let valid = root.load-valid;
+        if valid {
+            root.stop();
+            root.runs = root.copy;
+            root.total-ticks = root.load-size;
+            root.recorded-rate = rate;
+        }
+        root.copy = [];
+        valid
+    }
+
+    callback playback-sample() -> GameReplaySample => {
+        let playing = root.mode == GameReplayMode::Playback || root.mode == GameReplayMode::Paused;
+        let recorded = Model.at(root.runs, root.run-index, root.missing);
+        let valid = playing && root.can-play && root.cursor < root.total-ticks && recorded.ticks > 0;
+        if playing {
+            if valid {
+                root.cursor += 1;
+                root.in-run += 1;
+                if root.in-run == recorded.ticks {
+                    root.run-index += 1;
+                    root.in-run = 0;
+                }
+            }
+            if !valid || root.cursor == root.total-ticks { root.mode = GameReplayMode::Finished; }
+        }
+        valid ? GameReplaySample { available: true, input: recorded.input } : root.empty-sample
+    }
+
+    callback step() -> GameReplaySample => {
+        root.mode == GameReplayMode::Paused && root.can-play ? root.playback-sample() : root.empty-sample
+    }
+
+    callback advance(live: GameInputFrame) -> GameReplaySample => {
+        let playing = root.mode == GameReplayMode::Playback;
+        let accepting-live = root.mode == GameReplayMode::Live || root.mode == GameReplayMode::Recording;
+        let fresh = root.valid-frame(live) ? live : root.neutral;
+        if root.mode == GameReplayMode::Recording {
+            if !root.full && root.rate == root.recorded-rate {
+                let last-index = root.run-count - 1;
+                let last = Model.at(root.runs, last-index, root.missing);
+                if last-index >= 0 && root.same-frame(last.input, fresh) {
+                    Model.set(root.runs, last-index, GameReplayRun { ticks: last.ticks + 1, input: fresh });
+                } else { Model.append(root.runs, GameReplayRun { ticks: 1, input: fresh }); }
+                root.total-ticks += 1;
+            }
+            if root.full || root.rate != root.recorded-rate { root.stop(); }
+        }
+        playing ? root.playback-sample()
+            : accepting-live ? GameReplaySample { available: true, input: fresh } : root.empty-sample
+    }
+}

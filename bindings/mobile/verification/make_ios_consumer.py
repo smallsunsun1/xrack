@@ -12,6 +12,33 @@ HERE = Path(__file__).resolve().parent
 
 
 def make_project(output: Path) -> None:
+    (output / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "NSUserActivityTypes": [
+                    "dev.xrack.consumer.restoration",
+                    "dev.xrack.consumer.workspace",
+                ],
+                "UISupportedInterfaceOrientations~ipad": [
+                    "UIInterfaceOrientationPortrait",
+                    "UIInterfaceOrientationPortraitUpsideDown",
+                    "UIInterfaceOrientationLandscapeLeft",
+                    "UIInterfaceOrientationLandscapeRight",
+                ],
+                "UIApplicationSceneManifest": {
+                    "UIApplicationSupportsMultipleScenes": True,
+                    "UISceneConfigurations": {
+                        "UIWindowSceneSessionRoleApplication": [
+                            {
+                                "UISceneConfigurationName": "dev.xrack.consumer.restoration",
+                                "UISceneDelegateClassName": "$(PRODUCT_MODULE_NAME).ConsumerSceneDelegate",
+                            }
+                        ]
+                    },
+                },
+            }
+        )
+    )
     objects: dict[str, dict[str, Any]] = {}
 
     def object_id(isa: str, **fields: Any) -> str:
@@ -67,7 +94,12 @@ def make_project(output: Path) -> None:
             PRODUCT_NAME="XRackConsumer",
             PRODUCT_BUNDLE_IDENTIFIER="dev.xrack.swift-consumer",
             GENERATE_INFOPLIST_FILE="YES",
+            INFOPLIST_FILE="Info.plist",
             INFOPLIST_KEY_UILaunchScreen_Generation="YES",
+            INFOPLIST_KEY_UISupportedInterfaceOrientations=(
+                "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft "
+                "UIInterfaceOrientationLandscapeRight"
+            ),
             SWIFT_VERSION="5.0",
             TARGETED_DEVICE_FAMILY="1,2",
             ARCHS="arm64",
@@ -80,13 +112,47 @@ def make_project(output: Path) -> None:
             phase("PBXFrameworksBuildPhase", package_build),
         ],
     )
+    ui_source = object_id(
+        "PBXFileReference",
+        path="ConsumerUITests.swift",
+        sourceTree="<group>",
+        lastKnownFileType="sourcecode.swift",
+    )
+    ui_bundle = object_id(
+        "PBXFileReference",
+        path="XRackConsumerUITests.xctest",
+        sourceTree="BUILT_PRODUCTS_DIR",
+        explicitFileType="wrapper.cfbundle",
+    )
+    objects[main]["children"].append(ui_source)
+    objects[products]["children"].append(ui_bundle)
+    ui_target = object_id(
+        "PBXNativeTarget",
+        name="XRackConsumerUITests",
+        productName="XRackConsumerUITests",
+        productType="com.apple.product-type.bundle.ui-testing",
+        productReference=ui_bundle,
+        buildConfigurationList=configuration(
+            PRODUCT_NAME="XRackConsumerUITests",
+            PRODUCT_BUNDLE_IDENTIFIER="dev.xrack.swift-consumer.ui-tests",
+            GENERATE_INFOPLIST_FILE="YES",
+            SWIFT_VERSION="5.0",
+            ARCHS="arm64",
+            TEST_TARGET_NAME="XRackConsumer",
+            TARGETED_DEVICE_FAMILY="1,2",
+        ),
+        dependencies=[object_id("PBXTargetDependency", target=target)],
+        buildPhases=[
+            phase("PBXSourcesBuildPhase", object_id("PBXBuildFile", fileRef=ui_source))
+        ],
+    )
     project = object_id(
         "PBXProject",
         mainGroup=main,
         productRefGroup=products,
         projectDirPath="",
         packageReferences=[package],
-        targets=[target],
+        targets=[target, ui_target],
         compatibilityVersion="Xcode 15.0",
         buildConfigurationList=configuration(
             SDKROOT="iphoneos", IPHONEOS_DEPLOYMENT_TARGET="18.2"
@@ -105,6 +171,39 @@ def make_project(output: Path) -> None:
             stream,
         )
 
+    def reference(identifier: str, product: str, name: str) -> str:
+        return f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{identifier}" BuildableName="{product}" BlueprintName="{name}" ReferencedContainer="container:XRackConsumer.xcodeproj"/>'
+
+    app_reference = reference(target, "XRackConsumer.app", "XRackConsumer")
+    test_reference = reference(
+        ui_target, "XRackConsumerUITests.xctest", "XRackConsumerUITests"
+    )
+    schemes = project_path / "xcshareddata/xcschemes"
+    schemes.mkdir(parents=True)
+    (schemes / "XRackConsumer.xcscheme").write_text(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="2700" version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+        {app_reference}
+      </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+        {test_reference}
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
+    <Testables><TestableReference skipped="NO">{test_reference}</TestableReference></Testables>
+  </TestAction>
+  <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
+    <BuildableProductRunnable runnableDebuggingMode="0">{app_reference}</BuildableProductRunnable>
+  </LaunchAction>
+</Scheme>
+""",
+        encoding="utf-8",
+    )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -113,6 +212,12 @@ def main() -> None:
     dependency.add_argument("--local-package", type=Path)
     dependency.add_argument("--package-url")
     parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=HERE.parent / "consumer/consumer.xr",
+        help="Use this .xr file as UI/main.xr",
+    )
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
@@ -127,7 +232,8 @@ def main() -> None:
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
     shutil.copy2(HERE / "ios/ConsumerApp.swift", args.out)
-    shutil.copy2(HERE.parent / "consumer/consumer.xr", target / "UI/main.xr")
+    shutil.copy2(HERE / "ios/ConsumerUITests.swift", args.out)
+    shutil.copy2(args.source, target / "UI/main.xr")
     (root / "Package.swift").write_text(
         f'''// swift-tools-version: 6.0
 import PackageDescription

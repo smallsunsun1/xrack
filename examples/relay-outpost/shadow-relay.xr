@@ -1,0 +1,205 @@
+import { NavigationAgent3D, NavigationLink3D, NavigationPoint3D, SightSensor3D, SightState3D } from "../../crates/xrack/ui/game3d.xr";
+
+enum RelayRound { Ready, Crossing, Caught, Delivered }
+struct RelayFinish { unlit: bool }
+
+export component ShadowRelay inherits Window {
+    title: "XRack · Shadow Relay";
+    width: 732px; height: 470px; background: #0d1923;
+
+    in property <bool> realtime: true;
+    out property <bool> caught <- root.round == RelayRound::Caught;
+    out property <bool> delivered <- root.round == RelayRound::Delivered;
+    out property <bool> running <- root.round == RelayRound::Crossing;
+    out property <bool> occluded <- observer.occluder.body > 0;
+    out property <bool> exposed <- observer.sees-target;
+    out property <point3d> courier-position <- guide.anchor < 0 ? root.launch : guide.position;
+    out property <point3d> last-seen <- observer.last-seen;
+    out property <int> acquisitions: 0;
+
+    private property <RelayRound> round: RelayRound::Ready;
+    private property <int> clock-rate: 60;
+    private property <bool> covered: false;
+    private property <int> cover: 0;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / root.clock-rate);
+    private property <point3d> launch: Point3D.new(-4.2, 0.52, 0);
+    private property <point3d> sensor-eye: Point3D.new(0, 1.25, -2.55);
+    private property <point3d> cover-center: Point3D.new(0, 0.95, 0.75);
+    private property <vector3d> cover-size: Vector3D.new(3.45, 1.9, 0.42);
+    private property <RelayFinish> unlit: RelayFinish { unlit: true };
+    private property <NavigationPoint3D> empty;
+    private property <[NavigationPoint3D]> nodes: [
+        NavigationPoint3D { position: root.launch },
+        NavigationPoint3D { position: Point3D.new(-4.2, 0.52, 2.15) },
+        NavigationPoint3D { position: Point3D.new(4.2, 0.52, 2.15) },
+        NavigationPoint3D { position: Point3D.new(4.2, 0.52, 0) },
+    ];
+
+    pure function floor-point(index: int) -> NavigationPoint3D {
+        let row = Model.at(root.nodes, index, root.empty);
+        NavigationPoint3D { position: Point3D.new(row.position.x, 0.03, row.position.z) }
+    }
+
+    pure function link(first: int, second: int, enabled: bool) -> NavigationLink3D {
+        NavigationLink3D { from-node: first, to-node: second, enabled: enabled, two-way: false, penalty: 0 }
+    }
+
+    callback reset() => {
+        guide.destination = -1;
+        guide.place(0);
+        observer.reset();
+        root.round = RelayRound::Ready;
+        root.acquisitions = 0;
+        clock.restart();
+    }
+
+    callback dispatch(covered: bool) => {
+        root.reset();
+        if root.cover == 0 {
+            root.cover = Physics3D.add-box(root.world, root.cover-center, root.cover-size, 0, 0.4, 0);
+        }
+        root.covered = covered;
+        guide.destination = 3;
+        root.round = RelayRound::Crossing;
+    }
+
+    callback advance(seconds: float) => {
+        if root.running {
+            guide.step(seconds);
+            observer.step(seconds);
+            if root.running && guide.arrived { root.round = RelayRound::Delivered; }
+        }
+    }
+
+    guide := NavigationAgent3D {
+        points <- root.nodes;
+        speed: 3.6;
+        links <- [
+            root.link(0, 3, !root.covered),
+            root.link(0, 1, root.covered),
+            root.link(1, 2, root.covered),
+            root.link(2, 3, root.covered),
+        ];
+    }
+
+    observer := SightSensor3D {
+        world <- root.world;
+        origin <- root.sensor-eye;
+        forward: Vector3D.new(0, 0, 1);
+        target <- root.courier-position;
+        field-of-view: 54;
+        max-distance: 5.8;
+        acquire-delay: 0.29;
+        forget-delay: 0.45;
+        enabled <- root.round != RelayRound::Ready;
+        acquired(position) => {
+            root.acquisitions += 1;
+            root.round = RelayRound::Caught;
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second <- root.clock-rate;
+        running <- root.realtime && root.running;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 22px; y: 12px; width: 420px; height: 39px;
+        text: "Shadow Relay"; color: #e8f3fe; font-size: 28px;
+    }
+    status := Text {
+        x: 22px; y: 53px; width: 688px; height: 24px;
+        color <- root.caught ? #ff9b91 : #a9e4dc;
+        text <- match root.round {
+            Ready => "Deliver the relay to the far dock without being spotted.",
+            Crossing => root.occluded ? "Cover blocks the sensor"
+                : observer.state == SightState3D::Acquiring ? "Sensor acquiring the courier" : "Outside the cone",
+            Caught => "Signal detected. Try the route behind the shield.",
+            Delivered => "Relay delivered undetected",
+        };
+    }
+
+    viewport := SceneView3D {
+        x: 22px; y: 86px; width: 688px; height: 314px;
+        scene-background: #1a3148; scene-tone-map: none;
+        ambient-intensity: 0.78; multisampling: true; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(1.1, 8.0, 10.0);
+            look-at-point: Point3D.new(0, 0.48, 0);
+            field-of-view: 35;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.35, -0.85, -0.55));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.13, -0.1);
+            scale: Vector3D.new(10, 0.26, 6.1); color: #335268;
+        }
+        for mark in [1, 2, 3, 4, 5, 6, 7, 8, 9] : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(mark - 5, 0.008, -0.15);
+            scale: Vector3D.new(0.013, 0.017, 5.72); color: #40677d;
+        }
+        shield := Model3D {
+            mesh: "primitive:box"; position <- root.cover-center; scale <- root.cover-size; color: #546f91;
+            Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0, 0.44, 0.508);
+                scale: Vector3D.new(0.85, 0.03, 0.02); color: #81aed6; material <- root.unlit;
+            }
+        }
+        sensor := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.58, -2.55);
+            scale: Vector3D.new(0.4, 1.16, 0.4); color: #708797;
+        }
+        lamp := Model3D {
+            mesh: "primitive:sphere"; position <- root.sensor-eye; scale: Vector3D.new(0.25, 0.25, 0.25);
+            color <- root.exposed ? #ff887b : #73dcff; material <- root.unlit;
+        }
+        courier := Model3D {
+            mesh: "primitive:sphere"; position <- root.courier-position;
+            scale: Vector3D.new(0.62, 0.62, 0.62);
+            color <- root.caught ? #ffa18b : #9df1df;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(4.2, 0.036, 0);
+            scale: Vector3D.new(0.94, 0.072, 0.94);
+            color <- root.delivered ? #7ff2bd : #53a6a8; material <- root.unlit;
+        }
+        Path3D {
+            path-points <- [root.floor-point(0), root.floor-point(3)];
+            sweep-profile: "tube"; sweep-width: 0.038; color: #e9a287; material <- root.unlit;
+        }
+        Path3D {
+            path-points <- [root.floor-point(0), root.floor-point(1), root.floor-point(2), root.floor-point(3)];
+            sweep-profile: "tube"; sweep-width: 0.045; color: #71d3c7; material <- root.unlit;
+        }
+        for side in [-1, 1] : Path3D {
+            path-points <- [
+                NavigationPoint3D { position: Point3D.new(0, 0.027, -2.55) },
+                NavigationPoint3D { position: Point3D.new(side * 2.65, 0.027, 2.62) },
+            ];
+            sweep-profile: "tube"; sweep-width: 0.018; color: #6c8fa7; material <- root.unlit;
+        }
+        if observer.in-cone : Path3D {
+            path-points <- [
+                NavigationPoint3D { position: root.sensor-eye },
+                NavigationPoint3D { position: root.occluded ? observer.occluder.position : root.courier-position },
+            ];
+            sweep-profile: "tube"; sweep-width: 0.027; material <- root.unlit;
+            color <- root.occluded ? #6cd6c1 : #ff9687;
+        }
+    }
+
+    open-button := Button {
+        x: 22px; y: 414px; width: 138px; height: 38px; text: "Cross open lane";
+        enabled <- !root.running; clicked => { root.dispatch(false); }
+    }
+    cover-button := Button {
+        x: 172px; y: 414px; width: 132px; height: 38px; text: "Follow cover";
+        enabled <- !root.running; clicked => { root.dispatch(true); }
+    }
+    reset-button := Button {
+        x: 624px; y: 414px; width: 86px; height: 38px; text: "Reset"; clicked => { root.reset(); }
+    }
+}

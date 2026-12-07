@@ -1,0 +1,149 @@
+import { Projectile3D, ProjectileState3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct OrbSurface { unlit: bool }
+
+export component OrbCourier inherits Window {
+    title: "XRack · Orb Courier";
+    width: 720px; height: 453px;
+    background: #111925;
+
+    in property <bool> realtime: true;
+    out property <bool> arc: false;
+    out property <bool> delivered: false;
+    out property <bool> stopped: false;
+    out property <int> impacts: 0;
+    out property <point3d> orb-position <- orb.position;
+    out property <physicshit3d> impact <- orb.hit;
+    out property <bool> in-flight <- orb.state == ProjectileState3D::Flying;
+
+    private property <point3d> pad: Point3D.new(-3.1, 0.63, 0);
+    private property <point3d> receiver: Point3D.new(3.1, 0.63, 0);
+    private property <point3d> barrier: Point3D.new(0, 0.59, 0);
+    private property <vector3d> barrier-size: Vector3D.new(0.14, 1.18, 1.52);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <OrbSurface> unlit: OrbSurface { unlit: true };
+    private property <int> target-body: 0;
+
+    callback switch-path() => { if !root.in-flight { root.arc = !root.arc; } }
+
+    callback launch() => {
+        if !root.in-flight {
+            if root.target-body == 0 {
+                Physics3D.add-box(root.world, root.barrier, root.barrier-size, 0, 0.4, 0);
+                Physics3D.add-box(root.world, Point3D.new(0, -0.13, 0), Vector3D.new(8.7, 0.26, 4.1), 0, 0.4, 0);
+                root.target-body = Physics3D.add-box-trigger(root.world, root.receiver, Vector3D.new(0.4, 0.68, 0.76),
+                    Vector3D.new(0, 0, 0));
+            }
+            root.delivered = false;
+            root.stopped = false;
+            orb.launch(root.pad, root.arc ? Vector3D.new(6.2, 4.9, 0) : Vector3D.new(16, 0, 0));
+        }
+    }
+
+    callback advance(delta: float) => { orb.step(delta); }
+
+    orb := Projectile3D {
+        world <- root.world;
+        radius: 0.15;
+        gravity <- root.arc ? Vector3D.new(0, -9.8, 0) : Vector3D.new(0, 0, 0);
+        lifetime: 1.7;
+        include-sensors: true;
+        impacted(contact) => {
+            root.impacts += 1;
+            root.delivered = contact.body == root.target-body;
+            root.stopped = !root.delivered;
+        }
+        expired(position) => { root.stopped = true; }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && root.in-flight;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 22px; y: 14px; width: 300px; height: 34px;
+        text: "Orb Courier"; font-size: 26px; color: #f3f9ff;
+    }
+    Text {
+        x: 22px; y: 50px; width: 676px; height: 24px;
+        text: "Deliver the orb to the receiver. Choose a flight path to clear the gate.";
+        font-size: 14px; color: #a4b6cd;
+    }
+
+    viewport := SceneView3D {
+        x: 22px; y: 85px; width: 676px; height: 301px;
+        scene-background: #1a2b40; scene-tone-map: none; ambient-intensity: 0.78; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(2.6, 4.7, 8.4);
+            look-at-point: Point3D.new(0, 0.83, 0);
+            field-of-view: 36;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.85, -0.58));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.13, 0);
+            scale: Vector3D.new(8.7, 0.26, 4.1); color: #304355;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.023, -0.83);
+            scale: Vector3D.new(7.5, 0.046, 0.04); color: #597d99; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.023, 0.83);
+            scale: Vector3D.new(7.5, 0.046, 0.04); color: #597d99; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.barrier; scale <- root.barrier-size;
+            color <- root.stopped ? #fb9b63 : #a5615a;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 1.159, 0);
+            scale: Vector3D.new(0.15, 0.04, 1.53); color: #ffb681; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:cylinder"; position <- Point3D.new(root.pad.x, 0.23, 0);
+            scale: Vector3D.new(0.85, 0.46, 0.85); color: #498fb1;
+        }
+        Model3D {
+            mesh: "primitive:cylinder"; position <- Point3D.new(root.receiver.x, 0.22, 0);
+            scale: Vector3D.new(0.95, 0.44, 0.95); color <- root.delivered ? #65e3b2 : #6185a6;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.receiver.x, 0.64, -0.37);
+            scale: Vector3D.new(0.34, 0.58, 0.065);
+            color <- root.delivered ? #8af7c7 : #a2c7ec; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.receiver.x, 0.64, 0.37);
+            scale: Vector3D.new(0.34, 0.58, 0.065);
+            color <- root.delivered ? #8af7c7 : #a2c7ec; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:sphere";
+            position <- orb.state == ProjectileState3D::Ready ? root.pad : orb.position;
+            scale: Vector3D.new(0.3, 0.3, 0.3);
+            color <- root.delivered ? #b3ffd8 : #ffde91; material <- root.unlit;
+        }
+    }
+
+    path-button := Button {
+        x: 22px; y: 401px; width: 134px; height: 37px;
+        text <- root.arc ? "Path: arc" : "Path: straight";
+        enabled <- !root.in-flight; clicked => { root.switch-path(); }
+    }
+    launch-button := Button {
+        x: 167px; y: 401px; width: 112px; height: 37px;
+        text: "Launch orb"; enabled <- !root.in-flight; clicked => { root.launch(); }
+    }
+    status := Text {
+        x: 300px; y: 401px; width: 398px; height: 37px;
+        horizontal-alignment: right; vertical-alignment: center;
+        text <- root.delivered ? "Receiver charged" : root.stopped ? "Orb stopped"
+            : root.in-flight ? "Orb in flight" : "Ready to launch";
+        color <- root.delivered ? #93f4c8 : root.stopped ? #ffc299 : #c7dbed;
+    }
+}

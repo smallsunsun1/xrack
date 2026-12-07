@@ -1,0 +1,44 @@
+import { PhysicsHit2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component PhysicsQueryProbe2D inherits Window {
+    in property <vector2d> direction: Vector2D.new(2px, 0px);
+    in property <int> group-mask: 4294967295;
+    in property <int> ignore-body: 0;
+    in property <bool> include-sensors: false;
+    in property <length> distance: 300px;
+    out property <int> wall: 0;
+    out property <int> sensor: 0;
+    out property <int> target: 0;
+    out property <PhysicsHit2D> ray <- world.ray-cast(root.origin, root.direction, root.distance,
+        root.group-mask, root.ignore-body, root.include-sensors);
+    out property <PhysicsHit2D> circle <- world.sweep-circle(root.origin, 10px, root.direction, root.distance,
+        root.group-mask, root.ignore-body, root.include-sensors);
+    out property <int> hit-count <- Model.count(root.hits);
+    out property <PhysicsHit2D> first <- Model.at(root.hits, 0, root.miss);
+    out property <PhysicsHit2D> second <- Model.at(root.hits, 1, root.miss);
+    out property <PhysicsHit2D> third <- Model.at(root.hits, 2, root.miss);
+
+    private property <point2d> origin: Point2D.new(0px, 60px);
+    private property <PhysicsHit2D> miss;
+    private property <[PhysicsHit2D]> hits;
+    private property <[PhysicsHit2D]> copy;
+
+    world := PhysicsWorld2D {}
+
+    callback setup() => {
+        root.wall = world.add-box(Point2D.new(140px, 60px), Vector2D.new(20px, 70px), 0, 0.4, 0);
+        root.sensor = world.add-circle-sensor(Point2D.new(62px, 60px), 12px);
+        root.target = world.add-circle(Point2D.new(210px, 60px), 14px, 0, 0.4, 0);
+        world.set-collision-filter(root.wall, 1, 0);
+        world.set-collision-filter(root.target, 2, 0);
+        world.set-collision-filter(root.sensor, 3, 0);
+    }
+
+    callback survey() => {
+        root.hits = world.ray-cast-all(root.origin, root.direction, root.distance,
+            root.group-mask, root.ignore-body, root.include-sensors);
+        root.copy = world.ray-cast-all(root.origin, root.direction, root.distance,
+            root.group-mask, root.ignore-body, root.include-sensors);
+        Model.clear(root.copy);
+    }
+}

@@ -1,11 +1,27 @@
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework")
 load("@rules_python//python:defs.bzl", "py_binary")
-load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library")
+
+rust_library(
+    name = "saved_state",
+    srcs = ["state.rs"],
+    crate_name = "xrack_mobile_state",
+    crate_root = "state.rs",
+    edition = "2024",
+    visibility = ["//bindings/cpp:__pkg__", "//bindings/mobile/consumer:__pkg__"],
+    deps = [
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
 
 rust_shared_library(
     name = "xrack_mobile_runtime",
-    srcs = ["android.rs"],
+    srcs = ["android.rs", "android_view.rs"],
     crate_name = "xrack_mobile_runtime",
+    crate_root = "android.rs",
     edition = "2024",
     # rustc suppresses the driver's default libraries. The SDK owns the C++
     # runtime used by LLVM and MLIR inside its shared library.
@@ -16,8 +32,10 @@ rust_shared_library(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     deps = [
+        ":saved_state",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-runtime:xrack_runtime",
         "@crates//:jni",
     ],
 )
@@ -25,7 +43,12 @@ rust_shared_library(
 py_binary(
     name = "package_sdk",
     srcs = ["package_sdk.py"],
-    data = ["XRackCompile.swift", "xrack.gradle"],
+    data = [
+        "XRackCompile.swift",
+        "XRackMobile.swift",
+        "xrack.gradle",
+        "//crates/xrack:ui_modules",
+    ],
     python_version = "3.11",
     tags = ["manual"],
 )

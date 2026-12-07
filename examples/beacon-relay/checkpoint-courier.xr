@@ -1,0 +1,215 @@
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue, GameCheckpoint } from "../../crates/xrack/ui/checkpoints.xr";
+
+struct CourierKey { action: string, key: string }
+
+export component CheckpointCourier inherits Window {
+    title: "XRack · Checkpoint Courier";
+    width: 548px; height: 374px; background: #101b28;
+
+    in property <bool> realtime: true;
+    out property <point2d> position: Point2D.new(60px, 100px);
+    out property <bool> has-key: false;
+    out property <bool> charged: false;
+    out property <bool> gate-open <- Tiles2D.cell(root.map, 12, 9, 2) == 0;
+    out property <bool> delivered: false;
+    out property <string> checkpoint-id <- checkpoint.active-id;
+    out property <int> respawns <- checkpoint.restore-count;
+    out property <int> cell <- Tiles2D.cell-index(root.map, 12, 40px, 40px, root.position);
+    out property <string> save-status: "";
+
+    private property <[string]> memory-save;
+    private property <point2d> home: Point2D.new(60px, 100px);
+    private property <point2d> saved-position: Point2D.new(180px, 100px);
+    private property <int> drive-x: 0;
+    private property <int> drive-y: 0;
+    private property <int> move-x <- root.drive-x != 0 || root.drive-y != 0
+        ? root.drive-x : keys.action-axis("left", "right");
+    private property <int> move-y <- root.drive-x != 0 || root.drive-y != 0
+        ? root.drive-y : keys.action-axis("up", "down");
+    private property <[int]> map: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    checkpoint := GameCheckpoint {
+        restored(saved) => {
+            root.position = match saved.spawn {
+                At2D(point) => point, At3D(_) => root.home, Unset => root.home,
+            };
+            root.has-key = CheckpointData.flag(saved, "key", false);
+            root.set-charge(CheckpointData.flag(saved, "charge", false));
+            root.steer(0, 0);
+            root.delivered = false;
+        }
+    }
+
+    callback set-charge(value: bool) => {
+        root.charged = value;
+        Model.set(root.map, 33, value ? 0 : 1);
+    }
+
+    callback store-save(state: [string]) -> bool => {
+        root.memory-save = state;
+        true
+    }
+
+    callback read-save() -> [string] => { root.memory-save }
+
+    callback save-game() -> bool => {
+        let accepted = checkpoint.available && root.store-save(checkpoint.save-state());
+        root.save-status = accepted ? "Checkpoint saved" : "Save unavailable";
+        accepted
+    }
+
+    callback continue-game() -> bool => {
+        let accepted = checkpoint.load-state(root.read-save()) && checkpoint.restore();
+        root.save-status = accepted ? "Save loaded" : "Save unavailable";
+        accepted
+    }
+
+    callback steer(horizontal: int, vertical: int) => {
+        root.drive-x = Math.clamp(horizontal, -1, 1);
+        root.drive-y = Math.clamp(vertical, -1, 1);
+    }
+
+    callback reset() => {
+        checkpoint.clear();
+        root.position = root.home;
+        root.has-key = false;
+        root.set-charge(false);
+        root.steer(0, 0);
+        root.delivered = false;
+        root.save-status = "";
+    }
+
+    callback respawn() => {
+        if !checkpoint.restore() { root.reset(); }
+    }
+
+    callback enter-cell(cell: int) => {
+        if cell == 26 { root.has-key = true; }
+        else if cell == 28 {
+            checkpoint.capture(CheckpointSnapshot {
+                id: "service-pad", spawn: CheckpointSpawn::At2D(root.saved-position),
+                fields: [
+                    CheckpointField { key: "key", value: CheckpointValue::Flag(root.has-key) },
+                    CheckpointField { key: "charge", value: CheckpointValue::Flag(root.charged) },
+                ],
+            });
+        } else if cell == 30 { root.set-charge(true); }
+        else if cell == 32 { root.respawn(); }
+        else if cell == 34 && root.has-key && root.charged {
+            root.delivered = true;
+            root.steer(0, 0);
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if !root.delivered && Math.is-finite(seconds) && seconds > 0 && (root.move-x != 0 || root.move-y != 0) {
+            let before = root.cell;
+            let length = Math.hypot(root.move-x, root.move-y);
+            root.position = Tiles2D.move-box(root.map, 12, 40px, 40px,
+                root.position, Vector2D.new(11px, 11px),
+                Vector2D.new(root.move-x / length * 124px * seconds, root.move-y / length * 124px * seconds), [1]);
+            if root.cell != before { root.enter-cell(root.cell); }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && !root.delivered && (root.move-x != 0 || root.move-y != 0);
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    keys := FocusScope {
+        width: 548px; height: 374px; initial-focus <- run-button;
+        game-enabled <- !root.delivered;
+        game-actions: [
+            CourierKey { action: "left", key: "ArrowLeft" }, CourierKey { action: "right", key: "ArrowRight" },
+            CourierKey { action: "up", key: "ArrowUp" }, CourierKey { action: "down", key: "ArrowDown" },
+        ];
+
+        Text {
+            x: 34px; y: 10px; width: 482px; height: 37px;
+            text: "Checkpoint Courier"; font-size: 27px; color: #e7f3ff;
+        }
+        save-info := Text {
+            x: 34px; y: 48px; width: 482px; height: 24px; color: #a8c1d5;
+            text <- root.save-status != "" ? root.save-status
+                : "Save at the teal pad. Follow the upper lane around the red tile.";
+        }
+
+        Rectangle {
+            x: 34px; y: 82px; width: 480px; height: 200px; border-radius: 12px; clip: true;
+            TileMap2D {
+                source: @image-url("terrain-atlas.png"); frame-columns: 2; frame-rows: 1;
+                tiles <- root.map; map-columns: 12; tile-width: 40px; tile-height: 40px;
+            }
+            Rectangle {
+                x: 90px; y: 90px; width: 20px; height: 20px; border-radius: 5px;
+                background: #f5cc76; visible <- !root.has-key;
+            }
+            Rectangle {
+                x: 164px; y: 84px; width: 32px; height: 32px; border-radius: 7px;
+                background <- checkpoint.available ? #286e62 : #234750;
+                border-color: #86e6c6; border-width: 2px;
+            }
+            Rectangle {
+                x: 250px; y: 90px; width: 20px; height: 20px; border-radius: 10px;
+                background: #bd98f5; visible <- !root.charged;
+            }
+            Rectangle {
+                x: 323px; y: 83px; width: 34px; height: 34px; border-radius: 6px;
+                background: #8b463a; border-color: #ffab81; border-width: 2px;
+            }
+            Rectangle {
+                x: 364px; y: 84px; width: 32px; height: 32px; border-radius: 5px;
+                background: #6b4936; border-color: #ebb478; border-width: 2px; visible <- !root.charged;
+            }
+            Rectangle {
+                x: 404px; y: 84px; width: 32px; height: 32px; border-radius: 6px;
+                background <- root.delivered ? #398664 : #234d44;
+                border-color: #86e6c6; border-width: 2px;
+            }
+            Rectangle {
+                x <- root.position.x - 11px; y <- root.position.y - 11px; width: 22px; height: 22px;
+                border-radius: 7px; background: #74cce9; border-color: #cef5ff; border-width: 2px;
+            }
+        }
+
+        status := Text {
+            x: 34px; y: 292px; width: 262px; height: 23px; color: #a5e0d5;
+            text <- root.delivered ? "Courier delivered" : root.respawns > 0 && !root.charged ? "Checkpoint restored"
+                : root.charged ? "Gate charged" : checkpoint.available ? "Checkpoint active" : "Courier ready";
+        }
+        inventory := Text {
+            x: 282px; y: 292px; width: 232px; height: 23px; color: #b5cadb; horizontal-alignment: right;
+            text <- (root.has-key ? "Key secured" : "Key missing") + (root.charged ? " · Charged" : " · Charge missing");
+        }
+        run-button := Button {
+            x: 34px; y: 327px; width: 91px; height: 34px; text: "Run lane";
+            enabled <- !root.delivered;
+            clicked => { root.steer(1, 0); keys.focus(); }
+        }
+        retry-button := Button {
+            x: 133px; y: 327px; width: 88px; height: 34px; text: "Respawn";
+            clicked => { root.respawn(); keys.focus(); }
+        }
+        save-button := Button {
+            x: 229px; y: 327px; width: 81px; height: 34px; text: "Save";
+            enabled <- checkpoint.available;
+            clicked => { root.save-game(); keys.focus(); }
+        }
+        continue-button := Button {
+            x: 318px; y: 327px; width: 93px; height: 34px; text: "Continue";
+            clicked => { root.continue-game(); keys.focus(); }
+        }
+        reset-button := Button {
+            x: 419px; y: 327px; width: 95px; height: 34px; text: "Reset";
+            clicked => { root.reset(); keys.focus(); }
+        }
+    }
+}

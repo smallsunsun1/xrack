@@ -1,0 +1,95 @@
+export struct TimelineMarker { clip: string, name: string, position: float }
+
+export component AnimationMarkerBatch inherits Rectangle {
+    in property <int> marker-count: 0;
+    pure callback marker-at(index: int) -> TimelineMarker;
+    out property <bool> overflow: false;
+
+    private property <[TimelineMarker]> pending;
+    private property <float> cursor: 0;
+    private property <int> laps-left: 0;
+    private property <bool> found: false;
+    private property <float> next-time: 0;
+    private property <bool> next-wraps: false;
+    private property <int> limit: 128;
+
+    visible: false;
+
+    pure function sample(time: float, duration: float, looping: bool) -> float {
+        looping && time == duration ? 0 : time
+    }
+
+    pure function advance-position(current: float, duration: float, travel: float, looping: bool) -> float {
+        let base = current == duration ? 0 : current;
+        if looping && duration > 0 {
+            if travel < 0 { Math.mod(base - Math.mod(-travel, duration), duration) }
+            else { Math.mod(base + Math.mod(travel, duration), duration) }
+        } else { Math.clamp(current + travel, 0, duration) }
+    }
+
+    pure function valid(marker: TimelineMarker, clip: string, duration: float) -> bool {
+        marker.clip == clip && marker.name != "" && Math.is-finite(marker.position)
+            && marker.position >= 0 && marker.position <= duration
+    }
+
+    callback begin() => {
+        root.pending = [];
+        root.overflow = false;
+    }
+
+    callback collect(clip: string, start: float, end: float, duration: float, travel: float, looping: bool) => {
+        let count = root.marker-count;
+        if count > 0 && duration > 0 && travel != 0 && !root.overflow {
+            let forward = travel > 0;
+            root.cursor = root.sample(start, duration, looping);
+            let extra-wrap = forward ? end < root.cursor : end > root.cursor;
+            let magnitude = Math.abs(travel);
+            // Use the same reduced travel as the sampler near exact multiples of the clip length.
+            let whole-laps = looping ? (magnitude - Math.mod(magnitude, duration)) / duration : 0;
+            root.laps-left = looping
+                ? Math.round(Math.min(root.limit + 1, whole-laps)) + (extra-wrap ? 1 : 0) : 0;
+            let groups = Math.min(root.limit + 1, Math.min(count, root.limit + 1) * (root.laps-left + 1));
+            root.found = true;
+            for group in groups {
+                if root.found && !root.overflow {
+                    root.found = false;
+                    for index in count {
+                        let mark = root.marker-at(index);
+                        let time = root.sample(mark.position, duration, looping);
+                        let ahead = forward ? time > root.cursor : time < root.cursor;
+                        let wraps = looping && !ahead;
+                        let laps = root.laps-left - (wraps ? 1 : 0);
+                        let before-end = forward ? time <= end : time >= end;
+                        let earlier = forward ? time < root.next-time : time > root.next-time;
+                        let nearer = !root.found || (root.next-wraps && !wraps) || (root.next-wraps == wraps && earlier);
+                        if root.valid(mark, clip, duration) && (ahead || wraps)
+                            && (laps > 0 || laps == 0 && before-end) && nearer {
+                            root.found = true;
+                            root.next-time = time;
+                            root.next-wraps = wraps;
+                        }
+                    }
+                    if root.found {
+                        for index in count {
+                            let mark = root.marker-at(index);
+                            if !root.overflow && root.valid(mark, clip, duration)
+                                && root.sample(mark.position, duration, looping) == root.next-time {
+                                if Model.count(root.pending) < root.limit {
+                                    Model.append(root.pending, mark);
+                                } else { root.overflow = true; }
+                            }
+                        }
+                        if root.next-wraps { root.laps-left -= 1; }
+                        root.cursor = root.next-time;
+                    }
+                }
+            }
+        }
+    }
+
+    callback take() -> [TimelineMarker] => {
+        let batch = root.pending;
+        root.pending = [];
+        batch
+    }
+}

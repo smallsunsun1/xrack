@@ -123,6 +123,8 @@ macro_rules! __xr_forward_component_methods {
     (@forward $this:ident, $access:ident) => {
         $crate::__xr_forward_component_methods!(@methods $this, $access;
         [&mut] close_requested() -> ::core::primitive::bool;
+        [&] accepts_gamepad() -> ::core::primitive::bool;
+        [&mut] gamepad_changed(event: $crate::__live_runtime::GamepadEvent) -> ();
         [&mut] take_window_close_request() -> ::core::primitive::bool;
         [&mut] take_window_commands() -> ::std::vec::Vec<$crate::__live_runtime::WindowCommand>;
         [&] has_window_commands() -> ::core::primitive::bool;

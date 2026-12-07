@@ -1,3 +1,5 @@
+mod android_view;
+
 use jni::{
     Env, JavaVM, jni_sig, jni_str,
     objects::{JObject, JString, JValue},

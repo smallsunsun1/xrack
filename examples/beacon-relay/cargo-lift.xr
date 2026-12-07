@@ -1,0 +1,145 @@
+import { AnimatedSprite2D, MovingPlatform2D, SpriteClip2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct LiftKey { action: string, key: string }
+
+export component CargoLift inherits Window {
+    title: "XRack · Cargo Lift";
+    width: 620px; height: 414px; background: #101923;
+    out property <bool> won: false;
+    out property <bool> aboard <- worker.supporting-platform == "lift";
+    out property <point2d> position <- worker.position;
+    private property <bool> raised: false;
+    private property <float> travel: 0;
+    private property <bool> facing-left: false;
+    private property <int> old-jump: 0;
+    private property <int> old-lift: 0;
+    private property <bool> jump-queued: false;
+    private property <point2d> spawn: Point2D.new(72px, 195px);
+    private property <[int]> tiles: [
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+         1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1,
+         1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+         0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    ];
+
+    pure function lift-position(progress: float) -> point2d {
+        Point2D.new(250px + 53px * progress, 192px - 96px * progress)
+    }
+
+    callback reset() => {
+        root.raised = false;
+        root.travel = 0;
+        lift.teleport(root.lift-position(0));
+        worker.teleport(root.spawn);
+        root.won = false;
+        root.facing-left = false;
+        root.old-jump = keys.action-press-count("jump");
+        root.old-lift = keys.action-press-count("lift");
+        root.jump-queued = false;
+        sprite.stop();
+        sprite.resume();
+        keys.focus();
+    }
+
+    simulation := GameClock {
+        running <- !root.won;
+        step(delta, elapsed, tick) => {
+            let lift-presses = keys.action-press-count("lift");
+            if lift-presses != root.old-lift { root.raised = !root.raised; }
+            root.old-lift = lift-presses;
+            root.travel = Math.clamp(root.travel + (root.raised ? delta : -delta) / 1.65, 0, 1);
+            lift.move-to(root.lift-position(root.travel));
+            let input = keys.action-axis("left", "right");
+            let jump-presses = keys.action-press-count("jump");
+            if input != 0 { root.facing-left = input < 0; }
+            worker.step(delta, input, root.jump-queued || jump-presses != root.old-jump);
+            root.old-jump = jump-presses;
+            root.jump-queued = false;
+            sprite.advance(delta);
+        }
+    }
+
+    keys := FocusScope {
+        width: 620px; height: 414px;
+        initial-focus <- lift-button;
+        game-enabled <- !root.won;
+        game-actions: [
+            LiftKey { action: "left", key: "ArrowLeft" }, LiftKey { action: "left", key: "a" },
+            LiftKey { action: "right", key: "ArrowRight" }, LiftKey { action: "right", key: "d" },
+            LiftKey { action: "jump", key: "ArrowUp" }, LiftKey { action: "jump", key: "w" },
+            LiftKey { action: "lift", key: "e" },
+        ];
+
+        Text { x: 22px; y: 11px; width: 576px; height: 36px; text: "Cargo Lift"; font-size: 28px; color: #f4fbff; }
+        Text { x: 22px; y: 50px; width: 576px; height: 20px; text: "Ride the lift to the relay on the upper deck."; color: #b0c0cf; }
+
+        Camera2D {
+            x: 22px; y: 80px; width: 576px; height: 264px; background: #1c3443;
+            center: Point2D.new(288px, 132px);
+            TileMap2D {
+                source: @image-url("ledge-terrain.png"); frame-columns: 3;
+                map-columns: 24; tile-width: 24px; tile-height: 24px; tiles <- root.tiles;
+            }
+            Rectangle { x: 249px; y: 96px; width: 3px; height: 120px; background: #2a4959; }
+            Rectangle { x: 384px; y: 96px; width: 3px; height: 120px; background: #2a4959; }
+            Rectangle {
+                x: 514px; y: 60px; width: 16px; height: 36px; border-radius: 6px;
+                background <- root.won ? #78f7bf : #ffc879;
+            }
+            relay := Area2D {
+                x: 511px; y: 61px; width: 22px; height: 35px;
+                collision-layer: 2; monitorable: false;
+                area-entered(tag, handle) => { if tag == "worker" { root.won = true; } }
+            }
+            lift := MovingPlatform2D {
+                platform-id: "lift"; position: root.lift-position(0); platform-width: 82px;
+                tint: #ffc879;
+                Rectangle { x: 3px; y: 10px; width: 76px; height: 4px; background: #bf8753; }
+            }
+            worker := TileCharacter2D {
+                position: root.spawn; tiles <- root.tiles;
+                map-columns: 24; tile-width: 24px; tile-height: 24px;
+                body-width: 22px;
+                moving-platforms <- [lift.surface];
+                sprite := AnimatedSprite2D {
+                    width: 22px; height: 26px; atlas: @image-url("runner-atlas.png"); columns: 3; rows: 2;
+                    auto-clock: false; mirror-x <- root.facing-left;
+                    animation <- root.won ? "relay" : !worker.on-floor
+                        ? (worker.velocity.y < 0px ? "rise" : "fall") : worker.velocity.x != 0px ? "run" : "idle";
+                    clips: [
+                        SpriteClip2D { name: "idle", frames: [0], fps: 1, looping: true },
+                        SpriteClip2D { name: "run", frames: [1, 2], fps: 10, looping: true },
+                        SpriteClip2D { name: "rise", frames: [3], fps: 1, looping: false },
+                        SpriteClip2D { name: "fall", frames: [4], fps: 1, looping: false },
+                        SpriteClip2D { name: "relay", frames: [5], fps: 1, looping: false },
+                    ];
+                }
+                Area2D { width: 22px; height: 26px; area-tag: "worker"; monitoring: false; }
+            }
+        }
+        viewport-input := TouchArea { x: 22px; y: 80px; width: 576px; height: 264px; clicked => { keys.focus(); } }
+        status := Text {
+            x: 22px; y: 349px; width: 576px; height: 20px; color: #b6eddc;
+            text <- (root.won ? "Relay reached" : root.aboard ? "Riding lift" : worker.on-floor ? "On foot" : "Airborne")
+                + "    ·    " + (root.travel == 1 ? "Upper deck" : root.travel == 0 ? "Lower bay" : "In transit");
+        }
+        Text { x: 22px; y: 382px; width: 313px; height: 22px; text: "← / → move    ↑ jump    E lift"; color: #a1b5b8; }
+        lift-button := Button {
+            x: 338px; y: 370px; width: 112px; height: 38px; text <- root.raised ? "Lower lift" : "Raise lift";
+            enabled <- !root.won;
+            clicked => { root.raised = !root.raised; keys.focus(); }
+        }
+        jump-button := Button {
+            x: 458px; y: 370px; width: 66px; height: 38px; text: "Jump"; enabled <- !root.won;
+            clicked => { root.jump-queued = true; keys.focus(); }
+        }
+        reset-button := Button { x: 532px; y: 370px; width: 66px; height: 38px; text: "Reset"; clicked => { root.reset(); } }
+    }
+}

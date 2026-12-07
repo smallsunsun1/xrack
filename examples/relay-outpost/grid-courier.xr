@@ -1,0 +1,172 @@
+import { NavigationAgent3D, NavigationGrid3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct RoutePaint { unlit: bool }
+
+export component GridCourier inherits Window {
+    title: "XRack · Grid Courier";
+    width: 720px; height: 466px; background: #111c29;
+
+    in property <bool> realtime: true;
+    in property <float> sample-size: 1;
+    out property <bool> gate-closed: false;
+    out property <bool> moving: false;
+    out property <bool> delivered: false;
+    out property <int> point-count <- Model.count(grid.points);
+    out property <int> link-count <- Model.count(grid.links);
+    out property <int> route-length <- Model.count(root.route);
+    out property <bool> detour: false;
+    out property <point3d> courier-position <- agent.anchor >= 0 ? agent.position : root.depot;
+    out property <string> message: "Scan the warehouse to plan a delivery.";
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <point3d> depot: Point3D.new(-3.5, 0.56, 0);
+    private property <point3d> station: Point3D.new(3.5, 0.56, 0);
+    private property <point3d> north: Point3D.new(0, 0.64, -1.41);
+    private property <point3d> south: Point3D.new(0, 0.64, 1.41);
+    private property <point3d> door: Point3D.new(0, 0.64, 0);
+    private property <vector3d> wall-size: Vector3D.new(0.26, 1.28, 2.06);
+    private property <vector3d> door-size: Vector3D.new(0.26, 1.28, 0.81);
+    private property <int> door-body: 0;
+    private property <bool> prepared: false;
+    private property <[NavigationPoint3D]> route;
+    private property <NavigationPoint3D> missing;
+    private property <RoutePaint> unlit: RoutePaint { unlit: true };
+
+    grid := NavigationGrid3D {
+        world <- root.world;
+        origin: Point3D.new(-4, 3, -3.5); columns: 8; rows: 7; cell-size <- root.sample-size;
+        radius: 0.23; segment-height: 0.62; ground-mask: 1; obstacle-mask: 3;
+    }
+
+    agent := NavigationAgent3D {
+        points <- grid.points;
+        links <- grid.links;
+        speed: 4.1;
+        reached(node) => {
+            root.moving = false;
+            root.delivered = true;
+            root.message = "Cargo delivered";
+        }
+    }
+
+    callback add-wall(center: point3d, size: vector3d) -> int => {
+        let body = Physics3D.add-box(root.world, center, size, 0, 0.4, 0);
+        Physics3D.set-collision-filter(root.world, body, 1, 0);
+        body
+    }
+
+    callback prepare() => {
+        if !root.prepared {
+            Physics3D.add-box(root.world, Point3D.new(0, -0.14, 0), Vector3D.new(8.1, 0.28, 7.1), 0, 0.4, 0);
+            root.add-wall(root.north, root.wall-size);
+            root.add-wall(root.south, root.wall-size);
+            root.prepared = true;
+        }
+    }
+
+    callback scan() => {
+        root.prepare();
+        if grid.bake() {
+            root.moving = false;
+            root.delivered = false;
+            root.detour = false;
+            root.route = [];
+            agent.place(grid.node-at(root.depot.x, root.depot.z));
+            agent.destination = grid.node-at(root.station.x, root.station.z);
+            for node in agent.route {
+                let sample = Model.at(grid.points, node, root.missing);
+                let point = sample.position;
+                if Math.abs(point.z) > 2.5 { root.detour = true; }
+                Model.append(root.route, NavigationPoint3D { position: Point3D.new(point.x, 0.065, point.z) });
+            }
+            root.message = root.route-length == 0 ? "No walkable route" : root.detour ? "Detour found around the wall" : "Route through the gate";
+        }
+    }
+
+    callback toggle-gate() => {
+        root.prepare();
+        if root.gate-closed {
+            Physics3D.remove(root.world, root.door-body);
+            root.door-body = 0;
+        } else { root.door-body = root.add-wall(root.door, root.door-size); }
+        root.gate-closed = root.door-body > 0;
+        root.scan();
+    }
+
+    callback dispatch() => {
+        if !root.moving {
+            root.scan();
+            if root.route-length > 1 {
+                root.moving = true;
+                root.message = "Courier en route";
+            }
+        }
+    }
+
+    callback advance(delta: float) => { if root.moving { agent.step(delta); } }
+
+    clock := GameClock {
+        running <- root.realtime && root.moving;
+        steps-per-second: 60;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 12px; width: 371px; height: 41px; text: "Grid Courier"; font-size: 28px; color: #eff8ff; }
+    Text {
+        x: 385px; y: 20px; width: 315px; height: 28px; horizontal-alignment: right; color: #a3cfe6;
+        text <- Strings.format("{} nodes   /   {} waypoints", root.point-count, root.route-length);
+    }
+
+    view := SceneView3D {
+        x: 20px; y: 60px; width: 680px; height: 295px;
+        scene-background: #20364c; scene-tone-map: none; ambient-intensity: 0.86; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(0.35, 7.6, 7.2); look-at-point: Point3D.new(0, 0.05, 0);
+            orthographic-height: 6.65;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.25, -0.9, -0.54));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.14, 0);
+            scale: Vector3D.new(8.1, 0.28, 7.1); color: #345370;
+        }
+        Model3D { mesh: "primitive:box"; position <- root.north; scale <- root.wall-size; color: #8da5c3; }
+        Model3D { mesh: "primitive:box"; position <- root.south; scale <- root.wall-size; color: #8da5c3; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.gate-closed ? root.door : Point3D.new(0, 1.62, 0);
+            scale <- root.gate-closed ? root.door-size : Vector3D.new(0.26, 0.19, 0.81);
+            color <- root.gate-closed ? #f2a86c : #82dbc4;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.station.x, 0.035, root.station.z);
+            scale: Vector3D.new(0.84, 0.07, 0.84); color <- root.delivered ? #78eab4 : #799abb; material <- root.unlit;
+        }
+        Path3D {
+            path-points <- root.route; sweep-profile: "tube"; sweep-width: 0.052;
+            color <- root.detour ? #ffd08a : #92ecd0; material <- root.unlit;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.courier-position;
+            scale: Vector3D.new(0.43, 0.79, 0.43); color: #d5f2ff;
+        }
+    }
+
+    scan-button := Button {
+        x: 20px; y: 369px; width: 142px; height: 38px;
+        text: "Scan warehouse"; enabled <- !root.moving; clicked => { root.scan(); }
+    }
+    gate-button := Button {
+        x: 174px; y: 369px; width: 130px; height: 38px;
+        text <- root.gate-closed ? "Open gate" : "Close gate"; enabled <- !root.moving; clicked => { root.toggle-gate(); }
+    }
+    dispatch-button := Button {
+        x: 316px; y: 369px; width: 142px; height: 38px;
+        text: "Dispatch"; enabled <- !root.moving; clicked => { root.dispatch(); }
+    }
+    status := Text {
+        x: 20px; y: 417px; width: 680px; height: 31px;
+        text <- root.message; color <- root.delivered ? #a2f4c9 : #c0d9ea;
+    }
+}

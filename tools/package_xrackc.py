@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and archive xrackc for the current host."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 import hashlib
 import json
 from pathlib import Path
@@ -76,6 +76,22 @@ def strip_compiler(source: Path, destination: Path, host: str) -> None:
     subprocess.run((*command, "-o", destination, source), check=True)
 
 
+def write_compiler_archive(
+    archive: Path,
+    stem: str,
+    compiler: Path,
+    companions: Iterable[tuple[Path, str]],
+) -> None:
+    modules = ROOT / "crates/xrack/ui"
+    with tarfile.open(archive, "w:gz", dereference=True) as bundle:
+        bundle.add(compiler, arcname=f"{stem}/{compiler.name}", recursive=False)
+        for source in sorted(modules.rglob("*.xr")):
+            relative = source.relative_to(modules).as_posix()
+            bundle.add(source, arcname=f"{stem}/share/xrack/ui/{relative}", recursive=False)
+        for source, relative in companions:
+            bundle.add(source, arcname=f"{stem}/{relative}", recursive=False)
+
+
 def main(dist: Path = ROOT / ".tools" / "dist") -> None:
     # Resolve the PATH entry explicitly so Windows can use a Bazelisk batch shim.
     bazel = shutil.which("bazel")
@@ -129,16 +145,13 @@ def main(dist: Path = ROOT / ".tools" / "dist") -> None:
             if output(stripped, "--version").split()[1] != version:
                 raise ValueError(f"{stripped}: incorrect stripped compiler version")
             compiler = stripped
-        files.insert(0, (compiler, exe))
         files.extend(mlir_bundles.native_inputs(bazel, BAZEL_OPTIONS, bin_dir, host, staging))
         files.extend(media_bundles.native_inputs(media_bin_dir, external, host, staging))
         notice = staging / "media-sources.txt"
         notice.write_text(media_bundles.source_notice(version), encoding="utf-8")
         files.append((notice, "licenses/media/sources.txt"))
         temporary_archive = staging / archive.name
-        with tarfile.open(temporary_archive, "w:gz", dereference=True) as bundle:
-            for source, relative in files:
-                bundle.add(source, arcname=f"{name}/{relative}", recursive=False)
+        write_compiler_archive(temporary_archive, name, compiler, files)
         temporary_archive.replace(archive)
     with archive.open("rb") as bundle:
         checksum = hashlib.file_digest(bundle, "sha256").hexdigest()

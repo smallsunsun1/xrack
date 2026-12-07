@@ -1,0 +1,179 @@
+import { BodyPose2D, PhysicsJoint2D, PhysicsWorld2D, RigidBody2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component SignalWorks inherits Window {
+    title: "XRack · Signal Works";
+    width: 620px; height: 416px; background: #101821;
+
+    in property <bool> realtime: true;
+    out property <bool> running: false;
+    out property <int> ticks: 0;
+    out property <float> arm-angle <- rig.hinge-angle(root.hinge);
+    out property <length> latch-travel <- rig.joint-length(root.rail);
+    out property <bool> arm-raised <- root.arm-angle <= -62;
+    out property <bool> route-open <- root.latch-travel >= 117px && rig.sensor-overlaps(root.receiver, root.latch);
+    out property <BodyPose2D> arm-pose <- root.arm > 0 ? rig.pose(root.arm)
+        : BodyPose2D { position: root.arm-start, angle: 0 };
+    out property <BodyPose2D> lamp-pose <- root.lamp > 0 ? rig.pose(root.lamp)
+        : BodyPose2D { position: root.lamp-start, angle: 0 };
+    out property <BodyPose2D> latch-pose <- root.latch > 0 ? rig.pose(root.latch)
+        : BodyPose2D { position: root.latch-start, angle: 0 };
+
+    private property <point2d> pivot: Point2D.new(104px, 184px);
+    private property <point2d> arm-start: Point2D.new(162px, 184px);
+    private property <point2d> lamp-start: Point2D.new(214px, 184px);
+    private property <point2d> rail-start: Point2D.new(290px, 161px);
+    private property <point2d> latch-start: Point2D.new(354px, 161px);
+    private property <int> arm: 0;
+    private property <int> lamp: 0;
+    private property <int> latch: 0;
+    private property <int> receiver: 0;
+    private property <PhysicsJoint2D> hinge: PhysicsJoint2D::Invalid;
+    private property <PhysicsJoint2D> rail: PhysicsJoint2D::Invalid;
+    private property <bool> releasing: false;
+
+    rig := PhysicsWorld2D {
+        gravity: Vector2D.new(0px, 0px);
+        stepped => {
+            root.ticks += 1;
+            if root.releasing {
+                if root.route-open { root.running = false; }
+            } else if root.arm-raised {
+                root.running = false;
+            }
+        }
+    }
+
+    callback reset() => {
+        root.running = false;
+        root.releasing = false;
+        root.ticks = 0;
+        rig.clear();
+        let pin = rig.add-circle(root.pivot, 9px, 0, 0.2, 0);
+        let rail-frame = rig.add-circle(root.rail-start, 6px, 0, 0.2, 0);
+        root.arm = rig.add-box(root.arm-start, Vector2D.new(116px, 18px), 1.2, 0.2, 0);
+        root.lamp = rig.add-circle(root.lamp-start, 10px, 0.15, 0.2, 0);
+        root.latch = rig.add-box(root.latch-start, Vector2D.new(42px, 28px), 0.8, 0.2, 0);
+        root.hinge = rig.add-hinge(pin, root.arm, root.pivot, -64, 0);
+        rig.add-fixed-joint(root.arm, root.lamp, root.lamp-start);
+        root.rail = rig.add-slider(rail-frame, root.latch, root.rail-start,
+            Vector2D.new(1px, 0px), 0px, 120px);
+        root.receiver = rig.add-box-sensor(Point2D.new(494px, 161px), Vector2D.new(32px, 38px), 0);
+        rig.set-collision-filter(root.latch, 1, 0);
+        rig.set-collision-filter(root.receiver, 2, 1);
+        clock.restart();
+    }
+
+    callback raise-arm() -> bool => {
+        if root.arm == 0 { root.reset(); }
+        let accepted = !root.arm-raised && rig.drive-hinge(root.hinge, -105, 65);
+        if accepted { root.running = true; }
+        accepted
+    }
+
+    callback release-latch() -> bool => {
+        let accepted = root.arm-raised && !root.route-open && rig.drive-slider(root.rail, 160px, 36);
+        if accepted {
+            root.releasing = true;
+            root.running = true;
+        }
+        accepted
+    }
+
+    callback advance() -> bool => { root.running && rig.step() }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && root.running;
+        step(delta, elapsed, frame) => { root.advance(); }
+    }
+
+    Text {
+        x: 24px; y: 16px; width: 310px; height: 37px;
+        text: "Signal Works"; font-size: 28px; color: #eaf4fc;
+    }
+    Text {
+        x: 24px; y: 57px; width: 560px; height: 21px;
+        text: "Raise the signal arm to unlock the latch and open the route."; color: #acbfce;
+    }
+
+    Rectangle {
+        x: 24px; y: 92px; width: 572px; height: 239px;
+        background: #182632; border-radius: 14px; clip: true;
+        for column in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : Rectangle {
+            x <- column * 48px; width: 1px; height: 239px; background: #253848;
+        }
+        for row in [1, 2, 3, 4, 5] : Rectangle {
+            y <- row * 40px; width: 572px; height: 1px; background: #253848;
+        }
+        Text {
+            x: 18px; y: 14px; width: 190px; height: 20px;
+            text: "SIGNAL ARM"; color: #b2cbd6; font-size: 13px;
+        }
+        Text {
+            x: 280px; y: 14px; width: 190px; height: 20px;
+            text: "LATCH"; color: #b2cbd6; font-size: 13px;
+        }
+        Rectangle { x: 104px; y: 184px; width: 3px; height: 55px; background: #526f7a; }
+        Rectangle {
+            x: 280px; y: 135px; width: 258px; height: 52px;
+            background: #223748; border-radius: 8px; border-color: #597789; border-width: 1px;
+        }
+        Rectangle { x: 303px; y: 160px; width: 210px; height: 2px; background: #638093; }
+        Rectangle {
+            x: 477px; y: 139px; width: 45px; height: 44px; border-radius: 6px;
+            background <- root.route-open ? #276b59 : #284654;
+            border-color <- root.route-open ? #83e7aa : #607e90;
+            border-width: 2px;
+        }
+        arm-body := RigidBody2D {
+            body-width: 116px; body-height: 18px; pose <- root.arm-pose;
+            Rectangle {
+                width: 116px; height: 18px; border-radius: 9px; background: #db9c53;
+                for index in [1, 2, 3] : Rectangle {
+                    x <- index * 28px; y: 3px; width: 13px; height: 12px;
+                    background: #ffe1a5; border-radius: 3px;
+                }
+            }
+        }
+        lamp-body := RigidBody2D {
+            body-width: 20px; body-height: 20px; pose <- root.lamp-pose;
+            Rectangle {
+                width: 20px; height: 20px; border-radius: 10px;
+                background <- root.arm-raised ? #88e2ac : #f29579;
+                border-width: 2px; border-color: #eaf4fc;
+            }
+        }
+        RigidBody2D {
+            body-width: 42px; body-height: 28px; pose <- root.latch-pose;
+            Rectangle {
+                width: 42px; height: 28px; border-radius: 6px;
+                background: #61bcdc; border-width: 2px; border-color: #c9f0fc;
+                Rectangle { x: 12px; y: 11px; width: 18px; height: 6px; background: #284655; border-radius: 3px; }
+            }
+        }
+        Rectangle {
+            x: 94px; y: 174px; width: 20px; height: 20px;
+            background: #557483; border-color: #c6d8e0; border-width: 2px; border-radius: 10px;
+        }
+    }
+
+    status := Text {
+        x: 24px; y: 350px; width: 252px; height: 42px; color: #b3d6cd;
+        text <- root.route-open ? "Route open" : root.releasing ? "Releasing latch"
+            : root.arm-raised ? "Latch ready" : root.running ? "Raising signal" : "Route locked";
+    }
+    raise-button := Button {
+        x: 295px; y: 350px; width: 96px; height: 42px; text: "Raise arm";
+        enabled <- !root.running && !root.arm-raised;
+        clicked => { root.raise-arm(); }
+    }
+    release-button := Button {
+        x: 401px; y: 350px; width: 110px; height: 42px; text: "Release latch";
+        enabled <- root.arm-raised && !root.running && !root.route-open;
+        clicked => { root.release-latch(); }
+    }
+    reset-button := Button {
+        x: 521px; y: 350px; width: 75px; height: 42px; text: "Reset";
+        clicked => { root.reset(); }
+    }
+}

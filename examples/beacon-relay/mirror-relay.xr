@@ -1,0 +1,174 @@
+import { PhysicsHit2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+component BeamSegment inherits Rectangle {
+    in property <point2d> start;
+    in property <point2d> end;
+    in property <color> tint: #ffe0a1;
+
+    private property <length> dx <- root.end.x - root.start.x;
+    private property <length> dy <- root.end.y - root.start.y;
+    private property <float> angle <- Math.to-degrees(Math.atan2(root.dy / 1px, root.dx / 1px));
+
+    x <- root.start.x;
+    y <- root.start.y - 2px;
+    width <- Math.hypot(root.dx / 1px, root.dy / 1px) * 1px;
+    height: 4px; border-radius: 2px;
+    background <- root.tint;
+    transform <- Transform2D.around(Transform2D.rotation(root.angle), Point2D.new(0px, 2px));
+}
+
+export component MirrorRelay inherits Window {
+    title: "XRack · Mirror Relay";
+    width: 574px; height: 436px; background: #0f1a27;
+
+    out property <bool> powered: false;
+    out property <bool> mirror-up: false;
+    out property <bool> shutter-closed: false;
+    out property <int> mirror-body: 0;
+    out property <int> receiver-body: 0;
+    out property <int> shutter-body: 0;
+    out property <int> absorber-body: 0;
+    out property <PhysicsHit2D> incoming-hit <- root.powered
+        ? physics.ray-cast(root.emitter, root.incoming, root.range, root.layers, 0, true)
+        : root.miss;
+    out property <bool> reflecting <- root.mirror-body > 0 && root.incoming-hit.body == root.mirror-body;
+    out property <PhysicsHit2D> bounce-hit <- root.reflecting
+        ? physics.ray-cast(root.incoming-hit.position, root.bounce, root.remaining, root.layers, root.mirror-body, true)
+        : root.miss;
+    out property <bool> linked <- root.receiver-body > 0 && root.bounce-hit.body == root.receiver-body;
+
+    private property <point2d> emitter: Point2D.new(73px, 137px);
+    private property <point2d> mirror-center: Point2D.new(248px, 137px);
+    private property <point2d> receiver-center: Point2D.new(248px, 49px);
+    private property <point2d> shutter-center: Point2D.new(248px, 93px);
+    private property <point2d> absorber-center: Point2D.new(248px, 230px);
+    private property <vector2d> incoming: Vector2D.new(1px, 0px);
+    private property <length> range: 420px;
+    private property <int> layers: 4294967295;
+    private property <float> angle <- root.mirror-up ? -45 : 45;
+    private property <PhysicsHit2D> miss;
+    private property <length> remaining <- Math.max(0px, root.range - root.incoming-hit.distance);
+    private property <vector2d> bounce <- root.reflect(root.incoming, root.incoming-hit.normal);
+    private property <point2d> first-end <- root.incoming-hit.body > 0 ? root.incoming-hit.position
+        : root.trace-end(root.emitter, root.incoming, root.range);
+    private property <point2d> second-end <- root.bounce-hit.body > 0 ? root.bounce-hit.position
+        : root.trace-end(root.first-end, root.bounce, root.remaining);
+
+    physics := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+
+    pure function reflect(direction: vector2d, normal: vector2d) -> vector2d {
+        let dot = (direction.x / 1px) * (normal.x / 1px) + (direction.y / 1px) * (normal.y / 1px);
+        Vector2D.new(direction.x - 2 * dot * normal.x, direction.y - 2 * dot * normal.y)
+    }
+
+    pure function trace-end(origin: point2d, direction: vector2d, distance: length) -> point2d {
+        Point2D.new(origin.x + (direction.x / 1px) * distance, origin.y + (direction.y / 1px) * distance)
+    }
+
+    callback replace-mirror() => {
+        if root.mirror-body > 0 { physics.remove(root.mirror-body); }
+        root.mirror-body = physics.add-oriented-box(root.mirror-center, Vector2D.new(105px, 10px),
+            root.angle, 0, 0.4, 0);
+    }
+
+    callback sync-shutter() => {
+        if root.shutter-closed && root.shutter-body == 0 {
+            root.shutter-body = physics.add-box(root.shutter-center, Vector2D.new(85px, 12px), 0, 0.4, 0);
+        } else if !root.shutter-closed && root.shutter-body > 0 {
+            physics.remove(root.shutter-body);
+            root.shutter-body = 0;
+        }
+    }
+
+    callback toggle-power() => {
+        if root.powered {
+            root.powered = false;
+            physics.clear();
+            root.mirror-body = 0;
+            root.receiver-body = 0;
+            root.shutter-body = 0;
+            root.absorber-body = 0;
+        } else {
+            root.replace-mirror();
+            root.receiver-body = physics.add-circle-sensor(root.receiver-center, 17px);
+            root.absorber-body = physics.add-box(root.absorber-center, Vector2D.new(90px, 18px), 0, 0.4, 0);
+            root.sync-shutter();
+            root.powered = true;
+        }
+    }
+
+    callback flip-mirror() => {
+        root.mirror-up = !root.mirror-up;
+        if root.powered { root.replace-mirror(); }
+    }
+
+    callback toggle-shutter() => {
+        root.shutter-closed = !root.shutter-closed;
+        if root.powered { root.sync-shutter(); }
+    }
+
+    Text {
+        x: 30px; y: 13px; width: 450px; height: 36px; text: "Mirror Relay";
+        font-size: 28px; color: #e9f4ff;
+    }
+    Text {
+        x: 30px; y: 49px; width: 514px; height: 23px;
+        text: "Turn the mirror to route light into the receiver."; color: #aec3d4;
+    }
+
+    Rectangle {
+        x: 30px; y: 80px; width: 514px; height: 270px; clip: true;
+        border-radius: 13px; background: #192c3e;
+        for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : Rectangle {
+            x <- line * 48px; width: 1px; height: 270px; background: #253f51;
+        }
+        for line in [1, 2, 3, 4, 5] : Rectangle {
+            y <- line * 45px; width: 514px; height: 1px; background: #253f51;
+        }
+
+        Rectangle {
+            x: 231px; y: 32px; width: 34px; height: 34px; border-radius: 17px;
+            background <- root.linked ? #78e7b7 : #225549;
+            border-color: #89e8bc; border-width: 2px;
+        }
+        Rectangle {
+            x: 203px; y: 221px; width: 90px; height: 18px; border-radius: 6px;
+            background: #916149; border-color: #e2a77a; border-width: 1px;
+        }
+        if root.shutter-closed : Rectangle {
+            x: 205.5px; y: 87px; width: 85px; height: 12px; border-radius: 4px;
+            background: #8e5457; border-color: #ec9c96; border-width: 1px;
+        }
+        if root.powered : BeamSegment { start <- root.emitter; end <- root.first-end; }
+        if root.reflecting : BeamSegment { start <- root.first-end; end <- root.second-end; tint: #a4e9db; }
+        Rectangle {
+            x: 54px; y: 121px; width: 38px; height: 32px; border-radius: 7px;
+            background <- root.powered ? #f4af66 : #624939; border-color: #ffd39b; border-width: 2px;
+        }
+        Rectangle {
+            x: 195.5px; y: 132px; width: 105px; height: 10px; border-radius: 4px;
+            background: #c3e4f8; border-color: #effbff; border-width: 1px;
+            transform <- Transform2D.around(Transform2D.rotation(root.angle), Point2D.new(52.5px, 5px));
+        }
+    }
+
+    status := Text {
+        x: 30px; y: 361px; width: 514px; height: 23px; color: #b8e6db;
+        text <- !root.powered ? "Emitter off" : root.linked ? "Receiver linked"
+            : root.shutter-body > 0 && root.bounce-hit.body == root.shutter-body ? "Shutter blocks the beam"
+            : "Beam deflected to the absorber";
+    }
+    power-button := Button {
+        x: 30px; y: 390px; width: 114px; height: 36px;
+        text <- root.powered ? "Power off" : "Power on"; clicked => { root.toggle-power(); }
+    }
+    mirror-button := Button {
+        x: 155px; y: 390px; width: 126px; height: 36px; text: "Flip mirror";
+        clicked => { root.flip-mirror(); }
+    }
+    shutter-button := Button {
+        x: 293px; y: 390px; width: 139px; height: 36px;
+        text <- root.shutter-closed ? "Open shutter" : "Close shutter";
+        clicked => { root.toggle-shutter(); }
+    }
+}

@@ -410,6 +410,11 @@ pub struct FrameCache {
 }
 
 impl FrameCache {
+    /// Invalidate layout when host geometry changes outside the scene or input state.
+    pub fn invalidate_geometry(&self) {
+        self.input_changed.notify();
+    }
+
     pub fn update_typography(&mut self, revision: Option<Rc<()>>) {
         let revision = revision.as_ref().map(Rc::downgrade);
         let same = match (&self.typography, &revision) {

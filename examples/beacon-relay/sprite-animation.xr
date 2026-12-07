@@ -1,4 +1,4 @@
-import { AnimatedSprite2D, SpriteClip2D } from "../../crates/xrack/ui/game2d.xr";
+import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
 
 export component SpriteAnimationProbe inherits Window {
     width: 96px; height: 104px; background: #152432;
@@ -6,6 +6,8 @@ export component SpriteAnimationProbe inherits Window {
     in-out property <float> rate: 1;
     in-out property <string> selection: "";
     in-out property <bool> chain: false;
+    in property <bool> test-markers: false;
+    in property <bool> switch-at-impact: false;
     out property <string> clip <- sprite.active-clip;
     out property <int> frame <- sprite.frame;
     out property <float> progress <- sprite.frame-progress;
@@ -15,6 +17,9 @@ export component SpriteAnimationProbe inherits Window {
     out property <int> loops: 0;
     out property <string> finished-clip: "";
     out property <bool> accepted: false;
+    out property <[string]> events;
+    out property <bool> markers-truncated <- sprite.markers-truncated;
+    private property <[SpriteMarker2D]> empty-markers;
 
     callback advance(float);
     advance(seconds) => { sprite.advance(seconds); }
@@ -33,6 +38,7 @@ export component SpriteAnimationProbe inherits Window {
 
     callback seek(float);
     seek(seconds) => { sprite.seek(seconds); }
+    callback clear-events() => { root.events = []; }
 
     sprite := AnimatedSprite2D {
         x: 16px; y: 8px; width: 64px; height: 64px;
@@ -48,12 +54,30 @@ export component SpriteAnimationProbe inherits Window {
             SpriteClip2D { name: "blink", frames: [-1, 0], fps: 4, looping: true },
             SpriteClip2D { name: "broken", frames: [0], fps: 0, looping: false },
         ];
+        markers <- root.test-markers ? [
+            SpriteMarker2D { clip: "walk", name: "lift", frame: 2 },
+            SpriteMarker2D { clip: "walk", name: "foot", frame: 1 },
+            SpriteMarker2D { clip: "walk", name: "dust", frame: 1 },
+            SpriteMarker2D { clip: "walk", name: "end", frame: 3 },
+            SpriteMarker2D { clip: "walk", name: "begin", frame: 0 },
+            SpriteMarker2D { clip: "walk", name: "outside", frame: 4 },
+            SpriteMarker2D { clip: "hit", name: "impact", frame: 2 },
+            SpriteMarker2D { clip: "hit", name: "settle", frame: 4 },
+        ] : root.empty-markers;
+        marker-reached(marker) => {
+            Model.append(root.events, Strings.format("{}:{}", marker.name, marker.frame));
+            if root.switch-at-impact && marker.name == "impact" { sprite.play("walk"); }
+        }
         finished(clip) => {
             root.finishes += 1;
             root.finished-clip = clip;
+            if root.test-markers { Model.append(root.events, "finished"); }
             if root.chain { sprite.play("walk"); }
         }
-        looped(clip) => { root.loops += 1; }
+        looped(clip) => {
+            root.loops += 1;
+            if root.test-markers { Model.append(root.events, "looped"); }
+        }
     }
     current-frame := Text {
         x: 6px; y: 76px; width: 84px; height: 22px; text <- root.clip + " " + root.atlas-frame; color: #fcfffd;

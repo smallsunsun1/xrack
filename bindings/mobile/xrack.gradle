@@ -1,6 +1,7 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.ArchiveOperations
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.*
 import org.gradle.process.ExecOperations
@@ -11,7 +12,9 @@ import java.security.MessageDigest
 abstract class DownloadXrackCompiler extends DefaultTask {
     @Input abstract Property<String> getVersion()
     @Input abstract Property<String> getReleaseBase()
-    @OutputFile abstract RegularFileProperty getCompiler()
+    @OutputDirectory abstract DirectoryProperty getInstallation()
+    @Inject abstract ArchiveOperations getArchiveOperations()
+    @Inject abstract FileSystemOperations getFileSystemOperations()
 
     @Input String getHost() {
         def arch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
@@ -53,10 +56,23 @@ abstract class DownloadXrackCompiler extends DefaultTask {
             throw new GradleException("SHA-256 mismatch for ${archive.name}")
         }
         def executable = host.endsWith('windows-msvc') ? 'xrackc.exe' : 'xrackc'
-        def output = compiler.get().asFile
-        def candidate = project.tarTree(archive).matching { include "${stem}/bin/${executable}" }
-        output.parentFile.mkdirs()
-        output.bytes = candidate.singleFile.bytes
+        def contents = archiveOperations.tarTree(archive)
+        def compilerPath = "${stem}/${executable}"
+        if (contents.matching { include compilerPath }.files.size() != 1) {
+            throw new GradleException("Expected ${compilerPath} in ${archive.name}")
+        }
+        fileSystemOperations.sync {
+            from(contents) {
+                include compilerPath, "${stem}/share/xrack/ui/**/*.xr"
+                eachFile { entry ->
+                    def relative = entry.path.substring(stem.length() + 1)
+                    entry.path = relative == executable ? "bin/${executable}" : relative
+                }
+                includeEmptyDirs = false
+            }
+            into installation.get().asFile
+        }
+        def output = installation.file("bin/${executable}").get().asFile
         if (!host.endsWith('windows-msvc') && !output.setExecutable(true)) {
             throw new GradleException("Could not make ${output} executable")
         }
@@ -75,7 +91,8 @@ abstract class DownloadXrackCompiler extends DefaultTask {
 }
 
 abstract class CompileXrackUI extends DefaultTask {
-    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getCompiler()
+    @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getCompilerHome()
+    @Input abstract Property<String> getCompilerName()
     @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getSourceDirectory()
     @Input abstract Property<String> getEntry()
     @OutputDirectory abstract DirectoryProperty getAssets()
@@ -90,24 +107,25 @@ abstract class CompileXrackUI extends DefaultTask {
         def output = new File(assets.get().asFile, 'xrack')
         output.mkdirs()
         execOperations.exec {
-            executable compiler.get().asFile
+            executable compilerHome.file("bin/${compilerName.get()}").get().asFile
             args input, '--emit', 'mlir', '-o', new File(output, 'ui.mlir')
         }
     }
 }
 
 def xrackVersion = providers.gradleProperty('xrackVersion')
-def compilerName = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win') ? 'xrackc.exe' : 'xrackc'
+def hostExecutable = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win') ? 'xrackc.exe' : 'xrackc'
 def downloadXrackc = tasks.register('downloadXrackc', DownloadXrackCompiler) {
     version.set(xrackVersion)
     releaseBase.set(providers.gradleProperty('xrackCompilerReleaseBase')
         .orElse('https://github.com/smallsunsun1/xrack/releases/download'))
-    compiler.set(layout.buildDirectory.file(xrackVersion.map { "xrack/compiler/${it}/${compilerName}" }))
+    installation.set(layout.buildDirectory.dir(xrackVersion.map { "xrack/compiler/${it}" }))
 }
 
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def compile = tasks.register("compile${variant.name.capitalize()}Xrack", CompileXrackUI) {
-        compiler.set(downloadXrackc.flatMap { it.compiler })
+        compilerHome.set(downloadXrackc.flatMap { it.installation })
+        compilerName.set(hostExecutable)
         sourceDirectory.set(layout.projectDirectory.dir('src/main/xr'))
         entry.set(providers.gradleProperty('xrackEntry').orElse('main.xr'))
     }

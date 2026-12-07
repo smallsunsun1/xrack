@@ -1,3 +1,5 @@
+import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+
 export struct AnimationPlayerState {
     clip: string,
     time: float,
@@ -10,10 +12,13 @@ export struct AnimationPlayerState {
     queued-duration: float,
 }
 
+export struct AnimationMarker3D { clip: string, name: string, time: float }
+
 struct AnimationPlayerStep {
     state: AnimationPlayerState,
     remaining: float,
     finished: bool,
+    travel: float,
 }
 
 export component AnimationPlayer3D inherits Rectangle {
@@ -22,6 +27,7 @@ export component AnimationPlayer3D inherits Rectangle {
     in property <bool> auto-clock: true;
     in property <bool> looping: false;
     in property <float> rate: 1;
+    in property <[AnimationMarker3D]> markers;
 
     out property <[string]> clips <- root.source != ""
         ? Scene3D.mesh-animation-clips(root.source) : Scene3D.mesh-animation-clips(root.asset);
@@ -35,7 +41,10 @@ export component AnimationPlayer3D inherits Rectangle {
         ? root.clamped-time(root.state.target-time, root.target-duration) : 0;
     out property <float> blend <- root.fading
         ? root.clamped-time(root.state.fade-time, root.state.fade-duration) / root.state.fade-duration : 0;
+    out property <bool> markers-truncated: false;
 
+    private property <bool> advancing: false;
+    private property <int> playback-revision: 0;
     private property <float> effective-rate <- Math.is-finite(root.rate) ? root.rate : 0;
     private property <float> target-duration <- root.duration-of(root.state.target);
     private property <bool> fading <- root.duration > 0 && root.target-duration > 0
@@ -48,6 +57,15 @@ export component AnimationPlayer3D inherits Rectangle {
 
     width: 0px;
     height: 0px;
+
+    private property <AnimationMarker3D> missing-marker;
+    cues := AnimationMarkerBatch {
+        marker-count <- Model.count(root.markers);
+        marker-at(index) => {
+            let mark = Model.at(root.markers, index, root.missing-marker);
+            TimelineMarker { clip: mark.clip, name: mark.name, position: mark.time }
+        }
+    }
 
     pure function selected(name: string) -> string {
         name == "" ? Model.at(root.clips, 0, "") : name
@@ -73,9 +91,7 @@ export component AnimationPlayer3D inherits Rectangle {
 
     pure function next-time(current: float, clip-duration: float, delta: float) -> float {
         let bounded = root.clamped-time(current, clip-duration);
-        root.looping && clip-duration > 0
-            ? Math.mod(bounded + Math.mod(delta, clip-duration), clip-duration)
-            : Math.clamp(bounded + delta, 0, clip-duration)
+        cues.advance-position(bounded, clip-duration, delta, root.looping)
     }
 
     pure function at-end(current: float, clip-duration: float) -> bool {
@@ -119,15 +135,25 @@ export component AnimationPlayer3D inherits Rectangle {
                 : queued ? root.start-fade(next-state, current.queued, current.queued-duration) : next-state,
             remaining: seconds - step,
             finished: (!has-fade || completes-fade) && !queued && root.at-end(next-time, next-duration),
+            travel: delta,
         }
     }
 
     callback finished(clip: string);
+    callback marker-reached(marker: AnimationMarker3D);
+
+    callback queue-markers(state: AnimationPlayerState, travel: float) => {
+        let duration = root.duration-of(state.clip);
+        let start = root.clamped-time(state.time, duration);
+        cues.collect(state.clip, start, root.next-time(start, duration, travel), duration, travel, root.looping);
+    }
 
     callback play(name: string) -> bool => {
         let selected = root.selected(name);
         let clip-duration = root.duration-of(selected);
         if clip-duration > 0 {
+            root.playback-revision += 1;
+            root.markers-truncated = false;
             root.state = AnimationPlayerState {
                 clip: selected, time: root.start-time(clip-duration), running: true, ..root.empty-state
             };
@@ -135,18 +161,25 @@ export component AnimationPlayer3D inherits Rectangle {
         clip-duration > 0
     }
 
-    callback pause() => { root.state = AnimationPlayerState { running: false, ..root.state }; }
+    callback pause() => {
+        root.playback-revision += 1;
+        root.state = AnimationPlayerState { running: false, ..root.state };
+    }
 
     callback resume() => {
         if root.duration > 0 { root.state = AnimationPlayerState { running: true, ..root.state }; }
     }
 
     callback stop() => {
+        root.playback-revision += 1;
+        root.markers-truncated = false;
         root.state = AnimationPlayerState { clip: root.state.clip, ..root.empty-state };
     }
 
     callback seek(seconds: float) => {
         if root.duration > 0 && Math.is-finite(seconds) {
+            root.playback-revision += 1;
+            root.markers-truncated = false;
             root.state = AnimationPlayerState {
                 clip: root.state.clip, time: Math.clamp(seconds, 0, root.duration),
                 running: root.state.running, ..root.empty-state
@@ -161,11 +194,13 @@ export component AnimationPlayer3D inherits Rectangle {
             if seconds <= 0 || root.duration <= 0 {
                 root.play(selected);
             } else if root.fading {
+                root.playback-revision += 1;
                 root.state = AnimationPlayerState {
                     queued: selected == root.target-clip ? "" : selected,
                     queued-duration: seconds, running: true, ..root.state
                 };
             } else if selected != root.active-clip {
+                root.playback-revision += 1;
                 let current = AnimationPlayerState { running: true, ..root.state };
                 root.state = root.start-fade(current, selected, seconds);
             } else {
@@ -176,18 +211,39 @@ export component AnimationPlayer3D inherits Rectangle {
     }
 
     callback advance(seconds: float) => {
-        if root.playing && seconds > 0 && root.effective-rate != 0
+        if !root.advancing && root.playing && seconds > 0 && root.effective-rate != 0
             && Math.is-finite(seconds) && Math.is-finite(seconds * root.effective-rate) {
-            let first = root.consume(root.state, seconds);
-            let second = first.remaining > 0 && !first.finished
-                ? root.consume(first.state, first.remaining) : first;
-            let last = second.remaining > 0 && !second.finished
-                ? root.consume(second.state, second.remaining) : second;
+            root.advancing = true;
+            let initial = root.state;
+            let first = root.consume(initial, seconds);
+            let has-second = first.remaining > 0 && !first.finished;
+            let second = has-second ? root.consume(first.state, first.remaining) : first;
+            let has-third = second.remaining > 0 && !second.finished;
+            let last = has-third ? root.consume(second.state, second.remaining) : second;
+            let has-markers = Model.count(root.markers) > 0;
+            if has-markers {
+                cues.begin();
+                root.queue-markers(initial, first.travel);
+                if has-second { root.queue-markers(first.state, second.travel); }
+                if has-third { root.queue-markers(second.state, last.travel); }
+            }
+            let revision = root.playback-revision;
             root.state = last.finished
                 ? AnimationPlayerState { running: false, ..last.state } : last.state;
-            if last.finished {
+            root.markers-truncated = has-markers && cues.overflow;
+            if has-markers {
+                for marker in cues.take() {
+                    if revision == root.playback-revision {
+                        root.marker-reached(AnimationMarker3D {
+                            clip: marker.clip, name: marker.name, time: marker.position,
+                        });
+                    }
+                }
+            }
+            if last.finished && revision == root.playback-revision {
                 root.finished(last.state.clip);
             }
+            root.advancing = false;
         }
     }
 

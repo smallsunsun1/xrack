@@ -2,6 +2,8 @@
 use crate::android::host::{
     ActiveEventLoop, AndroidEvent, ApplicationHandler, EventLoop, EventLoopProxy, Window,
 };
+#[cfg(target_os = "macos")]
+use crate::macos_gamepad;
 use crate::system_tray::{self, TrayActivation, TrayHost};
 use crate::{Application, ClipboardPort, LocalExecutor, UserEvent, queue::EventQueue};
 use std::{
@@ -50,6 +52,8 @@ pub(crate) enum DesktopEvent {
     Commands,
     InvokeCallbacks,
     PollTasks,
+    #[cfg(target_os = "macos")]
+    Gamepad(macos_gamepad::Message),
     #[cfg(target_os = "ios")]
     ApplicationState(ApplicationState),
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -224,6 +228,12 @@ impl DesktopGraphics {
 }
 
 pub(crate) trait HostedWindow {
+    #[cfg(target_os = "macos")]
+    fn gamepad_target(&self) -> Option<u64>;
+    #[cfg(target_os = "macos")]
+    fn source_generation(&self) -> u64;
+    #[cfg(target_os = "macos")]
+    fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent);
     fn resume(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1101,6 +1111,12 @@ struct DesktopRuntime {
     graphics: Option<DesktopGraphics>,
     resumed: bool,
     error: Option<String>,
+    #[cfg(target_os = "macos")]
+    gamepad: Option<macos_gamepad::Monitor>,
+    #[cfg(target_os = "macos")]
+    gamepad_target: Option<(WindowKey, u64)>,
+    #[cfg(target_os = "macos")]
+    gamepad_epoch: u64,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     screen_awake: crate::screen_awake::Requests,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1174,12 +1190,68 @@ impl DesktopRuntime {
             graphics: None,
             resumed: false,
             error: None,
+            #[cfg(target_os = "macos")]
+            gamepad: None,
+            #[cfg(target_os = "macos")]
+            gamepad_target: None,
+            #[cfg(target_os = "macos")]
+            gamepad_epoch: 0,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             screen_awake: crate::screen_awake::Requests::default(),
             #[cfg(target_os = "android")]
             idle_timer: crate::screen_awake::IdleTimer::new(event_loop.android_app().clone()),
             #[cfg(target_os = "ios")]
             idle_timer: crate::screen_awake::IdleTimer::default(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_gamepad_target(&mut self) {
+        let target = if self.resumed {
+            self.windows.iter().find_map(|(&key, window)| {
+                window.gamepad_target().map(|generation| (key, generation))
+            })
+        } else {
+            None
+        };
+        if self.gamepad_target == target {
+            return;
+        }
+
+        let previous = std::mem::replace(&mut self.gamepad_target, target);
+        self.gamepad_epoch = self.gamepad_epoch.wrapping_add(1);
+        if let Some(previous_monitor) = self.gamepad.take() {
+            let disconnects = previous_monitor.stop();
+            if let Some((key, generation)) = previous
+                && let Some(window) = self.windows.get_mut(&key)
+            {
+                for event in disconnects {
+                    if window.source_generation() != generation {
+                        break;
+                    }
+                    window.gamepad_changed(event);
+                }
+            }
+        }
+        if let Some((key, generation)) = target
+            && let Some(window) = self.windows.get_mut(&key)
+        {
+            let proxy = self.commands.proxy.clone();
+            let epoch = self.gamepad_epoch;
+            self.gamepad = macos_gamepad::Monitor::new(move |change| {
+                let _ = proxy.send_event(DesktopEvent::Gamepad(macos_gamepad::Message {
+                    epoch,
+                    change,
+                }));
+            });
+            if let Some(monitor) = &mut self.gamepad {
+                for event in monitor.discover() {
+                    if window.source_generation() != generation {
+                        break;
+                    }
+                    window.gamepad_changed(event);
+                }
+            }
         }
     }
 
@@ -1506,6 +1578,8 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.resumed = false;
+        #[cfg(target_os = "macos")]
+        self.sync_gamepad_target();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.sync_screen_awake();
         for tray in self.trays.values_mut() {
@@ -1556,6 +1630,22 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                 let _scope = self.tasks.enter();
                 if self.tasks.poll_ready() {
                     self.refresh_windows();
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            DesktopEvent::Gamepad(message) => {
+                self.sync_gamepad_target();
+                if message.epoch == self.gamepad_epoch
+                    && let Some((key, generation)) = self.gamepad_target
+                    && let Some(window) = self.windows.get_mut(&key)
+                    && let Some(monitor) = &mut self.gamepad
+                {
+                    monitor.update(message.change, |event| {
+                        if window.source_generation() == generation {
+                            window.gamepad_changed(event);
+                        }
+                    });
                 }
                 return;
             }
@@ -1645,6 +1735,9 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
         if !self.resumed && matches!(event, WindowEvent::RedrawRequested) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        let gamepad_focus_changed =
+            matches!(event, WindowEvent::Focused(_) | WindowEvent::Occluded(_));
         if matches!(event, WindowEvent::CloseRequested) {
             self.request_close(key);
         } else if matches!(event, WindowEvent::Destroyed) {
@@ -1656,12 +1749,18 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                 self.finish_close(key);
             }
         }
+        #[cfg(target_os = "macos")]
+        if gamepad_focus_changed {
+            self.sync_gamepad_target();
+        }
         self.sync_trays();
         self.exit_if_empty(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.consume_close_requests();
+        #[cfg(target_os = "macos")]
+        self.sync_gamepad_target();
         let now = Instant::now();
         for window in self.windows.values_mut() {
             window.tick(now);

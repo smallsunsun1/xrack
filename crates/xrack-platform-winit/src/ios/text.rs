@@ -1,8 +1,4 @@
-use crate::{
-    UserEvent,
-    desktop::WindowEvents,
-    text_indices::{byte_offset, cover_graphemes},
-};
+use crate::{UserEvent, desktop::WindowEvents, text_indices::byte_offset};
 use block2::RcBlock;
 use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
@@ -33,7 +29,7 @@ use std::{
     rc::Rc,
 };
 use winit::window::Window;
-use xrack_layout::{Target, TextEdit, TextPosition};
+use xrack_layout::Target;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     InputPurpose, InputType, KeyboardCapitalization, Node, ReturnKey, TableCellEditor, TextCommand,
@@ -1102,43 +1098,6 @@ fn text_changes(
     RcBlock::new(move |_: NonNull<NSNotification>| {
         actions.capture(multiline, responder.input(), || responder.value());
     })
-}
-
-pub(crate) fn apply_marked_text(
-    editor: &mut TextEdit,
-    committed: &str,
-    value: &str,
-    marked: Range<usize>,
-    selection: Range<usize>,
-) {
-    let prefix = &value[..marked.start];
-    let suffix = &value[marked.end..];
-    let text = &value[marked];
-    // The selection snapshot may have been superseded by this marked-text
-    // snapshot. Recover the replaced bytes from the unchanged surroundings.
-    if let Some(replaced) = committed
-        .strip_prefix(prefix)
-        .and_then(|rest| rest.strip_suffix(suffix))
-    {
-        let end = prefix.len() + replaced.len();
-        let range = cover_graphemes(committed, prefix.len()..end);
-        let before = &committed[range.start..prefix.len()];
-        let after = &committed[end..range.end];
-        editor.set_selection(
-            committed,
-            range.start,
-            TextPosition {
-                offset: range.end,
-                trailing: false,
-            },
-        );
-        editor.set_preedit(
-            [before, text, after].concat(),
-            Some((selection.start + before.len(), selection.end + before.len())),
-        );
-    } else {
-        editor.set_preedit(text.to_owned(), Some((selection.start, selection.end)));
-    }
 }
 
 fn selected_bytes(field: &ProtocolObject<dyn UITextInput>, value: &str) -> Range<usize> {

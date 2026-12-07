@@ -4,6 +4,7 @@ pub(super) mod back;
 pub(super) mod credentials;
 pub(super) mod directory;
 pub(super) mod edit_menu;
+pub(crate) mod embedded_accessibility;
 pub(super) mod file_drop;
 pub(super) mod keyboard;
 pub(super) mod location;

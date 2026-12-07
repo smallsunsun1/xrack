@@ -1,0 +1,29 @@
+import { CrowdActor3D, CrowdMove3D, CrowdSteering3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component CrowdMotionProbe inherits Window {
+    out property <int> count <- Model.count(root.output);
+    out property <vector3d> west <- root.first.velocity;
+    out property <vector3d> east <- root.second.velocity;
+    out property <bool> diverted <- root.first.diverted || root.second.diverted;
+    private property <[CrowdMove3D]> output;
+    private property <CrowdMove3D> missing;
+    private property <CrowdMove3D> first <- Model.at(root.output, 0, root.missing);
+    private property <CrowdMove3D> second <- Model.at(root.output, 1, root.missing);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+
+    steering := CrowdSteering3D { world <- root.world; lookahead: 0; obstacle-mask: 2; margin: 0; }
+
+    callback solve(scenario: int) => {
+        Physics3D.clear(root.world);
+        if scenario == 1 {
+            let wall = Physics3D.add-box(root.world, Point3D.new(0, 0.5, 0), Vector3D.new(0.1, 1, 5), 0, 0.4, 0);
+            Physics3D.set-collision-filter(root.world, wall, 1, 0);
+        }
+        root.output = steering.plan([
+            CrowdActor3D { id: "west", position: Point3D.new(-1.25, 0.52, 0), preferred: Vector3D.new(2.5, 0, 0),
+                radius: 0.25, segment-height: 0.5 },
+            CrowdActor3D { id: scenario == 3 ? "west" : "east", position: Point3D.new(1.25, scenario == 2 ? 3 : 0.52, 0),
+                preferred: Vector3D.new(-2.5, 0, 0), radius: 0.25, segment-height: 0.5 },
+        ], 1.0);
+    }
+}

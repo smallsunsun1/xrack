@@ -1,0 +1,74 @@
+import { SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component SightProbe inherits Window {
+    in property <point3d> target: Point3D.new(0, 1, 4);
+    in property <vector3d> direction: Vector3D.new(0, 0, 2);
+    in property <float> aperture: 70;
+    in property <int> mask: 4294967295;
+    in property <bool> ignore-self: true;
+    in property <bool> recognize-target: true;
+    in property <bool> enabled: true;
+
+    out property <bool> in-cone <- sight.in-cone;
+    out property <bool> sees-target <- sight.sees-target;
+    out property <int> occluder <- sight.occluder.body;
+    out property <bool> tracking <- sight.tracking;
+    out property <int> state-code <- match sight.state {
+        Hidden => 0, Acquiring => 1, Tracking => 2, Remembering => 3,
+    };
+    out property <bool> has-last-seen <- sight.has-last-seen;
+    out property <point3d> last-seen <- sight.last-seen;
+    out property <int> acquisitions: 0;
+    out property <int> losses: 0;
+    out property <bool> committed-before-event: true;
+    out property <point3d> event-position;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <point3d> eye: Point3D.new(0, 1, 0);
+    private property <int> self-body: 0;
+    private property <int> target-body: 0;
+    private property <int> wall: 0;
+
+    sight := SightSensor3D {
+        world <- root.world;
+        origin <- root.eye;
+        forward <- root.direction;
+        target <- root.target;
+        target-body <- root.recognize-target ? root.target-body : 0;
+        ignore-body <- root.ignore-self ? root.self-body : 0;
+        group-mask <- root.mask;
+        field-of-view <- root.aperture;
+        max-distance: 6;
+        acquire-delay: 0.3;
+        forget-delay: 0.4;
+        enabled <- root.enabled;
+        acquired(position) => {
+            root.committed-before-event = root.committed-before-event && sight.tracking && sight.has-last-seen;
+            root.acquisitions += 1;
+            root.event-position = position;
+        }
+        lost(position) => {
+            root.committed-before-event = root.committed-before-event && !sight.tracking;
+            root.losses += 1;
+            root.event-position = position;
+        }
+    }
+
+    callback setup() => {
+        root.self-body = Physics3D.add-box(root.world, root.eye, Vector3D.new(0.6, 0.6, 0.6), 0, 0, 0);
+        root.target-body = Physics3D.add-box(root.world, root.target, Vector3D.new(0.6, 0.6, 0.6), 0, 0, 0);
+        Physics3D.add-box-trigger(root.world, Point3D.new(0, 1, 1), Vector3D.new(1, 1, 0.3), Vector3D.new(0, 0, 0));
+    }
+
+    callback occlude(active: bool) => {
+        if active && root.wall == 0 {
+            root.wall = Physics3D.add-box(root.world, Point3D.new(0, 1, 2), Vector3D.new(1.8, 1.8, 0.4), 0, 0, 0);
+            Physics3D.set-collision-filter(root.world, root.wall, 2, 0);
+        } else if !active && root.wall > 0 {
+            Physics3D.remove(root.world, root.wall);
+            root.wall = 0;
+        }
+    }
+
+    callback advance(seconds: float) => { sight.step(seconds); }
+}

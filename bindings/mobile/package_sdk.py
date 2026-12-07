@@ -23,6 +23,8 @@ SWIFT_MODULE = "XRackMobileCore"
 MAVEN_GROUP = "io.github.smallsunsun1"
 PROJECT_URL = "https://github.com/smallsunsun1/xrack"
 INPUTS = Path(__file__).resolve().parent
+UI_MODULES = INPUTS.parents[1] / "crates/xrack/ui"
+APPLE_TOOL_BUNDLE = "xrackc.artifactbundle"
 DEP_VERSIONS = (
     ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.21"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-android", "1.10.2"),
@@ -69,7 +71,7 @@ def check_aar(path: Path) -> None:
     with ZipFile(path) as archive:
         check_elf(archive.read(NATIVE))
         with ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
-            for name in ("XRackActivity", "XRackSdk"):
+            for name in ("XRackActivity", "XRackSdk", "XRackSurfaceView"):
                 classes.getinfo(f"dev/xrack/platform/{name}.class")
         manifest = ET.fromstring(archive.read("AndroidManifest.xml"))
         activity = manifest.find("./application/activity")
@@ -304,28 +306,40 @@ def include_static_xcframework(framework: Path, target: ZipFile) -> None:
         )
 
 
-SWIFT_RUNTIME_SOURCE = """import XRackMobileCore
-
-/// The ABI version implemented by the bundled XRack host runtime.
-public enum XRackMobile {
-    public static var abiVersion: UInt32 { xrack_host_abi_version() }
-}
-"""
-
-
 def package_ios(
     framework: Path,
     destination: Path,
     license_paths: list[Path],
     notices: Path | None,
+    compiler: Path | None,
+    version: str,
 ) -> None:
     with ZipFile(destination, "w", ZIP_DEFLATED) as target:
         include_static_xcframework(framework, target)
-        target.writestr(zip_entry("Package.swift"), swift_manifest())
-        target.writestr(
-            zip_entry("Sources/XRackMobile/XRackMobile.swift"), SWIFT_RUNTIME_SOURCE
+        if compiler is not None:
+            include_apple_compiler(target, compiler, version)
+        local_compiler = (
+            f'path: "{APPLE_TOOL_BUNDLE}"' if compiler is not None else None
+        )
+        include_swift_package(
+            target, swift_manifest(compiler=local_compiler), compiler is not None
         )
         add_notices(target, license_paths, notices)
+
+
+def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None:
+    archive.writestr(zip_entry("Package.swift"), manifest)
+    include_file(
+        archive,
+        INPUTS / "XRackMobile.swift",
+        "Sources/XRackMobile/XRackMobile.swift",
+    )
+    if plugin:
+        include_file(
+            archive,
+            INPUTS / "XRackCompile.swift",
+            "Plugins/XRackCompile/XRackCompile.swift",
+        )
 
 
 def sha256(path: Path) -> str:
@@ -339,25 +353,7 @@ def checksum(path: Path) -> None:
     )
 
 
-def swift_release(
-    framework: Path,
-    compiler: Path,
-    out: Path,
-    version: str,
-    base: str,
-    license_paths: list[Path],
-) -> None:
-    if not base.startswith("https://") or any(char in base for char in '"\\\r\n'):
-        raise ValueError("provide an HTTPS Swift artifact download URL")
-    actual = subprocess.check_output([compiler, "--version"], text=True).strip().split()
-    if actual != ["xrackc", version]:
-        raise ValueError(f"expected xrackc {version}, got {' '.join(actual)}")
-
-    native = out / f"xrack-ios-core-{version}.xcframework.zip"
-    with ZipFile(native, "w", ZIP_DEFLATED) as archive:
-        include_static_xcframework(framework, archive)
-    tool = out / f"xrackc-{version}-apple.artifactbundle.zip"
-    bundle = "xrackc.artifactbundle"
+def include_apple_compiler(archive: ZipFile, compiler: Path, version: str) -> None:
     executable = "macos-arm64/bin/xrackc"
     info = {
         "schemaVersion": "1.0",
@@ -371,15 +367,39 @@ def swift_release(
             }
         },
     }
+    archive.writestr(zip_entry(f"{APPLE_TOOL_BUNDLE}/info.json"), json.dumps(info))
+    info_executable = zip_entry(f"{APPLE_TOOL_BUNDLE}/{executable}", 0o100755 << 16)
+    info_executable.create_system = 3
+    with compiler.open("rb") as source, archive.open(info_executable, "w") as target:
+        shutil.copyfileobj(source, target)
+    modules = sorted(UI_MODULES.rglob("*.xr"))
+    if not modules:
+        raise ValueError(f"no XRack standard modules found in {UI_MODULES}")
+    for source in modules:
+        relative = source.relative_to(UI_MODULES).as_posix()
+        include_file(
+            archive,
+            source,
+            f"{APPLE_TOOL_BUNDLE}/macos-arm64/share/xrack/ui/{relative}",
+        )
+
+
+def swift_release(
+    framework: Path,
+    compiler: Path,
+    out: Path,
+    version: str,
+    base: str,
+    license_paths: list[Path],
+) -> None:
+    if not base.startswith("https://") or any(char in base for char in '"\\\r\n'):
+        raise ValueError("provide an HTTPS Swift artifact download URL")
+    native = out / f"xrack-ios-core-{version}.xcframework.zip"
+    with ZipFile(native, "w", ZIP_DEFLATED) as archive:
+        include_static_xcframework(framework, archive)
+    tool = out / f"xrackc-{version}-apple.artifactbundle.zip"
     with ZipFile(tool, "w", ZIP_DEFLATED) as archive:
-        archive.writestr(zip_entry(f"{bundle}/info.json"), json.dumps(info))
-        info_executable = zip_entry(f"{bundle}/{executable}", 0o100755 << 16)
-        info_executable.create_system = 3
-        with (
-            compiler.open("rb") as source,
-            archive.open(info_executable, "w") as target,
-        ):
-            shutil.copyfileobj(source, target)
+        include_apple_compiler(archive, compiler, version)
         add_notices(archive, license_paths, None)
 
     def remote(artifact: Path) -> str:
@@ -388,17 +408,8 @@ def swift_release(
 
     package = out / f"xrack-swift-package-{version}.zip"
     with ZipFile(package, "w", ZIP_DEFLATED) as archive:
-        archive.writestr(
-            zip_entry("Package.swift"), swift_manifest(remote(native), remote(tool))
-        )
-        archive.writestr(
-            zip_entry("Sources/XRackMobile/XRackMobile.swift"),
-            SWIFT_RUNTIME_SOURCE,
-        )
-        include_file(
-            archive,
-            INPUTS / "XRackCompile.swift",
-            "Plugins/XRackCompile/XRackCompile.swift",
+        include_swift_package(
+            archive, swift_manifest(remote(native), remote(tool)), True
         )
         add_notices(archive, license_paths, None)
     for artifact in (native, tool, package):
@@ -485,6 +496,14 @@ def main() -> None:
         parser.error("expected a version such as 0.12.0")
     if args.android_aar is None and args.ios_framework is None:
         parser.error("provide at least one platform SDK artifact")
+    if args.apple_compiler is not None:
+        if args.ios_framework is None:
+            parser.error("--apple-compiler requires --ios-framework")
+        actual = subprocess.check_output(
+            [args.apple_compiler, "--version"], text=True
+        ).split()
+        if actual != ["xrackc", version]:
+            parser.error(f"expected xrackc {version}, got {' '.join(actual)}")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.android_aar is not None:
         android = args.out / f"xrack-android-sdk-{version}.zip"
@@ -499,7 +518,14 @@ def main() -> None:
         checksum(android)
     if args.ios_framework is not None:
         ios = args.out / f"xrack-ios-sdk-{version}.zip"
-        package_ios(args.ios_framework, ios, args.license, args.notices)
+        package_ios(
+            args.ios_framework,
+            ios,
+            args.license,
+            args.notices,
+            args.apple_compiler,
+            version,
+        )
         checksum(ios)
         if args.apple_compiler is not None:
             swift_release(

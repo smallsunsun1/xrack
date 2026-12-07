@@ -1,17 +1,24 @@
 package dev.xrack.accessibility_test;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
+import android.graphics.PointF;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.ArrayDeque;
@@ -27,6 +34,7 @@ public final class ControlsProbe extends Instrumentation {
         super.onCreate(arguments);
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
+            case "embedded-sdk", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard" -> "dev.xrack.sdk.consumer";
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
             default -> "dev.xrack.android_controls";
@@ -40,6 +48,46 @@ public final class ControlsProbe extends Instrumentation {
             automation = getUiAutomation();
             String coverage;
             switch (scenario) {
+                case "embedded-sdk" -> {
+                    verifyEmbeddedSdk();
+                    coverage = "embedded SDK button, slider, native IME, host callbacks and record models";
+                }
+                case "embedded-gestures" -> {
+                    verifyEmbeddedGestures();
+                    coverage = "embedded SDK contact IDs, pinch, rotation, cancellation and tap";
+                }
+                case "embedded-geometry" -> coverage = verifyEmbeddedGeometry();
+                case "embedded-keyboard" -> {
+                    verifyEmbeddedHardwareKeyboard();
+                    coverage = "embedded SDK hardware typing, caret, Tab, activation and primary shortcut";
+                }
+                case "embedded-windows" -> {
+                    AccessibilityServiceInfo service = automation.getServiceInfo();
+                    service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    automation.setServiceInfo(service);
+                    verifyEmbeddedWindows();
+                    coverage = "embedded SDK split windows, independent drafts and counts, retired input connection";
+                }
+                case "embedded-restore" -> {
+                    verifyEmbeddedRestoration();
+                    coverage = "embedded SDK Bundle recreation, Unicode draft, record list and navigation";
+                }
+                case "embedded-back" -> {
+                    verifyEmbeddedBack();
+                    coverage = "embedded SDK system Back, modal priority, page leave guard and root fallback";
+                }
+                case "embedded-edit-menu", "embedded-selection" -> {
+                    AccessibilityServiceInfo service = automation.getServiceInfo();
+                    service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    automation.setServiceInfo(service);
+                    if ("embedded-selection".equals(scenario)) {
+                        verifyEmbeddedSelectionDrag();
+                        coverage = "embedded SDK selection handle drag and expanded clipboard selection";
+                    } else {
+                        verifyEmbeddedEditMenu();
+                        coverage = "embedded SDK native text menu cut, paste and password permissions";
+                    }
+                }
                 case "inventory" -> {
                     verifyInventory();
                     coverage = "inventory collections, frozen cells, tree expansion, scroll events and stale actions";
@@ -69,6 +117,327 @@ public final class ControlsProbe extends Instrumentation {
             result.putString("stream", "\nFAIL " + details + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void verifyEmbeddedSdk() {
+        click(waitFor("Increment", AccessibilityNodeInfo::isClickable));
+        waitFor("Count: 1", node -> true);
+        AccessibilityNodeInfo slider = waitFor("Embedded level", node -> rangeIs(node, 20));
+        Bundle progress = new Bundle();
+        progress.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 55);
+        require(slider.performAction(AccessibilityAction.ACTION_SET_PROGRESS.getId(), progress),
+                "Embedded slider rejected Set progress");
+        waitFor("Embedded level", node -> rangeIs(node, 55));
+        click(waitFor("Probe XRack host bridge", AccessibilityNodeInfo::isClickable));
+        waitFor("XRack host bridge passed", node -> true);
+        waitFor("Orders: 第三🚀 (2)", node -> true);
+        click(waitFor("Increment", AccessibilityNodeInfo::isClickable));
+        waitFor("Count: 2", node -> true);
+        waitFor("Host confirmed 订单🚀", node -> true);
+        AccessibilityNodeInfo editor = waitFor("Embedded input", AccessibilityNodeInfo::isEditable);
+        require(editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS), "could not focus SDK editor");
+        waitFor("Embedded input", AccessibilityNodeInfo::isFocused);
+        click(waitFor("Probe XRack input method", AccessibilityNodeInfo::isClickable));
+        waitFor("XRack input method passed", node -> true);
+        waitFor("Embedded input", node -> "a你好cd".contentEquals(node.getText()));
+    }
+
+    private void verifyEmbeddedGestures() {
+        Rect surface = bounds(waitFor("Gesture surface", node -> true));
+        PointF left = pointIn(surface, 0.22f, 0.46f);
+        PointF right = pointIn(surface, 0.68f, 0.46f);
+        PointF leftOut = pointIn(surface, 0.10f, 0.22f);
+        PointF rightOut = pointIn(surface, 0.85f, 0.72f);
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, left);
+        touch(down, pointerAction(MotionEvent.ACTION_POINTER_DOWN), 0, left, right);
+        touch(down, MotionEvent.ACTION_MOVE, 0, leftOut, rightOut);
+        touch(down, pointerAction(MotionEvent.ACTION_POINTER_UP), 0, leftOut, rightOut);
+        touch(down, MotionEvent.ACTION_UP, 0, leftOut);
+        waitFor("Gestures: 1/1/0", node -> true);
+        waitFor("Pinch observed · Rotation observed", node -> true);
+
+        down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, left);
+        touch(down, pointerAction(MotionEvent.ACTION_POINTER_DOWN), 0, left, right);
+        touch(down, MotionEvent.ACTION_MOVE, 0, leftOut, rightOut);
+        touch(down, MotionEvent.ACTION_CANCEL, MotionEvent.FLAG_CANCELED, leftOut, rightOut);
+        waitFor("Gestures: 2/1/1", node -> true);
+
+        Rect strip = bounds(waitFor("Contact strip", node -> true));
+        PointF stripLeft = pointIn(strip, 0.25f, 0.5f);
+        PointF stripRight = pointIn(strip, 0.75f, 0.5f);
+        down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, stripLeft);
+        touch(down, pointerAction(MotionEvent.ACTION_POINTER_DOWN), 0, stripLeft, stripRight);
+        waitFor("Contacts: 2/2  Taps: 0", node -> true);
+        touch(down, pointerAction(MotionEvent.ACTION_POINTER_UP), MotionEvent.FLAG_CANCELED, stripLeft, stripRight);
+        waitFor("Contacts: 2/1  Taps: 0", node -> true);
+        touch(down, MotionEvent.ACTION_UP, 0, stripLeft);
+        waitFor("Contacts: 2/0  Taps: 0", node -> true);
+
+        Rect button = bounds(waitFor("Tap probe", AccessibilityNodeInfo::isClickable));
+        PointF center = pointIn(button, 0.5f, 0.5f);
+        down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, center);
+        touch(down, MotionEvent.ACTION_UP, 0, center);
+        waitFor("Contacts: 2/0  Taps: 1", node -> true);
+    }
+
+    private void verifyEmbeddedEditMenu() {
+        holdEditor("Menu source");
+        click(waitFor("Cut", AccessibilityNodeInfo::isClickable));
+        waitFor("Source: [ beta]", node -> true);
+
+        holdEditor("Paste destination");
+        click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
+        waitFor("Pasted: [alpha]", node -> true);
+
+        holdEditor("Protected editor");
+        waitFor("Paste", AccessibilityNodeInfo::isClickable);
+        require(find("Copy", AccessibilityNodeInfo::isClickable) == null, "password exposed Copy");
+        require(find("Cut", AccessibilityNodeInfo::isClickable) == null, "password exposed Cut");
+    }
+
+    private void verifyEmbeddedHardwareKeyboard() {
+        tapWindowNode(waitFor("Keyboard draft", AccessibilityNodeInfo::isEditable));
+        waitFor("Keyboard draft", AccessibilityNodeInfo::isFocused);
+        pressHardwareKey(KeyEvent.KEYCODE_A, 0);
+        pressHardwareKey(KeyEvent.KEYCODE_B, 0);
+        pressHardwareKey(KeyEvent.KEYCODE_DPAD_LEFT, 0);
+        pressHardwareKey(KeyEvent.KEYCODE_X, 0);
+        waitFor("Draft: [axb]", node -> true);
+        pressHardwareKey(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON);
+        pressHardwareKey(KeyEvent.KEYCODE_Z, 0);
+        waitFor("Draft: [z]", node -> true);
+
+        pressHardwareKey(KeyEvent.KEYCODE_TAB, 0);
+        waitFor("Confirm draft", AccessibilityNodeInfo::isFocused);
+        pressHardwareKey(KeyEvent.KEYCODE_SPACE, 0);
+        waitFor("Confirmed: 1", node -> true);
+        pressHardwareKey(KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON);
+        waitFor("Shortcut: 1", node -> true);
+        pressHardwareKey(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON);
+        waitFor("Keyboard draft", AccessibilityNodeInfo::isFocused);
+    }
+
+    private void pressHardwareKey(int code, int modifiers) {
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
+            KeyEvent event = new KeyEvent(down, SystemClock.uptimeMillis(), action, code, 0,
+                    modifiers, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
+            require(automation.injectInputEvent(event, true), "could not inject key " + code);
+        }
+    }
+
+    private void verifyEmbeddedWindows() {
+        waitFor("Workspace A", AccessibilityNodeInfo::isVisibleToUser);
+        click(waitFor("Open window B", AccessibilityNodeInfo::isClickable));
+        int windowB = waitFor("Workspace B", AccessibilityNodeInfo::isVisibleToUser).getWindowId();
+        int windowA = waitFor("Workspace A", AccessibilityNodeInfo::isVisibleToUser).getWindowId();
+        require(windowA != windowB, "Both workspace roots must be visible in separate Android windows");
+
+        // Capture the connection after split-screen setup can no longer recreate the activity.
+        tapWindowNode(waitFor("A input", AccessibilityNodeInfo::isEditable));
+        waitFor("A input", AccessibilityNodeInfo::isFocused);
+        click(waitFor("Commit A draft", AccessibilityNodeInfo::isClickable));
+        hideWorkspaceKeyboard();
+        waitFor("A draft: [alpha]", node -> true);
+        click(waitFor("Increment A", AccessibilityNodeInfo::isClickable));
+        waitFor("A count: 1", node -> true);
+        waitFor("B count: 0", node -> true);
+        waitFor("B draft: []", node -> true);
+
+        hideWorkspaceKeyboard();
+        tapWindowNode(waitFor("B input", AccessibilityNodeInfo::isEditable));
+        waitFor("B input", AccessibilityNodeInfo::isFocused);
+        click(waitFor("Commit B draft", AccessibilityNodeInfo::isClickable));
+        hideWorkspaceKeyboard();
+        waitFor("B draft: [beta]", node -> true);
+        click(waitFor("Increment B", AccessibilityNodeInfo::isClickable));
+        click(waitFor("Increment B", AccessibilityNodeInfo::isClickable));
+        waitFor("B count: 2", node -> true);
+
+        hideWorkspaceKeyboard();
+        tapWindowNode(waitFor("A input", AccessibilityNodeInfo::isEditable));
+        waitFor("A input", AccessibilityNodeInfo::isFocused);
+        waitFor("A draft: [alpha]", node -> true);
+        waitFor("A count: 1", node -> true);
+        click(waitFor("Commit A draft", AccessibilityNodeInfo::isClickable));
+        waitFor("A previous editor retired", node -> true);
+        click(waitFor("Increment A", AccessibilityNodeInfo::isClickable));
+        waitFor("A count: 2", node -> true);
+
+        hideWorkspaceKeyboard();
+        tapWindowNode(waitFor("B input", AccessibilityNodeInfo::isEditable));
+        waitFor("B input", AccessibilityNodeInfo::isFocused);
+        waitFor("B count: 2", node -> true);
+        waitFor("B draft: [beta]", node -> true);
+    }
+
+    private boolean hasInputMethodWindow() {
+        return automation.getWindows().stream().anyMatch(
+                window -> window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD);
+    }
+
+    private void hideWorkspaceKeyboard() {
+        if (!hasInputMethodWindow()) return;
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not hide the split keyboard");
+        long deadline = SystemClock.uptimeMillis() + 8_000;
+        while (hasInputMethodWindow() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+        require(!hasInputMethodWindow(), "keyboard still covers the next workspace");
+    }
+
+    private void tapWindowNode(AccessibilityNodeInfo node) {
+        PointF point = pointIn(bounds(node), 0.5f, 0.5f);
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, point);
+        touch(down, MotionEvent.ACTION_UP, 0, point);
+    }
+
+    private void verifyEmbeddedRestoration() {
+        waitFor("Fresh Android activity", node -> true);
+        click(waitFor("Prepare draft", AccessibilityNodeInfo::isClickable));
+        waitFor("Restoration details", node -> true);
+        waitFor("Transient: 1", node -> true);
+        click(waitFor("Recreate Android activity", AccessibilityNodeInfo::isClickable));
+        waitFor("Android activity restored", node -> true);
+        waitFor("Draft: [草稿🚀]", node -> true);
+        waitFor("Saved count: 17", node -> true);
+        waitFor("Transient: 0", node -> true);
+        waitFor("Orders: 1", node -> true);
+        waitFor("Restoration details", node -> true);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not pop the restored route");
+        waitFor("Restoration home", node -> true);
+    }
+
+    private void verifyEmbeddedBack() {
+        click(waitFor("Open details", AccessibilityNodeInfo::isClickable));
+        waitFor("Navigation details", node -> true);
+        click(waitFor("Open notice", AccessibilityNodeInfo::isClickable));
+        waitFor("Close notice", AccessibilityNodeInfo::isClickable);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not dispatch modal Back");
+        waitFor("Navigation details", node -> true);
+        waitFor("Leave attempts: 0", node -> true);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not dispatch guarded Back");
+        waitFor("Leave attempts: 1", node -> true);
+        click(waitFor("Allow leaving", AccessibilityNodeInfo::isClickable));
+        waitFor("Ready to leave", AccessibilityNodeInfo::isClickable);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not pop the XRack page");
+        waitFor("Navigation home", node -> true);
+        waitFor("Leave attempts: 2", node -> true);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not dispatch root Back");
+        long deadline = SystemClock.uptimeMillis() + 5_000;
+        do {
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null && !packageName.contentEquals(root.getPackageName())) {
+                return;
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Back at the XRack root did not return control to Android");
+    }
+
+    private void verifyEmbeddedSelectionDrag() {
+        holdEditor("Menu source");
+        waitFor("Cut", AccessibilityNodeInfo::isClickable);
+        Rect source = bounds(waitFor("Menu source", AccessibilityNodeInfo::isFocused));
+        PointF knob = pointIn(source, 0.14f, 0.84f);
+        PointF expanded = pointIn(source, 0.40f, 0.84f);
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, knob);
+        for (int step = 1; step <= 12; step++) {
+            float x = knob.x + (expanded.x - knob.x) * step / 12.0f;
+            touch(down, MotionEvent.ACTION_MOVE, 0, new PointF(x, knob.y));
+        }
+        touch(down, MotionEvent.ACTION_UP, 0, expanded);
+        click(waitFor("Cut", AccessibilityNodeInfo::isClickable));
+        waitFor("Source: []", node -> true);
+
+        holdEditor("Paste destination");
+        click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
+        waitFor("Pasted: [alpha beta]", node -> true);
+    }
+
+    private void holdEditor(String label) {
+        AccessibilityNodeInfo node = waitFor(label, AccessibilityNodeInfo::isEditable);
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Rect bounds = bounds(waitFor(label, candidate -> candidate.isFocused() && !screenBounds(candidate).isEmpty()));
+        PointF point = pointIn(bounds, 0.06f, 0.5f);
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, point);
+        SystemClock.sleep(700);
+        touch(down, MotionEvent.ACTION_UP, 0, point);
+    }
+
+    @SuppressWarnings("deprecation")
+    private String verifyEmbeddedGeometry() {
+        Rect top = bounds(waitFor("Safe top", node -> true));
+        Rect bottom = bounds(waitFor("Safe bottom", node -> true));
+        require(top.top > 25, "top anchor still overlaps Android's status bar: " + top);
+        AccessibilityNodeInfo editor = waitFor("Geometry input", AccessibilityNodeInfo::isEditable);
+        require(editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS), "could not focus the geometry editor");
+        waitFor("Safe bottom", node -> bounds(node).bottom < bottom.bottom - 120);
+        waitFor("Geometry input", AccessibilityNodeInfo::isFocused);
+        require(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "could not hide the keyboard");
+        waitFor("Safe bottom", node -> Math.abs(bounds(node).bottom - bottom.bottom) <= 2);
+
+        WindowManager windowManager = getContext().getSystemService(WindowManager.class);
+        int original = windowManager.getDefaultDisplay().getRotation();
+        boolean auto = Settings.System.getInt(getContext().getContentResolver(),
+                Settings.System.ACCELEROMETER_ROTATION, 1) != 0;
+        try {
+            require(automation.setRotation(UiAutomation.ROTATION_FREEZE_90), "could not rotate Android");
+            waitFor("Safe bottom", node -> bounds(node).right > bottom.right + 100);
+            waitFor("Safe top", node -> bounds(node).top < bounds(node).bottom);
+        } finally {
+            automation.setRotation(original);
+            if (auto) automation.setRotation(UiAutomation.ROTATION_UNFREEZE);
+        }
+        return "embedded geometry top=" + top.top + " bottom=" + bottom.bottom + " with keyboard and rotation";
+    }
+
+    private void touch(long down, int action, int flags, PointF... points) {
+        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[points.length];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[points.length];
+        for (int index = 0; index < points.length; index++) {
+            properties[index] = new MotionEvent.PointerProperties();
+            properties[index].id = index;
+            properties[index].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[index] = new MotionEvent.PointerCoords();
+            coords[index].x = points[index].x;
+            coords[index].y = points[index].y;
+            coords[index].pressure = 1.0f;
+            coords[index].size = 0.1f;
+        }
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, points.length,
+                properties, coords, 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, flags);
+        try {
+            require(automation.injectInputEvent(event, true), "could not inject " + MotionEvent.actionToString(action));
+        } finally {
+            event.recycle();
+        }
+        SystemClock.sleep(16);
+    }
+
+    private static int pointerAction(int action) {
+        return action | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+    }
+
+    private static Rect screenBounds(AccessibilityNodeInfo node) {
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        return bounds;
+    }
+
+    private static Rect bounds(AccessibilityNodeInfo node) {
+        Rect bounds = screenBounds(node);
+        require(!bounds.isEmpty(), "missing bounds for gesture target");
+        return bounds;
+    }
+
+    private static PointF pointIn(Rect bounds, float x, float y) {
+        return new PointF(bounds.left + x * bounds.width(), bounds.top + y * bounds.height());
     }
 
     private void verifyTextTraversal() throws TimeoutException {
@@ -488,8 +857,20 @@ public final class ControlsProbe extends Instrumentation {
     }
 
     private AccessibilityNodeInfo find(String label, Predicate<AccessibilityNodeInfo> state) {
-        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-        if (root == null || !packageName.contentEquals(root.getPackageName())) { return null; }
+        AccessibilityNodeInfo match = findInWindow(automation.getRootInActiveWindow(), label, state);
+        if (match != null || !("embedded-edit-menu".equals(scenario) || "embedded-selection".equals(scenario)
+                || "embedded-windows".equals(scenario))) return match;
+        // Android's floating ActionMode has a separate window from the focused editor.
+        for (AccessibilityWindowInfo window : automation.getWindows()) {
+            match = findInWindow(window.getRoot(), label, state);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findInWindow(AccessibilityNodeInfo root, String label,
+                                               Predicate<AccessibilityNodeInfo> state) {
+        if (root == null || !packageName.equals(String.valueOf(root.getPackageName()))) { return null; }
         ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
         pending.add(root);
         while (!pending.isEmpty()) {

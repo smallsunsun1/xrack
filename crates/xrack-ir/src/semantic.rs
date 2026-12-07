@@ -819,7 +819,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if kind == ItemKind::SoundEffect {
         return match name {
             "source" => Some(Type::String),
-            "volume" => Some(Type::Float),
+            "volume" | "low-pass-cutoff" => Some(Type::Float),
             "muted" => Some(Type::Bool),
             "loops" => Some(Type::Int),
             "spatial" => Some(Type::Bool),
@@ -3192,7 +3192,7 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::FileDialog && matches!(event, "accepted" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
             && matches!(event, "accepted" | "rejected" | "finished" | "failed")
-        || item_is_window(kind) && event == "close-requested"
+        || item_is_window(kind) && matches!(event, "close-requested" | builtins::GAMEPAD_CHANGED)
         || item_picker_popup(kind) && matches!(event, "accepted" | "canceled")
         || matches!(
             kind,
@@ -3311,6 +3311,9 @@ pub fn item_event_parameters<'a>(
         _ if event == "editing-finished" => &[Type::String, Type::Bool],
         _ if event == "current-cell-changed" => &[Type::Int, Type::Int],
         _ if event == "tab-close-requested" => &[Type::Int, Type::String],
+        kind if item_is_window(kind) && event == builtins::GAMEPAD_CHANGED => {
+            builtins::GAMEPAD_PARAMETER_TYPES
+        }
         _ if matches!(event, "column-moved" | "tab-moved" | "page-moved") => {
             &[Type::Int, Type::Int]
         }
@@ -12204,21 +12207,23 @@ fn element<'a>(
                     return fail(h.span, format!("unknown event `{kind}.{}`", h.name));
                 }
                 let close_requested = is_window(kind) && h.name == "close-requested";
+                let gamepad_changed = is_window(kind) && h.name == builtins::GAMEPAD_CHANGED;
                 let leave_requested = kind == "StackPage" && h.name == "leave-requested";
                 let scrolled = matches!(h.name.as_str(), "scrolled" | "flicked");
                 let row_link_event = kind == "StyledText"
                     && h.name == "link-activated"
                     && scope.repeat_source.is_some();
-                if close_requested && !root {
+                if (close_requested || gamepad_changed) && !root {
                     return fail(
                         h.span,
-                        "close-requested requires the component's root Window",
+                        format!("{} requires the component's root Window", h.name),
                     );
                 }
                 if id.is_none()
                     && !virtual_delegate
                     && !matches!(kind, "MenuItem" | "Shortcut")
                     && !close_requested
+                    && !gamepad_changed
                     && !(builtins::push_button(kind)
                         && named_binding(members, "checkable").is_some()
                         && matches!(h.name.as_str(), "clicked" | "toggled"))
@@ -12312,6 +12317,8 @@ fn element<'a>(
                         format!("event {} expects two int parameters", h.name)
                     } else if h.name == "tab-close-requested" {
                         "event tab-close-requested expects an int index and a string value".into()
+                    } else if gamepad_changed {
+                        format!("event {} expects {} parameters", h.name, parameter_types.len())
                     } else if h.name == "row-moved" {
                         "event row-moved expects three int parameters".into()
                     } else if kind == "StackView" {
@@ -15161,18 +15168,28 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 &[],
                             )?;
                         }
-                        if kind == builtins::GeometryFunction::FindNavigationPath3D {
+                        if matches!(
+                            kind,
+                            builtins::GeometryFunction::FindNavigationPath3D
+                                | builtins::GeometryFunction::NearestReachableWaypoint3D
+                        ) {
+                            let method = if kind == builtins::GeometryFunction::FindNavigationPath3D
+                            {
+                                "Navigation3D.find-path"
+                            } else {
+                                "Navigation3D.nearest-reachable"
+                            };
                             validate_scene_records(
                                 &args[0],
                                 scope,
-                                "Navigation3D.find-path points",
+                                &format!("{method} points"),
                                 builtins::PATH3D_WAYPOINT_FIELDS,
                                 &[],
                             )?;
                             validate_scene_records(
                                 &args[1],
                                 scope,
-                                "Navigation3D.find-path links",
+                                &format!("{method} links"),
                                 builtins::NAVIGATION_LINK3D_FIELDS,
                                 builtins::NAVIGATION_LINK3D_OPTIONS,
                             )?;

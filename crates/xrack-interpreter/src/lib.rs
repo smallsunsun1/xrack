@@ -9,6 +9,7 @@ pub use external_loader::install_external_loader;
 mod gesture;
 mod group;
 mod host;
+pub use host::RecordRowEdit;
 #[cfg(feature = "live-reload")]
 pub mod live;
 #[cfg(all(feature = "live-reload", unix))]

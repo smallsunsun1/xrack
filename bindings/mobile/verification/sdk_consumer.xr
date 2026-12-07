@@ -1,0 +1,21 @@
+import { Canvas } from "xrack/ui/canvas.xr";
+
+export component Consumer inherits Window {
+    width <- 340px;
+    height <- 200px;
+    color-scheme <- system;
+    in-out property <int> count: 0;
+
+    Canvas {
+        x <- 16px; y <- 16px;
+        canvas-width <- 124px; canvas-height <- 56px;
+        canvas-background <- #326bb5;
+    }
+    Label { x <- 16px; y <- 82px; text <- "XRack SDK Canvas"; }
+    increment := Button {
+        x <- 16px; y <- 118px; width <- 136px; height <- 44px;
+        text <- "Increment";
+        clicked => { root.count += 1; }
+    }
+    Label { x <- 16px; y <- 168px; text <- "Count: " + root.count; }
+}

@@ -3188,6 +3188,7 @@ const PROPERTIES: &[&str] = &[
     "subtitle-track",
     "subtitle-file",
     "volume",
+    "low-pass-cutoff",
     "icon",
     "icon-template",
     "icon-size",

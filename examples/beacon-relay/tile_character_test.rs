@@ -14,6 +14,9 @@ fn check_parity(native: &TileCharacterProbe, interpreted: &Instance) -> TestResu
         ("velocity", native.get_velocity().into()),
         ("floor-cell", native.get_floor_cell().into()),
         ("grounded", native.get_grounded().into()),
+        ("on-platform", native.get_on_platform().into()),
+        ("dropping", native.get_dropping().into()),
+        ("drop-accepted", native.get_drop_accepted().into()),
         ("wall", native.get_wall().into()),
         ("ceiling", native.get_ceiling().into()),
         ("landings", native.get_landings().into()),
@@ -22,6 +25,75 @@ fn check_parity(native: &TileCharacterProbe, interpreted: &Instance) -> TestResu
         assert_eq!(interpreted.get(property)?, expected, "{property}");
     }
     assert_eq!(interpreted.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn jump_through_and_drop_to_each_lower_surface_on_both_backends() -> TestResult {
+    const PATH: &str = "examples/beacon-relay/tile-character.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("tile-character.xr"),
+        PATH,
+        Default::default(),
+    )?;
+    let mut interpreted = Program::from_module(&preview.module)?.create("TileCharacterProbe")?;
+    let mut native = TileCharacterProbe::new();
+    let dt = 1.0 / 60.0;
+    place(&mut native, &mut interpreted, point(90.0, 95.0))?;
+    sample(&mut native, &mut interpreted, 40.0 / 340.0, 0.0, true)?;
+    assert_eq!(native.get_position(), point(90.0, 55.0));
+    assert!(
+        !native.get_grounded(),
+        "touching a top face while ascending is not a landing"
+    );
+    place(&mut native, &mut interpreted, point(90.0, 95.0))?;
+    sample(&mut native, &mut interpreted, dt, 0.0, true)?;
+    let mut crossed_upper = false;
+    for _ in 0..90 {
+        sample(&mut native, &mut interpreted, dt, 0.0, false)?;
+        assert!(!native.get_ceiling());
+        crossed_upper |= native.get_position().y.0 < 35.0;
+        if native.get_grounded() {
+            break;
+        }
+    }
+    assert!(crossed_upper && native.get_on_platform());
+    assert_eq!(native.get_position(), point(90.0, 35.0));
+    assert_eq!(native.get_floor_cell(), 16);
+    assert_eq!(native.get_landings(), 1);
+
+    for (expected_y, cell, landings) in [(55.0, 22, 2), (95.0, 34, 3)] {
+        native.invoke_drop();
+        interpreted.invoke("drop", &[])?;
+        check_parity(&native, &interpreted)?;
+        assert!(native.get_drop_accepted() && native.get_dropping());
+        assert!(!native.get_grounded());
+        for _ in 0..60 {
+            sample(&mut native, &mut interpreted, dt, 0.0, false)?;
+            if native.get_grounded() {
+                break;
+            }
+        }
+        assert_eq!(native.get_position(), point(90.0, expected_y));
+        assert_eq!(native.get_floor_cell(), cell);
+        assert_eq!(native.get_landings(), landings);
+        assert!(!native.get_dropping());
+    }
+    native.invoke_drop();
+    interpreted.invoke("drop", &[])?;
+    check_parity(&native, &interpreted)?;
+    assert!(!native.get_drop_accepted());
+
+    // A solid beside a one-way tile supports a body straddling their seam.
+    native.invoke_set_tile(17, 1);
+    interpreted.invoke("set-tile", &[17_i64.into(), 1_i64.into()])?;
+    place(&mut native, &mut interpreted, point(100.0, 35.0))?;
+    assert_eq!(native.get_floor_cell(), 17);
+    assert!(!native.get_on_platform());
+    native.invoke_drop();
+    interpreted.invoke("drop", &[])?;
+    check_parity(&native, &interpreted)?;
+    assert!(!native.get_drop_accepted());
     Ok(())
 }
 

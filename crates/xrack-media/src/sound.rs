@@ -64,12 +64,71 @@ impl StereoRouting {
 
 type Voices = Mutex<BTreeMap<u64, Voice>>;
 
+struct LowPass {
+    coefficient: f32,
+    target: f32,
+    remaining: usize,
+    history: [f32; 2],
+}
+
+impl LowPass {
+    fn coefficient(cutoff_hz: f64) -> f32 {
+        let rate = f64::from(RATE);
+        if cutoff_hz.is_finite() && cutoff_hz > 0.0 && cutoff_hz < rate * 0.5 {
+            -(-std::f64::consts::TAU * cutoff_hz / rate).exp_m1() as f32
+        } else {
+            1.0
+        }
+    }
+
+    fn new(cutoff_hz: f64) -> Self {
+        let coefficient = Self::coefficient(cutoff_hz);
+        Self {
+            coefficient,
+            target: coefficient,
+            remaining: 0,
+            history: [0.0; 2],
+        }
+    }
+
+    fn set_cutoff(&mut self, cutoff_hz: f64) {
+        let target = Self::coefficient(cutoff_hz);
+        if self.target != target {
+            self.target = target;
+            self.remaining = ROUTING_RAMP_FRAMES;
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.remaining != 0 || self.coefficient < 1.0
+    }
+
+    fn apply(&mut self, input: [f32; 2]) -> [f32; 2] {
+        if self.remaining > 0 {
+            self.coefficient += (self.target - self.coefficient) / self.remaining as f32;
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.coefficient = self.target;
+            }
+        }
+        if self.coefficient == 1.0 {
+            self.history = input;
+        } else {
+            for (sample, prior) in input.into_iter().zip(&mut self.history) {
+                *prior += (sample - *prior) * self.coefficient;
+            }
+        }
+        self.history
+    }
+}
+
 struct Voice {
     samples: Arc<[f32]>,
     cursor: usize,
     volume: f32,
     loops_remaining: i64,
     routing: Option<StereoRouting>,
+    low_pass: LowPass,
 }
 
 impl Voice {
@@ -90,19 +149,38 @@ impl Voice {
             let remaining = &self.samples[self.cursor..];
             let count = remaining.len().min(output.len());
             let (current, rest) = output.split_at_mut(count);
-            if let Some(routing) = &mut self.routing {
+            let filtering = self.low_pass.active();
+            if filtering || self.routing.is_some() {
                 for (dest, source) in current.chunks_exact_mut(2).zip(remaining.chunks_exact(2)) {
-                    let [ll, lr, rl, rr] = routing.advance();
-                    dest[0] += (ll * source[0] + lr * source[1]) * self.volume;
-                    dest[1] += (rl * source[0] + rr * source[1]) * self.volume;
+                    let input = [source[0], source[1]];
+                    let [left, right] = if filtering {
+                        self.low_pass.apply(input)
+                    } else {
+                        input
+                    };
+                    if let Some(routing) = &mut self.routing {
+                        let [ll, lr, rl, rr] = routing.advance();
+                        dest[0] += (ll * left + lr * right) * self.volume;
+                        dest[1] += (rl * left + rr * right) * self.volume;
+                    } else {
+                        dest[0] += left * self.volume;
+                        dest[1] += right * self.volume;
+                    }
                 }
-                if routing.remaining == 0 && routing.current == STEREO_IDENTITY {
+                if self.routing.as_ref().is_some_and(|routing| {
+                    routing.remaining == 0 && routing.current == STEREO_IDENTITY
+                }) {
                     self.routing = None;
                 }
             } else {
                 for (dest, &sample) in current.iter_mut().zip(remaining) {
                     *dest += sample * self.volume;
                 }
+            }
+            if !filtering && count >= CHANNELS {
+                self.low_pass
+                    .history
+                    .copy_from_slice(&remaining[count - CHANNELS..count]);
             }
             output = rest;
             self.cursor += count;
@@ -185,6 +263,7 @@ struct Sound {
     id: u64,
     volume: f32,
     spatial: Option<[f32; 2]>,
+    cutoff_hz: f64,
     loops: i64,
     preload: Option<mpsc::Receiver<Samples>>,
     samples: Option<Samples>,
@@ -212,6 +291,7 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
         id,
         volume: volume as f32,
         spatial: None,
+        cutoff_hz: 0.0,
         loops: 1,
         preload: Some(preload),
         samples: None,
@@ -324,6 +404,19 @@ impl MediaSession for Sound {
         }
     }
 
+    fn set_sound_low_pass(&mut self, cutoff_hz: f64) {
+        self.cutoff_hz = cutoff_hz;
+        if let Some(voice) = self
+            .mixer
+            .voices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&self.id)
+        {
+            voice.low_pass.set_cutoff(cutoff_hz);
+        }
+    }
+
     fn sample(&mut self, _now: Instant) -> MediaState {
         if let Some(preload) = &self.preload {
             self.samples = match preload.try_recv() {
@@ -367,6 +460,7 @@ impl MediaSession for Sound {
                         volume: self.volume,
                         loops_remaining: self.loops,
                         routing: self.spatial.map(|gains| StereoRouting::new(Some(gains))),
+                        low_pass: LowPass::new(self.cutoff_hz),
                     },
                 );
             }
@@ -439,6 +533,7 @@ mod tests {
             volume: 0.5,
             loops_remaining: 1,
             routing: None,
+            low_pass: LowPass::new(0.0),
         };
         let mut notification = Voice {
             samples: [-0.5, 0.5].into(),
@@ -446,6 +541,7 @@ mod tests {
             volume: 0.25,
             loops_remaining: 1,
             routing: None,
+            low_pass: LowPass::new(0.0),
         };
         let mut output = [0.0; 2];
         confirmation.mix(&mut output);
@@ -474,6 +570,7 @@ mod tests {
             volume: 1.0,
             loops_remaining: 2,
             routing: Some(StereoRouting::new(Some([1.0, 0.0]))),
+            low_pass: LowPass::new(0.0),
         };
         let mut output = [0.0; 2];
         voice.mix(&mut output);
@@ -496,6 +593,56 @@ mod tests {
     }
 
     #[test]
+    fn low_pass_filters_treble_and_ramps_back_to_the_dry_voice() {
+        let mut voice = Voice {
+            samples: (0..4096)
+                .flat_map(|frame| {
+                    let time = f64::from(frame) / f64::from(RATE);
+                    [250.0, 6000.0].map(|frequency| {
+                        (0.5 * (std::f64::consts::TAU * frequency * time).sin()) as f32
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            cursor: 0,
+            volume: 1.0,
+            loops_remaining: 2,
+            routing: None,
+            low_pass: LowPass::new(0.0),
+        };
+        let mut first = [0.0; 64];
+        voice.mix(&mut first);
+        assert_eq!(first, voice.samples[..64]);
+        let before_filter = voice.cursor;
+        voice.low_pass.set_cutoff(850.0);
+        assert_eq!((voice.cursor, voice.loops_remaining), (before_filter, 2));
+
+        let mut filtered = [0.0; 2048];
+        voice.mix(&mut filtered);
+        let skip = ROUTING_RAMP_FRAMES * CHANNELS;
+        let dry = &voice.samples[before_filter + skip..voice.cursor];
+        let energy = |frames: &[f32], channel: usize| {
+            frames
+                .chunks_exact(CHANNELS)
+                .map(|frame| frame[channel] * frame[channel])
+                .sum::<f32>()
+        };
+        assert!(energy(&filtered[skip..], 0) / energy(dry, 0) > 0.8);
+        assert!(energy(&filtered[skip..], 1) / energy(dry, 1) < 0.04);
+
+        let before_bypass = voice.cursor;
+        voice.low_pass.set_cutoff(0.0);
+        assert_eq!((voice.cursor, voice.loops_remaining), (before_bypass, 2));
+        let mut restored = [0.0; 2 * (ROUTING_RAMP_FRAMES + 32)];
+        voice.mix(&mut restored);
+        assert_eq!(
+            restored[skip..],
+            voice.samples[before_bypass + skip..voice.cursor]
+        );
+        assert!(!voice.low_pass.active());
+    }
+
+    #[test]
     fn loops_fill_the_same_audio_buffer_and_end_without_a_gap() {
         let mut voice = Voice {
             samples: [0.25, -0.25, 0.5, -0.5].into(),
@@ -503,6 +650,7 @@ mod tests {
             volume: 1.0,
             loops_remaining: 2,
             routing: None,
+            low_pass: LowPass::new(0.0),
         };
         let mut first = [0.0; 6];
         voice.mix(&mut first);

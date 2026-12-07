@@ -17,6 +17,8 @@ mod ios;
 mod local_notification;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod location;
+#[cfg(target_os = "macos")]
+mod macos_gamepad;
 #[cfg(target_os = "ios")]
 use ios::file_drop;
 use xrack_runtime::ItemKind;
@@ -24,9 +26,13 @@ mod keyboard;
 mod local_task;
 #[cfg(target_os = "macos")]
 mod metal_presentation;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_accessibility;
 mod mobile_entry;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_navigation;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_view;
 mod native_dialog;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod permission;
@@ -58,6 +64,8 @@ mod window_presentation;
 use accessibility::{Projection, Route};
 use accesskit::{Action as AccessibleAction, ActionData, ActionRequest, TreeId};
 #[cfg(target_os = "android")]
+pub use android::accessibility::embedded_action_request as android_embedded_action_request;
+#[cfg(target_os = "android")]
 pub use android::directory::{AndroidDirectory, AndroidDocument};
 #[cfg(target_os = "android")]
 use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
@@ -75,6 +83,8 @@ pub use local_notification::LocalNotification;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use location::{LocationFix, LocationUpdates};
 #[cfg(any(target_os = "android", target_os = "ios"))]
+pub use mobile_view::{MobileEmbeddedView, MobileSurfaceTarget};
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use permission::{MobilePermission, PermissionStatus};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use photo_capture::CapturedPhoto;
@@ -82,7 +92,12 @@ pub use photo_capture::CapturedPhoto;
 pub use photo_selection::PhotoSelection;
 pub use web_view::{WebView, WebViewOptions, WebViewStatus};
 pub use xrack_layout::Point as EmbeddedPoint;
-pub use xrack_renderer_wgpu::{EmbeddedPointer, EmbeddedView};
+pub use xrack_layout::Rect as EmbeddedRect;
+pub use xrack_renderer_wgpu::{
+    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedKeyboard, EmbeddedPointer,
+    EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
+    EmbeddedView,
+};
 
 /// Create a readback-capable view without creating a native window or event loop.
 pub fn offscreen_view(
@@ -167,7 +182,7 @@ use xrack_layout::{
 };
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_layout::{ComboGeometry, SpinGeometry};
-use xrack_renderer_wgpu::{PointerCaret, Renderer};
+use xrack_renderer_wgpu::{PointerCaret, Renderer, TouchSelectionDrag};
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_runtime::CursorShape;
 use xrack_runtime::{
@@ -906,10 +921,7 @@ struct TouchHold {
 
 struct SelectionHandleDrag {
     contact: PointerContact,
-    target: Target,
-    origin: Point,
-    finger_offset: Point,
-    value: String,
+    selection: TouchSelectionDrag,
 }
 
 struct PointerClick {
@@ -1015,6 +1027,8 @@ struct Application<C> {
     scroll_requests: ScrollRequests,
     viewport_observers: ViewportObservers,
     focus_active: bool,
+    #[cfg(target_os = "macos")]
+    gamepad_occluded: bool,
     #[cfg(target_os = "ios")]
     ios_application_active: bool,
     #[cfg(target_os = "ios")]
@@ -1097,6 +1111,8 @@ impl<C: Component> Application<C> {
             scroll_requests: ScrollRequests::default(),
             viewport_observers: ViewportObservers::default(),
             focus_active: false,
+            #[cfg(target_os = "macos")]
+            gamepad_occluded: false,
             #[cfg(target_os = "ios")]
             ios_application_active: true,
             #[cfg(target_os = "ios")]
@@ -4409,7 +4425,7 @@ impl<C: Component> Application<C> {
                 if let Some(node) = self.frame.scene().at_path(&target.path) {
                     let committed = self.input.editor_value(node).into_owned();
                     if let Some(editor) = &mut self.input.editor {
-                        ios::text::apply_marked_text(editor, &committed, &value, marked, selection);
+                        editor.set_native_preedit(&committed, &value, marked, selection);
                         self.update_editor();
                     }
                 }
@@ -7862,34 +7878,19 @@ impl<C: Component> Application<C> {
                 return true;
             }
             if matches!(phase, TouchPhase::Moved | TouchPhase::Ended)
-                && self.touch_text_selection_is_current(&drag.target, &drag.value)
+                && drag.selection.is_current(&self.input, self.frame.scene())
                 && let (Some(state), Some(layout)) = (&self.state, self.frame.layout())
             {
-                let caret = Point {
-                    x: point.x - drag.finger_offset.x,
-                    y: point.y - drag.finger_offset.y,
-                };
-                if let Some(hit) = PointerCaret::new(
-                    &self.input,
+                drag.selection.update(
+                    &state.renderer.text,
+                    &mut self.input,
                     self.frame.scene(),
                     layout,
-                    &drag.target,
-                    drag.origin,
-                    caret,
-                    true,
-                ) {
-                    hit.during_touch_drag().place(
-                        &state.renderer.text,
-                        &mut self.input,
-                        self.frame.scene(),
-                        layout,
-                    );
-                } else {
-                    self.input.finish_touch_selection_scroll();
-                }
+                    point,
+                );
                 if phase == TouchPhase::Ended {
                     self.input.finish_touch_selection_scroll();
-                    self.open_touch_selection_menu(drag.target.clone(), point);
+                    self.open_touch_selection_menu(drag.selection.target, point);
                 } else {
                     self.selection_handle_drag = Some(drag);
                 }
@@ -7905,49 +7906,21 @@ impl<C: Component> Application<C> {
         if phase != TouchPhase::Started || self.scroll_contact.is_some() {
             return false;
         }
-        let (Some(state), Some(layout), Some(target)) = (
-            &self.state,
-            self.frame.layout(),
-            self.input.touch_selection_target().cloned(),
+        let (Some(state), Some(layout)) = (&self.state, self.frame.layout()) else {
+            return false;
+        };
+        let Some(selection) = TouchSelectionDrag::begin(
+            &state.renderer.text,
+            &mut self.input,
+            self.frame.scene(),
+            layout,
+            point,
         ) else {
             return false;
         };
-        let Some(handle) = state
-            .renderer
-            .text
-            .touch_selection_handles(self.frame.scene(), layout, &self.input)
-            .into_iter()
-            .filter(|handle| handle.distance(point) <= 17.0)
-            .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
-        else {
-            return false;
-        };
-        let Some(node) = target.node_in(self.frame.scene()) else {
-            return false;
-        };
-        let value = self.input.editor_value(node).into_owned();
-        let Some(editor) = self.input.editor.as_mut() else {
-            return false;
-        };
-        let selection = editor.selection(&value);
-        let anchor = if handle.position.trailing {
-            selection.start
-        } else {
-            selection.end
-        };
-        editor.set_selection(&value, anchor, handle.position);
         self.pending_clipboard = None;
         self.input.dismiss_menu();
-        self.selection_handle_drag = Some(SelectionHandleDrag {
-            contact,
-            target,
-            origin: handle.caret,
-            finger_offset: Point {
-                x: point.x - handle.caret.x,
-                y: point.y - handle.caret.y,
-            },
-            value,
-        });
+        self.selection_handle_drag = Some(SelectionHandleDrag { contact, selection });
         self.update_editor();
         true
     }
@@ -8735,6 +8708,32 @@ impl<C: Component> Application<C> {
 }
 
 impl<C: Component> HostedWindow for Application<C> {
+    #[cfg(target_os = "macos")]
+    fn gamepad_target(&self) -> Option<u64> {
+        (!self.gamepad_occluded
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.window.has_focus())
+            && self.component.accepts_gamepad())
+            .then(|| self.component.source_generation())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn source_generation(&self) -> u64 {
+        self.component.source_generation()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
+        let _canvas = self.canvas_callback_scope();
+        let _scope = self.tasks.enter();
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        self.component.gamepad_changed(event);
+        self.refresh_dependencies();
+    }
+
     fn refresh_after_desktop_update(&mut self) {
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();
@@ -8917,6 +8916,10 @@ impl<C: Component> HostedWindow for Application<C> {
     }
     fn suspend(&mut self) {
         self.web_views.suspend();
+        #[cfg(target_os = "macos")]
+        {
+            self.gamepad_occluded = false;
+        }
         #[cfg(target_os = "android")]
         {
             self.modifiers = self.android_keyboard.clear();
@@ -9136,7 +9139,7 @@ impl<C: Component> HostedWindow for Application<C> {
         let touch_selection = self
             .selection_handle_drag
             .as_ref()
-            .map(|drag| (&drag.target, drag.value.as_str()))
+            .map(|drag| (&drag.selection.target, drag.selection.value.as_str()))
             .or_else(|| match &self.touch_hold.as_ref()?.kind {
                 TouchHoldKind::SelectingText { target, value } => Some((target, value.as_str())),
                 _ => None,
@@ -10098,6 +10101,10 @@ impl<C: Component> Application<C> {
                 }
             }
             WindowEvent::Occluded(occluded) => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.gamepad_occluded = occluded;
+                }
                 if occluded {
                     self.timers.reset_frame_baselines();
                     self.cancel_scale_rotate();

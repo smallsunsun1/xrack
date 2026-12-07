@@ -1,0 +1,145 @@
+export struct InventoryItem { id: string, stack-limit: int }
+export struct InventoryStack { id: string, count: int }
+export enum InventoryResult { Applied, Invalid, MissingItems, NoSpace }
+
+struct InventoryContents { stacks: [InventoryStack], slots: int }
+struct InventoryDraft { contents: InventoryContents, result: InventoryResult }
+
+component InventoryPlanner inherits Rectangle {
+    in property <[InventoryItem]> catalog;
+    in property <int> capacity: 0;
+
+    private property <[InventoryStack]> staging;
+    private property <InventoryItem> missing-item;
+    private property <InventoryStack> empty-stack;
+    private property <InventoryResult> result: InventoryResult::Applied;
+    private property <int> slots: 0;
+
+    visible: false;
+
+    pure function item(id: string) -> InventoryItem {
+        Model.at(root.catalog, Model.index-of(root.catalog, "id", id), root.missing-item)
+    }
+
+    callback adjust(entry: InventoryStack, removing: bool, unique: bool) => {
+        let rule = root.item(entry.id);
+        let row = Model.index-of(root.staging, "id", entry.id);
+        let current = Model.at(root.staging, row, root.empty-stack);
+        if entry.id == "" || entry.count <= 0 || rule.stack-limit <= 0 || (unique && row >= 0) {
+            root.result = InventoryResult::Invalid;
+        } else if removing && entry.count > current.count {
+            root.result = InventoryResult::MissingItems;
+        } else if !removing && entry.count > 9223372036854775807 - current.count {
+            root.result = InventoryResult::Invalid;
+        } else {
+            let count = removing ? current.count - entry.count : current.count + entry.count;
+            let next = InventoryStack { id: entry.id, count: count };
+            if count == 0 { Model.remove(root.staging, row); }
+            else if row >= 0 { Model.set(root.staging, row, next); }
+            else { Model.append(root.staging, next); }
+        }
+    }
+
+    callback draft(before: [InventoryStack], costs: [InventoryStack], rewards: [InventoryStack],
+        unique: bool) -> InventoryDraft => {
+        root.staging = [];
+        root.slots = 0;
+        root.result = InventoryResult::Applied;
+        for item[index] in root.catalog {
+            if item.id == "" || item.stack-limit <= 0 || Model.index-of(root.catalog, "id", item.id) != index {
+                root.result = InventoryResult::Invalid;
+            }
+        }
+        if root.result == InventoryResult::Applied {
+            for stack in before { Model.append(root.staging, stack); }
+            for cost in costs {
+                if root.result == InventoryResult::Applied { root.adjust(cost, true, false); }
+            }
+            for reward in rewards {
+                if root.result == InventoryResult::Applied { root.adjust(reward, false, unique); }
+            }
+            let capacity = Math.max(0, root.capacity);
+            for stack in root.staging {
+                if root.result == InventoryResult::Applied {
+                    let rule = root.item(stack.id);
+                    let limit = rule.stack-limit;
+                    if limit <= 0 { root.result = InventoryResult::Invalid; }
+                    else {
+                        let slots = 1 + (stack.count - 1) / limit;
+                        if slots > capacity - root.slots { root.result = InventoryResult::NoSpace; }
+                        else { root.slots += slots; }
+                    }
+                }
+            }
+        }
+        let draft = InventoryDraft {
+            contents: InventoryContents { stacks: root.staging, slots: root.slots },
+            result: root.result,
+        };
+        root.staging = [];
+        draft
+    }
+
+    callback copy(stacks: [InventoryStack]) -> [InventoryStack] => {
+        root.staging = [];
+        for stack in stacks { Model.append(root.staging, stack); }
+        let snapshot = root.staging;
+        root.staging = [];
+        snapshot
+    }
+}
+
+export component GameInventory inherits Rectangle {
+    in property <[InventoryItem]> catalog;
+    in property <int> capacity: 8;
+    out property <int> slots-used <- root.contents.slots;
+    out property <int> kinds <- Model.count(root.contents.stacks);
+
+    private property <InventoryContents> contents;
+    private property <InventoryStack> empty-stack;
+
+    visible: false;
+
+    planner := InventoryPlanner { catalog <- root.catalog; capacity <- root.capacity; }
+
+    callback changed();
+
+    pure function quantity(id: string) -> int {
+        let index = Model.index-of(root.contents.stacks, "id", id);
+        let stack = Model.at(root.contents.stacks, index, root.empty-stack);
+        stack.count
+    }
+
+    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+        let next = planner.draft(root.contents.stacks, costs, rewards, false);
+        if next.result == InventoryResult::Applied && (Model.count(costs) > 0 || Model.count(rewards) > 0) {
+            root.contents = next.contents;
+            root.changed();
+        }
+        next.result
+    }
+
+    callback add(id: string, count: int) -> InventoryResult => {
+        root.exchange([], [InventoryStack { id: id, count: count }])
+    }
+
+    callback take(id: string, count: int) -> InventoryResult => {
+        root.exchange([InventoryStack { id: id, count: count }], [])
+    }
+
+    callback snapshot() -> [InventoryStack] => { planner.copy(root.contents.stacks) }
+
+    callback can-restore(stacks: [InventoryStack]) -> InventoryResult => {
+        let next = planner.draft([], [], stacks, true);
+        next.result
+    }
+
+    callback restore(stacks: [InventoryStack]) -> InventoryResult => {
+        let next = planner.draft([], [], stacks, true);
+        if next.result == InventoryResult::Applied {
+            root.contents = next.contents;
+            root.changed();
+        }
+        next.result
+    }
+}

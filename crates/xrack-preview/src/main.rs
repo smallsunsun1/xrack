@@ -18,7 +18,7 @@ use xrack_interpreter::{Error, Instance, Program};
 use xrack_layout::{ActivationKey, EditAction, NavigationKey, Point};
 use xrack_renderer_wgpu::{
     HeadlessRendererStartup, Renderer,
-    preview::{PointerContact, PreviewScene},
+    preview::{GamepadInput, PointerContact, PreviewScene},
 };
 use xrack_runtime::ItemKind;
 use xrack_runtime::{CursorShape, KeyEvent, KeyModifiers, PointerButton, PointerEvent};
@@ -182,6 +182,9 @@ enum Request {
         text: String,
     },
     Escape,
+    Gamepad {
+        input: serde_json::Value,
+    },
     Key {
         key: String,
         text: String,
@@ -314,6 +317,8 @@ struct Reply {
     ime_area: Option<[f32; 3]>,
     split_navigation_enabled: bool,
     delay_keyboard_enabled: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    gamepad_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     clipboard: Option<Clipboard>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -671,6 +676,12 @@ impl Host {
             instance.restore_preview_state(&active.instance)?;
         }
         let mut windows = Windows::new(Box::new(instance.clone()));
+        if let Some(active) = &self.active
+            && active.filename == filename
+            && active.component == selected
+        {
+            windows.release_restored_gamepads(&active.windows);
+        }
         let initial_scene = instance.try_render().map_err(PreviewError::from)?;
         let png = if self.check {
             Vec::new()
@@ -704,6 +715,7 @@ impl Host {
             windows: windows.descriptions(),
             window: windows.selection(),
             window_minimized: windows.selected().window_status().minimized,
+            gamepad_enabled: windows.selected().accepts_gamepad(),
             size: (!png.is_empty()).then(|| windows.selected().logical_size()),
             ime_area: ime_area(windows.selected()),
             scene_editing: has_scene_viewport(windows.selected()),
@@ -825,6 +837,7 @@ impl Host {
                 native_dialog,
                 window_closed: windows.closed(),
                 window_minimized: scene.window_status().minimized,
+                gamepad_enabled: scene.accepts_gamepad(),
                 next_frame_ms: next_frame_ms(windows)
                     .into_iter()
                     .chain(renderer.render_stats_pending().then_some(8))
@@ -1128,6 +1141,15 @@ impl Host {
                 self.render_active(changed)
             }
             Request::Escape => self.interact(PreviewScene::escape),
+            Request::Gamepad { input } => {
+                let input = GamepadInput::decode(input).map_err(failure)?;
+                if self.check {
+                    self.active_windows()?.selected_mut().gamepad_input(input);
+                    Ok((Reply::default(), Vec::new()))
+                } else {
+                    self.interact_if(|scene| scene.gamepad_input(input))
+                }
+            }
             Request::Composition { id, phase } => match phase {
                 CompositionPhase::Start => {
                     self.interact_with(|scene, renderer| scene.begin_text_composition(renderer, id))
@@ -1518,6 +1540,79 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamepad_protocol_orders_snapshots_and_neutralizes_held_input_on_reload() {
+        let file = "/preview/gamepad.xr";
+        let source = r#"
+export component Probe inherits Window {
+    in-out property <int> held: 0;
+    in-out property <int> presses: 0;
+    in-out property <int> releases: 0;
+    in-out property <float> horizontal: 0;
+    gamepad-changed(device, connected, left, right, buttons, lt, rt) => {
+        if root.held == 0 && buttons == 1 { root.presses += 1; }
+        if root.held == 1 && buttons == 0 { root.releases += 1; }
+        root.held = buttons;
+        root.horizontal = left.x;
+    }
+}
+"#;
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let stage = |host: &mut Host| {
+            assert!(
+                host.load(file, source, BTreeMap::new(), None)
+                    .unwrap()
+                    .0
+                    .gamepad_enabled
+            );
+        };
+        let activate = |host: &mut Host| {
+            host.request(Request::Activate { scene_selection: None })
+                .unwrap();
+        };
+        let input = |host: &mut Host, reset, samples| {
+            host.request(Request::Gamepad {
+                input: serde_json::json!({ "reset": reset, "samples": samples }),
+            })
+        };
+        let button = |buttons| {
+            serde_json::json!({
+                "device": 1, "connected": true, "left": [0.75, -0.4], "right": [0, 0],
+                "triggers": [0, 0.5], "buttons": buttons
+            })
+        };
+        let read = |host: &Host, name| host.active.as_ref().unwrap().instance.get(name).unwrap();
+
+        stage(&mut host);
+        activate(&mut host);
+        input(&mut host, false, vec![button(1), button(1), button(0)]).unwrap();
+        assert_eq!(read(&host, "presses"), xrack_interpreter::HostValue::Int(1));
+        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(1));
+        input(&mut host, false, vec![button(1)]).unwrap();
+        assert_eq!(read(&host, "horizontal"), xrack_interpreter::HostValue::Float(0.75));
+
+        let mut malformed = button(0);
+        malformed["buttons"] = serde_json::json!(-1);
+        assert!(input(&mut host, true, vec![malformed]).is_err());
+        assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(1));
+
+        stage(&mut host);
+        assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(1));
+        activate(&mut host);
+        assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(0));
+        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(2));
+        assert_eq!(read(&host, "horizontal"), xrack_interpreter::HostValue::Float(0.0));
+
+        input(&mut host, false, vec![button(1)]).unwrap();
+        input(&mut host, true, Vec::new()).unwrap();
+        assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(0));
+        assert_eq!(read(&host, "presses"), xrack_interpreter::HostValue::Int(3));
+        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(3));
+    }
 
     #[test]
     fn debugger_steps_across_assignments_and_nested_callbacks() {

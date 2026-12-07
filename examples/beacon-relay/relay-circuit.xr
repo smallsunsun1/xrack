@@ -1,0 +1,144 @@
+import { GameCampaign, GameLevel } from "../../crates/xrack/ui/campaign.xr";
+
+component RelaySwitch inherits Rectangle {
+    in property <bool> energized: false;
+    in property <string> label;
+    in property <bool> locked: false;
+    callback pressed();
+
+    height: 154px;
+    background <- root.energized ? #193c42 : #172638;
+    border-width: 1px; border-color <- root.energized ? #60cbb1 : #3b5267;
+    border-radius: 12px;
+
+    Rectangle {
+        x: 15px; y: 15px; width: 13px; height: 13px; border-radius: 7px;
+        background <- root.energized ? #81ebc4 : #607184;
+    }
+    Text {
+        x: 38px; y: 3px; width: 116px; height: 38px; color: #d9e9f1;
+        text <- root.energized ? "Energized" : "Idle"; vertical-alignment: center;
+    }
+    toggle := Button {
+        x: 12px; y: 99px; width: 138px; height: 40px;
+        text <- root.label; enabled <- !root.locked;
+        clicked => { root.pressed(); }
+    }
+}
+
+component RelayBoard inherits Rectangle {
+    in property <int> ticket;
+    in property <bool> left-seed: false;
+    in property <bool> center-seed: false;
+    in property <bool> right-seed: false;
+    callback solved(ticket: int);
+
+    private property <bool> left-switch: false;
+    private property <bool> center-switch: false;
+    private property <bool> right-switch: false;
+    private property <int> edited-ticket: 0;
+    private property <bool> edited <- root.edited-ticket == root.ticket;
+    private property <bool> left-live <- root.left-seed != (root.edited && root.left-switch);
+    private property <bool> center-live <- root.center-seed != (root.edited && root.center-switch);
+    private property <bool> right-live <- root.right-seed != (root.edited && root.right-switch);
+    private property <bool> solved-board <- !root.left-live && !root.center-live && !root.right-live;
+
+    width: 572px; height: 222px;
+    background: #122032; border-radius: 16px;
+
+    callback toggle(index: int) => {
+        if !root.solved-board {
+            if !root.edited {
+                root.left-switch = false;
+                root.center-switch = false;
+                root.right-switch = false;
+                root.edited-ticket = root.ticket;
+            }
+            if index != 1 { root.left-switch = !root.left-switch; }
+            root.center-switch = !root.center-switch;
+            if index != 0 { root.right-switch = !root.right-switch; }
+            if root.solved-board { root.solved(root.ticket); }
+        }
+    }
+
+    left := RelaySwitch {
+        x: 24px; y: 18px; width: 162px;
+        energized <- root.left-live; locked <- root.solved-board;
+        label: "Flip A + B"; pressed => { root.toggle(0); }
+    }
+    center := RelaySwitch {
+        x: 205px; y: 18px; width: 162px;
+        energized <- root.center-live; locked <- root.solved-board;
+        label: "Flip B + C"; pressed => { root.toggle(1); }
+    }
+    right := RelaySwitch {
+        x: 386px; y: 18px; width: 162px;
+        energized <- root.right-live; locked <- root.solved-board;
+        label: "Flip all"; pressed => { root.toggle(2); }
+    }
+    Text {
+        x: 24px; y: 185px; width: 524px; height: 22px;
+        text <- root.solved-board ? "Circuit discharged" : "Discharge all three relays.";
+        font-size: 14px; color <- root.solved-board ? #83efc8 : #9eb9ce;
+    }
+}
+
+export component RelayCircuit inherits Window {
+    title: "XRack · Relay Circuit";
+    width: 620px; height: 429px; background: #0d1723;
+
+    out property <string> room-id <- campaign.level.id;
+    out property <int> ticket <- campaign.ticket;
+    out property <int> completed-count <- campaign.completed-count;
+    out property <bool> cleared <- campaign.cleared;
+    out property <bool> finished <- campaign.finished;
+    campaign := GameCampaign {
+        levels: [GameLevel { id: "entry", title: "Entry relays" },
+            GameLevel { id: "junction", title: "West junction" }, GameLevel { id: "core", title: "Core switchboard" }];
+    }
+
+    Text { x: 24px; y: 14px; width: 360px; height: 41px; text: "Relay Circuit"; font-size: 29px; color: #f0f7ff; }
+    Text {
+        x: 430px; y: 19px; width: 166px; height: 30px; horizontal-alignment: right;
+        text <- Strings.format("{} / 3 cleared", root.completed-count); color: #96dbc9;
+    }
+    room-title := Text {
+        x: 24px; y: 67px; width: 572px; height: 25px;
+        text <- root.room-id == "" ? "Start a run to open the first room" : campaign.level.title;
+        color: #afc6db;
+    }
+
+    room := Loader {
+        x: 24px; y: 105px; width: 572px; height: 222px; source <- root.room-id;
+        entry := RelayBoard {
+            ticket <- root.ticket; left-seed: true; center-seed: true;
+            solved(ticket) => { campaign.complete(ticket); }
+        }
+        junction := RelayBoard {
+            ticket <- root.ticket; left-seed: true; right-seed: true;
+            solved(ticket) => { campaign.complete(ticket); }
+        }
+        core := RelayBoard {
+            ticket <- root.ticket; right-seed: true;
+            solved(ticket) => { campaign.complete(ticket); }
+        }
+    }
+
+    start-button := Button {
+        x: 24px; y: 346px; width: 133px; height: 39px;
+        text: "New run"; clicked => { campaign.start(); }
+    }
+    retry-button := Button {
+        x: 168px; y: 346px; width: 133px; height: 39px;
+        text: "Retry room"; enabled <- root.room-id != ""; clicked => { campaign.retry(); }
+    }
+    next-button := Button {
+        x: 312px; y: 346px; width: 133px; height: 39px;
+        text: "Next room"; enabled <- campaign.can-advance; clicked => { campaign.advance(); }
+    }
+    status := Text {
+        x: 24px; y: 391px; width: 572px; height: 25px;
+        text <- root.finished ? "Circuit restored" : root.cleared ? "Room cleared" : root.room-id == "" ? "" : "Switches toggle groups of relays.";
+        color <- root.cleared ? #83efc8 : #9eb9ce; font-size: 14px;
+    }
+}

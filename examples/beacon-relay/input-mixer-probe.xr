@@ -1,0 +1,23 @@
+import { GameInputFrame, GameInputMixer, GameInputSource } from "../../crates/xrack/ui/replay.xr";
+
+export component InputMixerProbe inherits Window {
+    out property <vector3d> movement <- root.frame.movement;
+    out property <vector3d> look <- root.frame.look;
+    out property <int> held <- root.frame.held;
+    out property <int> pressed <- root.frame.pressed;
+    out property <int> released <- root.frame.released;
+    out property <string> movement-source <- mixer.movement-source;
+    out property <string> look-source <- mixer.look-source;
+    private property <GameInputFrame> frame;
+
+    mixer := GameInputMixer {}
+
+    callback feed(id: string, movement: vector3d, look: vector3d, dead-zone: float,
+        held: int, pressed: int, released: int) -> bool => {
+        mixer.submit(GameInputSource { id: id, dead-zone: dead-zone, input: GameInputFrame {
+            movement: movement, look: look, held: held, pressed: pressed, released: released,
+        } })
+    }
+    callback disconnect(id: string) -> bool => { mixer.disconnect(id) }
+    callback consume() => { root.frame = mixer.consume(); }
+}

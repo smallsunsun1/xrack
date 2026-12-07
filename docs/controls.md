@@ -788,6 +788,89 @@ avatar := AnimatedSprite2D {
 
 Ledge Hop 使用同一张图集展示待机、奔跑、起跳、下落和到达信标，左右转向时镜像帧图。 [示例](../examples/beacon-relay/ledge-hop.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
 
+#### 2D 精灵帧标记
+
+从 `xrack/ui/game2d.xr` 导入 `SpriteMarker2D`，在 `AnimatedSprite2D.markers` 声明 `clip`、`name` 和 `frame`。`frame` 是片段 `frames` 列表里的零基序号。例如片段 `[0, 3, 5, 4]` 的 `frame: 2` 会在时间轴进入第三帧时触发，对应图集第 `5` 号帧。片段帧数本身也可以作为片尾标记。
+
+```xr
+markers: [SpriteMarker2D { clip: "strike", name: "contact", frame: 2 }];
+marker-reached(marker) => {
+    if marker.name == "contact" { root.resolve-strike(); }
+}
+```
+
+标记按播放方向交付，同一时刻的多个标记按声明顺序交付。循环时，每圈会重新触发标记，零帧和片尾标记共享接缝。`seek()` 只改播放位置，后续推进经过标记时才会触发。已经提交本步的动画位置后，先触发帧标记，再触发 `finished` 或 `looped`。如果标记回调暂停、停止、重新播放、跳转或换片段，当前批剩余事件会取消。每次推进最多交付 128 个标记，超过时可读取 `markers-truncated`。
+
+运行 `bazel run //examples/beacon-relay:play_relay_strike`，或在 VS Code 打开示例。按 **Strike** 后角色先蓄力。接触帧到达时，才按继电器当时的位置结算命中或落空。 [Relay Strike 示例](../examples/beacon-relay/relay-strike.xr)
+
+#### 2D 刚体
+
+从 `xrack/ui/game2d.xr` 导入 `PhysicsWorld2D`、`RigidBody2D` 和 `BodyPose2D`。`PhysicsWorld2D` 持有一个固定步进的 XY 物理世界，使用 Rapier 求解刚体接触。坐标与场景一致，X 向右，Y 向下。初始化时用 `gravity` 设置重力，默认向下 981 像素每秒平方。用 `steps-per-second` 设置启动频率，默认 60，范围 1 到 240。运行时通过 `set-gravity(value)` 调整重力。
+
+| 接口 | 用法 |
+| --- | --- |
+| `add-box(center, size, mass, friction, restitution) -> int` | 创建矩形，`size` 是完整宽高。 |
+| `add-circle(center, radius, mass, friction, restitution) -> int` | 创建圆，`radius` 是像素长度。 |
+| `pose(body) -> BodyPose2D`、`velocity(body) -> vector2d` | 读取中心、角度和像素每秒速度。角度以度计，正值顺时针。 |
+| `impulse(body, amount)`、`impulse-at(body, amount, at)` | 施加中心冲量或指定点的冲量。冲量以质量乘以像素每秒计。指定偏离中心的点会产生转动。 |
+| `set-ccd(body, enabled)` | 为快速运动的动态刚体开启连续碰撞检测。 |
+| `step()`、`remove(body)`、`clear()` | 推进一个固定物理步，移除单个刚体，或清空世界。 |
+
+质量为 0 时是固定地形，正数时是动态刚体。摩擦系数为非负数，恢复系数在 0 到 1 之间。创建失败返回 0，正整数句柄归当前世界所有。删除或清空后，应用应丢弃对应句柄。让 `GameClock` 采用相同的启动频率，在每次 `step` 回调中调用一次世界的 `step()`。游戏暂停时停止调用即可。
+
+`RigidBody2D` 把 `pose` 绑定到 `world.pose(body)`，使用 `body-width` 和 `body-height` 确定视觉中心。把精灵或自定义控件作为子项，它们会随刚体移动和旋转。碰撞形状由物理世界中创建刚体时的尺寸决定。
+
+#### 2D 碰撞事件与触发区
+
+`PhysicsWorld2D.stepped()` 在每次成功完成固定物理步时触发。处理器可以读取这一物理步的进入和退出事件，也可以查询当前接触或重叠。编译器会拒绝在 `.xr` 处理器中递归步进同一世界。从宿主回调尝试再次步进时，`step()` 返回 `false`。
+
+| 接口 | 用法 |
+| --- | --- |
+| `add-box-sensor(center, size, angle) -> int` | 创建矩形触发区，宽高使用像素，正角度顺时针。 |
+| `add-circle-sensor(center, radius) -> int` | 创建圆形触发区，半径使用像素。两种触发区都只检测重叠，物体可以穿过。 |
+| `watch-contacts(body, enabled) -> bool` | 开启或关闭指定刚体的接触跟踪。 |
+| `contact-changes(body) -> PhysicsTransitions2D`、`touching(body) -> [int]` | 读取已跟踪刚体这一物理步的接触变化，或查询它当前接触的刚体。 |
+| `sensor-changes(sensor) -> PhysicsTransitions2D`、`sensor-overlaps(sensor, body) -> bool` | 读取触发区这一物理步的重叠变化，或查询指定物体当前是否在触发区内。 |
+| `set-collision-filter(body, layer, ignore-layers) -> bool` | 设置刚体或触发区的 0 到 31 号碰撞层和忽略位掩码。任一方忽略另一方的层时，这对形状会被过滤。 |
+
+`PhysicsTransitions2D.entered` 和 `exited` 都是对方的句柄列表。持续接触或重叠不会每步重复报告进入。删除一个重叠中的刚体会立即更新重叠查询，并在下一步为仍存在的触发区报告退出。调用 `clear()` 会清空世界和事件状态。
+
+运行 `bazel run //examples/beacon-relay:play_parcel_yard`，或在 VS Code 打开示例进入预览。点击 **Roll** 推动橙色圆轮。场景用刚体的接触事件统计撞击，用货位触发区的进入事件确认箱子送达。货位通过碰撞层只检测蓝色箱子。 [示例](../examples/beacon-relay/parcel-yard.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 物理射线与扫掠
+
+`PhysicsWorld2D` 可以查询沿某个方向会碰到什么。射线适合做视线检测、激光和落地探测，圆形扫掠适合检测具有半径的物体沿直线移动时的首次接触。
+
+| 接口 | 用法 |
+| --- | --- |
+| `ray-cast(origin, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 返回距离起点最近的命中。 |
+| `ray-cast-all(origin, direction, distance, group-mask, ignore-body, include-sensors) -> [PhysicsHit2D]` | 返回每个刚体的首次命中，按距离从近到远排列。每次调用返回独立列表。 |
+| `sweep-circle(center, radius, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 沿给定方向移动圆形，返回首次接触。命中距离是圆心的移动距离，位置是被命中形状上的接触点。 |
+| `add-oriented-box(center, size, angle, mass, friction, restitution) -> int` | 创建有初始旋转的实心矩形。`size` 是旋转前的完整宽高，正角度顺时针。 |
+
+坐标、半径和距离使用像素长度。方向必须非零，查询会自动归一化。`group-mask` 的每一位对应一个碰撞层，`4294967295` 包含全部 32 层。`ignore-body: 0` 表示没有要忽略的刚体，`include-sensors` 决定是否返回触发区。`PhysicsHit2D` 提供 `body`、`distance`、`position`、`normal` 和 `sensor`。`body` 为 `0` 表示未命中，法线分量除以 `1px` 得到单位方向的数值。
+
+运行 `bazel run //examples/beacon-relay:play_mirror_relay`，或在 VS Code 打开示例进入预览。打开光源，翻转镜面以照亮接收器，再关上挡板以阻断光束。 [Mirror Relay 示例](../examples/beacon-relay/mirror-relay.xr)
+
+#### 2D 物理关节
+
+`PhysicsWorld2D` 可以在同一个世界的两个刚体之间创建关节。锚点使用场景中的像素坐标。关节的基准姿态取创建时两个刚体的相对姿态。固定体可以作为机关的底座，关节连接的两个刚体之间关闭接触反应。
+
+| 接口 | 用法 |
+| --- | --- |
+| `add-fixed-joint(first, second, anchor)` | 锁住两个刚体的相对位置和角度，可把把手或指示灯固定在活动部件上。 |
+| `add-hinge(first, second, anchor, minimum, maximum)` | 围绕锚点旋转。限位以度计，可设在 −180° 到 180° 之间，正角度顺时针。 |
+| `add-slider(first, second, anchor, axis, minimum, maximum)` | 沿给定非零方向滑动，同时固定相对角度。限位是沿轴的有符号像素位移。 |
+| `add-distance-joint(first, second, first-anchor, second-anchor, minimum, maximum)` | 限制两个锚点之间的像素距离。上下限相同可做定长连接，下限为零可做带松弛的拉绳。 |
+| `hinge-angle(joint)`、`joint-length(joint)` | 读取铰链的相对角度，或读取滑轨位移和锚点间距。 |
+| `drive-hinge(joint, speed, maximum-torque)`、`drive-slider(joint, speed, maximum-force)` | 驱动铰链或滑轨，速度分别用度每秒和像素每秒表示。最大扭矩或推力为零时关闭马达。 |
+| `set-hinge-limits(joint, minimum, maximum)`、`set-length-limits(joint, minimum, maximum)` | 在运行时调整角度或长度限位。 |
+| `remove-joint(joint)` | 解除约束。移除任一刚体也会解除与它相连的关节。 |
+
+创建结果是 `PhysicsJoint2D` 枚举。失败时返回 `Invalid`，其余变体携带世界内的关节句柄。用 `match` 可区分关节种类。驱动和限位接口会按种类检查调用，返回 `bool` 表示是否成功。
+
+运行 `bazel run //examples/beacon-relay:play_signal_works`，或在 VS Code 打开示例。先抬起带指示灯的信号臂，再释放滑轨上的锁舌。信号臂到达角度后，锁舌才能滑进接收区并开放线路。 [Signal Works 示例](../examples/beacon-relay/signal-works.xr) · [模块源码](../crates/xrack/ui/game2d.xr)
+
 #### 2D 游戏粒子
 
 从 `xrack/ui/game2d.xr` 导入 `ParticleEmitter2D` 和 `ParticleStyle2D`。给发射器分配效果区域，调用 `burst(at, style)` 在它的局部坐标中生成 `amount` 个粒子。连续发射使用 `emitting`、`origin`、每秒粒子数 `rate` 和 `continuous-style`。连续模式的粒子数由 `rate` 决定。发射时记录每个粒子的颜色、速度、加速度和寿命，已有粒子继续用原来的参数。
@@ -828,11 +911,43 @@ terrain := TileMap2D {
 
 地图以最近邻采样，将可见格子从同一张图集批量绘制。`Tiles2D.cell(tiles, columns, column, row)` 以零为起点查询地图数据，缺失或负值返回 `-1`。`Tiles2D.move-box(tiles, columns, tile-width, tile-height, center, half-size, motion, blocking)` 接受局部坐标中的中心点、正半尺寸、位移和阻挡帧号列表，依次沿 X、Y 检查扫过的格子，返回接触面处的新中心。让角色从空闲位置出发，同一份地图就能用于绘制和固定步进中的碰撞。 [Beacon Relay 关卡](../examples/beacon-relay/relay.xr)
 
+`Tiles2D.move-box` 和 `Tiles2D.contact-cell` 都可在 `blocking` 后传入 `one-way: [int]` 与 `ignored-platform-row: int`。单向图块只有顶面承托角色，下降扫到顶面或站在顶面时生效。`ignored-platform-row` 可临时忽略指定行的单向图块，从 0 开始，默认 `-1` 保留所有行。列在 `blocking` 中的图块始终是实体。一个碰撞盒同时贴住实体和单向顶面时，接触查询优先返回实体。
+
 `Tiles2D.cell-index(tiles, columns, tile-width, tile-height, position)` 把地图局部像素位置转换为从零开始的行优先索引，空格或越界返回 `-1`。在相机内拾取时，先用 `Camera2D.map-to-world` 获取世界坐标，再减去地图原点。
 
 `Tiles2D.find-path(tiles, columns, start, goal, blocking, diagonal?)` 用 A* 返回从起点到终点的 `[int]` 路点，起点和终点都包含在结果里。`blocking` 列出不可通行的图块编号，负值格子和末行缺格也不可通行。没有路线时返回空列表。默认走四邻格。开启对角线后，对角两侧的相邻格都要可通行。直行和斜行的代价分别为 1000 和 1414。
 
 Beacon Relay 的 **Send drone** 派巡检车前往当前信标。按住 Shift 点击地图可以指定其他目的地，包括放大后的相机视口。巡检车由 `GameClock` 沿路点移动，同一份位置状态同时更新 2D 图标和 3D 模型。 [巡检车寻路示例](../examples/beacon-relay/relay.xr)
+
+#### 2D 网格导航代理
+
+从 `xrack/ui/game2d.xr` 导入 `TileNavigationAgent2D` 和 `TileRouteState2D`。把代理放在与 `TileMap2D` 相同的局部坐标中，绑定同一份 `tiles`、`map-columns` 和格子尺寸。用 `place(cell)` 放置代理，设置 `destination` 并在 `GameClock.step` 中调用 `agent.step(delta)`。速度用像素每秒表示，碰撞盒的宽高应能放进单个格子。可以直接添加子项绘制代理。
+
+修改地图或目的地后会更新 `route`。代理移动途中遇到路线变化时，会先到一个仍可通行的格子中心，再沿新路线走。如果已进入原来的下一格，就从该格继续规划。否则会尝试退到上一格。打开 `diagonal` 可走对角线，两侧相邻格须可通行。每步使用扫掠碰撞盒推进。在通路恢复之前，代理会进入 `Waiting`，到达目的地时触发 `reached(cell)`。
+
+用 `occupies-cell(cell)` 查询碰撞盒是否与目标格重叠，以安排门、推箱或临时障碍的启用时机。运行 `bazel run //examples/beacon-relay:play_gate_dispatch`，派出快递车并关闸。车在闸门外时会改走旁路，车身与闸门格重叠时，关闸会等待它通过。 [Gate Dispatch 示例](../examples/beacon-relay/gate-dispatch.xr) · [组件源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 窄道通行协调
+
+从 `xrack/ui/game2d.xr` 导入 `TileTrafficGate2D`。用 `mask` 标记共享通道，正值表示通道格，索引与地图一致。相互冲突的路段使用同一个通道实例，独立通道可各用一个实例。给每个代理一个稳定的字符串标识。
+
+```xr
+allow-transition(source, target) => {
+    !passage.covers(target) || passage.request("blue")
+}
+```
+
+`TileNavigationAgent2D.allow-transition(source, target)` 在开始一段移动前查询许可，默认许可。申请被拒时，`waiting-for-transit` 为真，代理在当前格等待。已经开始的路段继续完成。通道按申请顺序授予通行权，同一个标识可在等待时反复查询。读 `holder` 和 `waiting-count` 可显示通行方和等候数量。
+
+代理整个移出通道后调用 `release(actor)`，通行权会立即交给队首。取消排队可调用 `withdraw(actor)`。让角色在通道外等候，并给对向来车留出出口。运行 `bazel run //examples/beacon-relay:play_crossing_shift`，可用两辆快递车验证窄道交接。 [Crossing Shift 示例](../examples/beacon-relay/crossing-shift.xr) · [组件源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 图块地图局部避让
+
+从 `xrack/ui/game2d.xr` 导入 `TileCrowdSteering2D`、`TileCrowdActor2D` 和 `TileCrowdMove2D`。把同一份 `tiles`、`map-columns`、`tile-width`、`tile-height` 和 `blocking` 绑定给地图与避让组件。在固定步里提交各角色的地图局部位置、像素每秒的期望速度和碰撞半径。调用 `plan(actors, seconds)` 后，用返回速度乘以步长，同步推进全部角色。
+
+角色间距沿用 3D 的相对运动检查，输入顺序决定本步的协商顺序。图块碰撞则沿实际移动线段检测，按角色半径扩大实体图块的边界，避免斜向穿过墙角。`margin` 用像素表示角色之间的额外距离，`lookahead` 用秒表示提前选方向的时间。返回值的 `diverted` 表示本步调整了期望速度。地图边缘需要实体图块阻挡时，应在 `tiles` 中声明它们。
+
+运行 `bazel run //examples/beacon-relay:play_aisle_crossing`，或在 VS Code 打开示例。发车后两辆小车会在图块仓库里通过交叉路口，也可切换为迎面通行。 [Aisle Crossing 示例](../examples/beacon-relay/aisle-crossing.xr)
 
 #### 2D 图块角色
 
@@ -842,9 +957,34 @@ Beacon Relay 的 **Send drone** 派巡检车前往当前信标。按住 Shift �
 
 在 `GameClock.step` 里调用 `actor.step(delta, horizontal, jump)`。`horizontal` 是 `-1` 到 `1` 的移动强度，收到跳跃按下事件时为当前步的 `jump` 传入 `true`。`speed`、`jump-speed` 和 `max-fall-speed` 的数值单位为像素每秒，`gravity` 为像素每秒平方。
 
+`jump-buffer-seconds` 会在空中保留一次跳跃输入，窗口内接地后，下一步才会消耗请求并起跳。`coyote-seconds` 允许角色刚离开图块或移动平台时仍能起跳。两个属性均默认 `0`，按传给 `step` 的模拟秒数计时。`jump-pending` 表示还有请求等待接地，`jump-count` 记录实际起跳次数。`jumped()` 在该步移动提交后触发。主动穿过平台或传送会清除等待请求与离地宽限，传送也会将起跳计数归零。
+
 `on-floor` 和 `floor-cell` 可随位置更新，`hit-wall` 和 `hit-ceiling` 记录最近一次步进。角色从空中落到地板时触发一次 `landed(cell)`。`teleport(destination)` 重置速度和碰撞标记，目的地应位于空闲空间。
 
-在 VS Code 中预览 Ledge Hop，或运行 `bazel run //examples/beacon-relay:play_ledge_hop`。用 **← / →** 移动、**↑** 跳过路障，再用 `Area2D` 感应终点。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [标准模块源码](../crates/xrack/ui/game2d.xr)
+给 `TileCharacter2D` 配置 `one-way: [2]` 即可把第 2 帧图块当作单向平台。`on-one-way` 表示角色由单向顶面承托。此时调用 `drop-through()` 会返回 `true` 并开始下落，`drop-speed` 是起始下落速度，默认每秒 `88px`。`dropping` 表示正在忽略刚离开的平台行。角色仍可落到更低的单向平台或实体地板，落地后按原规则触发 `landed(cell)`。
+
+在 VS Code 中预览 Ledge Hop，或运行 `bazel run //examples/beacon-relay:play_ledge_hop`。用 **← / →** 移动、**↑** 从下方跳上蓝色平台、**↓** 或 **Drop** 按钮主动穿下。越过实体路障后，`Area2D` 感应终点。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [标准模块源码](../crates/xrack/ui/game2d.xr)
+
+#### 2D 移动平台
+
+`MovingPlatform2D` 用地图局部坐标中的左上角 `position`、`platform-width` 和 `platform-height` 绘制平台，并通过 `surface: PlatformTop2D` 发布它的单向顶面。每个平台应设置唯一的 `platform-id`。把一个或多个平台的 `surface` 放进 `TileCharacter2D.moving-platforms`，角色就能落在这些顶面上。
+
+```xr
+lift := MovingPlatform2D {
+    platform-id: "lift"; position: Point2D.new(250px, 192px); platform-width: 82px;
+}
+worker := TileCharacter2D {
+    moving-platforms <- [lift.surface];
+}
+```
+
+在同一个 `GameClock.step` 中先调用 `lift.move-to(next-position)`，再调用 `worker.step(delta, horizontal, jump)`。角色用平台上一位置和当前位置检查扫掠。站在平台上时，先用平台的位移做图块扫掠，再应用角色自己的运动，因此实体墙和顶板也会限制携带位移。重新摆放平台用 `lift.teleport(destination)`。
+
+`supporting-platform` 返回当前支撑平台的 ID。由移动顶面承托时 `on-floor` 为真，`floor-cell` 为 `-1`，落到移动平台时同样会触发 `landed(-1)`。跳起或调用 `drop-through()` 会脱离平台；主动下落只忽略当前支撑的平台，仍可落到另一平台或图块地板。
+
+在 **Cargo Lift** 中，走到货梯旁，按 **↑** 跳上，再按 **E** 或 **Raise lift** 升到上层信标。原生入口是 `bazel run //examples/beacon-relay:play_cargo_lift`。 [Cargo Lift 示例](../examples/beacon-relay/cargo-lift.xr) · [移动平台源码](../crates/xrack/ui/game2d.xr)
+
+运行 `bazel run //examples/beacon-relay:play_dock_hop`，或在 VS Code 打开示例。用 **Drop test** 从空中接近移动渡板，在接地前按 **Jump**。也可以先登上渡板、关闭缓冲，再跑出边缘后跳到对岸。 [Dock Hop 示例](../examples/beacon-relay/dock-hop.xr)
 
 #### 2D 感应区
 
@@ -871,6 +1011,14 @@ pickup := Area2D {
 同时设置 `limit-min` 和 `limit-max` 可在世界坐标里限制相机。相机按缩放和旋转后的可见范围约束中心。视口某一轴大于限制区间时，该轴居中。只读 `screen-center` 返回实际采用的世界中心点。
 
 `camera.map-to-world(point, fallback?)` 把视口局部坐标还原成世界坐标。`camera.map-from-world(point, fallback?)` 做反向投影，结果可以在视口之外。两者读取已提交的布局，相机隐藏或尚未布局时返回 `fallback`，其默认值是原点。视口的裁剪也会应用到鼠标和触摸命中。Beacon Relay 的 **Follow rover** 将相机绑定到小车，**Show full map** 切回全图。 [相机跟随示例](../examples/beacon-relay/relay.xr)
+
+#### 2D 跟随缓动与镜头震动
+
+从 `xrack/ui/game2d.xr` 导入 `FollowCamera2D`，将 `target` 绑定到角色的世界位置，再把 `rig.center` 绑定到 `Camera2D.center`。在每次 `GameClock.step` 更新角色后，调用 `rig.advance(delta)`。视口仍负责应用边界、缩放与旋转，`screen-center` 可读出约束后的实际中心。
+
+`dead-zone` 指定镜头两轴不响应的半宽和半高。跟随点越出该区域时，镜头逐步追向最近的边界。`half-life` 默认 `0.12` 秒，经过一个半衰期时会消除一半剩余位移。`velocity` 是世界坐标中的每秒位移，用 `look-ahead` 指定提前观察的秒数，用 `look-ahead-limit` 限制两轴前移距离。`look-ahead` 默认为 0。
+
+调用 `shake(magnitude, seconds)` 可以在游戏事件发生时触发一次逐渐衰减的镜头震动，幅度使用世界坐标中的逻辑像素。`shake-seed` 控制可重放的采样，`shake-offset` 与 `follow-center` 可分别读取。`snap()` 立即对准目标并清除震动、重置采样序列，适合重开关卡或回放。Ledge Hop 在落地和抵达信标时触发震动，同时用角色横向速度推动镜头前移。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [标准模块源码](../crates/xrack/ui/game2d.xr)
 
 Android 导航示例的 **Open images** 通过设备截图核对 PNG 图集的裁剪和尺寸适配，以及 GIF 首末帧和完成回调。设备回归目标为 `//examples/android:images_ui_test`。[Android 示例](../examples/android/README.md#图像和-gif-回归)
 
@@ -1944,13 +2092,73 @@ Node3D {
 
 [播放、拖动进度、倒放和片段混合示例](../examples/puzzle3d/animation_player.xr)
 
+#### 动画时间轴标记
+
+给 `AnimationPlayer3D.markers` 传入 `[AnimationMarker3D]`。每项声明 `clip`、`name` 和 `time`，时间以该片段内的秒数表示。`clip` 使用与播放调用相同的名称或索引字符串。`marker-reached(marker)` 可在对应帧打开机关、发出音效或修改游戏状态。
+
+```xr
+import { AnimationMarker3D, AnimationPlayer3D } from "xrack/ui/animation3d.xr";
+
+player := AnimationPlayer3D {
+    source: @mesh-url("models/animated-panel.glb");
+    markers: [AnimationMarker3D { clip: "Slide", name: "release", time: 0.25 }];
+    marker-reached(marker) => {
+        if marker.name == "release" { root.gate-open = true; }
+    }
+}
+```
+
+回调按播放方向交付，落在同一时刻的标记按声明顺序交付。循环跨过整圈会重新触发标记，循环接缝处的零秒和片尾标记在同一时刻交付。`play()`、`seek()` 和 `stop()` 直接定位播放位置，标记只在后续推进经过时触发。淡入淡出期间由出场片段产生事件，目标成为主片段后才开始产生自己的事件。
+
+自动时钟和手动 `advance()` 使用相同规则。播放器先提交本步的播放状态，再交付标记，最后交付该步的 `finished`。处理标记时暂停、停止、重新播放、跳转或切换片段会取消这一批的后续事件。每次 `advance()` 最多交付 128 个标记，超限时 `markers-truncated` 为 `true`，播放仍到达本步的目标位置。
+
+运行 `bazel run //examples/puzzle3d:play_animation_cues`，或在 VS Code 打开示例。滑台经过第一个标记时抬起挡板，经过第二个标记时点亮接收灯。切换 **Reverse** 可以倒序触发收回货物与关闭挡板。 [Cargo Signal 示例](../examples/puzzle3d/animation_cues.xr)
+
 ### 3D 路点寻路
 
 `Navigation3D.find-path(points, links, start, goal)` 通过显式连线查找总开销最低的路径。`points` 的每项包含 `position: point3d`，`links` 的每项包含 `from-node: int` 和 `to-node: int`。索引从 0 开始。路径的每一段开销为世界坐标中的距离加上非负 `penalty: float`，默认罚值是 0。`two-way: false` 将连线限制为单向，`enabled: false` 暂停通行，两者默认均为 `true`。返回值包含起终点，目标不可达时返回空列表。
 
+`Navigation3D.nearest-reachable(points, links, start, target, max-distance)` 把世界坐标的 `target` 投影到最近的可达路点。候选路点必须在 `max-distance` 内，并可沿当前启用的连线从 `start` 到达。等距时取索引最小的路点。没有符合条件的路点时返回 `-1`。
+
 从 `xrack/ui/game3d.xr` 导入 `NavigationAgent3D`、`NavigationPoint3D` 和 `NavigationLink3D`。给代理绑定路点和连线，用 `place(index)` 放到一个有效路点，再设置 `destination`。用 `GameClock.step` 调用 `agent.step(delta)`，并把 `agent.position` 绑定到 `Node3D.position`。`speed` 使用世界单位每秒，每步最多行进到下一路点。
 
 运行时改动连线会重新计算 `route`。如果代理已开始走一条被替换的边，它会先沿原段回到上一个路点，再进入新路线。可读 `reachable`、`returning`、`next-node`、`arrived`，到站触发 `reached(node)`。`Switchyard` 用 `Model.set` 关闭连线，演示关闸后回到分岔点、走上层，以及双路关闭后等待。适用于关卡显式标出可通行连线的无人机或巡逻路线。原生窗口入口为 `bazel run //examples/switchyard:play`。 [Switchyard 示例](../examples/switchyard/switchyard.xr) · [组件源码](../crates/xrack/ui/game3d.xr)
+
+#### 从 3D 碰撞场景生成导航网格
+
+从 `xrack/ui/game3d.xr` 导入 `NavigationGrid3D`。绑定 `world`，用 `origin` 指定 XZ 网格的起始角和向下探测的起始高度。`columns`、`rows` 各支持 1 到 64，`cell-size` 和 `probe-depth` 使用世界单位。调用 `bake()` 生成能直接绑定到 `NavigationAgent3D` 的 `points` 和 `links`。`node-at(x, z)` 返回上次成功烘焙时该格的路点索引，空格或范围外返回 `-1`。
+
+`ground-mask` 指定用于找地面的碰撞层，`obstacle-mask` 指定参与净空和扫掠检测的碰撞层。每列采样从上方命中的一层地面，按 `max-slope` 筛掉陡面，并用 `radius`、`segment-height` 和 `clearance` 检查胶囊净空。相邻格之间还检查中点地面和 `max-rise`，再沿代理实际行走的直线扫掠胶囊。窄地形应使用足够密的采样。感应区不参与这些查询。
+
+门或障碍物改变后可再次调用 `bake()`。成功时整体替换网格，参数无效时保留上次结果。格子被加入或移除后，重新用 `node-at` 定位代理和目的地。分层路线或跨越多格的机关仍可以用显式路点连接表达。
+
+运行 `bazel run //examples/relay-outpost:play_grid_courier`，或在 VS Code 打开示例。关上位于两个采样点之间的薄门后，胶囊扫掠会移除穿门的连线。快递车沿重新生成的路线绕过墙，再到达投递点。 [Grid Courier 示例](../examples/relay-outpost/grid-courier.xr)
+
+#### 3D 地面角色局部避让
+
+从 `xrack/ui/game3d.xr` 导入 `CrowdSteering3D`、`CrowdActor3D` 和 `CrowdMove3D`。在同一固定步里为每个角色提交世界位置、期望速度、半径和胶囊轴线高度。调用 `plan(actors, seconds)`，再用返回的 `velocity` 同步推进全部角色。计算只修改 XZ 平面的移动，Y 轴运动仍由角色控制器处理。胶囊高度范围分离的角色可以在不同楼层独立通过。
+
+输入顺序决定本步的协商顺序。每个候选方向都检查整步的最小间距，并用胶囊扫掠 `world` 中由 `obstacle-mask` 选出的障碍。`lookahead` 用于提前选择方向，`margin` 增加同层角色的间距。`diverted` 表示返回速度与期望速度不同，所有候选均受阻时返回零速度。障碍层应包含墙等静态阻挡，并排除已通过 `actors` 参与计算的角色。每次最多输入 64 个具有唯一 ID 的角色。
+
+可以从 `NavigationAgent3D.ground-steer` 取得期望速度，再把避让结果用于实际移动，并在步进后向导航代理反馈实际位置。运行 `bazel run //examples/relay-outpost:play_cross_dock`，或在 VS Code 打开示例。两辆小车会先用交叉路线通过路口，也可以切换到迎面通行再发车。 [Cross Dock 示例](../examples/relay-outpost/cross-dock.xr)
+
+#### 3D 视野与目标追踪
+
+从 `xrack/ui/game3d.xr` 导入 `SightSensor3D` 和 `SightState3D`。给每个观察者和目标之间的检测器绑定 `origin`、`forward`、`target` 和 `world`。位置使用世界坐标。`field-of-view` 是完整视锥角，大于 0°，最大 360°，默认 90°。`max-distance` 使用世界单位，默认 8。
+
+`in-cone` 表示目标落在视锥和距离范围内。`sees-target` 还会检查从观察点到目标的遮挡。`occluder` 给出第一个遮挡物的物理命中。用 `group-mask` 选择参与遮挡的碰撞层，用 `ignore-body` 排除观察者自己的碰撞体。如果目标有刚体，传入 `target-body`，射线先命中该刚体时即视为看见目标。查询使用实体碰撞体，触发区仍可让视线穿过。
+
+先更新位置和物理世界，再从固定步进回调调用 `sight.step(delta)`。连续可见达到 `acquire-delay` 后触发一次 `acquired(position)`。短时间遮挡时进入 `Remembering`，持续不可见达到 `forget-delay` 后触发一次 `lost(last-position)`。两项延时都以秒计，默认分别为 0.25 和 0.5。读 `last-seen` 和 `has-last-seen` 可在遮挡后把导航目标设为最后看见的位置。手动 `reset()`、停用后的首次步进或更换 `target-body` 都会清空观察记录。
+
+运行 `bazel run //examples/relay-outpost:play_shadow_relay`，或打开示例预览。走开阔道会被检测器捕获，沿隔板后方的路点走可以送达。 [Shadow Relay 示例](../examples/relay-outpost/shadow-relay.xr) · [组件源码](../crates/xrack/ui/game3d.xr)
+
+#### 3D 巡逻与搜索
+
+从 `xrack/ui/game3d.xr` 导入 `PatrolAgent3D` 和 `PatrolState3D`。绑定导航图的 `points`、`links` 和巡逻站点索引列表 `stations`。用 `start(node)` 放置角色并启动，在固定步进中调用 `step(delta)`。将 `position` 绑定到 3D 节点，用 `forward` 读取上一次实际移动的方向。到站停留 `dwell-time` 秒后继续往下一站走。
+
+把 `sight-state`、`has-last-seen` 和 `last-seen` 绑定到 `SightSensor3D` 的输出，先采样视野再推进巡逻。看到目标时进入 `Pursuing`，把最新可见位置投影到 `projection-radius` 内的可达路点。失去视线后进入 `Investigating`，继续前往最后收到位置的路点。到达后进入 `Searching`。投影失败时会在当前位置搜索。搜索 `search-time` 秒后恢复原来尚未走完的巡逻。用 `state-changed(state)` 驱动动画或关卡规则，用 `stop()` 停止移动。
+
+运行 `bazel run //examples/relay-outpost:play_relay_decoy`，或打开示例预览。部署会短暂发光的诱饵，等守卫走到最后见到信号的位置并开始搜索，就能拾取原巡逻线路上的补给。 [Relay Decoy 示例](../examples/relay-outpost/relay-decoy.xr) · [组件源码](../crates/xrack/ui/game3d.xr)
 
 #### 物理角色沿路线行走
 
@@ -2929,6 +3137,16 @@ SceneView3D {
 `radius` 默认是 `0.18`，`margin` 默认是 `0.04`，单位与物理世界一致。用 `group-mask` 选择参与避障的碰撞组，用 `ignore-body` 排除角色刚体。感应区不会缩短臂长。`enabled: false` 或非正半径会使用期望位置。`blocked`、`arm-length` 和 `collision: physicshit3d` 可用于 HUD 和调试。障碍离开路径后，下一次读取就会得到完整臂长。
 
 在 Relay Outpost 中，用 **WASD / 方向键** 移动、**Q / E** 绕视、**空格** 跳跃。沿地面灯带向右走到信标即可完成关卡。原生窗口入口为 `bazel run //examples/relay-outpost:play`。 [关卡示例](../examples/relay-outpost/outpost.xr) · [模块源码](../crates/xrack/ui/game3d.xr)
+
+#### 3D 弹道运动 Projectile3D
+
+从 `xrack/ui/game3d.xr` 导入 `Projectile3D` 和 `ProjectileState3D`。绑定当前物理世界 `world`，用 `launch(origin, initial-velocity) -> bool` 开始飞行，并在 `GameClock.step` 回调里调用 `projectile.step(delta)`。把 `position` 绑定到 `Model3D`，用 `state` 控制模型和 UI 的显示。
+
+`radius` 默认 `0.1` 世界单位，`lifetime` 默认 `4` 秒，两项在发射时记录。`gravity` 默认沿 Y 轴向下 `9.81` 世界单位每秒平方，计算每一步时读取，也可设为零做直线运动。用 `group-mask` 筛选碰撞层，`ignore-body` 排除发射者。`include-sensors` 默认 `false`，设为 `true` 后，接收区也可以截停飞行体。
+
+每个固定步计算重力下的位移，并沿该段扫掠球体。高速直线运动可命中薄碰撞体，有重力时建议用 60 Hz 或更高频率逼近弧线。命中时 `position` 是球心，`hit.position` 是接触面上的点。状态进入 `Impacted` 后调用一次 `impacted(hit: physicshit3d)`。达到寿命时先推进到最后位置，再进入 `Expired` 并调用一次 `expired(position: point3d)`。可以在事件里施加冲量、更新分数或启动下一次飞行。`reset()` 会清除结果并回到 `Ready`，飞行中再次调用 `launch` 会返回 `false`。
+
+运行 `bazel run //examples/relay-outpost:play_orb_courier`，或在 VS Code 打开示例。直线发射会撞上薄挡板，切换到弧线可以越过它并触发接收区。 [Orb Courier 示例](../examples/relay-outpost/orb-courier.xr)
 
 #### 正交视口与 SceneMinimap3D
 
@@ -4461,6 +4679,131 @@ simulation := GameClock {
 
 可以在同一个 `step` 里更新 2D 游戏状态和 3D 物理。需要驱动 3D 世界时，在回调里调用 `Physics3D.step(world)`，并把世界的固定步长设成与 `GameClock` 一致。Beacon Relay 用同一份 `.xr` 状态驱动二维棋盘和三维场景。在 VS Code 预览中用方向按钮驾驶小车，或点击棋盘后用方向键，依次收集三个信标。原生窗口可以运行 `bazel run //examples/beacon-relay:play`。 [Beacon Relay 示例](../examples/beacon-relay/relay.xr)
 
+#### 触屏摇杆与动作按钮
+
+从 `xrack/ui/game2d.xr` 导入 `VirtualJoystick2D` 和 `TouchActionButton2D`。摇杆输出 `horizontal`、`vertical` 和 `strength`。两轴在 −1 到 1 之间，向右和向下为正，斜向满杆的合成长度为 1。`dead-zone` 按摇杆行程的比例设置圆形死区，默认 0.15。设 `floating: true` 后，本次按下的位置成为摇杆原点。
+
+每个控件跟踪自己的第一个触点，可同时按住摇杆和动作按钮。摇杆沿用原触点的捕获，拖出控件后仍能更新。松手或触摸取消时回零。通过 `enabled` 停用控件，或调用 `reset()` 取消当前输入。`released(cancelled)` 可以区分正常松手与取消。
+
+动作按钮的 `held` 适合加速等持续动作，`press-count` 和 `release-count` 可锁存两个固定步之间的短按。把摇杆两轴和动作状态读入 `GameClock.step`，也可以编码成 `GameInputFrame` 供回放使用。
+
+运行 `bazel run //examples/beacon-relay:play_pulse_rover`，或打开示例预览。用摇杆把小车开到绿色停靠点，另一指可按住 Boost。桌面也可用方向键和空格操作。 [Pulse Rover 示例](../examples/beacon-relay/pulse-rover.xr) · [组件源码](../crates/xrack/ui/game2d.xr)
+
+#### 多关卡进度 GameCampaign
+
+从 `xrack/ui/campaign.xr` 导入 `GameCampaign` 和 `GameLevel`。`levels` 按通关顺序声明，每个条目有稳定且唯一的 `id` 及用于显示的 `title`。`start()` 开始新进度并进入第一关。把 `campaign.level.id` 绑定到 `Loader.source`，令候选名称与关卡 ID 对应。候选既可以包含 2D 控件，也可以包含 `SceneView3D`。
+
+| 接口 | 用法 |
+| --- | --- |
+| `entered(level, ticket)` | 进入关卡后触发。将 `ticket` 保存到本次尝试的状态和异步操作里。 |
+| `complete(ticket) -> bool` | 当前尝试首次完成时提交进度、解锁下一关，并触发 `level-cleared(level, ticket)`。过期或重复的票据会被拒绝。 |
+| `advance() -> bool`、`retry() -> bool` | 通关后进入下一关，或重新开始当前关。两者都会分配新的票据。 |
+| `play(id) -> bool`、`unlocked(id) -> bool` | 重玩任一已解锁关卡，或查询关卡是否可选。 |
+
+`cleared` 表示本次尝试是否完成，`completed-count` 统计已通关的关卡，`finished` 表示整个关卡列表已通关。重试和重玩保留已解锁的进度。对于复用同一个 Loader 候选的重试，可在 `entered` 重置玩法状态，或让关卡按票据区分每次尝试。
+
+`save-state()` 返回带版本的 `[string]`，包含选中的关卡 ID 和已完成关卡的有序 ID。用 `load-state(state)` 载入后，会以新票据进入该关，并恢复已解锁进度。版本、关卡或顺序校验失败时返回 `false`，当前进度继续可用。局内位置及道具状态可以另外通过 `GameCheckpoint` 保存。
+
+运行 `bazel run //examples/beacon-relay:play_relay_circuit`，或在 VS Code 打开示例。对三个开关分组操作，让所有继电器断电，再进入下一关。中途用 **Retry room** 可以重新摆好当前关的开关。 [Relay Circuit 示例](../examples/beacon-relay/relay-circuit.xr)
+
+#### 游戏分支对话
+
+从 `xrack/ui/dialogue.xr` 导入 `GameDialogue`、`DialogueLine`、`DialogueChoice` 和 `DialogueFlag`。每页 `DialogueLine` 有唯一 ID、说话者和文本。顺序对话用 `next` 指向下一页，分支页用 `choices` 声明多个选项。任一分支都可以回到前面的页。顺序页或选项的 `next` 为空时，继续或选择它会结束对话。`start(id)` 校验页面引用和选项 ID，通过后才切换当前对话。
+
+`option(index)` 返回带 `id`、`text`、`enabled` 和 `ticket` 的 `DialogueOption`。用它绘制按钮并调用 `choose(ticket, id)`。选项的 `requires` 指向 `flags` 中的条件 ID，空字符串表示始终可选。条件会随背包或任务状态实时变化，执行选择时会再次确认。无选项页用 `advance(ticket)` 继续，用 `cancel(ticket)` 主动关闭。每次切页会生成新票据，异步操作应携带发起时的票据。
+
+`transitioned(change)` 在状态提交后触发，包含前一页、当前页、所选项、作者定义的 `action` 和结束原因。应用可用 `action` 提交道具、记录任务或启动场景机关。无效、锁定或过期的选择只返回相应的 `DialogueResult`。
+
+运行 `bazel run //examples/relay-outpost:play_harbor_signal`，或在 VS Code 打开示例。点击 3D 场景中的工程师可询问电池位置。在对话打开时拿起电池，交付选项会立即解锁。交出电池后，信号灯点亮。 [Harbor Signal 示例](../examples/relay-outpost/harbor-signal.xr)
+
+#### 游戏任务目标与进度
+
+从 `xrack/ui/objectives.xr` 导入 `GameObjectives` 和 `ObjectiveDefinition`。每个目标声明唯一的 `id`、标题、正整数 `target` 和前置目标 ID 列表 `requires`。目标可按任意顺序声明，`begin()` 会验证所有前置引用并拒绝依赖环。没有前置条件的目标可以并行推进，其他目标要等全部前置目标完成。
+
+调用 `record(ticket, id, key, amount)` 写入一次游戏事件。用这次任务运行的 `ticket`，以及该运行内唯一的事件键 `key`。例如每个地图信标用自己的 ID 作为键，重复进入感应区也只记一次。返回值区分已记录、无效、锁定、已完成、重复键和过期票据。成功时数量最多累加到 `target`，提交完成后触发 `recorded(progress)`。可以绑定 `progress(id)`、`completed-count` 和 `finished` 来显示任务状态。
+
+`snapshot()` 返回独立的 `[ObjectiveEvent]` 记录。`restore(events)` 按当前目录重放并验证顺序，成功后生成新票据，不重发 `recorded`。重复、未知或顺序不合法的事件会让恢复失败，原任务进度仍可使用。被锁定的上报不会占用事件键，解锁后可以用同一个键重试。
+
+运行 `bazel run //examples/beacon-relay:play_beacon_survey`，或在 VS Code 打开示例。用按钮派巡检车到各站，车辆进入 `Area2D` 才会上报任务。扫描两个信标并启动发电机后，再去上行站上传调查结果。 [Beacon Survey 示例](../examples/beacon-relay/beacon-survey.xr)
+
+#### 游戏背包与道具交换
+
+从 `xrack/ui/inventory.xr` 导入 `GameInventory`、`InventoryItem`、`InventoryStack` 和 `InventoryResult`。用 `catalog` 声明道具 ID 和各自的 `stack-limit`，用 `capacity` 限制槽位数。例如堆叠上限为 2 的道具有 3 件时，占用两个槽位。`quantity(id)` 可直接绑定到界面，`slots-used` 和 `kinds` 分别表示占用的槽位和道具种类数。
+
+| 接口 | 用法 |
+| --- | --- |
+| `add(id, count)`、`take(id, count)` | 拾取或消耗同一种道具。 |
+| `exchange(costs, rewards)` | 一次提交多项消耗和产出。先检查库存，再计入消耗腾出的槽位，最后检查完整产出是否能放下。 |
+| `snapshot()`、`restore(stacks)` | 导出独立的 `[InventoryStack]` 清单，或按当前目录和容量恢复。应用可以把清单随存档保存。 |
+
+写操作返回 `InventoryResult`。`Applied` 表示提交成功，`MissingItems` 表示库存不足，`NoSpace` 表示槽位不足，`Invalid` 表示目录、道具 ID 或数量非法。失败时，已经试算的消耗和产出不会写入背包。成功提交后才触发 `changed()`，回调读到的是本次提交后的数量和槽位。
+
+运行 `bazel run //examples/relay-outpost:play_relay_foundry`，或在 VS Code 打开示例。点击 3D 工作台上的零件可拾取，也可以使用面板按钮。两块金属板合占一个槽位。若废料占了第二个槽位，先归还废料再拿电池。合成继电器后点击控制台安装。 [Relay Foundry 示例](../examples/relay-outpost/relay-foundry.xr)
+
+#### 游戏检查点与重生
+
+从 `xrack/ui/checkpoints.xr` 导入 `GameCheckpoint`、`CheckpointSnapshot`、`CheckpointSpawn`、`CheckpointField`、`CheckpointValue` 和 `CheckpointData`。用 `capture(snapshot)` 保存当前运行中的一个检查点。快照包含非空的 `id`、`CheckpointSpawn::At2D(position)` 或 `At3D(position)`，以及应用选择保存的有名字段。字段值支持布尔、整数、浮点、字符串和 2D／3D 坐标。
+
+`capture` 成功后才替换旧检查点并触发 `captured(id)`。重复字段名、缺失值和无效坐标会让捕获返回 `false`。字段列表会复制，修改原始列表或 `snapshot()` 返回的拷贝后，保存的数据仍可用于重生。
+
+调用 `restore()` 会触发 `restored(snapshot)`。在处理器里用 `match` 读出重生位置，再更新角色和关卡状态。2D 图块角色可调用 `teleport`，3D 物理角色可调用 `Physics3D.teleport-character`。`CheckpointData.value(snapshot, key)` 读取指定字段，`CheckpointData.flag(snapshot, key, fallback)` 读取布尔字段。`available`、`active-id` 和 `restore-count` 可绑定到状态面板。用 `clear()` 开始一轮新游戏。
+
+运行 `bazel run //examples/beacon-relay:play_checkpoint_courier`，或打开示例预览。点 **Run lane** 依次拿到钥匙、激活检查点、给门充能。踩到红色格后，角色回到检查点并保留钥匙，检查点之后取得的电量和门状态随快照恢复。 [Checkpoint Courier 示例](../examples/beacon-relay/checkpoint-courier.xr) · [模块源码](../crates/xrack/ui/checkpoints.xr)
+
+#### 游戏存档与读档
+
+`GameCheckpoint.save-state()` 把当前检查点编码为带版本的 `[string]`，供应用保存。字符串、整数、浮点和坐标会保留各自的字段类型。还没有激活检查点时，返回空列表。用 `load-state(state)` 导入一份存档，再调用 `restore()` 将其中的位置和字段应用到关卡。版本、结构或字段校验失败时，原检查点仍可使用。
+
+在 Checkpoint Courier 中，**Save** 保存已激活的检查点，**Continue** 读入并恢复它。VS Code 预览的存档槽随当前会话保留。原生示例可以指定存档文件，启动时会读取已有记录。
+
+```sh
+bazel run //examples/beacon-relay:play_checkpoint_courier -- --save-file ./courier-save.json
+```
+
+示例宿主将字符串列表写为 JSON。写入使用同目录临时文件和原子替换，读写上限为 1 MiB。 [文件存储源码](../examples/beacon-relay/checkpoint_storage.rs)
+
+#### 组合存档
+
+从 `xrack/ui/game_save.xr` 导入 `GameSaveCodec` 和 `GameSaveSection`。每个分区有唯一的 `id` 和一个 `[string]` 载荷。`encode(sections)` 打包成带版本和长度的字符串列表，`decode(tokens)` 校验整体格式，`section(bundle, id)` 按名称取分区。载荷中的字符串可以包含换行、分隔符和 Unicode 字符。
+
+关卡可直接使用 `GameCampaign.save-state()`。背包和任务的类型化快照可通过 `encode-inventory` 和 `encode-objectives` 编为载荷，读档时用相应的 `decode` 接口还原。应用可先调用 `GameCampaign.can-load-state`、`GameInventory.can-restore` 和 `GameObjectives.can-restore`，全部通过后再在同一回调提交。出生点可用 `GameCheckpoint.save-state()` 保存，通过 `can-load-state` 预校验。
+
+**Archive Run** 在一份存档中保存塔台关卡、扫描器和任务进度。预览里的 **Save** 和 **Continue** 使用会话内存。原生示例指定路径后会保存 JSON，重启时自动尝试续玩。演示先校验三个分区，再提交经过校验的状态。 [Archive Run 示例](../examples/beacon-relay/archive-run.xr)
+
+```sh
+bazel run //examples/beacon-relay:play_archive_run -- --save-file ./archive-run.json
+```
+
+#### 固定步进输入回放
+
+从 `xrack/ui/replay.xr` 导入 `GameReplay` 和 `GameInputFrame`。在每个 `GameClock.step` 把游戏实际会消费的动作传给 `tape.advance(live)`，再用返回的 `input` 推进一步。`available` 表示本步是否有输入可消费。记录的是仿真步里的输入，短按应先通过按下计数或应用队列锁存到当前步。
+
+`GameInputFrame` 提供 `movement`、`look` 和三个动作掩码 `held`、`pressed`、`released`。应用为每个动作分配不同的正整数旗标，使用 1、2、4、8 等 2 的幂。可用 `GameInput.has(input.pressed, flag)` 检查某个动作有没有在这一步按下。3D 程序也可以用同一份回放记录移动和视角输入。
+
+调用 `record()` 开始一次新的记录。连续相同的输入会合并成一条带步数的 `GameReplayRun`。默认最多记录 36,000 步。`stop()` 结束记录并保留录像，`play()` 开始回放。`steps-per-second` 要与 `GameClock` 一致。回放到最后一步后进入 `Finished`，继续调用 `advance()` 会返回无输入。
+
+回放过程中用 `pause()` 保留当前游标，`resume()` 从原位置继续。在 `Paused` 状态下，定时调用 `advance()` 不消费录像。调试按钮可以调用 `step()` 取出一份输入，再执行恰好一个游戏步。最后一个单步仍会返回输入，然后进入 `Finished`。调用 `step()` 时如果步频不匹配，录像会保持暂停和原游标。
+
+`snapshot()` 返回独立的帧序列，`load(tape, rate)` 可载入由宿主保存的序列。应用负责在录制和回放开始前恢复同一份初始游戏状态、随机种子和关卡。Ledge Hop 的 **Record** 从起点开始录制，**Stop** 可提前结束，**Replay** 重放这段操作。完成关卡时也会自动结束录制。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [回放模块源码](../crates/xrack/ui/replay.xr)
+
+Depot Patrol 将调度、开关实体门和移箱操作编码为输入动作。录制和回放都从重建后的物理世界开始。用 **Pause** 冻结画面，点击 **Step** 可观察下一物理步如何提交门的位置并更新路线，再用 **Resume** 继续到站。 [Depot Patrol 示例](../examples/depot-patrol/patrol.xr)
+
+#### 合并游戏输入来源
+
+从 `xrack/ui/replay.xr` 导入 `GameInputMixer` 和 `GameInputSource`。键盘、触屏和宿主输入各用一个稳定的来源 ID，通过 `submit(source)` 提交自己的 `GameInputFrame`。每个来源可以配置 `dead-zone`。移动和视角分别选择归一化后幅度最强的来源，同幅度时沿用登记顺序。
+
+一个动作由任一来源按住时就保持 `held`。最后一个来源释放或 `disconnect(id)` 时才产生全局释放。把短按的 `pressed` 和 `released` 一起提交，两个边沿都会保留到下一次 `consume()`。应按输入更新顺序提交边沿。每个固定步调用一次 `consume()` 取出并清除边沿，保留轴和按住状态。返回值可以直接传给 `GameReplay.advance()`。
+
+运行 `bazel run //examples/beacon-relay:play_input_relay`，或在 VS Code 打开示例。方向键和触屏摇杆可以移动小车。macOS 原生窗口和获焦的 VS Code 预览面板都能接收已配对手柄的移动和脉冲。也可以用 **Sim pad right** 和 **Tap sim pad pulse** 模拟手柄输入。点 **Record input** 录下移动和脉冲，再点 **Replay input** 重放。 [Input Relay 示例](../examples/beacon-relay/input-relay.xr)
+
+#### 原生手柄事件
+
+在根 `Window` 或 `ApplicationWindow` 声明 `gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger)` 即可订阅。macOS 宿主使用系统已连接且支持 Extended Gamepad 的设备。当前焦点窗口收到初始快照和后续变化。断开、失焦和窗口被遮蔽时发送 `connected == false` 的中性快照。设备 ID 在当前窗口输入会话内保持稳定，重新取得焦点后应根据新收到的快照登记来源。
+
+`left-stick`、`right-stick` 是无单位的 `vector3d`，X 向右、Y 向下，范围为 −1 到 1，Z 为 0。模拟扳机范围是 0 到 1。`buttons` 是 `int` 位掩码，用 `GameInput.has(buttons, GamepadButtons.south)` 读取位置对应的按键。向混合器提交每次变化的快照，并用设备 ID 区分多个手柄。遇到断开快照时调用 `disconnect(id)`。死区和按键到游戏动作的映射由 `.xr` 游戏配置，录制文件保存映射后的 `GameInputFrame`。 [Apple Game Controller 设备说明](https://developer.apple.com/documentation/gamecontroller/discovering-game-controllers)
+
+3D 的 Gap Runner 同样使用这套事件。左摇杆或方向键控制移动，下方的面键请求缓冲跳跃。游戏在固定物理步消费短按，断开后移除该手柄的移动输入。 [Gap Runner 示例](../examples/relay-outpost/gap-runner.xr)
+
 #### 3D 物理时钟与渲染插值
 
 - `Physics3D.advance(world, elapsed, max-steps)` 接收实际经过的秒数，按创建世界时指定的固定时长执行子步，并返回执行步数。限额为 1 到 128。超过限额的完整子步计入 `Physics3D.dropped-time(world)`，不足一步的时间累积到下一次调用。可用 `Physics3D.simulation-time(world)` 读取已提交的模拟秒数。
@@ -4533,11 +4876,15 @@ simulation := GameClock {
 - `Physics3D.set-character-options(world, body, step-height, snap-distance, max-slope, push-mass)` 设置台阶高度、贴地距离、可爬坡度和推物时使用的有效质量。坡度为 0 到 90 度之间的角度。台阶高度、贴地距离或推物质量为 0 时关闭对应功能。
 - `Physics3D.set-character-gravity(world, body, gravity)` 设置角色重力。使用零向量会清除累计下落速度。`Physics3D.set-character-mid-air-control(world, body, enabled)` 决定空中是否接受新速度，默认开启。关闭后用离地时的输入继续移动。
 - `Physics3D.jump-character(world, body, speed)` 在接地时沿 +Y 跳起。`Physics3D.teleport-character(world, body, center)` 直接移动到新中心并清除下落和支撑状态。
+- `Physics3D.request-character-jump(world, body, speed, buffer-seconds, coyote-seconds)` 接收一次按下事件。当前接地或刚离地且仍在 `coyote-seconds` 内时立即起跳。其余情况下，如果 `buffer-seconds` 大于零，请求可保留到接地，再在下一物理子步起跳。两段窗口都使用物理模拟时间，设为零可关闭对应的辅助。返回 `true` 表示已起跳或请求已排队。新接受的请求会替换旧请求，传送会清除请求和离地宽限。
+- `Physics3D.character-jump-count(world, body)` 只统计实际起跳，包含缓冲请求触发的起跳。传送后从零开始。可在计数增加时启动动画或音效。
 - `Physics3D.character-grounded`、`Physics3D.character-hit-wall` 和 `Physics3D.character-hit-ceiling` 查询接地、侧面碰撞和撞顶。它们都接收 `(world, body)`。`Physics3D.character-collisions(world, body)` 将侧面、上方和地面编码为 1、2 和 4，`Physics3D.character-support(world, body)` 返回当前支撑刚体的句柄。
 
 `Physics3D.set-character-hit-reports(world, body, enabled)` 开启角色撞击报告，默认关闭。`Physics3D.character-hits(world, body)` 返回最近一批已执行步进中角色扫掠得到的 `[physicscontact3d]`。每项包含被撞刚体句柄、世界坐标接触点和朝向角色的表面法线。推动动态刚体时，`impulse` 记录刚体接收冲量的反向量，`normal-impulse` 是沿法线的分量。静态和运动学表面的冲量为零。同一刚体可以产生多个撞击点。关闭报告或传送角色会清除快照。
 
 运动学平台在当前步进执行目标位姿时，角色按同一次变换被带动。角色和动态刚体、感应区共用一个世界，感应区继续通过 `Physics3D.trigger-entered` 和 `Physics3D.trigger-exited` 报告进入与离开。 [台阶、升降平台与推箱示例](../examples/puzzle3d/physics_character.xr)
+
+运行 `bazel run //examples/relay-outpost:play_gap_runner`，或在 VS Code 打开示例。按 **Run right**，离开起点平台后仍有短暂时间可以跳到对岸。也可按 **Drop test**，落地前按 **Jump**，观察缓冲的跳跃在接地后执行。 [Gap Runner 示例](../examples/relay-outpost/gap-runner.xr)
 
 #### 3D 动态刚体控制
 
@@ -4979,6 +5326,8 @@ confirm := Button {
 并从当前采样位置继续。只读的 `loops-remaining` 包含正在播放的这一轮，
 无限循环时为 -1。`stop()` 会停止当前音效，也可取消预加载期间排队的 `play()`。
 
+`low-pass-cutoff` 以 Hz 指定低通截止频率。默认值 0 直接播放原声。播放中调整截止频率时，立体声混音器会在 5 毫秒内过渡到新设置，并保留播放位置和剩余循环次数。
+
 运行 `bazel run --config=media //examples/sound_effect`，也可以在 VS Code
 打开 [示例](../examples/sound_effect/sound_effect.xr) 并启动实时预览。
 点击按钮或在聚焦的预览面板按 F2 触发音效。勾选「循环播放」可持续播放，
@@ -5000,6 +5349,14 @@ confirm := Button {
 空间声源将 WAV 折叠到单声道，再用等功率左右声像混入立体声。音量和静音继续生效。改变位置、朝向或衰减时，混音器在 5 毫秒内平滑到新增益，保持播放位置和剩余循环次数。默认 `spatial: false`，保留普通 WAV 的两个声道。
 
 运行 `bazel run --config=media //examples/sound_effect -- --spatial`，点击「Play」，然后移动橙色声源、蓝色听者或转动听者。 [空间音效示例](../examples/sound_effect/sound_effect.xr)
+
+#### 3D 声音遮挡
+
+从 `xrack/ui/game3d.xr` 导入 `AcousticOcclusion3D`。给它绑定物理世界 `world`、声源 `source-position` 和听者 `listener-position`。它沿直达声路径查询碰撞体，用 `group-mask` 选择参与遮挡的层。若听者或声源有碰撞体，可分别用 `listener-body` 和 `source-body` 排除它们。查询范围由 `max-distance` 控制。
+
+把 `attenuation` 绑定到 `SoundEffect.occlusion-attenuation`，把 `low-pass-cutoff` 绑定到同名音效属性。遮挡时使用 `blocked-gain` 和 `blocked-cutoff`，默认分别为 0.35 和 850 Hz。直达路径恢复时使用原增益并解除滤波。`occluded` 可驱动界面提示，`occluder` 提供命中物体及位置。
+
+运行 `bazel run --config=media //examples/sound_effect:play_acoustic_lab`，或打开示例预览。播放信标后移动发声位置，再放置挡板，可比较左右声像、距离衰减和遮挡造成的闷声。 [Acoustic Lab 示例](../examples/sound_effect/sound-occlusion.xr) · [组件源码](../crates/xrack/ui/game3d.xr)
 
 ### MediaPlayer
 

@@ -1,0 +1,142 @@
+import { MovingPlatform2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component DockHop inherits Window {
+    title: "XRack · Dock Hop";
+    width: 632px; height: 382px; background: #101c2a;
+
+    in property <bool> realtime: true;
+    in property <bool> ferry-motion: true;
+    in-out property <bool> buffer-enabled: true;
+    in property <float> buffer-seconds: 0.35;
+    in property <float> coyote-seconds: 0.12;
+    out property <point2d> position <- actor.position;
+    out property <bool> grounded <- actor.on-floor;
+    out property <string> support <- actor.supporting-platform;
+    out property <bool> pending <- actor.jump-pending;
+    out property <int> jumps <- actor.jump-count;
+    out property <bool> reached <- actor.on-floor && actor.floor-cell >= 63 && actor.floor-cell < 69 && actor.jump-count > 0;
+    out property <string> message: "Start on the ferry, or drop toward it to try buffering a jump.";
+
+    private property <bool> started: false;
+    private property <bool> pressed: false;
+    private property <float> horizontal: 0;
+    private property <float> phase: 0;
+    private property <[int]> tiles: [
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1,  1,  1,  1,  1,  1,  1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+         1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+    ];
+
+    callback reset(drop: bool) => {
+        root.started = true;
+        root.horizontal = 0;
+        root.pressed = false;
+        root.phase = 0;
+        ferry.teleport(Point2D.new(116px, 144px));
+        actor.teleport(Point2D.new(166px, drop ? 94px : 132px));
+        if !drop { actor.step(1.0 / 60, 0, false); }
+        root.message = drop ? "Falling toward the ferry" : "Run off the ferry, then jump to the landing dock.";
+    }
+
+    callback run-right() => { root.horizontal = 1; }
+    callback jump() => { root.pressed = true; }
+    callback drop-through() -> bool => {
+        let accepted = actor.drop-through();
+        if accepted { root.pressed = false; root.message = "Dropping through"; }
+        accepted
+    }
+
+    callback advance(dt: float) => {
+        if root.started && dt > 0 && Math.is-finite(dt) {
+            if root.ferry-motion {
+                root.phase += dt;
+                ferry.move-to(Point2D.new(116px + 14px * Math.sin(root.phase * 2), 144px));
+            }
+            let press = root.pressed;
+            root.pressed = false;
+            actor.step(dt, root.horizontal, press);
+            if press && root.pending { root.message = "Jump buffered"; }
+            if root.reached { root.message = "Landing dock reached"; }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.started && !root.reached && root.position.x < 620px;
+        steps-per-second: 60;
+        step(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 350px; height: 38px;
+        text: "Dock Hop"; font-size: 28px; color: #f0f9ff;
+    }
+    ground-text := Text {
+        x: 371px; y: 17px; width: 241px; height: 28px;
+        text <- !root.started ? "Ready" : root.support != "" ? "On the ferry" : root.grounded ? "On a dock" : "Airborne";
+        color: #adcde4; horizontal-alignment: right;
+    }
+
+    board := Rectangle {
+        x: 20px; y: 60px; width: 592px; height: 251px;
+        clip: true; border-radius: 14px; background: #1b3148;
+        Rectangle { x: 0px; y: 216px; width: 588px; height: 36px; background: #284c63; }
+        Rectangle {
+            x: 294px; y: 144px; width: 252px; height: 36px; border-radius: 3px;
+            background <- root.reached ? #5dba91 : #478cad;
+        }
+        Text {
+            x: 398px; y: 113px; width: 140px; height: 24px; text: "Landing dock";
+            font-size: 14px; color: #a5d3e8; horizontal-alignment: right;
+        }
+        ferry := MovingPlatform2D {
+            platform-id: "ferry"; platform-width: 112px; platform-height: 15px;
+            position: Point2D.new(116px, 144px); tint: #76bdd4;
+        }
+        actor := TileCharacter2D {
+            tiles <- root.tiles; map-columns: 14; tile-width: 42px; tile-height: 36px;
+            body-width: 22px; body-height: 24px; speed: 181px; gravity: 900px; jump-speed: 323px;
+            moving-platforms <- [ferry.surface]; position: Point2D.new(166px, 132px);
+            jump-buffer-seconds <- root.buffer-enabled ? root.buffer-seconds : 0;
+            coyote-seconds <- root.coyote-seconds;
+            jumped => { root.message = "Jumped"; }
+            landed(cell) => { if !root.reached { root.message = cell < 0 ? "Ferry contact" : "Touchdown"; } }
+            Sprite2D {
+                x: -7px; y: -7px; width: 36px; height: 31px; source: @image-url("runner-atlas.png");
+                frame-columns: 3; frame-rows: 2; frame-index <- root.grounded ? 0 : 3; image-rendering: pixelated;
+            }
+        }
+    }
+
+    ferry-button := Button {
+        x: 20px; y: 321px; width: 104px; height: 36px; text: "Board ferry";
+        clicked => { root.reset(false); }
+    }
+    run-button := Button {
+        x: 131px; y: 321px; width: 92px; height: 36px; text: "Run right";
+        enabled <- root.started && !root.reached; clicked => { root.run-right(); }
+    }
+    fall-button := Button {
+        x: 230px; y: 321px; width: 98px; height: 36px; text: "Drop test";
+        clicked => { root.reset(true); }
+    }
+    jump-button := Button {
+        x: 335px; y: 321px; width: 78px; height: 36px; text: "Jump";
+        enabled <- root.started && !root.reached; clicked => { root.jump(); }
+    }
+    pass-button := Button {
+        x: 420px; y: 321px; width: 100px; height: 36px; text: "Drop below";
+        enabled <- root.support != ""; clicked => { root.drop-through(); }
+    }
+    buffer-toggle := CheckBox {
+        x: 528px; y: 325px; width: 97px; height: 26px;
+        text <- root.buffer-enabled ? "Buffer on" : "Buffer off"; checked <-> root.buffer-enabled;
+    }
+    status := Text {
+        x: 20px; y: 359px; width: 592px; height: 19px; text <- root.message;
+        color <- root.reached ? #9de9c4 : #bbd6e9;
+    }
+}

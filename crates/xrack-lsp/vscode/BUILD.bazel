@@ -45,6 +45,7 @@ filegroup(
     for name, source in [
         ("debugger", "debugger.test.js"),
         ("preview", "preview.test.js"),
+        ("preview_gamepad", "preview-gamepad.test.js"),
         ("preview_queue", "preview-queue.test.js"),
         ("scene_translation", "scene-translation.test.js"),
     ]

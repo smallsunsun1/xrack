@@ -47,8 +47,13 @@ class PreviewProcess {
             const length = (await this.read(4)).readUInt32BE();
             if (!length || length > 32 * 1024 * 1024) throw new Error('Invalid preview frame length');
             const image = (await this.read(length)).toString('base64');
-            const size = await this.read(8);
-            return { image, size: [size.readUInt32BE(0), size.readUInt32BE(4)] };
+            const metadata = await this.read(16);
+            const delay = metadata.readUInt32BE(12);
+            return {
+                image, size: [metadata.readUInt32BE(0), metadata.readUInt32BE(4)],
+                gamepadEnabled: metadata.readUInt32BE(8) === 1,
+                nextFrameDelay: delay === 0xffffffff ? undefined : delay,
+            };
         });
     }
 

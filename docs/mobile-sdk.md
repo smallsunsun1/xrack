@@ -30,7 +30,22 @@ assets.open("xrack/ui.mlir").use { source ->
 startActivity(XRackSdk.createIntent(this, module, "App"))
 ```
 
-[独立 Gradle 示例](../bindings/mobile/verification/android) 从发布仓库导入 AAR 和编译脚本。GitHub Actions 用新 Gradle 缓存构建该项目。
+[独立 Gradle 示例](../bindings/mobile/verification/android) 从发布仓库导入 AAR 和编译脚本。示例使用 `import { Canvas } from "xrack/ui/canvas.xr";` 从编译器包加载标准模块。Gradle 将模块和可执行文件一起安装，并在它们变化后重新编译 `.xr`。
+
+### 嵌入 Android 页面
+
+`XRackSurfaceView` 可加到原生 View 布局，也可以由 Compose 的 `AndroidView` 托管。它直接在 Android `Surface` 上呈现。应用在主线程调用 `open` 和属性接口，在 Activity 或 Compose 视图永久销毁时调用 `close()`。系统重建 Surface 时，同一个组件实例保留其属性和业务状态。
+
+```kotlin
+val view = XRackSurfaceView(context)
+view.open(module, "Consumer")
+view.setInt("count", 10L)
+val count = view.getInt("count")
+```
+
+`//bindings/mobile/consumer:android_sdk_consumer` 的 `EmbeddedActivity` 展示了 XRack 布局和宿主按钮共同组成的页面。宿主可以读写公开属性，并接收 `.xr` 点击时调用的业务回调。
+
+在 Android 模拟器上，可用 `//bindings/mobile/consumer:embedded_android_ui_test` 验证 SDK 包中的点击、调整视图尺寸和返回前台。这个宿主侧测试接收 `--test_arg=--apk=<APK 绝对路径>` 与 `--test_arg=--serial=<模拟器编号>`。
 
 ## iOS
 
@@ -47,7 +62,197 @@ targets: [.target(
 )]
 ```
 
-`XRackCompile` 把 `ui.mlir` 和 `ui.json` 加入该 target 的资源包。用 `Bundle.module` 取得资源路径与接口 JSON，传给 `xrack_open`。UIKit 客户端可通过 `xrack_view_new`、`xrack_view_render` 和输入函数嵌入组件。运行时按 MLIR 所在目录读取资源，打包图片时保留相对路径结构。离线使用时可以下载本地 SDK 并用 **Add Local Package**，再用同版本 `xrackc --emit mlir` 和 `--emit interface` 手动生成资源。 [独立 Xcode 示例](../bindings/mobile/verification/make_ios_consumer.py) · [公开 C ABI](../bindings/cpp/include/xrack/host.h) · [Apple 二进制包分发](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
+`XRackCompile` 把 `ui.mlir` 和 `ui.json` 加入该 target 的资源包。用 `Bundle.module` 取得两个文件的 URL，再用 Swift API 在主线程加载组件。`XRackView` 是 UIKit 视图，`XRackContent` 可放进 SwiftUI 布局。两者在 `CAMetalLayer` 上直接呈现，跟随视图尺寸和像素密度。视图按所属 `UIWindowScene` 的激活状态暂停或恢复绘制与输入，离开窗口时释放呈现表面。
+
+```swift
+import XRackMobile
+
+let component = try XRackComponent(module: moduleURL, interface: interfaceURL, exportedName: "Consumer")
+let view = XRackView(component: component)
+try component.setInt("count", to: 10)
+```
+
+原生宿主也可用 C ABI 绑定。运行时按 MLIR 所在目录读取资源，打包图片时保留相对路径。含编译器的 iOS SDK ZIP 解压后可用 **Add Local Package** 添加。ZIP 内的 `XRackCompile` 使用自带的 `xrackc` 和 `xrack/ui` 标准模块，可以离线编译 `.xr`。[独立 Xcode 示例](../bindings/mobile/verification/make_ios_consumer.py) · [公开 C ABI](../bindings/cpp/include/xrack/host.h) · [Apple 二进制包分发](https://developer.apple.com/documentation/xcode/distributing-binary-frameworks-as-swift-packages)
+
+独立 Xcode 示例的 `XRackConsumer` scheme 带有 XCUITest，验证语义激活、触摸回调、调整尺寸和重新挂载后宿主仍能读取同一组件的状态。
+
+## 属性和业务回调
+
+Swift 和 Kotlin SDK 都可以使用 `XRackValue` 传递 `bool`、`int`、`float`、`string`、具名记录及列表。列表保存元素类型，支持整数、字符串和具名记录，包括空列表。为 `.xr` 中声明的回调注册 `on` 后，界面可以把操作参数交给原生宿主。宿主也可以用 `invoke` 调用同一个回调并获取返回值。
+
+```xr
+export component SearchPanel inherits Window {
+    in-out property <string> query: "XRack";
+    in-out property <string> result: "";
+    callback search(string) -> string;
+
+    VerticalLayout {
+        Button { text: "Search"; clicked => { root.result = root.search(root.query); } }
+        Label { text <- root.result; }
+    }
+}
+```
+
+```kotlin
+view.setValue("query", XRackValue.String("XRack"))
+view.on("search") { arguments ->
+    val query = (arguments.single() as XRackValue.String).value
+    XRackValue.String("Selected $query")
+}
+val result = view.invoke("search", XRackValue.String("XRack"))
+```
+
+```swift
+try component.set("query", to: .string("XRack"))
+try component.on("search") { _, arguments in
+    guard case .string(let query)? = arguments.first else { return .string("") }
+    return .string("Selected \(query)")
+}
+let result = try component.invoke("search", [.string("XRack")])
+```
+
+属性和回调接口在 UI 主线程上使用。再次注册同名回调会替换原有处理器。Android 在 `close()` 时释放处理器，Swift 的处理器随组件释放，可通过回调参数访问组件。网络请求等异步工作适合声明无返回值的回调，在 Kotlin 协程或 Swift `Task` 中执行，再回到主线程更新属性。
+
+### 增量更新记录列表
+
+属性和回调中的列表值按快照传递。要编辑 `.xr` 的 `in-out property <[Order]> orders`，用 `recordModel("orders")` 访问实时模型，再插入、替换、删除或移动指定行。替换和移动保留原有行身份，保留下来的其他行也保持身份。下标从 0 开始，移动的目标是行的新位置。模型读取支持公开只读属性，写入会检查属性权限和记录字段类型。
+
+Swift 模型对象关联创建它的 `XRackComponent`。在 Android 上，每次 `XRackSurfaceView.open()` 后获取当前组件的模型对象。
+
+```kotlin
+val orders = view.recordModel("orders")
+val first = orders.row(0)
+orders.replace(0, first.copy(fields = first.fields + ("title" to XRackValue.String("已处理"))))
+```
+
+```swift
+let orders = try component.recordModel("orders")
+if case .record(let type, var fields) = try orders.row(at: 0) {
+    fields["title"] = .string("已处理")
+    try orders.replace(at: 0, with: .record(type: type, fields: fields))
+}
+```
+
+## 页面状态恢复
+
+宿主用 `saveState` 选择要保存的公开可写属性。快照支持布尔值、整数、浮点数、字符串、整数或字符串列表，以及具名记录和记录列表。恢复会创建一个新组件，在初始化完成后写入属性，然后由宿主挂载视图。格式版本、组件名和属性类型都会在挂载前检查。遇到过时或损坏的快照时，可按应用的迁移规则处理，或用默认值创建页面。
+
+Android 可以用 `Bundle` 在 Activity 重建时传递小型页面状态。把选择、草稿或数据库记录 ID 放入快照，让应用的数据层继续负责持久化大型数据。[Android 页面状态](https://developer.android.com/topic/libraries/architecture/views/saving-states-views)
+
+```kotlin
+val stateKey = "com.example.app.editor"
+view.open(module, "Editor", restoring = savedInstanceState?.getByteArray(stateKey))
+
+// 在 Activity.onSaveInstanceState 中保存。
+outState.putByteArray(stateKey, view.saveState("draft", "route-path"))
+```
+
+iOS 在 `Info.plist` 配置 `UIWindowSceneDelegate`，并在 `NSUserActivityTypes` 声明恢复活动的类型。场景失活时可以更新 `scene.userActivity`，在 `stateRestorationActivity(for:)` 把它交给 UIKit。重新连接场景时从 `sceneSession.stateRestorationActivity` 取回快照。[UIKit 场景恢复](https://developer.apple.com/documentation/uikit/uiscenedelegate/staterestorationactivity%28for%3A%29)
+
+```swift
+let stateKey = "com.example.app.editor"
+let saved = sceneSession.stateRestorationActivity?.userInfo?[stateKey] as? Data
+let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
+                                   exportedName: "Editor", restoring: saved)
+
+// 在 sceneWillResignActive 中更新场景的状态恢复活动。
+let activity = NSUserActivity(activityType: stateKey)
+activity.addUserInfoEntries(from: [stateKey: try component.saveState(["draft", "route-path"])])
+activity.requiredUserInfoKeys = [stateKey]
+scene.userActivity = activity
+```
+
+要恢复完整页面栈，可以保存业务定义的路由列表，在新组件上调用一个执行 `navigation.reset-to(route-path)` 的公开回调，再挂载视图。移动 SDK 示例的 `RestorationConsumer` 演示草稿、记录列表和两级页面栈。Android 示例支持 `--ez xrack-restore true`，宿主侧测试可加 `--test_arg=--restoration`，验证后台进程回收后重新打开原任务的恢复结果。iOS 的 `XRackConsumer` scheme 使用 `--restore-state`，由 `UIWindowSceneDelegate` 保存并恢复场景活动。验证时先让应用进入后台，再从 Xcode 结束进程并重新启动。
+
+## 多窗口与分屏
+
+每个 Android Activity 或 iPadOS `UIWindowScene` 可以持有自己的 XRack 组件。把文档或工作区的标识交给宿主，并按窗口分别保存状态。XRack 继续按各自窗口的尺寸布局和绘制。Android 的输入连接随窗口焦点失效，激活分屏窗口的首个触摸手势会在焦点回调后交付。iOS 的键盘和编辑菜单随所属场景的键窗口切换。 Android 默认在编辑器聚焦时打开软键盘；宿主也可设置 `showSoftInputOnFocus = false`，自行控制键盘显示，同时保留输入连接。
+
+- **Android** 示例用 `--es xrack-window A` 打开工作区 A。点 **Open window B** 以文档任务打开另一个 Activity，系统可在支持分屏时相邻显示两者。运行 `accessibility_probe` 的 `embedded-windows` 用例时，给 A 加上传入参数 `--ez xrack-window-probe true`，让测试通过真实输入连接提交文本，由宿主控制软键盘的显示。[Android 多窗口](https://developer.android.com/develop/ui/views/layout/support-multi-window-mode)
+- **iPadOS** 示例用 `--windows` 启动。点 **Show window B** 创建第二个原生场景，随后用按钮在已打开的两个场景间切换。示例通过 `UISceneSession.userInfo` 查找已有场景，并随场景活动保存各自的草稿和计数。[UIKit 多窗口](https://developer.apple.com/documentation/uikit/supporting-multiple-windows-on-ipad)
+
+## 嵌入视图的无障碍
+
+`XRackSurfaceView` 和 `XRackView` 从布局和绘制共用的场景生成无障碍树，交给 Android 的原生节点提供器和 iOS 的无障碍容器。可以在 `.xr` 中用 `accessible-name` 为按钮、滑块等控件标注名称。嵌入视图支持焦点、按钮激活、文本值编辑、范围值调整和滚动视口。无障碍动作会走同一份组件状态和回调，原生宿主可以照常读取变更后的属性。
+
+Android 的 `//examples/android:accessibility_probe` 在 `embedded-sdk` 场景下通过系统无障碍接口直接激活虚拟按钮、设置滑块进度。iOS 的 `XRackConsumer` UI 测试通过 UIKit 无障碍元素激活 XRack 按钮，并验证控件在调整尺寸和重新挂载后仍可操作。
+
+## 嵌入视图的输入法
+
+在 `XRackSurfaceView` 或 `XRackView` 中聚焦 `LineEdit`、`TextEdit` 等可编辑控件时，宿主会连接系统键盘。键盘类型跟随控件的 `input-type`，输入法可以读取选区、提交组合文本或在当前光标两侧编辑。中文等输入法的组合内容绘制在控件内，确认后才更新 `.xr` 的文本绑定并触发 `edited`。
+
+Android 的 `embedded-sdk` 探针和 iOS 的 `XRackConsumer` UI 测试可验证跨 emoji 选区、中文组合输入、提交后的光标，以及 `.xr` 回调次数。
+
+### 硬件键盘
+
+外接键盘跟随原生窗口和嵌入视图的焦点。将焦点放入 XRack 后，可以用 Tab 和 Shift+Tab 切换控件，用方向键移动文本光标，用空格激活聚焦的按钮。`.xr` 快捷键中的 `Primary` 在 Android 上对应 Ctrl，在 iOS 和 iPadOS 上对应 Command。编辑控件继续通过系统输入法处理组合文本。
+
+SDK 消费示例的 `HardwareKeyboardConsumer` 可以验证文本编辑、焦点切换和快捷键。Android 启动 `EmbeddedActivity` 时传入 `--ez xrack-keyboard true`，iOS 的 `XRackConsumer` scheme 使用 `--keyboard`。
+
+聚焦输入框，输入 `12`，按左方向键再输入 `3`，界面应显示 `Draft: [132]`。按 Ctrl+A 或 Command+A 后输入 `4`，应显示 `Draft: [4]`。按 Tab 和空格应使 `Confirmed` 加一，按 `Primary+Shift+K` 应使 `Shortcut` 加一，最后按 Shift+Tab 返回输入框。Android 的 `embedded-keyboard` 探针可以自动验证这条路径，iOS 模拟器可从连接的键盘或通过模拟器 HID 事件执行。
+
+### 长按编辑菜单
+
+在嵌入视图的 `LineEdit` 等文本控件上长按，可以用编辑菜单执行选中、复制、剪切和粘贴。剪切会在系统剪贴板写入成功后更新 `.xr` 文本，粘贴使用当前选区。密码字段的菜单遵守 XRack 的复制和剪切限制。
+
+长按选词后，可以拖动选区任一端的手柄，另一端保持原位。拖到多行编辑框边缘时，文本会继续滚动以延伸选区。松开手柄后，编辑菜单会按更新后的选区重新打开。Android 使用系统编辑菜单。iOS 在选区可拖动时显示 UIKit 浮动工具栏，在光标处保留系统编辑菜单。
+
+SDK 消费示例的 `TextMenuConsumer` 展示了从一个输入框剪切、到另一个输入框粘贴的流程。Android 启动示例时传 `--ez xrack-edit-menu true`，iOS 的 `XRackConsumer` scheme 使用 `--edit-menu`。
+
+### 安全区和键盘避让
+
+嵌入视图把系统栏、屏幕缺口和软键盘与自身相交的区域转成逻辑像素。`.xr` 的 `Window` 内容会在本地安全区内布局。如果 SwiftUI、UIKit 或 Android 宿主已经预留空间，XRack 只处理仍覆盖嵌入视图的部分。
+
+停靠键盘会缩小可用内容区。包住输入控件的 `ScrollView` 可以把焦点带回可见区域。iOS 浮动键盘遮挡输入框时，适用的滚动容器可以临时移动内容，保留应用绑定的滚动位置。
+
+SDK 消费示例的 `GeometryConsumer` 用顶部和底部锚点展示变化。Android 启动 `EmbeddedActivity` 时可传 `--ez xrack-geometry true`，加上 `--ez xrack-geometry-padded true` 验证由宿主预留安全区的布局。iOS 的 `XRackConsumer` scheme 使用 `--geometry` 和可选的 `--geometry-safe-host`。
+
+## 嵌入页面的系统返回
+
+Android 的 `XRackSurfaceView.handleBack()` 和 Swift 的 `XRackView.handleBack()` 处理一次返回。XRack 先处理当前编辑菜单和弹层，再尝试返回 `StackView` 的上一页。`close-on-escape: false` 的弹层和拒绝离页的 `leave-requested` 都会消费本次返回。根页返回 `false`，由原生宿主继续导航。
+
+使用 AndroidX `ComponentActivity` 的宿主可以把 `canHandleBack` 和 `onBackAvailabilityChanged` 接到返回分发器。只在 XRack 可以消费返回时启用回调，根页继续使用系统或原生导航组件的返回路径。[AndroidX 返回导航](https://developer.android.com/guide/navigation/navigation-custom-back)
+
+```kotlin
+import androidx.activity.OnBackPressedCallback
+
+val xrackBack = object : OnBackPressedCallback(view.canHandleBack) {
+    override fun handleOnBackPressed() {
+        if (view.handleBack()) return
+        // 场景可能在系统派发事件前已经切到根页。
+        isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+    }
+}
+onBackPressedDispatcher.addCallback(this, xrackBack)
+view.onBackAvailabilityChanged = { xrackBack.isEnabled = it }
+```
+
+iOS 可在 UIKit 导航栏的返回按钮中调用同一个入口。嵌入视图的无障碍容器也将 UIKit 的 `accessibilityPerformEscape()` 转交给 XRack。交互式导航手势由外层 `UINavigationController` 管理。[UIKit 无障碍 Escape](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/accessibilityperformescape%28%29)
+
+```swift
+if !xrackView.handleBack() {
+    navigationController?.popViewController(animated: true)
+}
+```
+
+Android 消费示例支持 `--ez xrack-back true`，iOS 的 `XRackConsumer` 使用 `--back`。两者用同一个 `BackConsumer` 验证先关闭弹层、再询问离页守卫，最后把根页返回交给宿主。
+
+## 系统外观和辅助功能偏好
+
+嵌入视图会在宿主配置变化后重绘。`.xr` 窗口声明 `color-scheme: system;` 时，默认配色跟随宿主的深浅色。未声明 `layout-direction` 的界面使用 Android 应用语言或 UIKit 宿主视图的方向，局部容器仍可显式指定方向。Android 宿主应在应用 Manifest 中声明 `android:supportsRtl="true"`，让原生视图也随语言切换方向。
+
+iOS 的 Dynamic Type 和 Android 的系统字体大小同时影响文字测量和绘制。Android 以 16sp 正文为基准，将系统缩放换算成 XRack 的统一比例。iOS 支持增强对比度、粗体文本、开关标签、按钮形状和无颜色区分设置。Android 12 起支持系统粗体文本，Android 14 起读取系统对比度。系统关闭动画或启用减少动态效果时，声明式属性动画和 `StackView` 过渡直接到达最终状态。
+
+Android 的 `--ez xrack-appearance true` 和 iOS 的 `--appearance` 会打开同一个 `AppearanceConsumer`。可通过系统设置改变主题、字体大小和动画偏好。对照两行文字可以检查继承方向与显式从左到右的区别，点 **Change width** 可以观察动画。iOS 示例的 **Change host traits** 可以在应用内切换视图的主题、字体大小和方向。
+
+在 Android 13 及以上的测试模拟器上，可用 `bazel run //bazel:adb -- -s <模拟器编号> shell cmd locale set-app-locales dev.xrack.sdk.consumer --locales ar` 切到阿拉伯语，再省略 `--locales ar` 恢复跟随系统语言。[Android 应用语言设置](https://developer.android.com/guide/topics/resources/app-languages)
+
+## 嵌入视图的多点触控
+
+Android 的 `XRackSurfaceView` 和 iOS 的 `XRackView` 会把各触点交给 XRack，沿用 `.xr` 的 `ScaleRotateGestureHandler` 和 `TouchArea.multi-touch`。双指缩放和旋转可绑定到界面内容。手势接管触点后，后续事件由手势处理器消费，直到抬手。系统取消触摸、嵌入表面卸载或窗口失去焦点时，XRack 会取消正在处理的手势并释放触点。
+
+SDK 消费示例的 `GestureConsumer` 提供手势画板、触点计数和点击探针。Android 安装 `android_sdk_consumer` APK 后，用 `bazel run //bazel:adb -- shell am start -n dev.xrack.sdk.consumer/.EmbeddedActivity --ez xrack-gestures true` 打开。iOS 的 `XRackConsumer` scheme 使用 `--gestures` 启动参数打开同一份 `.xr` 界面。
 
 ## 构建和发布
 

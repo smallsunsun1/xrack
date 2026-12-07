@@ -1,0 +1,35 @@
+import { GameCampaign, GameLevel } from "../../crates/xrack/ui/campaign.xr";
+
+export component CampaignProbe inherits Window {
+    in property <bool> repeat-id: false;
+    out property <int> ticket <- flow.ticket;
+    out property <string> level <- flow.level.id;
+    out property <int> completed <- flow.completed-count;
+    out property <bool> finished <- flow.finished;
+    out property <bool> cleared <- flow.cleared;
+    out property <int> entries: 0;
+    out property <int> wins: 0;
+    out property <bool> event-state: false;
+    out property <bool> advanced-unlocked <- flow.unlocked("b");
+
+    flow := GameCampaign {
+        levels <- [GameLevel { id: "a", title: "Arrival" },
+            GameLevel { id: root.repeat-id ? "a" : "b", title: "Bridge" }, GameLevel { id: "c", title: "Core" }];
+        entered(level, ticket) => {
+            root.entries += 1;
+            root.event-state = flow.ticket == ticket && flow.level.id == level.id && !flow.cleared;
+        }
+        level-cleared(level, ticket) => {
+            root.wins += 1;
+            root.event-state = flow.ticket == ticket && flow.level.id == level.id && flow.cleared;
+        }
+    }
+
+    callback start() -> bool => { flow.start() }
+    callback play(id: string) -> bool => { flow.play(id) }
+    callback retry() -> bool => { flow.retry() }
+    callback complete(ticket: int) -> bool => { flow.complete(ticket) }
+    callback advance() -> bool => { flow.advance() }
+    callback save() -> [string] => { flow.save-state() }
+    callback load(state: [string]) -> bool => { flow.load-state(state) }
+}

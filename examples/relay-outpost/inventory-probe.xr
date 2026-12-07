@@ -1,0 +1,46 @@
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+export component InventoryProbe inherits Window {
+    in property <int> capacity: 2;
+    in property <bool> bad-rule: false;
+    out property <int> plates <- pack.quantity("plate");
+    out property <int> cells <- pack.quantity("cell");
+    out property <int> relays <- pack.quantity("relay");
+    out property <int> slots <- pack.slots-used;
+    out property <int> changes: 0;
+    out property <int> seen-slots: 0;
+
+    private property <[InventoryStack]> saved;
+    private property <[InventoryStack]> mutable-copy;
+
+    pack := GameInventory {
+        capacity <- root.capacity;
+        catalog <- [InventoryItem { id: "plate", stack-limit: 2 }, InventoryItem { id: "cell", stack-limit: 1 },
+            InventoryItem { id: root.bad-rule ? "plate" : "relay", stack-limit: 1 }];
+        changed => {
+            root.changes += 1;
+            root.seen-slots = pack.slots-used;
+        }
+    }
+
+    pure function label(result: InventoryResult) -> string {
+        match result { Applied => "ok", Invalid => "invalid", MissingItems => "missing", NoSpace => "full" }
+    }
+
+    callback add(id: string, count: int) -> string => { root.label(pack.add(id, count)) }
+    callback take(id: string, count: int) -> string => { root.label(pack.take(id, count)) }
+    callback forge(count: int) -> string => {
+        root.label(pack.exchange([InventoryStack { id: "plate", count: 1 }, InventoryStack { id: "plate", count: 1 },
+            InventoryStack { id: "cell", count: 1 }], [InventoryStack { id: "relay", count: count }]))
+    }
+    callback save() => { root.saved = pack.snapshot(); }
+    callback damage-snapshot() => {
+        root.mutable-copy = pack.snapshot();
+        Model.set(root.mutable-copy, 0, InventoryStack { id: "plate", count: 999 });
+    }
+    callback restore() -> string => { root.label(pack.restore(root.saved)) }
+    callback restore-duplicate() -> string => {
+        root.label(pack.restore([InventoryStack { id: "plate", count: 1 }, InventoryStack { id: "plate", count: 2 }]))
+    }
+    callback clear() -> string => { root.label(pack.restore([])) }
+}

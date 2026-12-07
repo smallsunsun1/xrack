@@ -1,0 +1,84 @@
+package dev.xrack.platform
+
+import android.animation.ValueAnimator
+import android.app.LocaleManager
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import android.database.ContentObserver
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.View
+
+internal data class XRackSystemAppearance(
+    val dark: Boolean,
+    val rightToLeft: Boolean,
+    val textScale: Float,
+    val increasedContrast: Boolean,
+    val boldText: Boolean,
+    val reduceMotion: Boolean,
+)
+
+internal class XRackAppearanceObserver(private val view: View, onChange: () -> Unit) {
+    private val resolver = view.context.contentResolver
+    private val motion = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = onChange()
+    }
+    private val durationScale = if (Build.VERSION.SDK_INT >= 33) DurationScaleObserver(onChange) else null
+    private val contrast = if (Build.VERSION.SDK_INT >= 34) ContrastObserver(view.context, onChange) else null
+
+    fun attach() {
+        if (Build.VERSION.SDK_INT >= 33) durationScale?.attach()
+        else resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motion)
+        if (Build.VERSION.SDK_INT >= 34) contrast?.attach()
+    }
+
+    fun detach() {
+        if (Build.VERSION.SDK_INT >= 33) durationScale?.detach()
+        else resolver.unregisterContentObserver(motion)
+        if (Build.VERSION.SDK_INT >= 34) contrast?.detach()
+    }
+
+    private class DurationScaleObserver(onChange: () -> Unit) {
+        private val listener = ValueAnimator.DurationScaleChangeListener { onChange() }
+
+        fun attach() { ValueAnimator.registerDurationScaleChangeListener(listener) }
+        fun detach() { ValueAnimator.unregisterDurationScaleChangeListener(listener) }
+    }
+
+    fun sample(): XRackSystemAppearance {
+        val resources = view.resources
+        val config = resources.configuration
+        val metrics = resources.displayMetrics
+        // XRack currently uses a shared scale. Sample Android's scale at the body text size.
+        val pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)
+        val unscaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16f, metrics)
+        // Native resources can resolve to a fallback translation while XRack uses the selected app language.
+        val selectedLocale = if (Build.VERSION.SDK_INT >= 33)
+            view.context.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)
+        else null
+        val direction = selectedLocale?.let { TextUtils.getLayoutDirectionFromLocale(it) } ?: config.layoutDirection
+        return XRackSystemAppearance(
+            dark = config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+            rightToLeft = direction == View.LAYOUT_DIRECTION_RTL,
+            textScale = pixels / unscaled,
+            increasedContrast = Build.VERSION.SDK_INT >= 34 && contrast?.increased == true,
+            boldText = Build.VERSION.SDK_INT >= 31 && config.fontWeightAdjustment in 1..1000,
+            reduceMotion = !ValueAnimator.areAnimatorsEnabled(),
+        )
+    }
+
+    private class ContrastObserver(context: Context, onChange: () -> Unit) {
+        private val manager = context.getSystemService(UiModeManager::class.java)
+        private val executor = context.mainExecutor
+        private val listener = UiModeManager.ContrastChangeListener { onChange() }
+        val increased get() = (manager?.contrast ?: 0f) > 0f
+
+        fun attach() { manager?.addContrastChangeListener(executor, listener) }
+        fun detach() { manager?.removeContrastChangeListener(listener) }
+    }
+}

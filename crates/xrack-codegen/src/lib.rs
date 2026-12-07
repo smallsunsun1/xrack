@@ -34,8 +34,8 @@ use xrack_runtime::{is_multiline_text_input, is_toggle};
 use xrack_syntax::{
     ast::{Parameter, Type},
     builtins::{
-        ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, SpatialBoundsProperty,
-        StringFunction,
+        ColorFunction, GAMEPAD_CHANGED, GeometryFunction, MathFunction, PhysicsFunction,
+        SpatialBoundsProperty, StringFunction,
     },
 };
 
@@ -6382,17 +6382,33 @@ impl<'a> Generator<'a> {
                             ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal,
                         ))
                     }
-                    (FindNavigationPath3D, [points, links, start, goal]) => {
+                    (
+                        kind @ (FindNavigationPath3D | NearestReachableWaypoint3D),
+                        [points, links, start, target @ ..],
+                    ) => {
+                        let (function, argument) = match (kind, target) {
+                            (FindNavigationPath3D, [goal]) => (
+                                quote!(::xrack_runtime::scene3d::find_navigation_path),
+                                quote!(#goal),
+                            ),
+                            (NearestReachableWaypoint3D, [position, distance]) => (
+                                quote!(
+                                    ::xrack_runtime::scene3d::nearest_reachable_navigation_point
+                                ),
+                                quote!(#position, #distance),
+                            ),
+                            _ => return Err("invalid navigation query arguments".into()),
+                        };
                         let ty = value_type(self.operand(op, 1)?)?;
                         let fields = self.scene_record_fields(&ty);
                         let enabled = scene_field(fields, "enabled", "row", quote!(true));
                         let two_way = scene_field(fields, "two-way", "row", quote!(true));
                         let penalty = scene_field(fields, "penalty", "row", quote!(0.0));
-                        quote!(::xrack_runtime::scene3d::find_navigation_path(
+                        quote!(#function(
                             (#points).snapshot().into_iter().map(|point| ::core::option::Option::Some(point.position)),
                             (#links).snapshot().into_iter().map(|row| ::xrack_runtime::scene3d::NavigationEdge3D {
                                 from: row.from_node, to: row.to_node, enabled: #enabled, two_way: #two_way, penalty: #penalty,
-                            }), #start, #goal,
+                            }), #start, #argument,
                         ))
                     }
                     (
@@ -6406,16 +6422,25 @@ impl<'a> Generator<'a> {
                             half,
                             motion,
                             blocking,
+                            options @ ..,
                         ],
-                    ) => {
+                    ) if options.len() <= 2 => {
                         let function = if kind == TileContactCell {
-                            quote!(tile_contact_cell)
+                            quote!(tile_contact_cell_with_surfaces)
                         } else {
-                            quote!(move_tile_box)
+                            quote!(move_tile_box_with_surfaces)
                         };
+                        let one_way = options.first().map_or_else(
+                            || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                            |tiles| quote!(::xrack_runtime::TileCells::Model(&(#tiles))),
+                        );
+                        let ignored = options.get(1).cloned().unwrap_or_else(|| quote!(-1));
                         quote!(::xrack_runtime::#function(
                             ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
-                            #center, #half, #motion, ::xrack_runtime::TileCells::Model(&(#blocking)),
+                            #center, #half, #motion, ::xrack_runtime::TileSurfaces {
+                                blocking: ::xrack_runtime::TileCells::Model(&(#blocking)),
+                                one_way: #one_way, ignored_platform_row: #ignored,
+                            },
                         ))
                     }
                     (TextureRgba8, [width, height, pixels]) => {
@@ -6977,7 +7002,7 @@ impl<'a> Generator<'a> {
             }
             "xr.model_count" => {
                 let model = arg(0)?;
-                quote!((#model).len() as ::core::primitive::i64)
+                quote!(((#model).len() as ::core::primitive::i64))
             }
             "xr.model_is_empty" => {
                 let model = arg(0)?;
@@ -13415,6 +13440,13 @@ impl<'a> Generator<'a> {
                 self.binding_value_or(effect, "source", quote!(::std::string::String::new()))?;
             let volume = self.binding_value_or(effect, "volume", quote!(1.0_f64))?;
             let muted = self.binding_value_or(effect, "muted", quote!(false))?;
+            let cutoff = children(effect, "xr.bind")
+                .find(|binding| binding.attribute("name") == Some("low-pass-cutoff"))
+                .map(|binding| {
+                    let value = self.visual_value(binding, &self.visuals)?;
+                    Ok::<_, String>(quote!(.with_sound_low_pass(#value)))
+                })
+                .transpose()?;
             let loops = children(effect, "xr.bind")
                 .find(|binding| binding.attribute("name") == Some("loops"))
                 .map(|binding| {
@@ -13450,7 +13482,9 @@ impl<'a> Generator<'a> {
                 })
                 .transpose()?;
             effects.extend(quote! {
-                #registrations.sound_effects.push(self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops #spatial);
+                #registrations.sound_effects.push(
+                    self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops #spatial #cutoff
+                );
             });
         }
         for dialog in element_children(element).filter(|child| native_dialog(*child)) {
@@ -18913,7 +18947,11 @@ impl<'a> Generator<'a> {
                         &[#(#routes),*], || #initial, expected, action,
                         |__xr_route, __xr_destination, __xr_removing| {
                             if input.is_some_and(|input| !input.is_current()) { return false; }
-                            let allowed = match __xr_route { #guards _ => true };
+                            let check = || match __xr_route { #guards _ => true };
+                            let allowed = match input {
+                                Some(input) => input.without_new_reads(check),
+                                None => check(),
+                            };
                             allowed && input.is_none_or(|input| input.is_current())
                         },
                         |__xr_change| __xr_change.notify(|event| match event {
@@ -19191,7 +19229,39 @@ impl<'a> Generator<'a> {
             } else {
                 quote!(true)
             };
+            let gamepad = if let Some(handler) = children(root, "xr.handler")
+                .find(|handler| handler.attr("name") == Ok(GAMEPAD_CHANGED))
+            {
+                let parameters: Vec<_> = handler
+                    .parameters()?
+                    .iter()
+                    .map(|parameter| parameter_ident(&parameter.name))
+                    .collect();
+                let fields = [
+                    quote!(device),
+                    quote!(connected),
+                    quote!(left_stick),
+                    quote!(right_stick),
+                    quote!(buttons),
+                    quote!(left_trigger),
+                    quote!(right_trigger),
+                ];
+                let statements = self.statements(handler)?;
+                quote! {
+                    fn accepts_gamepad(&self) -> ::core::primitive::bool { true }
+
+                    #[allow(unused_parens, unused_variables)]
+                    fn gamepad_changed(&mut self, __gamepad: ::xrack_runtime::GamepadEvent) {
+                        #(let #parameters = __gamepad.#fields;)*
+                        #statements
+                    }
+                }
+            } else {
+                TokenStream::new()
+            };
             quote! {
+                #gamepad
+
                 #[allow(unused_parens)]
                 fn close_requested(&mut self) -> ::core::primitive::bool {
                     #close
@@ -21473,7 +21543,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 115,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 116,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

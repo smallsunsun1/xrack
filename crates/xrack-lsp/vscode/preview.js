@@ -177,6 +177,7 @@ xrack-runtime = ${dependency('xrack-runtime')}
 xrack-layout = ${dependency('xrack-layout')}
 xrack-renderer-wgpu = ${dependency('xrack-renderer-wgpu')}
 pollster = "1.0"
+serde_json = "1.0"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
@@ -339,8 +340,21 @@ function page(webview, media, filename) {
 </footer>
 <script nonce="${nonce}" src="${resource('viewport-statistics.js')}"></script>
 <script nonce="${nonce}" src="${resource('scene-translation.js')}"></script>
+<script nonce="${nonce}" src="${resource('preview-gamepad.js')}"></script>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
+const gamepads = typeof navigator.getGamepads === 'function' && typeof PreviewGamepads === 'function'
+    ? new PreviewGamepads(message => vscode.postMessage(message), () => navigator.getGamepads(),
+        callback => window.requestAnimationFrame(callback), frame => window.cancelAnimationFrame(frame))
+    : undefined;
+if (gamepads) {
+    const syncFocus = () => gamepads.setFocused(document.hasFocus() && !document.hidden);
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', () => gamepads.setFocused(false));
+    window.addEventListener('pagehide', () => gamepads.setFocused(false));
+    document.addEventListener('visibilitychange', syncFocus);
+    syncFocus();
+}
 const select = document.getElementById('component');
 const windowPicker = document.getElementById('window-picker');
 const windowSelect = document.getElementById('window');
@@ -1408,6 +1422,10 @@ image.addEventListener('click', event => {
     vscode.postMessage({ type: 'click', frame, ...point });
 });
 window.addEventListener('message', ({data}) => {
+    if ('gamepadTarget' in data) gamepads?.setTarget(data.gamepadTarget);
+    if (data.gamepadAcknowledged) {
+        gamepads?.acknowledge(data.gamepadAcknowledged.target, data.gamepadAcknowledged.batch);
+    }
     if ('status' in data) {
         status.textContent = data.status;
         status.dataset.phase = data.phase;
@@ -1487,6 +1505,7 @@ window.addEventListener('message', ({data}) => {
     }
     if (data.cameraNavigationChanged) updateCameraNavigation(data.cameraNavigation);
     if (data.windowClosed) {
+        gamepads?.setTarget(null);
         cancelComposition();
         if (pan && canvas.hasPointerCapture(pan.id)) canvas.releasePointerCapture(pan.id);
         pan = undefined;
@@ -1622,6 +1641,7 @@ function registerPreview(context, sceneObjectSource) {
         let animationTimer;
         let disposed = false;
         let frame = 0;
+        let nextGamepadTarget = 0;
         let ready = false;
         let scale = 1;
         let editingSceneView = false;
@@ -1869,8 +1889,17 @@ function registerPreview(context, sceneObjectSource) {
                 : 'VS Code could not apply the scene edit.');
         }
         const showFrame = (image, metadata = {}) => {
+            if (session?.gamepadEnabled && !session.windowMinimized) {
+                if (!session.gamepadTarget || session.gamepadWindow !== session.window) {
+                    session.gamepadTarget = ++nextGamepadTarget;
+                    session.gamepadWindow = session.window;
+                }
+            } else if (session) {
+                session.gamepadTarget = undefined;
+            }
             void panel.webview.postMessage({
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
+                gamepadTarget: session?.gamepadTarget ?? null,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
                 cameraOverridden: session?.cameraOverridden,
@@ -1959,6 +1988,7 @@ function registerPreview(context, sceneObjectSource) {
                             const active = session = {
                                 renderer, image: reply.image, component: selected, dynamic: true, cwd, window: reply.window ?? null,
                                 size: reply.size, scale: requestedScale, windowMinimized: reply.window_minimized,
+                                gamepadEnabled: Boolean(reply.gamepad_enabled),
                                 viewportStatistics: reply.viewport_statistics,
                                 sceneMeasurement: activated.scene_measurement,
                                 sourceVersion, sourceVersions, sceneEditing: Boolean(reply.scene_editing),
@@ -2007,6 +2037,8 @@ function registerPreview(context, sceneObjectSource) {
                     if (previous.component !== selected) {
                         Object.assign(previous, await previous.renderer.frame('select\t' + selected));
                         previous.component = selected;
+                        previous.gamepadTarget = undefined;
+                        scheduleAnimation(previous, previous.nextFrameDelay);
                     }
                     if (isCurrent()) showFrame(previous.image, {
                         status: 'Live preview', phase: 'live', components, component: selected,
@@ -2036,6 +2068,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (session?.renderer !== interpreter) void session?.renderer.stop();
                     session = { renderer, ...rendered, scale: requestedScale, rust, config, component: selected };
                     showFrame(rendered.image, { status: 'Live preview', phase: 'live', components, component: selected });
+                    scheduleAnimation(session, rendered.nextFrameDelay);
                 } finally {
                     starting = undefined;
                     if (session?.renderer !== renderer) void renderer.stop();
@@ -2106,15 +2139,17 @@ function registerPreview(context, sceneObjectSource) {
             }
         }
         function interact(message) {
-            if (debug?.stopped) return;
+            const gamepad = message.type === 'gamepad';
+            if (debug?.stopped && !gamepad) return;
             const pointer = message.type === 'pointer';
             const composing = message.type === 'composition';
             const ending = pointer && (message.phase === 'release' || message.phase === 'cancel')
                 || composing && (message.phase === 'commit' || message.phase === 'cancel')
                 || (message.type === 'delay_key' || message.type === 'key') && !message.pressed
                 || message.type === 'native_dialog_result';
-            if ((!ending && queue.busy) || !session || session.closed) return;
+            if ((!ending && !gamepad && queue.busy) || !session || session.closed) return;
             const active = session;
+            if (gamepad && message.target !== active.gamepadTarget) return;
             const cameraMotion = message.type === 'navigate_scene_camera';
             const cameraFinish = message.type === 'finish_scene_camera';
             const cameraGesture = cameraMotion || cameraFinish;
@@ -2127,7 +2162,8 @@ function registerPreview(context, sceneObjectSource) {
             if (['click', 'wheel', 'context_menu', 'hover', 'file_drop'].includes(message.type) && (message.frame !== frame
                 || !Number.isFinite(message.x) || !Number.isFinite(message.y)
                 || message.x < 0 || message.y < 0 || message.x >= 2048 || message.y >= 2048)) return;
-            if (!['click', 'scale'].includes(message.type) && !active.dynamic) return;
+            if (!active.dynamic && !gamepad && !['click', 'scale'].includes(message.type)
+                && !(message.type === 'frame' && active.gamepadEnabled)) return;
             if (composing) {
                 if (message.phase === 'start') compositionSession = { active, inputWindow, id: message.id };
                 else if (compositionSession?.active !== active || compositionSession.inputWindow !== inputWindow
@@ -2197,6 +2233,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (pendingCameraMotion === movement) pendingCameraMotion = undefined;
                 }
                 if (disposed || session !== active || active.closed) return;
+                if (gamepad && message.target !== active.gamepadTarget) return;
                 if (cameraGesture && (!editingSceneView || active.cameraNavigation !== message.navigation)) return;
                 const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
                 const cameraEdit = ['frame_scene_selection', 'use_scene_camera', 'reset_scene_camera'].includes(message.type);
@@ -2208,7 +2245,7 @@ function registerPreview(context, sceneObjectSource) {
                     && !['restore_window', 'select_window', 'frame', 'scale'].includes(message.type)) return;
                 if (active.window !== inputWindow
                     && !['select_window', 'frame', 'scale', 'native_dialog_result'].includes(message.type)) return;
-                if (queue.busy && !ending && !sceneRead) {
+                if (queue.busy && !ending && !sceneRead && !gamepad) {
                     if (message.type === 'frame') scheduleAnimation(active, 16);
                     return;
                 }
@@ -2315,6 +2352,7 @@ function registerPreview(context, sceneObjectSource) {
                         active.windows = reply.windows;
                         active.window = reply.window ?? null;
                         active.windowMinimized = reply.window_minimized;
+                        active.gamepadEnabled = Boolean(reply.gamepad_enabled);
                         active.viewportStatistics = reply.viewport_statistics;
                         active.sceneEditing = Boolean(reply.scene_editing);
                         active.sceneMeasurement = reply.scene_measurement;
@@ -2327,10 +2365,15 @@ function registerPreview(context, sceneObjectSource) {
                         }
                         if (session === active && !disposed) scheduleAnimation(active, reply.next_frame_ms);
                     } else {
-                        const command = message.type === 'scale'
-                            ? `scale\t${message.scale}`
-                            : `click\t${message.x}\t${message.y}`;
+                        let command;
+                        switch (message.type) {
+                            case 'scale': command = `scale\t${message.scale}`; break;
+                            case 'frame': command = 'frame\t'; break;
+                            case 'gamepad': command = `gamepad\t${JSON.stringify(message.input)}`; break;
+                            default: command = `click\t${message.x}\t${message.y}`;
+                        }
                         Object.assign(active, await active.renderer.frame(command));
+                        if (session === active && !disposed) scheduleAnimation(active, active.nextFrameDelay);
                     }
                     let sceneOutline;
                     if (message.type === 'scale') {
@@ -2363,6 +2406,7 @@ function registerPreview(context, sceneObjectSource) {
                         debug?.fail(error);
                         session = undefined;
                         void panel.webview.postMessage({ status: 'Preview unavailable', phase: 'error', error: error.message });
+                        void panel.webview.postMessage({ gamepadTarget: null });
                     }
                 }
             });
@@ -2404,6 +2448,15 @@ function registerPreview(context, sceneObjectSource) {
                     if (session) scheduleAnimation(session, session.nextFrameDelay);
                 } else if (!debug && ['apply_scene_transform', 'reveal_scene_source', 'reveal_scene_asset', 'replace_scene_mesh'].includes(message.type)) {
                     void editSceneObject(message).catch(error => sceneEditMessage(error.message));
+                } else if (message.type === 'gamepad' && Number.isSafeInteger(message.target)
+                    && Number.isSafeInteger(message.batch) && typeof message.input?.reset === 'boolean'
+                    && Array.isArray(message.input.samples) && message.input.samples.length <= 128) {
+                    const acknowledge = () => {
+                        if (!disposed) void panel.webview.postMessage({
+                            gamepadAcknowledged: { target: message.target, batch: message.batch },
+                        });
+                    };
+                    void Promise.resolve(interact(message)).then(acknowledge, acknowledge);
                 } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node', 'select_scene_instance', 'frame_scene_selection', 'use_scene_camera', 'reset_scene_camera', 'navigate_scene_camera', 'finish_scene_camera', 'measure_scene_point', 'undo_scene_measurement', 'clear_scene_measurement'].includes(message.type)) {
                     interact(message);
                 }

@@ -1,0 +1,125 @@
+import { TouchActionButton2D, VirtualJoystick2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct RoverKey { action: string, key: string }
+
+export component PulseRover inherits Window {
+    title: "XRack · Pulse Rover";
+    width: 568px; height: 480px; background: #0f1926;
+
+    in property <bool> realtime: true;
+    in property <bool> controls-enabled: true;
+    in property <bool> floating-stick: false;
+
+    out property <point2d> position: Point2D.new(63px, 147px);
+    out property <bool> delivered: false;
+    out property <bool> stick-active <- stick.active;
+    out property <point2d> stick-origin <- stick.origin;
+    out property <float> stick-x <- stick.horizontal;
+    out property <float> stick-y <- stick.vertical;
+    out property <float> stick-strength <- stick.strength;
+    out property <bool> boost-held <- boost.held;
+    out property <int> boost-presses <- boost.press-count;
+    out property <int> boost-releases <- boost.release-count;
+    out property <int> stick-cancellations: 0;
+    out property <bool> boosting <- boost.held || keys.action-pressed("boost");
+
+    private property <bool> enabled <- root.controls-enabled && !root.delivered;
+    private property <int> key-x <- keys.action-axis("left", "right");
+    private property <int> key-y <- keys.action-axis("up", "down");
+    private property <float> key-distance <- Math.max(1, Math.hypot(root.key-x, root.key-y));
+    private property <float> move-x <- stick.active ? stick.horizontal : root.key-x / root.key-distance;
+    private property <float> move-y <- stick.active ? stick.vertical : root.key-y / root.key-distance;
+    private property <[int]> map: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1,
+        1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    callback reset() => {
+        stick.reset();
+        boost.reset();
+        root.position = Point2D.new(63px, 147px);
+        root.delivered = false;
+        clock.restart();
+    }
+
+    callback advance(seconds: float) => {
+        if root.enabled && Math.is-finite(seconds) && seconds > 0 {
+            let speed = root.boosting ? 220px : 108px;
+            root.position = Tiles2D.move-box(root.map, 12, 42px, 42px, root.position,
+                Vector2D.new(11px, 11px), Vector2D.new(root.move-x * speed * seconds, root.move-y * speed * seconds), [1]);
+            let cell = Tiles2D.cell-index(root.map, 12, 42px, 42px, root.position);
+            if cell == 46 { root.delivered = true; }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- root.realtime && root.enabled && (root.move-x != 0 || root.move-y != 0);
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    keys := FocusScope {
+        width: 568px; height: 480px;
+        initial-focus <- reset-button;
+        game-enabled <- root.enabled;
+        game-actions: [
+            RoverKey { action: "left", key: "ArrowLeft" }, RoverKey { action: "left", key: "a" },
+            RoverKey { action: "right", key: "ArrowRight" }, RoverKey { action: "right", key: "d" },
+            RoverKey { action: "up", key: "ArrowUp" }, RoverKey { action: "up", key: "w" },
+            RoverKey { action: "down", key: "ArrowDown" }, RoverKey { action: "down", key: "s" },
+            RoverKey { action: "boost", key: "Space" },
+        ];
+
+        Text {
+            x: 32px; y: 11px; width: 475px; height: 38px; text: "Pulse Rover";
+            font-size: 28px; color: #e9f3fc;
+        }
+        Text {
+            x: 32px; y: 52px; width: 504px; height: 21px; color: #acc4d5;
+            text: "Steer with the stick or arrow keys. Hold Boost or Space to accelerate.";
+        }
+        Rectangle {
+            x: 32px; y: 82px; width: 504px; height: 210px;
+            border-radius: 12px; clip: true; background: #1d3041;
+            TileMap2D {
+                source: @image-url("terrain-atlas.png");
+                frame-columns: 2; frame-rows: 1; tiles <- root.map;
+                map-columns: 12; tile-width: 42px; tile-height: 42px;
+            }
+            Rectangle {
+                x: 424px; y: 130px; width: 34px; height: 34px; border-radius: 8px;
+                background <- root.delivered ? #347c60 : #204b42;
+                border-color: #8de3bd; border-width: 1px;
+            }
+            rover := Rectangle {
+                x <- root.position.x - 11px; y <- root.position.y - 11px; width: 22px; height: 22px;
+                border-radius: 7px; border-width: 2px; border-color: #dcf6ff;
+                background <- root.boosting ? #cf9df1 : #6acadd;
+                Rectangle { x: 7px; y: 7px; width: 8px; height: 8px; background: #28465a; border-radius: 4px; }
+            }
+        }
+        stick := VirtualJoystick2D {
+            x: 32px; y: 326px; diameter: 128px;
+            floating <- root.floating-stick; enabled <- root.enabled;
+            released(cancelled) => {
+                if cancelled { root.stick-cancellations += 1; }
+            }
+        }
+        status := Text {
+            x: 185px; y: 344px; width: 214px; height: 37px; color: #c0e5e9;
+            text <- root.delivered ? "Rover docked" : root.boosting ? "Boost active"
+                : root.move-x != 0 || root.move-y != 0 ? "Cruising" : "Rover ready";
+        }
+        boost := TouchActionButton2D {
+            x: 425px; y: 336px; diameter: 82px; label: "Boost";
+            enabled <- root.enabled;
+        }
+        reset-button := Button {
+            x: 443px; y: 435px; width: 89px; height: 34px; text: "Reset";
+            clicked => { root.reset(); keys.focus(); }
+        }
+    }
+}

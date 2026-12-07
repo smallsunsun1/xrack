@@ -1,23 +1,887 @@
+import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+import { PlanarCrowdActor, PlanarCrowdPlanner } from "crowd_motion.xr";
+
+export struct PlatformTop2D { id: string, previous: point2d, position: point2d, width: length }
+export struct BodyPose2D { position: point2d, angle: float }
+export struct PhysicsTransitions2D { entered: [int], exited: [int] }
+export enum PhysicsJoint2D { Invalid, Fixed(int), Hinge(int), Slider(int), Distance(int) }
+export struct PhysicsHit2D { body: int, distance: length, position: point2d, normal: vector2d, sensor: bool }
+
+struct PlanarShape3D { shape: string, position: point3d, size: vector3d }
+
+export component PhysicsWorld2D inherits Rectangle {
+    in property <vector2d> gravity: Vector2D.new(0px, 981px);
+    in property <int> steps-per-second: 60;
+
+    private property <physicsworld3d> world: Physics3D.new(root.planar-vector(root.gravity),
+        1.0 / Math.clamp(root.steps-per-second, 1, 240));
+    private property <bool> stepping: false;
+    private property <[PhysicsHit2D]> query-hits;
+
+    visible: false;
+
+    pure function planar-point(point: point2d) -> point3d {
+        Point3D.new(point.x / 100px, point.y / 100px, 0)
+    }
+
+    pure function planar-vector(vector: vector2d) -> vector3d {
+        Vector3D.new(vector.x / 100px, vector.y / 100px, 0)
+    }
+
+    pure function planar-box-size(size: vector2d) -> vector3d {
+        let width = size.x / 100px;
+        let height = size.y / 100px;
+        // Keep the end faces farther apart than the in-plane faces so box contact normals stay in XY.
+        Vector3D.new(width, height, 2 * Math.max(width, height))
+    }
+
+    pure function planar-direction(direction: vector2d) -> vector3d {
+        Vector3D.new(direction.x / 1px, direction.y / 1px, 0)
+    }
+
+    pure function planar-hit(hit: physicshit3d) -> PhysicsHit2D {
+        let position = hit.position;
+        let normal = hit.normal;
+        let magnitude = Math.hypot(normal.x, normal.y);
+        PhysicsHit2D {
+            body: hit.body, distance: hit.distance * 100px, sensor: hit.sensor,
+            position: Point2D.new(position.x * 100px, position.y * 100px),
+            normal: magnitude > 0 ? Vector2D.new((normal.x / magnitude) * 1px, (normal.y / magnitude) * 1px)
+                : Vector2D.new(0px, 0px),
+        }
+    }
+
+    pure function ray-cast(origin: point2d, direction: vector2d, distance: length,
+        group-mask: int, ignore-body: int, include-sensors: bool) -> PhysicsHit2D {
+        root.planar-hit(Physics3D.ray-cast(root.world, root.planar-point(origin),
+            root.planar-direction(direction), distance / 100px, group-mask, ignore-body, include-sensors))
+    }
+
+    callback ray-cast-all(origin: point2d, direction: vector2d, distance: length,
+        group-mask: int, ignore-body: int, include-sensors: bool) -> [PhysicsHit2D] => {
+        root.query-hits = [];
+        for hit in Physics3D.ray-cast-all(root.world, root.planar-point(origin),
+            root.planar-direction(direction), distance / 100px, group-mask, ignore-body, include-sensors) {
+            Model.append(root.query-hits, root.planar-hit(hit));
+        }
+        let hits = root.query-hits;
+        root.query-hits = [];
+        hits
+    }
+
+    pure function circle-shape(radius: length) -> PlanarShape3D {
+        let diameter = 2 * (radius / 100px);
+        PlanarShape3D { shape: "sphere", position: Point3D.new(0, 0, 0),
+            size: Vector3D.new(diameter, diameter, diameter) }
+    }
+
+    pure function sweep-circle(center: point2d, radius: length, direction: vector2d, distance: length,
+        group-mask: int, ignore-body: int, include-sensors: bool) -> PhysicsHit2D {
+        root.planar-hit(Physics3D.shape-cast(root.world, root.planar-point(center), Vector3D.new(0, 0, 0),
+            [root.circle-shape(radius)], root.planar-direction(direction), distance / 100px,
+            group-mask, ignore-body, include-sensors))
+    }
+
+    pure function pose(body: int) -> BodyPose2D {
+        let center = Physics3D.position(root.world, body);
+        let rotation = Physics3D.rotation(root.world, body);
+        BodyPose2D { position: Point2D.new(center.x * 100px, center.y * 100px), angle: rotation.z }
+    }
+
+    pure function velocity(body: int) -> vector2d {
+        let speed = Physics3D.velocity(root.world, body);
+        Vector2D.new(speed.x * 100px, speed.y * 100px)
+    }
+
+    callback add-box(center: point2d, size: vector2d, mass: float, friction: float, restitution: float) -> int => {
+        let body = Physics3D.add-box(root.world, root.planar-point(center),
+            root.planar-box-size(size), mass, friction, restitution);
+        let failed = body > 0 && mass > 0 && !Physics3D.set-axis-locks(root.world, body, 4, 3);
+        if failed { Physics3D.remove(root.world, body); }
+        failed ? 0 : body
+    }
+
+    callback add-oriented-box(center: point2d, size: vector2d, angle: float, mass: float,
+        friction: float, restitution: float) -> int => {
+        let body = Physics3D.add-body(root.world, root.planar-point(center), Vector3D.new(0, 0, angle), [
+            PlanarShape3D { shape: "box", position: Point3D.new(0, 0, 0), size: root.planar-box-size(size) },
+        ], mass, friction, restitution);
+        let failed = body > 0 && mass > 0 && !Physics3D.set-axis-locks(root.world, body, 4, 3);
+        if failed { Physics3D.remove(root.world, body); }
+        failed ? 0 : body
+    }
+
+    callback add-circle(center: point2d, radius: length, mass: float, friction: float, restitution: float) -> int => {
+        let body = Physics3D.add-sphere(root.world, root.planar-point(center), radius / 100px, mass, friction, restitution);
+        let failed = body > 0 && mass > 0 && !Physics3D.set-axis-locks(root.world, body, 4, 3);
+        if failed { Physics3D.remove(root.world, body); }
+        failed ? 0 : body
+    }
+
+    callback impulse(body: int, amount: vector2d) -> bool => {
+        Physics3D.apply-impulse(root.world, body, root.planar-vector(amount))
+    }
+
+    callback impulse-at(body: int, amount: vector2d, at: point2d) -> bool => {
+        Physics3D.apply-impulse-at(root.world, body, root.planar-vector(amount), root.planar-point(at))
+    }
+
+    callback add-fixed-joint(first: int, second: int, anchor: point2d) -> PhysicsJoint2D => {
+        let joint = Physics3D.add-fixed-joint(root.world, first, second, root.planar-point(anchor));
+        joint > 0 ? PhysicsJoint2D::Fixed(joint) : PhysicsJoint2D::Invalid
+    }
+
+    callback add-hinge(first: int, second: int, anchor: point2d, minimum: float, maximum: float) -> PhysicsJoint2D => {
+        let joint = Physics3D.add-revolute-joint(root.world, first, second, root.planar-point(anchor),
+            Vector3D.new(0, 0, 1), minimum, maximum);
+        joint > 0 ? PhysicsJoint2D::Hinge(joint) : PhysicsJoint2D::Invalid
+    }
+
+    callback add-slider(first: int, second: int, anchor: point2d, axis: vector2d,
+        minimum: length, maximum: length) -> PhysicsJoint2D => {
+        let joint = Physics3D.add-prismatic-joint(root.world, first, second, root.planar-point(anchor),
+            root.planar-vector(axis), minimum / 100px, maximum / 100px);
+        joint > 0 ? PhysicsJoint2D::Slider(joint) : PhysicsJoint2D::Invalid
+    }
+
+    callback add-distance-joint(first: int, second: int, first-anchor: point2d, second-anchor: point2d,
+        minimum: length, maximum: length) -> PhysicsJoint2D => {
+        let joint = Physics3D.add-distance-joint(root.world, first, second,
+            root.planar-point(first-anchor), root.planar-point(second-anchor), minimum / 100px, maximum / 100px);
+        joint > 0 ? PhysicsJoint2D::Distance(joint) : PhysicsJoint2D::Invalid
+    }
+
+    pure function hinge-angle(joint: PhysicsJoint2D) -> float {
+        match joint {
+            Hinge(handle) => Physics3D.joint-position(root.world, handle),
+            Invalid => 0, Fixed(_) => 0, Slider(_) => 0, Distance(_) => 0,
+        }
+    }
+
+    pure function joint-length(joint: PhysicsJoint2D) -> length {
+        match joint {
+            Slider(handle) => Physics3D.joint-position(root.world, handle) * 100px,
+            Distance(handle) => Physics3D.joint-position(root.world, handle) * 100px,
+            Invalid => 0px, Fixed(_) => 0px, Hinge(_) => 0px,
+        }
+    }
+
+    callback drive-hinge(joint: PhysicsJoint2D, speed: float, maximum-torque: float) -> bool => {
+        match joint {
+            Hinge(handle) => Physics3D.set-joint-motor(root.world, handle, speed, maximum-torque),
+            Invalid => false, Fixed(_) => false, Slider(_) => false, Distance(_) => false,
+        }
+    }
+
+    callback drive-slider(joint: PhysicsJoint2D, speed: length, maximum-force: float) -> bool => {
+        match joint {
+            Slider(handle) => Physics3D.set-joint-motor(root.world, handle, speed / 100px, maximum-force),
+            Invalid => false, Fixed(_) => false, Hinge(_) => false, Distance(_) => false,
+        }
+    }
+
+    callback set-hinge-limits(joint: PhysicsJoint2D, minimum: float, maximum: float) -> bool => {
+        match joint {
+            Hinge(handle) => Physics3D.set-joint-limits(root.world, handle, minimum, maximum),
+            Invalid => false, Fixed(_) => false, Slider(_) => false, Distance(_) => false,
+        }
+    }
+
+    callback set-length-limits(joint: PhysicsJoint2D, minimum: length, maximum: length) -> bool => {
+        let handle = match joint {
+            Slider(handle) => handle, Distance(handle) => handle,
+            Invalid => 0, Fixed(_) => 0, Hinge(_) => 0,
+        };
+        handle > 0 && Physics3D.set-joint-limits(root.world, handle, minimum / 100px, maximum / 100px)
+    }
+
+    callback remove-joint(joint: PhysicsJoint2D) -> bool => {
+        let handle = match joint {
+            Fixed(handle) => handle, Hinge(handle) => handle, Slider(handle) => handle, Distance(handle) => handle,
+            Invalid => 0,
+        };
+        handle > 0 && Physics3D.remove-joint(root.world, handle)
+    }
+
+    callback add-box-sensor(center: point2d, size: vector2d, angle: float) -> int => {
+        Physics3D.add-box-trigger(root.world, root.planar-point(center),
+            root.planar-box-size(size), Vector3D.new(0, 0, angle))
+    }
+
+    callback add-circle-sensor(center: point2d, radius: length) -> int => {
+        Physics3D.add-trigger(root.world, root.planar-point(center), Vector3D.new(0, 0, 0), [root.circle-shape(radius)])
+    }
+
+    callback set-collision-filter(body: int, layer: int, ignore-layers: int) -> bool => {
+        Physics3D.set-collision-filter(root.world, body, layer, ignore-layers)
+    }
+
+    callback watch-contacts(body: int, enabled: bool) -> bool => {
+        Physics3D.set-contact-events(root.world, body, enabled)
+    }
+
+    pure function touching(body: int) -> [int] { Physics3D.contact-bodies(root.world, body) }
+
+    pure function contact-changes(body: int) -> PhysicsTransitions2D {
+        PhysicsTransitions2D {
+            entered: Physics3D.contact-entered(root.world, body),
+            exited: Physics3D.contact-exited(root.world, body),
+        }
+    }
+
+    pure function sensor-changes(sensor: int) -> PhysicsTransitions2D {
+        PhysicsTransitions2D {
+            entered: Physics3D.trigger-entered(root.world, sensor),
+            exited: Physics3D.trigger-exited(root.world, sensor),
+        }
+    }
+
+    pure function sensor-overlaps(sensor: int, body: int) -> bool {
+        Physics3D.trigger-overlaps(root.world, sensor, body)
+    }
+
+    callback set-ccd(body: int, enabled: bool) -> bool => { Physics3D.set-body-ccd(root.world, body, enabled) }
+    callback set-gravity(value: vector2d) -> bool => { Physics3D.set-gravity(root.world, root.planar-vector(value)) }
+    callback remove(body: int) -> bool => { Physics3D.remove(root.world, body) }
+    callback clear() -> bool => { Physics3D.clear(root.world) }
+    callback stepped();
+
+    callback step() -> bool => {
+        let accepted = !root.stepping;
+        if accepted { root.stepping = true; }
+        let advanced = accepted && Physics3D.step(root.world);
+        if advanced { root.stepped(); }
+        if accepted { root.stepping = false; }
+        advanced
+    }
+}
+
+export component RigidBody2D inherits Rectangle {
+    in property <BodyPose2D> pose;
+    in property <length> body-width: 32px;
+    in property <length> body-height: 32px;
+
+    width <- root.body-width;
+    height <- root.body-height;
+    x <- root.pose.position.x - root.body-width / 2;
+    y <- root.pose.position.y - root.body-height / 2;
+    transform <- Transform2D.around(Transform2D.rotation(root.pose.angle),
+        Point2D.new(root.body-width / 2, root.body-height / 2));
+
+    @children
+}
+
+export enum TileRouteState2D { Idle, Moving, Replanning, Waiting, Arrived }
+
+export component TileNavigationAgent2D inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <[int]> blocking: [1];
+    in property <bool> diagonal: false;
+    in property <length> speed: 120px;
+    in property <length> body-width: 20px;
+    in property <length> body-height: 20px;
+    in-out property <int> destination: -1;
+
+    out property <point2d> position;
+    out property <int> anchor: -1;
+    out property <int> cell <- root.anchor >= 0
+        ? Tiles2D.cell-index(root.tiles, root.map-columns, root.tile-width, root.tile-height, root.position) : -1;
+    out property <[int]> route <- Tiles2D.find-path(
+        root.tiles, root.map-columns, root.anchor, root.destination, root.blocking, root.diagonal);
+    out property <bool> reachable <- Model.count(root.route) > 0;
+    out property <bool> blocked: false;
+    out property <bool> waiting-for-transit: false;
+    out property <bool> replanning <- root.leg >= 0 && root.leg != root.planned-next;
+    out property <int> next-cell <- root.replanning ? root.recenter-cell : root.planned-next;
+    out property <TileRouteState2D> state <- root.replanning
+        ? (root.next-cell >= 0 && !root.blocked ? TileRouteState2D::Replanning : TileRouteState2D::Waiting)
+        : root.destination < 0 || root.anchor < 0 ? TileRouteState2D::Idle
+        : !root.reachable || root.blocked || root.waiting-for-transit ? TileRouteState2D::Waiting
+        : root.anchor == root.destination ? TileRouteState2D::Arrived : TileRouteState2D::Moving;
+
+    private property <int> leg: -1;
+    private property <int> planned-next <- Model.at(root.route, 1, -1);
+    private property <int> recenter-cell <- root.cell == root.leg && root.walkable(root.cell) ? root.cell
+        : root.walkable(root.anchor) ? root.anchor : -1;
+    private property <vector2d> half-size <- Vector2D.new(root.body-width / 2, root.body-height / 2);
+    private property <bool> valid <- root.map-columns > 0
+        && Math.is-finite(root.tile-width / 1px) && Math.is-finite(root.tile-height / 1px)
+        && root.body-width > 0px && root.body-height > 0px
+        && root.body-width <= root.tile-width && root.body-height <= root.tile-height;
+
+    width <- root.body-width;
+    height <- root.body-height;
+    x <- root.position.x - root.half-size.x;
+    y <- root.position.y - root.half-size.y;
+    visible <- root.anchor >= 0;
+
+    pure function cell-center(cell: int) -> point2d {
+        let columns = Math.max(1, root.map-columns);
+        let column = cell % columns;
+        let row = cell / columns;
+        Point2D.new((column + 0.5) * root.tile-width, (row + 0.5) * root.tile-height)
+    }
+
+    pure function walkable(cell: int) -> bool {
+        cell >= 0 && Model.count(Tiles2D.find-path(root.tiles, root.map-columns, cell, cell, root.blocking)) == 1
+    }
+
+    pure function finite-center(point: point2d) -> bool {
+        Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px)
+    }
+
+    pure function occupies-cell(cell: int) -> bool {
+        let center = root.cell-center(cell);
+        root.valid && root.anchor >= 0 && cell >= 0 && cell < Model.count(root.tiles)
+            && Math.abs(root.position.x - center.x) < root.half-size.x + root.tile-width / 2
+            && Math.abs(root.position.y - center.y) < root.half-size.y + root.tile-height / 2
+    }
+
+    callback reached(cell: int);
+    callback allow-transition(source: int, target: int) -> bool => { true }
+
+    callback place(cell: int) -> bool => {
+        let center = root.cell-center(cell);
+        let accepted = root.valid && root.walkable(cell) && root.finite-center(center);
+        if accepted {
+            root.anchor = cell;
+            root.position = center;
+            root.leg = -1;
+            root.blocked = false;
+            root.waiting-for-transit = false;
+        }
+        accepted
+    }
+
+    callback step(seconds: float) => {
+        if root.valid && root.next-cell >= 0 && Math.is-finite(seconds) && seconds > 0
+            && Math.is-finite(root.speed / 1px) && root.speed > 0px {
+            let cell = root.next-cell;
+            root.waiting-for-transit = root.leg < 0 && !root.allow-transition(root.anchor, cell);
+            root.blocked = false;
+            if !root.waiting-for-transit && root.next-cell == cell && root.valid {
+                let before = root.position;
+                let center = root.cell-center(cell);
+                if root.finite-center(center) {
+                    let dx = center.x - before.x;
+                    let dy = center.y - before.y;
+                    let distance = Math.hypot(dx / 1px, dy / 1px);
+                    let fraction = distance > 0 ? Math.min(1, (root.speed / 1px) * seconds / distance) : 1;
+                    let motion = Vector2D.new(dx * fraction, dy * fraction);
+                    let moved = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+                        before, root.half-size, motion, root.blocking);
+                    root.blocked = Math.abs(moved.x - before.x - motion.x) > 0.000001px
+                        || Math.abs(moved.y - before.y - motion.y) > 0.000001px;
+                    if !root.blocked && fraction == 1 {
+                        root.position = center;
+                        root.anchor = cell;
+                        root.leg = -1;
+                        if root.state == TileRouteState2D::Arrived { root.reached(cell); }
+                    } else {
+                        root.position = moved;
+                        if root.leg < 0 && (moved.x != before.x || moved.y != before.y) { root.leg = cell; }
+                    }
+                } else {
+                    root.blocked = true;
+                }
+            }
+        } else {
+            root.blocked = false;
+            root.waiting-for-transit = false;
+        }
+    }
+
+    @children
+}
+
+struct TileTrafficRequest2D { actor: string }
+
+export component TileTrafficGate2D inherits Rectangle {
+    in property <[int]> mask;
+    out property <string> holder: "";
+    out property <int> waiting-count <- Model.count(root.queue);
+
+    private property <[TileTrafficRequest2D]> queue;
+    private property <TileTrafficRequest2D> empty: TileTrafficRequest2D { actor: "" };
+
+    visible: false;
+
+    pure function covers(cell: int) -> bool { Model.at(root.mask, cell, 0) > 0 }
+    pure function holds(actor: string) -> bool { actor != "" && root.holder == actor }
+
+    callback request(actor: string) -> bool => {
+        if actor != "" && !root.holds(actor) {
+            if root.holder == "" {
+                root.holder = actor;
+            } else if Model.index-of(root.queue, "actor", actor) < 0 {
+                Model.append(root.queue, TileTrafficRequest2D { actor: actor });
+            }
+        }
+        root.holds(actor)
+    }
+
+    callback withdraw(actor: string) -> bool => {
+        let index = Model.index-of(root.queue, "actor", actor);
+        if index >= 0 { Model.remove(root.queue, index); }
+        index >= 0
+    }
+
+    callback release(actor: string) -> bool => {
+        let accepted = root.holds(actor);
+        if accepted {
+            let next = Model.at(root.queue, 0, root.empty);
+            if next.actor != "" { Model.remove(root.queue, 0); }
+            root.holder = next.actor;
+        }
+        accepted
+    }
+
+    callback reset() => {
+        Model.clear(root.queue);
+        root.holder = "";
+    }
+}
+
+component GamePointerCapture2D inherits Rectangle {
+    in property <length> size: 128px;
+    in property <bool> enabled: true;
+    out property <bool> held <- root.enabled && root.claimed && surface.pressed;
+    out property <point2d> origin;
+    out property <point2d> position;
+
+    private property <bool> claimed: false;
+    private property <bool> touch-contact: false;
+    private property <int> finger: 0;
+
+    width <- root.size;
+    height <- root.size;
+
+    callback pressed();
+    callback released(cancelled: bool);
+
+    callback reset() => {
+        if root.claimed {
+            root.claimed = false;
+            root.released(true);
+        }
+    }
+
+    surface := TouchArea {
+        width <- root.size;
+        height <- root.size;
+        enabled <- root.enabled;
+        accepted-buttons: [primary];
+        multi-touch: true;
+        cursor-shape: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && !root.claimed && root.enabled {
+                root.touch-contact = event.is-touch;
+                root.finger = event.touch-finger-id;
+                root.origin = Point2D.new(event.x, event.y);
+                root.position = root.origin;
+                root.claimed = true;
+                root.pressed();
+            } else if root.claimed && root.touch-contact == event.is-touch && root.finger == event.touch-finger-id {
+                if event.kind == PointerEventKind.move && root.enabled {
+                    root.position = Point2D.new(event.x, event.y);
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.claimed = false;
+                    root.released(!root.enabled || event.kind == PointerEventKind.cancel);
+                }
+            }
+        }
+    }
+}
+
+export struct TileCrowdActor2D { id: string, position: point2d, preferred: vector2d, radius: length }
+export struct TileCrowdMove2D { id: string, velocity: vector2d, diverted: bool }
+struct TileCrowdInterval { enter: float, leave: float }
+
+export component TileCrowdSteering2D inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <[int]> blocking: [1];
+    in property <length> margin: 2px;
+    in property <float> lookahead: 0.45;
+
+    private property <[PlanarCrowdActor]> staged;
+    private property <[TileCrowdMove2D]> moves;
+    private property <bool> sweep-clear: true;
+
+    visible: false;
+
+    planner := PlanarCrowdPlanner {
+        margin <- root.margin / 1px;
+        lookahead <- root.lookahead;
+        clears-world(actor, velocity, seconds) => { root.clears-map(actor, velocity, seconds) }
+    }
+
+    pure function interval(start: float, travel: float, low: float, high: float) -> TileCrowdInterval {
+        if travel > 0 { TileCrowdInterval { enter: (low - start) / travel, leave: (high - start) / travel } }
+        else if travel < 0 { TileCrowdInterval { enter: (high - start) / travel, leave: (low - start) / travel } }
+        else if start > low && start < high { TileCrowdInterval { enter: 0, leave: 1 } }
+        else { TileCrowdInterval { enter: 1, leave: 0 } }
+    }
+
+    pure function crosses-tile(x: float, y: float, dx: float, dy: float, radius: float, col: int, row: int) -> bool {
+        let width = root.tile-width / 1px;
+        let height = root.tile-height / 1px;
+        let horizontal = root.interval(x, dx, col * width - radius, (col + 1) * width + radius);
+        let vertical = root.interval(y, dy, row * height - radius, (row + 1) * height + radius);
+        let enter = Math.max(0, Math.max(horizontal.enter, vertical.enter));
+        let leave = Math.min(1, Math.min(horizontal.leave, vertical.leave));
+        enter < leave
+    }
+
+    callback clears-map(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool => {
+        let position = actor.position;
+        let radius = actor.radius;
+        let dx = velocity.x * seconds;
+        let dy = velocity.z * seconds;
+        let end-x = position.x + dx;
+        let end-y = position.z + dy;
+        root.sweep-clear = Math.is-finite(end-x) && Math.is-finite(end-y);
+        let count = Model.count(root.tiles);
+        if root.sweep-clear && count > 0 {
+            let columns = root.map-columns;
+            let rows = (count - 1) / columns + 1;
+            let width = root.tile-width / 1px;
+            let height = root.tile-height / 1px;
+            let first-col = Math.clamp(Math.floor((Math.min(position.x, end-x) - radius) / width), 0, columns);
+            let last-col = Math.clamp(Math.floor((Math.max(position.x, end-x) + radius) / width), -1, columns - 1);
+            let first-row = Math.clamp(Math.floor((Math.min(position.z, end-y) - radius) / height), 0, rows);
+            let last-row = Math.clamp(Math.floor((Math.max(position.z, end-y) + radius) / height), -1, rows - 1);
+            for ny in Math.max(0, last-row - first-row + 1) {
+                for nx in Math.max(0, last-col - first-col + 1) {
+                    if root.sweep-clear {
+                        let col = first-col + nx;
+                        let row = first-row + ny;
+                        let tile = Tiles2D.cell(root.tiles, columns, col, row);
+                        if tile >= 0 && root.crosses-tile(position.x, position.z, dx, dy, radius, col, row) {
+                            for solid in root.blocking { if tile == solid { root.sweep-clear = false; } }
+                        }
+                    }
+                }
+            }
+        }
+        root.sweep-clear
+    }
+
+    callback plan(actors: [TileCrowdActor2D], seconds: float) -> [TileCrowdMove2D] => {
+        root.staged = [];
+        root.moves = [];
+        if Model.count(actors) <= 64 && root.map-columns > 0 && root.tile-width > 0px && root.tile-height > 0px
+            && Math.is-finite(root.tile-width / 1px) && Math.is-finite(root.tile-height / 1px) {
+            for actor in actors {
+                let position = actor.position;
+                let preferred = actor.preferred;
+                Model.append(root.staged, PlanarCrowdActor {
+                    id: actor.id, position: Point3D.new(position.x / 1px, 0, position.y / 1px),
+                    preferred: Vector3D.new(preferred.x / 1px, 0, preferred.y / 1px),
+                    radius: actor.radius / 1px, segment-height: 0,
+                });
+            }
+            for move in planner.plan(root.staged, seconds) {
+                let velocity = move.velocity;
+                Model.append(root.moves, TileCrowdMove2D {
+                    id: move.id, velocity: Vector2D.new(velocity.x * 1px, velocity.z * 1px), diverted: move.diverted,
+                });
+            }
+        }
+        let result = root.moves;
+        root.staged = [];
+        root.moves = [];
+        result
+    }
+}
+
+export component VirtualJoystick2D inherits Rectangle {
+    in property <length> diameter: 128px;
+    in property <length> knob-diameter: 44px;
+    in property <float> dead-zone: 0.15;
+    in property <bool> floating: false;
+    in property <bool> enabled: true;
+    in property <color> base-color: #213d50;
+    in property <color> rim-color: #537a90;
+    in property <color> knob-color: #83d8e7;
+
+    out property <bool> active <- capture.held;
+    out property <point2d> origin <- root.active && root.floating ? capture.origin : root.center;
+    out property <float> strength <- root.active && root.travel > 0px
+        ? Math.clamp((root.distance / (root.travel / 1px) - root.zone) / (1 - root.zone), 0, 1) : 0;
+    out property <float> horizontal <- root.strength > 0 ? root.strength * (root.offset-x / 1px) / root.distance : 0;
+    out property <float> vertical <- root.strength > 0 ? root.strength * (root.offset-y / 1px) / root.distance : 0;
+
+    private property <length> size <- Math.is-finite(root.diameter / 1px) && root.diameter > 0px ? root.diameter : 128px;
+    private property <length> knob-size <- Math.is-finite(root.knob-diameter / 1px) && root.knob-diameter > 0px
+        ? Math.min(root.knob-diameter, root.size * 0.8) : root.size / 3;
+    private property <length> travel <- (root.size - root.knob-size) / 2;
+    private property <float> zone <- Math.is-finite(root.dead-zone) ? Math.clamp(root.dead-zone, 0, 0.95) : 0.15;
+    private property <point2d> center <- Point2D.new(root.size / 2, root.size / 2);
+    private property <length> offset-x <- root.active ? capture.position.x - root.origin.x : 0px;
+    private property <length> offset-y <- root.active ? capture.position.y - root.origin.y : 0px;
+    private property <float> distance <- Math.hypot(root.offset-x / 1px, root.offset-y / 1px);
+    private property <float> visual-scale <- root.distance > 0 ? Math.min(1, (root.travel / 1px) / root.distance) : 1;
+
+    width <- root.size;
+    height <- root.size;
+
+    callback pressed();
+    callback released(cancelled: bool);
+    callback reset() => { capture.reset(); }
+
+    Rectangle {
+        x <- root.origin.x - root.size / 2; y <- root.origin.y - root.size / 2;
+        width <- root.size; height <- root.size; border-radius <- root.size / 2;
+        background <- root.base-color; border-color <- root.rim-color; border-width: 2px;
+    }
+    Rectangle {
+        x <- root.origin.x - root.size / 5; y <- root.origin.y - root.size / 5;
+        width <- root.size * 0.4; height <- root.size * 0.4; border-radius <- root.size / 5;
+        border-color <- root.rim-color; border-width: 1px;
+    }
+    Rectangle {
+        x <- root.origin.x + root.offset-x * root.visual-scale - root.knob-size / 2;
+        y <- root.origin.y + root.offset-y * root.visual-scale - root.knob-size / 2;
+        width <- root.knob-size; height <- root.knob-size; border-radius <- root.knob-size / 2;
+        background <- root.knob-color;
+    }
+
+    capture := GamePointerCapture2D {
+        size <- root.size;
+        enabled <- root.enabled;
+        pressed => { root.pressed(); }
+        released(cancelled) => { root.released(cancelled); }
+    }
+}
+
+export component TouchActionButton2D inherits Rectangle {
+    in property <length> diameter: 76px;
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    in property <color> button-color: #514171;
+    in property <color> pressed-color: #a18ad8;
+    in property <color> rim-color: #b49adf;
+    in property <color> text-color: #f4edf9;
+
+    out property <bool> held <- capture.held;
+    out property <int> press-count: 0;
+    out property <int> release-count: 0;
+
+    private property <length> size <- Math.is-finite(root.diameter / 1px) && root.diameter > 0px ? root.diameter : 76px;
+
+    width <- root.size;
+    height <- root.size;
+    border-radius <- root.size / 2;
+    border-color <- root.rim-color;
+    border-width: 2px;
+    background <- root.held ? root.pressed-color : root.button-color;
+
+    callback pressed();
+    callback released(cancelled: bool);
+    callback reset() => { capture.reset(); }
+
+    Text {
+        width <- root.size; height <- root.size;
+        text <- root.label; color <- root.text-color;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+
+    capture := GamePointerCapture2D {
+        size <- root.size;
+        enabled <- root.enabled;
+        pressed => {
+            root.press-count += 1;
+            root.pressed();
+        }
+        released(cancelled) => {
+            root.release-count += 1;
+            root.released(cancelled);
+        }
+    }
+}
+
+export component FollowCamera2D inherits Rectangle {
+    in property <point2d> target;
+    in property <vector2d> velocity;
+    in property <vector2d> dead-zone;
+    in property <float> half-life: 0.12;
+    in property <float> look-ahead: 0;
+    in property <vector2d> look-ahead-limit: Vector2D.new(96px, 64px);
+    in property <int> shake-seed: 1;
+
+    private property <bool> initialized: false;
+    private property <point2d> settled;
+    private property <point2d> origin;
+    private property <float> duration: 0;
+    private property <float> elapsed: 0;
+    private property <length> amplitude: 0px;
+    private property <int> serial: 0;
+    private property <int> pulse-seed: 0;
+    private property <float> phase <- Math.mod(root.elapsed, 4096.0) * 24;
+    private property <float> envelope <- root.shaking
+        ? Math.min(1, root.elapsed * 60) * (1 - root.elapsed / root.duration) : 0;
+    out property <point2d> follow-center <- root.initialized ? root.settled
+        : root.finite-point(root.target) ? root.target : root.origin;
+    out property <bool> shaking <- root.amplitude > 0px && root.elapsed < root.duration;
+    out property <vector2d> shake-offset <- root.shaking
+        ? Vector2D.new(root.amplitude * root.envelope * root.noise-axis(1),
+            root.amplitude * root.envelope * root.noise-axis(2))
+        : Vector2D.new(0px, 0px);
+    out property <point2d> center <- Point2D.new(root.follow-center.x + root.shake-offset.x,
+        root.follow-center.y + root.shake-offset.y);
+
+    visible: false;
+
+    pure function finite-point(point: point2d) -> bool {
+        Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px)
+    }
+
+    pure function lead(speed: length, limit: length) -> length {
+        let cap = Math.is-finite(limit / 1px) ? Math.max(0px, limit) : 0px;
+        root.look-ahead > 0 && Math.is-finite(root.look-ahead) && Math.is-finite(speed / 1px)
+            ? Math.clamp(speed * root.look-ahead, -cap, cap) : 0px
+    }
+
+    pure function follow-axis(current: length, target: length, margin: length, weight: float) -> length {
+        let radius = Math.is-finite(margin / 1px) ? Math.max(0px, margin) : 0px;
+        let error = target - current;
+        let outside = Math.max(0px, error - radius) + Math.min(0px, error + radius);
+        Math.is-finite(outside / 1px) ? current + outside * weight : current
+    }
+
+    pure function noise(index: int, axis: int) -> float {
+        let prime = 2147483647;
+        let key = ((root.pulse-seed + index * 104729 + axis * 8191) % (prime - 1)) + 1;
+        let mixed = (key * key) % prime;
+        let salted = (mixed + axis * 48271 + 69621) % prime;
+        let squared = (salted * salted) % prime;
+        2.0 * ((squared * 48271) % prime) / 2147483647.0 - 1.0
+    }
+
+    pure function noise-axis(axis: int) -> float {
+        let index = Math.floor(root.phase);
+        let t = root.phase - index;
+        let fraction = t * t * (3 - 2 * t);
+        root.noise(index, axis) * (1 - fraction) + root.noise((index + 1) % 98304, axis) * fraction
+    }
+
+    callback snap() => {
+        if root.finite-point(root.target) {
+            root.settled = root.target;
+            root.initialized = true;
+        }
+        root.elapsed = 0;
+        root.duration = 0;
+        root.amplitude = 0px;
+        root.serial = 0;
+    }
+
+    callback shake(magnitude: length, seconds: float) => {
+        if magnitude > 0px && Math.is-finite(magnitude / 1px) && seconds > 0 && Math.is-finite(seconds) {
+            let prime = 2147483647;
+            root.serial = (root.serial + 1) % prime;
+            root.pulse-seed = ((root.shake-seed % prime + prime) % prime + root.serial) % prime;
+            root.amplitude = magnitude;
+            root.duration = seconds;
+            root.elapsed = 0;
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if seconds > 0 && Math.is-finite(seconds) {
+            if root.finite-point(root.target) {
+                let at = root.follow-center;
+                let weight = root.half-life > 0 && Math.is-finite(root.half-life)
+                    ? 1 - Math.pow(0.5, seconds / root.half-life) : 1.0;
+                root.settled = Point2D.new(
+                    root.follow-axis(at.x, root.target.x + root.lead(root.velocity.x, root.look-ahead-limit.x), root.dead-zone.x, weight),
+                    root.follow-axis(at.y, root.target.y + root.lead(root.velocity.y, root.look-ahead-limit.y), root.dead-zone.y, weight));
+                root.initialized = true;
+            }
+            if root.shaking { root.elapsed = Math.min(root.duration, root.elapsed + seconds); }
+        }
+    }
+}
+
+export component MovingPlatform2D inherits Rectangle {
+    in property <string> platform-id: "";
+    in property <length> platform-width: 80px;
+    in property <length> platform-height: 14px;
+    in property <color> tint: #66c6d9;
+    in-out property <point2d> position;
+    private property <point2d> previous: root.position;
+    out property <PlatformTop2D> surface <- PlatformTop2D {
+        id: root.platform-id, previous: root.previous, position: root.position, width: root.platform-width,
+    };
+
+    x <- root.position.x;
+    y <- root.position.y;
+    width <- root.platform-width;
+    height <- root.platform-height;
+    background <- root.tint;
+    border-radius: 3px;
+    @children
+
+    callback move-to(destination: point2d) => {
+        root.previous = root.position;
+        root.position = destination;
+    }
+
+    callback teleport(destination: point2d) => {
+        root.previous = destination;
+        root.position = destination;
+    }
+}
+
 export component TileCharacter2D inherits Rectangle {
     in property <[int]> tiles;
     in property <int> map-columns: 1;
     in property <length> tile-width: 32px;
     in property <length> tile-height: 32px;
     in property <[int]> blocking: [1];
+    in property <[int]> one-way;
+    in property <[PlatformTop2D]> moving-platforms;
     in property <length> body-width: 20px;
     in property <length> body-height: 26px;
     in property <length> speed: 160px;
     in property <length> gravity: 900px;
     in property <length> jump-speed: 340px;
+    in property <float> jump-buffer-seconds: 0;
+    in property <float> coyote-seconds: 0;
     in property <length> max-fall-speed: 960px;
+    in property <length> drop-speed: 88px;
     in-out property <point2d> position;
     in-out property <vector2d> velocity;
 
     private property <vector2d> half-size <- Vector2D.new(root.body-width / 2.0, root.body-height / 2.0);
-    out property <int> floor-cell <- root.contact(root.position, Vector2D.new(0px, 1px));
-    out property <bool> on-floor <- root.floor-cell >= 0;
+    private property <int> ignored-platform-row: -1;
+    private property <string> ignored-platform: "";
+    private property <point2d> supported-at;
+    private property <PlatformTop2D> missing-platform;
+    private property <PlatformTop2D> landing;
+    private property <float> ground-age: -1;
+    private property <float> pending-jump-age: -1;
+    private property <float> pending-jump-window: 0;
+    out property <string> supporting-platform: "";
+    private property <int> solid-floor <- root.contact(root.position, Vector2D.new(0px, 1px));
+    private property <int> surface-floor <- Model.count(root.one-way) == 0 ? root.solid-floor
+        : Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width,
+        root.tile-height, root.position, root.half-size, Vector2D.new(0px, 1px), root.blocking,
+        root.one-way, root.ignored-platform-row);
+    out property <int> floor-cell <- root.velocity.y < 0px ? root.solid-floor : root.surface-floor;
+    out property <bool> on-floor <- root.floor-cell >= 0 || root.supporting-platform != "";
+    out property <bool> on-one-way <- root.on-floor && root.solid-floor < 0;
+    out property <bool> dropping <- root.ignored-platform-row >= 0 || root.ignored-platform != "";
     out property <bool> hit-wall: false;
     out property <bool> hit-ceiling: false;
+    out property <bool> jump-pending <- root.pending-jump-age >= 0;
+    out property <int> jump-count: 0;
 
     width <- root.body-width;
     height <- root.body-height;
@@ -29,37 +893,143 @@ export component TileCharacter2D inherits Rectangle {
             at, root.half-size, face, root.blocking)
     }
 
+    pure function sweep(at: point2d, motion: vector2d) -> point2d {
+        Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            at, root.half-size, motion, root.blocking, root.one-way, root.ignored-platform-row)
+    }
+
+    pure function platform(id: string) -> PlatformTop2D {
+        Model.at(root.moving-platforms, id == "" ? -1 : Model.index-of(root.moving-platforms, "id", id), root.missing-platform)
+    }
+
+    pure function spans(x: length, left: length, width: length) -> bool {
+        width > 0px && Math.is-finite(width / 1px) && x + root.half-size.x > left && x - root.half-size.x < left + width
+    }
+
+    pure function rests-on(at: point2d, top: point2d, width: length) -> bool {
+        root.spans(at.x, top.x, width) && Math.abs(at.y + root.half-size.y - top.y) <= 0.000001px
+    }
+
+    callback find-landing(from: point2d, swept: point2d, carried: string, leaving: string) => {
+        root.landing = root.missing-platform;
+        for surface in root.moving-platforms {
+            if surface.id != "" && surface.id != root.ignored-platform && surface.id != leaving
+                && root.spans(swept.x, surface.position.x, surface.width) {
+                let start = surface.id == carried ? surface.position : surface.previous;
+                let before = from.y + root.half-size.y - start.y;
+                let after = swept.y + root.half-size.y - surface.position.y;
+                let travelled = after - before;
+                let crossing = travelled > 0px ? Math.clamp(-before / travelled, 0.0, 1.0) : 1.0;
+                let left = start.x + (surface.position.x - start.x) * crossing;
+                if before <= 0.000001px && after >= -0.000001px
+                    && (travelled > 0px || Math.abs(before) <= 0.000001px && Math.abs(after) <= 0.000001px)
+                    && root.spans(swept.x, left, surface.width)
+                    && (root.landing.id == "" || surface.position.y < root.landing.position.y) {
+                    root.landing = surface;
+                }
+            }
+        }
+    }
+
     callback landed(cell: int);
+    callback jumped();
+    callback drop-through() -> bool => {
+        let can-drop = root.on-one-way;
+        if can-drop {
+            if root.supporting-platform != "" {
+                root.ignored-platform = root.supporting-platform;
+                root.supporting-platform = "";
+            } else {
+                root.ignored-platform-row = root.floor-cell / root.map-columns;
+            }
+            let fall = Math.is-finite(root.drop-speed / 1px) ? Math.max(0px, root.drop-speed) : 88px;
+            root.velocity = Vector2D.new(root.velocity.x, Math.max(root.velocity.y, fall));
+            root.ground-age = -1;
+            root.pending-jump-age = -1;
+        }
+        can-drop
+    }
     callback teleport(destination: point2d);
     teleport(destination) => {
         root.position = destination;
         root.velocity = Vector2D.new(0px, 0px);
         root.hit-wall = false;
         root.hit-ceiling = false;
+        root.ignored-platform-row = -1;
+        root.ignored-platform = "";
+        root.supporting-platform = "";
+        root.ground-age = -1;
+        root.pending-jump-age = -1;
+        root.jump-count = 0;
     }
 
     callback step(seconds: float, horizontal: float, jump: bool);
     step(seconds, horizontal, jump) => {
         if seconds > 0.0 && Math.is-finite(seconds) && Math.is-finite(horizontal) {
-            let grounded = root.on-floor;
+            let before = root.position;
+            let support = root.platform(root.supporting-platform);
+            let riding = support.id != "" && (support.previous == root.supported-at || support.position == root.supported-at)
+                && root.rests-on(before, root.supported-at, support.width);
+            let grounded = root.floor-cell >= 0 || riding;
+            let grace = Math.is-finite(root.coyote-seconds) && root.coyote-seconds > 0 && root.ground-age >= 0
+                && root.ground-age <= root.coyote-seconds;
+            let valid-jump = root.jump-speed > 0px && Math.is-finite(root.jump-speed / 1px);
+            let jumping = valid-jump && (jump && (grounded || grace) || grounded && root.jump-pending);
+            if jumping || !valid-jump { root.pending-jump-age = -1; }
+            else if jump && Math.is-finite(root.jump-buffer-seconds) && root.jump-buffer-seconds > 0 {
+                root.pending-jump-window = root.jump-buffer-seconds;
+                root.pending-jump-age = 0;
+            }
+            if root.jump-pending {
+                root.pending-jump-age += seconds;
+                if root.pending-jump-age > root.pending-jump-window { root.pending-jump-age = -1; }
+            }
+            let carrying = riding && !jumping;
+            let carry = carrying ? Vector2D.new(support.position.x - root.supported-at.x,
+                support.position.y - root.supported-at.y) : Vector2D.new(0px, 0px);
+            let from = carrying ? root.sweep(before, carry) : before;
             let vx = Math.clamp(horizontal, -1.0, 1.0) * Math.max(0px, root.speed);
-            let vy = jump && grounded && root.jump-speed > 0px
+            let vy = jumping
                 ? -root.jump-speed
                 : Math.min(root.velocity.y + Math.max(0px, root.gravity) * seconds,
                     Math.max(0px, root.max-fall-speed));
-            let from = root.position;
             let motion = Vector2D.new(vx * seconds, vy * seconds);
-            let next = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-                from, root.half-size, motion, root.blocking);
-            let wall = vx != 0px && (Math.abs((next.x - from.x) - motion.x) > 0.000001px
-                || root.contact(next, Vector2D.new(vx > 0px ? 1px : -1px, 0px)) >= 0);
-            let ceiling = vy < 0px && (Math.abs((next.y - from.y) - motion.y) > 0.000001px
-                || root.contact(next, Vector2D.new(0px, -1px)) >= 0);
+            let swept = root.sweep(from, motion);
+            root.find-landing(from, swept, carrying ? support.id : "", jumping ? support.id : "");
+            let target = root.landing.position.y - root.half-size.y;
+            let next = root.landing.id != "" ? root.sweep(swept, Vector2D.new(0px, target - swept.y)) : swept;
+            let wall = Math.abs(from.x - before.x - carry.x) > 0.000001px
+                || vx != 0px && (Math.abs(swept.x - from.x - motion.x) > 0.000001px
+                || root.contact(swept, Vector2D.new(vx > 0px ? 1px : -1px, 0px)) >= 0);
+            let ceiling = carry.y < 0px && Math.abs(from.y - before.y - carry.y) > 0.000001px
+                || vy < 0px && (Math.abs(swept.y - from.y - motion.y) > 0.000001px
+                || root.contact(swept, Vector2D.new(0px, -1px)) >= 0)
+                || root.landing.id != "" && next.y > target + 0.000001px;
             root.position = next;
+            let on-platform = root.landing.id != "" && root.surface-floor < 0
+                && root.rests-on(next, root.landing.position, root.landing.width);
+            root.supporting-platform = on-platform ? root.landing.id : "";
+            if on-platform { root.supported-at = root.landing.position; }
+            if root.ignored-platform-row >= 0 && (root.surface-floor >= 0 || next.y > root.tile-height * root.ignored-platform-row) {
+                root.ignored-platform-row = -1;
+            }
+            let ignored = root.platform(root.ignored-platform);
+            if ignored.id == "" || next.y > ignored.position.y || root.surface-floor >= 0 || on-platform {
+                root.ignored-platform = "";
+            }
             root.hit-wall = wall;
             root.hit-ceiling = ceiling;
-            root.velocity = Vector2D.new(wall ? 0px : vx, ceiling || (vy > 0px && root.on-floor) ? 0px : vy);
-            if !grounded && vy > 0px && root.on-floor { root.landed(root.floor-cell); }
+            root.velocity = Vector2D.new(wall ? 0px : vx, ceiling || on-platform || (vy > 0px && root.surface-floor >= 0) ? 0px : vy);
+            if jumping {
+                root.ground-age = -1;
+                root.jump-count += 1;
+                root.jumped();
+            } else {
+                if root.on-floor { root.ground-age = 0; }
+                else if grounded { root.ground-age = seconds; }
+                else if root.ground-age >= 0 { root.ground-age += seconds; }
+                if !grounded && (vy > 0px || on-platform) && root.on-floor { root.landed(root.floor-cell); }
+            }
         }
     }
 
@@ -67,6 +1037,7 @@ export component TileCharacter2D inherits Rectangle {
 }
 
 export struct SpriteClip2D { name: string, frames: [int], fps: float, looping: bool }
+export struct SpriteMarker2D { clip: string, name: string, frame: int }
 
 struct SpritePlayback2D { name: string, cursor: float, ended: bool }
 
@@ -84,15 +1055,19 @@ export component AnimatedSprite2D inherits Sprite2D {
     in property <bool> mirror-y: false;
     in property <ImageRendering> sampling: pixelated;
     in property <[SpriteClip2D]> clips;
+    in property <[SpriteMarker2D]> markers;
     in property <bool> auto-clock: true;
     in property <float> rate: 1;
     in-out property <string> animation: "";
 
     private property <SpriteClip2D> missing;
+    private property <SpriteMarker2D> missing-marker;
     private property <SpriteClip2D> selected <- root.clip-named(root.animation);
     private property <int> count <- Model.count(root.selected.frames);
     private property <float> speed <- Math.is-finite(root.rate) ? root.rate : 0;
     private property <bool> running: true;
+    private property <bool> advancing: false;
+    private property <int> playback-revision: 0;
     private property <SpritePlayback2D> playback;
     private property <bool> same-clip <- root.playback.name == root.active-clip;
     private property <float> cursor <- root.active-clip == "" ? 0.0 : root.same-clip
@@ -105,6 +1080,7 @@ export component AnimatedSprite2D inherits Sprite2D {
     out property <float> frame-progress <- root.frame >= 0 ? root.cursor - root.frame : 0;
     out property <int> atlas-frame <- Model.at(root.selected.frames, root.frame, -1);
     out property <bool> playing <- root.running && root.active-clip != "" && !(root.same-clip && root.playback.ended);
+    out property <bool> markers-truncated: false;
 
     source <- root.atlas;
     source-clip-x <- root.clip-x;
@@ -122,6 +1098,14 @@ export component AnimatedSprite2D inherits Sprite2D {
     visible <- root.frame >= 0;
     opacity <- root.atlas-frame >= 0 ? 1.0 : 0.0;
 
+    cues := AnimationMarkerBatch {
+        marker-count <- Model.count(root.markers);
+        marker-at(index) => {
+            let mark = Model.at(root.markers, index, root.missing-marker);
+            TimelineMarker { clip: mark.clip, name: mark.name, position: mark.frame }
+        }
+    }
+
     pure function clip-named(name: string) -> SpriteClip2D {
         Model.at(root.clips, name == "" ? 0 : Model.index-of(root.clips, "name", name), root.missing)
     }
@@ -135,11 +1119,14 @@ export component AnimatedSprite2D inherits Sprite2D {
 
     callback finished(clip: string);
     callback looped(clip: string);
+    callback marker-reached(marker: SpriteMarker2D);
 
     callback play(name: string) -> bool => {
         let clip = root.clip-named(name == "" ? root.animation : name);
         let valid = root.duration-of(clip) > 0;
         if valid {
+            root.playback-revision += 1;
+            root.markers-truncated = false;
             if clip.name != root.active-clip || (root.same-clip && root.playback.ended) {
                 root.playback = SpritePlayback2D {
                     name: clip.name, cursor: root.start-cursor(Model.count(clip.frames)), ended: false
@@ -151,35 +1138,60 @@ export component AnimatedSprite2D inherits Sprite2D {
         valid
     }
 
-    callback pause() => { root.running = false; }
+    callback pause() => {
+        root.playback-revision += 1;
+        root.running = false;
+    }
     callback resume() => { root.running = true; }
     callback stop() => {
+        root.playback-revision += 1;
+        root.markers-truncated = false;
         root.running = false;
         root.playback = SpritePlayback2D { name: root.active-clip, cursor: root.start-cursor(root.count), ended: false };
     }
 
     callback seek(seconds: float) => {
         if root.active-clip != "" && Math.is-finite(seconds) {
+            root.playback-revision += 1;
+            root.markers-truncated = false;
             let cursor = seconds >= root.duration ? root.count : Math.max(0.0, seconds) * root.selected.fps;
             root.playback = SpritePlayback2D { name: root.active-clip, cursor: cursor, ended: false };
         }
     }
 
     callback advance(seconds: float) => {
-        if root.playing && seconds > 0 && Math.is-finite(seconds) && root.speed != 0 {
+        if !root.advancing && root.playing && seconds > 0 && Math.is-finite(seconds) && root.speed != 0 {
             let delta = seconds * root.speed * root.selected.fps;
             if Math.is-finite(delta) && delta != 0 {
+                root.advancing = true;
                 let clip = root.active-clip;
                 let looping = root.selected.looping;
-                let crossed = delta > 0 ? delta >= root.count - root.cursor : -delta >= root.cursor;
-                let next = looping ? Math.mod(root.cursor + Math.mod(delta, root.count), root.count)
-                    : Math.clamp(root.cursor + delta, 0.0, root.count);
+                let start = root.cursor;
+                let crossed = delta > 0 ? delta >= root.count - start : -delta >= start;
+                let next = cues.advance-position(start, root.count, delta, looping);
                 let cursor = looping && crossed && delta < 0 && next == 0.0 ? root.count : next;
+                let revision = root.playback-revision;
+                let has-markers = Model.count(root.markers) > 0;
+                if has-markers {
+                    cues.begin();
+                    cues.collect(clip, start, next, root.count, delta, looping);
+                }
                 root.playback = SpritePlayback2D { name: clip, cursor: cursor, ended: !looping && crossed };
-                if crossed {
+                root.markers-truncated = has-markers && cues.overflow;
+                if has-markers {
+                    for marker in cues.take() {
+                        if revision == root.playback-revision && root.active-clip == clip {
+                            root.marker-reached(SpriteMarker2D {
+                                clip: marker.clip, name: marker.name, frame: Math.round(marker.position),
+                            });
+                        }
+                    }
+                }
+                if crossed && revision == root.playback-revision && root.active-clip == clip {
                     if looping { root.looped(clip); }
                     else { root.finished(clip); }
                 }
+                root.advancing = false;
             }
         }
     }

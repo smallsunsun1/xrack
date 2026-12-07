@@ -9,7 +9,7 @@ use accesskit::{
 use accesskit_winit::WindowEvent;
 use android_activity::AndroidApp;
 use jni::{
-    EnvUnowned, NativeMethod, jni_sig, jni_str,
+    Env, EnvUnowned, NativeMethod, jni_sig, jni_str,
     objects::{JFloatArray, JIntArray, JObject, JString, JValue},
 };
 use std::{
@@ -153,113 +153,123 @@ impl Accessibility {
 
     pub(crate) fn update_if_active(&mut self, projection: &Projection, update: TreeUpdate) {
         let Some(token) = self.token else { return };
-        let Some(tree) = update.tree.as_ref() else {
-            return;
-        };
-        let root = tree.root;
-        let nodes: HashMap<_, _> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
-        let Some(root_node) = nodes.get(&root) else {
-            return;
-        };
-        let mut pending: Vec<_> = root_node
-            .children()
-            .iter()
-            .rev()
-            .map(|&child| (child, -1))
-            .collect();
-        let mut snapshots = Vec::new();
-        while let Some((id, parent)) = pending.pop() {
-            let (Some(&node), Ok(id)) = (nodes.get(&id), i32::try_from(id.0)) else {
-                continue;
-            };
-            if node.is_hidden() || node.role() == Role::TextRun {
-                continue;
-            }
-            snapshots.push((id, parent, node));
-            pending.extend(node.children().iter().rev().map(|&child| (child, id)));
-        }
-        let mut rows = Vec::with_capacity(snapshots.len() * 15);
-        let mut ranges = Vec::with_capacity(snapshots.len() * 7);
-        let focus = if update.focus == root {
-            -1
-        } else {
-            i32::try_from(update.focus.0).unwrap_or(-1)
-        };
-        let Ok(string_count) = i32::try_from(4 * snapshots.len()) else {
-            return;
-        };
         let _ = with_activity(&self.app, |env, activity| {
-            let strings =
-                env.new_object_array(string_count, jni_str!("java/lang/String"), JObject::null())?;
-            for (index, (id, parent, node)) in snapshots.into_iter().enumerate() {
-                let [x0, y0, x1, y1] = node.bounds().map_or([0; 4], |rect| {
-                    [
-                        rect.x0.floor() as i32,
-                        rect.y0.floor() as i32,
-                        rect.x1.ceil() as i32,
-                        rect.y1.ceil() as i32,
-                    ]
-                });
-                rows.extend([id, parent, flags(node), action_bits(node), x0, y0, x1, y1]);
-                rows.extend(collection(node));
-                rows.extend(
-                    projection
-                        .published_utf16_selection(NodeId(id as u64), node)
-                        .unwrap_or([-1; 2]),
-                );
-                ranges.extend(
-                    [
-                        node.min_numeric_value(),
-                        node.max_numeric_value(),
-                        node.numeric_value(),
-                    ]
-                    .map(|value| value.unwrap_or(f64::NAN) as f32),
-                );
-                ranges.extend(
-                    [
-                        node.scroll_x(),
-                        node.scroll_y(),
-                        node.scroll_x_max(),
-                        node.scroll_y_max(),
-                    ]
-                    .map(|value| value.unwrap_or(0.0) as f32),
-                );
-                for (column, text) in [
-                    Some(class_name(node)),
-                    node.label(),
-                    node.value(),
-                    node.description().or_else(|| node.placeholder()),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if let Some(text) = text {
-                        env.with_local_frame(2, |env| {
-                            let string = env.new_string(text)?;
-                            strings.set_element(env, 4 * index + column, &string)
-                        })?;
-                    }
-                }
-            }
-            let values = JIntArray::new(env, rows.len())?;
-            values.set_region(env, 0, &rows)?;
-            let range_values = JFloatArray::new(env, ranges.len())?;
-            range_values.set_region(env, 0, &ranges)?;
-            env.call_method(
-                activity,
-                jni_str!("updateAccessibility"),
-                jni_sig!("(JI[I[F[Ljava/lang/String;)V"),
-                &[
-                    JValue::Long(token),
-                    JValue::Int(focus),
-                    JValue::Object(values.as_ref()),
-                    JValue::Object(range_values.as_ref()),
-                    JValue::Object(strings.as_ref()),
-                ],
-            )?;
-            Ok(())
+            publish_snapshot(env, activity, token, projection, &update)
         });
     }
+}
+
+pub(crate) fn publish_snapshot(
+    env: &mut Env<'_>,
+    receiver: &JObject<'_>,
+    token: i64,
+    projection: &Projection,
+    update: &TreeUpdate,
+) -> jni::errors::Result<()> {
+    let Some(tree) = update.tree.as_ref() else {
+        return Ok(());
+    };
+    let root = tree.root;
+    let nodes: HashMap<_, _> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let Some(root_node) = nodes.get(&root) else {
+        return Ok(());
+    };
+    let mut pending: Vec<_> = root_node
+        .children()
+        .iter()
+        .rev()
+        .map(|&child| (child, -1))
+        .collect();
+    let mut snapshots = Vec::new();
+    while let Some((id, parent)) = pending.pop() {
+        let (Some(&node), Ok(id)) = (nodes.get(&id), i32::try_from(id.0)) else {
+            continue;
+        };
+        if node.is_hidden() || node.role() == Role::TextRun {
+            continue;
+        }
+        snapshots.push((id, parent, node));
+        pending.extend(node.children().iter().rev().map(|&child| (child, id)));
+    }
+    let mut rows = Vec::with_capacity(snapshots.len() * 15);
+    let mut ranges = Vec::with_capacity(snapshots.len() * 7);
+    let focus = if update.focus == root {
+        -1
+    } else {
+        i32::try_from(update.focus.0).unwrap_or(-1)
+    };
+    let Ok(string_count) = i32::try_from(4 * snapshots.len()) else {
+        return Ok(());
+    };
+    let strings =
+        env.new_object_array(string_count, jni_str!("java/lang/String"), JObject::null())?;
+    for (index, (id, parent, node)) in snapshots.into_iter().enumerate() {
+        let [x0, y0, x1, y1] = node.bounds().map_or([0; 4], |rect| {
+            [
+                rect.x0.floor() as i32,
+                rect.y0.floor() as i32,
+                rect.x1.ceil() as i32,
+                rect.y1.ceil() as i32,
+            ]
+        });
+        rows.extend([id, parent, flags(node), action_bits(node), x0, y0, x1, y1]);
+        rows.extend(collection(node));
+        rows.extend(
+            projection
+                .published_utf16_selection(NodeId(id as u64), node)
+                .unwrap_or([-1; 2]),
+        );
+        ranges.extend(
+            [
+                node.min_numeric_value(),
+                node.max_numeric_value(),
+                node.numeric_value(),
+            ]
+            .map(|value| value.unwrap_or(f64::NAN) as f32),
+        );
+        ranges.extend(
+            [
+                node.scroll_x(),
+                node.scroll_y(),
+                node.scroll_x_max(),
+                node.scroll_y_max(),
+            ]
+            .map(|value| value.unwrap_or(0.0) as f32),
+        );
+        for (column, text) in [
+            Some(class_name(node)),
+            node.label(),
+            node.value(),
+            node.description().or_else(|| node.placeholder()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(text) = text {
+                env.with_local_frame(2, |env| {
+                    let string = env.new_string(text)?;
+                    strings.set_element(env, 4 * index + column, &string)
+                })?;
+            }
+        }
+    }
+    let values = JIntArray::new(env, rows.len())?;
+    values.set_region(env, 0, &rows)?;
+    let range_values = JFloatArray::new(env, ranges.len())?;
+    range_values.set_region(env, 0, &ranges)?;
+    env.call_method(
+        receiver,
+        jni_str!("updateAccessibility"),
+        jni_sig!("(JI[I[F[Ljava/lang/String;)V"),
+        &[
+            JValue::Long(token),
+            JValue::Int(focus),
+            JValue::Object(values.as_ref()),
+            JValue::Object(range_values.as_ref()),
+            JValue::Object(strings.as_ref()),
+        ],
+    )?;
+    Ok(())
 }
 
 impl Drop for Accessibility {
@@ -519,9 +529,28 @@ extern "system" fn perform_action<'local>(
     text: JString<'local>,
     progress: f32,
 ) -> jni::sys::jboolean {
-    if node < 0 {
-        return false;
-    }
+    let text = if code == SET_TEXT {
+        let result = env.with_env(|env| text.try_to_string(env)).into_outcome();
+        let jni::Outcome::Ok(text) = result else {
+            return false;
+        };
+        Some(text)
+    } else {
+        None
+    };
+    embedded_action_request(node, code, text, progress)
+        .is_some_and(|request| post(token, WindowEvent::ActionRequested(request)))
+}
+
+/// Decode the action descriptor used by Android's XRack node provider.
+#[doc(hidden)]
+pub fn embedded_action_request(
+    node: i32,
+    code: i32,
+    text: Option<String>,
+    progress: f32,
+) -> Option<ActionRequest> {
+    let node = u64::try_from(node).ok()?;
     let (action, data) = match code {
         CLICK => (Action::Click, None),
         FOCUS => (Action::Focus, None),
@@ -538,25 +567,16 @@ extern "system" fn perform_action<'local>(
             Action::SetValue,
             Some(ActionData::NumericValue(progress.into())),
         ),
-        SET_TEXT => {
-            let result = env.with_env(|env| text.try_to_string(env)).into_outcome();
-            let jni::Outcome::Ok(text) = result else {
-                return false;
-            };
-            (
-                Action::SetValue,
-                Some(ActionData::Value(text.into_boxed_str())),
-            )
-        }
-        _ => return false,
+        SET_TEXT => (
+            Action::SetValue,
+            Some(ActionData::Value(text?.into_boxed_str())),
+        ),
+        _ => return None,
     };
-    post(
-        token,
-        WindowEvent::ActionRequested(ActionRequest {
-            action,
-            target_tree: TreeId::ROOT,
-            target_node: NodeId(node as u64),
-            data,
-        }),
-    )
+    Some(ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(node),
+        data,
+    })
 }

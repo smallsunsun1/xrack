@@ -103,7 +103,7 @@ const NAMES: &str = "
     lightmap-v lightmap-width lights linear-axis-lock linear-damping linear-fade link-color listener-position listener-right live
     lod-bias lod-camera lod-fade-distance lod-fade-width lod-max-size lod-min-distance lod-of
     lod-switch look-at look-at-point look-at-up loops loops-remaining lower-position lower-value
-    lower-visual-position manual-attenuation mass mass-mode material material-debug material-slots
+    low-pass-cutoff lower-visual-position manual-attenuation mass mass-mode material material-debug material-slots
     material-variant max max-height max-lines max-particles max-size max-slope max-width maximized
     maximum maximum-date maximum-length maximum-time maximum-value media-title mesh mesh-asset
     mid-air-control min min-height min-size min-width minimized minimized-known minimum minimum-date

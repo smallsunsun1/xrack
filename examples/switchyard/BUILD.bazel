@@ -1,10 +1,15 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
+_GAME3D_SOURCES = [
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game3d.xr",
+]
+
 xr_ui_library(
     name = "switchyard_ui",
     src = "switchyard.xr",
-    sources = ["//crates/xrack:ui/game3d.xr"],
+    sources = _GAME3D_SOURCES,
 )
 
 rust_binary(
@@ -26,7 +31,7 @@ rust_test(
     name = "navigation_test",
     srcs = ["navigation_test.rs"],
     compile_data = ["navigation-query.xr", "switchyard.xr"],
-    data = ["//crates/xrack:ui/game3d.xr"],
+    data = _GAME3D_SOURCES,
     edition = "2024",
     deps = [
         ":navigation_query_ui",
@@ -41,7 +46,7 @@ rust_test(
     name = "navigation_render_test",
     srcs = ["navigation_render_test.rs"],
     compile_data = ["switchyard.xr"],
-    data = ["//crates/xrack:ui/game3d.xr"],
+    data = _GAME3D_SOURCES,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [

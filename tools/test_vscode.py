@@ -39,8 +39,17 @@ def main() -> None:
             "server/licenses/rust-library.html",
             "server/licenses/media/FFmpeg-LGPL-2.1.txt",
             "share/xrack/ui/canvas.xr",
+            "share/xrack/ui/campaign.xr",
+            "share/xrack/ui/animation_timeline.xr",
             "share/xrack/ui/game2d.xr",
+            "share/xrack/ui/checkpoints.xr",
+            "share/xrack/ui/crowd_motion.xr",
+            "share/xrack/ui/dialogue.xr",
             "share/xrack/ui/game3d.xr",
+            "share/xrack/ui/game_save.xr",
+            "share/xrack/ui/inventory.xr",
+            "share/xrack/ui/objectives.xr",
+            "share/xrack/ui/replay.xr",
         ):
             if archive.getinfo("extension/" + path).file_size == 0:
                 raise ValueError(f"empty VSIX entry: {path}")

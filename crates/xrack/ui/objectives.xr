@@ -1,0 +1,181 @@
+export struct ObjectiveDefinition { id: string, title: string, target: int, requires: [string] }
+export enum ObjectiveState { Missing, Locked, Active, Complete }
+export enum ObjectiveResult { Recorded, Invalid, Locked, Complete, Duplicate, Stale }
+export struct ObjectiveProgress { id: string, title: string, count: int, target: int, state: ObjectiveState }
+export struct ObjectiveEvent { id: string, key: string, amount: int }
+
+struct ObjectiveRestore { valid: bool, rows: [ObjectiveProgress], events: [ObjectiveEvent] }
+
+component ObjectivePlanner inherits Rectangle {
+    private property <[ObjectiveDefinition]> staging;
+    private property <[ObjectiveDefinition]> resolved;
+    private property <[string]> requirements;
+    private property <[ObjectiveProgress]> next;
+    private property <[ObjectiveProgress]> restored;
+    private property <[ObjectiveEvent]> journal;
+    private property <ObjectiveProgress> missing;
+    private property <bool> ready: false;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    callback compile(definitions: [ObjectiveDefinition]) -> [ObjectiveDefinition] => {
+        root.staging = [];
+        for objective in definitions {
+            if objective.id != "" && objective.target > 0 && Model.index-of(root.staging, "id", objective.id) < 0 {
+                root.requirements = [];
+                for requirement in objective.requires { Model.append(root.requirements, requirement); }
+                Model.append(root.staging, ObjectiveDefinition { requires: root.requirements, ..objective });
+                root.requirements = [];
+            }
+        }
+        root.resolved = [];
+        let count = Model.count(root.staging);
+        if count == Model.count(definitions) {
+            for pass in count {
+                if Model.count(root.resolved) < count {
+                    for objective in root.staging {
+                        if Model.index-of(root.resolved, "id", objective.id) < 0 {
+                            root.ready = true;
+                            for dependency in objective.requires {
+                                if Model.index-of(root.resolved, "id", dependency) < 0 { root.ready = false; }
+                            }
+                            if root.ready { Model.append(root.resolved, objective); }
+                        }
+                    }
+                }
+            }
+        }
+        if Model.count(root.resolved) != count || count != Model.count(definitions) { root.staging = []; }
+        let graph = root.staging;
+        root.staging = [];
+        root.resolved = [];
+        graph
+    }
+
+    pure function lookup(rows: [ObjectiveProgress], id: string) -> ObjectiveProgress {
+        Model.at(rows, Model.index-of(rows, "id", id), root.missing)
+    }
+
+    pure function check(rows: [ObjectiveProgress], events: [ObjectiveEvent], event: ObjectiveEvent) -> ObjectiveResult {
+        let goal = root.lookup(rows, event.id);
+        if goal.id == "" || event.key == "" || event.amount <= 0 { ObjectiveResult::Invalid }
+        else if Model.index-of(events, "key", event.key) >= 0 { ObjectiveResult::Duplicate }
+        else if goal.state == ObjectiveState::Locked { ObjectiveResult::Locked }
+        else if goal.state == ObjectiveState::Complete { ObjectiveResult::Complete }
+        else { ObjectiveResult::Recorded }
+    }
+
+    callback rows(graph: [ObjectiveDefinition], before: [ObjectiveProgress], event: ObjectiveEvent) -> [ObjectiveProgress] => {
+        root.next = [];
+        let changed = root.lookup(before, event.id);
+        let credit = Math.min(event.amount, changed.target - changed.count);
+        for rule in graph {
+            let previous = root.lookup(before, rule.id);
+            let count = previous.count + (rule.id == event.id ? credit : 0);
+            root.ready = true;
+            for dependency in rule.requires {
+                let prerequisite = root.lookup(before, dependency);
+                let finishes = dependency == event.id && credit == changed.target - changed.count;
+                if prerequisite.state != ObjectiveState::Complete && !finishes { root.ready = false; }
+            }
+            let state = count >= rule.target ? ObjectiveState::Complete : root.ready ? ObjectiveState::Active : ObjectiveState::Locked;
+            Model.append(root.next, ObjectiveProgress {
+                id: rule.id, title: rule.title, count: count, target: rule.target, state: state,
+            });
+        }
+        let next = root.next;
+        root.next = [];
+        next
+    }
+
+    callback copy(events: [ObjectiveEvent]) -> [ObjectiveEvent] => {
+        root.journal = [];
+        for event in events { Model.append(root.journal, event); }
+        let snapshot = root.journal;
+        root.journal = [];
+        snapshot
+    }
+
+    callback replay(graph: [ObjectiveDefinition], events: [ObjectiveEvent]) -> ObjectiveRestore => {
+        root.restored = root.rows(graph, [], ObjectiveEvent { id: "", key: "", amount: 0 });
+        root.journal = [];
+        root.valid = true;
+        for event in events {
+            if root.valid {
+                root.valid = root.check(root.restored, root.journal, event) == ObjectiveResult::Recorded;
+                if root.valid {
+                    root.restored = root.rows(graph, root.restored, event);
+                    Model.append(root.journal, event);
+                }
+            }
+        }
+        let result = ObjectiveRestore { valid: root.valid, rows: root.restored, events: root.journal };
+        root.restored = [];
+        root.journal = [];
+        result
+    }
+}
+
+export component GameObjectives inherits Rectangle {
+    in property <[ObjectiveDefinition]> objectives;
+    out property <int> ticket: 0;
+    out property <int> objective-count <- Model.count(root.progress-rows);
+    out property <int> completed-count: 0;
+    out property <bool> finished <- root.objective-count > 0 && root.completed-count == root.objective-count;
+
+    private property <[ObjectiveDefinition]> graph;
+    private property <[ObjectiveProgress]> progress-rows;
+    private property <[ObjectiveEvent]> history;
+    private property <ObjectiveProgress> missing;
+
+    visible: false;
+
+    planner := ObjectivePlanner {}
+
+    callback recorded(progress: ObjectiveProgress);
+
+    pure function progress(id: string) -> ObjectiveProgress {
+        Model.at(root.progress-rows, Model.index-of(root.progress-rows, "id", id), root.missing)
+    }
+
+    callback begin() -> bool => { root.restore([]) }
+
+    callback record(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult => {
+        let event = ObjectiveEvent { id: id, key: key, amount: amount };
+        let result = ticket == root.ticket ? planner.check(root.progress-rows, root.history, event) : ObjectiveResult::Stale;
+        if result == ObjectiveResult::Recorded {
+            root.progress-rows = planner.rows(root.graph, root.progress-rows, event);
+            Model.append(root.history, event);
+            let progress = root.progress(id);
+            if progress.state == ObjectiveState::Complete { root.completed-count += 1; }
+            root.recorded(progress);
+        }
+        result
+    }
+
+    callback snapshot() -> [ObjectiveEvent] => { planner.copy(root.history) }
+
+    callback can-restore(events: [ObjectiveEvent]) -> bool => {
+        let graph = planner.compile(root.objectives);
+        let replay = planner.replay(graph, events);
+        Model.count(graph) > 0 && replay.valid
+    }
+
+    callback restore(events: [ObjectiveEvent]) -> bool => {
+        let graph = planner.compile(root.objectives);
+        let replay = planner.replay(graph, events);
+        let accepted = Model.count(graph) > 0 && replay.valid;
+        if accepted {
+            root.graph = graph;
+            root.progress-rows = replay.rows;
+            root.history = replay.events;
+            root.completed-count = 0;
+            for row in root.progress-rows {
+                if row.state == ObjectiveState::Complete { root.completed-count += 1; }
+            }
+            root.ticket += 1;
+        }
+        accepted
+    }
+}

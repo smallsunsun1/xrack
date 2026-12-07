@@ -1,0 +1,143 @@
+import { AcousticOcclusion3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct AcousticTracePoint { position: point3d }
+struct AcousticFinish { unlit: bool }
+
+export component AcousticLab inherits Window {
+    title: "XRack · Acoustic Lab";
+    width: 704px; height: 468px; background: #101b26;
+
+    in-out property <bool> source-right: false;
+    in-out property <bool> source-far: false;
+    out property <bool> occluded <- acoustic.occluded;
+    out property <float> cutoff <- acoustic.low-pass-cutoff;
+    out property <float> attenuation <- acoustic.attenuation;
+    out property <bool> playing <- beacon.playing;
+    out property <string> audio-status <- beacon.status;
+
+    private property <int> wall: 0;
+    private property <point3d> source-position <- Point3D.new(root.source-right ? 1.7 : -1.7, 0.65,
+        root.source-far ? -3.55 : -1.45);
+    private property <point3d> listener-position: Point3D.new(0, 0.72, 1.8);
+    private property <point3d> wall-position: Point3D.new(0, 0.82, 0);
+    private property <vector3d> wall-size: Vector3D.new(4.6, 1.64, 0.27);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <AcousticFinish> unlit: AcousticFinish { unlit: true };
+
+    acoustic := AcousticOcclusion3D {
+        world <- root.world;
+        source-position <- root.source-position;
+        listener-position <- root.listener-position;
+        blocked-gain: 0.35;
+        blocked-cutoff: 850;
+    }
+
+    beacon := SoundEffect {
+        source: "beacon.wav";
+        volume: 0.52;
+        loops: -1;
+        spatial: true;
+        position <- root.source-position;
+        listener-position <- root.listener-position;
+        listener-right: Vector3D.new(1, 0, 0);
+        reference-distance: 2.5;
+        distance-cutoff: 14;
+        occlusion-attenuation <- acoustic.attenuation;
+        low-pass-cutoff <- acoustic.low-pass-cutoff;
+    }
+
+    callback start-audio() => { beacon.play(); }
+    callback stop-audio() => { beacon.stop(); }
+
+    callback set-wall(present: bool) => {
+        if present && root.wall == 0 {
+            root.wall = Physics3D.add-box(root.world, root.wall-position, root.wall-size, 0, 0.4, 0);
+        } else if !present && root.wall > 0 {
+            Physics3D.remove(root.world, root.wall);
+            root.wall = 0;
+        }
+    }
+
+    Text {
+        x: 22px; y: 12px; width: 400px; height: 40px; text: "Acoustic Lab";
+        font-size: 28px; color: #e9f4ff;
+    }
+    sound-status := Text {
+        x: 22px; y: 53px; width: 332px; height: 23px; color: #abd1e5;
+        text <- root.audio-status == "failed" ? beacon.error
+            : root.playing ? "Beacon playing" : "Play the beacon to compare sound paths";
+    }
+    occlusion-status := Text {
+        x: 360px; y: 53px; width: 322px; height: 23px;
+        color <- root.occluded ? #ffb58b : #9be7d7; horizontal-alignment: right;
+        text <- root.occluded ? "Obstructed · 850 Hz cutoff" : "Direct sound";
+    }
+
+    SceneView3D {
+        x: 22px; y: 86px; width: 660px; height: 303px; camera: "eye";
+        scene-background: #193449; scene-tone-map: none; ambient-intensity: 0.79;
+        multisampling: true;
+        eye := Camera3D {
+            position: Point3D.new(3, 8.0, 9.0);
+            look-at-point: Point3D.new(0, 0.3, -0.8);
+            field-of-view: 36;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.32, -0.88, -0.45));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.13, -0.85);
+            scale: Vector3D.new(8, 0.26, 7.0); color: #365e74;
+        }
+        for stripe in [1, 2, 3, 4, 5, 6, 7] : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(stripe - 4, 0.012, -0.85);
+            scale: Vector3D.new(0.015, 0.022, 6.85); color: #517a8c;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.025, 0);
+            scale: Vector3D.new(4.75, 0.05, 0.36); color: #557d83;
+        }
+        if root.wall > 0 : Model3D {
+            mesh: "primitive:box"; position <- root.wall-position;
+            scale <- root.wall-size; color: #785e5e;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.source-position; scale: Vector3D.new(0.44, 0.44, 0.44);
+            color: #ffb367;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.listener-position; scale: Vector3D.new(0.53, 0.52, 0.48);
+            color: #76d6ea;
+        }
+        Path3D {
+            path-points <- [
+                AcousticTracePoint { position: root.listener-position },
+                AcousticTracePoint { position: root.occluded ? acoustic.occluder.position : root.source-position },
+            ];
+            sweep-profile: "tube"; sweep-width: 0.035; color <- root.occluded ? #ffc395 : #8ce6d1;
+            material <- root.unlit;
+        }
+    }
+
+    play-button := Button {
+        x: 22px; y: 408px; width: 84px; height: 39px; text: "Play";
+        clicked => { root.start-audio(); }
+    }
+    stop-button := Button {
+        x: 115px; y: 408px; width: 77px; height: 39px; text: "Stop";
+        clicked => { root.stop-audio(); }
+    }
+    side-button := Button {
+        x: 202px; y: 408px; width: 116px; height: 39px; text <- root.source-right ? "Move left" : "Move right";
+        clicked => { root.source-right = !root.source-right; }
+    }
+    distance-button := Button {
+        x: 328px; y: 408px; width: 114px; height: 39px; text <- root.source-far ? "Move nearer" : "Move farther";
+        clicked => { root.source-far = !root.source-far; }
+    }
+    wall-button := Button {
+        x: 454px; y: 408px; width: 116px; height: 39px; text <- root.wall > 0 ? "Remove wall" : "Place wall";
+        clicked => { root.set-wall(root.wall == 0); }
+    }
+}

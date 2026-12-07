@@ -10,8 +10,55 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo as Info
 import android.view.accessibility.AccessibilityNodeProvider
 
+internal interface XRackAccessibilityActions {
+    fun enabled(active: Boolean)
+    fun perform(id: Int, code: Int, value: String?, progress: Float): Boolean
+    fun select(id: Int, value: String, anchor: Int, focus: Int): Boolean = false
+    fun traverse(id: Int, value: String, start: Int, end: Int, granularity: Int, forward: Boolean, extend: Boolean): Boolean = false
+}
+
+internal class XRackAccessibility(activity: XRackActivity, val token: Long) : View(activity) {
+    private val bridge = XRackAccessibilityBridge(this, true, object : XRackAccessibilityActions {
+        override fun enabled(active: Boolean) = activity.accessibilityEnabled(token, active)
+        override fun perform(id: Int, code: Int, value: String?, progress: Float) =
+            activity.accessibilityAction(token, id, code, value, progress)
+        override fun select(id: Int, value: String, anchor: Int, focus: Int) =
+            activity.accessibilitySetSelection(token, id, value, anchor, focus)
+        override fun traverse(id: Int, value: String, start: Int, end: Int, granularity: Int, forward: Boolean, extend: Boolean) =
+            activity.accessibilityTraverseText(token, id, value, start, end, granularity, forward, extend)
+    })
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isFocusable = false
+        isClickable = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        bridge.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+        bridge.detach()
+        super.onDetachedFromWindow()
+    }
+
+    override fun getAccessibilityNodeProvider() = bridge.provider
+    override fun dispatchHoverEvent(event: MotionEvent) = bridge.hover(event) || super.dispatchHoverEvent(event)
+    fun publish(inputFocus: Int, data: IntArray, ranges: FloatArray, strings: Array<String?>) =
+        bridge.publish(inputFocus, data, ranges, strings)
+    fun publishTraversal(id: Int, start: Int, end: Int, granularity: Int, forward: Boolean) =
+        bridge.publishTraversal(id, start, end, granularity, forward)
+}
+
+/** Projects the same native node provider into a window overlay or an embedded View. */
 @Suppress("DEPRECATION")
-internal class XRackAccessibility(private val activity: XRackActivity, val token: Long) : View(activity) {
+internal class XRackAccessibilityBridge(
+    private val view: View,
+    private val rootCoordinates: Boolean,
+    private val actions: XRackAccessibilityActions,
+) {
     private companion object {
         // Node and action flags mirror the Rust accessibility bridge.
         const val CLICK = 1
@@ -49,30 +96,23 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
                 !Character.isSurrogatePair(value[offset - 1], value[offset]))
     }
 
-    private val manager = checkNotNull(activity.getSystemService(AccessibilityManager::class.java))
+    private val manager = checkNotNull(view.context.getSystemService(AccessibilityManager::class.java))
     private val listener = AccessibilityManager.AccessibilityStateChangeListener(::setActive)
-    private val provider = Provider()
+    val provider: AccessibilityNodeProvider = Provider()
     private var snapshot = Snapshot()
-    private var active = false
+    var active = false
+        private set
     private var accessibilityFocus = HOST
     private var hovered = HOST
 
-    init {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        isFocusable = false
-        isClickable = false
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
+    fun attach() {
         manager.addAccessibilityStateChangeListener(listener)
         setActive(manager.isEnabled)
     }
 
-    override fun onDetachedFromWindow() {
+    fun detach() {
         manager.removeAccessibilityStateChangeListener(listener)
         setActive(false)
-        super.onDetachedFromWindow()
     }
 
     private fun setActive(enabled: Boolean) {
@@ -83,7 +123,7 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
             accessibilityFocus = HOST
             hovered = HOST
         }
-        activity.accessibilityEnabled(token, enabled)
+        actions.enabled(enabled)
     }
 
     fun publish(inputFocus: Int, data: IntArray, ranges: FloatArray, strings: Array<String?>) {
@@ -112,14 +152,12 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
         }
     }
 
-    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = provider
-
     private fun sendScroll(id: Int, before: Row, after: Row) {
-        if (parent == null) return
+        if (view.parent == null) return
         val event = Event.obtain(Event.TYPE_VIEW_SCROLLED).apply {
-            packageName = context.packageName
+            packageName = view.context.packageName
             className = after.className
-            setSource(this@XRackAccessibility, id)
+            setSource(view, id)
             isScrollable = true
             scrollX = after.scrollX
             scrollY = after.scrollY
@@ -134,11 +172,11 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
     }
 
     private fun sendSelection(id: Int, row: Row) {
-        if (parent == null) return
+        if (view.parent == null) return
         val event = Event.obtain(Event.TYPE_VIEW_TEXT_SELECTION_CHANGED).apply {
-            packageName = context.packageName
+            packageName = view.context.packageName
             className = row.className
-            setSource(this@XRackAccessibility, id)
+            setSource(view, id)
             isEnabled = row.flags and DISABLED == 0
             fromIndex = row.selectionStart
             toIndex = row.selectionEnd
@@ -152,11 +190,11 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
     fun publishTraversal(id: Int, start: Int, end: Int, granularity: Int, forward: Boolean) {
         val row = snapshot.rows[id] ?: return
         val value = row.value ?: return
-        if (!active || parent == null) return
+        if (!active || view.parent == null) return
         val event = Event.obtain(Event.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY).apply {
-            packageName = context.packageName
+            packageName = view.context.packageName
             className = row.className
-            setSource(this@XRackAccessibility, id)
+            setSource(view, id)
             isEnabled = row.flags and DISABLED == 0
             fromIndex = start
             toIndex = end
@@ -168,13 +206,13 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
         dispatchAccessibilityEvent(event)
     }
 
-    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
-        if (!active || !manager.isTouchExplorationEnabled) return super.dispatchHoverEvent(event)
+    fun hover(event: MotionEvent): Boolean {
+        if (!active || !manager.isTouchExplorationEnabled) return false
         val next = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             HOST
         } else {
             val origin = IntArray(2)
-            rootView.getLocationOnScreen(origin)
+            (if (rootCoordinates) view.rootView else view).getLocationOnScreen(origin)
             snapshot.hit(HOST, event.rawX.toInt() - origin[0], event.rawY.toInt() - origin[1])
         }
         if (hovered != next) {
@@ -186,10 +224,10 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
     }
 
     private fun send(id: Int, type: Int, contentChange: Int = Event.CONTENT_CHANGE_TYPE_SUBTREE) {
-        if (parent == null) return
+        if (view.parent == null) return
         val event = Event.obtain(type).apply {
-            packageName = context.packageName
-            setSource(this@XRackAccessibility, id)
+            packageName = view.context.packageName
+            setSource(view, id)
             if (type == Event.TYPE_WINDOW_CONTENT_CHANGED) contentChangeTypes = contentChange
             snapshot.rows[id]?.let { row ->
                 className = row.className
@@ -201,10 +239,10 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
     }
 
     private fun dispatchAccessibilityEvent(event: Event) {
-        val owner = parent ?: return
+        val owner = view.parent ?: return
         if (!manager.isEnabled) return
         try {
-            owner.requestSendAccessibilityEvent(this, event)
+            owner.requestSendAccessibilityEvent(view, event)
         } catch (error: IllegalStateException) {
             // Accessibility may be disabled before the saved listener is called.
             if (manager.isEnabled) throw error
@@ -213,10 +251,9 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
 
     private inner class Provider : AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(id: Int): Info? {
-            val view = this@XRackAccessibility
             if (id == HOST) {
                 return Info.obtain(view).also { info ->
-                    onInitializeAccessibilityNodeInfo(info)
+                    view.onInitializeAccessibilityNodeInfo(info)
                     addChildren(info, HOST)
                 }
             }
@@ -224,7 +261,7 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
             return Info.obtain().apply {
                 setSource(view, id)
                 if (row.parent == HOST) setParent(view) else setParent(view, row.parent)
-                packageName = context.packageName
+                packageName = view.context.packageName
                 className = row.className
                 isEnabled = row.flags and DISABLED == 0
                 isCheckable = row.flags and CHECKABLE != 0
@@ -236,9 +273,9 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
                 contentDescription = if (row.value == null) row.description else row.label
                 if (Build.VERSION.SDK_INT >= 28) isHeading = row.flags and HEADING != 0
                 if (Build.VERSION.SDK_INT >= 30) {
-                    if (row.flags and MIXED != 0) stateDescription = context.getString(R.string.xrack_mixed)
+                    if (row.flags and MIXED != 0) stateDescription = view.context.getString(R.string.xrack_mixed)
                     if (row.flags and EXPANDABLE != 0) {
-                        stateDescription = context.getString(
+                        stateDescription = view.context.getString(
                             if (row.flags and EXPANDED != 0) R.string.xrack_expanded else R.string.xrack_collapsed
                         )
                     }
@@ -247,10 +284,10 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
                 snapshot.rows[row.parent]?.let { relative.offset(-it.bounds.left, -it.bounds.top) }
                 setBoundsInParent(relative)
                 val origin = IntArray(2)
-                rootView.getLocationOnScreen(origin)
+                (if (rootCoordinates) view.rootView else view).getLocationOnScreen(origin)
                 val screen = Rect(row.bounds).apply { offset(origin[0], origin[1]) }
                 setBoundsInScreen(screen)
-                isVisibleToUser = isShown && !screen.isEmpty
+                isVisibleToUser = view.isShown && !screen.isEmpty
                 isFocusable = row.actions and FOCUS != 0
                 isFocused = snapshot.focus == id
                 isAccessibilityFocused = accessibilityFocus == id
@@ -301,7 +338,7 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
         }
 
         private fun addChildren(info: Info, id: Int) {
-            for (child in snapshot.children(id)) info.addChild(this@XRackAccessibility, child)
+            for (child in snapshot.children(id)) info.addChild(view, child)
         }
 
         override fun findFocus(focusType: Int): Info? {
@@ -310,7 +347,7 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
         }
 
         override fun performAction(id: Int, action: Int, arguments: Bundle?): Boolean {
-            if (id == HOST) return this@XRackAccessibility.performAccessibilityAction(action, arguments)
+            if (id == HOST) return view.performAccessibilityAction(action, arguments)
             val row = snapshot.rows[id] ?: return false
             if (action == Info.ACTION_ACCESSIBILITY_FOCUS && accessibilityFocus != id) {
                 if (accessibilityFocus != HOST) send(accessibilityFocus, Event.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
@@ -333,13 +370,13 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
                     anchor = focus
                 }
                 if (!isTextBoundary(value, anchor) || !isTextBoundary(value, focus)) return false
-                return activity.accessibilitySetSelection(token, id, value, anchor, focus)
+                return actions.select(id, value, anchor, focus)
             }
             if (action == Info.ACTION_NEXT_AT_MOVEMENT_GRANULARITY || action == Info.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY) {
                 val value = row.value ?: return false
                 if (!row.canTraverseText() || arguments == null) return false
-                return activity.accessibilityTraverseText(
-                    token, id, value, row.selectionStart, row.selectionEnd,
+                return actions.traverse(
+                    id, value, row.selectionStart, row.selectionEnd,
                     arguments.getInt(Info.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT),
                     action == Info.ACTION_NEXT_AT_MOVEMENT_GRANULARITY,
                     arguments.getBoolean(Info.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN),
@@ -370,7 +407,7 @@ internal class XRackAccessibility(private val activity: XRackActivity, val token
             val progress = if (code == SET_PROGRESS) {
                 arguments?.getFloat(Info.ACTION_ARGUMENT_PROGRESS_VALUE, Float.NaN) ?: Float.NaN
             } else Float.NaN
-            val delivered = activity.accessibilityAction(token, id, code, value, progress)
+            val delivered = actions.perform(id, code, value, progress)
             if (delivered && code == CLICK) send(id, Event.TYPE_VIEW_CLICKED)
             return delivered
         }

@@ -1,0 +1,43 @@
+import { NavigationLink3D, NavigationPoint3D, PatrolAgent3D, PatrolState3D, SightState3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component PatrolProbe inherits Window {
+    in property <bool> alarm: false;
+    in property <bool> gate-open: true;
+    out property <int> state-code <- match guard.state {
+        Idle => 0, Patrolling => 1, Dwelling => 2, Pursuing => 3, Investigating => 4, Searching => 5,
+    };
+    out property <int> destination <- guard.destination;
+    out property <point3d> position <- guard.position;
+    out property <int> changes: 0;
+    out property <bool> state-committed: true;
+    out property <int> projected <- Navigation3D.nearest-reachable(root.points, root.links, 0,
+        root.reported-position, 0.65);
+
+    private property <point3d> reported-position: Point3D.new(2.8, 0, 0);
+    private property <[NavigationPoint3D]> points: [
+        NavigationPoint3D { position: Point3D.new(0, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(1, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(3, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(2.8, 0, 0) },
+    ];
+    private property <[NavigationLink3D]> links <- [
+        NavigationLink3D { from-node: 0, to-node: 1, enabled: true, two-way: true, penalty: 0 },
+        NavigationLink3D { from-node: 1, to-node: 2, enabled: root.gate-open, two-way: true, penalty: 0 },
+    ];
+
+    guard := PatrolAgent3D {
+        points <- root.points; links <- root.links; stations: [0, 1];
+        patrol-speed: 1; investigation-speed: 2; dwell-time: 0.4; search-time: 0.5; projection-radius: 0.65;
+        sight-state <- root.alarm ? SightState3D::Tracking : SightState3D::Hidden;
+        has-last-seen <- root.alarm;
+        last-seen <- root.reported-position;
+        state-changed(next) => {
+            root.changes += 1;
+            root.state-committed = root.state-committed && guard.state == next;
+        }
+    }
+
+    callback start(node: int) -> bool => { guard.start(node) }
+    callback advance(seconds: float) => { guard.step(seconds); }
+    callback stop() => { guard.stop(); }
+}

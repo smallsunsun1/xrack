@@ -1,0 +1,200 @@
+use crate::mobile_accessibility::MobileAccessibility;
+use accesskit::ActionRequest;
+use std::{ffi::c_void, ptr::NonNull};
+use xrack_renderer_wgpu::{EmbeddedPresent, EmbeddedView, Renderer};
+use xrack_runtime::Component;
+
+/// The layer or window used to create a mobile graphics surface.
+pub struct MobileSurfaceTarget(NonNull<c_void>);
+
+impl MobileSurfaceTarget {
+    /// # Safety
+    /// On iOS this is a `CAMetalLayer` kept alive by the host for the lifetime
+    /// of the attachment. On Android this transfers a reference acquired from
+    /// `ANativeWindow_fromSurface`, which XRack releases after dropping the surface.
+    pub unsafe fn from_native(handle: NonNull<c_void>) -> Self {
+        Self(handle)
+    }
+
+    fn wgpu(&self) -> wgpu::SurfaceTargetUnsafe {
+        #[cfg(target_os = "ios")]
+        return wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(self.0.as_ptr());
+        #[cfg(target_os = "android")]
+        {
+            use winit::raw_window_handle::{
+                AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+            };
+            wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
+                raw_window_handle: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(self.0)),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for MobileSurfaceTarget {
+    fn drop(&mut self) {
+        #[link(name = "android")]
+        unsafe extern "C" {
+            fn ANativeWindow_release(window: *mut c_void);
+        }
+        // SAFETY: from_native transferred one window reference to this object.
+        unsafe { ANativeWindow_release(self.0.as_ptr()) };
+    }
+}
+
+struct Attachment {
+    // The surface must be released before the reference to the native window.
+    surface: wgpu::Surface<'static>,
+    target: MobileSurfaceTarget,
+}
+
+/// An XRack component embedded in a UIKit or Android view's native surface.
+/// The component, renderer, and attachment are operated on the host UI thread.
+pub struct MobileEmbeddedView {
+    #[cfg(target_os = "ios")]
+    ios_accessibility: Option<crate::ios::embedded_accessibility::EmbeddedAdapter>,
+    attachment: Option<Attachment>,
+    view: EmbeddedView,
+    accessibility: MobileAccessibility,
+}
+
+impl MobileEmbeddedView {
+    pub fn new(
+        component: impl Component + 'static,
+        target: MobileSurfaceTarget,
+        pixels: [u32; 2],
+        scale: f32,
+    ) -> Result<Self, String> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        // SAFETY: The target remains valid and is moved into the attachment.
+        let surface = unsafe { instance.create_surface_unsafe(target.wgpu()) }
+            .map_err(|error| error.to_string())?;
+        let renderer = pollster::block_on(Renderer::new(instance, Some(&surface)))?;
+        let view = EmbeddedView::new(component, renderer, pixels, scale)?;
+        view.configure_surface(&surface)?;
+        Ok(Self {
+            #[cfg(target_os = "ios")]
+            ios_accessibility: None,
+            attachment: Some(Attachment { surface, target }),
+            view,
+            accessibility: MobileAccessibility::default(),
+        })
+    }
+
+    pub fn attach(&mut self, target: MobileSurfaceTarget) -> Result<(), String> {
+        // SAFETY: The target remains valid and is moved into the attachment.
+        let surface = unsafe { self.view.create_surface(target.wgpu()) }?;
+        self.view.configure_surface(&surface)?;
+        self.attachment = Some(Attachment { surface, target });
+        Ok(())
+    }
+
+    pub fn detach(&mut self) {
+        #[cfg(target_os = "ios")]
+        {
+            self.ios_accessibility = None;
+        }
+        self.reset_accessibility();
+        self.attachment = None;
+        self.view.set_focused(false);
+    }
+
+    pub fn resize(&mut self, pixels: [u32; 2], scale: f32) -> Result<(), String> {
+        if self.view.pixel_size() == pixels && self.view.scale() == scale {
+            return Ok(());
+        }
+        self.view.resize(pixels, scale)?;
+        if let Some(attachment) = &self.attachment {
+            self.view.configure_surface(&attachment.surface)?;
+        }
+        Ok(())
+    }
+
+    pub fn present(&mut self) -> Result<EmbeddedPresent, String> {
+        #[cfg(target_os = "ios")]
+        if let Some(adapter) = &self.ios_accessibility {
+            for request in adapter.take_actions() {
+                self.accessibility_action(request);
+            }
+        }
+        let Some(attachment) = &self.attachment else {
+            return Ok(EmbeddedPresent::Occluded);
+        };
+        let status = self.view.present(&attachment.surface)?;
+        #[cfg(target_os = "ios")]
+        if let Some(adapter) = &mut self.ios_accessibility
+            && self.accessibility.update(&self.view)
+            && let Some(tree) = self.accessibility.latest()
+        {
+            adapter.publish(tree);
+        }
+        if matches!(status, EmbeddedPresent::Lost)
+            && let Some(Attachment { surface, target }) = self.attachment.take()
+        {
+            drop(surface);
+            self.attach(target)?;
+            return Ok(EmbeddedPresent::Retry);
+        }
+        Ok(status)
+    }
+
+    pub fn can_handle_back(&self) -> bool {
+        self.view.can_handle_back()
+    }
+
+    pub fn input(&mut self) -> &mut EmbeddedView {
+        &mut self.view
+    }
+
+    pub fn reset_accessibility(&mut self) {
+        self.accessibility.reset();
+    }
+
+    pub fn accessibility_action(&mut self, request: ActionRequest) -> bool {
+        self.accessibility.perform(&mut self.view, request)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn publish_android_accessibility(
+        &mut self,
+        env: &mut jni::Env<'_>,
+        receiver: &jni::objects::JObject<'_>,
+        token: i64,
+    ) -> jni::errors::Result<()> {
+        if self.accessibility.update(&self.view)
+            && let Some(tree) = self.accessibility.latest()
+        {
+            crate::android::accessibility::publish_snapshot(
+                env,
+                receiver,
+                token,
+                self.accessibility.projection(),
+                tree,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// The host must be a UIKit view without another accessibility adapter.
+    #[cfg(target_os = "ios")]
+    pub unsafe fn attach_ios_accessibility(
+        &mut self,
+        host: NonNull<c_void>,
+        wake: impl Fn() + 'static,
+    ) {
+        self.ios_accessibility = None;
+        self.reset_accessibility();
+        // SAFETY: The caller supplies a valid UIKit view on the main thread.
+        let mut adapter =
+            unsafe { crate::ios::embedded_accessibility::EmbeddedAdapter::new(host, wake) };
+        self.accessibility.update(&self.view);
+        if let Some(tree) = self.accessibility.latest() {
+            adapter.publish(tree);
+        }
+        self.ios_accessibility = Some(adapter);
+    }
+}

@@ -1,0 +1,131 @@
+import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+
+struct CueMaterial { unlit: bool }
+
+export component AnimationCueDemo inherits Window {
+    title: "XRack · Cargo Signal";
+    width: 610px; height: 438px; background: #101820;
+
+    in property <bool> auto-clock: true;
+    in-out property <bool> looping: false;
+    in-out property <float> rate: 1;
+    in property <bool> replace-on-latch: false;
+    out property <[string]> events;
+    out property <bool> delivered: false;
+    out property <bool> gate-open: false;
+    out property <bool> markers-truncated <- player.markers-truncated;
+    out property <string> clip <- player.active-clip;
+    out property <float> time <- player.time;
+    out property <bool> running <- player.playing;
+    out property <string> latest-marker: "Send a sweep to move the cargo panel";
+
+    private property <string> panel-mesh: @mesh-url("models/animated-panel.glb");
+    private property <CueMaterial> luminous: CueMaterial { unlit: true };
+
+    callback play(clip: string) -> bool => { player.play(clip) }
+    callback transition(clip: string, duration: float) -> bool => { player.transition-to(clip, duration) }
+    callback advance(delta: float) => { player.advance(delta); }
+    callback seek(time: float) => { player.seek(time); }
+    callback pause() => { player.pause(); }
+    callback resume() => { player.resume(); }
+    callback clear-log() => { root.events = []; }
+
+    callback begin-sweep() => {
+        root.clear-log();
+        root.delivered = root.rate < 0;
+        root.gate-open = root.rate < 0;
+        root.latest-marker = "Sweep in progress";
+        player.play("Slide");
+    }
+
+    player := AnimationPlayer3D {
+        source <- root.panel-mesh;
+        auto-clock <- root.auto-clock;
+        looping <- root.looping;
+        rate <- root.rate;
+        markers: [
+            AnimationMarker3D { clip: "Slide", name: "accept", time: 0.75 },
+            AnimationMarker3D { clip: "Turn", name: "turn-started", time: 0.125 },
+            AnimationMarker3D { clip: "Slide", name: "latch", time: 0.25 },
+            AnimationMarker3D { clip: "Slide", name: "flash", time: 0.25 },
+            AnimationMarker3D { clip: "Slide", name: "seam-end", time: 1 },
+            AnimationMarker3D { clip: "Slide", name: "seam-start", time: 0 },
+            AnimationMarker3D { clip: "Slide", name: "invalid", time: -1 },
+            AnimationMarker3D { clip: "Turn", name: "turn-ready", time: 0.75 },
+            AnimationMarker3D { clip: "Step", name: "confirm", time: 0.25000000000000006 },
+            AnimationMarker3D { clip: "Step", name: "critical", time: 0.25 },
+        ];
+        marker-reached(marker) => {
+            Model.append(root.events, marker.clip + "/" + marker.name);
+            if marker.name == "latch" {
+                root.gate-open = root.rate > 0;
+                root.latest-marker = root.gate-open ? "Gate released" : "Gate secured";
+                if root.replace-on-latch { player.play("Turn"); }
+            } else if marker.name == "accept" {
+                root.delivered = root.rate > 0;
+                root.latest-marker = root.delivered ? "Cargo accepted" : "Cargo recalled";
+            }
+        }
+        finished(clip) => { Model.append(root.events, "finished/" + clip); }
+    }
+
+    Text {
+        x: 20px; y: 14px; width: 386px; height: 35px;
+        text: "Cargo Signal"; font-size: 27px; color: #eef8fa;
+    }
+    status := Text {
+        x: 20px; y: 52px; width: 570px; height: 25px;
+        text <- root.latest-marker; color <- root.delivered ? #8cebc5 : #acc7d3;
+    }
+
+    viewport := SceneView3D {
+        x: 20px; y: 88px; width: 570px; height: 269px;
+        scene-background: #1b2e42; scene-tone-map: none; ambient-intensity: 0.75; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(1.4, 2.3, 7.6); look-at-point: Point3D.new(0, 0.28, 0);
+            orthographic-height: 3.5;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.75, -0.61));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.92, 0);
+            scale: Vector3D.new(6, 0.2, 2.5); color: #355267;
+        }
+        Model3D {
+            mesh <- root.panel-mesh; position: Point3D.new(-1.65, 0.16, 0); color: #8cd2e7;
+            animation <- player.active-clip; animation-time <- player.time;
+            animation-to <- player.target-clip; animation-to-time <- player.target-time; animation-blend <- player.blend;
+        }
+        Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(0.22, 1.42, 0.32);
+            position <- Point3D.new(0.9, root.gate-open ? 1.05 : -0.05, 0);
+            color <- root.gate-open ? #72cbbd : #db9c64;
+        }
+        Model3D {
+            mesh: "primitive:cylinder"; position: Point3D.new(2.15, -0.61, 0);
+            scale: Vector3D.new(0.85, 0.42, 0.85); color: #52758b;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position: Point3D.new(2.15, -0.24, 0);
+            scale: Vector3D.new(0.46, 0.46, 0.46);
+            color <- root.delivered ? #94f2b9 : #58748d; material <- root.luminous;
+        }
+    }
+
+    dispatch := Button {
+        x: 20px; y: 371px; width: 140px; height: 40px;
+        text: "Run sweep"; clicked => { root.begin-sweep(); }
+    }
+    reverse-toggle := CheckBox {
+        x: 179px; y: 378px; width: 114px; height: 27px;
+        text: "Reverse"; checked <- root.rate < 0;
+        toggled => { root.rate = root.rate < 0 ? 1 : -1; }
+    }
+    Text {
+        x: 340px; y: 379px; width: 250px; height: 26px; horizontal-alignment: right;
+        text <- Strings.format("{}  /  {} s", I18n.format-number(player.time, 2), player.duration);
+        color: #accaDC;
+    }
+}

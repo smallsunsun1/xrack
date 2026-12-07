@@ -1,0 +1,134 @@
+import { InventoryStack } from "inventory.xr";
+import { ObjectiveEvent } from "objectives.xr";
+
+export struct GameSaveSection { id: string, tokens: [string] }
+export struct GameSaveBundle { valid: bool, sections: [GameSaveSection] }
+export struct InventorySavePayload { valid: bool, stacks: [InventoryStack] }
+export struct ObjectiveSavePayload { valid: bool, events: [ObjectiveEvent] }
+
+export component GameSaveCodec inherits Rectangle {
+    private property <string> version: "xrack-game-save-1";
+    private property <[string]> tokens;
+    private property <[string]> payload;
+    private property <[GameSaveSection]> sections;
+    private property <[InventoryStack]> stacks;
+    private property <[ObjectiveEvent]> events;
+    private property <GameSaveSection> missing;
+    private property <int> offset: 0;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure function section(bundle: GameSaveBundle, id: string) -> GameSaveSection {
+        Model.at(bundle.sections, Model.index-of(bundle.sections, "id", id), root.missing)
+    }
+
+    callback encode(sections: [GameSaveSection]) -> [string] => {
+        root.tokens = [];
+        root.valid = true;
+        Model.append(root.tokens, root.version);
+        Model.append(root.tokens, Strings.format("{}", Model.count(sections)));
+        for section[index] in sections {
+            if section.id == "" || Model.index-of(sections, "id", section.id) != index { root.valid = false; }
+            if root.valid {
+                Model.append(root.tokens, section.id);
+                Model.append(root.tokens, Strings.format("{}", Model.count(section.tokens)));
+                for token in section.tokens { Model.append(root.tokens, token); }
+            }
+        }
+        if !root.valid { root.tokens = []; }
+        let tokens = root.tokens;
+        root.tokens = [];
+        tokens
+    }
+
+    callback decode(tokens: [string]) -> GameSaveBundle => {
+        root.sections = [];
+        root.offset = 2;
+        let count = Model.count(tokens);
+        let sections = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        root.valid = Model.at(tokens, 0, "") == root.version && sections >= 0 && sections <= (count - 2) / 2;
+        if root.valid {
+            for row in sections {
+                if root.valid {
+                    let id = Model.at(tokens, root.offset, "");
+                    let size = Strings.to-int(Model.at(tokens, root.offset + 1, ""), -1);
+                    root.valid = id != "" && size >= 0 && size <= count - root.offset - 2
+                        && Model.index-of(root.sections, "id", id) < 0;
+                    if root.valid {
+                        root.payload = [];
+                        for index in size { Model.append(root.payload, Model.at(tokens, root.offset + 2 + index, "")); }
+                        Model.append(root.sections, GameSaveSection { id: id, tokens: root.payload });
+                        root.payload = [];
+                        root.offset += 2 + size;
+                    }
+                }
+            }
+        }
+        let valid = root.valid && root.offset == count;
+        if !valid { root.sections = []; }
+        let bundle = GameSaveBundle { valid: valid, sections: root.sections };
+        root.sections = [];
+        bundle
+    }
+
+    callback encode-inventory(stacks: [InventoryStack]) -> [string] => {
+        root.tokens = ["inventory-1"];
+        for stack in stacks {
+            Model.append(root.tokens, stack.id);
+            Model.append(root.tokens, Strings.format("{}", stack.count));
+        }
+        let tokens = root.tokens;
+        root.tokens = [];
+        tokens
+    }
+
+    callback decode-inventory(tokens: [string]) -> InventorySavePayload => {
+        root.stacks = [];
+        let count = Model.count(tokens) - 1;
+        root.valid = Model.at(tokens, 0, "") == "inventory-1" && count >= 0 && count % 2 == 0;
+        if root.valid {
+            for row in count / 2 {
+                let id = Model.at(tokens, 1 + row * 2, "");
+                let quantity = Strings.to-int(Model.at(tokens, 2 + row * 2, ""), 0);
+                if id == "" || quantity <= 0 || Model.index-of(root.stacks, "id", id) >= 0 { root.valid = false; }
+                else { Model.append(root.stacks, InventoryStack { id: id, count: quantity }); }
+            }
+        }
+        if !root.valid { root.stacks = []; }
+        let decoded = InventorySavePayload { valid: root.valid, stacks: root.stacks };
+        root.stacks = [];
+        decoded
+    }
+
+    callback encode-objectives(events: [ObjectiveEvent]) -> [string] => {
+        root.tokens = ["objectives-1"];
+        for event in events {
+            Model.append(root.tokens, event.id);
+            Model.append(root.tokens, event.key);
+            Model.append(root.tokens, Strings.format("{}", event.amount));
+        }
+        let tokens = root.tokens;
+        root.tokens = [];
+        tokens
+    }
+
+    callback decode-objectives(tokens: [string]) -> ObjectiveSavePayload => {
+        root.events = [];
+        let count = Model.count(tokens) - 1;
+        root.valid = Model.at(tokens, 0, "") == "objectives-1" && count >= 0 && count % 3 == 0;
+        if root.valid {
+            for row in count / 3 {
+                let id = Model.at(tokens, 1 + row * 3, "");
+                let key = Model.at(tokens, 2 + row * 3, "");
+                let amount = Strings.to-int(Model.at(tokens, 3 + row * 3, ""), 0);
+                if id == "" || key == "" || amount <= 0 || Model.index-of(root.events, "key", key) >= 0 { root.valid = false; }
+                else { Model.append(root.events, ObjectiveEvent { id: id, key: key, amount: amount }); }
+            }
+        }
+        if !root.valid { root.events = []; }
+        let decoded = ObjectiveSavePayload { valid: root.valid, events: root.events };
+        root.events = [];
+        decoded
+    }
+}

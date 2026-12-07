@@ -3136,10 +3136,12 @@ fn replacing_text_stops_an_active_touch_selection_scroll() {
         if dragging_handle {
             app.selection_handle_drag = Some(SelectionHandleDrag {
                 contact,
-                target: target.clone(),
-                origin,
-                finger_offset: origin,
-                value,
+                selection: TouchSelectionDrag {
+                    target: target.clone(),
+                    origin,
+                    finger_offset: origin,
+                    value,
+                },
             });
         } else {
             app.touch_hold = Some(TouchHold {

@@ -1,0 +1,165 @@
+import { GameInput, GameInputFrame, GameInputMixer, GameInputSource, GamepadButtons } from "../../crates/xrack/ui/replay.xr";
+
+export component GapRunner inherits Window {
+    title: "XRack · Gap Runner";
+    width: 720px; height: 432px; background: #121e2b;
+
+    in property <bool> realtime: true;
+    in-out property <bool> buffer-enabled: true;
+    in property <float> buffer-seconds: 0.38;
+    in property <float> coyote-seconds: 0.12;
+    out property <int> body: 0;
+    out property <point3d> position <- root.body > 0 ? Physics3D.position(root.world, root.body) : root.spawn;
+    out property <bool> grounded <- Physics3D.character-grounded(root.world, root.body);
+    out property <int> jumps <- Physics3D.character-jump-count(root.world, root.body);
+    out property <float> gamepad-axis <- controls.movement.x;
+    out property <bool> reached <- root.body > 0 && root.grounded && root.position.x >= 1 && root.jumps > 0;
+    out property <string> message: "Start on the dock, or move with a paired gamepad.";
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <point3d> spawn: Point3D.new(-1.66, 0.506, 0);
+    private property <point3d> landing: Point3D.new(1.9, 0.95, 0);
+    private property <point3d> start-dock: Point3D.new(-1.86, -0.19, 0);
+    private property <point3d> end-dock: Point3D.new(1.94, -0.19, 0);
+    private property <vector3d> dock-size: Vector3D.new(2.72, 0.38, 2.18);
+    private property <bool> pad-driving: false;
+
+    controls := GameInputMixer {}
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        let source = Strings.format("gamepad {}", device);
+        if connected {
+            let direction = Math.abs(left-stick.x) > 0.18 ? left-stick.x
+                : (GameInput.has(buttons, GamepadButtons.right) ? 1 : 0)
+                    - (GameInput.has(buttons, GamepadButtons.left) ? 1 : 0);
+            let jump = GameInput.has(buttons, GamepadButtons.south);
+            if direction != 0 || jump {
+                if root.body == 0 { root.reset(false); }
+                root.pad-driving = true;
+            }
+            controls.submit(GameInputSource { id: source, dead-zone: 0.18, input: GameInputFrame {
+                movement: Vector3D.new(direction, 0, 0),
+                look: right-stick,
+                held: jump ? 1 : 0,
+                pressed: 0, released: 0,
+            } });
+        } else {
+            controls.disconnect(source);
+        }
+    }
+
+    callback reset(drop: bool) => {
+        root.pad-driving = false;
+        controls.consume();
+        if root.body == 0 {
+            Physics3D.add-box(root.world, root.start-dock, root.dock-size, 0, 0.5, 0);
+            Physics3D.add-box(root.world, root.end-dock, root.dock-size, 0, 0.5, 0);
+            root.body = Physics3D.add-character(root.world, root.spawn, 0.25, 0.5);
+        }
+        Physics3D.set-character-movement(root.world, root.body, Vector3D.new(0, 0, 0));
+        Physics3D.teleport-character(root.world, root.body, drop ? root.landing : root.spawn);
+        if !drop { Physics3D.step(root.world); }
+        root.message = drop ? "Falling. Press Jump before the landing." : "Run right and jump across the gap.";
+    }
+
+    callback run() => {
+        if root.body == 0 { root.reset(false); }
+        root.pad-driving = false;
+        Physics3D.set-character-movement(root.world, root.body, Vector3D.new(3.35, 0, 0));
+    }
+
+    callback jump() -> bool => {
+        let before = root.jumps;
+        let accepted = Physics3D.request-character-jump(root.world, root.body, 4.7,
+            root.buffer-enabled ? root.buffer-seconds : 0, root.coyote-seconds);
+        root.message = !accepted ? "Jump window closed" : root.jumps > before ? "Jumped" : "Jump buffered";
+        accepted
+    }
+
+    callback advance() => {
+        if root.body > 0 {
+            let before = root.jumps;
+            let input = controls.consume();
+            if root.pad-driving {
+                Physics3D.set-character-movement(root.world, root.body, Vector3D.new(input.movement.x * 3.35, 0, 0));
+                if GameInput.has(input.pressed, 1) { root.jump(); }
+            }
+            Physics3D.step(root.world);
+            if root.jumps > before { root.message = "Jumped"; }
+            if root.reached { root.message = "Landing dock reached"; }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.body > 0 && root.position.y > -4.5 && !root.reached;
+        steps-per-second: 60;
+        step(delta, elapsed, frame) => { root.advance(); }
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 320px; height: 39px;
+        text: "Gap Runner"; font-size: 28px; color: #f3faff;
+    }
+    ground-text := Text {
+        x: 441px; y: 15px; width: 259px; height: 34px; horizontal-alignment: right;
+        text <- root.body == 0 ? "Ready" : root.grounded ? "On the dock" : "Airborne";
+        color: #a4c9de;
+    }
+    view := SceneView3D {
+        x: 20px; y: 58px; width: 680px; height: 257px;
+        scene-background: #1b3046; scene-tone-map: none; ambient-intensity: 0.84; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(0.9, 4.1, 8); look-at-point: Point3D.new(0, 0.43, 0);
+            orthographic-height: 3.72;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.8, -0.55));
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.start-dock; scale <- root.dock-size; color: #5c99bd;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.end-dock; scale <- root.dock-size;
+            color <- root.reached ? #70d2a6 : #6caeaa;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2.7, 0.015, 0);
+            scale: Vector3D.new(0.042, 0.03, 1.89); color: #bbefdf;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.position;
+            scale: Vector3D.new(0.49, 0.8, 0.49); color: #f8d294;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.position.x + 0.035, root.position.y + 0.19, root.position.z + 0.185);
+            scale: Vector3D.new(0.19, 0.15, 0.11); color: #3a5e7c;
+        }
+    }
+
+    dock-button := Button {
+        x: 20px; y: 330px; width: 129px; height: 40px;
+        text: "Start on dock"; clicked => { root.reset(false); }
+    }
+    run-button := Button {
+        x: 159px; y: 330px; width: 115px; height: 40px;
+        text: "Run right"; clicked => { root.run(); }
+    }
+    drop-button := Button {
+        x: 284px; y: 330px; width: 127px; height: 40px;
+        text: "Drop test"; clicked => { root.reset(true); }
+    }
+    jump-button := Button {
+        x: 421px; y: 330px; width: 112px; height: 40px;
+        text: "Jump"; enabled <- root.body > 0 && !root.reached; clicked => { root.jump(); }
+    }
+    buffer-toggle := CheckBox {
+        x: 547px; y: 336px; width: 153px; height: 30px;
+        text <- root.buffer-enabled ? "Buffer on" : "Buffer off";
+        checked <-> root.buffer-enabled;
+    }
+    status := Text {
+        x: 20px; y: 382px; width: 680px; height: 29px; text <- root.message;
+        color <- root.reached ? #a2edcf : #c0d5e5;
+    }
+}

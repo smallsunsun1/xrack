@@ -1,15 +1,153 @@
 use super::{Bytes, Handle, ffi, handle, text, write};
+#[cfg(target_os = "ios")]
+use super::{Context, DropFn, JobFn};
 use std::{cell::RefCell, ptr};
 use xrack_interpreter::Instance;
-use xrack_platform_winit::{EmbeddedPointer, EmbeddedView, offscreen_view};
-use xrack_runtime::{KeyEvent, KeyModifiers, Length, WheelEvent};
+use xrack_platform_winit::{
+    EmbeddedAppearance, EmbeddedPoint, EmbeddedPointer, EmbeddedRect, EmbeddedTextCommand,
+    EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView, offscreen_view,
+};
+#[cfg(target_os = "ios")]
+use xrack_platform_winit::{EmbeddedPresent, MobileEmbeddedView, MobileSurfaceTarget};
+use xrack_runtime::{
+    ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, Length, Value, WheelEvent,
+};
 
-type View = RefCell<EmbeddedView>;
+type View = RefCell<ViewOutput>;
+
+pub(crate) enum ViewOutput {
+    Offscreen(EmbeddedView),
+    #[cfg(target_os = "ios")]
+    Metal(MobileEmbeddedView),
+}
 
 pub struct Bitmap {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+}
+
+#[repr(C)]
+pub struct ViewGeometry {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    keyboard_x: f32,
+    keyboard_y: f32,
+    keyboard_width: f32,
+    keyboard_height: f32,
+}
+
+#[repr(C)]
+pub struct ViewAppearance {
+    text_scale: f32,
+    color_scheme: u8,
+    right_to_left: u8,
+    increased_contrast: u8,
+    bold_text: u8,
+    reduce_motion: u8,
+    switch_labels: u8,
+    button_shapes: u8,
+    differentiate_without_color: u8,
+}
+
+#[repr(C)]
+pub struct TextMenu {
+    session: u64,
+    commands: u32,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl From<EmbeddedTextMenu> for TextMenu {
+    fn from(menu: EmbeddedTextMenu) -> Self {
+        Self {
+            session: menu.session,
+            commands: menu.commands,
+            x: menu.anchor.x,
+            y: menu.anchor.y,
+            width: menu.anchor.width,
+            height: menu.anchor.height,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct ClipboardRequest {
+    id: u64,
+    text: *mut Handle<Value>,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_content_geometry(
+    view: *const Handle<View>,
+    geometry: ViewGeometry,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            let keyboard = (geometry.keyboard_width != 0.0 && geometry.keyboard_height != 0.0)
+                .then(|| {
+                    EmbeddedRect::new(
+                        geometry.keyboard_x,
+                        geometry.keyboard_y,
+                        geometry.keyboard_width,
+                        geometry.keyboard_height,
+                    )
+                });
+            view.set_content_geometry(
+                [geometry.left, geometry.top, geometry.right, geometry.bottom],
+                keyboard,
+            )?;
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_appearance(
+    view: *const Handle<View>,
+    appearance: ViewAppearance,
+) -> i32 {
+    ffi(-1, || {
+        let color_scheme = match appearance.color_scheme {
+            0 => ColorScheme::System,
+            1 => ColorScheme::Light,
+            2 => ColorScheme::Dark,
+            _ => return Err("invalid embedded color scheme".into()),
+        };
+        let layout_direction = if appearance.right_to_left != 0 {
+            LayoutDirection::RightToLeft
+        } else {
+            LayoutDirection::LeftToRight
+        };
+        with_view(view, |view| {
+            view.set_appearance(EmbeddedAppearance {
+                color_scheme,
+                layout_direction,
+                text_scale: appearance.text_scale,
+                increased_contrast: appearance.increased_contrast != 0,
+                bold_text: appearance.bold_text != 0,
+                reduce_motion: appearance.reduce_motion != 0,
+                switch_labels: appearance.switch_labels != 0,
+                button_shapes: appearance.button_shapes != 0,
+                differentiate_without_color: appearance.differentiate_without_color != 0,
+            })?;
+            Ok(0)
+        })
+    })
+}
+
+#[repr(C)]
+pub struct Editor {
+    session: u64,
+    text: *mut Handle<Value>,
+    anchor: usize,
+    caret: usize,
+    keyboard: u8,
+    multiline: u8,
 }
 
 drop_handle!(xrack_view_drop, View);
@@ -24,23 +162,118 @@ pub unsafe extern "C" fn xrack_view_new(
 ) -> *mut Handle<View> {
     ffi(ptr::null_mut(), || {
         let component = unsafe { handle(component) }?.clone();
-        Ok(Handle::new(RefCell::new(offscreen_view(
-            component,
-            [width, height],
-            scale,
-        )?)))
+        Ok(Handle::new(RefCell::new(ViewOutput::Offscreen(
+            offscreen_view(component, [width, height], scale)?,
+        ))))
     })
 }
 
-fn with_view<T>(
+fn with_output<T>(
     view: *const Handle<View>,
-    action: impl FnOnce(&mut EmbeddedView) -> super::Result<T>,
+    action: impl FnOnce(&mut ViewOutput) -> super::Result<T>,
 ) -> super::Result<T> {
     let view = unsafe { handle(view) }?;
     let mut view = view
         .try_borrow_mut()
         .map_err(|_| "XRack view is already handling an event")?;
     action(&mut view)
+}
+
+fn with_view<T>(
+    view: *const Handle<View>,
+    action: impl FnOnce(&mut EmbeddedView) -> super::Result<T>,
+) -> super::Result<T> {
+    with_output(view, |output| match output {
+        ViewOutput::Offscreen(view) => action(view),
+        #[cfg(target_os = "ios")]
+        ViewOutput::Metal(view) => action(view.input()),
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_new_metal(
+    component: *const Handle<Instance>,
+    layer: *mut std::ffi::c_void,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> *mut Handle<View> {
+    ffi(ptr::null_mut(), || {
+        let component = unsafe { handle(component) }?.clone();
+        let layer = ptr::NonNull::new(layer).ok_or("missing CAMetalLayer for XRack")?;
+        // SAFETY: The UIKit host owns the layer while the view is attached.
+        let target = unsafe { MobileSurfaceTarget::from_native(layer) };
+        let view = MobileEmbeddedView::new(component, target, [width, height], scale)?;
+        Ok(Handle::new(RefCell::new(ViewOutput::Metal(view))))
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_metal_layer(
+    view: *const Handle<View>,
+    layer: *mut std::ffi::c_void,
+) -> i32 {
+    ffi(-1, || {
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no Metal surface".into());
+            };
+            if let Some(layer) = ptr::NonNull::new(layer) {
+                // SAFETY: The UIKit host owns the layer while the view is attached.
+                view.attach(unsafe { MobileSurfaceTarget::from_native(layer) })?;
+            } else {
+                view.detach();
+            }
+            Ok(0)
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_present(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no Metal surface".into());
+            };
+            Ok(match view.present()? {
+                EmbeddedPresent::Presented => 0,
+                EmbeddedPresent::Retry | EmbeddedPresent::Lost => 1,
+                EmbeddedPresent::Occluded => 2,
+            })
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_ios_accessibility(
+    view: *const Handle<View>,
+    host: *mut std::ffi::c_void,
+    wake: JobFn,
+    user: *mut std::ffi::c_void,
+    release: DropFn,
+) -> i32 {
+    let context = Context { user, release };
+    ffi(-1, || {
+        let host = ptr::NonNull::new(host).ok_or("missing XRack UIKit accessibility host")?;
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no UIKit accessibility host".into());
+            };
+            // SAFETY: The supplied UIView is installed on the owning UIKit thread.
+            unsafe {
+                view.attach_ios_accessibility(host, move || {
+                    let _ = &context;
+                    wake(context.user);
+                });
+            }
+            Ok(0)
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -51,7 +284,14 @@ pub unsafe extern "C" fn xrack_view_resize(
     scale: f32,
 ) -> i32 {
     ffi(-1, || {
-        with_view(view, |view| view.resize([width, height], scale).map(|()| 0))
+        with_output(view, |output| {
+            match output {
+                ViewOutput::Offscreen(view) => view.resize([width, height], scale),
+                #[cfg(target_os = "ios")]
+                ViewOutput::Metal(view) => view.resize([width, height], scale),
+            }
+            .map(|()| 0)
+        })
     })
 }
 
@@ -122,6 +362,168 @@ pub unsafe extern "C" fn xrack_view_pointer(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_touch(
+    view: *const Handle<View>,
+    phase: u32,
+    id: u64,
+    x: f32,
+    y: f32,
+) -> i32 {
+    ffi(-1, || {
+        let phase = match phase {
+            0 => EmbeddedTouchPhase::Begin,
+            1 => EmbeddedTouchPhase::Move,
+            2 => EmbeddedTouchPhase::End,
+            3 => EmbeddedTouchPhase::Cancel,
+            _ => return Err("unknown XRack touch phase".into()),
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Err("invalid XRack touch position".into());
+        }
+        with_view(view, |view| {
+            Ok(i32::from(view.touch(id, phase, EmbeddedPoint { x, y })))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_cancel_touches(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| Ok(i32::from(view.cancel_touches())))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_begin_text_menu(
+    view: *const Handle<View>,
+    x: f32,
+    y: f32,
+    out: *mut TextMenu,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            if out.is_null() {
+                return Err("missing XRack text menu output".into());
+            }
+            let Some(menu) = view.begin_text_menu(EmbeddedPoint { x, y }) else {
+                return Ok(0);
+            };
+            unsafe {
+                write(out, TextMenu::from(menu))?;
+            }
+            Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_take_text_menu(
+    view: *const Handle<View>,
+    out: *mut TextMenu,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            if out.is_null() {
+                return Err("missing XRack text menu output".into());
+            }
+            let Some(menu) = view.take_text_menu() else {
+                return Ok(0);
+            };
+            unsafe {
+                write(out, TextMenu::from(menu))?;
+            }
+            Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_text_menu_is_current(
+    view: *const Handle<View>,
+    session: u64,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            Ok(i32::from(view.text_menu_is_current(session)))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_text_menu_action(
+    view: *const Handle<View>,
+    session: u64,
+    command: u32,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            let command =
+                EmbeddedTextCommand::from_code(command).ok_or("unknown XRack text command")?;
+            Ok(i32::from(view.text_menu_command(session, command)))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_dismiss_text_menu(
+    view: *const Handle<View>,
+    session: u64,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.dismiss_text_menu(session);
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_take_clipboard(
+    view: *const Handle<View>,
+    out: *mut ClipboardRequest,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            if out.is_null() {
+                return Err("missing XRack clipboard output".into());
+            }
+            let Some(request) = view.take_clipboard_request() else {
+                return Ok(0);
+            };
+            let text = request
+                .text
+                .map_or(ptr::null_mut(), |text| Handle::new(Value::String(text)));
+            unsafe {
+                write(
+                    out,
+                    ClipboardRequest {
+                        id: request.id,
+                        text,
+                    },
+                )?;
+            }
+            Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_finish_clipboard(
+    view: *const Handle<View>,
+    id: u64,
+    success: u8,
+    value: Bytes,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            Ok(i32::from(view.finish_clipboard(id, success != 0, unsafe {
+                text(value)
+            }?)))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_wheel(
     view: *const Handle<View>,
     x: f32,
@@ -166,12 +568,42 @@ pub unsafe extern "C" fn xrack_view_key(
                     control: modifiers & 2 != 0,
                     alt: modifiers & 4 != 0,
                     meta: modifiers & 8 != 0,
-                    primary: modifiers & if cfg!(target_os = "macos") { 8 } else { 2 } != 0,
+                    primary: modifiers
+                        & if cfg!(any(target_os = "macos", target_os = "ios")) {
+                            8
+                        } else {
+                            2
+                        }
+                        != 0,
                 },
                 repeat: repeat != 0,
             };
             Ok(i32::from(view.keyboard(&event, pressed != 0)))
         })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_cancel_keys(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.cancel_keyboard();
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_can_handle_back(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| Ok(i32::from(view.can_handle_back())))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_handle_back(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| Ok(i32::from(view.handle_back())))
     })
 }
 
@@ -245,6 +677,64 @@ pub unsafe extern "C" fn xrack_view_composition(
                 _ => return Err("unknown XRack composition phase".into()),
             };
             Ok(i32::from(handled))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_read_editor(
+    view: *const Handle<View>,
+    out: *mut Editor,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            let Some(editor) = view.editor() else {
+                return Ok(0);
+            };
+            if out.is_null() {
+                return Err("missing XRack editor output".into());
+            }
+            let [anchor, caret] = editor.selection;
+            unsafe {
+                write(
+                    out,
+                    Editor {
+                        session: editor.session,
+                        text: Handle::new(Value::String(editor.text)),
+                        anchor,
+                        caret,
+                        keyboard: editor.keyboard as u8,
+                        multiline: u8::from(editor.multiline),
+                    },
+                )?;
+            }
+            Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_edit_text(
+    view: *const Handle<View>,
+    session: u64,
+    expected: Bytes,
+    value: Bytes,
+    anchor: usize,
+    caret: usize,
+    marked_start: usize,
+    marked_end: usize,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            let edit = EmbeddedTextEdit {
+                session,
+                expected: unsafe { text(expected) }?,
+                text: unsafe { text(value) }?,
+                selection: [anchor, caret],
+                marked: (marked_start != usize::MAX || marked_end != usize::MAX)
+                    .then_some([marked_start, marked_end]),
+            };
+            Ok(i32::from(view.native_text_edit(edit)))
         })
     })
 }

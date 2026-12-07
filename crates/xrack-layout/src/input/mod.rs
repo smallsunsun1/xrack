@@ -313,6 +313,13 @@ pub struct ControlInput {
     pub action: ControlAction,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowStackBack {
+    None,
+    Ambiguous,
+    Pop(ControlInput),
+}
+
 fn dismiss_overlay(node: &Node) -> ControlAction {
     match node.kind {
         ItemKind::Drawer => ControlAction::Drawer(false),
@@ -11555,8 +11562,16 @@ impl Interaction {
     /// Resolve window-level Back when focus is outside a navigation stack.
     /// A focused stack wins; otherwise require one visible innermost candidate.
     pub fn stack_back_in_window(&self, scene: &Node, layout: &LayoutNode) -> Option<ControlInput> {
+        match self.window_stack_back(scene, layout) {
+            WindowStackBack::Pop(action) => Some(action),
+            WindowStackBack::None | WindowStackBack::Ambiguous => None,
+        }
+    }
+
+    /// Distinguish the root from a window with no unique stack to navigate.
+    pub fn window_stack_back(&self, scene: &Node, layout: &LayoutNode) -> WindowStackBack {
         if let Some(action) = self.stack_back(scene, layout) {
-            return Some(action);
+            return WindowStackBack::Pop(action);
         }
         fn collect(
             node: &Node,
@@ -11594,13 +11609,14 @@ impl Interaction {
         let scope = self.active_dialog(layout).unwrap_or_default();
         let mut path = scope.to_vec();
         let mut candidates = Vec::new();
-        collect(
-            scene.at_path(scope)?,
-            layout.at_path(scope)?,
-            &mut path,
-            &mut candidates,
-        );
-        (candidates.len() == 1).then(|| candidates.swap_remove(0))
+        if let Some((node, layout)) = scene.at_path(scope).zip(layout.at_path(scope)) {
+            collect(node, layout, &mut path, &mut candidates);
+        }
+        match candidates.len() {
+            0 => WindowStackBack::None,
+            1 => WindowStackBack::Pop(candidates.swap_remove(0)),
+            _ => WindowStackBack::Ambiguous,
+        }
     }
 
     pub fn pointer_release(&mut self) -> Option<&'static str> {

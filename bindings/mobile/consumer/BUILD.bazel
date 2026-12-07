@@ -1,5 +1,8 @@
 load("@rules_android//android:rules.bzl", "aar_import", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
 
 aar_import(
     name = "published_sdk",
@@ -26,7 +29,7 @@ genrule(
 
 kt_android_library(
     name = "consumer",
-    srcs = ["MainActivity.kt"],
+    srcs = ["EmbeddedActivity.kt", "MainActivity.kt"],
     manifest = "AndroidManifest.xml",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
@@ -42,4 +45,37 @@ android_binary(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     deps = [":consumer"],
+)
+
+xr_ui_library(
+    name = "consumer_aot",
+    src = "consumer.xr",
+)
+
+rust_test(
+    name = "embedded_parity_test",
+    srcs = ["embedded_parity_test.rs"],
+    data = [":compiled_module"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":consumer_aot",
+        "//bindings/mobile:saved_state",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+py_test(
+    name = "embedded_android_ui_test",
+    size = "small",
+    srcs = ["embedded_android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "embedded_android_ui_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
 )

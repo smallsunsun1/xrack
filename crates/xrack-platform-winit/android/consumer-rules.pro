@@ -1,3 +1,33 @@
 # Rust registers and looks up Activity methods by JVM name and descriptor.
 -keep,includedescriptorclasses class dev.xrack.platform.XRackActivity { *; }
 -keep class dev.xrack.platform.XRackActivity$* { *; }
+-keepclasseswithmembernames class dev.xrack.platform.XRackSurfaceView { native <methods>; }
+-keepclassmembers class dev.xrack.platform.XRackSurfaceView {
+    void updateAccessibility(long, int, int[], float[], java.lang.String[]);
+}
+-keep class dev.xrack.platform.XRackEditorState {
+    <init>(long, java.lang.String, int, int, int, boolean);
+}
+-keep interface dev.xrack.platform.XRackHostCallback {
+    java.lang.Object dispatch(java.lang.Object[]);
+}
+-keepclassmembers class * implements dev.xrack.platform.XRackHostCallback {
+    java.lang.Object dispatch(java.lang.Object[]);
+}
+-keep class dev.xrack.platform.XRackNativeRecord {
+    <init>(java.lang.String, java.lang.String[], java.lang.Object[]);
+    java.lang.String getType();
+    java.lang.String[] getNames();
+    java.lang.Object[] getValues();
+}
+-keep class dev.xrack.platform.XRackNativeList {
+    <init>(java.lang.String, java.lang.Object[]);
+    java.lang.String getType();
+    java.lang.Object[] getValues();
+}
+-keep class dev.xrack.platform.XRackTextMenu {
+    <init>(long, int, float, float, float, float);
+}
+-keep class dev.xrack.platform.XRackClipboardRequest {
+    <init>(long, java.lang.String);
+}

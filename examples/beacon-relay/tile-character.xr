@@ -5,6 +5,9 @@ export component TileCharacterProbe inherits Window {
     out property <vector2d> velocity <- actor.velocity;
     out property <int> floor-cell <- actor.floor-cell;
     out property <bool> grounded <- actor.on-floor;
+    out property <bool> on-platform <- actor.on-one-way;
+    out property <bool> dropping <- actor.dropping;
+    out property <bool> drop-accepted: false;
     out property <bool> wall <- actor.hit-wall;
     out property <bool> ceiling <- actor.hit-ceiling;
     out property <int> landings: 0;
@@ -12,8 +15,8 @@ export component TileCharacterProbe inherits Window {
     private property <[int]> level: [
         -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1,
-        -1,  1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1,
+        -1,  1, -1, -1,  2,  2,
+        -1, -1, -1, -1,  2,  2,
         -1, -1, -1,  1, -1, -1,
          1,  1,  1,  1,  1,  1,
     ];
@@ -24,6 +27,8 @@ export component TileCharacterProbe inherits Window {
     sample(seconds, move, jump) => { actor.step(seconds, move, jump); }
     callback set-tile(int, int);
     set-tile(cell, tile) => { Model.set(root.level, cell, tile); }
+    callback drop();
+    drop() => { root.drop-accepted = actor.drop-through(); }
 
     actor := TileCharacter2D {
         position: Point2D.new(30px, 75px);
@@ -31,6 +36,7 @@ export component TileCharacterProbe inherits Window {
         tile-width: 20px; tile-height: 20px;
         body-width: 10px; body-height: 10px;
         tiles <- root.level;
+        one-way: [2];
         landed(cell) => { root.landings += 1; root.last-floor = cell; }
     }
 }
