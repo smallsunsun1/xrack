@@ -1,0 +1,699 @@
+import { GridBuildResult, GridBuilding } from "../../crates/xrack/ui/build_grid.xr";
+import { CommandReplayMode, GameCommandCodec, GameCommandTape } from "../../crates/xrack/ui/command_replay.xr";
+import { TileLevel, TileLevelCodec, TileLevelDocument, TileLevelIssue } from "../../crates/xrack/ui/tile_level.xr";
+import { DefenseRound, GridDefenseBattle, GridEnemy, GridMesh } from "grid-defense-battle.xr";
+
+struct DefenseMap { level: TileLevel, ruleset: string }
+
+export component GridDefense inherits Window {
+    title: "XRack · Grid Defense";
+    width: 768px; height: 530px; background: #101923;
+
+    in-out property <bool> automatic: true;
+    in-out property <int> seed: 17;
+    out property <int> active-seed <- root.use-reserve ? reserve.active-seed : battle.active-seed;
+    out property <int> salvage <- root.use-reserve ? reserve.salvage : battle.salvage;
+    out property <color> first-color <- root.use-reserve ? reserve.first-color : battle.first-color;
+    out property <bool> running <- root.use-reserve ? reserve.running : battle.running;
+    out property <bool> won <- root.use-reserve ? reserve.won : battle.won;
+    out property <bool> lost <- root.use-reserve ? reserve.lost : battle.lost;
+    out property <int> credits <- root.use-reserve ? reserve.credits : battle.credits;
+    out property <int> hull <- root.use-reserve ? reserve.hull : battle.hull;
+    out property <int> hits <- root.use-reserve ? reserve.hits : battle.hits;
+    out property <int> tower-count <- root.use-reserve ? reserve.tower-count : battle.tower-count;
+    out property <int> route-length <- root.use-reserve ? reserve.route-length : battle.route-length;
+    out property <int> revision <- root.use-reserve ? reserve.revision : battle.revision;
+    out property <GridBuildResult> build-result <- root.use-reserve ? reserve.build-result : battle.build-result;
+    out property <int> first-cell <- root.use-reserve ? reserve.first-cell : battle.first-cell;
+    out property <int> first-next <- root.use-reserve ? reserve.first-next : battle.first-next;
+    out property <point3d> first-position <- root.use-reserve ? reserve.first-position : battle.first-position;
+    out property <int> occupied <- root.use-reserve ? reserve.occupied : battle.occupied;
+    out property <int> recorded-commands <- root.use-reserve ? reserve.recorded-commands : battle.recorded-commands;
+    out property <int> recorded-ticks <- root.use-reserve ? reserve.recorded-ticks : battle.recorded-ticks;
+    out property <int> replay-tick <- root.restoring ? (root.use-reserve ? battle.replay-tick : reserve.replay-tick) : (root.use-reserve ? reserve.replay-tick : battle.replay-tick);
+    out property <string> replay-error <- root.use-reserve ? reserve.replay-error : battle.replay-error;
+    out property <bool> restoring: false;
+    out property <string> session-status: "";
+    out property <bool> custom-map <- root.map.ruleset != root.classic-key;
+    out property <string> map-error: "";
+
+    private property <string> classic-key: "grid-defense-v1";
+    private property <TileLevel> classic-level: TileLevel { columns: 8, entrance: 16, exit: 23, cells: [
+        1,1,1,1,1,1,1,1,
+        0,0,0,1,0,0,0,0,
+        0,0,0,0,0,0,0,0,
+        0,0,0,1,0,0,0,0,
+        1,1,1,1,1,1,1,1,
+    ] };
+    private property <DefenseMap> classic-map <- DefenseMap { level: root.classic-level, ruleset: root.classic-key };
+    private property <DefenseMap> empty-map;
+    private property <DefenseMap> main-map: root.classic-map;
+    private property <DefenseMap> reserve-map: root.classic-map;
+    private property <DefenseMap> map <- root.use-reserve ? root.reserve-map : root.main-map;
+    private property <bool> editor-open: false;
+    private property <string> map-text: "";
+    private property <TileLevel> draft-level;
+    private property <[int]> draft-cells;
+
+    private property <bool> use-reserve: false;
+    private property <bool> recording: false;
+    private property <bool> transfer-open: false;
+    private property <string> transfer-text: "";
+    private property <string> transfer-note: "";
+    private property <string> slot-document: "";
+    private property <GameCommandTape> shared-replay;
+    private property <GameCommandTape> empty-tape;
+    private property <bool> has-shared-replay <- root.shared-replay.ticks > 0 || Model.count(root.shared-replay.batches) > 0;
+    private property <CommandReplayMode> mode <- root.use-reserve ? reserve.mode : battle.mode;
+    private property <bool> has-tape <- root.use-reserve ? reserve.has-tape : battle.has-tape;
+    private property <bool> incomplete <- root.use-reserve ? reserve.incomplete : battle.incomplete;
+    private property <bool> replay-owned <- root.mode == CommandReplayMode::Playing
+        || root.mode == CommandReplayMode::Paused || root.mode == CommandReplayMode::Finished || root.replay-error != "";
+    private property <int> wave-index <- root.use-reserve ? reserve.wave-index : battle.wave-index;
+    private property <int> wave-count <- root.use-reserve ? reserve.wave-count : battle.wave-count;
+    private property <DefenseRound> round <- root.use-reserve ? reserve.round : battle.round;
+    private property <[int]> route <- root.use-reserve ? reserve.route : battle.route;
+    private property <[GridEnemy]> enemies <- root.use-reserve ? reserve.enemies : battle.enemies;
+    private property <[GridBuilding]> buildings <- root.use-reserve ? reserve.buildings : battle.buildings;
+    private property <string> notice <- root.use-reserve ? reserve.notice : battle.notice;
+    private property <float> flash-time <- root.use-reserve ? reserve.flash-time : battle.flash-time;
+    private property <point3d> impact <- root.use-reserve ? reserve.impact : battle.impact;
+    private property <scenemodel3d> route-scene <- root.use-reserve ? reserve.route-scene : battle.route-scene;
+    private property <bool> scene-bootstrap-pending: true;
+    private property <[GridMesh]> wall-meshes;
+    private property <scenemodel3d> wall-scene <- Scene3D.prepare(root.wall-meshes);
+
+    battle := GridDefenseBattle { level <- root.main-map.level; ruleset <- root.main-map.ruleset; }
+    reserve := GridDefenseBattle { level <- root.reserve-map.level; ruleset <- root.reserve-map.ruleset; }
+    codec := GameCommandCodec {}
+    map-codec := TileLevelCodec { cell-capacity: 40; }
+    draft-codec := TileLevelCodec { cell-capacity: 40; require-route: false; }
+
+    callback store-checkpoint(text: string) -> bool;
+    store-checkpoint(text) => { root.slot-document = text; true }
+    callback checkpoint-restored(tick: int);
+    callback read-checkpoint() -> string;
+    read-checkpoint() => { root.slot-document }
+
+    pure function cell-in-map(column: int, row: int) -> int {
+        column >= 0 && column < root.map.level.columns && row >= 0 && row < 5 ? row * root.map.level.columns + column : -1
+    }
+
+    pure function radar-x(point: point3d) -> length { (point.x + 4) * 40px }
+    pure function radar-y(point: point3d) -> length { (point.z + 2.5) * 40px }
+
+    pure function view-point(cell: int) -> point2d {
+        let pixel = view.project(battle.world(cell, 0));
+        pixel.point
+    }
+
+    callback refresh-walls() => {
+        root.wall-meshes = [];
+        for tile[cell] in root.map.level.cells {
+            if tile != 0 {
+                Model.append(root.wall-meshes, battle.mesh-at(Strings.format("wall-{}", cell), "primitive:box",
+                    battle.world(cell, 0.11), Vector3D.new(0.91, 0.22, 0.91), #536270));
+            }
+        }
+    }
+
+    scene-bootstrap := Timer {
+        interval: 1;
+        running <-> root.scene-bootstrap-pending;
+        triggered => {
+            root.refresh-walls();
+            if root.use-reserve { reserve.refresh-route(); } else { battle.refresh-route(); }
+        }
+    }
+
+    pure function map-shape(level: TileLevel) -> bool {
+        level.columns == 8 && Model.count(level.cells) == 40
+    }
+
+    pure function map-message(document: TileLevelDocument) -> string {
+        match document.issue {
+            Valid => root.map-shape(document.level) ? "" : "Use an 8 × 5 grid for Grid Defense.",
+            Empty => "Enter a map first.",
+            TooLarge => "Grid Defense uses 40 cells.",
+            Shape => "Use the same number of cells on each row.",
+            UnknownTile => "Use only ., #, S and G as cell values.",
+            Entrance => "Place exactly one S for the entrance.",
+            Exit => "Place exactly one G for the relay.",
+            Unreachable => "Open a route between S and G before applying.",
+        }
+    }
+
+    callback current-map() -> string => { map-codec.encode(root.map.level) }
+
+    callback read-map-draft(text: string) => {
+        let document = draft-codec.decode(text);
+        root.draft-level = document.level;
+        root.draft-cells = document.level.cells;
+        root.map-error = root.map-message(document);
+    }
+
+    callback toggle-map-wall(cell: int) => {
+        if root.map-shape(root.draft-level) && cell >= 0 && cell < Model.count(root.draft-cells)
+            && cell != root.draft-level.entrance && cell != root.draft-level.exit {
+            Model.set(root.draft-cells, cell, Model.at(root.draft-cells, cell, 1) == 0 ? 1 : 0);
+            root.map-text = draft-codec.encode(TileLevel { cells: root.draft-cells, ..root.draft-level });
+            root.map-error = root.map-message(map-codec.decode(root.map-text));
+        }
+    }
+
+    callback map-definition(level: TileLevel) -> DefenseMap => {
+        let canonical = map-codec.encode(level);
+        let classic = map-codec.encode(root.classic-level);
+        canonical == "" ? root.empty-map : DefenseMap {
+            level: level,
+            ruleset: canonical == classic ? root.classic-key : root.classic-key + ":" + canonical,
+        }
+    }
+
+    callback map-from-rules(key: string) -> DefenseMap => {
+        let parts = Strings.split(key, ":");
+        if key == root.classic-key { root.classic-map }
+        else if Model.count(parts) == 2 && Model.at(parts, 0, "") == root.classic-key {
+            root.authored-map(Model.at(parts, 1, ""))
+        } else { root.empty-map }
+    }
+
+    callback authored-map(text: string) -> DefenseMap => {
+        let document = map-codec.decode(text);
+        document.issue == TileLevelIssue::Valid && root.map-shape(document.level)
+            ? root.map-definition(document.level) : root.empty-map
+    }
+
+    callback configure-reserve(map: DefenseMap) => {
+        if root.use-reserve { root.main-map = map; }
+        else { root.reserve-map = map; }
+    }
+
+    callback show-reserve() => {
+        root.use-reserve = !root.use-reserve;
+        root.refresh-walls();
+    }
+
+    callback apply-map(text: string) -> bool => {
+        let document = map-codec.decode(text);
+        root.map-error = root.map-message(document);
+        let valid = !root.restoring && root.map-error == "";
+        if valid { root.configure-reserve(root.map-definition(document.level)); }
+        let prepared = valid && (root.use-reserve ? battle.begin-recording() : reserve.begin-recording());
+        if prepared {
+            root.show-reserve();
+            root.recording = false;
+            root.shared-replay = root.empty-tape;
+            root.session-status = "Map applied · Ready for a new round";
+        }
+        prepared
+    }
+
+    callback build-radar(point: point2d) -> bool => {
+        root.build(root.cell-in-map(Math.floor(point.x / 40px), Math.floor(point.y / 40px)))
+    }
+
+    callback build-view(point: point2d) -> bool => {
+        let ground = Scene3D.plane-hit(view.input-ray(point), Point3D.new(0, 0, 0), Vector3D.new(0, 1, 0));
+        let position = ground.position;
+        ground.valid && root.build(root.cell-in-map(Math.floor(position.x + 4), Math.floor(position.z + 2.5)))
+    }
+
+    callback build(cell: int) -> bool => {
+        let allowed = !root.restoring && !root.replay-owned;
+        if allowed { root.session-status = ""; }
+        allowed && (root.use-reserve ? reserve.build(cell) : battle.build(cell))
+    }
+
+    callback launch() => {
+        if !root.restoring && !root.replay-owned && !root.running {
+            root.session-status = "";
+            if root.use-reserve { reserve.launch(root.seed); }
+            else { battle.launch(root.seed); }
+        }
+    }
+
+    callback live-tick() => {
+        if !root.restoring {
+            if root.use-reserve { reserve.live-tick(); }
+            else { battle.live-tick(); }
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if !root.restoring && !root.replay-owned && seconds > 0 && Math.is-finite(seconds) {
+            for _ in Math.round(Math.min(seconds, 4) * 60) { root.live-tick(); }
+        }
+    }
+
+    callback current-snapshot() -> GameCommandTape => {
+        root.use-reserve ? reserve.snapshot() : battle.snapshot()
+    }
+
+    callback record-session() => {
+        if !root.restoring {
+            if root.recording {
+                root.shared-replay = root.current-snapshot();
+                root.recording = false;
+            } else {
+                root.shared-replay = root.empty-tape;
+                root.recording = root.use-reserve ? reserve.begin-recording() : battle.begin-recording();
+            }
+        }
+    }
+
+    callback prepare-reserve(snapshot: GameCommandTape) -> bool => {
+        let map = root.map-from-rules(snapshot.context);
+        let valid = !root.restoring && map.ruleset != "" && map.ruleset == snapshot.context;
+        if valid { root.configure-reserve(map); }
+        valid && (root.use-reserve ? battle.load-replay(snapshot) : reserve.load-replay(snapshot))
+    }
+
+    callback load-replay(snapshot: GameCommandTape) -> bool => {
+        let loaded = root.prepare-reserve(snapshot);
+        if loaded {
+            root.show-reserve();
+            root.shared-replay = snapshot;
+            root.recording = false;
+        }
+        loaded
+    }
+
+    callback replay-session() => {
+        if !root.recording {
+            root.load-replay(root.has-shared-replay ? root.shared-replay : root.current-snapshot());
+        }
+    }
+
+    callback live-session() => {
+        if !root.restoring {
+            if root.use-reserve { reserve.return-live(); }
+            else { battle.return-live(); }
+        }
+    }
+
+    callback export-replay() -> string => {
+        !root.restoring && !root.recording && (root.has-shared-replay || root.has-tape)
+            ? codec.encode(root.has-shared-replay ? root.shared-replay : root.current-snapshot()) : ""
+    }
+
+    callback import-replay(text: string) -> bool => {
+        let document = codec.decode(text);
+        document.valid && root.load-replay(document.tape)
+    }
+
+    callback save-session() -> string => {
+        !root.restoring && root.has-tape && root.mode == CommandReplayMode::Recording
+            ? codec.encode(root.current-snapshot()) : ""
+    }
+
+    callback save-slot() -> bool => {
+        let text = root.save-session();
+        let saved = text != "" && root.store-checkpoint(text);
+        root.session-status = saved ? "Checkpoint saved" : "Could not save this match";
+        saved
+    }
+
+    callback continue-slot() -> bool => {
+        let text = root.read-checkpoint();
+        let accepted = text != "" && root.restore-session(text);
+        if !accepted { root.session-status = "No compatible checkpoint"; }
+        accepted
+    }
+
+    callback restore-session(text: string) -> bool => {
+        let document = codec.decode(text);
+        let loaded = document.valid && root.prepare-reserve(document.tape);
+        if loaded {
+            root.session-status = "Restoring match…";
+            root.restoring = true;
+        }
+        loaded
+    }
+
+    callback cancel-restore() => {
+        if root.restoring {
+            root.restoring = false;
+            root.session-status = "Restore canceled";
+        }
+    }
+
+    callback advance-restore() => {
+        if root.restoring {
+            if root.use-reserve { battle.step-replay(); }
+            else { reserve.step-replay(); }
+            let error = root.use-reserve ? battle.replay-error : reserve.replay-error;
+            let mode = root.use-reserve ? battle.mode : reserve.mode;
+            let compatible = root.use-reserve ? battle.has-tape : reserve.has-tape;
+            if error != "" || !compatible {
+                root.restoring = false;
+                root.session-status = "Checkpoint rejected while rebuilding the match";
+            } else if mode == CommandReplayMode::Finished {
+                let resumed = root.use-reserve ? battle.return-live() : reserve.return-live();
+                if resumed {
+                    root.show-reserve();
+                    root.automatic = false;
+                    root.recording = false;
+                    root.shared-replay = root.empty-tape;
+                }
+                root.restoring = false;
+                root.session-status = resumed ? "Checkpoint restored · Clock: Manual" : "Could not resume the match";
+                if resumed { root.checkpoint-restored(root.recorded-ticks); }
+            }
+        }
+    }
+
+    resume-clock := Timer {
+        interval: 16;
+        repeat: true;
+        running <- root.restoring;
+        triggered => { for _ in 32 { root.advance-restore(); } }
+    }
+
+    callback step-replay() => {
+        if !root.restoring {
+            if root.use-reserve { reserve.step-replay(); }
+            else { battle.step-replay(); }
+        }
+    }
+
+    callback toggle-replay() => {
+        if !root.restoring {
+            if root.use-reserve {
+                if root.mode == CommandReplayMode::Playing { reserve.pause(); } else { reserve.resume(); }
+            } else {
+                if root.mode == CommandReplayMode::Playing { battle.pause(); } else { battle.resume(); }
+            }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 60;
+        running <- !root.restoring && !root.editor-open && (root.mode == CommandReplayMode::Playing
+            || (root.automatic && root.running && !root.replay-owned));
+        step(delta, elapsed, tick) => {
+            if root.mode == CommandReplayMode::Playing { root.step-replay(); }
+            else { root.live-tick(); }
+        }
+    }
+
+    Text {
+        x: 24px; y: 12px; width: 390px; height: 38px;
+        text: "Grid Defense"; font-size: 28px; color: #f1f8ff;
+    }
+    state-label := Text {
+        x: 426px; y: 15px; width: 318px; height: 32px; horizontal-alignment: right;
+        font-size: 16px; color <- root.lost ? #f49c8b : #8de4bd;
+        text <- root.lost ? "Relay lost" : root.won ? "Relay secured" : root.running
+            ? Strings.format("Wave {} / {}", root.wave-index + 1, root.wave-count)
+            : "Stand by";
+    }
+    Text {
+        x: 24px; y: 49px; width: 396px; height: 27px; color: #a9c0d4; font-size: 14px;
+        text <- root.custom-map ? "Custom map · Build in either view" : "Build in either view. Keep a path to the relay.";
+    }
+    map-button := Button {
+        x: 423px; y: 45px; width: 115px; height: 35px;
+        text: "Map editor…"; enabled <- !root.restoring;
+        clicked => {
+            root.map-text = root.current-map();
+            root.read-map-draft(root.map-text);
+            root.editor-open = true;
+        }
+    }
+    Text {
+        x: 551px; y: 49px; width: 65px; height: 27px; color: #a9c0d4; font-size: 13px;
+        text: "Next seed";
+    }
+    seed-field := SpinBox {
+        x: 621px; y: 45px; width: 123px; height: 35px;
+        accessible-name: "Next round seed";
+        value <-> root.seed; minimum: 0; maximum: 999999;
+        enabled <- !root.running && !root.replay-owned && !root.restoring;
+    }
+
+    Rectangle {
+        x: 24px; y: 86px; width: 350px; height: 242px; background: #182838; border-radius: 10px;
+        Text { x: 14px; y: 6px; width: 190px; height: 24px; text: "2D  ·  BUILD GRID"; font-size: 13px; color: #aec6db; }
+        Rectangle {
+            x: 15px; y: 31px; width: 320px; height: 200px;
+            for tile[cell] in root.map.level.cells : Rectangle {
+                x <- (cell % root.map.level.columns) * 40px + 1px; y <- (cell / root.map.level.columns) * 40px + 1px;
+                width: 38px; height: 38px; border-radius: 4px;
+                background <- tile != 0 ? #283744
+                    : cell == root.map.level.entrance ? #284759 : cell == root.map.level.exit ? #31665f : #1d3040;
+            }
+            for cell in root.route : Rectangle {
+                x <- (cell % root.map.level.columns) * 40px + 15px; y <- (cell / root.map.level.columns) * 40px + 15px;
+                width: 10px; height: 10px; border-radius: 5px; background: #66aaa9;
+            }
+            for tower in root.buildings : Rectangle {
+                x <- (tower.cell % root.map.level.columns) * 40px + 6px; y <- (tower.cell / root.map.level.columns) * 40px + 6px;
+                width: 28px; height: 28px; border-radius: 5px; border-width: 2px; border-color: #d3ece7; background: #65bd9f;
+            }
+            for enemy in root.enemies : Rectangle {
+                x <- root.radar-x(enemy.position) - 11px; y <- root.radar-y(enemy.position) - 11px;
+                width: 22px; height: 22px; border-radius: 11px; background <- enemy.color;
+            }
+            map-picking := TouchArea {
+                width: 320px; height: 200px;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside { root.build-radar(Point2D.new(event.x, event.y)); }
+                }
+            }
+        }
+    }
+
+    view := SceneView3D {
+        x: 390px; y: 86px; width: 354px; height: 242px; camera: "eye";
+        model <- Scene3D.combine(Scene3D.combine(root.wall-scene, root.route-scene), Scene3D.prepare(root.enemies));
+        scene-background: #182838; scene-tone-map: none; ambient-intensity: 0.78;
+        eye := Camera3D {
+            position: Point3D.new(0, 7.2, 5.6); look-at-point: Point3D.new(0, 0, 0);
+            orthographic-height: 6.55;
+        }
+        Light3D { kind: "directional"; intensity: 1.35;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.55)); }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.1, 0);
+            scale: Vector3D.new(8, 0.2, 5); color: #34495a;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- battle.world(root.map.level.exit, 0.25);
+            scale: Vector3D.new(0.45, 0.5, 0.66); color <- root.lost ? #be6962 : #6fc3a2;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.impact;
+            scale: Vector3D.new(0.22, 0.22, 0.22); color: #ffe8ae; visible <- root.flash-time > 0;
+        }
+    }
+    Text { x: 403px; y: 92px; width: 190px; height: 24px; text: "3D  ·  RELAY YARD"; font-size: 13px; color: #aec6db; }
+    view-picking := TouchArea {
+        x: 390px; y: 86px; width: 354px; height: 242px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside { root.build-view(Point2D.new(event.x, event.y)); }
+        }
+    }
+
+    meters := Text {
+        x: 24px; y: 337px; width: 720px; height: 25px; font-size: 14px; color: #abd7cb;
+        text <- Strings.format("Relay hull {} / 3   ·   Credits {}   ·   Route {} cells   ·   Intercepted {}   ·   Salvage {}",
+            root.hull, root.credits, root.route-length, root.hits, root.salvage);
+    }
+    notice-label := Text {
+        x: 24px; y: 363px; width: 520px; height: 22px; font-size: 13px;
+        color <- root.build-result == GridBuildResult::Unreachable ? #ffbd9c : #a3b9cd;
+        text <- root.session-status != "" ? root.session-status : root.notice;
+    }
+    active-seed-label := Text {
+        x: 552px; y: 363px; width: 192px; height: 22px; font-size: 13px;
+        color: #a3b9cd; horizontal-alignment: right;
+        visible <- root.round != DefenseRound::Ready;
+        text <- Strings.format("Match seed {}", root.active-seed);
+    }
+    launch-button := Button {
+        x: 24px; y: 395px; width: 152px; height: 40px;
+        text <- root.running ? "Defending" : root.round == DefenseRound::Ready ? "Start defense" : "Play again";
+        enabled <- !root.running && !root.replay-owned && !root.restoring; clicked => { root.launch(); }
+    }
+    clock-button := Button {
+        x: 188px; y: 395px; width: 145px; height: 40px;
+        text <- root.automatic ? "Clock: Live" : "Clock: Manual"; enabled <- !root.replay-owned && !root.restoring;
+        clicked => { root.automatic = !root.automatic; }
+    }
+    step-button := Button {
+        x: 345px; y: 395px; width: 159px; height: 40px;
+        text: "Step 0.25 s"; enabled <- root.running && !root.automatic && !root.replay-owned && !root.restoring;
+        clicked => { for _ in 15 { root.live-tick(); } }
+    }
+    share-replay := Button {
+        x: 516px; y: 395px; width: 228px; height: 40px;
+        text: "Replay & checkpoint…"; enabled <- !root.restoring;
+        clicked => {
+            let replay = root.export-replay();
+            root.transfer-text = replay != "" ? replay : root.save-session();
+            root.transfer-note = "";
+            root.transfer-open = true;
+        }
+    }
+    replay-status := Text {
+        x: 24px; y: 439px; width: 720px; height: 24px; font-size: 13px;
+        color <- root.replay-error == "" ? #9db7ce : #ffab98;
+        text <- root.restoring ? Strings.format("Restoring · Tick {}", root.replay-tick)
+            : root.replay-error != "" ? root.replay-error : root.incomplete ? "Recording incomplete"
+            : root.recording ? Strings.format("Recording · {} commands · Tick {}", root.recorded-commands, root.recorded-ticks)
+            : root.mode == CommandReplayMode::Paused ? Strings.format("Replay paused · Tick {} / {}", root.replay-tick, root.recorded-ticks)
+            : root.mode == CommandReplayMode::Playing ? Strings.format("Replaying · Tick {} / {}", root.replay-tick, root.recorded-ticks)
+            : root.mode == CommandReplayMode::Finished ? Strings.format("Replay complete · {} ticks", root.recorded-ticks)
+            : root.has-tape ? Strings.format("Recorded · {} commands · {} ticks", root.recorded-commands, root.recorded-ticks)
+            : "Record a round to replay its builds and movement.";
+    }
+    record-button := Button {
+        x: 24px; y: 471px; width: 151px; height: 39px;
+        text <- root.recording ? "Stop recording" : "Record new round";
+        enabled <- !root.restoring; clicked => { root.record-session(); }
+    }
+    replay-button := Button {
+        x: 187px; y: 471px; width: 122px; height: 39px;
+        text: "Replay"; enabled <- (root.has-shared-replay || root.has-tape) && !root.recording && !root.restoring;
+        clicked => { root.replay-session(); }
+    }
+    replay-toggle := Button {
+        x: 321px; y: 471px; width: 130px; height: 39px;
+        text <- root.mode == CommandReplayMode::Playing ? "Pause" : "Resume";
+        enabled <- !root.restoring && (root.mode == CommandReplayMode::Playing || root.mode == CommandReplayMode::Paused);
+        clicked => { root.toggle-replay(); }
+    }
+    replay-step := Button {
+        x: 463px; y: 471px; width: 126px; height: 39px;
+        text: "Step replay"; enabled <- !root.restoring && root.mode == CommandReplayMode::Paused;
+        clicked => { root.step-replay(); }
+    }
+    live-button := Button {
+        x: 601px; y: 471px; width: 143px; height: 39px;
+        text <- root.restoring ? "Cancel load" : "Return live";
+        enabled <- root.restoring || root.replay-owned;
+        clicked => { if root.restoring { root.cancel-restore(); } else { root.live-session(); } }
+    }
+    map-editor := Dialog {
+        title: "Grid map editor"; width: 565px; height: 385px;
+        open <-> root.editor-open;
+        VerticalLayout {
+            spacing: 8px;
+            Label { text: "Click to place walls. Edit S and G in the text to move the entrance and relay."; height: 24px; }
+            Rectangle {
+                width: 256px; height: 120px;
+                if root.map-shape(root.draft-level) : Rectangle {
+                    for tile[cell] in root.draft-cells : Rectangle {
+                        x <- (cell % 8) * 32px; y <- (cell / 8) * 24px;
+                        width: 30px; height: 22px; border-radius: 3px;
+                        background <- cell == root.draft-level.entrance ? #39758c
+                            : cell == root.draft-level.exit ? #3b7e67 : tile == 1 ? #6b7483 : #2b4b64;
+                        Text {
+                            width: 30px; height: 22px; horizontal-alignment: center;
+                            text <- cell == root.draft-level.entrance ? "S" : cell == root.draft-level.exit ? "G" : "";
+                        }
+                    }
+                    draft-picking := TouchArea {
+                        width: 256px; height: 120px;
+                        accessible-name: "Toggle map walls";
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.up && event.inside {
+                                root.toggle-map-wall(root.cell-in-map(Math.floor(event.x / 32px), Math.floor(event.y / 24px)));
+                            }
+                        }
+                    }
+                }
+            }
+            map-definition-input := TextEdit {
+                text <-> root.map-text;
+                accessible-name: "Map definition";
+                wrap: no-wrap; font-family: "monospace"; vertical-stretch: 1;
+                edited(text) => { root.read-map-draft(text); }
+            }
+            Label {
+                text <- root.map-error; color: #ffbd9c; height: 21px;
+                visible <- root.map-error != "";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                apply-map-button := Button {
+                    text: "Start on this map";
+                    clicked => { if root.apply-map(root.map-text) { root.editor-open = false; } }
+                }
+                reset-map-draft := Button {
+                    text: "Classic draft";
+                    clicked => {
+                        root.map-text = map-codec.encode(root.classic-level);
+                        root.read-map-draft(root.map-text);
+                    }
+                }
+                close-map-editor := Button { text: "Close"; clicked => { root.editor-open = false; } }
+            }
+        }
+    }
+
+    replay-transfer := Dialog {
+        title: "Replay and checkpoint"; width: 590px; height: 370px;
+        open <-> root.transfer-open;
+        VerticalLayout {
+            spacing: 8px;
+            Label { text: "Copy a replay, or save the current match and continue from its last step."; height: 25px; }
+            replay-text := TextEdit {
+                text <-> root.transfer-text;
+                accessible-name: "Replay data";
+                font-size: 14px; vertical-stretch: 1;
+                wrap: no-wrap;
+            }
+            Label {
+                text <- root.transfer-note;
+                color: #ffab98; height: 24px;
+                visible <- root.transfer-note != "";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                copy-replay := Button {
+                    text: "Copy text"; enabled <- root.transfer-text != "";
+                    focus-on-click: false;
+                    clicked => { replay-text.focus(); replay-text.select-all(); replay-text.copy(); }
+                }
+                paste-replay := Button {
+                    text: "Paste text"; focus-on-click: false;
+                    clicked => { replay-text.focus(); replay-text.select-all(); replay-text.paste(); }
+                }
+                load-replay := Button {
+                    text: "Replay from start"; enabled <- root.transfer-text != "";
+                    clicked => {
+                        if root.import-replay(root.transfer-text) { root.transfer-open = false; }
+                        else { root.transfer-note = "This replay is invalid or belongs to another ruleset."; }
+                    }
+                }
+                close-transfer := Button { text: "Close"; clicked => { root.transfer-open = false; } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                save-checkpoint-button := Button {
+                    text: "Save checkpoint"; enabled <- root.has-tape && root.mode == CommandReplayMode::Recording;
+                    clicked => {
+                        if root.save-slot() { root.transfer-text = root.save-session(); root.transfer-note = "Checkpoint saved"; }
+                        else { root.transfer-note = "Could not save this match"; }
+                    }
+                }
+                continue-checkpoint-button := Button {
+                    text: "Continue saved";
+                    clicked => {
+                        if root.continue-slot() { root.transfer-open = false; }
+                        else { root.transfer-note = root.session-status; }
+                    }
+                }
+                restore-replay := Button {
+                    text: "Continue from text"; enabled <- root.transfer-text != "";
+                    clicked => {
+                        if root.restore-session(root.transfer-text) { root.transfer-open = false; }
+                        else { root.transfer-note = "This checkpoint is invalid or belongs to another ruleset."; }
+                    }
+                }
+            }
+        }
+    }
+}

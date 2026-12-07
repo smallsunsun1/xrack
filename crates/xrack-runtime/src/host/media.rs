@@ -577,6 +577,22 @@ impl MediaQueue {
         changed
     }
 
+    /// Pause media at its current position and stop short effects on suspension.
+    #[doc(hidden)]
+    pub fn suspend_playback(&mut self, now: Instant) {
+        for entry in self.entries.values_mut() {
+            entry.registration.slot.commands.take();
+            if let Some(session) = &mut entry.session {
+                session.command(if entry.registration.sound_effect {
+                    MediaCommand::Stop
+                } else {
+                    MediaCommand::Pause
+                });
+                self.changed |= publish(&entry.registration.slot, session.sample(now));
+            }
+        }
+    }
+
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         if self.changed {
             return Some(now);

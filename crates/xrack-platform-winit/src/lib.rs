@@ -39,9 +39,13 @@ mod mobile_entry;
 mod mobile_navigation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_view;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_system_bars;
 mod native_dialog;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod network;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod open_documents;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod permission;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -52,6 +56,8 @@ mod queue;
 mod scale_rotate;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod screen_awake;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod session_state;
 mod system_tray;
 #[cfg(target_os = "linux")]
 mod system_tray_linux;
@@ -90,6 +96,10 @@ pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
 pub use haptics::HapticFeedback;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use network::{NetworkAvailability, NetworkStatus, NetworkWatch};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use mobile_system_bars::{MobileSystemBars, SystemBarContent};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use open_documents::OpenedDocuments;
 #[cfg(target_os = "ios")]
 pub use haptics::embedded_ios_haptic_feedback;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -152,6 +162,9 @@ pub use ios::directory::IosDirectory;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::application::preferred_locales as ios_preferred_locales;
+#[cfg(target_os = "ios")]
+#[doc(hidden)]
+pub use ios::document_open::copy_native as copy_ios_opened_documents;
 use keyboard::KeyEvent;
 use local_task::LocalExecutor;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
@@ -214,10 +227,35 @@ pub use xrack_runtime::{EventLoopError, invoke_from_event_loop};
 #[cfg(target_os = "android")]
 pub use {android_activity::AndroidApp, desktop::run_android};
 
-#[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(any(
+    all(feature = "media", not(any(target_os = "android", target_os = "ios"))),
+    all(feature = "mobile_video", any(target_os = "android", target_os = "ios")),
+))]
 pub use xrack_media::install as install_media;
 #[cfg(feature = "media")]
 pub use xrack_media::voice;
+
+/// Provide the Android process VM for platform TLS verification on media workers.
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub fn register_android_media_tls(_vm: jni::JavaVM) {
+    #[cfg(feature = "mobile_video")]
+    xrack_media::set_android_tls_vm(_vm);
+}
+
+fn install_media_backend() {
+    #[cfg(any(
+        all(feature = "media", not(any(target_os = "android", target_os = "ios"))),
+        all(feature = "mobile_video", any(target_os = "android", target_os = "ios")),
+    ))]
+    install_media();
+    #[cfg(all(
+        feature = "mobile_audio",
+        not(feature = "mobile_video"),
+        any(target_os = "android", target_os = "ios"),
+    ))]
+    xrack_media::install_sound_effects();
+}
 
 #[cfg(target_os = "ios")]
 type WindowAccessibility = ios::Accessibility;
@@ -443,6 +481,16 @@ impl WindowState {
         return ios::content_geometry(&self.window, self.ios_text.as_ref()).0;
         #[cfg(target_os = "android")]
         return android_safe_area(&self.window, self.android_insets);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn apply_mobile_system_bars(&self, options: MobileSystemBars) {
+        #[cfg(target_os = "android")]
+        if let Err(error) = mobile_system_bars::apply_android(&self.android_app, options) {
+            eprintln!("XRack Android system bars: {error}");
+        }
+        #[cfg(target_os = "ios")]
+        mobile_system_bars::apply_ios(&self.window, options);
     }
 
     fn new(
@@ -705,6 +753,8 @@ pub(crate) enum UserEvent {
     MobileNavigation(mobile_navigation::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     HapticFeedback(HapticFeedback),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    MobileSystemBars(MobileSystemBars),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     CapturePhoto(photo_capture::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1013,6 +1063,8 @@ struct Application<C> {
     viewport_handler: Option<ViewportHandler<C>>,
     system_color_scheme_handler: Option<SystemColorSchemeHandler<C>>,
     system_color_scheme: Option<ColorScheme>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    mobile_system_bars: Option<MobileSystemBars>,
     base_scene: Rc<Node>,
     frame: WindowFrame,
     transition: SceneTransition,
@@ -1097,6 +1149,8 @@ impl<C: Component> Application<C> {
             viewport_handler: None,
             system_color_scheme_handler: None,
             system_color_scheme: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_system_bars: None,
             base_scene: scene.clone(),
             frame: WindowFrame::Unprepared(scene),
             transition: SceneTransition::default(),
@@ -1447,6 +1501,20 @@ impl<C: Component> Application<C> {
                     #[cfg(target_os = "ios")]
                     if let Some(view) = ios::view(&state.window) {
                         haptics::ios(view, feedback);
+                    }
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::MobileSystemBars(options) => {
+                if self.mobile_system_bars.replace(options) != Some(options)
+                    && let Some(state) = &self.state
+                {
+                    state.apply_mobile_system_bars(options);
+                    #[cfg(target_os = "ios")]
+                    {
+                        self.publish_viewport();
+                        self.relayout();
                     }
                 }
                 false
@@ -8960,6 +9028,10 @@ impl<C: Component> HostedWindow for Application<C> {
             state.ios_keyboard = ios::keyboard::KeyboardInput::new(&state.window, events.clone());
             state.ios_pointer = ios::pointer::PointerInput::new(&state.window, events.clone());
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(options) = self.mobile_system_bars {
+            state.apply_mobile_system_bars(options);
+        }
         let id = state.window.id();
         state.set_visible(self.base_scene.boolean("visible", true));
         self.focus_active = state.window.has_focus();
@@ -9028,6 +9100,9 @@ impl<C: Component> HostedWindow for Application<C> {
         self.timers = TimerQueue::default();
         self.button_animations.sync([]);
         self.image_playback.sync(Instant::now(), []);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.media.suspend_playback(Instant::now());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.media.sync([]);
         // The Android system picker can suspend the surface while the dialog is open.
         #[cfg(not(target_os = "android"))]
@@ -9041,6 +9116,7 @@ impl<C: Component> HostedWindow for Application<C> {
     fn set_ios_application_active(&mut self, active: bool) {
         self.ios_application_active = active;
         if !active {
+            self.media.suspend_playback(Instant::now());
             self.pending_text_drop = None;
             self.ios_edit_menu_escape_pressed = false;
             if let Some(menu) = self
@@ -10137,6 +10213,7 @@ impl<C: Component> Application<C> {
                     #[cfg(target_os = "android")]
                     {
                         self.modifiers = self.android_keyboard.clear();
+                        self.media.suspend_playback(Instant::now());
                     }
                     self.cancel_scale_rotate();
                     if let Some(state) = &mut self.state {

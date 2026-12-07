@@ -53,6 +53,8 @@ pub(crate) enum AndroidEvent {
 pub(crate) trait ApplicationHandler<T> {
     fn new_events(&mut self);
     fn application_state_changed(&mut self, state: ApplicationState);
+    fn capture_session_state(&mut self) -> Option<Vec<u8>>;
+    fn restore_initial_session_state(&mut self, bytes: Option<Vec<u8>>);
     fn resumed(&mut self, event_loop: &ActiveEventLoop);
     fn suspended(&mut self, event_loop: &ActiveEventLoop);
     fn exiting(&mut self, event_loop: &ActiveEventLoop);
@@ -242,6 +244,7 @@ impl<T> EventLoop<T> {
         let mut accent = None;
         let mut foreground = false;
         let mut visible = false;
+        let mut initial_resume = true;
         let mut application_state = ApplicationState::Background;
         while !active.exiting.get() {
             let timeout = match active.control_flow.get() {
@@ -256,10 +259,19 @@ impl<T> EventLoop<T> {
                 match event {
                     PollEvent::Main(MainEvent::InitWindow { .. }) => handler.resumed(active),
                     PollEvent::Main(MainEvent::Start) => visible = true,
-                    PollEvent::Main(MainEvent::Resume { .. }) => {
+                    PollEvent::Main(MainEvent::Resume { loader, .. }) => {
+                        if initial_resume {
+                            initial_resume = false;
+                            handler.restore_initial_session_state(loader.load());
+                        }
                         visible = true;
                         foreground = true;
                         active.signals.redraw.store(true, Ordering::Release);
+                    }
+                    PollEvent::Main(MainEvent::SaveState { saver, .. }) => {
+                        if let Some(bytes) = handler.capture_session_state() {
+                            saver.store(&bytes);
+                        }
                     }
                     PollEvent::Main(MainEvent::Pause) => foreground = false,
                     PollEvent::Main(MainEvent::Stop) => visible = false,

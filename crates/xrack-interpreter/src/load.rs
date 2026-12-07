@@ -2584,6 +2584,10 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, "unknown geometry function"))?;
                 Expression::GeometryFunction(kind, arguments(self)?)
             }
+            "xr.string_split" => {
+                Expression::StringFunction(StringFunction::Split, arguments(self)?)
+            }
+            "xr.string_join" => Expression::StringFunction(StringFunction::Join, arguments(self)?),
             "xr.string_function" => {
                 let kind = StringFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown string function"))?;

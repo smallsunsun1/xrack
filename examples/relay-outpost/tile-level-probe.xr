@@ -1,0 +1,24 @@
+import { TileLevel, TileLevelCodec, TileLevelIssue } from "../../crates/xrack/ui/tile_level.xr";
+
+export component TileLevelProbe inherits Window {
+    in-out property <int> capacity: 4096;
+    in-out property <bool> require-route: true;
+    out property <int> columns <- root.level.columns;
+    out property <int> entrance <- root.level.entrance;
+    out property <int> exit <- root.level.exit;
+    out property <int> cells <- Model.count(root.level.cells);
+    out property <string> encoded: "";
+
+    private property <TileLevel> level;
+    codec := TileLevelCodec { cell-capacity <- root.capacity; require-route <- root.require-route; }
+
+    callback parse(text: string) -> string => {
+        let document = codec.decode(text);
+        root.level = document.level;
+        root.encoded = codec.encode(document.level);
+        match document.issue {
+            Valid => "valid", Empty => "empty", TooLarge => "too-large", Shape => "shape",
+            UnknownTile => "unknown-tile", Entrance => "entrance", Exit => "exit", Unreachable => "unreachable",
+        }
+    }
+}

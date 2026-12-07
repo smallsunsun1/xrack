@@ -1,0 +1,565 @@
+import { AttackPhase, AttackSpec, AttackTarget, GameAttack } from "../../crates/xrack/ui/attack.xr";
+import { EncounterActor, EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterWave, GameEncounter } from "../../crates/xrack/ui/encounter.xr";
+import { DamageMode, DamageOutcome, GameHealth, GameHealthPool, GameHealthState } from "../../crates/xrack/ui/health.xr";
+import { GameProjectiles, ProjectileLaunch, ProjectileTarget } from "../../crates/xrack/ui/projectiles.xr";
+import { GameTurrets, TurretPriority, TurretSpec, TurretTarget } from "../../crates/xrack/ui/turret.xr";
+
+enum DefenseState { Ready, Running, Won, Lost }
+struct RoutePoint { position: point3d }
+struct Intruder {
+    id: string, ticket: int, kind: string, progress: float, speed: float, breach: int,
+    mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color, pickable: bool,
+}
+
+struct DefensePad {
+    id: string, mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color, pickable: bool, level: int,
+}
+struct FlightMarker {
+    id: string, mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color, pickable: bool,
+}
+
+component RadarSpan inherits Rectangle {
+    in property <point2d> start;
+    in property <point2d> finish;
+    in property <color> tint: #325768;
+    private property <float> dx <- (root.finish.x - root.start.x) / 1px;
+    private property <float> dy <- (root.finish.y - root.start.y) / 1px;
+
+    width <- Math.hypot(root.dx, root.dy) * 1px;
+    height: 3px;
+    transform <- Transform2D.around(Transform2D.rotation(Math.to-degrees(Math.atan2(root.dy, root.dx))), Point2D.new(0px, 1.5px));
+    background <- root.tint;
+}
+
+component RadarIntruder inherits Rectangle {
+    in property <color> tint;
+    in property <GameHealthState> health;
+
+    width: 34px; height: 34px; border-radius: 10px;
+    border-color <- root.health.shield > 0 ? #ffe8a5 : #d5e2f0;
+    border-width: 2px; background <- root.tint;
+    Rectangle { x: 11px; y: 11px; width: 12px; height: 12px; border-radius: 4px; background: #253241; }
+    Rectangle { x: 5px; y: 27px; width: 24px; height: 3px; border-radius: 1.5px; background: #2c3d4b; }
+    Rectangle {
+        x: 5px; y: 27px; width <- 24px * root.health.health / Math.max(1, root.health.max-health);
+        height: 3px; border-radius: 1.5px; background: #f18e73;
+    }
+}
+
+export component RelayDefense inherits Window {
+    title: "XRack · Relay Defense";
+    width: 768px; height: 465px; background: #101923;
+
+    in-out property <bool> automatic: true;
+    out property <bool> running <- root.state == DefenseState::Running;
+    out property <bool> won <- root.state == DefenseState::Won;
+    out property <bool> lost <- root.state == DefenseState::Lost;
+    out property <int> hull <- reactor.state.health;
+    out property <int> active <- encounter.alive-count;
+    out property <int> pending <- encounter.pending-count;
+    out property <int> intercepts: 0;
+    out property <int> breaches: 0;
+    out property <bool> pulse-ready <- root.running && pulse.phase == AttackPhase::Idle;
+    out property <float> route-length: 0;
+    out property <string> first-id <- root.first.id;
+    out property <float> first-progress <- root.first.progress;
+    out property <int> first-hull <- root.first-health.health;
+    out property <int> first-shield <- root.first-health.shield;
+    out property <point2d> first-radar <- root.radar-point(Point3D.new(root.first.x, root.first.y, root.first.z));
+    out property <point2d> first-view <- root.first-projection.point;
+    out property <int> credits: 8;
+    out property <int> tower-count <- Model.count(defenses.turrets);
+    out property <int> tower-shots: 0;
+    out property <int> selected-level <- root.selected.level;
+    out property <int> flight-count <- Model.count(flight.projectiles);
+    out property <int> rendered-flights <- Model.count(root.flight-markers);
+    out property <int> arrived-shots: 0;
+    out property <int> expired-shots: 0;
+
+    private property <DefenseState> state: DefenseState::Ready;
+    private property <[Intruder]> intruders;
+    private property <[Intruder]> exiting;
+    private property <Intruder> missing;
+    private property <Intruder> first <- Model.at(root.intruders, 0, root.missing);
+    private property <GameHealthState> first-health <- armor.state-of(root.first.id);
+    private property <projectedpoint3d> first-projection <- view.project(Point3D.new(root.first.x, root.first.y, root.first.z));
+    private property <string> radar-hit: "";
+    private property <[TurretTarget]> candidates;
+    private property <[FlightMarker]> flight-markers;
+    private property <DefensePad> missing-pad;
+    private property <string> selected-pad: "";
+    private property <DefensePad> selected <- Model.at(root.pads, Model.index-of(root.pads, "id", root.selected-pad), root.missing-pad);
+    private property <point3d> shot-origin;
+    private property <point3d> shot-impact;
+    private property <float> shot-time: 0;
+    private property <DefensePad> bare-pad: DefensePad {
+        id: "", mesh: "primitive:cylinder", x: 0, y: 0.04, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 0.56, scale-y: 0.08, scale-z: 0.56, color: #5a878b, pickable: true, level: 0,
+    };
+    private property <[DefensePad]> pads: [
+        DefensePad { id: "north", x: -1.85, z: -0.17, ..root.bare-pad },
+        DefensePad { id: "bend", x: -0.26, z: 0.23, ..root.bare-pad },
+        DefensePad { id: "gate-pad", x: 2.10, z: -0.68, ..root.bare-pad },
+    ];
+    private property <point3d> spawn: Point3D.new(-2.95, 0.08, -0.92);
+    private property <point3d> gate: Point3D.new(2.85, 0.08, 0);
+    private property <scenemodel3d> frozen-route;
+    private property <[RoutePoint]> track <- [
+        RoutePoint { position: root.spawn },
+        RoutePoint { position: Point3D.new(-0.88, 0.08, -0.92) },
+        RoutePoint { position: Point3D.new(-0.88, 0.08, 0.88) },
+        RoutePoint { position: Point3D.new(1.12, 0.08, 0.88) },
+        RoutePoint { position: Point3D.new(1.12, 0.08, 0) },
+        RoutePoint { position: root.gate },
+    ];
+
+    reactor := GameHealth { spawn-health: 3; hit-protection: 0; }
+    armor := GameHealthPool { hit-protection: 0; }
+    flight := GameProjectiles {
+        target-state(id) => {
+            let row = Model.index-of(root.intruders, "id", id);
+            let enemy = Model.at(root.intruders, row, root.missing);
+            let health = armor.state-of(id);
+            ProjectileTarget {
+                valid: root.running && row >= 0 && health.health > 0,
+                position: Point3D.new(enemy.x, enemy.y, enemy.z),
+            }
+        }
+        impacted(projectile) => {
+            let shot = projectile.launch;
+            root.arrived-shots += 1;
+            root.shot-origin = projectile.position;
+            root.shot-impact = projectile.position;
+            root.shot-time = 0.14;
+            root.damage(shot.target, shot.damage, shot.mode, shot.source);
+        }
+        expired(projectile, reason) => { root.expired-shots += 1; }
+    }
+    pulse := GameAttack {
+        hit(strike) => { root.damage(strike.target.id, strike.damage, strike.damage-mode, strike.attacker); }
+    }
+    defenses := GameTurrets {
+        can-engage(turret, target) => {
+            let health = armor.state-of(target.id);
+            root.running && health.health > 0
+        }
+        fired(shot) => {
+            let row = Model.index-of(root.pads, "id", shot.turret);
+            let pad = Model.at(root.pads, row, root.missing-pad);
+            if pad.level == 1 {
+                let id = flight.launch(ProjectileLaunch {
+                    source: shot.turret, target: shot.target, origin: shot.origin, speed: 5.25,
+                    impact-radius: 0.16, lifetime: 1.5, damage: shot.damage, mode: shot.mode,
+                });
+                if id != "" { root.tower-shots += 1; }
+            } else {
+                root.tower-shots += 1;
+                root.shot-origin = shot.origin;
+                root.shot-impact = shot.impact;
+                root.shot-time = 0.14;
+                root.damage(shot.target, shot.damage, shot.mode, shot.turret);
+            }
+        }
+    }
+    encounter := GameEncounter {
+        max-alive: 3;
+        waves: [
+            EncounterWave { id: "scouts", title: "Scouts", delay: 0, spawns: [
+                EncounterSpawn { kind: "Scout", time: 0, position: EncounterPosition::At3D(root.spawn) },
+                EncounterSpawn { kind: "Scout", time: 0.9, position: EncounterPosition::At3D(root.spawn) },
+                EncounterSpawn { kind: "Scout", time: 1.8, position: EncounterPosition::At3D(root.spawn) },
+            ] },
+            EncounterWave { id: "escort", title: "Armored escort", delay: 1, spawns: [
+                EncounterSpawn { kind: "Carrier", time: 0, position: EncounterPosition::At3D(root.spawn) },
+                EncounterSpawn { kind: "Scout", time: 1.4, position: EncounterPosition::At3D(root.spawn) },
+            ] },
+        ];
+        spawned(actor) => {
+            let heavy = actor.kind == "Carrier";
+            armor.register(actor.id, heavy ? 2 : 1, heavy ? 1 : 0);
+            let point = root.route-position(0);
+            Model.append(root.intruders, Intruder {
+                id: actor.id, ticket: actor.ticket, kind: actor.kind, progress: 0,
+                speed: heavy ? 1.65 : 2.35, breach: heavy ? 2 : 1,
+                mesh: heavy ? "primitive:box" : "primitive:sphere",
+                scale-x: heavy ? 0.56 : 0.46, scale-y: heavy ? 0.62 : 0.46, scale-z: heavy ? 0.60 : 0.46,
+                x: point.x, y: point.y + 0.30, z: point.z, yaw: 0, pitch: 0, roll: 0,
+                color: root.enemy-color(actor.kind, heavy ? 1 : 0), pickable: true,
+            });
+        }
+        retired(actor, reason) => {
+            let row = Model.index-of(root.intruders, "id", actor.id);
+            if row >= 0 { Model.remove(root.intruders, row); }
+            armor.remove(actor.id);
+            if reason == EncounterRetirement::Defeated {
+                root.intercepts += 1;
+                root.credits += 1;
+            }
+        }
+        wave-cleared(wave, ticket) => {
+            if root.running && encounter.phase == EncounterPhase::Completed { root.state = DefenseState::Won; }
+        }
+        stopped(ticket, actors) => {
+            root.intruders = [];
+            armor.clear();
+            flight.clear();
+            root.flight-markers = [];
+        }
+    }
+
+    pure function route-position(progress: float) -> point3d {
+        Scene3D.path-position(root.frozen-route, "road", progress, root.spawn)
+    }
+
+    pure function radar-point(point: point3d) -> point2d {
+        Point2D.new(179px + 48px * point.x, 114px + 48px * point.z)
+    }
+
+    pure function radar-x(point: point3d) -> length { 179px + 48px * point.x }
+    pure function radar-y(point: point3d) -> length { 114px + 48px * point.z }
+
+    pure function route-before(index: int) -> point3d {
+        let point = Model.at(root.track, Math.max(0, index - 1), RoutePoint { position: root.spawn });
+        point.position
+    }
+
+    pure function enemy-color(kind: string, shield: int) -> color {
+        shield > 0 ? #e8bc79 : kind == "Carrier" ? #ca7461 : #d67f81
+    }
+
+    pure function pad-radar(id: string) -> point2d {
+        let pad = Model.at(root.pads, Model.index-of(root.pads, "id", id), root.missing-pad);
+        root.radar-point(Point3D.new(pad.x, 0, pad.z))
+    }
+
+    pure function pad-view(id: string) -> point2d {
+        let pad = Model.at(root.pads, Model.index-of(root.pads, "id", id), root.missing-pad);
+        let projected = view.project(Point3D.new(pad.x, pad.y, pad.z));
+        projected.point
+    }
+
+    pure function tower-range(level: int) -> float { level == 2 ? 1.60 : 1.26 }
+
+    callback build(id: string) -> bool => {
+        let row = Model.index-of(root.pads, "id", id);
+        let pad = Model.at(root.pads, row, root.missing-pad);
+        let price = pad.level == 0 ? 3 : 2;
+        let can-build = row >= 0 && !root.won && !root.lost;
+        if can-build { root.selected-pad = id; }
+        let allowed = can-build && pad.level < 2 && root.credits >= price;
+        let level = pad.level + 1;
+        let spec = TurretSpec {
+            id: id, position: Point3D.new(pad.x, level == 2 ? 0.59 : 0.41, pad.z),
+            range: root.tower-range(level), interval: level == 2 ? 0.48 : 0.65,
+            damage: level, mode: DamageMode::ShieldFirst, priority: TurretPriority::Frontmost,
+        };
+        let accepted = allowed && (pad.level == 0 ? defenses.deploy(spec) : defenses.configure(spec));
+        if accepted {
+            root.credits -= price;
+            Model.set(root.pads, row, DefensePad {
+                y: level == 2 ? 0.35 : 0.24, scale-y: level == 2 ? 0.70 : 0.48,
+                color: level == 2 ? #e9bc78 : #78d7bd, level: level, ..pad
+            });
+        }
+        accepted
+    }
+
+    callback damage(id: string, amount: int, mode: DamageMode, source: string) => {
+        let row = Model.index-of(root.intruders, "id", id);
+        let enemy = Model.at(root.intruders, row, root.missing);
+        if row >= 0 {
+            let report = armor.apply-damage(enemy.id, amount, mode, source);
+            if report.outcome == DamageOutcome::Defeated {
+                encounter.retire(enemy.ticket, enemy.id, EncounterRetirement::Defeated);
+            } else if report.shield-lost > 0 {
+                let health = report.remaining;
+                Model.set(root.intruders, row, Intruder { color: root.enemy-color(enemy.kind, health.shield), ..enemy });
+            }
+        }
+    }
+
+    callback reset-defense() => {
+        root.credits = 8;
+        root.selected-pad = "";
+        defenses.clear();
+        for pad[row] in root.pads {
+            Model.set(root.pads, row, DefensePad { id: pad.id, x: pad.x, z: pad.z, ..root.bare-pad });
+        }
+    }
+
+    callback launch() -> bool => {
+        let scene = view.prepared-model();
+        let length = Scene3D.path-length(scene, "road");
+        let accepted = !root.running && length > 0 && encounter.start();
+        if accepted {
+            if root.won || root.lost { root.reset-defense(); }
+            root.frozen-route = scene;
+            root.route-length = length;
+            root.intercepts = 0;
+            root.breaches = 0;
+            root.tower-shots = 0;
+            root.arrived-shots = 0;
+            root.expired-shots = 0;
+            root.shot-time = 0;
+            reactor.respawn();
+            pulse.cancel(pulse.ticket);
+            flight.clear();
+            root.flight-markers = [];
+            root.state = DefenseState::Running;
+            encounter.advance(0);
+        }
+        accepted
+    }
+
+    callback fire(id: string) -> bool => {
+        let present = Model.index-of(root.intruders, "id", id) >= 0;
+        let ticket = root.pulse-ready && present ? pulse.begin(AttackSpec {
+            attacker: "relay", team: "defense", friendly-fire: false, damage: 1,
+            damage-mode: DamageMode::ShieldFirst, windup: 0, active-time: 0.05, recovery: 0.4,
+        }) : 0;
+        if ticket > 0 { pulse.contact(ticket, AttackTarget { id: id, team: "intruders" }); }
+        ticket > 0
+    }
+
+    callback fire-radar(point: point2d) -> bool => {
+        root.radar-hit = "";
+        for pad in root.pads {
+            let center = root.radar-point(Point3D.new(pad.x, 0, pad.z));
+            let distance = Math.hypot((point.x - center.x) / 1px, (point.y - center.y) / 1px);
+            if distance <= 15 { root.radar-hit = pad.id; }
+        }
+        for enemy in root.intruders {
+            let center = root.radar-point(Point3D.new(enemy.x, enemy.y, enemy.z));
+            let distance = Math.hypot((point.x - center.x) / 1px, (point.y - center.y) / 1px);
+            if distance <= 19 { root.radar-hit = enemy.id; }
+        }
+        Model.index-of(root.pads, "id", root.radar-hit) >= 0 ? root.build(root.radar-hit) : root.fire(root.radar-hit)
+    }
+
+    callback fire-view(point: point2d) -> bool => {
+        let hit = view.hit(point);
+        hit.valid && (Model.index-of(root.pads, "id", hit.object-id) >= 0 ? root.build(hit.object-id) : root.fire(hit.object-id))
+    }
+
+    callback sync-flight-markers() => {
+        let active = flight.projectiles;
+        let previous = Model.filter(root.flight-markers, "id", "");
+        for marker in previous {
+            if Model.index-of(active, "id", marker.id) < 0 {
+                Model.remove(root.flight-markers, Model.index-of(root.flight-markers, "id", marker.id));
+            }
+        }
+        for projectile in active {
+            let point = projectile.position;
+            let row = Model.index-of(root.flight-markers, "id", projectile.id);
+            let marker = FlightMarker {
+                id: projectile.id, mesh: "primitive:sphere", x: point.x, y: point.y, z: point.z, yaw: 0, pitch: 0, roll: 0,
+                scale-x: 0.17, scale-y: 0.17, scale-z: 0.17, color: #a5f5ed, pickable: false,
+            };
+            if row >= 0 { Model.set(root.flight-markers, row, marker); }
+            else { Model.append(root.flight-markers, marker); }
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if root.running && seconds >= 0 && Math.is-finite(seconds) {
+            let wave = encounter.wave-index;
+            root.shot-time = Math.max(0, root.shot-time - seconds);
+            pulse.advance(seconds);
+            armor.advance(seconds);
+            root.exiting = [];
+            for enemy[row] in root.intruders {
+                let progress = Math.min(1, enemy.progress + seconds * enemy.speed / root.route-length);
+                if progress >= 1 {
+                    Model.append(root.exiting, enemy);
+                } else if progress > enemy.progress {
+                    let point = root.route-position(progress);
+                    Model.set(root.intruders, row, Intruder {
+                        progress: progress, x: point.x, y: point.y + 0.30, z: point.z, ..enemy
+                    });
+                }
+            }
+            for enemy in root.exiting {
+                if root.running {
+                    root.breaches += 1;
+                    let report = reactor.apply-damage(enemy.breach, DamageMode::BypassShield, enemy.id);
+                    if report.outcome == DamageOutcome::Defeated {
+                        root.state = DefenseState::Lost;
+                        encounter.cancel(encounter.ticket);
+                        pulse.cancel(pulse.ticket);
+                    } else {
+                        encounter.retire(enemy.ticket, enemy.id, EncounterRetirement::Despawned);
+                    }
+                }
+            }
+            root.exiting = [];
+            if root.running { flight.advance(seconds); }
+            if root.running && root.tower-count > 0 {
+                root.candidates = [];
+                for enemy in root.intruders {
+                    Model.append(root.candidates, TurretTarget {
+                        id: enemy.id, position: Point3D.new(enemy.x, enemy.y, enemy.z), progress: enemy.progress,
+                    });
+                }
+                defenses.advance(seconds, root.candidates);
+                root.candidates = [];
+            }
+            if root.running && encounter.wave-index == wave { encounter.advance(seconds); }
+            if root.flight-count > 0 || root.rendered-flights > 0 { root.sync-flight-markers(); }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && root.running;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 24px; y: 12px; width: 390px; height: 38px;
+        text: "Relay Defense"; font-size: 28px; color: #f1f8ff;
+    }
+    stage-label := Text {
+        x: 412px; y: 15px; width: 332px; height: 32px; font-size: 16px;
+        horizontal-alignment: right; color <- root.lost ? #ffad97 : #8de5bc;
+        text <- root.lost ? "Relay lost" : root.won ? "Relay secured" : root.running
+            ? Strings.format("Wave {} / {}   ·   {}", encounter.wave-index + 1, encounter.wave-count, encounter.wave-title)
+            : "Stand by";
+    }
+    Text {
+        x: 24px; y: 51px; width: 720px; height: 27px;
+        text: "Build on a pad or pulse a moving target. Stop both waves before they breach the relay.";
+        color: #abc1d4; font-size: 14px;
+    }
+
+    Rectangle {
+        x: 24px; y: 91px; width: 356px; height: 241px; background: #182838; border-radius: 10px; clip: true;
+        Text { x: 14px; y: 10px; width: 190px; height: 26px; text: "2D  ·  RADAR"; color: #a8c3d9; font-size: 13px; }
+        for point[index] in root.track : RadarSpan {
+            x <- root.radar-x(root.route-before(index)); y <- root.radar-y(root.route-before(index)) - 1.5px;
+            start <- root.radar-point(root.route-before(index));
+            finish <- root.radar-point(point.position);
+        }
+        range-ring := Rectangle {
+            visible <- root.selected-pad != "";
+            x <- 179px + 48px * root.selected.x - 48px * root.tower-range(root.selected.level);
+            y <- 114px + 48px * root.selected.z - 48px * root.tower-range(root.selected.level);
+            width <- 96px * root.tower-range(root.selected.level);
+            height <- 96px * root.tower-range(root.selected.level);
+            border-radius <- 48px * root.tower-range(root.selected.level); border-width: 1px; border-color: #50a8aa;
+            background: #263e4b66;
+        }
+        for pad in root.pads : Rectangle {
+            x <- 179px + 48px * pad.x - 12px; y <- 114px + 48px * pad.z - 12px;
+            width: 24px; height: 24px; border-radius: 6px; border-width: 2px;
+            background <- pad.level == 0 ? #294251 : pad.color;
+            border-color <- pad.level == 0 ? #78afb6 : #e1f2ec;
+        }
+        RadarSpan {
+            visible <- root.shot-time > 0;
+            x <- root.radar-x(root.shot-origin); y <- root.radar-y(root.shot-origin) - 1.5px;
+            start <- root.radar-point(root.shot-origin); finish <- root.radar-point(root.shot-impact);
+            tint: #ffe7ae;
+        }
+        Rectangle {
+            x <- root.radar-x(root.gate) - 14px; y <- root.radar-y(root.gate) - 20px;
+            width: 28px; height: 40px; border-radius: 7px; border-width: 2px;
+            border-color: #85e5c1; background <- root.lost ? #623b3f : #285b5a;
+        }
+        for enemy in root.intruders : RadarIntruder {
+            x <- root.radar-x(Point3D.new(enemy.x, enemy.y, enemy.z)) - 17px;
+            y <- root.radar-y(Point3D.new(enemy.x, enemy.y, enemy.z)) - 17px;
+            tint <- enemy.color;
+            health <- armor.state-of(enemy.id);
+        }
+        for projectile in flight.projectiles : Rectangle {
+            x <- root.radar-x(projectile.position) - 4px;
+            y <- root.radar-y(projectile.position) - 4px;
+            width: 8px; height: 8px; border-radius: 4px; background: #a5f5ed;
+        }
+        radar-picking := TouchArea {
+            width: 356px; height: 241px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.inside { root.fire-radar(Point2D.new(event.x, event.y)); }
+            }
+        }
+    }
+
+    view := SceneView3D {
+        x: 395px; y: 91px; width: 349px; height: 241px; camera: "eye";
+        model <- Scene3D.combine(Scene3D.prepare(root.pads),
+            Scene3D.combine(Scene3D.prepare(root.intruders), Scene3D.prepare(root.flight-markers)));
+        scene-background: #182838; scene-tone-map: none; ambient-intensity: 0.78;
+        eye := Camera3D {
+            position: Point3D.new(0, 5, 5.4); look-at-point: Point3D.new(0, 0.22, 0);
+            orthographic-height: 5.1;
+        }
+        Light3D { kind: "directional"; intensity: 1.35;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.55)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.10, 0);
+            scale: Vector3D.new(6.7, 0.2, 3.2); color: #304759; pickable: false; }
+        road := Path3D { path-points <- root.track; debug-view: true; color: #60aaaf; }
+        Model3D { mesh: "primitive:cylinder"; position: Point3D.new(2.85, 0.34, 0);
+            scale: Vector3D.new(0.62, 0.68, 0.62); color <- root.lost ? #b96560 : #74d4ac; pickable: false; }
+        Model3D { mesh: "primitive:sphere"; position <- root.shot-impact;
+            scale: Vector3D.new(0.2, 0.2, 0.2); color: #ffe9b0; visible <- root.shot-time > 0; pickable: false; }
+    }
+    Text { x: 410px; y: 101px; width: 190px; height: 26px; text: "3D  ·  RELAY YARD"; color: #a8c3d9; font-size: 13px; }
+    spatial-picking := TouchArea {
+        x: 395px; y: 91px; width: 349px; height: 241px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside { root.fire-view(Point2D.new(event.x, event.y)); }
+        }
+    }
+    hull-label := Text {
+        x: 24px; y: 345px; width: 147px; height: 28px; color: #a4eac7; font-size: 15px;
+        text <- Strings.format("Relay hull   {} / {}", root.hull, reactor.state.max-health);
+    }
+    credit-label := Text {
+        x: 179px; y: 345px; width: 121px; height: 28px; color: #f2d599; font-size: 14px;
+        text <- Strings.format("Credits   {}", root.credits);
+    }
+    counters := Text {
+        x: 313px; y: 345px; width: 300px; height: 28px; color: #b3ccdd; font-size: 14px;
+        text <- Strings.format("Intercepted {}   ·   Breaches {}", root.intercepts, root.breaches);
+    }
+    pulse-label := Text {
+        x: 619px; y: 345px; width: 125px; height: 28px; color: #a4eac7;
+        horizontal-alignment: right;
+        text <- !root.running ? "" : root.pulse-ready ? "Pulse ready" : "Recharging";
+    }
+    build-label := Text {
+        x: 24px; y: 371px; width: 330px; height: 23px; color: #a4b9cc; font-size: 13px;
+        text <- root.selected-pad == "" ? "Click a pad to build · 3 credits"
+            : root.selected.level == 0 ? "Build · 3 credits"
+            : root.selected.level == 1 ? "Upgrade · 2 credits"
+            : "Tower upgraded";
+    }
+    tower-label := Text {
+        x: 514px; y: 371px; width: 230px; height: 23px; color: #a4b9cc; font-size: 13px;
+        text <- Strings.format("Towers {}   ·   Auto shots {}", root.tower-count, root.tower-shots);
+        horizontal-alignment: right;
+    }
+    flight-label := Text {
+        x: 359px; y: 371px; width: 155px; height: 23px; color: #a4b9cc; font-size: 13px;
+        text <- root.running || root.arrived-shots > 0
+            ? Strings.format("In flight {}", root.flight-count) : "";
+    }
+    launch-button := Button {
+        x: 24px; y: 399px; width: 153px; height: 40px;
+        text <- root.running ? "Defending" : root.state == DefenseState::Ready ? "Start defense" : "Play again";
+        enabled <- !root.running; clicked => { root.launch(); }
+    }
+    clock-button := Button {
+        x: 189px; y: 399px; width: 148px; height: 40px;
+        text <- root.automatic ? "Clock: Live" : "Clock: Manual";
+        clicked => { root.automatic = !root.automatic; }
+    }
+    step-button := Button {
+        x: 349px; y: 399px; width: 162px; height: 40px;
+        text: "Step 0.25 s"; enabled <- !root.automatic && root.running;
+        clicked => { root.advance(0.25); }
+    }
+}

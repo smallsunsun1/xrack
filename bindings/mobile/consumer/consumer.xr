@@ -481,3 +481,61 @@ export component NetworkConsumer inherits Window {
         }
     }
 }
+
+export component DocumentConsumer inherits Window {
+    width <- 360px;
+    height <- 260px;
+    in-out property <int> deliveries: 0;
+    in-out property <string> document-status: "Waiting for a document";
+    in-out property <string> contents: "";
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        Label { text <- root.document-status; }
+        Label { text <- "Deliveries: " + root.deliveries; }
+        Label { text <- root.contents; }
+    }
+}
+
+export component SystemBarsConsumer inherits Window {
+    width <- 360px;
+    height <- 276px;
+    color-scheme <- root.dark ? ColorScheme.dark : ColorScheme.light;
+    background <- root.dark ? #151c2b : #edf3fa;
+    in-out property <bool> dark: false;
+    in-out property <bool> immersive: false;
+    in-out property <string> native-status: "";
+    callback system-bars(bool, bool);
+
+    Label {
+        x <- 20px; y <- 16px;
+        text <- "System bars";
+        font-size <- 26px;
+    }
+    Label {
+        x <- 20px; y <- 66px;
+        text <- root.immersive ? "Immersive mode is on" : "System bars are visible";
+    }
+    Label {
+        x <- 20px; y <- 98px;
+        text <- root.native-status;
+        visible <- root.native-status != "";
+    }
+    theme := Button {
+        x <- 20px; y <- 142px; width <- 220px; height <- 42px;
+        text <- root.dark ? "Use light theme" : "Use dark theme";
+        clicked => {
+            root.dark = !root.dark;
+            root.system-bars(root.dark, root.immersive);
+        }
+    }
+    mode := Button {
+        x <- 20px; y <- 198px; width <- 220px; height <- 42px;
+        text <- root.immersive ? "Show system bars" : "Enter immersive mode";
+        clicked => {
+            root.immersive = !root.immersive;
+            root.system-bars(root.dark, root.immersive);
+        }
+    }
+}

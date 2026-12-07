@@ -1,28 +1,7 @@
-use std::path::PathBuf;
-
-mod checkpoint_storage;
-
-fn profile_path() -> Result<Option<PathBuf>, String> {
-    let mut arguments = std::env::args_os().skip(1);
-    let Some(flag) = arguments.next() else {
-        return Ok(None);
-    };
-    if flag == "--profile-file"
-        && let Some(path) = arguments.next().filter(|path| !path.is_empty())
-        && arguments.next().is_none()
-    {
-        let path = PathBuf::from(path);
-        return Ok(Some(match std::env::var_os("BUILD_WORKING_DIRECTORY") {
-            Some(directory) if path.is_relative() => PathBuf::from(directory).join(path),
-            _ => path,
-        }));
-    }
-    Err("usage: play_input_relay [--profile-file PATH]".into())
-}
-
 fn main() -> Result<(), String> {
     let mut relay = input_relay_ui::InputRelay::new();
-    if let Some(path) = profile_path()? {
+    if let Some(path) = checkpoint_storage::command_line_path("play_input_relay", "--profile-file")?
+    {
         match checkpoint_storage::read(&path) {
             Ok(tokens) if tokens.is_empty() => {}
             Ok(tokens) => {

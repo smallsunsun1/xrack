@@ -265,6 +265,7 @@ export component ResultsDemo inherits Window {
 - **Math** 的 `min`、`max`、`clamp`、`abs` 和 `mod` 保留数值单位，整数和浮点数可以混用。`clamp` 会交换颠倒的边界。`mod` 计算欧几里得余数，除数为零时整数结果为 0，其他数值结果为 NaN。`round`、`floor` 和 `ceil` 返回整数，超出整数范围时饱和。`round` 在中点向远离零的方向舍入。
 - **Math** 还提供 `sign`、`sqrt`、`pow`、`exp`、`ln`、`log`、`hypot`、`is-finite`，以及 `pi`、`tau`、`e`。三角函数 `sin`、`cos`、`tan` 和反三角函数 `asin`、`acos`、`atan`、`atan2` 用弧度表示角度。用 `Math.to-radians(90)` 和 `Math.to-degrees(angle)` 换算。`Math.atan2(y, x)` 按坐标返回方向角。
 - **Strings** 提供 `trim`、`is-empty`、`contains`、`starts-with`、`ends-with`、`replace-all`、`lowercase`、`uppercase` 和 `character-count`。字符计数按 Unicode 字素簇计算，例如 `"👩‍💻"` 算一个字符。`is-int`、`is-float` 检查修剪过的数字字符串。`Strings.to-float(input, 0.0)` 和 `Strings.to-int(input, 0)` 在解析失败时返回默认值。小数分隔符使用 `.`。
+- **Strings.split(text, separator)** 返回 `[string]`，按字面分隔符切分，保留首尾及相邻分隔符之间的空字段。空分隔符返回含原字符串的一行。`Strings.join(fields, separator)` 将各行拼接成字符串，绑定随模型编辑刷新。
 - **Strings.format** 的模板是字符串字面量。`{}` 按顺序消费字符串、整数、浮点数、布尔值、日期或时间参数。`{{` 和 `}}` 表示字面量大括号。`Strings.format("{:.2}", value)` 输出两位小数，精度可设为 0 到 20。
 - **Model** 的 `count` 和 `is-empty` 跟踪模型的行数。修改已有行的内容会保留行数绑定的缓存。`Model.at(root.rows, index, fallback)` 按从零开始的索引取行，只有索引越界时才求值默认表达式。默认值类型必须和模型行一致。
 - **Model.filter(model, "field", query)** 按常量字符串字段路径筛选记录，忽略大小写，去除查询两端空白。**Model.sort-by(model, "field", descending)** 按常量整数或字符串字段稳定排序。两者返回可绑定、可组合的只读模型，保留源行的键。源数据或查询变化时重新计算投影，编辑应用于源模型。**Model.lookup(model, "field", key)** 按常量字符串字段路径精确匹配键，区分大小写并保持源行顺序。按键索引在同一模型上共享。只修改其他键组时，当前查找的绑定可继续复用已有投影。

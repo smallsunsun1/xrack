@@ -16,6 +16,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private weak var restorationView: XRackView?
     private var networkMonitor: XRackNetworkMonitor?
     private var networkUpdates: Task<Void, Never>?
+    private var documentImport: Task<Void, Never>?
+    private var documentSender: UIDocumentInteractionController?
     private weak var restorationStatus: UILabel?
     private var awaitingRestoration = false
     private var workspace: String?
@@ -41,6 +43,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        documentImport?.cancel()
         stopNetwork()
     }
 
@@ -115,6 +118,24 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--sound-effect") || arguments.contains("--media-player") {
+                let name = arguments.contains("--media-player") ? "MobileVideo" : "SoundDemo"
+                let component = try XRackComponent(module: module, interface: interface, exportedName: name)
+                window.rootViewController = XRackViewController(component: component)
+                return
+            }
+            if arguments.contains("--system-bars") {
+                try showSystemBars(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--send-document") {
+                try showDocumentSender(in: content, status: status)
+                return
+            }
+            if arguments.contains("--document-import") {
+                try showDocumentImport(in: content, module: module, interface: interface)
+                return
+            }
             if arguments.contains("--network") {
                 try showNetwork(in: content, module: module, interface: interface)
                 return
@@ -361,6 +382,107 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             rotate.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 4),
             rotate.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -8),
         ])
+    }
+
+    private func showSystemBars(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "SystemBarsConsumer")
+        let controller = XRackViewController(component: component, systemBars: XRackSystemBars(content: .dark))
+        window.rootViewController = controller
+        controller.xrackView.onFirstFrame = { [weak controller, weak component] in
+            guard let controller, let component else { return }
+            Self.reportStatusBar(of: controller, in: component)
+        }
+        try component.on("system-bars") { [weak controller] owner, arguments in
+            guard let controller, arguments.count == 2,
+                  case let .bool(dark) = arguments[0],
+                  case let .bool(immersive) = arguments[1] else { return nil }
+            controller.systemBars = XRackSystemBars(statusBarVisible: !immersive,
+                navigationBarVisible: !immersive, content: dark ? .light : .dark)
+            Self.reportStatusBar(of: controller, in: owner)
+            return nil
+        }
+    }
+
+    private static func reportStatusBar(of controller: XRackViewController, in component: XRackComponent) {
+        let options = controller.systemBars
+        Task { @MainActor [weak controller, weak component] in
+            for _ in 0..<60 {
+                guard let controller, let component, controller.systemBars == options else { return }
+                if let manager = controller.view.window?.windowScene?.statusBarManager,
+                   manager.isStatusBarHidden == !options.statusBarVisible,
+                   manager.isStatusBarHidden || manager.statusBarStyle == controller.preferredStatusBarStyle {
+                    let icons = manager.statusBarStyle == .lightContent ? "light" : "dark"
+                    let status = manager.isStatusBarHidden ? "hidden" : "visible, \(icons) icons"
+                    try? component.set("native-status", to: .string("Native status bar: \(status)"))
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func showDocumentSender(in parent: UIStackView, status: UILabel) throws {
+        let note = FileManager.default.temporaryDirectory.appendingPathComponent("shared note.xrnote")
+        try Data("Hello from UIKit".utf8).write(to: note, options: .atomic)
+        let send = UIButton(type: .system)
+        send.setTitle("Open note in another app", for: .normal)
+        send.addAction(UIAction { [weak self, weak send] _ in
+            guard let self, let send else { return }
+            let interaction = UIDocumentInteractionController(url: note)
+            interaction.uti = "dev.xrack.xrnote"
+            self.documentSender = interaction
+            if !interaction.presentOpenInMenu(from: send.bounds, in: send, animated: true) {
+                status.text = "No document handler is installed"
+            }
+        }, for: .touchUpInside)
+        parent.addArrangedSubview(send)
+    }
+
+    private func showDocumentImport(in parent: UIStackView, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "DocumentConsumer")
+        let view = XRackView(component: component)
+        view.heightAnchor.constraint(equalToConstant: 280).isActive = true
+        parent.addArrangedSubview(view)
+
+        let folder = FileManager.default.temporaryDirectory
+        let first = folder.appendingPathComponent("sdk-first.xrnote")
+        let second = folder.appendingPathComponent("sdk-second.xrnote")
+        let large = folder.appendingPathComponent("sdk-large.xrnote")
+        try Data("Hello once".utf8).write(to: first, options: .atomic)
+        try Data("收到第二份文档".utf8).write(to: second, options: .atomic)
+        try Data(repeating: 0, count: 8192).write(to: large, options: .atomic)
+        let importButton = UIButton(type: .system)
+        importButton.setTitle("Import SDK batch", for: .normal)
+        importButton.addAction(UIAction { [weak self, weak component] _ in
+            if let component { self?.receiveDocuments([first, second], into: component) }
+        }, for: .touchUpInside)
+        let overflow = UIButton(type: .system)
+        overflow.setTitle("Import over limit", for: .normal)
+        overflow.addAction(UIAction { [weak self, weak component] _ in
+            if let component { self?.receiveDocuments([first, large], into: component) }
+        }, for: .touchUpInside)
+        parent.addArrangedSubview(importButton)
+        parent.addArrangedSubview(overflow)
+    }
+
+    private func receiveDocuments(_ urls: [URL], into component: XRackComponent) {
+        documentImport?.cancel()
+        documentImport = Task { @MainActor [weak component] in
+            guard let component else { return }
+            do {
+                let batch = try await XRackOpenedDocuments.copy(from: urls, maxTotalBytes: 4096)
+                let text = try batch.files.map {
+                    try String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+                }.joined(separator: " | ")
+                try component.set("document-status", to: .string("Documents received"))
+                try component.set("contents", to: .string(text))
+                try component.setInt("deliveries", to: component.int("deliveries") + 1)
+            } catch is CancellationError {
+                return
+            } catch {
+                try? component.set("document-status", to: .string("Could not open documents: \(error.localizedDescription)"))
+            }
+        }
     }
 
     private func showNetwork(in parent: UIStackView, module: URL, interface: URL) throws {

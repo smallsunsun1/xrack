@@ -5,7 +5,6 @@ use jni::{
     EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str,
     objects::{JObject, JString, JValue},
     refs::Global,
-    strings::JNIStr,
     sys::jboolean,
 };
 use std::{
@@ -44,6 +43,7 @@ impl Registration {
     pub(crate) fn new(
         app: AndroidApp,
         proxy: EventLoopProxy<DesktopEvent>,
+        documents: bool,
     ) -> Result<Self, String> {
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         HOSTS
@@ -51,18 +51,18 @@ impl Registration {
             .map_err(|error| error.to_string())?
             .insert(token, proxy);
         let registration = Self { app, token };
-        registration.call_activity(jni_str!("mountApplicationEvents"), true)?;
+        registration.call_activity(Some(documents))?;
         Ok(registration)
     }
 
-    fn call_activity(&self, method: &JNIStr, register: bool) -> Result<(), String> {
+    fn call_activity(&self, mount: Option<bool>) -> Result<(), String> {
         // SAFETY: AndroidApp keeps the VM and global Activity reference alive.
         let vm = unsafe { JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
         let raw = self.app.activity_as_ptr().cast();
         vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<()> {
             // SAFETY: Borrow the retained Activity reference for this JNI frame.
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-            if register {
+            if let Some(documents) = mount {
                 let class = env.get_object_class(&activity)?;
                 // SAFETY: The callback matches the instance method on XRackActivity.
                 let callback = unsafe {
@@ -72,14 +72,30 @@ impl Registration {
                         open_url as *mut std::ffi::c_void,
                     )
                 };
-                unsafe { env.register_native_methods(&class, &[callback])? };
+                // SAFETY: This instance callback matches XRackActivity's Intent descriptor.
+                let open_documents = unsafe {
+                    NativeMethod::from_raw_parts(
+                        jni_str!("openDocuments"),
+                        jni_str!("(JLandroid/content/Intent;)Z"),
+                        open_documents as *mut std::ffi::c_void,
+                    )
+                };
+                // SAFETY: Both callbacks point to functions with the declared descriptors.
+                unsafe { env.register_native_methods(&class, &[callback, open_documents])? };
+                env.call_method(
+                    activity,
+                    jni_str!("mountApplicationEvents"),
+                    jni_sig!("(JZ)V"),
+                    &[JValue::Long(self.token), JValue::Bool(documents)],
+                )?;
+            } else {
+                env.call_method(
+                    activity,
+                    jni_str!("unmountApplicationEvents"),
+                    jni_sig!("(J)V"),
+                    &[JValue::Long(self.token)],
+                )?;
             }
-            env.call_method(
-                activity,
-                method,
-                jni_sig!("(J)V"),
-                &[JValue::Long(self.token)],
-            )?;
             Ok(())
         })
         .map_err(|error| error.to_string())
@@ -91,7 +107,7 @@ impl Drop for Registration {
         if let Ok(mut hosts) = HOSTS.lock() {
             hosts.remove(&self.token);
         }
-        let _ = self.call_activity(jni_str!("unmountApplicationEvents"), false);
+        let _ = self.call_activity(None);
     }
 }
 
@@ -110,4 +126,24 @@ extern "system" fn open_url<'local>(
         return false;
     };
     host.send_event(DesktopEvent::OpenUrl(url)).is_ok()
+}
+
+extern "system" fn open_documents<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    intent: JObject<'local>,
+) -> jboolean {
+    let host = HOSTS
+        .lock()
+        .ok()
+        .and_then(|hosts| hosts.get(&token).cloned());
+    let Some(host) = host else { return false };
+    let jni::Outcome::Ok(intent) = env
+        .with_env(|env| env.new_global_ref(&intent))
+        .into_outcome()
+    else {
+        return false;
+    };
+    host.send_event(DesktopEvent::OpenDocuments(intent)).is_ok()
 }

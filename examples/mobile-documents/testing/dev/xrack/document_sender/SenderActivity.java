@@ -1,0 +1,47 @@
+package dev.xrack.document_sender;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import java.util.ArrayList;
+
+public final class SenderActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedState) {
+        super.onCreate(savedState);
+        boolean embedded = getIntent().getBooleanExtra("embedded", false);
+        String scenario = getIntent().getStringExtra("scenario");
+        String packageName = embedded ? "dev.xrack.sdk.consumer" : "dev.xrack.mobile_documents";
+        String activity = embedded
+                ? "dev.xrack.sdk.consumer.EmbeddedActivity"
+                : "dev.xrack.platform.XRackActivity";
+        Uri first = note("first");
+        Intent outgoing;
+        if ("multiple".equals(scenario) || "overflow".equals(scenario)) {
+            Uri second = note("overflow".equals(scenario) ? "large" : "second");
+            ClipData clip = ClipData.newUri(getContentResolver(), "XRack notes", first);
+            clip.addItem(new ClipData.Item(second));
+            ArrayList<Uri> streams = new ArrayList<>();
+            streams.add(first);
+            streams.add(second);
+            outgoing = new Intent(Intent.ACTION_SEND_MULTIPLE).setType(NoteProvider.MIME_TYPE);
+            outgoing.putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams);
+            outgoing.setClipData(clip);
+        } else {
+            outgoing = new Intent(Intent.ACTION_VIEW).setDataAndType(first, NoteProvider.MIME_TYPE);
+        }
+        outgoing.setComponent(new ComponentName(packageName, activity));
+        outgoing.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (embedded) outgoing.putExtra("xrack-documents", true);
+        startActivity(outgoing);
+        finish();
+    }
+
+    private static Uri note(String token) {
+        return Uri.parse("content://dev.xrack.document_sender.notes/" + token);
+    }
+}

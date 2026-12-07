@@ -67,6 +67,7 @@ impl MobileEmbeddedView {
         pixels: [u32; 2],
         scale: f32,
     ) -> Result<Self, String> {
+        crate::install_media_backend();
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         // SAFETY: The target remains valid and is moved into the attachment.

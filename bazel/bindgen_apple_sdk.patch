@@ -1,0 +1,105 @@
+diff --git a/MODULE.bazel b/MODULE.bazel
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -5,6 +5,7 @@
+     version = "0.75.0",
+ )
+ 
++bazel_dep(name = "apple_support", version = "2.9.1")
+ bazel_dep(name = "rules_rust", version = "0.75.0")
+ bazel_dep(name = "bazel_features", version = "1.32.0")
+ bazel_dep(name = "bazel_skylib", version = "1.8.2")
+diff --git a/private/bindgen.bzl b/private/bindgen.bzl
+--- a/private/bindgen.bzl
++++ b/private/bindgen.bzl
+@@ -14,6 +14,7 @@
+ 
+ """Rust Bindgen rules"""
+ 
++load("@apple_support//lib:apple_support.bzl", "apple_support")
+ load("@bazel_skylib//lib:paths.bzl", "paths")
+ load(
+     "@bazel_tools//tools/build_defs/cc:action_names.bzl",
+@@ -332,6 +333,14 @@
+     args.add("-Wno-unused-command-line-argument")
+ 
+     resource_dir = _get_resource_dir(cc_toolchain)
++    if not resource_dir and toolchain.builtin_headers:
++        # Apple's C++ toolchain discovers its own resource directory. Libclang
++        # needs the headers supplied by the LLVM used to build the bindgen toolchain.
++        for file in toolchain.builtin_headers:
++            if file.basename == "stdbool.h":
++                resource_dir = paths.dirname(file.dirname)
++                tools = depset(toolchain.builtin_headers, transitive = [tools])
++                break
+     if resource_dir:
+         args.add("-resource-dir=%s" % resource_dir)
+ 
+@@ -368,6 +377,8 @@
+         "-isystem",
+         "--sysroot",
+         "-resource-dir",
++        "-isysroot",
++        "-F",
+         "-ivfsoverlay",
+         "--gcc-toolchain",
+         "-target",
+@@ -465,7 +476,7 @@
+         env["LD_LIBRARY_PATH"] = ":".join([f.dirname for f in _get_libs_for_static_executable(libstdcxx).to_list()])
+         env["DYLD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
+ 
+-    ctx.actions.run(
++    action = dict(
+         executable = bindgen_bin,
+         inputs = depset(
+             [header] + ([libclang_runtime] if libclang_runtime else []),
+@@ -483,6 +494,17 @@
+         tools = tools,
+         toolchain = "@rules_rust_bindgen//:toolchain_type",
+     )
++
++    if any(["__BAZEL_XCODE_SDKROOT__" in flag for flag in compile_flags]):
++        apple_support.run(
++            actions = ctx.actions,
++            xcode_config = ctx.attr._xcode_config[apple_common.XcodeVersionConfig],
++            apple_fragment = ctx.fragments.apple,
++            xcode_path_resolve_level = apple_support.xcode_path_resolve_level.args,
++            **action
++        )
++    else:
++        ctx.actions.run(**action)
+ 
+     if ctx.attr.merge_cc_lib_objects_into_rlib:
+         providers = [
+@@ -547,9 +569,9 @@
+             allow_single_file = True,
+             cfg = "exec",
+         ),
+-    },
++    } | apple_support.action_required_attrs(),
+     outputs = {"out": "%{name}.rs"},
+-    fragments = ["cpp"],
++    fragments = ["apple", "cpp"],
+     toolchains = [
+         config_common.toolchain_type("//:toolchain_type"),
+         config_common.toolchain_type("@rules_rust//rust:toolchain_type"),
+@@ -560,6 +582,7 @@
+ def _rust_bindgen_toolchain_impl(ctx):
+     return platform_common.ToolchainInfo(
+         bindgen = ctx.executable.bindgen,
++        builtin_headers = ctx.files.builtin_headers,
+         clang = ctx.executable.clang,
+         libclang = ctx.attr.libclang,
+         libstdcxx = ctx.attr.libstdcxx,
+@@ -602,6 +625,11 @@
+             executable = True,
+             cfg = "exec",
+         ),
++        "builtin_headers": attr.label(
++            doc = "Clang resource headers staged in an include directory, used when the target C toolchain does not supply them.",
++            cfg = "exec",
++            allow_files = True,
++        ),
+         "clang": attr.label(
+             doc = "The label of a `clang` executable.",
+             executable = True,

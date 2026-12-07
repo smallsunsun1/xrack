@@ -146,6 +146,16 @@ Android 用 `XRackNetworkMonitor(context)` 观察默认网络，其 `status` 是
 
 Swift 用 `XRackNetworkMonitor()` 启动观察，在 `Task` 中通过 `for await status in monitor.updates` 接收更新。保留监视对象直到订阅结束，调用 `cancel()` 会停止观察并结束流。两端可以把状态写入同一组 `.xr` 属性。[网络状态示例](../examples/mobile-network/README.md)
 
+### 移动端系统栏
+
+Android 的宿主可在主线程调用 `XRackSystemBars(...).applyTo(window)`。在 UIKit 中，用 `XRackViewController(component:systemBars:)` 作为窗口根控制器，再修改控制器的 `systemBars`。如需把它放在现有容器控制器内，由父控制器通过 UIKit 的子控制器转发接口决定系统栏外观。[系统栏示例](../examples/mobile-system-bars/README.md)
+
+### 接收外部文档
+
+宿主继续通过自己的 Activity 或场景代理接收系统事件。Kotlin 将 `onCreate` 或 `onNewIntent` 收到的 Intent 传入 `XRackOpenedDocuments.copyFromIntent(context, intent, maxTotalBytes)`，在协程中读取 `files`，再通过 `use` 或 `close()` 释放批次。
+
+Swift 将场景代理收到的文件 URL 传入 `try await XRackOpenedDocuments.copy(from: urls, maxTotalBytes: limit)`。冷启动用 `UIScene.ConnectionOptions.urlContexts`，运行中用 `scene(_:openURLContexts:)`。SDK 在工作线程进行协调读取，返回的批次持有缓存文件直到对象释放。两端均按批次处理上限，失败时清理临时副本。[接收文档示例](../examples/mobile-documents/README.md)
+
 ## 页面状态恢复
 
 宿主用 `saveState` 选择要保存的公开可写属性。快照支持布尔值、整数、浮点数、字符串、整数或字符串列表，以及具名记录和记录列表。恢复会创建一个新组件，在初始化完成后写入属性，然后由宿主挂载视图。格式版本、组件名和属性类型都会在挂载前检查。遇到过时或损坏的快照时，可按应用的迁移规则处理，或用默认值创建页面。
@@ -293,6 +303,8 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk --
 ```
 
 平时调试可用 `--config=android` 构建 arm64 APK，用 `--config=android-x86_64` 构建 Intel 模拟器 APK。`//bindings/mobile:android_sdk` 生成对应的单 ABI AAR，适合本地增量开发。
+
+需要在嵌入视图中播放视频时，构建 AAR 和 XCFramework 加上 `--config=mobile-media`。后续的 Kotlin 和 Swift 接入方式相同，`.xr` 资源包可携带本地视频。 [移动 MediaPlayer 示例](../examples/video/MOBILE.md)
 
 移动发布与 Cargo 和 VS Code 共用 `v<version>` tag。手动启动 **Release XRack Mobile SDKs** 会生成 Actions 产物。推送匹配工作区版本的主干 tag 时，Bazel 构建产物上传到同一个 GitHub Release。之后 Maven Central 发布 AAR、POM 和 Gradle 脚本，SwiftPM 分发仓库发布引用二进制与编译器的同版本 tag。发布后用新缓存运行两个独立的消费者验证。 [发布工作流](../.github/workflows/release-mobile-sdk.yml)
 

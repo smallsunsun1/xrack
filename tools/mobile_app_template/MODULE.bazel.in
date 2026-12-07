@@ -10,6 +10,8 @@ bazel_dep(name = "rules_apple", version = "5.4.0")
 bazel_dep(name = "rules_cc", version = "0.2.27")
 bazel_dep(name = "rules_rust", version = "0.75.0")
 
+include("//bazel:media.MODULE.bazel")
+
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
     edition = "2024",
@@ -57,6 +59,7 @@ single_version_override(
         "//patches:bindgen_libclang_runtime.patch",
         "//patches:bindgen_toolchain_headers.patch",
         "//patches:bindgen_windows_imports.patch",
+        "//patches:bindgen_apple_sdk.patch",
     ],
     patch_strip = 1,
 )

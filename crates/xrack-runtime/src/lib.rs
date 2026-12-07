@@ -85,7 +85,7 @@ pub use animation::{Animation, Easing, SceneTransition, StateTiming};
 pub use arithmetic::{
     ceil_to_int, character_count, clamp_float, clamp_int, floor_to_int, format_fixed_float,
     format_fixed_int, max_float, min_float, modulo_int, number_sign, parse_float, parse_int,
-    same_float_bits,
+    same_float_bits, split_string,
 };
 #[doc(hidden)]
 pub use arithmetic::{int_divide, int_remainder, round_to_int, try_int_divide, try_int_remainder};

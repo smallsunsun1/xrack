@@ -5,8 +5,6 @@ use xrack_renderer_wgpu::preview::{GamepadInput, PreviewScene};
 use xrack_runtime::{Component, GamepadEvent, Value, Vector3D};
 use xrack_testing::{Size, UiDriver};
 
-mod checkpoint_storage;
-
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]

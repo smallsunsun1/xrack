@@ -439,6 +439,8 @@ impl EmbeddedView {
         let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
         self.scene.set_window_active(focused);
         if !focused {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.scene.suspend_embedded_playback();
             self.touches.clear();
             self.discard_native_preedit();
             self.editor = None;

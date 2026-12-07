@@ -2,14 +2,14 @@
 
 pub use crate::MediaError;
 use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS};
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 use crate::{
     VideoDecoder,
     player::{AudioDecoder, RATE},
 };
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 use std::ffi::CString;
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 use std::ptr::NonNull;
 use std::{
     collections::VecDeque,
@@ -22,12 +22,12 @@ use std::{
 };
 use tokio::sync::Notify;
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 pub const SAMPLE_RATE: u32 = RATE;
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 pub const SAMPLE_RATE: u32 = xrack_audio_sys::XRACK_VOICE_RATE;
 pub const SAMPLES_PER_FRAME: usize = SAMPLE_RATE as usize / 100;
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 const _: () = assert!(SAMPLES_PER_FRAME == xrack_audio_sys::XRACK_VOICE_SAMPLES as usize);
 const QUEUE_FRAMES: usize = 12;
 
@@ -117,12 +117,12 @@ impl VoiceCapture {
     /// The name selects an FFmpeg device on desktop. Mobile uses the default input and
     /// requires microphone authorization before capture starts.
     pub fn start(device: Option<&str>) -> Result<Self, MediaError> {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
         {
             let (format, source) = microphone_source(device)?;
             Self::start_source(format, source)
         }
-        #[cfg(not(feature = "ffmpeg"))]
+        #[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
         {
             if device.is_some() {
                 return Err(MediaError(
@@ -147,7 +147,7 @@ impl VoiceCapture {
         }
     }
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
     fn start_source(format: &'static CStr, source: Option<CString>) -> Result<Self, MediaError> {
         Self::start_worker(move |queue, cancelled| {
             capture_voice(format, source.as_deref(), queue, cancelled)
@@ -286,7 +286,7 @@ impl Drop for VoiceCapture {
     }
 }
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 fn microphone_source(device: Option<&str>) -> Result<(&'static CStr, Option<CString>), MediaError> {
     if device.is_some_and(|name| name.is_empty() || name.contains('\0')) {
         return Err(MediaError(
@@ -321,7 +321,7 @@ fn microphone_source(device: Option<&str>) -> Result<(&'static CStr, Option<CStr
     Ok((format, source))
 }
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 fn capture_voice(
     format: &CStr,
     source: Option<&CStr>,
@@ -355,10 +355,10 @@ fn capture_voice(
     Ok(())
 }
 
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 struct MobileInput(NonNull<xrack_audio_sys::XrackVoiceInput>);
 
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 impl Drop for MobileInput {
     fn drop(&mut self) {
         // SAFETY: The worker owns the input. Closing it joins the native callback.
@@ -366,7 +366,7 @@ impl Drop for MobileInput {
     }
 }
 
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 fn capture_native(
     queue: &CaptureQueue,
     cancelled: &AtomicBool,
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(capture.status(), CaptureStatus::Stopping);
     }
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
     #[test]
     fn ffmpeg_input_becomes_10ms_mono_frames_without_opening_a_microphone() {
         use std::io::Write;
@@ -586,7 +586,7 @@ mod tests {
         assert!(capture.try_frame().is_none());
     }
 
-    #[cfg(not(feature = "ffmpeg"))]
+    #[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
     #[test]
     fn native_null_input_delivers_pcm_and_can_release_the_device() {
         let capture =

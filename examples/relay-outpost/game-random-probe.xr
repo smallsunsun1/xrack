@@ -1,0 +1,19 @@
+import { GameRandom } from "../../crates/xrack/ui/game_random.xr";
+
+export component GameRandomProbe inherits Window {
+    out property <int> state <- gameplay.snapshot();
+    out property <int> art-state <- art.snapshot();
+
+    gameplay := GameRandom {}
+    art := GameRandom { stream: 7; }
+
+    callback reset(seed: int) => {
+        gameplay.reset(seed);
+        art.reset(seed);
+    }
+    callback next() -> int => { gameplay.next() }
+    callback unit() -> float => { gameplay.unit() }
+    callback index(count: int) -> int => { gameplay.index(count) }
+    callback restore(state: int) -> bool => { gameplay.restore(state) }
+    callback draw-art() -> int => { art.next() }
+}

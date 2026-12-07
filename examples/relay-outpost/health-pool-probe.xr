@@ -1,0 +1,30 @@
+import { DamageMode, GameHealthPool, GameHealthState } from "../../crates/xrack/ui/health.xr";
+
+export component HealthPoolProbe inherits Window {
+    out property <GameHealthState> alpha <- pool.state-of("a");
+    out property <GameHealthState> beta <- pool.state-of("b");
+    out property <int> rows <- Model.count(pool.entries);
+    out property <int> events: 0;
+    out property <bool> committed: true;
+
+    pool := GameHealthPool {
+        damaged(id, report) => {
+            root.events += 1;
+            let current = pool.state-of(id);
+            root.committed = root.committed && current.health == report.remaining.health
+                && current.shield == report.remaining.shield && current.protection == report.remaining.protection;
+        }
+    }
+
+    callback add(id: string, health: int, shield: int) -> bool => { pool.register(id, health, shield) }
+    callback attack(id: string, damage: int, bypass: bool) -> string => {
+        let report = pool.apply-damage(id, damage, bypass ? DamageMode::BypassShield : DamageMode::ShieldFirst, "probe");
+        match report.outcome {
+            Invalid => "invalid", Invulnerable => "protected", AlreadyDefeated => "dead", Hit => "hit", Defeated => "defeated",
+        }
+    }
+    callback advance(seconds: float) => { pool.advance(seconds); }
+    callback restore(id: string, health: int, shield: int) -> bool => { pool.restore(id, health, shield) }
+    callback remove(id: string) -> bool => { pool.remove(id) }
+    callback clear() => { pool.clear(); }
+}

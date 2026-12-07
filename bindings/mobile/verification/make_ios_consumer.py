@@ -224,6 +224,26 @@ def main() -> None:
         action="store_true",
         help="Generate the app language fixture and its XCUITest",
     )
+    source.add_argument(
+        "--document-handoff",
+        action="store_true",
+        help="Generate the test sender. Install the standalone Documents IPA before testing.",
+    )
+    source.add_argument(
+        "--session-restoration",
+        action="store_true",
+        help="Generate the restoration test. Install the standalone Session IPA before testing.",
+    )
+    source.add_argument(
+        "--sound-effect",
+        action="store_true",
+        help="Generate the SoundEffect fixture and its playback test.",
+    )
+    source.add_argument(
+        "--media-player",
+        action="store_true",
+        help="Generate the mobile MediaPlayer fixture and its playback test.",
+    )
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
@@ -238,14 +258,32 @@ def main() -> None:
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
     shutil.copy2(HERE / "ios/ConsumerApp.swift", args.out)
-    tests: str = (
-        "LocalizationUITests.swift" if args.localization else "ConsumerUITests.swift"
-    )
+    tests: str = "ConsumerUITests.swift"
+    if args.localization:
+        tests = "LocalizationUITests.swift"
+    elif args.document_handoff:
+        tests = "DocumentHandoffUITests.swift"
+    elif args.session_restoration:
+        tests = "SessionRestorationUITests.swift"
+    elif args.sound_effect:
+        tests = "SoundEffectUITests.swift"
+    elif args.media_player:
+        tests = "MediaPlayerUITests.swift"
     shutil.copy2(HERE / "ios" / tests, args.out / "ConsumerUITests.swift")
     ui_source: Path = args.source or HERE.parent / "consumer" / (
         "localized_ui" if args.localization else "consumer.xr"
     )
-    if ui_source.is_dir():
+    if args.sound_effect:
+        example = HERE.parents[2] / "examples/sound_effect"
+        shutil.copy2(example / "sound_effect.xr", target / "UI/main.xr")
+        shutil.copy2(example / "click.wav", target / "UI/click.wav")
+    elif args.media_player:
+        repository = HERE.parents[2]
+        shutil.copy2(repository / "examples/video/mobile.xr", target / "UI/main.xr")
+        shutil.copy2(
+            repository / "crates/xrack-media/tests/sync.mp4", target / "UI/sync.mp4"
+        )
+    elif ui_source.is_dir():
         shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
     else:
         shutil.copy2(ui_source, target / "UI/main.xr")

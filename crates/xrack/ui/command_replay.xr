@@ -1,0 +1,380 @@
+export enum GameCommandValue { None, Index(int), Text(string), At2D(point2d), At3D(point3d) }
+export enum CommandReplayMode { Idle, Recording, Playing, Paused, Finished }
+
+export struct GameCommand { name: string, value: GameCommandValue }
+export struct GameCommandBatch { tick: int, commands: [GameCommand] }
+export struct GameCommandTape { context: string, rate: int, ticks: int, batches: [GameCommandBatch] }
+export struct GameCommandFrame { available: bool, simulate: bool, tick: int, commands: [GameCommand] }
+
+export component GameCommandReplay inherits Rectangle {
+    in property <string> context: "";
+    in property <int> steps-per-second: 60;
+    in property <int> command-capacity: 16384;
+    in property <int> tick-capacity: 360000;
+
+    out property <CommandReplayMode> mode: CommandReplayMode::Idle;
+    out property <int> cursor: 0;
+    out property <int> total-ticks: 0;
+    out property <int> command-count: 0;
+    out property <bool> full: false;
+    out property <bool> interrupted: false;
+    out property <bool> can-play <- !root.full && !root.interrupted && (root.total-ticks > 0 || root.command-count > 0)
+        && root.recorded-context == root.context && root.recorded-rate == root.rate;
+
+    private property <int> rate <- Math.clamp(root.steps-per-second, 1, 1000);
+    private property <int> recorded-rate: 0;
+    private property <string> recorded-context: "";
+    private property <int> read-batch: 0;
+    private property <[GameCommandBatch]> batches;
+    private property <[GameCommandBatch]> staged;
+    private property <[GameCommand]> staged-commands;
+    private property <GameCommandBatch> missing;
+    private property <int> staging-count: 0;
+    private property <int> last-tick: -1;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure function valid-command(command: GameCommand) -> bool {
+        command.name != "" && match command.value {
+            None => true,
+            Index(_) => true,
+            Text(_) => true,
+            At2D(point) => Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px),
+            At3D(point) => Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z),
+        }
+    }
+
+    callback stop() => {
+        root.mode = CommandReplayMode::Idle;
+        root.cursor = 0;
+        root.read-batch = 0;
+    }
+
+    callback record() => {
+        root.stop();
+        root.batches = [];
+        root.total-ticks = 0;
+        root.command-count = 0;
+        root.recorded-rate = root.rate;
+        root.recorded-context = root.context;
+        root.full = false;
+        root.interrupted = false;
+        root.mode = CommandReplayMode::Recording;
+    }
+
+    callback submit(command: GameCommand) -> bool => {
+        let recording = root.mode == CommandReplayMode::Recording;
+        let room = root.command-count < root.command-capacity;
+        let compatible = root.recorded-rate == root.rate && root.recorded-context == root.context;
+        let accepted = recording && room && compatible && root.valid-command(command);
+        if accepted {
+            let last = Model.at(root.batches, Model.count(root.batches) - 1, root.missing);
+            if Model.count(last.commands) > 0 && last.tick == root.total-ticks {
+                root.staged-commands = last.commands;
+                Model.append(root.staged-commands, command);
+                root.staged-commands = [];
+            } else {
+                Model.append(root.batches, GameCommandBatch { tick: root.total-ticks, commands: [command] });
+            }
+            root.command-count += 1;
+        } else if recording && (!room || !compatible) {
+            root.full = !room;
+            root.interrupted = !compatible;
+            root.stop();
+        }
+        accepted
+    }
+
+    callback record-tick() -> bool => {
+        let recording = root.mode == CommandReplayMode::Recording;
+        let room = root.total-ticks < root.tick-capacity;
+        let compatible = root.recorded-rate == root.rate && root.recorded-context == root.context;
+        let accepted = recording && room && compatible;
+        if accepted { root.total-ticks += 1; }
+        else if recording && (!room || !compatible) {
+            root.full = !room;
+            root.interrupted = !compatible;
+            root.stop();
+        }
+        accepted
+    }
+
+    callback copy-commands(commands: [GameCommand]) -> [GameCommand] => {
+        root.staged-commands = [];
+        for command in commands { Model.append(root.staged-commands, command); }
+        let copy = root.staged-commands;
+        root.staged-commands = [];
+        copy
+    }
+
+    callback snapshot() -> GameCommandTape => {
+        root.staged = [];
+        let complete = !root.full && !root.interrupted;
+        if complete {
+            for batch in root.batches {
+                Model.append(root.staged, GameCommandBatch { commands: root.copy-commands(batch.commands), ..batch });
+            }
+        }
+        let result = GameCommandTape {
+            context: root.recorded-context, rate: root.recorded-rate, ticks: complete ? root.total-ticks : 0,
+            batches: root.staged,
+        };
+        root.staged = [];
+        result
+    }
+
+    callback load(tape: GameCommandTape) -> bool => {
+        root.valid = tape.context == root.context && tape.rate == root.rate && tape.ticks >= 0
+            && tape.ticks <= root.tick-capacity && (tape.ticks > 0 || Model.count(tape.batches) > 0);
+        root.staged = [];
+        root.staging-count = 0;
+        root.last-tick = -1;
+        for batch in tape.batches {
+            if root.valid {
+                let count = Model.count(batch.commands);
+                root.valid = batch.tick > root.last-tick && batch.tick <= tape.ticks
+                    && count > 0 && count <= root.command-capacity - root.staging-count;
+                if root.valid {
+                    for command in batch.commands {
+                        if !root.valid-command(command) { root.valid = false; }
+                    }
+                }
+                if root.valid {
+                    root.last-tick = batch.tick;
+                    root.staging-count += count;
+                    Model.append(root.staged, GameCommandBatch { commands: root.copy-commands(batch.commands), ..batch });
+                }
+            }
+        }
+        if root.valid {
+            root.stop();
+            root.batches = root.staged;
+            root.total-ticks = tape.ticks;
+            root.command-count = root.staging-count;
+            root.recorded-context = tape.context;
+            root.recorded-rate = tape.rate;
+            root.full = false;
+            root.interrupted = false;
+        }
+        root.staged = [];
+        root.valid
+    }
+
+    callback play() -> bool => {
+        let accepted = root.can-play;
+        if accepted {
+            root.stop();
+            root.mode = CommandReplayMode::Playing;
+        }
+        accepted
+    }
+
+    callback pause() => {
+        if root.mode == CommandReplayMode::Playing { root.mode = CommandReplayMode::Paused; }
+    }
+
+    callback resume() => {
+        if root.mode == CommandReplayMode::Paused && root.can-play { root.mode = CommandReplayMode::Playing; }
+    }
+
+    callback branch() -> bool => {
+        let playback = root.mode == CommandReplayMode::Playing || root.mode == CommandReplayMode::Paused
+            || root.mode == CommandReplayMode::Finished;
+        let accepted = playback && root.can-play;
+        if accepted {
+            root.staged = [];
+            root.staging-count = 0;
+            for index in root.read-batch {
+                let batch = Model.at(root.batches, index, root.missing);
+                Model.append(root.staged, batch);
+                root.staging-count += Model.count(batch.commands);
+            }
+            root.batches = root.staged;
+            root.staged = [];
+            root.total-ticks = root.cursor;
+            root.command-count = root.staging-count;
+            root.stop();
+            root.mode = CommandReplayMode::Recording;
+        }
+        accepted
+    }
+
+    pure function no-frame() -> GameCommandFrame {
+        GameCommandFrame { available: false, simulate: false, tick: 0, commands: [] }
+    }
+
+    callback sample() -> GameCommandFrame => {
+        let playing = root.mode == CommandReplayMode::Playing || root.mode == CommandReplayMode::Paused;
+        let tick = root.cursor;
+        let batch = Model.at(root.batches, root.read-batch, root.missing);
+        let commands = root.read-batch < Model.count(root.batches) && batch.tick == tick;
+        let simulate = tick < root.total-ticks;
+        let available = playing && root.can-play && (simulate || commands);
+        let frame = GameCommandFrame { available: available, simulate: available && simulate, tick: tick, commands: [] };
+        if available {
+            if commands { root.read-batch += 1; }
+            if simulate { root.cursor += 1; }
+            if root.cursor == root.total-ticks && root.read-batch == Model.count(root.batches) {
+                root.mode = CommandReplayMode::Finished;
+            }
+        }
+        available && commands ? GameCommandFrame { commands: root.copy-commands(batch.commands), ..frame } : frame
+    }
+
+    callback next() -> GameCommandFrame => { root.mode == CommandReplayMode::Playing ? root.sample() : root.no-frame() }
+    callback step() -> GameCommandFrame => { root.mode == CommandReplayMode::Paused ? root.sample() : root.no-frame() }
+}
+
+export struct GameCommandDocument { valid: bool, tape: GameCommandTape }
+struct CommandFields { name: string, tag: string, x: string, y: string, z: string }
+
+export component GameCommandCodec inherits Rectangle {
+    in property <int> command-capacity: 16384;
+    in property <int> tick-capacity: 360000;
+    in property <int> text-capacity: 1048576;
+
+    private property <string> version: "XRACK-COMMAND-TAPE/1";
+    private property <[string]> writing;
+    private property <[GameCommandBatch]> batches;
+    private property <[GameCommand]> commands;
+    private property <GameCommandTape> empty-tape;
+    private property <GameCommand> empty-command;
+    private property <int> cursor: 0;
+    private property <int> previous-tick: -1;
+    private property <int> remaining: 0;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure function escape(text: string) -> string {
+        let percent = Strings.replace-all(text, "%", "%25");
+        let newline = Strings.replace-all(percent, "\n", "%0A");
+        let carriage = Strings.replace-all(newline, "\r", "%0D");
+        Strings.replace-all(carriage, "\u0000", "%00")
+    }
+
+    pure function unescape(text: string) -> string {
+        let nul = Strings.replace-all(text, "%00", "\u0000");
+        let carriage = Strings.replace-all(nul, "%0D", "\r");
+        let newline = Strings.replace-all(carriage, "%0A", "\n");
+        Strings.replace-all(newline, "%25", "%")
+    }
+
+    pure function fields(command: GameCommand) -> CommandFields {
+        match command.value {
+            None => CommandFields { name: command.name, tag: "none", x: "", y: "", z: "" },
+            Index(index) => CommandFields { name: command.name, tag: "index", x: Strings.format("{}", index), y: "", z: "" },
+            Text(text) => CommandFields { name: command.name, tag: "text", x: root.escape(text), y: "", z: "" },
+            At2D(point) => CommandFields { name: command.name, tag: "2d",
+                x: Strings.format("{}", point.x / 1px), y: Strings.format("{}", point.y / 1px), z: "" },
+            At3D(point) => CommandFields { name: command.name, tag: "3d",
+                x: Strings.format("{}", point.x), y: Strings.format("{}", point.y), z: Strings.format("{}", point.z) },
+        }
+    }
+
+    callback encode(tape: GameCommandTape) -> string => {
+        root.writing = [root.version, root.escape(tape.context), Strings.format("{}", tape.rate),
+            Strings.format("{}", tape.ticks), Strings.format("{}", Model.count(tape.batches))];
+        for batch in tape.batches {
+            Model.append(root.writing, Strings.format("{}", batch.tick));
+            Model.append(root.writing, Strings.format("{}", Model.count(batch.commands)));
+            for command in batch.commands {
+                let fields = root.fields(command);
+                Model.append(root.writing, root.escape(fields.name));
+                Model.append(root.writing, fields.tag);
+                Model.append(root.writing, fields.x);
+                Model.append(root.writing, fields.y);
+                Model.append(root.writing, fields.z);
+            }
+        }
+        Model.append(root.writing, "END");
+        let document = Strings.join(root.writing, "\n");
+        root.writing = [];
+        Strings.character-count(document) <= root.text-capacity ? document : ""
+    }
+
+    pure function read-command(lines: [string], at: int) -> GameCommand {
+        let name = Model.at(lines, at, "");
+        let tag = Model.at(lines, at + 1, "");
+        let x = Model.at(lines, at + 2, "");
+        let y = Model.at(lines, at + 3, "");
+        let z = Model.at(lines, at + 4, "");
+        let id = root.unescape(name);
+        let text = root.unescape(x);
+        let horizontal = Strings.is-float(x) && Strings.is-float(y);
+        let xf = Strings.to-float(x, 0);
+        let yf = Strings.to-float(y, 0);
+        if id == "" || root.escape(id) != name {
+            root.empty-command
+        } else if tag == "none" && x == "" && y == "" && z == "" {
+            GameCommand { name: id, value: GameCommandValue::None }
+        } else if tag == "index" && y == "" && z == "" && Strings.is-int(x) {
+            GameCommand { name: id, value: GameCommandValue::Index(Strings.to-int(x, 0)) }
+        } else if tag == "text" && y == "" && z == "" && root.escape(text) == x {
+            GameCommand { name: id, value: GameCommandValue::Text(text) }
+        } else if tag == "2d" && horizontal && z == "" {
+            GameCommand { name: id, value: GameCommandValue::At2D(Point2D.new(xf * 1px, yf * 1px)) }
+        } else if tag == "3d" && horizontal && Strings.is-float(z) {
+            GameCommand { name: id, value: GameCommandValue::At3D(Point3D.new(xf, yf, Strings.to-float(z, 0))) }
+        } else { root.empty-command }
+    }
+
+    callback read-batch(lines: [string], ticks: int) => {
+        let tick = Strings.to-int(Model.at(lines, root.cursor, ""), -1);
+        let count = Strings.to-int(Model.at(lines, root.cursor + 1, ""), -1);
+        root.cursor += 2;
+        root.valid = tick > root.previous-tick && tick <= ticks && count > 0
+            && count <= root.remaining && count <= (Model.count(lines) - root.cursor - 1) / 5;
+        if root.valid {
+            root.commands = [];
+            for _ in count {
+                if root.valid {
+                    let command = root.read-command(lines, root.cursor);
+                    root.valid = command.name != "";
+                    if root.valid { Model.append(root.commands, command); }
+                    root.cursor += 5;
+                }
+            }
+            if root.valid {
+                Model.append(root.batches, GameCommandBatch { tick: tick, commands: root.commands });
+                root.previous-tick = tick;
+                root.remaining -= count;
+            }
+            root.commands = [];
+        }
+    }
+
+    callback decode-lines(lines: [string]) -> GameCommandDocument => {
+        let count = Model.count(lines);
+        let escaped-context = Model.at(lines, 1, "");
+        let context = root.unescape(escaped-context);
+        let rate = Strings.to-int(Model.at(lines, 2, ""), -1);
+        let ticks = Strings.to-int(Model.at(lines, 3, ""), -1);
+        let batches = Strings.to-int(Model.at(lines, 4, ""), -1);
+        root.valid = count >= 6 && Model.at(lines, 0, "") == root.version && Model.at(lines, count - 1, "") == "END"
+            && root.escape(context) == escaped-context && rate >= 1 && rate <= 1000 && ticks >= 0
+            && ticks <= root.tick-capacity && batches >= 0 && batches <= root.command-capacity
+            && batches <= (count - 6) / 7 && (ticks > 0 || batches > 0);
+        root.cursor = 5;
+        root.previous-tick = -1;
+        root.remaining = root.command-capacity;
+        root.batches = [];
+        if root.valid {
+            for _ in batches {
+                if root.valid { root.read-batch(lines, ticks); }
+            }
+        }
+        let valid = root.valid && root.cursor == count - 1;
+        let tape = valid ? GameCommandTape { context: context, rate: rate, ticks: ticks, batches: root.batches }
+            : root.empty-tape;
+        root.batches = [];
+        GameCommandDocument { valid: valid, tape: tape }
+    }
+
+    callback decode(text: string) -> GameCommandDocument => {
+        Strings.character-count(text) <= root.text-capacity
+            ? root.decode-lines(Strings.split(Strings.trim(Strings.replace-all(text, "\r\n", "\n")), "\n"))
+            : GameCommandDocument { valid: false, tape: root.empty-tape }
+    }
+}

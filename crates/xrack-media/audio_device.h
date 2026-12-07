@@ -1,12 +1,18 @@
 #ifndef XRACK_MEDIA_AUDIO_DEVICE_H
 #define XRACK_MEDIA_AUDIO_DEVICE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef void (*xr_audio_render)(void *, float *, unsigned int, unsigned int);
 typedef struct XrackAudioDevice XrackAudioDevice;
 XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user);
+XrackAudioDevice *xr_sound_audio_open(xr_audio_render render, void *user);
 void xr_audio_close(XrackAudioDevice *audio);
+
+// Decode to interleaved stereo f32 at 48 kHz. The caller supplies space for max_frames.
+int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,
+                       uint64_t max_frames, uint64_t *frames);
 
 #define XRACK_VOICE_RATE 48000
 #define XRACK_VOICE_SAMPLES 480

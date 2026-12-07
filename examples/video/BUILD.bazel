@@ -1,4 +1,6 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(
@@ -16,6 +18,47 @@ xr_ui_library(
     name = "video_ui",
     src = "video.xr",
     visibility = ["//tests:__pkg__"],
+)
+
+exports_files(
+    ["mobile.xr"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+xr_ui_library(
+    name = "mobile_video_ui",
+    src = "mobile.xr",
+)
+
+xr_mobile_application(
+    name = "video",
+    src = "mobile.rs",
+    android_application_id = "dev.xrack.mobile_video",
+    android_permissions = ["android.permission.INTERNET"],
+    compile_data = ["//crates/xrack-media:tests/sync.mp4"],
+    display_name = "XRack Mobile Video",
+    ios_bundle_id = "dev.xrack.mobile-video",
+    deps = [":mobile_video_ui"],
+)
+
+py_test(
+    name = "android_mobile_video_test",
+    size = "medium",
+    srcs = ["mobile_video_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "mobile_video_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//examples/android:simulator_ui_helpers",
+        "//examples/android:uiautomator",
+    ],
 )
 
 rust_binary(

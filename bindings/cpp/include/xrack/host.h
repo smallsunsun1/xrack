@@ -64,6 +64,13 @@ int xrack_view_present(xrack_view *view);
    action. The function consumes context, including on failure. */
 int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
                                      xrack_job_fn wake, void *context, xrack_drop_fn release);
+typedef struct xrack_documents xrack_documents;
+/* NSURL pointers must remain alive for the copy. Call on a document worker.
+   Paths belong to the returned batch until xrack_documents_drop. */
+xrack_documents *xrack_ios_copy_opened_documents(const void *const *urls, size_t count, uint64_t max_total_bytes);
+size_t xrack_documents_count(const xrack_documents *batch);
+int xrack_documents_path(const xrack_documents *batch, size_t index, xrack_bytes *out);
+void xrack_documents_drop(xrack_documents *batch);
 enum xrack_haptic_feedback {
     XRACK_HAPTIC_SELECTION = 0, XRACK_HAPTIC_LIGHT_IMPACT, XRACK_HAPTIC_MEDIUM_IMPACT,
     XRACK_HAPTIC_HEAVY_IMPACT, XRACK_HAPTIC_SUCCESS, XRACK_HAPTIC_WARNING, XRACK_HAPTIC_ERROR

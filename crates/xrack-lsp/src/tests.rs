@@ -18488,6 +18488,34 @@ fn mesh_node_completion_uses_selected_scene_paths_and_literal_loader_sources() {
         }
         assert!(!items.iter().any(|item| item["label"] == "/Unused"));
     }
+    for (call, label) in [
+        (
+            r#"Scene3D.mesh-animation-node(importer.asset, "Sli|", 0.25, "/Room")"#,
+            "Slide",
+        ),
+        (
+            r#"Scene3D.mesh-animation-node(importer.asset, "Slide", Math.min(1.0, 0.25), "/Room|")"#,
+            "/Room/Cabinet/Pivot",
+        ),
+    ] {
+        let draft = format!(
+            r#"component App inherits Window {{
+                importer := MeshLoader3D {{ source: "fixture.gltf"; }}
+                property <meshnode3d> sampled <- {call};
+            }}"#,
+        );
+        let cursor = draft.find('|').unwrap();
+        let source = draft.replace('|', "");
+        let point = analysis::Source::new(&source).coordinates(cursor);
+        let items = completion::complete(&source, point.0, point.1, Some(&workspace));
+        assert!(items.iter().any(|item| item["label"] == label), "{items:?}");
+    }
+    let call = "component App inherits Window { property <meshnode3d> node <- Scene3D.mesh-animation-node(";
+    let help = completion::signature_help(call, (0, call.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Scene3D.mesh-animation-node(asset: meshasset3d | string, clip: string, time: float, selector: string) -> meshnode3d"
+    );
     let mount = r#"component App inherits Window {
         property <[Actor]> rows <- [
             Actor { id: "badge", parent: "carrier", parent-node: "/Room|" },
@@ -20584,6 +20612,10 @@ fn game2d_module_completes_exports_properties_and_controls() {
             "sweep-circle",
         ),
         (
+            r#"import { PhysicsWorld2D as World } from "game2d.xr"; component App inherits Window { physics := World {} Button { clicked => { physics.sweep-circle-a| } } }"#,
+            "sweep-circle-all",
+        ),
+        (
             r#"import { PhysicsWorld2D as World } from "game2d.xr"; component App inherits Window { physics := World {} property <[int]> hits <- physics.overlap-b|; }"#,
             "overlap-box",
         ),
@@ -20754,6 +20786,326 @@ fn game2d_module_completes_exports_properties_and_controls() {
 }
 
 #[test]
+fn game_random_module_completes_seeded_streams_and_snapshot_calls() {
+    let root = workspace_fixture("game-random");
+    std::fs::write(
+        root.join("game_random.xr"),
+        include_str!("../../xrack/ui/game_random.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameRan| } from "game_random.xr"; component App inherits Window {}"#,
+            "GameRandom",
+        ),
+        (
+            r#"import { GameRandom as Draw } from "game_random.xr"; component App inherits Window { rng := Draw { str| } }"#,
+            "stream",
+        ),
+        (
+            r#"import { GameRandom as Draw } from "game_random.xr"; component App inherits Window { rng := Draw {} Button { clicked => { rng.res| } } }"#,
+            "restore",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    for (source, expected) in [
+        (
+            r#"import { GameRandom as Draw } from "game_random.xr"; component App inherits Window { rng := Draw {} Button { clicked => { rng.reset("#,
+            "reset(seed: int)",
+        ),
+        (
+            r#"import { GameRandom as Draw } from "game_random.xr"; component App inherits Window { rng := Draw {} Button { clicked => { rng.restore("#,
+            "restore(state: int) -> bool",
+        ),
+    ] {
+        let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], expected, "{source}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn command_replay_module_completes_payloads_simulation_flags_and_snapshot_signatures() {
+    let root = workspace_fixture("game-command-replay-completion");
+    std::fs::write(
+        root.join("command_replay.xr"),
+        include_str!("../../xrack/ui/command_replay.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameCommandCo| } from "command_replay.xr"; component App inherits Window {}"#,
+            "GameCommandCodec",
+        ),
+        (
+            r#"component App inherits Window { property <[string]> lines <- Strings.sp|; }"#,
+            "split",
+        ),
+        (
+            r#"component App inherits Window { property <string> joined <- Strings.jo|; }"#,
+            "join",
+        ),
+        (
+            r#"import { GameCommandR| } from "command_replay.xr"; component App inherits Window {}"#,
+            "GameCommandReplay",
+        ),
+        (
+            r#"import { GameCommandValue } from "command_replay.xr"; component App inherits Window { property <GameCommandValue> where: GameCommandValue::At3|; }"#,
+            "At3D",
+        ),
+        (
+            r#"import { GameCommandReplay as Tape } from "command_replay.xr"; component App inherits Window { tape := Tape {} Button { clicked => { tape.bra|; } } }"#,
+            "branch",
+        ),
+        (
+            r#"import { GameCommandReplay as Tape } from "command_replay.xr"; component App inherits Window { tape := Tape {} Button { clicked => { let frame = tape.step(); debug(frame.simu|); } } }"#,
+            "simulate",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    for (source, expected) in [
+        (
+            r#"import { GameCommandReplay as Tape } from "command_replay.xr"; component App inherits Window { tape := Tape {} Button { clicked => { tape.load("#,
+            "load(tape: GameCommandTape) -> bool",
+        ),
+        (
+            r#"import { GameCommandReplay as Tape } from "command_replay.xr"; component App inherits Window { tape := Tape {} Button { clicked => { tape.branch("#,
+            "branch() -> bool",
+        ),
+        (
+            r#"import { GameCommandCodec as Codec } from "command_replay.xr"; component App inherits Window { codec := Codec {} Button { clicked => { codec.decode("#,
+            "decode(text: string) -> GameCommandDocument",
+        ),
+        (
+            r#"component App inherits Window { property <string> joined <- Strings.join("#,
+            "Strings.join(fields: [string], separator: string) -> string",
+        ),
+    ] {
+        let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], expected, "{source}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tile_level_module_completes_map_types_codec_options_and_decode_signature() {
+    let root = workspace_fixture("tile-level-completion");
+    std::fs::write(
+        root.join("tile_level.xr"),
+        include_str!("../../xrack/ui/tile_level.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { TileLevelCo| } from "tile_level.xr"; component App inherits Window {}"#,
+            "TileLevelCodec",
+        ),
+        (
+            r#"import { TileLevelCodec as Map } from "tile_level.xr"; component App inherits Window { codec := Map { require-r| } }"#,
+            "require-route",
+        ),
+        (
+            r#"import { TileLevelIssue } from "tile_level.xr"; component App inherits Window { property <TileLevelIssue> issue: TileLevelIssue::Unr|; }"#,
+            "Unreachable",
+        ),
+        (
+            r#"import { TileLevelCodec } from "tile_level.xr"; component App inherits Window { codec := TileLevelCodec {} Button { clicked => { let map = codec.decode("S G"); debug(map.le|); } } }"#,
+            "level",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { TileLevelCodec as Map } from "tile_level.xr"; component App inherits Window { codec := Map {} Button { clicked => { codec.decode("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "decode(text: string) -> TileLevelDocument"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn build_grid_completes_footprints_route_results_and_placement_signature() {
+    let root = workspace_fixture("tile-build-grid-completion");
+    std::fs::write(
+        root.join("build_grid.xr"),
+        include_str!("../../xrack/ui/build_grid.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { TileBui| } from "build_grid.xr"; component App inherits Window {}"#,
+            "TileBuildGrid",
+        ),
+        (
+            r#"import { GridBuilding } from "build_grid.xr"; component App inherits Window { property <GridBuilding> tower: GridBuilding { wid| }; }"#,
+            "width",
+        ),
+        (
+            r#"import { GridBuildResult } from "build_grid.xr"; component App inherits Window { property <GridBuildResult> result: GridBuildResult::Unrea|; }"#,
+            "Unreachable",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { TileBuildGrid as Board } from "build_grid.xr"; component App inherits Window { grid := Board {} Button { clicked => { grid.place("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(help["signatures"][0]["label"], "place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn projectile_module_completes_tracking_and_impact_callbacks() {
+    let root = workspace_fixture("game-projectiles-completion");
+    for (name, source) in [
+        ("projectiles.xr", include_str!("../../xrack/ui/projectiles.xr")),
+        ("health.xr", include_str!("../../xrack/ui/health.xr")),
+    ] {
+        std::fs::write(root.join(name), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameProje| } from "projectiles.xr"; component App inherits Window {}"#,
+            "GameProjectiles",
+        ),
+        (
+            r#"import { GameProjectiles as Flight } from "projectiles.xr"; component App inherits Window { Flight { target-sta| } }"#,
+            "target-state",
+        ),
+        (
+            r#"import { GameProjectiles as Flight } from "projectiles.xr"; component App inherits Window { Flight { impacted(shot) => { debug(shot.launch.tar|); } } }"#,
+            "target",
+        ),
+        (
+            r#"import { ProjectileEnd } from "projectiles.xr"; component App inherits Window { property <ProjectileEnd> reason: ProjectileEnd::Bloc|; }"#,
+            "Blocked",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { GameProjectiles as Flight } from "projectiles.xr"; component App inherits Window { flight := Flight {} Button { clicked => { flight.launch("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(help["signatures"][0]["label"], "launch(spec: ProjectileLaunch) -> string");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn turret_module_completes_selectors_shot_fields_and_configuration() {
+    let root = workspace_fixture("game-turrets-completion");
+    for (name, source) in [
+        ("turret.xr", include_str!("../../xrack/ui/turret.xr")),
+        ("health.xr", include_str!("../../xrack/ui/health.xr")),
+    ] {
+        std::fs::write(root.join(name), source).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameTur| } from "turret.xr"; component App inherits Window {}"#,
+            "GameTurrets",
+        ),
+        (
+            r#"import { GameTurrets as Battery } from "turret.xr"; component App inherits Window { Battery { fired(shot) => { debug(shot.tar|); } } }"#,
+            "target",
+        ),
+        (
+            r#"import { TurretPriority } from "turret.xr"; component App inherits Window { property <TurretPriority> priority: TurretPriority::Front|; }"#,
+            "Frontmost",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { GameTurrets as Battery } from "turret.xr"; component App inherits Window { battery := Battery {} Button { clicked => { battery.configure("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(help["signatures"][0]["label"], "configure(spec: TurretSpec) -> bool");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn encounter_module_completes_wave_models_spawn_handlers_and_retirement() {
+    let root = workspace_fixture("game-encounter-completion");
+    std::fs::write(
+        root.join("encounter.xr"),
+        include_str!("../../xrack/ui/encounter.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&root.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameEnc| } from "encounter.xr"; component App inherits Window {}"#,
+            "GameEncounter",
+        ),
+        (
+            r#"import { EncounterWave } from "encounter.xr"; component App inherits Window { property <EncounterWave> wave: EncounterWave { spa| }; }"#,
+            "spawns",
+        ),
+        (
+            r#"import { GameEncounter as Waves } from "encounter.xr"; component App inherits Window { Waves { spaw| } }"#,
+            "spawned",
+        ),
+        (
+            r#"import { GameEncounter as Waves } from "encounter.xr"; component App inherits Window { Waves { spawned(actor) => { debug(actor.wa|); } } }"#,
+            "wave",
+        ),
+        (
+            r#"import { EncounterPosition } from "encounter.xr"; component App inherits Window { property <EncounterPosition> at: EncounterPosition::At3|; }"#,
+            "At3D",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { GameEncounter as Waves } from "encounter.xr"; component App inherits Window { encounter := Waves {} Button { clicked => { encounter.retire("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "retire(ticket: int, id: string, reason: EncounterRetirement) -> bool"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn attack_module_completes_hit_handlers_targets_and_contact_signature() {
     let root = workspace_fixture("game-attack-completion");
     for (name, source) in [
@@ -20920,6 +21272,18 @@ fn health_module_completes_damage_handlers_enum_variants_and_snapshot_fields() {
             "shield",
         ),
         (
+            r#"import { GameHealthP| } from "health.xr"; component App inherits Window {}"#,
+            "GameHealthPool",
+        ),
+        (
+            r#"import { GameHealthPool as Roster } from "health.xr"; component App inherits Window { hp := Roster {} Button { clicked => { hp.regi| } } }"#,
+            "register",
+        ),
+        (
+            r#"import { GameHealthPool as Roster } from "health.xr"; component App inherits Window { Roster { damaged(id, report) => { debug(report.remaining.shi|); } } }"#,
+            "shield",
+        ),
+        (
             r#"import { DamageMode } from "health.xr"; component App inherits Window { property <DamageMode> mode: DamageMode::Byp|; }"#,
             "BypassShield",
         ),
@@ -20935,6 +21299,12 @@ fn health_module_completes_damage_handlers_enum_variants_and_snapshot_fields() {
     assert_eq!(
         help["signatures"][0]["label"],
         "apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport"
+    );
+    let source = source.replace("GameHealth as Health", "GameHealthPool as Health");
+    let help = completion::signature_help(&source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "apply-damage(id: string, amount: int, mode: DamageMode, source: string) -> DamageReport"
     );
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -1,0 +1,37 @@
+export component GameRandom inherits Rectangle {
+    in property <int> stream: 0;
+
+    private property <int> modulus: 4294967296;
+    private property <int> current: -1;
+
+    visible: false;
+
+    pure function seeded-state(seed: int) -> int {
+        let channel = Math.mod(root.stream, root.modulus);
+        let offset = channel * 747796405 % root.modulus;
+        (Math.mod(seed, root.modulus) + offset) % root.modulus
+    }
+
+    callback reset(seed: int) => { root.current = root.seeded-state(seed); }
+
+    pure function snapshot() -> int {
+        root.current < 0 ? root.seeded-state(0) : root.current
+    }
+
+    callback restore(state: int) -> bool => {
+        let valid = state >= 0 && state < root.modulus;
+        if valid { root.current = state; }
+        valid
+    }
+
+    callback next() -> int => {
+        root.current = (root.snapshot() * 1664525 + 1013904223) % root.modulus;
+        root.current
+    }
+
+    callback unit() -> float => { root.next() / 4294967296.0 }
+
+    callback index(count: int) -> int => {
+        count > 0 && count <= 2147483648 ? root.next() * count / root.modulus : -1
+    }
+}

@@ -42,16 +42,23 @@ def main() -> None:
             "share/xrack/ui/campaign.xr",
             "share/xrack/ui/animation_timeline.xr",
             "share/xrack/ui/attack.xr",
+            "share/xrack/ui/build_grid.xr",
             "share/xrack/ui/game2d.xr",
             "share/xrack/ui/checkpoints.xr",
+            "share/xrack/ui/command_replay.xr",
             "share/xrack/ui/crowd_motion.xr",
             "share/xrack/ui/dialogue.xr",
+            "share/xrack/ui/encounter.xr",
             "share/xrack/ui/game3d.xr",
+            "share/xrack/ui/game_random.xr",
             "share/xrack/ui/game_save.xr",
             "share/xrack/ui/health.xr",
             "share/xrack/ui/inventory.xr",
             "share/xrack/ui/objectives.xr",
+            "share/xrack/ui/projectiles.xr",
             "share/xrack/ui/replay.xr",
+            "share/xrack/ui/tile_level.xr",
+            "share/xrack/ui/turret.xr",
         ):
             if archive.getinfo("extension/" + path).file_size == 0:
                 raise ValueError(f"empty VSIX entry: {path}")

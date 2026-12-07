@@ -5,6 +5,14 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 load(":device_test.bzl", "android_device_test")
 
 py_library(
+    name = "simulator_ui_helpers",
+    testonly = True,
+    srcs = ["simulator_ui_test.py"],
+    data = ["screen_text.swift"],
+    visibility = ["//examples/video:__pkg__"],
+)
+
+py_library(
     name = "uiautomator",
     testonly = True,
     srcs = ["uiautomator.py"],
@@ -12,11 +20,16 @@ py_library(
         "//bindings/mobile/consumer:__pkg__",
         "//examples/mobile-appearance:__pkg__",
         "//examples/mobile-credentials:__pkg__",
+        "//examples/mobile-documents:__pkg__",
         "//examples/mobile-localization:__pkg__",
         "//examples/mobile-location:__pkg__",
         "//examples/mobile-network:__pkg__",
         "//examples/mobile-notifications:__pkg__",
         "//examples/mobile-permissions:__pkg__",
+        "//examples/mobile-session:__pkg__",
+        "//examples/mobile-system-bars:__pkg__",
+        "//examples/sound_effect:__pkg__",
+        "//examples/video:__pkg__",
     ],
 )
 

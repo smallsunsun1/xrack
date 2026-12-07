@@ -16,10 +16,14 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import dev.xrack.platform.XRackSdk
 import dev.xrack.platform.XRackNetworkMonitor
+import dev.xrack.platform.XRackOpenedDocuments
+import dev.xrack.platform.XRackSystemBarContent
+import dev.xrack.platform.XRackSystemBars
 import dev.xrack.platform.XRackSurfaceView
 import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -33,13 +37,20 @@ class EmbeddedActivity : Activity() {
     private var removeSystemBack: (() -> Unit)? = null
     private var networkMonitor: XRackNetworkMonitor? = null
     private var networkUpdates: Job? = null
+    private var documentPanel: XRackSurfaceView? = null
+    private var documentImport: Job? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val localization = intent.getBooleanExtra("xrack-locales", false)
-        val module = if (localization) XRackSdk.prepareBundledUi(this) else {
-            File(cacheDir, "consumer.mlir").also { file ->
+        val sound = intent.getBooleanExtra("xrack-sound-effect", false)
+        val video = intent.getBooleanExtra("xrack-media-player", false)
+        val module = when {
+            video -> prepareMediaFixture("video", "sync.mp4")
+            sound -> prepareMediaFixture("sound", "click.wav")
+            localization -> XRackSdk.prepareBundledUi(this)
+            else -> File(cacheDir, "consumer.mlir").also { file ->
                 assets.open("consumer.mlir").use { source ->
                     file.outputStream().use { output -> source.copyTo(output) }
                 }
@@ -49,6 +60,8 @@ class EmbeddedActivity : Activity() {
         xrack = view
         val haptics = intent.getBooleanExtra("xrack-haptics", false)
         val network = intent.getBooleanExtra("xrack-network", false)
+        val documents = intent.getBooleanExtra("xrack-documents", false)
+        val systemBars = intent.getBooleanExtra("xrack-system-bars", false)
         val appearance = intent.getBooleanExtra("xrack-appearance", false)
         val keyboard = intent.getBooleanExtra("xrack-keyboard", false)
         val gestures = intent.getBooleanExtra("xrack-gestures", false)
@@ -76,7 +89,11 @@ class EmbeddedActivity : Activity() {
         }
         val saved = if (restoration || workspace != null) savedInstanceState?.getByteArray(restorationKey) else null
         view.open(module, when {
+            video -> "MobileVideo"
+            sound -> "SoundDemo"
             localization -> "LocalizedConsumer"
+            documents -> "DocumentConsumer"
+            systemBars -> "SystemBarsConsumer"
             network -> "NetworkConsumer"
             haptics -> "HapticConsumer"
             appearance -> "AppearanceConsumer"
@@ -89,6 +106,29 @@ class EmbeddedActivity : Activity() {
             textMenuOnly -> "TextMenuConsumer"
             else -> "Consumer"
         }, restoring = saved)
+        if (sound || video) {
+            setContentView(view)
+            return
+        }
+        if (systemBars) {
+            XRackSystemBars(content = XRackSystemBarContent.Dark).applyTo(window)
+            view.on("system-bars") { arguments ->
+                val dark = (arguments[0] as XRackValue.Bool).value
+                val immersive = (arguments[1] as XRackValue.Bool).value
+                XRackSystemBars(!immersive, !immersive,
+                    if (dark) XRackSystemBarContent.Light else XRackSystemBarContent.Dark
+                ).applyTo(window)
+                null
+            }
+            setContentView(view)
+            return
+        }
+        if (documents) {
+            documentPanel = view
+            setContentView(view)
+            receiveDocuments(view, intent)
+            return
+        }
         if (network) {
             showNetwork(view)
             return
@@ -372,6 +412,44 @@ class EmbeddedActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        documentPanel?.let { panel ->
+            setIntent(intent)
+            receiveDocuments(panel, intent)
+        }
+    }
+
+    private fun receiveDocuments(view: XRackSurfaceView, intent: Intent) {
+        documentImport?.cancel()
+        documentImport = MainScope().launch {
+            try {
+                val text = XRackOpenedDocuments.copyFromIntent(this@EmbeddedActivity, intent, 4096L).use { batch ->
+                    batch.files.joinToString(" | ") { it.readText().trim() }
+                }
+                view.setValue("document-status", XRackValue.String("Documents received"))
+                view.setValue("contents", XRackValue.String(text))
+                view.setInt("deliveries", view.getInt("deliveries") + 1L)
+            } catch (canceled: CancellationException) {
+                throw canceled
+            } catch (failure: Exception) {
+                view.setValue("document-status", XRackValue.String("Could not open documents: ${failure.message}"))
+            }
+        }
+    }
+
+    private fun prepareMediaFixture(name: String, asset: String): File {
+        val directory = File(cacheDir, name)
+        for (relative in listOf("ui.mlir", "XRackResources.bundle/$asset")) {
+            val output = File(directory, relative)
+            output.parentFile?.mkdirs()
+            assets.open("$name/$relative").use { source ->
+                output.outputStream().use { source.copyTo(it) }
+            }
+        }
+        return File(directory, "ui.mlir")
+    }
+
     private fun showNetwork(view: XRackSurfaceView) {
         val monitor = XRackNetworkMonitor(this)
         networkMonitor = monitor
@@ -403,6 +481,7 @@ class EmbeddedActivity : Activity() {
     }
 
     override fun onDestroy() {
+        documentImport?.cancel()
         stopNetwork()
         removeSystemBack?.invoke()
         removeSystemBack = null

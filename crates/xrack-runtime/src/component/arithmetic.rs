@@ -105,6 +105,17 @@ pub fn character_count(text: &str) -> i64 {
 }
 
 #[doc(hidden)]
+pub fn split_string(text: &str, separator: &str) -> crate::VecModel<String> {
+    if separator.is_empty() {
+        return vec![text.to_owned()].into();
+    }
+    text.split(separator)
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .into()
+}
+
+#[doc(hidden)]
 pub fn modulo_int(value: i64, divisor: i64) -> i64 {
     value.checked_rem_euclid(divisor).unwrap_or(0)
 }

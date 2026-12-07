@@ -1,10 +1,10 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-pub(crate) const MAX_SAVE_BYTES: usize = 1024 * 1024;
+pub const MAX_SAVE_BYTES: usize = 1024 * 1024;
 
 fn too_large() -> io::Error {
     io::Error::new(
@@ -13,10 +13,10 @@ fn too_large() -> io::Error {
     )
 }
 
-pub(crate) fn read(path: &Path) -> io::Result<Vec<String>> {
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let mut data = Vec::new();
@@ -25,11 +25,10 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<String>> {
     if data.len() > MAX_SAVE_BYTES {
         return Err(too_large());
     }
-    serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    Ok(Some(data))
 }
 
-pub(crate) fn write(path: &Path, state: &[String]) -> io::Result<()> {
-    let data = serde_json::to_vec(state).map_err(io::Error::other)?;
+fn write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     if data.len() > MAX_SAVE_BYTES {
         return Err(too_large());
     }
@@ -39,8 +38,46 @@ pub(crate) fn write(path: &Path, state: &[String]) -> io::Result<()> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(&data)?;
+    temporary.write_all(data)?;
     temporary.as_file().sync_all()?;
     temporary.persist(path)?;
     Ok(())
+}
+
+pub fn read(path: &Path) -> io::Result<Vec<String>> {
+    let Some(data) = read_bytes(path)? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+pub fn write(path: &Path, state: &[String]) -> io::Result<()> {
+    write_bytes(path, &serde_json::to_vec(state).map_err(io::Error::other)?)
+}
+
+pub fn read_text(path: &Path) -> io::Result<String> {
+    String::from_utf8(read_bytes(path)?.unwrap_or_default())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
+    write_bytes(path, text.as_bytes())
+}
+
+pub fn command_line_path(program: &str, option: &str) -> Result<Option<PathBuf>, String> {
+    let mut arguments = std::env::args_os().skip(1);
+    let Some(flag) = arguments.next() else {
+        return Ok(None);
+    };
+    if flag == option
+        && let Some(path) = arguments.next().filter(|path| !path.is_empty())
+        && arguments.next().is_none()
+    {
+        let path = PathBuf::from(path);
+        return Ok(Some(match std::env::var_os("BUILD_WORKING_DIRECTORY") {
+            Some(directory) if path.is_relative() => PathBuf::from(directory).join(path),
+            _ => path,
+        }));
+    }
+    Err(format!("usage: {program} [{option} PATH]"))
 }

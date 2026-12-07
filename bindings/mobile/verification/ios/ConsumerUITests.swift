@@ -3,6 +3,63 @@ import XCTest
 
 final class ConsumerUITests: XCTestCase {
     @MainActor
+    func testEmbeddedSystemBarsUseTheOwningController() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--system-bars"]
+        app.launch()
+        let dark = app.staticTexts["Native status bar: visible, dark icons"]
+        let light = app.staticTexts["Native status bar: visible, light icons"]
+        XCTAssertTrue(dark.waitForExistence(timeout: 30))
+        app.buttons["Use dark theme"].tap()
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        app.buttons["Enter immersive mode"].tap()
+        XCTAssertTrue(app.staticTexts["Native status bar: hidden"].waitForExistence(timeout: 5))
+        app.buttons["Show system bars"].tap()
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        app.buttons["Use light theme"].tap()
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testEmbeddedSystemBarsFollowTheOwningController() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--system-bars"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Native status bar: visible, dark icons"].waitForExistence(timeout: 30))
+        app.buttons["Use dark theme"].tap()
+        XCTAssertTrue(app.staticTexts["Native status bar: visible, light icons"].waitForExistence(timeout: 5))
+        app.buttons["Enter immersive mode"].tap()
+        XCTAssertTrue(app.staticTexts["Native status bar: hidden"].waitForExistence(timeout: 5))
+        app.buttons["Show system bars"].tap()
+        XCTAssertTrue(app.staticTexts["Native status bar: visible, light icons"].waitForExistence(timeout: 5))
+        app.buttons["Use light theme"].tap()
+        XCTAssertTrue(app.staticTexts["Native status bar: visible, dark icons"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDocumentSDKImportsBatchAndRejectsOverflow() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--document-import"]
+        app.launch()
+        let openBatch = app.buttons["Import SDK batch"]
+        XCTAssertTrue(openBatch.waitForExistence(timeout: 30))
+        openBatch.tap()
+        XCTAssertTrue(app.staticTexts["Hello once | 收到第二份文档"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Deliveries: 1"].exists)
+        app.buttons["Import over limit"].tap()
+        let error = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Could not open documents:"
+        )).firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.label.contains("byte limit"))
+        XCTAssertTrue(app.staticTexts["Deliveries: 1"].exists)
+        XCTAssertTrue(app.staticTexts["Hello once | 收到第二份文档"].exists)
+    }
+
+    @MainActor
     func testEmbeddedNetworkMonitorStopsOnRequest() {
         continueAfterFailure = false
         let app = XCUIApplication()

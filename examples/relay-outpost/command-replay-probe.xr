@@ -1,0 +1,93 @@
+import { GameCommand, GameCommandBatch, GameCommandCodec, GameCommandFrame, GameCommandReplay, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+
+export component CommandReplayProbe inherits Window {
+    in-out property <int> rate: 60;
+    in-out property <int> command-cap: 8;
+    in-out property <int> tick-cap: 20;
+    in-out property <string> scene: "probe-v1";
+    out property <int> tick <- tape.cursor;
+    out property <int> total <- tape.total-ticks;
+    out property <int> commands <- tape.command-count;
+    out property <bool> full <- tape.full;
+    out property <bool> interrupted <- tape.interrupted;
+    out property <bool> playable <- tape.can-play;
+    out property <bool> available: false;
+    out property <bool> simulates: false;
+    out property <int> frame-tick: -1;
+    out property <string> dispatched: "";
+    out property <int> saved-groups <- Model.count(root.saved.batches);
+    out property <string> mode <- match tape.mode {
+        Idle => "idle", Recording => "recording", Playing => "playing", Paused => "paused", Finished => "finished",
+    };
+
+    out property <string> joined <- Strings.join(root.fields, "·");
+    private property <[string]> fields: ["", "猫", ""];
+
+    private property <GameCommandTape> saved;
+    private property <GameCommandBatch> missing;
+    private property <[GameCommand]> scratch;
+
+    tape := GameCommandReplay {
+        context <- root.scene;
+        steps-per-second <- root.rate;
+        command-capacity <- root.command-cap;
+        tick-capacity <- root.tick-cap;
+    }
+
+    codec := GameCommandCodec {
+        command-capacity <- root.command-cap;
+        tick-capacity <- root.tick-cap;
+    }
+
+    callback append-field() => { Model.append(root.fields, "last"); }
+    callback split-join(text: string, separator: string) -> string => {
+        Strings.join(Strings.split(text, separator), "·")
+    }
+
+    callback submit-typed() => {
+        tape.submit(GameCommand { name: "ready", value: GameCommandValue::None });
+        tape.submit(GameCommand { name: "line\n%0A", value: GameCommandValue::Text("猫🙂 \r\n %25 \u0000 ") });
+        tape.submit(GameCommand { name: "pixel", value: GameCommandValue::At2D(Point2D.new(12.125px, -0.375px)) });
+        tape.submit(GameCommand { name: "world", value: GameCommandValue::At3D(Point3D.new(1.125, -2.0625, 0.03125)) });
+    }
+
+    callback encode() -> string => { codec.encode(tape.snapshot()) }
+    callback decode(text: string) -> bool => {
+        let document = codec.decode(text);
+        document.valid && tape.load(document.tape)
+    }
+    callback record() => { tape.record(); }
+    callback submit(name: string, value: int) -> bool => {
+        tape.submit(GameCommand { name: name, value: GameCommandValue::Index(value) })
+    }
+    callback tick-once() -> bool => { tape.record-tick() }
+    callback save() => { root.saved = tape.snapshot(); }
+    callback restore() -> bool => { tape.load(root.saved) }
+    callback corrupt() => {
+        let first = Model.at(root.saved.batches, 0, root.missing);
+        root.scratch = first.commands;
+        Model.clear(root.scratch);
+        root.scratch = [];
+    }
+    callback play() -> bool => { tape.play() }
+    callback pause() => { tape.pause(); }
+    callback branch() -> bool => { tape.branch() }
+    callback take(one: bool) => {
+        let frame = one ? tape.step() : tape.next();
+        root.available = frame.available;
+        root.simulates = frame.simulate;
+        root.frame-tick = frame.tick;
+        for command in frame.commands {
+            let argument = match command.value {
+                Index(value) => Strings.format("{}", value),
+                None => "", Text(value) => value,
+                At2D(point) => Strings.format("{} {}", point.x / 1px, point.y / 1px),
+                At3D(point) => Strings.format("{} {} {}", point.x, point.y, point.z),
+            };
+            root.dispatched += command.name + ":" + argument + ";";
+        }
+        root.scratch = frame.commands;
+        Model.clear(root.scratch);
+        root.scratch = [];
+    }
+}

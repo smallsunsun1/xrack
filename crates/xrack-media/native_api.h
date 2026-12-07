@@ -3,6 +3,7 @@
 
 #include "audio_device.h"
 #include "ffmpeg.h"
+#include "mobile_tls.h"
 
 int xr_hls_window(AVFormatContext *format, int stream, int refresh,
                   int64_t *start, int64_t *end, int64_t *edge);

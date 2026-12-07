@@ -6972,6 +6972,16 @@ impl<'a> Generator<'a> {
                     expression
                 }
             }
+            "xr.string_split" => {
+                let input = self.text_fragment(self.operand(op, 0)?, context)?;
+                let separator = self.text_fragment(self.operand(op, 1)?, context)?;
+                quote!(::xrack_runtime::split_string((#input).as_ref(), (#separator).as_ref()))
+            }
+            "xr.string_join" => {
+                let fields = arg(0)?;
+                let separator = self.text_fragment(self.operand(op, 1)?, context)?;
+                quote!((#fields).join((#separator).as_ref()))
+            }
             "xr.string_function" => {
                 let text = |index| self.text_fragment(self.operand(op, index)?, context);
                 let a = text(0)?;
@@ -7013,6 +7023,9 @@ impl<'a> Generator<'a> {
                     }
                     StringFunction::CharacterCount => {
                         quote!(::xrack_runtime::character_count((#a).as_ref()))
+                    }
+                    StringFunction::Split | StringFunction::Join => {
+                        return Err("invalid scalar string function".into());
                     }
                 }
             }

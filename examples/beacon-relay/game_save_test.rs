@@ -4,8 +4,6 @@ use archive_run_ui::ArchiveRun;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::Value;
 
-mod checkpoint_storage;
-
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn live() -> TestResult<Instance> {

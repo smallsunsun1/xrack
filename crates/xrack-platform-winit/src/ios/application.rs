@@ -17,12 +17,21 @@ use objc2_ui_kit::{
     UIApplication, UIApplicationOpenSettingsURLString, UIOpenURLContext, UIScene,
     UISceneConnectionOptions, UISceneDelegate, UISceneSession,
 };
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 thread_local! {
-    static EVENTS: RefCell<Option<EventLoopProxy<DesktopEvent>>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Option<Routing>> = const { RefCell::new(None) };
+}
+
+struct Routing {
+    proxy: EventLoopProxy<DesktopEvent>,
+    documents: bool,
+    session: Option<Rc<crate::session_state::SessionState>>,
 }
 
 pub(crate) struct Registration {
@@ -39,10 +48,20 @@ pub fn preferred_locales() -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn install(proxy: EventLoopProxy<DesktopEvent>) -> Registration {
+pub(crate) fn install(
+    proxy: EventLoopProxy<DesktopEvent>,
+    documents: bool,
+    session: Option<Rc<crate::session_state::SessionState>>,
+) -> Registration {
     // UIKit resolves the name in SceneInfo.plist when creating the first scene.
     let _ = ApplicationSceneDelegate::class();
-    EVENTS.with(|events| events.replace(Some(proxy.clone())));
+    EVENTS.with(|events| {
+        events.replace(Some(Routing {
+            proxy: proxy.clone(),
+            documents,
+            session,
+        }))
+    });
     Registration {
         _notifications: super::notifications::install(proxy),
     }
@@ -56,8 +75,8 @@ impl Drop for Registration {
 
 fn notify(event: DesktopEvent) {
     EVENTS.with(|events| {
-        if let Some(proxy) = events.borrow().as_ref() {
-            let _ = proxy.send_event(event);
+        if let Some(routing) = events.borrow().as_ref() {
+            let _ = routing.proxy.send_event(event);
         }
     });
 }
@@ -110,11 +129,38 @@ fn open_url(url: &NSURL) {
 }
 
 fn open_contexts(contexts: &NSSet<UIOpenURLContext>) {
+    let documents = EVENTS.with(|events| {
+        events
+            .borrow()
+            .as_ref()
+            .is_some_and(|routing| routing.documents)
+    });
+    let mut files = Vec::new();
     // SAFETY: UIKit keeps the set and contexts valid during the main-thread callback.
     unsafe {
         for context in contexts.allObjects().iter() {
-            open_url(&context.URL());
+            let url = context.URL();
+            if documents && url.isFileURL() {
+                files.push(url);
+            } else {
+                open_url(&url);
+            }
         }
+    }
+    if !files.is_empty() {
+        notify(DesktopEvent::OpenDocuments(files));
+    }
+}
+
+fn session() -> Option<Rc<crate::session_state::SessionState>> {
+    EVENTS.with(|events| events.borrow().as_ref()?.session.clone())
+}
+
+fn restore_activity(activity: &NSUserActivity) {
+    if session().is_some()
+        && let Some(bytes) = super::session_state::payload(activity)
+    {
+        notify(DesktopEvent::RestoreSessionState(bytes));
     }
 }
 
@@ -146,15 +192,33 @@ declare_class!(
 
     unsafe impl NSObjectProtocol for ApplicationSceneDelegate {}
 
+    unsafe impl ApplicationSceneDelegate {
+        // UIKit can pass nil on a fresh scene. Register the selector with
+        // a nullable argument so Objective-C never constructs a null Rust reference.
+        #[method(scene:restoreInteractionStateWithUserActivity:)]
+        fn restore_interaction_state(&self, _: &UIScene, activity: Option<&NSUserActivity>) {
+            if let Some(activity) = activity {
+                restore_activity(activity);
+            }
+        }
+    }
+
+
     #[allow(non_snake_case)]
     unsafe impl UISceneDelegate for ApplicationSceneDelegate {
         #[method(scene:willConnectToSession:options:)]
         fn scene_willConnectToSession_options(
             &self,
             _: &UIScene,
-            _: &UISceneSession,
+            scene_session: &UISceneSession,
             options: &UISceneConnectionOptions,
         ) {
+            if session().is_some() {
+                // SAFETY: UIKit holds the session on its main thread.
+                if let Some(activity) = unsafe { scene_session.stateRestorationActivity() } {
+                    restore_activity(&activity);
+                }
+            }
             notify(DesktopEvent::ApplicationState(ApplicationState::Inactive));
             // UIKit can return nil for an empty set on iOS 27. The generated
             // bindings declare these getters non-null.
@@ -181,8 +245,18 @@ declare_class!(
         }
 
         #[method(sceneWillResignActive:)]
-        fn sceneWillResignActive(&self, _: &UIScene) {
+        fn sceneWillResignActive(&self, scene: &UIScene) {
+            if let Some(session) = session() {
+                let activity = super::session_state::activity(&session);
+                // SAFETY: This gives UIKit the latest private snapshot before backgrounding.
+                unsafe { scene.setUserActivity(activity.as_deref()) };
+            }
             notify(DesktopEvent::ApplicationState(ApplicationState::Inactive));
+        }
+
+        #[method_id(stateRestorationActivityForScene:)]
+        fn stateRestorationActivityForScene(&self, _: &UIScene) -> Option<Retained<NSUserActivity>> {
+            session().as_deref().and_then(super::session_state::activity)
         }
 
         #[method(sceneWillEnterForeground:)]

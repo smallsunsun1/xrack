@@ -1,0 +1,35 @@
+import { GridBuilding, GridRoute, GridTraveler, TileBuildGrid } from "../../crates/xrack/ui/build_grid.xr";
+
+export component BuildGridProbe inherits Window {
+    in-out property <bool> reserve: false;
+    in-out property <int> columns: 5;
+    out property <int> revision <- grid.revision;
+    out property <int> count <- Model.count(grid.buildings);
+    out property <int> length <- Model.count(root.route) - 1;
+    out property <int> cell <- root.traveler.cell;
+    out property <int> next <- root.traveler.next;
+    out property <float> fraction <- root.traveler.fraction;
+
+    private property <[int]> route <- grid.path(10, 14);
+    private property <[GridRoute]> no-routes;
+    private property <GridTraveler> traveler: GridTraveler { cell: 10, next: -1, fraction: 0 };
+
+    grid := TileBuildGrid {
+        columns <- root.columns;
+        routes: [GridRoute { start: 10, goal: 14 }];
+        tiles: [1,1,1,1,1, 0,0,0,1,0, 0,0,0,0,0, 0,0,0,1,0, 1,1,1,1,1];
+    }
+
+    callback reset() -> bool => { grid.reset() }
+    callback walk(distance: float) => { root.traveler = grid.walk(root.traveler, 14, distance); }
+    callback open(cell: int) -> bool => { grid.walkable(cell) }
+    callback remove(id: string) -> bool => { grid.remove(id) }
+
+    callback place(id: string, cell: int, width: int, height: int) -> string => {
+        let routes = root.reserve ? [GridRoute { start: 11, goal: 14 }] : root.no-routes;
+        match grid.place(GridBuilding { id: id, cell: cell, width: width, height: height }, routes) {
+            Placed => "placed", Invalid => "invalid", Duplicate => "duplicate",
+            Occupied => "occupied", Unreachable => "unreachable",
+        }
+    }
+}

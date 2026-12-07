@@ -9,9 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::native::voice_open;
 use crate::{
     MediaError, ff,
-    native::{load, media_function, voice_open},
+    native::{load, media_function},
 };
 
 pub(crate) fn check(code: i32, stage: &str) -> Result<(), MediaError> {
@@ -49,6 +51,14 @@ pub(crate) struct LiveWindow {
 impl LiveWindow {
     pub(crate) fn clamp(self, position: f64) -> f64 {
         position.clamp(self.start, (self.end - 0.15).max(self.start))
+    }
+
+    pub(crate) fn is_near_edge(self, position: f64) -> bool {
+        // The HLS demuxer places the live start three segments behind the tail.
+        // Allow one playlist step plus a small clock margin while it rolls.
+        let segment_duration = (self.end - self.edge) / 3.0;
+        let tolerance = (segment_duration + 0.15).max(0.5);
+        position + tolerance >= self.edge
     }
 
     pub(crate) fn intersect(self, other: Self) -> Option<Self> {
@@ -118,6 +128,7 @@ enum PreparedInput<'a> {
         source: &'a CStr,
         network: bool,
     },
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Voice {
         format: &'a CStr,
         source: Option<&'a CStr>,
@@ -221,6 +232,7 @@ impl VideoDecoder {
         )
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn open_wav(
         path: &Path,
         cancelled: Arc<AtomicBool>,
@@ -283,6 +295,7 @@ impl VideoDecoder {
             options.set(c"reconnect_streamed", c"1")?;
             options.set(c"reconnect_max_retries", c"2")?;
             options.set(c"reconnect_delay_total_max", c"4")?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(path) = [
                 std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from),
                 Some("/etc/ssl/certs/ca-certificates.crt".into()),
@@ -314,6 +327,7 @@ impl VideoDecoder {
         )
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn open_voice(
         format: &CStr,
         source: Option<&CStr>,
@@ -344,7 +358,11 @@ impl VideoDecoder {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Option<Self>, MediaError> {
         let network = matches!(input, PreparedInput::Media { network: true, .. });
-        let capture = matches!(input, PreparedInput::Voice { .. });
+        let capture = match input {
+            PreparedInput::Media { .. } => false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            PreparedInput::Voice { .. } => true,
+        };
         let mut decoder = Self {
             format: ptr::null_mut(),
             codec: ptr::null_mut(),
@@ -403,6 +421,7 @@ impl VideoDecoder {
                         "read stream metadata",
                     )?;
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 PreparedInput::Voice {
                     format,
                     source,

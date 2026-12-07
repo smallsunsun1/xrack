@@ -257,16 +257,23 @@ pub(crate) fn with_file_url_access<T>(
     url: &NSURL,
     read: impl FnOnce(&NSURL) -> Option<T>,
 ) -> Option<T> {
-    // SAFETY: The file provider keeps the immutable URL valid for this call.
-    if !unsafe { url.isFileURL() } {
-        return None;
-    }
-    // A provider may already supply a readable URL in the app's own sandbox.
-    let _scope = SecurityScope::start(url);
-    coordinated_access(url, Coordination::Read, |url| {
+    with_coordinated_file_url(url, |url| {
         read(url).ok_or_else(|| io::Error::other("Could not read the dropped file"))
     })
     .ok()
+}
+
+pub(crate) fn with_coordinated_file_url<T>(
+    url: &NSURL,
+    read: impl FnOnce(&NSURL) -> io::Result<T>,
+) -> io::Result<T> {
+    // SAFETY: The file provider keeps the immutable URL valid for this call.
+    if !unsafe { url.isFileURL() } {
+        return Err(io::Error::other("Expected a file URL."));
+    }
+    // A provider may already supply a readable URL in the app's own sandbox.
+    let _scope = SecurityScope::start(url);
+    coordinated_access(url, Coordination::Read, read)
 }
 
 enum Coordination {

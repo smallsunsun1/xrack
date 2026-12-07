@@ -58,11 +58,14 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private var removeBackCallback: (() -> Unit)? = null
     private var applicationToken = 0L
     private var addedScreenAwakeFlag = false
-    private val pendingUrls = ArrayDeque<String>()
+    private var systemBars: XRackSystemBars? = null
+    private val pendingApplicationIntents = ArrayDeque<Intent>()
+    private var acceptsDocuments = false
     private val webViews = LongSparseArray<XRackWebView>()
 
     external fun webViewEvent(token: Long, kind: Int, message: String)
     private external fun openUrl(token: Long, url: String): Boolean
+    private external fun openDocuments(token: Long, intent: Intent): Boolean
     private external fun publishXrackNetwork(token: Long, availability: Int, metered: Int)
     external fun editText(
         token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
@@ -95,7 +98,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        receiveViewIntent(intent)
+        receiveApplicationIntent(intent)
         super.onCreate(savedInstanceState)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     }
@@ -110,11 +113,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         location.setForeground(true)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         publishAppearance()
+        systemBars?.applyTo(window)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         publishAppearance()
+        systemBars?.applyTo(window)
     }
 
     override fun onPause() {
@@ -144,16 +149,31 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receiveViewIntent(intent)
+        receiveApplicationIntent(intent)
     }
 
-    private fun receiveViewIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val url = intent.dataString ?: return
-        if (applicationToken != 0L && openUrl(applicationToken, url)) return
-        if (pendingUrls.size == 32) pendingUrls.removeFirst()
-        pendingUrls.addLast(url)
+    private fun receiveApplicationIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != Intent.ACTION_VIEW && !XRackOpenedDocuments.accepts(intent)) return
+        if (applicationToken != 0L && deliverApplicationIntent(intent)) return
+        if (pendingApplicationIntents.size == 32) pendingApplicationIntents.removeFirst()
+        pendingApplicationIntents.addLast(intent)
     }
+
+    private fun deliverApplicationIntent(intent: Intent): Boolean {
+        if (acceptsDocuments && XRackOpenedDocuments.accepts(intent)) {
+            return openDocuments(applicationToken, intent)
+        }
+        if (intent.action == Intent.ACTION_VIEW) {
+            val url = intent.dataString ?: return true
+            return openUrl(applicationToken, url)
+        }
+        return true
+    }
+
+    private fun copyXrackOpenedDocuments(intent: Intent, directory: String, maxTotalBytes: Long): Array<String> =
+        XRackOpenedDocuments.copyInto(this, intent, java.io.File(directory), maxTotalBytes)
+            .map { it.absolutePath }.toTypedArray()
 
     private fun xrackPreferredLocaleTags(): String = preferredLocaleTags(this)
 
@@ -167,18 +187,34 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             publishXrackNetwork(token, status.availability.code, metered)
         }
 
-    private fun mountApplicationEvents(token: Long) {
+    private fun mountApplicationEvents(token: Long, documents: Boolean) {
         runOnUiThread {
             if (isDestroyed) return@runOnUiThread
             applicationToken = token
-            while (pendingUrls.isNotEmpty() && openUrl(token, pendingUrls.first)) {
-                pendingUrls.removeFirst()
+            acceptsDocuments = documents
+            while (pendingApplicationIntents.isNotEmpty() && deliverApplicationIntent(pendingApplicationIntents.first)) {
+                pendingApplicationIntents.removeFirst()
             }
         }
     }
 
     private fun unmountApplicationEvents(token: Long) {
-        runOnUiThread { if (applicationToken == token) applicationToken = 0 }
+        runOnUiThread {
+            if (applicationToken == token) {
+                applicationToken = 0
+                acceptsDocuments = false
+            }
+        }
+    }
+
+    private fun setXrackSystemBars(statusVisible: Boolean, navigationVisible: Boolean, style: Int) {
+        val content = XRackSystemBarContent.entries.getOrNull(style) ?: return
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            val options = XRackSystemBars(statusVisible, navigationVisible, content)
+            systemBars = options
+            options.applyTo(window)
+        }
     }
 
     private fun setXrackScreenAwake(awake: Boolean) {
@@ -516,7 +552,10 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) publishAppearance()
+        if (hasFocus) {
+            publishAppearance()
+            systemBars?.applyTo(window)
+        }
         if (shareCallback != null && shareFocusChanged(pending, hasFocus)) complete(pending, 0, "")
     }
 

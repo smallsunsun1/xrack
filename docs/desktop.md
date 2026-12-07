@@ -102,6 +102,16 @@ Android 把拍摄交给系统相机应用，并按本次拍摄授予临时输出
 
 Android 和 iOS 的 Rust 宿主可以用 `Desktop::application_state()` 查询应用状态，并在启动闭包中用 `on_application_state_changed` 接收后续变化。`Active` 表示应用正在前台接收输入，`Inactive` 包括仍可见但暂时失去输入的状态，`Background` 表示已离开前台。应用可以按这些状态暂停动画轮询、恢复刷新或保存草稿。回调在 UI 线程执行，进入后台后可运行的时间由操作系统决定。
 
+### 移动端系统栏
+
+独立 Android 和 iOS 应用可通过 `window.set_system_bars(MobileSystemBars { ... })` 设置系统栏的可见性和图标文字的明暗。设置绑定到当前 XRack 窗口，表面重建时会重新应用。内容继续使用系统提供的安全区。Android 隐藏状态栏或导航栏后，可以通过边缘手势临时显示。iOS 的导航栏选项对应 UIKit 的 Home 指示条自动隐藏偏好，状态栏独立控制。[系统栏示例](../examples/mobile-system-bars/README.md) · [Android 沉浸模式](https://developer.android.com/develop/ui/views/layout/immersive) · [UIKit 控制器系统栏](https://developer.apple.com/documentation/uikit/uiviewcontroller#Managing-the-status-bar)
+
+### 移动端会话恢复
+
+独立 Rust 应用可在启动闭包调用 `desktop.on_session_state(save, restore)?`，把草稿、选择或页面路径交给系统保存。两个回调都在 UI 线程执行。保存回调返回 `Ok(Some(bytes))`，大小上限为 64 KiB。返回 `Ok(None)` 时跳过快照。恢复回调接收应用自己的编码格式，可先校验版本与字段，再一次写入界面状态。
+
+Android 使用系统的 Activity 保存状态，iOS 用 UIKit 场景的 `NSUserActivity`。 iOS 应用在 `Info.plist` 的 `NSUserActivityTypes` 中声明 `dev.xrack.session-state`。回到原进程时沿用已有组件。系统交付的恢复快照只在启动阶段应用一次。会话快照适合临时界面状态，需要长期保留的业务数据可存到应用目录。[可运行示例](../examples/mobile-session/README.md) · [Android 保存 UI 状态](https://developer.android.com/topic/libraries/architecture/saving-states) · [iOS 场景恢复](https://developer.apple.com/documentation/uikit/uiscenesession/staterestorationactivity)
+
 ### 移动端网络状态
 
 `desktop.watch_network()?` 订阅当前应用的默认网络路径。用 `current()` 读取最新状态，或在 `spawn_local` 任务中循环等待 `next().await`。初始状态可能为 `Unknown`，后续由系统报告 `Available` 或 `Unavailable`。短时间内多个更新会合并为最新状态。释放 `NetworkWatch` 会停止原生观察。
@@ -133,6 +143,12 @@ Android 和 iOS 应用可以从当前窗口用 `permission_status(MobilePermissi
 在同一个启动闭包中用 `Desktop::on_open_url` 注册链接入口。系统创建应用时送来的链接和运行中打开的链接都会交给同一个回调。XRack 将 URL 传给业务代码，页面选择由业务代码根据允许的协议和路径决定。Pocket Tasks 用 `xrack-pocket://notes` 打开备注，用 `xrack-pocket://tasks` 回到任务页。
 
 Android 使用 `XRackActivity`，在 Manifest 的 Activity 上为链接声明 `VIEW`、`DEFAULT` 和 `BROWSABLE`。单窗口应用可采用 `singleTop`，把新入口传给栈顶的现有 Activity。iOS 将 XRack 的 `SceneInfo.plist` 合并到 App 的 Info.plist，并通过 `CFBundleURLTypes` 声明自定义协议。HTTPS 链接使用系统配置的 Android App Links 或 iOS Universal Links。 [Android 深层链接](https://developer.android.com/guide/navigation/design/deep-link) · [iOS Universal Links](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
+
+### 移动端接收文档
+
+在启动闭包里通过 `desktop.on_open_documents(max_total_bytes, handler)?` 接收由系统打开的文档。XRack 在后台使用系统授权复制，每批最多 32 份文档且共用一个字节上限。UI 线程回调收到 `OpenedDocuments` 或导入错误。用 `paths()` 读取本地缓存路径，并保持对象存活直到业务读取或归档完毕。释放对象会清理临时副本。相同文件名保存在不同目录中。
+
+Android 应用在 Manifest 里注册支持的 `VIEW`、`SEND`、`SEND_MULTIPLE` 和 MIME 类型，发送端提供 `content://` 读取授权。iOS 应用在 Info.plist 声明 `CFBundleDocumentTypes`，并按需要配置自定义文档类型。XRack 的场景代理会接收启动和运行中的文件 URL。[接收文档示例](../examples/mobile-documents/README.md) · [Android Intent](https://developer.android.com/reference/android/content/Intent/) · [iOS 文档打开](https://developer.apple.com/documentation/UIKit/synchronizing-documents-in-the-icloud-environment)
 
 ### 打开外部链接和应用设置
 

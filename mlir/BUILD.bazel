@@ -9,6 +9,7 @@ load("//bazel:xrack.bzl", "rust_generated_source")
 rust_bindgen_toolchain(
     name = "bindgen_impl",
     bindgen = "@rules_rust_bindgen//3rdparty:bindgen",
+    builtin_headers = "@llvm-project//clang:builtin_headers_gen",
     clang = "@llvm-project//clang:clang",
     libclang = "@llvm-project//clang:libclang",
 )

@@ -1,0 +1,49 @@
+diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
+--- a/libavformat/tls_openssl.c
++++ b/libavformat/tls_openssl.c
+@@ -40,6 +40,29 @@
+ #include <string.h>
+ 
+ #define DTLS_HANDSHAKE_TIMEOUT_US 30000000
++
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__ANDROID__) || (defined(TARGET_OS_IOS) && TARGET_OS_IOS)
++#include <stdatomic.h>
++#define XRACK_MOBILE_TLS 1
++
++typedef int (*XRackPlatformVerifier)(X509_STORE_CTX *, const char *);
++static _Atomic(XRackPlatformVerifier) xrack_platform_verifier;
++
++void xrack_ffmpeg_set_platform_tls_verifier(XRackPlatformVerifier verifier)
++{
++    atomic_store(&xrack_platform_verifier, verifier);
++}
++
++static int xrack_tls_verify(X509_STORE_CTX *store, void *opaque)
++{
++    const char *host = opaque;
++    XRackPlatformVerifier verifier = atomic_load(&xrack_platform_verifier);
++    return verifier ? verifier(store, host) : X509_verify_cert(store);
++}
++#endif
+ /**
+  * Convert an EVP_PKEY to a PEM string.
+  */
+@@ -817,6 +840,15 @@
+     if (s->verify)
+         SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+ 
++#ifdef XRACK_MOBILE_TLS
++    /* Apply the host trust policy to each verified TLS client connection,
++     * including HLS playlists, segments, keys and redirects. Preserve an
++     * explicitly supplied CA file and the original server/DTLS behavior. */
++    if (s->verify && !s->listen && !s->is_dtls && !s->ca_file &&
++        atomic_load(&xrack_platform_verifier))
++        SSL_CTX_set_cert_verify_callback(c->ctx, xrack_tls_verify, s->host);
++#endif
++
+     if (s->is_dtls && s->use_srtp) {
+         /**
+          * The profile for OpenSSL's SRTP is SRTP_AES128_CM_SHA1_80, see ssl/d1_srtp.c.

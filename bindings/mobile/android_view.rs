@@ -90,6 +90,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
     preferred_locales: JString<'local>,
 ) -> i64 {
     env.with_env(|env| {
+        xrack_platform_winit::register_android_media_tls(env.get_java_vm()?);
         let path = path.try_to_string(env)?;
         let component = component.try_to_string(env)?;
         let saved = (!saved.is_null())

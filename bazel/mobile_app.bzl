@@ -78,7 +78,8 @@ def xr_mobile_application(
         ios_keychain = False,
         target_compatible_with = [],
         visibility = None,
-        android_locale_config = None):
+        android_locale_config = None,
+        android_permissions = []):
     """Declare android_<name>, android_<name>_bundle and ios_<name>.
 
     The Rust crate root calls xrack_platform_winit::mobile_main!. A custom Android
@@ -89,6 +90,7 @@ def xr_mobile_application(
     access group. App-provided signing inputs take precedence.
     For a generated Android manifest, android_locale_config names the locale
     configuration resource included in android_resources (for example "@xml/locales").
+    Add permissions by name with android_permissions when using the generated manifest.
     """
     android_target = "android_" + name
     android_native = android_target + "_native"
@@ -108,11 +110,16 @@ def xr_mobile_application(
         locale_attribute = ""
         if android_locale_config:
             locale_attribute = " android:localeConfig=\"%s\"" % _xml(android_locale_config)
+        permissions = "".join([
+            "\n    <uses-permission android:name=\"%s\" />" % _xml(permission)
+            for permission in android_permissions
+        ])
         manifest_metadata = dict(metadata)
         manifest_metadata.update({
             "@XRACK_LOCALE_CONFIG@": locale_attribute,
             "@XRACK_PACKAGE@": _xml(android_application_id),
             "@XRACK_NATIVE_LIBRARY@": _xml(android_library),
+            "@XRACK_PERMISSIONS@": permissions,
         })
         _expand_metadata(
             name = android_target + "_manifest",
@@ -122,6 +129,8 @@ def xr_mobile_application(
         )
     elif android_locale_config:
         fail("Set android:localeConfig in the supplied android_manifest")
+    elif android_permissions:
+        fail("Declare <uses-permission> in the supplied android_manifest")
     if not ios_infoplists:
         info_plist = ios_target + "_Info.plist"
         _expand_metadata(

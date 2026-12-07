@@ -9631,8 +9631,17 @@ fn geometry_function(
                 (MeshAnimationDuration3D, [Value::String(clip)]) => asset
                     .map_or(0.0, |asset| asset.animation_duration(clip))
                     .into(),
-                (MeshAnimationNode3D, [Value::String(clip), Value::Float(time), Value::String(selector)]) => asset
-                    .map_or_else(xrack_runtime::MeshNode3D::default, |asset| asset.animation_node(clip, *time, selector))
+                (
+                    MeshAnimationNode3D,
+                    [
+                        Value::String(clip),
+                        Value::Float(time),
+                        Value::String(selector),
+                    ],
+                ) => asset
+                    .map_or_else(xrack_runtime::MeshNode3D::default, |asset| {
+                        asset.animation_node(clip, *time, selector)
+                    })
                     .into(),
                 _ => return Err(evaluation("invalid mesh asset query arguments")),
             }
@@ -11145,6 +11154,15 @@ fn string_function(
         )),
         (CharacterCount, [Value::String(text)]) => {
             Ok(Value::Int(xrack_runtime::character_count(text)))
+        }
+        (Split, [Value::String(text), Value::String(separator)]) => Ok(Value::StringModel(
+            xrack_runtime::split_string(text, separator),
+        )),
+        (Join, [Value::StringModel(fields), Value::String(separator)]) => {
+            Ok(Value::String(fields.join(separator)))
+        }
+        (Join, [Value::StringList(fields), Value::String(separator)]) => {
+            Ok(Value::String(fields.join(separator)))
         }
         _ => Err(evaluation("invalid string function operands")),
     }

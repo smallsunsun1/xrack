@@ -1,0 +1,52 @@
+import { DamageMode } from "../../crates/xrack/ui/health.xr";
+import { GameTurrets, TurretPriority, TurretSpec, TurretState, TurretTarget } from "../../crates/xrack/ui/turret.xr";
+
+export component TurretProbe inherits Window {
+    in-out property <bool> consume: false;
+    in-out property <bool> replace-on-first: false;
+    out property <string> shots: "";
+    out property <int> events: 0;
+    out property <bool> committed: true;
+    out property <int> count <- Model.count(battery.turrets);
+
+    private property <string> last-hit: "";
+    private property <[TurretTarget]> targets: [
+        TurretTarget { id: "out", position: Point3D.new(4, 0, 0), progress: 1 },
+        TurretTarget { id: "near", position: Point3D.new(1, 0, 0), progress: 0.2 },
+        TurretTarget { id: "tie", position: Point3D.new(-1, 0, 0), progress: 0.2 },
+        TurretTarget { id: "lead", position: Point3D.new(2.5, 0, 0), progress: 0.9 },
+        TurretTarget { id: "lead-tie", position: Point3D.new(2.8, 0, 0), progress: 0.9 },
+    ];
+
+    battery := GameTurrets {
+        can-engage(turret, candidate) => { !root.consume || candidate.id != root.last-hit }
+        fired(shot) => {
+            root.shots += shot.turret + ":" + shot.target + ";";
+            root.events += 1;
+            let row = Model.index-of(battery.turrets, "id", shot.turret);
+            let turret = Model.at(battery.turrets, row, root.missing);
+            root.committed = root.committed && turret.remaining > 0;
+            if root.consume { root.last-hit = shot.target; }
+            if root.replace-on-first && root.events == 1 {
+                battery.remove("second");
+                battery.deploy(root.spec("second", 3, 1, false));
+            }
+        }
+    }
+    private property <TurretState> missing;
+
+    pure function spec(id: string, range: float, interval: float, front: bool) -> TurretSpec {
+        TurretSpec {
+            id: id, range: range, interval: interval, damage: 1, mode: DamageMode::ShieldFirst,
+            position: Point3D.new(0, 0, 0), priority: front ? TurretPriority::Frontmost : TurretPriority::Nearest,
+        }
+    }
+
+    callback deploy(id: string, range: float, interval: float, front: bool) -> bool => {
+        battery.deploy(root.spec(id, range, interval, front))
+    }
+    callback configure(id: string, range: float, interval: float, front: bool) -> bool => {
+        battery.configure(root.spec(id, range, interval, front))
+    }
+    callback advance(seconds: float) => { battery.advance(seconds, root.targets); }
+}

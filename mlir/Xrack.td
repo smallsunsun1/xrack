@@ -774,6 +774,10 @@ def XR_Vector2DFieldOp : XR_ExpressionOp<"vector2d_field", (ins XR_Vector2D:$inp
 }
 def XR_StringFunctionOp : XR_ExpressionOp<"string_function", (ins Variadic<AnyTypeOf<[XR_String, XR_Int, XR_Float]>>:$inputs),
     AnyTypeOf<[XR_String, XR_Bool, XR_Int, XR_Float]>, [Pure]> { let hasVerifier = 1; }
+def XR_StringSplitOp : XR_ExpressionOp<"string_split",
+    (ins XR_String:$input, XR_String:$separator), XR_StringList, [Pure]>;
+def XR_StringJoinOp : XR_ExpressionOp<"string_join",
+    (ins XR_StringList:$fields, XR_String:$separator), XR_String, [MemoryEffects<[MemRead]>]>;
 def XR_ColorFunctionOp : XR_ExpressionOp<"color_function",
     (ins Variadic<AnyTypeOf<[XR_Int, XR_Float, XR_Color]>>:$inputs), XR_Color, [Pure]> {
   let hasVerifier = 1;

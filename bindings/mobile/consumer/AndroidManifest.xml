@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.xrack.sdk.consumer">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="XRack SDK Consumer" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
         <activity android:name=".EmbeddedActivity" android:exported="true" android:enableOnBackInvokedCallback="true"
             android:configChanges="uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"/>

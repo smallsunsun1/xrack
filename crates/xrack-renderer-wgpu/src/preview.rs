@@ -2932,6 +2932,11 @@ impl PreviewScene {
         renderer.canvas_callback_scope(self.component.render_shared())
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) fn suspend_embedded_playback(&mut self) {
+        self.media.suspend_playback(Instant::now());
+    }
+
     pub fn advance_at(&mut self, renderer: &mut Renderer, now: Instant) {
         let _canvas = self.canvas_callback_scope(renderer);
         self.sampled_at = now.duration_since(self.clock);

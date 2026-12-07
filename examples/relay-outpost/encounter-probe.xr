@@ -1,0 +1,63 @@
+import { EncounterActor, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterWave, GameEncounter } from "../../crates/xrack/ui/encounter.xr";
+
+export component EncounterProbe inherits Window {
+    in-out property <int> limit: 1;
+    in-out property <float> delay: 0.25;
+    in-out property <float> next-time: 1;
+    in-out property <string> later-id: "exit";
+    out property <int> ticket <- director.ticket;
+    out property <string> phase <- match director.phase {
+        Idle => "idle", Intermission => "intermission", Spawning => "spawning",
+        Clearing => "clearing", Completed => "complete",
+    };
+    out property <string> id <- root.first.id;
+    out property <int> alive <- director.alive-count;
+    out property <int> pending <- director.pending-count;
+    out property <string> events: "";
+    out property <int> cancelled: 0;
+    out property <bool> committed: true;
+
+    private property <EncounterActor> missing;
+    private property <EncounterActor> first <- Model.at(director.actors, 0, root.missing);
+    private property <[EncounterSpawn]> initial: [
+        EncounterSpawn { kind: "a", time: 0, position: EncounterPosition::At2D(Point2D.new(10px, 20px)) },
+        EncounterSpawn { kind: "b", time: 1, position: EncounterPosition::At3D(Point3D.new(1, 2, 3)) },
+        EncounterSpawn { kind: "c", time: 1, position: EncounterPosition::At2D(Point2D.new(30px, 40px)) },
+    ];
+
+    director := GameEncounter {
+        max-alive <- root.limit;
+        waves <- [
+            EncounterWave { id: "entry", title: "Entry", delay: root.delay, spawns: root.initial },
+            EncounterWave { id: root.later-id, title: "Exit", delay: 0.5, spawns: [
+                EncounterSpawn { kind: "d", time: root.next-time, position: EncounterPosition::At3D(Point3D.new(4, 5, 6)) },
+            ] },
+        ];
+        spawned(actor) => {
+            root.events += "+" + actor.kind;
+            root.committed = root.committed && actor.ticket == director.ticket
+                && Model.index-of(director.actors, "id", actor.id) >= 0;
+        }
+        retired(actor, reason) => {
+            root.events += (reason == EncounterRetirement::Defeated ? "-" : "~") + actor.kind;
+            root.committed = root.committed && Model.index-of(director.actors, "id", actor.id) < 0;
+        }
+        wave-cleared(wave, ticket) => {
+            root.events += "!" + wave;
+            root.committed = root.committed && ticket == director.ticket && director.alive-count == 0;
+        }
+        stopped(ticket, actors) => {
+            root.cancelled = Model.count(actors);
+            root.committed = root.committed && director.ticket == 0 && director.alive-count == 0;
+            for actor in actors { root.committed = root.committed && actor.ticket == ticket; }
+        }
+    }
+
+    callback start() -> bool => { director.start() }
+    callback advance(seconds: float) => { director.advance(seconds); }
+    callback retire(ticket: int, id: string, defeat: bool) -> bool => {
+        director.retire(ticket, id, defeat ? EncounterRetirement::Defeated : EncounterRetirement::Despawned)
+    }
+    callback cancel(ticket: int) -> bool => { director.cancel(ticket) }
+    callback edit-input() => { Model.clear(root.initial); }
+}

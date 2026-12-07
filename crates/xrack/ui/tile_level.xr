@@ -1,0 +1,105 @@
+export enum TileLevelIssue { Valid, Empty, TooLarge, Shape, UnknownTile, Entrance, Exit, Unreachable }
+
+export struct TileLevel { columns: int, cells: [int], entrance: int, exit: int }
+export struct TileLevelDocument { issue: TileLevelIssue, level: TileLevel }
+
+export component TileLevelCodec inherits Rectangle {
+    in property <int> cell-capacity: 4096;
+    in property <bool> require-route: true;
+
+    private property <int> capacity <- Math.clamp(root.cell-capacity, 1, 16384);
+    private property <TileLevel> empty;
+    private property <[int]> cells;
+    private property <[string]> rows;
+    private property <int> columns: 0;
+    private property <int> entrance: -1;
+    private property <int> exit: -1;
+    private property <TileLevelIssue> issue: TileLevelIssue::Valid;
+
+    visible: false;
+
+    pure function reachable(level: TileLevel) -> bool {
+        !Model.is-empty(Tiles2D.find-path(level.cells, level.columns, level.entrance, level.exit, [1]))
+    }
+
+    callback append-cell(token: string) => {
+        let cell = Model.count(root.cells);
+        if cell >= root.capacity { root.issue = TileLevelIssue::TooLarge; }
+        else if token == "S" && root.entrance >= 0 { root.issue = TileLevelIssue::Entrance; }
+        else if token == "G" && root.exit >= 0 { root.issue = TileLevelIssue::Exit; }
+        else if token == "." || token == "#" || token == "S" || token == "G" {
+            if token == "S" { root.entrance = cell; }
+            if token == "G" { root.exit = cell; }
+            Model.append(root.cells, token == "#" ? 1 : 0);
+        } else { root.issue = TileLevelIssue::UnknownTile; }
+    }
+
+    callback append-row(row: string) => {
+        let first = Model.count(root.cells);
+        let tokens = Strings.split(Strings.replace-all(row, "\t", " "), " ");
+        for token in tokens {
+            if root.issue == TileLevelIssue::Valid && token != "" { root.append-cell(token); }
+        }
+        if root.issue == TileLevelIssue::Valid {
+            let width = Model.count(root.cells) - first;
+            if width == 0 || (root.columns > 0 && root.columns != width) { root.issue = TileLevelIssue::Shape; }
+            else { root.columns = width; }
+        }
+    }
+
+    callback decode(text: string) -> TileLevelDocument => {
+        root.cells = [];
+        root.columns = 0;
+        root.entrance = -1;
+        root.exit = -1;
+        root.issue = TileLevelIssue::Valid;
+        if Strings.character-count(text) > root.capacity * 8 + 64 { root.issue = TileLevelIssue::TooLarge; }
+        else {
+            let grid = Strings.trim(Strings.replace-all(text, "\r\n", "\n"));
+            if grid == "" { root.issue = TileLevelIssue::Empty; }
+            else {
+                for row in Strings.split(grid, "\n") {
+                    if root.issue == TileLevelIssue::Valid { root.append-row(row); }
+                }
+            }
+        }
+        if root.issue == TileLevelIssue::Valid {
+            if root.entrance < 0 { root.issue = TileLevelIssue::Entrance; }
+            else if root.exit < 0 { root.issue = TileLevelIssue::Exit; }
+        }
+        let level = TileLevel { columns: root.columns, entrance: root.entrance, exit: root.exit, cells: root.cells };
+        if root.issue == TileLevelIssue::Valid && root.require-route && !root.reachable(level) { root.issue = TileLevelIssue::Unreachable; }
+        root.cells = [];
+        TileLevelDocument { issue: root.issue, level: root.issue == TileLevelIssue::Valid ? level : root.empty }
+    }
+
+    pure function token(level: TileLevel, index: int) -> string {
+        index == level.entrance ? "S" : index == level.exit ? "G" : Model.at(level.cells, index, 1) == 1 ? "#" : "."
+    }
+
+    callback encode(level: TileLevel) -> string => {
+        let count = Model.count(level.cells);
+        let columns = Math.max(1, level.columns);
+        let shape = count > 0 && count <= root.capacity && level.columns > 0 && count % columns == 0;
+        let endpoints = level.entrance != level.exit && Model.at(level.cells, level.entrance, 1) == 0
+            && Model.at(level.cells, level.exit, 1) == 0;
+        root.issue = shape && endpoints && (!root.require-route || root.reachable(level)) ? TileLevelIssue::Valid : TileLevelIssue::Shape;
+        root.rows = [];
+        if root.issue == TileLevelIssue::Valid {
+            for row in count / columns {
+                let offset = row * columns;
+                for column in columns {
+                    let index = offset + column;
+                    let tile = Model.at(level.cells, index, -1);
+                    if tile != 0 && tile != 1 { root.issue = TileLevelIssue::UnknownTile; }
+                    Model.append(root.rows, root.token(level, index));
+                    if column + 1 < columns { Model.append(root.rows, " "); }
+                }
+                if row + 1 < count / columns { Model.append(root.rows, "\n"); }
+            }
+        }
+        let text = root.issue == TileLevelIssue::Valid ? Strings.join(root.rows, "") : "";
+        root.rows = [];
+        text
+    }
+}

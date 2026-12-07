@@ -1,5 +1,5 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 exports_files(["runner-atlas.png"], visibility = ["//examples/relay-outpost:__pkg__"])
 
@@ -16,6 +16,17 @@ _GAME_SAVE_SOURCES = [
     "//crates/xrack:ui/objectives.xr",
 ]
 
+rust_library(
+    name = "checkpoint_storage",
+    srcs = ["checkpoint_storage.rs"],
+    edition = "2024",
+    visibility = ["//examples/relay-outpost:__pkg__"],
+    deps = [
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
 xr_ui_library(
     name = "input_relay_ui",
     src = "input-relay.xr",
@@ -25,14 +36,13 @@ xr_ui_library(
 
 rust_binary(
     name = "play_input_relay",
-    srcs = ["checkpoint_storage.rs", "play_input_relay.rs"],
+    srcs = ["play_input_relay.rs"],
     crate_root = "play_input_relay.rs",
     edition = "2024",
     deps = [
+        ":checkpoint_storage",
         ":input_relay_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
     ],
 )
 
@@ -82,12 +92,13 @@ xr_ui_library(
 
 rust_test(
     name = "game_input_mixer_test",
-    srcs = ["checkpoint_storage.rs", "game_input_mixer_test.rs"],
+    srcs = ["game_input_mixer_test.rs"],
     crate_root = "game_input_mixer_test.rs",
     compile_data = ["input-mixer-probe.xr", "input-relay.xr"],
     data = _GAME2D_SOURCES + ["rover-atlas.png", "//crates/xrack:ui/replay.xr"],
     edition = "2024",
     deps = [
+        ":checkpoint_storage",
         ":input_mixer_probe_ui",
         ":input_relay_ui",
         "//crates/xrack-compiler:xrack_compiler",
@@ -108,30 +119,29 @@ xr_ui_library(
 
 rust_binary(
     name = "play_archive_run",
-    srcs = ["checkpoint_storage.rs", "play_archive_run.rs"],
+    srcs = ["play_archive_run.rs"],
     crate_root = "play_archive_run.rs",
     edition = "2024",
     deps = [
+        ":checkpoint_storage",
         ":archive_run_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
     ],
 )
 
 rust_test(
     name = "game_save_test",
-    srcs = ["checkpoint_storage.rs", "game_save_test.rs"],
+    srcs = ["game_save_test.rs"],
     compile_data = ["archive-run.xr"],
     crate_root = "game_save_test.rs",
     data = _GAME_SAVE_SOURCES,
     edition = "2024",
     deps = [
+        ":checkpoint_storage",
         ":archive_run_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
 )

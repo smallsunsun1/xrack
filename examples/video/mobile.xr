@@ -1,0 +1,132 @@
+export component MobileVideo inherits Window {
+    title <- "XRack Mobile Video";
+    background <- #f3f6fb;
+    in-out property <string> source: "sync.mp4";
+    in-out property <float> volume: 0.6;
+    private property <string> stream-url: "";
+    private property <bool> weak-network: false;
+    callback open-stream(string);
+    open-stream(url) => {
+        root.weak-network = false;
+        root.stream-url = url;
+        root.source = url;
+    }
+
+    VerticalLayout {
+        padding <- 18px;
+        spacing <- 12px;
+
+        Label {
+            text <- "Mobile MediaPlayer";
+            color <- #1a283c;
+        }
+        HorizontalLayout {
+            spacing <- 8px;
+            url-input := LineEdit {
+                accessible-name <- "Media URL";
+                placeholder-text <- "Stream URL";
+                input-type <- url;
+                text <-> root.stream-url;
+                horizontal-stretch <- 1;
+                accepted => { if root.stream-url != "" { root.open-stream(root.stream-url); } }
+            }
+            open-button := Button {
+                text <- "Open URL";
+                enabled <- root.stream-url != "";
+                clicked => { root.open-stream(root.stream-url); }
+            }
+        }
+        HorizontalLayout {
+            spacing <- 8px;
+            sample-button := Button {
+                text <- "HTTPS sample";
+                clicked => { root.open-stream("https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/gear1/prog_index.m3u8"); }
+            }
+            local-live-button := Button {
+                text <- "Local live";
+                clicked => { root.open-stream("http://127.0.0.1:8785/live.m3u8"); }
+            }
+        }
+        player := MediaPlayer {
+            source <- root.source;
+            loops <- -1;
+            volume <- root.volume;
+            network-bandwidth <- root.weak-network ? 180000 : 0;
+            image-fit <- contain;
+            vertical-stretch <- 1;
+            accessible-name <- "Video preview";
+        }
+        Label {
+            color <- #1a283c;
+            text <- player.error != "" ? "Open failed" : !player.ready ? "Loading video"
+                : player.audio-error != "" ? player.audio-error
+                : !player.has-audio || !player.has-video ? "Missing media track"
+                : player.playing ? "Playing video"
+                : player.status == "stopped" ? "Stopped video"
+                : player.live ? "Live stream ready"
+                : root.source == root.stream-url && player.duration > 3.1 ? "Stream ready"
+                : player.position >= 1.25 ? "Seek complete" : "Video ready";
+        }
+        Label { text <- player.error; visible <- player.error != ""; color <- #a22036; }
+        progress := Slider {
+            accessible-name <- "Playback position";
+            minimum <- player.seek-start;
+            maximum <- player.seek-end;
+            enabled <- player.seekable;
+            live <- false;
+            value <- player.position;
+            changed(seconds) => { player.seek(seconds); }
+        }
+        HorizontalLayout {
+            visible <- player.live && player.seekable;
+            spacing <- 10px;
+            Label {
+                color <- #1a283c;
+                text <- Strings.format("{} kbps", Math.round(player.bitrate / 1000));
+            }
+            Label {
+                color <- #1a283c;
+                text <- player.at-live-edge ? "At live edge"
+                    : Strings.format("{} s behind live", Math.round(player.seek-end - player.position));
+            }
+        }
+        HorizontalLayout {
+            spacing <- 10px;
+            play-button := Button {
+                text <- "Play video";
+                enabled <- player.ready && !player.playing;
+                clicked => { player.play(); }
+            }
+            pause-button := Button {
+                text <- "Pause video";
+                enabled <- player.playing;
+                clicked => { player.pause(); }
+            }
+            stop-button := Button {
+                text <- "Stop video";
+                enabled <- player.ready;
+                clicked => { player.stop(); }
+            }
+        }
+        HorizontalLayout {
+            visible <- player.live;
+            spacing <- 8px;
+            go-live := Button {
+                text <- "Go live";
+                enabled <- player.ready && (!player.at-live-edge || !player.playing);
+                clicked => { player.go-live(); }
+            }
+            network-button := Button {
+                text <- root.weak-network ? "Restore network" : "Simulate weak network";
+                enabled <- player.ready || root.weak-network;
+                clicked => { root.weak-network = !root.weak-network; }
+            }
+        }
+        Slider {
+            accessible-name <- "Video volume";
+            minimum <- 0;
+            maximum <- 1;
+            value <-> root.volume;
+        }
+    }
+}

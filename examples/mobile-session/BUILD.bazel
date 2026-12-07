@@ -1,0 +1,33 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_session",
+    display_name = "XRack Session",
+    ios_bundle_id = "dev.xrack.mobile-session",
+    ios_infoplists = ["Info.plist"],
+    deps = [
+        "//bindings/mobile/consumer:consumer_aot",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+py_test(
+    name = "android_session_test",
+    size = "medium",
+    srcs = ["android_session_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    main = "android_session_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

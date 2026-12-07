@@ -1,0 +1,413 @@
+import { GridBuilding, GridBuildResult, GridRoute, GridTraveler, TileBuildGrid } from "../../crates/xrack/ui/build_grid.xr";
+import { CommandReplayMode, GameCommand, GameCommandFrame, GameCommandReplay, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+import { EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterWave, GameEncounter } from "../../crates/xrack/ui/encounter.xr";
+import { GameRandom } from "../../crates/xrack/ui/game_random.xr";
+import { DamageMode, DamageOutcome, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { TileLevel } from "../../crates/xrack/ui/tile_level.xr";
+import { GameTurrets, TurretPriority, TurretSpec, TurretTarget } from "../../crates/xrack/ui/turret.xr";
+
+export enum DefenseRound { Ready, Running, Won, Lost }
+export struct GridEnemy {
+    id: string, ticket: int, traveler: GridTraveler, position: point3d, remaining: int, revision: int,
+    mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+export struct GridMesh {
+    id: string, mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+
+export component GridDefenseBattle inherits Rectangle {
+    in property <TileLevel> level;
+    in property <string> ruleset: "";
+
+    visible: false;
+
+    out property <int> active-seed: 0;
+    out property <int> salvage: 0;
+    out property <color> first-color <- root.first.color;
+    out property <bool> running <- root.round == DefenseRound::Running;
+    out property <bool> won <- root.round == DefenseRound::Won;
+    out property <bool> lost <- root.round == DefenseRound::Lost;
+    out property <int> credits: 9;
+    out property <int> hull <- relay.state.health;
+    out property <int> hits: 0;
+    out property <int> tower-count <- Model.count(grid.buildings);
+    out property <int> route-length <- Model.count(root.route) - 1;
+    out property <int> revision <- grid.revision;
+    out property <GridBuildResult> build-result: GridBuildResult::Invalid;
+    out property <int> first-cell <- root.first.traveler.cell;
+    out property <int> first-next <- root.first.traveler.next;
+    out property <point3d> first-position <- root.first.position;
+    out property <int> occupied <- Model.count(root.enemies);
+    out property <int> recorded-commands <- tape.command-count;
+    out property <int> recorded-ticks <- tape.total-ticks;
+    out property <int> replay-tick <- tape.cursor;
+    out property <string> replay-error: "";
+
+    out property <CommandReplayMode> mode <- tape.mode;
+    out property <bool> has-tape <- tape.can-play;
+    out property <bool> incomplete <- tape.full || tape.interrupted;
+    out property <int> wave-index <- director.wave-index;
+    out property <int> wave-count <- director.wave-count;
+    out property <[GridBuilding]> buildings <- grid.buildings;
+    private property <bool> checking-commands: true;
+    out property <DefenseRound> round: DefenseRound::Ready;
+    private property <int> simulation-rate: 60;
+    private property <bool> replay-owned <- tape.mode == CommandReplayMode::Playing
+        || tape.mode == CommandReplayMode::Paused || tape.mode == CommandReplayMode::Finished || root.replay-error != "";
+    out property <int> columns <- root.level.columns;
+    out property <int> entrance <- root.level.entrance;
+    out property <int> goal <- root.level.exit;
+    out property <[int]> terrain <- root.level.cells;
+    out property <[int]> route <- grid.revision == 0
+        ? Tiles2D.find-path(root.terrain, root.columns, root.entrance, root.goal, [1])
+        : grid.path(root.entrance, root.goal);
+    out property <[GridEnemy]> enemies;
+    private property <[GridEnemy]> escaped;
+    private property <GridEnemy> empty-enemy;
+    private property <GridEnemy> first <- Model.at(root.enemies, 0, root.empty-enemy);
+    private property <[TurretTarget]> candidates;
+    private property <[GridRoute]> reservations;
+    out property <string> notice: "Build for 3 credits. Click a tower again to reclaim 2.";
+    out property <float> flash-time: 0;
+    out property <point3d> impact;
+    private property <[GridMesh]> route-meshes;
+    out property <scenemodel3d> route-scene <- Scene3D.prepare(root.route-meshes);
+
+    grid := TileBuildGrid {
+        tiles <- root.terrain;
+        columns <- root.columns;
+        routes: [GridRoute { start: root.entrance, goal: root.goal }];
+    }
+    tape := GameCommandReplay { context <- root.ruleset; steps-per-second <- root.simulation-rate; }
+    scout-colors := GameRandom {}
+    loot := GameRandom { stream: 1; }
+    relay := GameHealth { spawn-health: 3; hit-protection: 0; }
+    battery := GameTurrets {
+        can-engage(turret, target) => { root.running && Model.index-of(root.enemies, "id", target.id) >= 0 }
+        fired(shot) => {
+            let row = Model.index-of(root.enemies, "id", shot.target);
+            let enemy = Model.at(root.enemies, row, root.empty-enemy);
+            if row >= 0 {
+                root.flash-time = 0.14;
+                root.impact = shot.impact;
+                director.retire(enemy.ticket, enemy.id, EncounterRetirement::Defeated);
+            }
+        }
+    }
+    director := GameEncounter {
+        waves: [
+            EncounterWave { id: "scouts", title: "Scouts", delay: 0, spawns: [
+                EncounterSpawn { kind: "Scout", time: 0, position: EncounterPosition::At3D(root.world(root.entrance, 0.28)) },
+                EncounterSpawn { kind: "Scout", time: 1.1, position: EncounterPosition::At3D(root.world(root.entrance, 0.28)) },
+                EncounterSpawn { kind: "Scout", time: 2.2, position: EncounterPosition::At3D(root.world(root.entrance, 0.28)) },
+            ] },
+            EncounterWave { id: "sweep", title: "Sweep", delay: 1, spawns: [
+                EncounterSpawn { kind: "Scout", time: 0, position: EncounterPosition::At3D(root.world(root.entrance, 0.28)) },
+                EncounterSpawn { kind: "Scout", time: 1.1, position: EncounterPosition::At3D(root.world(root.entrance, 0.28)) },
+            ] },
+        ];
+        spawned(actor) => {
+            let point = root.world(root.entrance, 0.28);
+            let paint = scout-colors.index(3);
+            let tint = paint == 0 ? #df8580 : paint == 1 ? #e6b067 : #bd98dd;
+            Model.append(root.enemies, GridEnemy {
+                id: actor.id, ticket: actor.ticket, position: point,
+                traveler: GridTraveler { cell: root.entrance, next: -1, fraction: 0 },
+                remaining: root.route-length, revision: grid.revision,
+                mesh: "primitive:sphere", x: point.x, y: point.y, z: point.z, yaw: 0, pitch: 0, roll: 0,
+                scale-x: 0.46, scale-y: 0.46, scale-z: 0.46, color: tint,
+            });
+        }
+        retired(actor, reason) => {
+            let row = Model.index-of(root.enemies, "id", actor.id);
+            if row >= 0 { Model.remove(root.enemies, row); }
+            if reason == EncounterRetirement::Defeated {
+                root.hits += 1;
+                root.salvage += 1 + loot.index(3);
+            }
+        }
+        wave-cleared(wave, ticket) => {
+            if root.running && director.phase == EncounterPhase::Completed { root.round = DefenseRound::Won; }
+        }
+        stopped(ticket, actors) => { root.enemies = []; }
+    }
+
+    pure function world(cell: int, height: float) -> point3d {
+        let columns = Math.max(1, root.columns);
+        Point3D.new(cell % columns - (columns - 1) * 0.5,
+            height, cell / columns - (Model.count(root.terrain) / columns - 1) * 0.5)
+    }
+
+    pure function world-position(traveler: GridTraveler) -> point3d {
+        let a = root.world(traveler.cell, 0.28);
+        let b = traveler.next >= 0 ? root.world(traveler.next, 0.28) : a;
+        Point3D.new(a.x + (b.x - a.x) * traveler.fraction, a.y, a.z + (b.z - a.z) * traveler.fraction)
+    }
+
+    pure function mesh-at(id: string, mesh: string, position: point3d, size: vector3d, tint: color) -> GridMesh {
+        GridMesh {
+            id: id, mesh: mesh, x: position.x, y: position.y, z: position.z,
+            yaw: 0, pitch: 0, roll: 0, scale-x: size.x, scale-y: size.y, scale-z: size.z, color: tint,
+        }
+    }
+
+    callback refresh-route() => {
+        root.route-meshes = [];
+        for cell in root.route {
+            Model.append(root.route-meshes, root.mesh-at(Strings.format("step-{}", cell), "primitive:box",
+                root.world(cell, 0.03), Vector3D.new(0.23, 0.06, 0.23), #7bc6be));
+        }
+        for tower in grid.buildings {
+            Model.append(root.route-meshes, root.mesh-at(tower.id, "primitive:cylinder",
+                root.world(tower.cell, 0.29), Vector3D.new(0.55, 0.58, 0.55), #70c9a6));
+        }
+    }
+
+    pure function has-tower(cell: int) -> bool {
+        Model.index-of(grid.buildings, "id", Strings.format("tower-{}", cell)) >= 0
+    }
+
+    callback apply-build(cell: int) -> bool => {
+        let id = Strings.format("tower-{}", cell);
+        let built = Model.index-of(grid.buildings, "id", id) >= 0;
+        let allowed = !root.won && !root.lost && (grid.revision > 0 || grid.reset());
+        let valid-cell = cell >= 0 && cell < Model.count(root.terrain);
+        root.build-result = GridBuildResult::Invalid;
+        if allowed && valid-cell && built {
+            if grid.remove(id) {
+                battery.remove(id);
+                root.credits += 2;
+                root.notice = "Tower removed · Route reopened";
+                root.refresh-route();
+            }
+        } else if allowed && valid-cell && root.credits >= 3 {
+            root.reservations = [];
+            for enemy in root.enemies {
+                Model.append(root.reservations, GridRoute { start: enemy.traveler.cell, goal: root.goal });
+                if enemy.traveler.next >= 0 {
+                    Model.append(root.reservations, GridRoute { start: enemy.traveler.next, goal: root.goal });
+                }
+            }
+            root.build-result = grid.place(GridBuilding { id: id, cell: cell, width: 1, height: 1 }, root.reservations);
+            root.reservations = [];
+            if root.build-result == GridBuildResult::Placed {
+                let deployed = battery.deploy(TurretSpec {
+                    id: id, position: root.world(cell, 0.40), range: 1.23, interval: 0.55,
+                    damage: 1, mode: DamageMode::ShieldFirst, priority: TurretPriority::Frontmost,
+                });
+                if deployed {
+                    root.credits -= 3;
+                    root.notice = "Tower built · Route updated";
+                    root.refresh-route();
+                } else {
+                    grid.remove(id);
+                    root.build-result = GridBuildResult::Invalid;
+                    root.notice = "Unable to deploy tower";
+                }
+            } else {
+                root.notice = root.build-result == GridBuildResult::Unreachable
+                    ? "Would block an active route" : "This tile is unavailable";
+            }
+        } else if allowed && valid-cell {
+            root.notice = "Need 3 credits";
+        }
+        allowed && valid-cell && (built ? Model.index-of(grid.buildings, "id", id) < 0
+            : root.build-result == GridBuildResult::Placed)
+    }
+
+    callback build(cell: int) -> bool => {
+        let removing = root.has-tower(cell);
+        let accepted = !root.replay-owned && root.apply-build(cell);
+        if accepted {
+            root.journal-command(GameCommand { name: removing ? "remove" : "build", value: GameCommandValue::Index(cell) });
+        }
+        accepted
+    }
+
+    callback apply-launch(seed: int) -> bool => {
+        let ready = !root.running;
+        if ready {
+            let new-match = root.round != DefenseRound::Ready;
+            let ready = new-match || grid.revision == 0 ? grid.reset() : true;
+            if ready && director.start() {
+                if new-match { battery.clear(); root.credits = 9; }
+                root.hits = 0;
+                root.salvage = 0;
+                root.active-seed = seed;
+                scout-colors.reset(seed);
+                loot.reset(seed);
+                relay.respawn();
+                root.round = DefenseRound::Running;
+                root.refresh-route();
+                director.advance(0);
+            }
+        }
+        ready && root.running
+    }
+
+    callback launch(seed: int) => {
+        if !root.replay-owned && root.apply-launch(seed) {
+            root.journal-command(GameCommand { name: "launch", value: GameCommandValue::Index(seed) });
+        }
+    }
+
+    callback simulate(seconds: float) => {
+        if root.running && seconds >= 0 && Math.is-finite(seconds) {
+            let wave = director.wave-index;
+            let distance = Math.min(40, 2.15 * seconds);
+            root.flash-time = Math.max(0, root.flash-time - seconds);
+            root.escaped = [];
+            for enemy[row] in root.enemies {
+                let traveler = grid.walk(enemy.traveler, root.goal, distance);
+                if traveler.cell == root.goal {
+                    Model.append(root.escaped, enemy);
+                } else {
+                    let previous = enemy.traveler;
+                    let anchor = traveler.next >= 0 ? traveler.next : traveler.cell;
+                    let last-anchor = previous.next >= 0 ? previous.next : previous.cell;
+                    let remaining = anchor != last-anchor || enemy.revision != grid.revision
+                        ? Model.count(grid.path(anchor, root.goal)) - 1 : enemy.remaining;
+                    let point = root.world-position(traveler);
+                    Model.set(root.enemies, row, GridEnemy {
+                        traveler: traveler, position: point, remaining: remaining,
+                        x: point.x, y: point.y, z: point.z, revision: grid.revision, ..enemy
+                    });
+                }
+            }
+            for enemy in root.escaped {
+                if root.running {
+                    let report = relay.apply-damage(1, DamageMode::BypassShield, enemy.id);
+                    if report.outcome == DamageOutcome::Defeated {
+                        root.round = DefenseRound::Lost;
+                        director.cancel(director.ticket);
+                    } else { director.retire(enemy.ticket, enemy.id, EncounterRetirement::Despawned); }
+                }
+            }
+            root.escaped = [];
+            if root.running && root.tower-count > 0 {
+                root.candidates = [];
+                for enemy in root.enemies {
+                    let traveler = enemy.traveler;
+                    Model.append(root.candidates, TurretTarget {
+                        id: enemy.id, position: enemy.position,
+                        progress: -enemy.remaining - (traveler.next >= 0 ? 1 - traveler.fraction : 0),
+                    });
+                }
+                battery.advance(seconds, root.candidates);
+                root.candidates = [];
+            }
+            if root.running && director.wave-index == wave { director.advance(seconds); }
+        }
+    }
+
+    callback reset-session() -> bool => {
+        let ready = grid.reset();
+        if ready {
+            director.cancel(director.ticket);
+            battery.clear();
+            root.enemies = [];
+            root.round = DefenseRound::Ready;
+            root.credits = 9;
+            root.hits = 0;
+            root.salvage = 0;
+            root.active-seed = 0;
+            root.flash-time = 0;
+            root.build-result = GridBuildResult::Invalid;
+            root.notice = "Build for 3 credits. Click a tower again to reclaim 2.";
+            root.replay-error = "";
+            relay.respawn();
+            root.refresh-route();
+        }
+        ready
+    }
+
+    callback journal-command(command: GameCommand) => {
+        if tape.mode == CommandReplayMode::Idle && !root.incomplete { tape.record(); }
+        tape.submit(command);
+    }
+
+    callback live-tick() => {
+        if root.running && !root.replay-owned {
+            tape.record-tick();
+            root.simulate(1.0 / root.simulation-rate);
+        }
+    }
+
+    callback begin-recording() -> bool => {
+        let ready = root.reset-session();
+        if ready { tape.record(); }
+        ready
+    }
+
+    callback snapshot() -> GameCommandTape => { tape.snapshot() }
+
+    callback load-replay(snapshot: GameCommandTape) -> bool => {
+        let loaded = root.commands-supported(snapshot) && tape.load(snapshot);
+        let playing = loaded && root.reset-session() && tape.play();
+        if playing { tape.pause(); }
+        playing
+    }
+
+    callback return-live() -> bool => {
+        if root.replay-error != "" { root.begin-recording() } else { tape.branch() }
+    }
+
+    callback pause() => { tape.pause(); }
+    callback resume() => { tape.resume(); }
+
+    callback step-replay() => {
+        let frame = tape.mode == CommandReplayMode::Paused ? tape.step() : tape.next();
+        root.play-frame(frame);
+    }
+
+    pure function supported-command(command: GameCommand) -> bool {
+        match command.value {
+            None => command.name == "launch",
+            Index(value) => command.name == "launch" || ((command.name == "build" || command.name == "remove")
+                && value >= 0 && value < Model.count(root.terrain)),
+            Text(_) => false,
+            At2D(_) => false,
+            At3D(_) => false,
+        }
+    }
+
+    callback commands-supported(tape: GameCommandTape) -> bool => {
+        root.checking-commands = true;
+        for batch in tape.batches {
+            for command in batch.commands {
+                if !root.supported-command(command) { root.checking-commands = false; }
+            }
+        }
+        root.checking-commands
+    }
+
+    callback apply-command(command: GameCommand) -> bool => {
+        match command.value {
+            None => command.name == "launch" && root.apply-launch(0),
+            Index(value) => command.name == "launch" ? root.apply-launch(value)
+                : (command.name == "build" || command.name == "remove")
+                    && root.has-tower(value) == (command.name == "remove") && root.apply-build(value),
+            Text(_) => false,
+            At2D(_) => false,
+            At3D(_) => false,
+        }
+    }
+
+    callback play-frame(frame: GameCommandFrame) => {
+        if frame.available && root.replay-error == "" {
+            for command in frame.commands {
+                if root.replay-error == "" && !root.apply-command(command) {
+                    root.replay-error = Strings.format("Command {} rejected at tick {}", command.name, frame.tick);
+                    tape.stop();
+                }
+            }
+            if frame.simulate && root.replay-error == "" {
+                if root.running { root.simulate(1.0 / root.simulation-rate); }
+                else { root.replay-error = Strings.format("No active wave at tick {}", frame.tick); tape.stop(); }
+            }
+        }
+    }
+
+}

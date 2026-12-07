@@ -72,6 +72,60 @@ xr_ui_library(
     visibility = ["//examples/mobile-localization:__pkg__"],
 )
 
+genrule(
+    name = "sound_effect_module",
+    srcs = [
+        "//examples/sound_effect:click.wav",
+        "//examples/sound_effect:sound_effect.xr",
+    ],
+    outs = [
+        "assets/sound/XRackResources.bundle/click.wav",
+        "assets/sound/ui.json",
+        "assets/sound/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/sound-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir "$$stage/source"
+        cp "$(location //examples/sound_effect:sound_effect.xr)" "$$stage/source/main.xr"
+        cp "$(location //examples/sound_effect:click.wav)" "$$stage/source/click.wav"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/sound/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/sound/"
+        cp "$$stage/bundle/XRackResources.bundle/click.wav" "$(@D)/assets/sound/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "media_player_module",
+    srcs = [
+        "//crates/xrack-media:tests/sync.mp4",
+        "//examples/video:mobile.xr",
+    ],
+    outs = [
+        "assets/video/XRackResources.bundle/sync.mp4",
+        "assets/video/ui.json",
+        "assets/video/ui.mlir",
+    ],
+    cmd = """
+        set -e
+        stage=$$(mktemp -d "$(@D)/video-input.XXXXXX")
+        trap 'rm -rf "$$stage"' EXIT
+        mkdir "$$stage/source"
+        cp "$(location //examples/video:mobile.xr)" "$$stage/source/main.xr"
+        cp "$(location //crates/xrack-media:tests/sync.mp4)" "$$stage/source/sync.mp4"
+        $(location //crates/xrack-compiler:xrackc) "$$stage/source/main.xr" --emit runtime-bundle --bundle-root "$$stage/source" -o "$$stage/bundle"
+        mkdir -p "$(@D)/assets/video/XRackResources.bundle"
+        cp "$$stage/bundle/ui.mlir" "$$stage/bundle/ui.json" "$(@D)/assets/video/"
+        cp "$$stage/bundle/XRackResources.bundle/sync.mp4" "$(@D)/assets/video/XRackResources.bundle/"
+    """,
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
 kt_android_library(
     name = "consumer",
     srcs = ["EmbeddedActivity.kt", "MainActivity.kt"],
@@ -86,6 +140,8 @@ android_binary(
     assets = [
         ":compiled_module",
         ":localization_module",
+        ":media_player_module",
+        ":sound_effect_module",
     ],
     assets_dir = "assets",
     manifest = "AndroidManifest.xml",
@@ -100,8 +156,11 @@ xr_ui_library(
     src = "consumer.xr",
     visibility = [
         "//examples/mobile-appearance:__pkg__",
+        "//examples/mobile-documents:__pkg__",
         "//examples/mobile-feedback:__pkg__",
         "//examples/mobile-network:__pkg__",
+        "//examples/mobile-session:__pkg__",
+        "//examples/mobile-system-bars:__pkg__",
     ],
 )
 

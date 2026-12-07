@@ -1411,6 +1411,23 @@ impl<T: PartialEq> ModelEdit<T> {
     }
 }
 
+impl VecModel<String> {
+    #[doc(hidden)]
+    pub fn join(&self, separator: &str) -> String {
+        self.0.values.track();
+        let rows = self.0.rows.borrow();
+        crate::update_profile::model_work(0, rows.len());
+        let mut text = String::new();
+        for (index, row) in rows.iter().enumerate() {
+            if index != 0 {
+                text.push_str(separator);
+            }
+            text.push_str(row.value);
+        }
+        text
+    }
+}
+
 impl<T: PartialEq> VecModel<T> {
     /// Commit a value against the row and value observed by an editor.
     pub fn set_row_if_current(&self, index: usize, key: RowKey, expected: &T, value: T) -> bool {

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.xrack.document_sender">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+    <application android:label="XRack document sender">
+        <activity android:name=".SenderActivity" android:exported="true"/>
+        <provider android:name=".NoteProvider" android:authorities="dev.xrack.document_sender.notes"
+            android:exported="false" android:grantUriPermissions="true"/>
+    </application>
+</manifest>

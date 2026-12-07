@@ -1,11 +1,9 @@
 //! Predecoded WAV effects sharing one miniaudio output per UI thread.
-use crate::{
-    VideoDecoder,
-    native::AudioDevice,
-    player::{AudioDecoder, CHANNELS, RATE},
-};
+use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE};
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
+use crate::{VideoDecoder, player::AudioDecoder};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
     ffi::c_void,
     fs::File,
@@ -216,7 +214,7 @@ struct Mixer {
     voices: Arc<Voices>,
     next_id: Cell<u64>,
     ready: Arc<OnceLock<Result<(), String>>>,
-    _lifetime: mpsc::Sender<()>,
+    lifetime: OnceCell<mpsc::Sender<()>>,
 }
 
 thread_local! {
@@ -229,30 +227,40 @@ impl Mixer {
             if let Some(mixer) = cached.upgrade() {
                 return Ok(mixer);
             }
-            let (lifetime, shutdown) = mpsc::channel();
             let mixer = Rc::new(Self {
                 voices: Arc::default(),
                 next_id: Cell::new(0),
                 ready: Arc::default(),
-                _lifetime: lifetime,
+                lifetime: OnceCell::new(),
             });
-            let voices = mixer.voices.clone();
-            let ready = mixer.ready.clone();
-            std::thread::Builder::new()
-                .name("xrack-sound-output".into())
-                .spawn(move || match AudioDevice::open(voices, render) {
-                    Ok(_device) => {
-                        let _ = ready.set(Ok(()));
-                        let _ = shutdown.recv();
-                    }
-                    Err(error) => {
-                        let _ = ready.set(Err(error.to_string()));
-                    }
-                })
-                .map_err(|error| error.to_string())?;
+            #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
+            mixer.start()?;
             *cached = Rc::downgrade(&mixer);
             Ok(mixer)
         })
+    }
+
+    fn start(&self) -> Result<(), String> {
+        if self.lifetime.get().is_some() {
+            return Ok(());
+        }
+        let (lifetime, shutdown) = mpsc::channel();
+        let voices = self.voices.clone();
+        let ready = self.ready.clone();
+        std::thread::Builder::new()
+            .name("xrack-sound-output".into())
+            .spawn(move || match AudioDevice::open_effect(voices, render) {
+                Ok(_device) => {
+                    let _ = ready.set(Ok(()));
+                    let _ = shutdown.recv();
+                }
+                Err(error) => {
+                    let _ = ready.set(Err(error.to_string()));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = self.lifetime.set(lifetime);
+        Ok(())
     }
 }
 
@@ -304,6 +312,7 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
     }))
 }
 
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 fn decode(path: &Path, cancelled: Arc<AtomicBool>) -> Samples {
     let metadata = path.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
@@ -335,6 +344,54 @@ fn decode(path: &Path, cancelled: Arc<AtomicBool>) -> Samples {
         samples.extend(block.samples);
     }
     Err("sound preload cancelled".into())
+}
+
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
+fn decode(path: &Path, cancelled: Arc<AtomicBool>) -> Samples {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("SoundEffect requires a local WAV file".into());
+    }
+    let mut input = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut input)
+        .map_err(|error| error.to_string())?;
+    if input.len() as u64 > MAX_BYTES {
+        return Err("SoundEffect requires a local WAV file of up to 16 MiB".into());
+    }
+    if input.get(..4) != Some(b"RIFF") || input.get(8..12) != Some(b"WAVE") {
+        return Err("SoundEffect requires a local WAV file".into());
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("sound preload cancelled".into());
+    }
+    let capacity = MAX_SAMPLES / CHANNELS + 1;
+    let mut decoded = vec![0.0; capacity * CHANNELS];
+    let mut frames = 0;
+    // SAFETY: Both slices remain alive for this synchronous miniaudio decode.
+    // The output holds capacity interleaved stereo frames.
+    let result = unsafe {
+        xrack_audio_sys::xr_audio_decode_wav(
+            input.as_ptr(),
+            input.len(),
+            decoded.as_mut_ptr(),
+            capacity as u64,
+            &mut frames,
+        )
+    };
+    if result != 0 || frames == 0 {
+        return Err(format!("Could not decode WAV samples ({result})"));
+    }
+    if frames >= capacity as u64 {
+        return Err("SoundEffect supports WAV clips of up to 10 seconds".into());
+    }
+    decoded.truncate(frames as usize * CHANNELS);
+    Ok(decoded.into())
 }
 
 impl Drop for Sound {
@@ -428,6 +485,15 @@ impl MediaSession for Sound {
                 self.preload = None;
             }
         }
+        #[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
+        if self.play_pending
+            && self.samples.as_ref().is_some_and(Result::is_ok)
+            && self.mixer.ready.get().is_none()
+            && let Err(error) = self.mixer.start()
+        {
+            let _ = self.mixer.ready.set(Err(error));
+        }
+        let device_ready = matches!(self.mixer.ready.get(), Some(Ok(())));
         let error = self
             .samples
             .as_ref()
@@ -440,10 +506,17 @@ impl MediaSession for Sound {
             });
         if let Some(error) = error {
             self.state.error.clone_from(error);
+            self.state.ready = false;
+            self.state.playing = false;
+            self.state.loops_remaining = 0;
             self.state.status = MediaStatus::Failed;
             self.play_pending = false;
         } else if let Some(Ok(samples)) = &self.samples
-            && matches!(self.mixer.ready.get(), Some(Ok(())))
+            && (cfg!(any(
+                not(feature = "ffmpeg"),
+                target_os = "android",
+                target_os = "ios"
+            )) || device_ready)
         {
             self.state.ready = true;
             let mut voices = self
@@ -451,7 +524,7 @@ impl MediaSession for Sound {
                 .voices
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if std::mem::take(&mut self.play_pending) {
+            if device_ready && std::mem::take(&mut self.play_pending) {
                 voices.insert(
                     self.id,
                     Voice {

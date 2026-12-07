@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
@@ -28,6 +29,12 @@ rust_library(
     crate_features = select({
         "//crates/xrack-media:enabled_config": ["media"],
         "//conditions:default": [],
+    }) + selects.with_or({
+        ("@platforms//os:android", "@platforms//os:ios"): ["mobile_audio"],
+        "//conditions:default": [],
+    }) + select({
+        "//crates/xrack-media:mobile_video_config": ["mobile_video"],
+        "//conditions:default": [],
     }),
     crate_name = "xrack_platform_winit",
     crate_root = "src/lib.rs",
@@ -44,8 +51,12 @@ rust_library(
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
-    ] + all_crate_deps(normal = True) + select({
-        "//crates/xrack-media:enabled_config": ["//crates/xrack-media:xrack_media"],
+    ] + all_crate_deps(normal = True) + selects.with_or({
+        (
+            "@platforms//os:android",
+            "@platforms//os:ios",
+            "//crates/xrack-media:enabled_config",
+        ): ["//crates/xrack-media:xrack_media"],
         "//conditions:default": [],
     }),
 )

@@ -23,31 +23,10 @@ bazel_dep(name = "rules_kotlin", version = "2.4.21")
 bazel_dep(name = "rules_jvm_external", version = "7.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
-bazel_dep(name = "ffmpeg", version = "9.0.1.beta.bcr.6")
 bazel_dep(name = "fontconfig", version = "2.16.0")
 
-# OpenSSL needs Winsock declarations and a native Perl runtime on Windows.
-bazel_dep(name = "openssl", version = "3.5.9.bcr.1")
+include("//bazel:media.MODULE.bazel")
 bazel_dep(name = "rules_perl", version = "2.1.0")
-
-single_version_override(
-    module_name = "ffmpeg",
-    patches = [
-        "//bazel:ffmpeg_hls_window.patch",
-        "//bazel:ffmpeg_capture_interrupt.patch",
-        "//bazel:ffmpeg_windows_probes.patch",
-    ],
-    patch_strip = 1,
-)
-
-single_version_override(
-    module_name = "openssl",
-    patches = [
-        "//bazel:openssl_windows_ssize_max.patch",
-        "//bazel:openssl_windows_winstore.patch",
-    ],
-    patch_strip = 1,
-)
 
 # auditwheel checks --version. The BCR build does not run configure.
 single_version_override(
@@ -145,6 +124,7 @@ single_version_override(
         "//bazel:bindgen_libclang_runtime.patch",
         "//bazel:bindgen_toolchain_headers.patch",
         "//bazel:bindgen_windows_imports.patch",
+        "//bazel:bindgen_apple_sdk.patch",
     ],
     patch_strip = 1,
 )

@@ -846,6 +846,7 @@ marker-reached(marker) => {
 | `ray-cast(origin, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 返回距离起点最近的命中。 |
 | `ray-cast-all(origin, direction, distance, group-mask, ignore-body, include-sensors) -> [PhysicsHit2D]` | 返回每个刚体的首次命中，按距离从近到远排列。每次调用返回独立列表。 |
 | `sweep-circle(center, radius, direction, distance, group-mask, ignore-body, include-sensors) -> PhysicsHit2D` | 沿给定方向移动圆形，返回首次接触。命中距离是圆心的移动距离，位置是被命中形状上的接触点。 |
+| `sweep-circle-all(center, radius, direction, distance, group-mask, ignore-body, include-sensors) -> [PhysicsHit2D]` | 沿同一路径返回全部命中。每个刚体只保留首次接触，按距离和句柄排序。 |
 | `overlap-circle(center, radius, group-mask, ignore-body, include-sensors) -> [int]` | 返回当前与圆形相交的刚体句柄，按句柄排序。 |
 | `overlap-box(center, size, angle, group-mask, ignore-body, include-sensors) -> [int]` | 用带旋转的矩形查询当前重叠。 `size` 使用完整宽高，正角度顺时针。 |
 | `add-oriented-box(center, size, angle, mass, friction, restitution) -> int` | 创建有初始旋转的实心矩形。`size` 是旋转前的完整宽高，正角度顺时针。 |
@@ -1973,6 +1974,8 @@ Model3D {
 `CrossModelOpticalTransfer` 使用两个独立 glTF 文件，对照玻璃材质应用到同一批漆面绘制里的薄、普通和厚三个节点的效果。可用“远景 LOD”检查简化网格，或运行 `bazel run //examples/puzzle3d:play_material_variants -- --cross-model-optics`。
 
 `Scene3D.mesh-material-variants(asset)` 和 `Scene3D.mesh-animation-clips(asset)` 按源顺序列出变体和动画。优先使用唯一名称，缺名、重名或保留格式的名称使用 `#n`。返回值可直接用于 `material-variant` 和 `animation`。`Scene3D.mesh-animation-duration(asset, clip)` 返回片段秒数，找不到时返回 0。
+
+`Scene3D.mesh-animation-node(asset, clip, time, selector) -> meshnode3d` 按秒采样指定 glTF 片段中的一个节点，计算它和祖先的变换。返回的 `origin` 和坐标轴位于资产空间，适合在动画事件发生时读取武器或发射挂点。 `selector` 接受唯一名称、完整路径或 `"#源索引"`。有限时间收敛到片段范围，找不到片段或节点、时间非有限时返回 `valid: false`。渲染时用到的模型摆放、混合和外部姿态覆盖可继续通过 `Scene3D.scene-node` 查询。
 
 这些函数接受 `MeshLoader3D.asset`、宿主传入的 `meshasset3d` 或 `@mesh-url` 生成的键。目录从已导入的资产缓存，返回独立的可编辑列表。VS Code 可在已知资源的变体和动画参数中补全选择器。Python 可通过资产的 `material_slots()`、`material_variants()`、`animation_clips()` 和 `animation_duration()` 读取。可在预览中选择 `MeshCatalogDemo`，或运行 `bazel run //examples/puzzle3d:play_gpu_instancing -- --catalog`。 [目录示例](../examples/puzzle3d/gpu_instancing.xr)
 
@@ -4705,6 +4708,16 @@ simulation := GameClock {
 
 2D **Checkpoint Courier** 的黄色地砖先耗护盾，红色地砖直接损伤车身并触发检查点重生。3D **Orb Courier** 把弹道命中接到了同一个组件，并用接收器的材质变化显示护盾耗尽。 [2D 示例](../examples/beacon-relay/checkpoint-courier.xr) · [3D 示例](../examples/relay-outpost/orb-courier.xr) · [组件源码](../crates/xrack/ui/health.xr)
 
+#### 动态实体的生命值 GameHealthPool
+
+从 `xrack/ui/health.xr` 导入 `GameHealthPool`。在实体生成时调用 `register(id: string, health: int, shield: int) -> bool`，以稳定的业务 ID 为它创建独立的生命值、护盾和受伤保护状态。空 ID 或重复 ID 会返回 `false`，原状态保持不变。`state-of(id) -> GameHealthState` 可以绑定到血条，找不到时返回生命与上限均为 0 的状态。`entries: [GameHealthEntry]` 提供包含 ID 和生命状态的只读模型。
+
+| 接口 | 用法 |
+| --- | --- |
+| `apply-damage(id: string, amount: int, mode: DamageMode, source: string) -> DamageReport` | 沿用 `GameHealth` 的伤害规则。未知实体返回 `Invalid`。 `damaged(id, report)` 在该实体状态提交后触发。 |
+| `restore(id: string, health: int, shield: int) -> bool`、`advance(seconds: float)` | 回复仍存活的实体，并用固定步进推进各实体独立的受伤保护。 |
+| `remove(id: string) -> bool`、`clear()` | 实体退场时清理对应记录。关卡停止时可统一清空。 |
+
 #### 游戏攻击窗口 GameAttack
 
 从 `xrack/ui/attack.xr` 导入 `GameAttack`、`AttackSpec` 和 `AttackTarget`。用 `begin(spec) -> int` 启动一次攻击。 `AttackSpec` 包含攻击者 ID、阵营、是否允许友伤、伤害量与模式，以及 `windup`、`active-time`、`recovery` 三段模拟时间，单位为秒。返回值为正数时是本次攻击的票据，返回 `0` 表示忙碌或参数无效。
@@ -4726,10 +4739,93 @@ simulation := GameClock {
 | --- | --- |
 | `animation-marker(ticket: int, clip: string, name: string, position: float) -> AttackMarkerResult` | 从动画的 `marker-reached` 转发标记。 `AnimatedSprite2D` 传 `marker.frame`， `AnimationPlayer3D` 传 `marker.time`。只接受当前票据与片段的正序标记，返回 `Opened`、 `Closed` 或 `Ignored`。 |
 | `animation-finished(ticket: int, clip: string) -> bool` | 从 `finished` 结束当前攻击。即使片段少了关闭标记，播放完成后也会结束命中期。中途跳播、停止或替换片段时用 `cancel(ticket)` 结束旧攻击。 |
+| `window-opened(ticket: int, position: float)` | 进入命中期后触发，可在标记时刻读取并保存第一个攻击点。 |
+| `window-closing(ticket: int, position: float)` | 离开命中期前触发。回调内仍可提交最后一段扫掠的命中，返回后才进入后摇。 |
 
 在 `Opened` 到达时立即查询一次碰撞，之后可以在命中期逐步补查。这样，动画一次推进跨过打开和关闭标记时，打开标记仍有一次采样机会。播放器会先提交整步的视觉姿态，再按顺序交付标记；如果攻击范围依赖动画骨骼的姿态，可按标记位置单独采样。一次攻击中同一目标仍只接受一次命中。
 
 运行 `bazel run //examples/relay-outpost:play_sparring_yard`，或在 VS Code 打开 **Sparring Yard**。左侧用 `PhysicsWorld2D.overlap-box`，右侧用 `Physics3D.shape-overlap`。使用 **Step in** 可够到远处的练习机，**Query** 可切换查询和标记来源，**Speed** 可比较正常和双倍播放。蓝方队友保持满血。 [练习场示例](../examples/relay-outpost/sparring-yard.xr) · [组件源码](../crates/xrack/ui/attack.xr)
+
+#### 动画挂点的连续命中检测
+
+在 `window-opened` 采样起始挂点，在命中期内跟踪上一采样点，并在 `window-closing` 提交最后一段。2D 可把精灵帧序号映射到自定义挂点，用 `PhysicsWorld2D.sweep-circle-all` 查询相邻点之间经过的刚体。3D 可用 `Scene3D.mesh-animation-node` 取得标记时刻的节点姿态，应用模型的摆放后，再用 `Physics3D.shape-cast-all` 扫掠。把命中结果交给原攻击票据去重。
+
+扫掠每次沿两点之间的一段直线推进。弧形轨迹可以增加采样点。循环回绕、传送或离散跳帧时，重新设置前一个采样点，避免把不连续的姿态连成一次移动。
+
+运行 `bazel run //examples/relay-outpost:play_motion_strike`，或在 VS Code 打开 **Motion Strike**。点击 **Step 1 second** 一步跨过两个标记，2D 和 3D 的采样端点都没有与薄靶重叠，但两道扫掠各能确认一次命中。 [连续命中示例](../examples/relay-outpost/motion-strike.xr)
+
+#### 单关卡波次与实体退场 GameEncounter
+
+从 `xrack/ui/encounter.xr` 导入 `GameEncounter`、`EncounterWave`、`EncounterSpawn` 和 `EncounterPosition`。在 `waves` 声明波次 ID、标题、开波前的 `delay` 和生成表。每条 `EncounterSpawn` 指定实体 `kind`、本波内的 `time` 与出生点。时间使用秒，依次非递减，相同时间按声明顺序生成。出生点可用 `At2D(point2d)` 或 `At3D(point3d)`。组件会在开局时校验并复制整个生成表，游戏中保存的这份配置保持稳定。
+
+| 接口 | 用法 |
+| --- | --- |
+| `start() -> bool` | 从空闲或已完成状态开始新一轮。 `ticket` 标识本次遭遇战，非法配置返回 `false`。 |
+| `advance(seconds: float)` | 通常由 `GameClock.step` 调用。 `max-alive` 默认 16。达到上限时，已到时间的实体留在队首，空出位置后可用 `advance(0)` 继续派出。 |
+| `actors: [EncounterActor]`、`spawned(actor)` | `actors` 是可绑定的只读模型，适合驱动 2D 重复项或为 3D 场景增删记录。每个实体有稳定的 `id`、轮次票据、所属波次及出生点。事件在实体加入后触发。 |
+| `retire(ticket: int, id: string, reason: EncounterRetirement) -> bool` | 将当前轮仍在场的实体退役。导入 `EncounterRetirement` 后可指定 `EncounterRetirement::Defeated` 或 `EncounterRetirement::Despawned`。 `retired(actor, reason)` 可用于物理清理和计分。过期票据、未知 ID 和重复回执返回 `false`。 |
+| `wave-cleared(wave, ticket)` | 本波全部派出并退场后触发一次，随后由时钟推进下一波的等待。最后一波清场后，`phase` 变为 `Completed`。 |
+| `cancel(ticket) -> bool`、`stopped(ticket, actors)` | 停止当前轮，事件携带停止时仍在场的实体快照，方便清理它们的物理体或音效。 |
+
+运行 `bazel run //examples/relay-outpost:play_relay_watch`，或在 VS Code 打开 **Relay Watch**。左侧是可点击的 2D 地图，右侧通过真实 3D 拾取拦截同一批实体。切换 **Clock: Manual** 可以分步观察在场上限、队列补位和两波之间的等待。 [示例](../examples/relay-outpost/relay-watch.xr) · [组件源码](../crates/xrack/ui/encounter.xr)
+
+#### Relay Defense 防守关卡
+
+运行 `bazel run //examples/relay-outpost:play_relay_defense`，或在 VS Code 打开 **Relay Defense**。两个视图中的塔位共用同一份部署状态。空塔位花费 3 点资源建造，基础塔发射飞行弹体，到达目标后才扣血。花费 2 点升级后，防御塔改用即时脉冲，射程和伤害增加，后续冷却缩短。每拦截一个目标获得 1 点资源。也可以点击移动目标手动发射脉冲。护航载具有护盾，目标抵达终点会损伤基地，守过两波则胜利。
+
+场景用 `Path3D` 声明航线，开局保存视口准备好的路线。每个固定步通过 `Scene3D.path-position` 更新在场实体，地图和 3D 拾取共享位置与 ID。`GameEncounter.spawned` 注册实体生命值，命中通过 `GameAttack` 和 `GameHealthPool` 结算，退场会同步删除模型和生命值记录。到达终点的事件先结算基地损伤，再决定是否清场，防止最后一只漏网目标在摧毁基地的同一帧触发胜利。 [关卡源码](../examples/relay-outpost/relay-defense.xr)
+
+#### 防御塔射程、索敌和冷却 GameTurrets
+
+从 `xrack/ui/turret.xr` 导入 `GameTurrets`、`TurretSpec`、`TurretTarget` 和 `TurretPriority`。 `TurretSpec` 定义塔位 ID、位置、射程、开火间隔、伤害及优先级。候选目标提供稳定 ID、同一坐标系中的位置及路线进度。平面玩法可把目标和塔位放在同一高度。
+
+| 接口 | 用法 |
+| --- | --- |
+| `deploy(spec: TurretSpec) -> bool`、`configure(spec: TurretSpec) -> bool` | 部署新的塔或修改既有塔的配置。部署使用新的身份，修改保留已经开始的冷却。 |
+| `advance(seconds: float, targets: [TurretTarget])` | 按部署顺序更新。 `Nearest` 选择射程内最近的目标；`Frontmost` 优先选择路线进度最大的目标，进度相同再比较距离。同等条件按候选表顺序处理。每塔每步最多发射一次。 |
+| `can-engage(turret, target) -> bool` | 可按队伍、遮挡或当前存活状态进一步筛选。前一座塔已击毁的目标，可以在同一步从后续塔的候选中排除。 |
+| `fired(shot)`、`turrets: [TurretState]` | 冷却状态提交后发出射击事件。事件携带发射者、目标、坐标、伤害和模式，可交给 `GameHealthPool` 或用于生成弹道。 |
+| `remove(id: string) -> bool`、`clear()` | 撤销一个塔位或清空全部部署。 |
+
+#### 多枚制导弹体 GameProjectiles
+
+从 `xrack/ui/projectiles.xr` 导入 `GameProjectiles`、`ProjectileLaunch` 和 `ProjectileTarget`。把塔的发射事件转换为 `launch(spec: ProjectileLaunch) -> string`，指定发射者、目标 ID、出生位置、速度、接触半径、寿命及伤害。有效发射返回新的弹体 ID。 `projectiles` 是只读模型，可以用同一份坐标驱动 2D 和 3D 绘制。
+
+| 接口 | 用法 |
+| --- | --- |
+| `target-state(id: string) -> ProjectileTarget` | 每步读取同一目标的当前位置。 `valid: false` 表示目标已退场，弹体按 `ProjectileEnd::TargetLost` 结束。 |
+| `advance(seconds: float)` | 每枚弹体以指定速度向目标的这步位置移动。使用自身和目标在相邻采样之间的线段计算最早接触点。同一步按发射顺序结算。 |
+| `obstruction(start, finish, launch) -> float` | 可接入地图或物理查询。返回 `[0, 1]` 内的最早阻挡比例，返回 `-1` 表示路径通畅。 |
+| `impacted(projectile)`、`expired(projectile, reason)` | 弹体退场后发出事件。只有命中事件需要结算伤害；失去目标、碰到遮挡或到达寿命时可以播放独立的效果。 |
+| `capacity`、`clear()` | 在场上限默认 128。可在关卡重置时清空当前弹体。 |
+
+在 **Relay Defense** 建一座基础塔并切换手动时钟，逐步观察弹体出现在两个视图中，抵达后才结算命中。如果手动脉冲先击毁目标，仍在路上的弹体会失效。 [演示源码](../examples/relay-outpost/relay-defense.xr)
+
+#### 文本地图与地形编辑 TileLevelCodec
+
+从 `xrack/ui/tile_level.xr` 导入 `TileLevelCodec`、`TileLevel`、`TileLevelDocument` 和 `TileLevelIssue`。地图每行一排格子，以空格或制表符分开，`.` 表示空地，`#` 表示墙，`S` 和 `G` 分别表示入口和终点。
+
+```text
+S . #
+# . G
+```
+
+`decode(text: string) -> TileLevelDocument` 校验矩形尺寸、容量、格子符号和唯一的起终点。默认还检查两点之间是否存在通路。编辑器草稿可设置 `require-route: false`，先调整墙体，再用严格模式确认地图可玩。合法结果的 `issue` 为 `TileLevelIssue::Valid`。`level` 提供列数、按行排列的格子以及起终点索引，可以直接用于 `TileBuildGrid`，也可以用来构建 3D 地板和障碍。`encode(level)` 输出统一的文本格式。
+
+在 Grid Defense 打开 **Map editor…**，点击格子放置或移除墙体，也可以改写文本中的 `S` 和 `G`。点击 **Start on this map** 后，2D 地图与 3D 场景同时切换。Grid Defense 的示例地图是 8 × 5。回放和存档会带上自定义地图，换窗口时一并载入。早期版本的 Grid Defense 回放仍使用原始地图。 [地图组件](../crates/xrack/ui/tile_level.xr) · [关卡编辑示例](../examples/relay-outpost/grid-defense.xr)
+
+#### 建筑占格与路线保护 TileBuildGrid
+
+从 `xrack/ui/build_grid.xr` 导入 `TileBuildGrid`、`GridBuilding`、`GridRoute` 和 `GridTraveler`。用 `tiles` 和 `columns` 配置矩形网格，`0` 为可通行格，其余值为障碍。 `routes` 列出必须保留的入口到出口路线，格子按行编号，从 `0` 开始。
+
+| 接口 | 用法 |
+| --- | --- |
+| `reset() -> bool` | 校验初始地图并保存地图和保护路线。配置非法时保留当前状态。 |
+| `place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult` | 用左上格及宽高申请矩形占地。整块可用且保护路线均可达时才提交。重复 ID、越界、已有障碍和切断路线各返回相应结果。 |
+| `remove(id: string) -> bool`、`path(start, goal) -> [int]` | 移除建筑并恢复它占用的格子，以当前布局用 A* 查询路线。成功的修改增加 `revision`，`buildings` 可驱动两个视图的建筑显示。 |
+| `walk(traveler: GridTraveler, goal: int, distance: float) -> GridTraveler` | 用格为单位推进。 `cell` 是最近经过的中心格，`next` 与 `fraction` 描述正在走的边。有剩余距离时先到下一中心，再按当前图继续走。 |
+
+把正在移动的实体的当前格、下一格到出口的路线一并传给 `place`，避免在移动途中占掉它脚下或即将到达的位置。**Grid Defense** 将同一个网格画在 2D 地图和 3D 地面上。点击空格建塔会改变路线，点击已有建筑拆除并恢复通路。通过 **Clock: Manual** 可以逐步观察前进中的实体完成已走的一段，再采用新路线。界面还提供录制、暂停回放和单步。运行 `bazel run //examples/relay-outpost:play_grid_defense` 或在 VS Code 打开示例。 [关卡源码](../examples/relay-outpost/grid-defense.xr)
 
 #### 多关卡进度 GameCampaign
 
@@ -4829,6 +4925,51 @@ bazel run //examples/beacon-relay:play_archive_run -- --save-file ./archive-run.
 `snapshot()` 返回独立的帧序列，`load(tape, rate)` 可载入由宿主保存的序列。应用负责在录制和回放开始前恢复同一份初始游戏状态、随机种子和关卡。Ledge Hop 的 **Record** 从起点开始录制，**Stop** 可提前结束，**Replay** 重放这段操作。完成关卡时也会自动结束录制。 [Ledge Hop 示例](../examples/beacon-relay/ledge-hop.xr) · [回放模块源码](../crates/xrack/ui/replay.xr)
 
 Depot Patrol 将调度、开关实体门和移箱操作编码为输入动作。录制和回放都从重建后的物理世界开始。用 **Pause** 冻结画面，点击 **Step** 可观察下一物理步如何提交门的位置并更新路线，再用 **Resume** 继续到站。 [Depot Patrol 示例](../examples/depot-patrol/patrol.xr)
+
+#### 游戏命令回放 GameCommandReplay
+
+从 `xrack/ui/command_replay.xr` 导入 `GameCommandReplay`、`GameCommand` 和 `GameCommandValue`。命令由应用提供名称和参数，参数支持索引、文本、2D 或 3D 点以及空值。 `context` 可标记地图、规则版本和随机种子，和固定步频一起用于校验可回放性。
+
+| 接口 | 用法 |
+| --- | --- |
+| `record()`、`submit(command: GameCommand) -> bool` | 开始记录，按提交顺序保存当前模拟步边界上的命令。应用可选择只记录成功的玩法操作。 |
+| `record-tick() -> bool` | 每实际推进一个固定模拟步时调用一次。空步也会保留，连续操作可以发生在同一边界。 |
+| `stop()`、`snapshot() -> GameCommandTape`、`load(tape: GameCommandTape) -> bool` | 结束录制或回放并清零游标。快照包含上下文、步频、总步数和稀疏命令批次，批次及其中的命令都独立复制。加载校验批次顺序、容量和兼容性，失败时保留原回放。 |
+| `play()`、`pause()`、`resume()`、`next()`、`step()` | 从头回放或控制回放游标。播放时用 `next()`，暂停时用 `step()` 取一帧。 `cursor` 表示已取出的模拟步数。 |
+| `branch() -> bool` | 从应用已消费的位置继续记录。保留已应用的命令和固定步，丢弃游标后尚未取出的命令。同一步的末尾命令如果已经取出，也会保留。 |
+
+收到 `GameCommandFrame` 后，先按顺序应用 `commands`，再在 `simulate` 为真时执行一个固定步。停止前、最后一个模拟步之后的命令也会交付，此时 `simulate` 为假。容量溢出或录制中变更上下文、步频会使本次采集不可回放。应用在播放前负责恢复与录制一致的初始状态。
+
+在 **Grid Defense** 点击 **Record new round**，建造、拆除并推进关卡，然后停止录制。 **Replay** 从初始地图开始并保持暂停， **Step replay** 可以看到建造改变路线的那一步， **Resume** 则按原步频播放剩余部分。 [回放模块源码](../crates/xrack/ui/command_replay.xr) · [关卡示例](../examples/relay-outpost/grid-defense.xr)
+
+从同一模块导入 `GameCommandCodec`，可用 `encode(tape: GameCommandTape) -> string` 导出快照。文本带有格式版本，保留命令顺序、Unicode、换行和 2D/3D 点坐标。`decode(text: string) -> GameCommandDocument` 检查格式、容量、步数和批次顺序。结果的 `valid` 为真后，将 `tape` 交给 `GameCommandReplay.load()` 校验当前关卡上下文和步频。应用也可在载入前校验玩法命令和参数范围。
+
+在 Grid Defense 点击 **Replay & checkpoint…**，用 **Copy text** 复制录完的对局。也可以把这段文本存为文件。另开原生窗口或 VS Code 预览，用 **Paste text** 和 **Replay from start** 从第 0 步开始。格式错误或地图定义无效时保留当前棋盘和已有录像。
+
+#### 中途存档和续局
+
+Grid Defense 的普通对局也会记录成功的建造、拆除和开局命令。战斗进行时打开 **Replay & checkpoint…**，点击 **Save checkpoint** 保存到当前存档槽。**Continue saved** 读取槽位，**Continue from text** 从粘贴的命令日志恢复。恢复会在独立对局中分批重建战场，全部命令应用成功后才切换。取消或遇到无法执行的命令时，继续保留原对局。在恢复位置用 **Step 0.25 s** 单步，或切换到 **Clock: Live** 继续玩。后续命令会接着写入日志，可以再次保存。
+
+预览使用当前会话内的存档槽，跨预览可以复制存档文本。原生示例指定路径后会把存档原子写入磁盘，下次启动自动尝试恢复。 [关卡示例](../examples/relay-outpost/grid-defense.xr) · [命令回放组件](../crates/xrack/ui/command_replay.xr)
+
+```sh
+bazel run //examples/relay-outpost:play_grid_defense -- --save-file ./grid-defense.save
+```
+
+#### 可复现的游戏随机数 GameRandom
+
+从 `xrack/ui/game_random.xr` 导入 `GameRandom`。每个实例有自己的随机状态。用 `reset(seed: int)` 开始一局，为刷怪、掉落或纯视觉效果分配独立的组件实例，并通过 `stream` 设置各自的序列。未显式重置的实例使用种子 0。修改 `stream` 后，通过 `reset` 启用新序列。
+
+| 接口 | 行为 |
+| --- | --- |
+| `next() -> int` | 推进一次并返回范围为 0 到 4294967295 的整数。 |
+| `unit() -> float` | 推进一次并返回范围为 [0, 1) 的浮点数。 |
+| `index(count: int) -> int` | 推进一次并按比例映射到 `[0, count)`。支持 1 到 2147483648 个候选项。参数超出范围时返回 -1 并保留状态。 |
+| `snapshot() -> int`、`restore(state: int) -> bool` | 读取和恢复随机状态，用于存档和热重载后的状态恢复。恢复只接受 0 到 4294967295，失败时保留当前状态。 |
+
+生成器的状态递推为 `(state * 1664525 + 1013904223) % 4294967296`。相同种子、序列编号和抽取顺序可在解释器及 Rust AOT 中复现。把抽取放在固定步或玩法事件里。界面的绑定可以读取结果或快照。
+
+Grid Defense 的 **Next seed** 设置下一局种子。该种子会随开局命令一起录制，回放时同时复现 2D 和 3D 的侦察机配色以及击落获得的 **Salvage**。旧回放里的无参数开局命令使用种子 0。 [随机数组件](../crates/xrack/ui/game_random.xr) · [关卡示例](../examples/relay-outpost/grid-defense.xr)
 
 #### 合并游戏输入来源
 
@@ -5373,9 +5514,9 @@ sparks := ParticleSystem3D {
 
 ### SoundEffect
 
-`SoundEffect` 在组件根部以具名的非视觉对象声明。启用 Cargo 的 `media`
-feature 或 Bazel 的 `--config=media` 后，它会在组件挂载时异步预加载本地
-WAV。相对路径以声明所在的 `.xr` 文件为准。支持 8、16、24、32 位整数 PCM
+`SoundEffect` 在组件根部以具名的非视觉对象声明，组件挂载时会异步预加载本地
+WAV。桌面端通过 Cargo 的 `media` feature 或 Bazel 的 `--config=media` 启用音效。
+相对路径以声明所在的 `.xr` 文件为准。支持 8、16、24、32 位整数 PCM
 和 32、64 位浮点 WAV。短音效最多 10 秒，文件最多 16 MiB。
 
 ```xr
@@ -5404,6 +5545,8 @@ confirm := Button {
 打开 [示例](../examples/sound_effect/sound_effect.xr) 并启动实时预览。
 点击按钮或在聚焦的预览面板按 F2 触发音效。勾选「循环播放」可持续播放，
 点击停止按钮或按 F3 结束。
+
+Android 和 iOS 的 Bazel 独立应用与嵌入 SDK 也支持 `SoundEffect`。移动端用 miniaudio 预加载本地 WAV，在首次播放时打开输出设备。离开前台后停止当前音效。iOS 输出沿用宿主应用的音频会话设置。 [移动端运行与验证](../examples/sound_effect/MOBILE.md)
 
 #### 3D 立体声定位
 
@@ -5434,6 +5577,8 @@ confirm := Button {
 
 `MediaPlayer` 接收本地文件或 HTTP(S) URL。相对路径以声明控件的 `.xr` 文件所在目录为准。`autoplay` 默认为 `false`，`volume` 范围是 0 到 1，`muted` 可静音。`playback-rate` 支持 0.25 到 4 倍速，当前倍速会改变音高。`loops` 默认为 1，设为 -1 可循环播放可定位的媒体。
 
+在 Android 和 iOS 上，用 `--config=mobile-media` 构建带播放能力的独立应用或嵌入 SDK。移动端沿用 FFmpeg 解码、miniaudio 输出和 XRack 场景中的视频绘制。应用进入后台时播放器暂停，回到前台后可用 `play()` 从原进度继续。 [移动端示例和验证命令](../examples/video/MOBILE.md)
+
 使用 `xrackc --emit mlir -o` 导出时，编译器会记录媒体声明相对于输出文件的位置。移动 MLIR 和媒体文件时，保持二者的相对目录关系即可。
 
 用 `play()`、`pause()`、`stop()` 和 `seek(seconds)` 控制播放。`position`、`duration` 以秒为单位。可绑定的 `status` 值有 `empty`、`loading`、`seeking`、`buffering`、`paused`、`playing`、`stopped`、`ended` 和 `failed`，`buffer-progress` 在 0 到 1 之间。拖动进度时可用 `Slider { live: false; }`，根据 `seekable` 启禁滑块，绑定 `minimum: player.seek-start;` 和 `maximum: player.seek-end;`，在 `changed(seconds)` 中定位。
@@ -5453,7 +5598,7 @@ HLS 点播和直播都支持动态码率。多码率源从低码率开始，在�
 
 `network-bandwidth` 可用于调试 HTTP(S) HLS。它以 bit/s 为单位限制压缩数据送入播放缓冲的速度，设为 `0` 则解除限制。修改它会保留当前媒体会话。
 
-直播时 `live` 为真，`seek-start` 和 `seek-end` 随服务器保留的完整分片滑动，`position` 和回看范围使用同一条秒数时间线。定位会限制在当前可播放范围内。`go-live()` 跳到安全直播位置并开始播放，`at-live-edge` 表示已追上该位置。点播的回看范围是 0 到 `duration`，直播的 `duration` 为 0。
+直播时 `live` 为真，`seek-start` 和 `seek-end` 随服务器保留的完整分片滑动，`position` 和回看范围使用同一条秒数时间线。定位会限制在当前可播放范围内。`go-live()` 跳到安全直播位置并开始播放。`at-live-edge` 表示已到达或接近该位置，判定容许播放列表前进约一个分片的误差。点播的回看范围是 0 到 `duration`，直播的 `duration` 为 0。
 
 ## 焦点作用域
 

@@ -9,32 +9,20 @@ export struct DamageReport {
     outcome: DamageOutcome, source: string, health-lost: int, shield-lost: int, remaining: GameHealthState,
 }
 
-export component GameHealth inherits Rectangle {
-    in property <int> spawn-health: 100;
-    in property <int> spawn-shield: 0;
-    in property <float> hit-protection: 0.25;
+global HealthRules {
+    pure function spawn(health: int, shield: int) -> GameHealthState {
+        let maximum = Math.max(1, health);
+        let barrier = Math.max(0, shield);
+        GameHealthState {
+            health: maximum, max-health: maximum, shield: barrier, max-shield: barrier, protection: 0,
+        }
+    }
 
-    out property <GameHealthState> state <- root.current;
-    out property <bool> alive <- root.current.health > 0;
-    out property <bool> invulnerable <- root.current.protection > 0;
-
-    private property <GameHealthState> full <- GameHealthState {
-        health: Math.max(1, root.spawn-health), max-health: Math.max(1, root.spawn-health),
-        shield: Math.max(0, root.spawn-shield), max-shield: Math.max(0, root.spawn-shield), protection: 0,
-    };
-    private property <GameHealthState> current: root.full;
-
-    visible: false;
-
-    callback damaged(report: DamageReport);
-
-    callback apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport => {
-        let before = root.current;
+    pure function damage(before: GameHealthState, amount: int, mode: DamageMode, source: string, protection: float) -> DamageReport {
         let accepted = amount > 0 && before.health > 0 && before.protection == 0;
         let shield-lost = accepted && mode == DamageMode::ShieldFirst ? Math.min(before.shield, amount) : 0;
         let health-lost = accepted ? Math.min(before.health, amount - shield-lost) : 0;
         let defeated = accepted && health-lost == before.health;
-        let protection = root.hit-protection;
         let after = accepted ? GameHealthState {
             health: before.health - health-lost,
             shield: before.shield - shield-lost,
@@ -44,11 +32,45 @@ export component GameHealth inherits Rectangle {
         let outcome = amount <= 0 ? DamageOutcome::Invalid : before.health == 0 ? DamageOutcome::AlreadyDefeated
             : before.protection > 0 ? DamageOutcome::Invulnerable
             : defeated ? DamageOutcome::Defeated : DamageOutcome::Hit;
-        let report = DamageReport {
+        DamageReport {
             outcome: outcome, source: source, health-lost: health-lost, shield-lost: shield-lost, remaining: after,
-        };
-        if accepted {
-            root.current = after;
+        }
+    }
+
+    pure function restore(current: GameHealthState, health: int, shield: int) -> GameHealthState {
+        let valid = current.health > 0 && health >= 0 && shield >= 0;
+        let restored-health = valid ? Math.min(health, current.max-health - current.health) : 0;
+        let restored-shield = valid ? Math.min(shield, current.max-shield - current.shield) : 0;
+        GameHealthState {
+            health: current.health + restored-health, shield: current.shield + restored-shield, ..current
+        }
+    }
+
+    pure function advance(current: GameHealthState, seconds: float) -> GameHealthState {
+        GameHealthState { protection: Math.max(0, current.protection - seconds), ..current }
+    }
+}
+
+export component GameHealth inherits Rectangle {
+    in property <int> spawn-health: 100;
+    in property <int> spawn-shield: 0;
+    in property <float> hit-protection: 0.25;
+
+    out property <GameHealthState> state <- root.current;
+    out property <bool> alive <- root.current.health > 0;
+    out property <bool> invulnerable <- root.current.protection > 0;
+
+    private property <GameHealthState> full <- HealthRules.spawn(root.spawn-health, root.spawn-shield);
+    private property <GameHealthState> current: root.full;
+
+    visible: false;
+
+    callback damaged(report: DamageReport);
+
+    callback apply-damage(amount: int, mode: DamageMode, source: string) -> DamageReport => {
+        let report = HealthRules.damage(root.current, amount, mode, source, root.hit-protection);
+        if report.outcome == DamageOutcome::Hit || report.outcome == DamageOutcome::Defeated {
+            root.current = report.remaining;
             root.damaged(report);
         }
         report
@@ -56,24 +78,85 @@ export component GameHealth inherits Rectangle {
 
     callback restore(health: int, shield: int) -> bool => {
         let current = root.current;
-        let valid = current.health > 0 && health >= 0 && shield >= 0;
-        let restored-health = valid ? Math.min(health, current.max-health - current.health) : 0;
-        let restored-shield = valid ? Math.min(shield, current.max-shield - current.shield) : 0;
-        let changed = restored-health > 0 || restored-shield > 0;
-        if changed {
-            root.current = GameHealthState {
-                health: current.health + restored-health, shield: current.shield + restored-shield, ..current
-            };
-        }
+        let next = HealthRules.restore(current, health, shield);
+        let changed = next.health != current.health || next.shield != current.shield;
+        if changed { root.current = next; }
         changed
     }
 
     callback advance(seconds: float) => {
         let current = root.current;
         if current.protection > 0 && seconds > 0 && Math.is-finite(seconds) {
-            root.current = GameHealthState { protection: Math.max(0, current.protection - seconds), ..current };
+            root.current = HealthRules.advance(current, seconds);
         }
     }
 
     callback respawn() => { root.current = root.full; }
+}
+
+export struct GameHealthEntry { id: string, state: GameHealthState }
+
+export component GameHealthPool inherits Rectangle {
+    in property <float> hit-protection: 0.25;
+    out property <[GameHealthEntry]> entries <- Model.filter(root.roster, "id", "");
+
+    private property <[GameHealthEntry]> roster;
+    private property <GameHealthEntry> missing;
+
+    visible: false;
+
+    callback damaged(id: string, report: DamageReport);
+
+    pure function state-of(id: string) -> GameHealthState {
+        let entry = Model.at(root.roster, Model.index-of(root.roster, "id", id), root.missing);
+        entry.state
+    }
+
+    callback register(id: string, health: int, shield: int) -> bool => {
+        let accepted = id != "" && Model.index-of(root.roster, "id", id) < 0;
+        if accepted {
+            Model.append(root.roster, GameHealthEntry { id: id, state: HealthRules.spawn(health, shield) });
+        }
+        accepted
+    }
+
+    callback apply-damage(id: string, amount: int, mode: DamageMode, source: string) -> DamageReport => {
+        let row = Model.index-of(root.roster, "id", id);
+        let entry = Model.at(root.roster, row, root.missing);
+        let report = HealthRules.damage(entry.state, row < 0 ? 0 : amount, mode, source, root.hit-protection);
+        if report.outcome == DamageOutcome::Hit || report.outcome == DamageOutcome::Defeated {
+            Model.set(root.roster, row, GameHealthEntry { state: report.remaining, ..entry });
+            root.damaged(id, report);
+        }
+        report
+    }
+
+    callback restore(id: string, health: int, shield: int) -> bool => {
+        let row = Model.index-of(root.roster, "id", id);
+        let entry = Model.at(root.roster, row, root.missing);
+        let previous = entry.state;
+        let next = HealthRules.restore(previous, health, shield);
+        let changed = next.health != previous.health || next.shield != previous.shield;
+        if changed { Model.set(root.roster, row, GameHealthEntry { state: next, ..entry }); }
+        changed
+    }
+
+    callback advance(seconds: float) => {
+        if seconds > 0 && Math.is-finite(seconds) {
+            for entry[row] in root.roster {
+                let current = entry.state;
+                if current.protection > 0 {
+                    Model.set(root.roster, row, GameHealthEntry { state: HealthRules.advance(current, seconds), ..entry });
+                }
+            }
+        }
+    }
+
+    callback remove(id: string) -> bool => {
+        let row = Model.index-of(root.roster, "id", id);
+        if row >= 0 { Model.remove(root.roster, row); }
+        row >= 0
+    }
+
+    callback clear() => { Model.clear(root.roster); }
 }

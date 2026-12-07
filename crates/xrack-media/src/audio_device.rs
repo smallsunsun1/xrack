@@ -1,11 +1,12 @@
 use crate::MediaError;
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 use crate::ff::XrackAudioDevice;
 use std::{ffi::c_void, ptr::NonNull, sync::Arc};
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
 use xrack_audio_sys::XrackAudioDevice;
 
 pub(crate) const PLAYBACK_CHANNELS: usize = 2;
+pub(crate) const PLAYBACK_RATE: u32 = 48_000;
 
 pub(crate) struct AudioDevice<T> {
     handle: NonNull<XrackAudioDevice>,
@@ -18,7 +19,22 @@ impl<T: Send + Sync> AudioDevice<T> {
         state: Arc<T>,
         render: unsafe extern "C" fn(*mut c_void, *mut f32, u32, u32),
     ) -> Result<Self, MediaError> {
-        #[cfg(feature = "ffmpeg")]
+        Self::open_output(state, render, false)
+    }
+
+    pub(crate) fn open_effect(
+        state: Arc<T>,
+        render: unsafe extern "C" fn(*mut c_void, *mut f32, u32, u32),
+    ) -> Result<Self, MediaError> {
+        Self::open_output(state, render, true)
+    }
+
+    fn open_output(
+        state: Arc<T>,
+        render: unsafe extern "C" fn(*mut c_void, *mut f32, u32, u32),
+        _effect: bool,
+    ) -> Result<Self, MediaError> {
+        #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
         let (open, close) = {
             crate::native::load().map_err(|error| MediaError(error.into()))?;
             let api = crate::native::api();
@@ -29,9 +45,13 @@ impl<T: Send + Sync> AudioDevice<T> {
             };
             (open, close)
         };
-        #[cfg(not(feature = "ffmpeg"))]
+        #[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
         let (open, close) = (
-            xrack_audio_sys::xr_audio_open,
+            if _effect {
+                xrack_audio_sys::xr_sound_audio_open
+            } else {
+                xrack_audio_sys::xr_audio_open
+            },
             xrack_audio_sys::xr_audio_close,
         );
 

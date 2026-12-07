@@ -1,4 +1,5 @@
 use attack_probe_ui::AttackProbe;
+use motion_strike_ui::MotionStrike;
 use sparring_yard_ui::SparringYard;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::Value;
@@ -366,6 +367,99 @@ fn one_strike_counts_a_target_once_across_repeated_and_multiple_collider_overlap
         ),
         (2, 0, 1)
     );
+    assert!(!aot.get_running());
+    Ok(())
+}
+
+fn motion_drill() -> TestResult<(MotionStrike, Instance)> {
+    let mut aot = MotionStrike::new();
+    aot.set_realtime(false);
+    let live = interpreted(
+        include_str!("motion-strike.xr"),
+        "motion-strike.xr",
+        "MotionStrike",
+    )?;
+    live.set("realtime", false.into())?;
+    Ok((aot, live))
+}
+
+#[test]
+fn sampled_node_inherits_parent_clip_transform_and_respects_step_keys() -> TestResult {
+    let (mut aot, live) = motion_drill()?;
+    for (clip, time, selector, expected_x) in [
+        ("Slide", 0.25, "#2", Some(0.5)),
+        ("Slide", 2.0, "#2", Some(2.0)),
+        ("Slide", -1.0, "#2", Some(0.0)),
+        ("Step", 0.5, "#2", Some(0.0)),
+        ("Step", 1.0, "#2", Some(2.0)),
+        ("missing", 0.5, "#2", None),
+        ("Slide", 0.5, "#999", None),
+        ("Slide", f64::NAN, "#2", None),
+    ] {
+        let node = aot.invoke_attachment(clip.into(), time, selector.into());
+        assert_eq!(
+            live.invoke(
+                "attachment",
+                &[
+                    Value::String(clip.into()),
+                    time.into(),
+                    Value::String(selector.into())
+                ]
+            )?,
+            Some(Value::MeshNode3D(node.clone())),
+        );
+        assert_eq!(node.valid(), expected_x.is_some());
+        if let Some(x) = expected_x {
+            assert!((node.origin.x - x).abs() < 1e-6);
+            assert!((node.origin.y - 1.6).abs() < 1e-6);
+            assert!((node.axis_x.x - 0.23).abs() < 1e-6);
+            assert_eq!(node.parent_index, 0);
+        }
+    }
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+fn strike_tick(aot: &mut MotionStrike, live: &Instance, delta: f64) -> TestResult {
+    aot.invoke_advance(delta);
+    live.invoke("advance", &[delta.into()])?;
+    compare(
+        live,
+        [
+            ("running", aot.get_running().into()),
+            ("flat-overlap", aot.get_flat_overlap().into()),
+            ("depth-overlap", aot.get_depth_overlap().into()),
+            ("flat-hits", aot.get_flat_hits().into()),
+            ("depth-hits", aot.get_depth_hits().into()),
+            ("flat-sample", aot.get_flat_sample().into()),
+            ("depth-sample", aot.get_depth_sample().into()),
+        ],
+    )
+}
+
+#[test]
+fn sweeping_from_open_to_close_hits_a_thin_target_even_when_both_samples_miss() -> TestResult {
+    let (mut aot, live) = motion_drill()?;
+    aot.invoke_start();
+    live.invoke("start", &[])?;
+    strike_tick(&mut aot, &live, 1.0)?;
+    assert!(!aot.get_running());
+    assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (1, 1));
+    assert!(!aot.get_flat_overlap() && !aot.get_depth_overlap());
+    assert_eq!(aot.get_flat_sample().x.0, 300.0);
+    assert_eq!(aot.get_depth_sample().x, 0.5);
+
+    aot.invoke_start();
+    live.invoke("start", &[])?;
+    strike_tick(&mut aot, &live, 0.25)?;
+    assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (0, 0));
+    assert_eq!(aot.get_flat_sample().x.0, 62.0);
+    assert_eq!(aot.get_depth_sample().x, -0.5);
+    strike_tick(&mut aot, &live, 0.25)?;
+    assert!(aot.get_flat_overlap() && aot.get_depth_overlap());
+    assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (1, 1));
+    strike_tick(&mut aot, &live, 0.5)?;
+    assert_eq!((aot.get_flat_hits(), aot.get_depth_hits()), (1, 1));
     assert!(!aot.get_running());
     Ok(())
 }

@@ -1,6 +1,11 @@
 // Shared implementation compiled as C or as Objective-C for the iOS backend.
 #include "audio_device.h"
+#ifdef XRACK_MOBILE_VOICE
+#define MA_NO_MP3
+#define MA_NO_FLAC
+#else
 #define MA_NO_DECODING
+#endif
 #define MA_NO_ENCODING
 #define MA_NO_RESOURCE_MANAGER
 #define MA_NO_NODE_GRAPH
@@ -86,6 +91,7 @@ struct XrackAudioDevice {
     xr_audio_render render;
     void *user;
     bool fixture;
+    bool host_session;
 };
 
 static void output(ma_device *device, void *buffer, const void *input, ma_uint32 frames) {
@@ -96,7 +102,25 @@ static void output(ma_device *device, void *buffer, const void *input, ma_uint32
     audio->render(audio->user, buffer, frames, delay);
 }
 
-XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user) {
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+static ma_result open_effect_device(ma_device *device, const ma_device_config *config) {
+    ma_backend backend = ma_backend_coreaudio;
+    ma_context_config context = ma_context_config_init();
+    // An embedded XRack view may share audio with its host. Keep the host's category
+    // and leave the session active when a short-lived effect releases its device.
+    context.coreaudio.sessionCategory = ma_ios_session_category_none;
+    context.coreaudio.noAudioSessionDeactivate = MA_TRUE;
+    ma_result result = ma_device_init_ex(&backend, 1, &context, config, device);
+    if (result != MA_SUCCESS)
+        return result;
+    result = ma_device_start(device);
+    if (result != MA_SUCCESS)
+        ma_device_uninit(device);
+    return result;
+}
+#endif
+
+static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool effect) {
     XrackAudioDevice *audio = calloc(1, sizeof(*audio));
     if (!audio)
         return NULL;
@@ -111,20 +135,54 @@ XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user) {
     config.pUserData = audio;
     const char *test_device = getenv("XRACK_MEDIA_TEST_AUDIO");
     audio->fixture = test_device && test_device[0] == '1' && test_device[1] == '\0';
-    if (open_device(&audio->device, &config, audio->fixture) != MA_SUCCESS) {
+    ma_result result;
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+    audio->host_session = effect && !audio->fixture;
+    if (audio->host_session)
+        result = open_effect_device(&audio->device, &config);
+    else
+#else
+    (void)effect;
+#endif
+        result = open_device(&audio->device, &config, audio->fixture);
+    if (result != MA_SUCCESS) {
         free(audio);
         return NULL;
     }
     return audio;
 }
 
+XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user) {
+    return audio_open(render, user, false);
+}
+
+XrackAudioDevice *xr_sound_audio_open(xr_audio_render render, void *user) {
+    return audio_open(render, user, true);
+}
+
 void xr_audio_close(XrackAudioDevice *audio) {
-    close_device(&audio->device, audio->fixture);
+    close_device(&audio->device, audio->fixture || audio->host_session);
     free(audio);
 }
 
 #ifdef XRACK_MOBILE_VOICE
 #include <stdatomic.h>
+
+int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,
+                       uint64_t max_frames, uint64_t *frames) {
+    *frames = 0;
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 2, XRACK_VOICE_RATE);
+    config.encodingFormat = ma_encoding_format_wav;
+    ma_decoder decoder;
+    ma_result result = ma_decoder_init_memory(bytes, size, &config, &decoder);
+    if (result != MA_SUCCESS)
+        return result;
+    ma_uint64 decoded = 0;
+    result = ma_decoder_read_pcm_frames(&decoder, output, max_frames, &decoded);
+    ma_decoder_uninit(&decoder);
+    *frames = decoded;
+    return result == MA_AT_END ? MA_SUCCESS : result;
+}
 
 enum { INPUT_PACKETS = 4 };
 

@@ -7,7 +7,7 @@ mod decoder;
 mod native;
 #[cfg(feature = "ffmpeg")]
 mod player;
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
 mod sound;
 #[cfg(feature = "ffmpeg")]
 mod subtitles;
@@ -18,8 +18,16 @@ pub mod voice;
 pub use decoder::{VideoDecoder, VideoFrame};
 #[cfg(feature = "ffmpeg")]
 pub use native::load as check_native_backend;
+#[cfg(all(target_os = "android", feature = "ffmpeg"))]
+#[doc(hidden)]
+pub use native::set_android_tls_vm;
 #[cfg(feature = "ffmpeg")]
 pub use player::install;
+
+#[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
+pub fn install_sound_effects() {
+    xrack_runtime::register_sound_backend(sound::open);
+}
 
 #[cfg(all(feature = "bazel_bindings", feature = "ffmpeg"))]
 use xrack_ffmpeg_sys as ff;

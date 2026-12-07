@@ -2729,6 +2729,7 @@ operations!(StringFunction {
     Trim => "trim", IsEmpty => "is-empty", Contains => "contains",
     StartsWith => "starts-with", EndsWith => "ends-with", CharacterCount => "character-count",
     ReplaceAll => "replace-all", Lowercase => "lowercase", Uppercase => "uppercase",
+    Split => "split", Join => "join",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
 
@@ -2740,7 +2741,10 @@ impl StringFunction {
     pub const fn result(self) -> crate::ast::Type {
         use crate::ast::Type;
         match self {
-            Self::Trim | Self::ReplaceAll | Self::Lowercase | Self::Uppercase => Type::String,
+            Self::Trim | Self::ReplaceAll | Self::Lowercase | Self::Uppercase | Self::Join => {
+                Type::String
+            }
+            Self::Split => Type::StringList,
             Self::CharacterCount | Self::ToInt => Type::Int,
             Self::ToFloat => Type::Float,
             _ => Type::Bool,
@@ -8275,6 +8279,24 @@ pub const FUNCTIONS: &[Function] = &[
         ],
         "string",
         "Replaces every non-overlapping occurrence of from with to.",
+    ),
+    string(
+        StringFunction::Split,
+        &[
+            TEXT,
+            Parameter::with_type("separator: string", &Type::String),
+        ],
+        "[string]",
+        "Splits on a literal separator, preserving empty fields. An empty separator returns the original text as one field.",
+    ),
+    string(
+        StringFunction::Join,
+        &[
+            Parameter::with_type("fields: [string]", &Type::StringList),
+            Parameter::with_type("separator: string", &Type::String),
+        ],
+        "string",
+        "Concatenates the fields with the separator between them. Bindings update when the fields change.",
     ),
     string(
         StringFunction::Lowercase,

@@ -31,7 +31,9 @@ DEP_VERSIONS = (
     ("androidx.lifecycle", "lifecycle-runtime-android", "2.10.0"),
 )
 FRAMEWORKS = (
+    "AudioToolbox",
     "AVFoundation",
+    "CoreAudio",
     "CoreFoundation",
     "CoreGraphics",
     "CoreLocation",

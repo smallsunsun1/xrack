@@ -23,8 +23,7 @@ use xrack_runtime::{
     MediaCommand, MediaFrame, MediaOptions, MediaSession, MediaState, MediaStatus,
 };
 
-pub(super) const RATE: u32 = 48_000;
-pub(super) const CHANNELS: usize = 2;
+pub(super) use crate::audio_device::{PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE};
 const AUDIO_AHEAD: u64 = RATE as u64 / 3;
 const VIDEO_AHEAD: f64 = 0.25;
 const VIDEO_BYTES_AHEAD: usize = 64 * 1024 * 1024;
@@ -236,7 +235,7 @@ struct Session(Arc<Shared>);
 
 pub fn install() {
     xrack_runtime::register_media_backend(open);
-    xrack_runtime::register_sound_backend(crate::sound::open);
+    crate::install_sound_effects();
 }
 
 fn open(path: &Path, autoplay: bool, volume: f64) -> Result<Box<dyn MediaSession>, String> {
@@ -487,7 +486,7 @@ impl MediaSession for Session {
         }
         playback.state.at_live_edge = playback.state.live
             && playback.state.seekable
-            && playback.state.position + 0.5 >= playback.live_edge;
+            && playback.seek_window().is_near_edge(playback.state.position);
         if playback.state.ready {
             playback.state.status = if playback.state.ended {
                 MediaStatus::Ended
@@ -685,7 +684,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
         state.audio = audio.is_some();
     }
     if audio.is_some() {
-        match AudioDevice::open(shared.clone(), render_audio) {
+        match AudioDevice::open_effect(shared.clone(), render_audio) {
             Ok(output) => device = Some(output),
             Err(error) if video.is_some() => {
                 let mut state = shared.playback();
@@ -936,7 +935,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
         {
             drop(playback);
             retry_audio = Instant::now() + Duration::from_secs(2);
-            if let Ok(output) = AudioDevice::open(shared.clone(), render_audio) {
+            if let Ok(output) = AudioDevice::open_effect(shared.clone(), render_audio) {
                 device = Some(output);
                 let mut state = shared.playback();
                 let position = state.state.position;
@@ -1148,6 +1147,9 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             && (have_preview || playback.video_eof)
             && (!playback.audio || !playback.audio_blocks.is_empty() || playback.audio_eof)
         {
+            // A paused seek can finish between sampling and the host's next-frame
+            // check. Keep polling until the host has published the new ready state.
+            playback.dirty |= !playback.state.ready;
             playback.state.ready = true;
             if !playback.buffering {
                 playback.state.buffer_progress = 1.0;
@@ -1277,6 +1279,26 @@ mod tests {
         let path = std::env::temp_dir().join(format!("xrack-{}-{suffix}.mp4", std::process::id()));
         std::fs::write(&path, include_bytes!("../tests/sync.mp4")).unwrap();
         path
+    }
+
+    #[test]
+    fn a_playlist_step_keeps_playback_near_the_live_edge() {
+        let current = LiveWindow {
+            start: 40.0,
+            end: 52.0,
+            edge: 49.0,
+        };
+        assert!(current.is_near_edge(49.0));
+        assert!(current.is_near_edge(47.97));
+        assert!(!current.is_near_edge(46.0));
+
+        let short_segments = LiveWindow {
+            start: 40.0,
+            end: 52.0,
+            edge: 51.4,
+        };
+        assert!(short_segments.is_near_edge(51.0));
+        assert!(!short_segments.is_near_edge(50.5));
     }
 
     #[test]

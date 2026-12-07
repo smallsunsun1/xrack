@@ -15260,9 +15260,14 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     FunctionKind::Physics(kind) => physics_call(call, scope, owner, function, kind),
                     FunctionKind::String(kind) => {
                         let args = builtin_arguments(call, scope, owner, function)?;
+                        let operation = match kind {
+                            builtins::StringFunction::Split => "string_split",
+                            builtins::StringFunction::Join => "string_join",
+                            _ => "string_function",
+                        };
                         Ok(ir::Expr {
                             value: kind.name().into(),
-                            ..ir::Expr::operation("string_function", kind.result(), args, span)
+                            ..ir::Expr::operation(operation, kind.result(), args, span)
                         })
                     }
                     FunctionKind::SceneMeasurePath => {

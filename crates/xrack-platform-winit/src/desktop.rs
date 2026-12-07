@@ -54,6 +54,9 @@ type StateHandler = Rc<dyn Fn(ApplicationState)>;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 type UrlHandler = Rc<dyn Fn(&str)>;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+type DocumentsHandler = Rc<dyn Fn(Result<crate::OpenedDocuments, String>)>;
+
 pub(crate) enum DesktopEvent {
     Commands,
     InvokeCallbacks,
@@ -64,6 +67,12 @@ pub(crate) enum DesktopEvent {
     ApplicationState(ApplicationState),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     OpenUrl(String),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    OpenDocuments(crate::open_documents::Documents),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    DocumentsReady(Result<crate::OpenedDocuments, String>),
+    #[cfg(target_os = "ios")]
+    RestoreSessionState(Vec<u8>),
     Window(WindowKey, UserEvent),
     Tray(WindowKey, TrayEvent),
 }
@@ -305,6 +314,10 @@ struct Commands {
     state_handler: RefCell<Option<StateHandler>>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     url_handler: RefCell<Option<UrlHandler>>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    documents_handler: RefCell<Option<(u64, DocumentsHandler)>>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    session_state: RefCell<Option<Rc<crate::session_state::SessionState>>>,
 }
 
 impl Commands {
@@ -414,6 +427,43 @@ impl Desktop {
     pub fn on_open_url(&self, handler: impl Fn(&str) + 'static) -> Result<(), String> {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         commands.url_handler.replace(Some(Rc::new(handler)));
+        Ok(())
+    }
+
+    /// Register during setup to capture and restore app-defined UI state.
+    /// The operating system carries up to 64 KiB of opaque state between
+    /// instances. Save callbacks run on the UI thread and should capture a
+    /// small snapshot without blocking. Returning `None` skips the snapshot.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn on_session_state(
+        &self,
+        save: impl Fn() -> Result<Option<Vec<u8>>, String> + 'static,
+        restore: impl Fn(&[u8]) -> Result<(), String> + 'static,
+    ) -> Result<(), String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands
+            .session_state
+            .replace(Some(Rc::new(crate::session_state::SessionState::new(save, restore))));
+        Ok(())
+    }
+
+    /// During setup, register an inbox for files opened with this application.
+    /// The handler receives a batch of private copies or an error on the UI thread.
+    /// The limit applies to the sum of all bytes in a batch. Each batch can contain
+    /// up to 32 documents.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn on_open_documents(
+        &self,
+        max_total_bytes: u64,
+        handler: impl Fn(Result<crate::OpenedDocuments, String>) + 'static,
+    ) -> Result<(), String> {
+        if max_total_bytes == 0 || i64::try_from(max_total_bytes).is_err() {
+            return Err("Set a positive document byte limit within the 64-bit signed range.".into());
+        }
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        commands
+            .documents_handler
+            .replace(Some((max_total_bytes, Rc::new(handler))));
         Ok(())
     }
 
@@ -623,6 +673,18 @@ impl DesktopWindow {
             desktop: self.desktop.clone(),
             request,
         })
+    }
+
+    /// Set mobile system bar visibility and icon appearance for this window.
+    /// Android allows temporarily revealing hidden bars with edge gestures.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn set_system_bars(&self, options: crate::MobileSystemBars) -> Result<(), String> {
+        let commands = self.desktop.0.upgrade().ok_or("the XRack desktop is closed")?;
+        if commands.events(self.key).post(UserEvent::MobileSystemBars(options)) {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
     }
 
     /// Queue system touch feedback from a user interaction in this mobile window.
@@ -1173,6 +1235,8 @@ struct DesktopRuntime {
     screen_awake: crate::screen_awake::Requests,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     idle_timer: crate::screen_awake::IdleTimer,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    document_inbox: Option<crate::open_documents::Inbox>,
 }
 
 struct OwnedWindow {
@@ -1240,6 +1304,10 @@ impl DesktopRuntime {
                 state_handler: RefCell::new(None),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 url_handler: RefCell::new(None),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                documents_handler: RefCell::new(None),
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                session_state: RefCell::new(None),
             }),
             clipboard: Rc::new(RefCell::new(ClipboardPort::new(
                 #[cfg(target_os = "android")]
@@ -1264,6 +1332,8 @@ impl DesktopRuntime {
             idle_timer: crate::screen_awake::IdleTimer::new(event_loop.android_app().clone()),
             #[cfg(target_os = "ios")]
             idle_timer: crate::screen_awake::IdleTimer::default(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            document_inbox: None,
         }
     }
 
@@ -1362,6 +1432,16 @@ impl DesktopRuntime {
         self.refresh_windows();
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn apply_session_state(&mut self, bytes: &[u8]) {
+        let session = self.commands.session_state.borrow().clone();
+        if let Some(session) = session {
+            let _scope = self.tasks.enter();
+            session.restore(bytes);
+            self.refresh_windows();
+        }
+    }
+
     fn refresh_windows(&mut self) {
         for window in self.windows.values_mut() {
             window.refresh_after_desktop_update();
@@ -1409,6 +1489,40 @@ impl DesktopRuntime {
         if let Some(handler) = handler {
             let _scope = self.tasks.enter();
             handler(&url);
+            self.refresh_windows();
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn enqueue_documents(&mut self, files: crate::open_documents::Documents) {
+        let limit = self
+            .commands
+            .documents_handler
+            .borrow()
+            .as_ref()
+            .map(|(limit, _)| *limit);
+        if let Some((inbox, limit)) = self.document_inbox.as_ref().zip(limit)
+            && let Err(error) = inbox.try_send((files, limit))
+        {
+            let message = match error {
+                std::sync::mpsc::TrySendError::Full(_) => "The document inbox is full. Open the files again after the current import.",
+                std::sync::mpsc::TrySendError::Disconnected(_) => "The document import worker has stopped.",
+            };
+            self.deliver_documents(Err(message.into()));
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn deliver_documents(&mut self, outcome: Result<crate::OpenedDocuments, String>) {
+        let handler = self
+            .commands
+            .documents_handler
+            .borrow()
+            .as_ref()
+            .map(|(_, callback)| Rc::clone(callback));
+        if let Some(handler) = handler {
+            let _scope = self.tasks.enter();
+            handler(outcome);
             self.refresh_windows();
         }
     }
@@ -1631,6 +1745,23 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
     }
 
     #[cfg(target_os = "android")]
+    fn capture_session_state(&mut self) -> Option<Vec<u8>> {
+        let session = self.commands.session_state.borrow().clone()?;
+        let _scope = self.tasks.enter();
+        session.capture()
+    }
+
+    #[cfg(target_os = "android")]
+    fn restore_initial_session_state(&mut self, bytes: Option<Vec<u8>>) {
+        if let Some(bytes) = bytes {
+            self.apply_session_state(&bytes);
+        }
+        if let Some(session) = self.commands.session_state.borrow().as_ref() {
+            session.finish_startup();
+        }
+    }
+
+    #[cfg(target_os = "android")]
     fn new_events(&mut self) {
         let started_at = Instant::now();
         for window in self.windows.values_mut() {
@@ -1748,10 +1879,13 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             }
             #[cfg(target_os = "ios")]
             DesktopEvent::ApplicationState(state) => {
-                if state == ApplicationState::Active
-                    && self.commands.locale.set_system_locales(crate::ios_preferred_locales())
-                {
-                    self.refresh_windows();
+                if state == ApplicationState::Active {
+                    if let Some(session) = self.commands.session_state.borrow().as_ref() {
+                        session.finish_startup();
+                    }
+                    if self.commands.locale.set_system_locales(crate::ios_preferred_locales()) {
+                        self.refresh_windows();
+                    }
                 }
                 self.publish_application_state(state);
                 return;
@@ -1759,6 +1893,21 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             DesktopEvent::OpenUrl(url) => {
                 self.deliver_url(url);
+                return;
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            DesktopEvent::OpenDocuments(files) => {
+                self.enqueue_documents(files);
+                return;
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            DesktopEvent::DocumentsReady(outcome) => {
+                self.deliver_documents(outcome);
+                return;
+            }
+            #[cfg(target_os = "ios")]
+            DesktopEvent::RestoreSessionState(bytes) => {
+                self.apply_session_state(&bytes);
                 return;
             }
             DesktopEvent::Window(key, event) => (key, event),
@@ -1920,6 +2069,11 @@ pub fn run_android(
     app: android_activity::AndroidApp,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
+    #[cfg(feature = "mobile_video")]
+    {
+        // SAFETY: AndroidApp supplies the process VM for the lifetime of this application.
+        crate::register_android_media_tls(unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) });
+    }
     run(
         EventLoop::new(app),
         crate::FrameProfileOptions::default(),
@@ -1932,21 +2086,36 @@ fn run(
     frame_profile: crate::FrameProfileOptions,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
-    #[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
-    xrack_media::install();
+    crate::install_media_backend();
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
     let _registration = desktop.register_event_loop()?;
     {
         let _scope = desktop.tasks.enter();
         setup(&Desktop(Rc::downgrade(&desktop.commands)))?;
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let documents_enabled = desktop.commands.documents_handler.borrow().is_some();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if documents_enabled {
+        desktop.document_inbox = Some(crate::open_documents::start(
+            desktop.commands.proxy.clone(),
+            #[cfg(target_os = "android")]
+            event_loop.android_app().clone(),
+        )?);
+    }
     #[cfg(target_os = "ios")]
-    let _application_events = crate::ios::application::install(desktop.commands.proxy.clone());
+    let _application_events =
+        crate::ios::application::install(
+            desktop.commands.proxy.clone(),
+            documents_enabled,
+            desktop.commands.session_state.borrow().clone(),
+        );
     #[cfg(target_os = "android")]
-    let _application_events = if desktop.commands.url_handler.borrow().is_some() {
+    let _application_events = if documents_enabled || desktop.commands.url_handler.borrow().is_some() {
         Some(crate::android::application::Registration::new(
             event_loop.android_app().clone(),
             desktop.commands.proxy.clone(),
+            documents_enabled,
         )?)
     } else {
         None
@@ -1963,8 +2132,7 @@ pub(crate) fn run_window<C: Component + 'static>(
     system_color_scheme_handler: Option<crate::SystemColorSchemeHandler<C>>,
     frame_profile: crate::FrameProfileOptions,
 ) -> Result<(), String> {
-    #[cfg(all(feature = "media", not(any(target_os = "android", target_os = "ios"))))]
-    xrack_media::install();
+    crate::install_media_backend();
     let event_loop = event_loop()?;
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
     let _registration = desktop.register_event_loop()?;
@@ -1979,7 +2147,8 @@ pub(crate) fn run_window<C: Component + 'static>(
     window.system_color_scheme_handler = system_color_scheme_handler;
     desktop.windows.insert(key, Box::new(window));
     #[cfg(target_os = "ios")]
-    let _application_events = crate::ios::application::install(desktop.commands.proxy.clone());
+    let _application_events =
+        crate::ios::application::install(desktop.commands.proxy.clone(), false, None);
     event_loop
         .run_app(&mut desktop)
         .map_err(|error| error.to_string())?;

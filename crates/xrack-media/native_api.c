@@ -1,7 +1,9 @@
 #include "native_api.h"
+#ifndef XRACK_STATIC_MEDIA
 #include <libavdevice/avdevice.h>
 #include <libavutil/avstring.h>
 #include <libavutil/mem.h>
+#endif
 
 #if defined(_WIN32)
 #define XRACK_MEDIA_EXPORT __declspec(dllexport)
@@ -37,6 +39,7 @@ XRACK_MEDIA_EXPORT const XrackMediaApi *xrack_media_api_v3(void) {
     return &api;
 }
 
+#ifndef XRACK_STATIC_MEDIA
 static const char *voice_default_device(const AVDeviceInfoList *list) {
     const char *first = NULL;
     for (int index = 0; index < list->nb_devices; ++index) {
@@ -85,3 +88,4 @@ XRACK_MEDIA_EXPORT int xrack_voice_open_v1(AVFormatContext **context, const char
     av_free(default_source);
     return result;
 }
+#endif

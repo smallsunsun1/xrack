@@ -21,6 +21,8 @@ CARGO_BAZEL_REPIN=workspace CARGO_BAZEL_REPIN_ONLY=crates \
 
 更新移动端工具链版本或规则补丁时，一并检查 `tools/mobile_app_template/MODULE.bazel.in` 和 `tools/new_mobile_app.py` 里的独立项目配置。
 
+移动应用脚手架复制 `bazel/media.MODULE.bazel`、`bazel/media.bazelrc` 及配套补丁。新增媒体解码开关时修改共享 Bazel 配置，再从新生成的独立工程验证 `--config=mobile-media`。
+
 ```sh
 bazel build //:xrackc
 bazel test //...

@@ -46,6 +46,58 @@ public final class XRackNetworkMonitor: Sendable {
     deinit { cancel() }
 }
 
+/// A batch of private copies of files delivered to a UIKit host.
+/// Keep the batch alive while accessing its file URLs.
+public final class XRackOpenedDocuments: @unchecked Sendable {
+    // The native batch owns immutable paths and may be released on any thread.
+    private let native: OpaquePointer
+    public let files: [URL]
+
+    private init(_ native: OpaquePointer, files: [URL]) {
+        self.native = native
+        self.files = files
+    }
+
+    /// Copy the file URLs supplied to the host's scene delegate on a worker.
+    public static func copy(from urls: [URL], maxTotalBytes: UInt64) async throws -> XRackOpenedDocuments {
+        let batch = try await Task.detached(priority: .userInitiated) {
+            try copyOnWorker(urls, maxTotalBytes: maxTotalBytes)
+        }.value
+        try Task.checkCancellation()
+        return batch
+    }
+
+    private static func copyOnWorker(_ urls: [URL], maxTotalBytes: UInt64) throws -> XRackOpenedDocuments {
+        let references = urls.map { $0 as NSURL }
+        let handles: [UnsafeRawPointer?] = references.map {
+            UnsafeRawPointer(Unmanaged.passUnretained($0).toOpaque())
+        }
+        let batch = withExtendedLifetime(references) {
+            handles.withUnsafeBufferPointer {
+                xrack_ios_copy_opened_documents($0.baseAddress, $0.count, maxTotalBytes)
+            }
+        }
+        guard let batch else { throw XRackError.runtime() }
+        do {
+            let files = try (0..<xrack_documents_count(batch)).map { index in
+                var path = xrack_bytes()
+                guard xrack_documents_path(batch, index, &path) == 0, let data = path.data else {
+                    throw XRackError.runtime()
+                }
+                let bytes = UnsafeBufferPointer(start: UnsafeRawPointer(data).assumingMemoryBound(to: UInt8.self),
+                                                count: path.size)
+                return URL(fileURLWithPath: String(decoding: bytes, as: UTF8.self))
+            }
+            return XRackOpenedDocuments(batch, files: files)
+        } catch {
+            xrack_documents_drop(batch)
+            throw error
+        }
+    }
+
+    deinit { xrack_documents_drop(native) }
+}
+
 /// The ABI version implemented by the bundled XRack host runtime.
 public enum XRackMobile {
     public static var abiVersion: UInt32 { xrack_host_abi_version() }
@@ -1387,6 +1439,67 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
         } else {
             markedInput = nil
             sync(result.state, discardMarked: !result.accepted)
+        }
+    }
+}
+
+/// Foreground style for the system status icons and text.
+public enum XRackSystemBarContent: Equatable, Sendable {
+    case system, light, dark
+}
+
+public struct XRackSystemBars: Equatable, Sendable {
+    public var statusBarVisible: Bool
+    public var navigationBarVisible: Bool
+    public var content: XRackSystemBarContent
+
+    public init(
+        statusBarVisible: Bool = true,
+        navigationBarVisible: Bool = true,
+        content: XRackSystemBarContent = .system
+    ) {
+        self.statusBarVisible = statusBarVisible
+        self.navigationBarVisible = navigationBarVisible
+        self.content = content
+    }
+}
+
+/// Hosts an XRack view and provides UIKit's system bar preferences.
+/// Use it as a window's root controller, or forward those preferences from its parent.
+@MainActor
+public final class XRackViewController: UIViewController {
+    public let xrackView: XRackView
+    public var systemBars: XRackSystemBars {
+        didSet {
+            if systemBars != oldValue {
+                setNeedsStatusBarAppearanceUpdate()
+                setNeedsUpdateOfHomeIndicatorAutoHidden()
+                xrackView.requestFrame()
+            }
+        }
+    }
+
+    public init(component: XRackComponent, systemBars: XRackSystemBars = XRackSystemBars()) {
+        xrackView = XRackView(component: component)
+        self.systemBars = systemBars
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { nil }
+
+    public override func loadView() {
+        view = xrackView
+    }
+
+    public override var prefersStatusBarHidden: Bool { !systemBars.statusBarVisible }
+    public override var prefersHomeIndicatorAutoHidden: Bool { !systemBars.navigationBarVisible }
+
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        switch systemBars.content {
+        case .system: .default
+        case .light: .lightContent
+        case .dark: .darkContent
         }
     }
 }

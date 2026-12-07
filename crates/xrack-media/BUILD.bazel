@@ -5,6 +5,7 @@ load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen")
 load("//bazel:xrack.bzl", "rust_generated_source")
+load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 
 bool_flag(
@@ -17,6 +18,33 @@ config_setting(
     name = "enabled_config",
     flag_values = {":enabled": "true"},
     visibility = ["//visibility:public"],
+)
+
+bool_flag(
+    name = "mobile_video",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "mobile_video_enabled",
+    flag_values = {":mobile_video": "true"},
+)
+
+selects.config_setting_group(
+    name = "mobile_target",
+    match_any = ["@platforms//os:android", "@platforms//os:ios"],
+)
+
+selects.config_setting_group(
+    name = "mobile_video_config",
+    match_all = [":mobile_target", ":mobile_video_enabled"],
+    visibility = ["//visibility:public"],
+)
+
+selects.config_setting_group(
+    name = "android_video_config",
+    match_all = [":mobile_video_enabled", "@platforms//os:android"],
 )
 
 cc_library(
@@ -88,7 +116,7 @@ rust_bindgen(
     name = "audio_bindings",
     bindgen_flags = [
         "--allowlist-function",
-        "xr_(audio|voice)_.*",
+        "xr_(audio|voice|sound)_.*",
         "--allowlist-var",
         "XRACK_VOICE_.*",
         "--no-include-path-detection",
@@ -128,6 +156,7 @@ cc_library(
     hdrs = [
         "audio_device.h",
         "ffmpeg.h",
+        "mobile_tls.h",
         "native_api.h",
     ],
     tags = ["manual"],
@@ -144,6 +173,28 @@ HLS_DEFINES = select({
     "@ffmpeg//:enable_hls_demuxer_is_true": ["XRACK_ENABLE_HLS=1"],
     "//conditions:default": ["XRACK_ENABLE_HLS=0"],
 })
+
+selects.config_setting_group(
+    name = "mobile_tls_config",
+    match_all = [
+        "@ffmpeg//:enable_https_protocol_is_true",
+        "@ffmpeg//:enable_openssl_is_true",
+    ],
+)
+
+cc_library(
+    name = "mobile_playback_api",
+    srcs = ["mobile_tls.c", "native_api.c"],
+    defines = HLS_DEFINES + ["XRACK_STATIC_MEDIA"] + select({
+        ":mobile_tls_config": ["XRACK_MOBILE_HTTPS=1"],
+        "//conditions:default": ["XRACK_MOBILE_HTTPS=0"],
+    }),
+    tags = ["manual"],
+    deps = [":ffmpeg_api", ":voice_device"] + select({
+        ":mobile_tls_config": ["@openssl//:crypto"],
+        "//conditions:default": [],
+    }),
+)
 
 cc_binary(
     name = "libxrack_media_ffmpeg.dylib",
@@ -220,6 +271,8 @@ rust_bindgen(
         "XRACK_FFMPEG_.*",
         "--allowlist-type",
         "XrackMediaApi|XrackVoiceOpen|AVStream|AVProgram|AVInputFormat|AVIOContext|AVIOInterruptCB|AVSampleFormat|SwsFlags",
+        "--allowlist-function",
+        "xrack_media_api_v3|xrack_media_install_mobile_tls|xrack_android_verify_media_tls",
         "--no-include-path-detection",
         "--no-layout-tests",
         "--no-doc-comments",
@@ -266,6 +319,7 @@ rust_library(
 VOICE_SRCS = [
     "src/audio_device.rs",
     "src/lib.rs",
+    "src/sound.rs",
     "src/voice.rs",
 ]
 
@@ -273,23 +327,33 @@ FFMPEG_SRCS = [
     "src/decoder.rs",
     "src/native.rs",
     "src/player.rs",
-    "src/sound.rs",
     "src/subtitles.rs",
 ]
 
-VOICE_DEPS = [":xrack_audio_sys", "@crates//:tokio"]
+VOICE_DEPS = [
+    ":xrack_audio_sys",
+    "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:tokio",
+]
 
 rust_library(
     name = "xrack_media",
     srcs = VOICE_SRCS + select({
-        "@platforms//os:android": [],
-        "@platforms//os:ios": [],
-        "//conditions:default": FFMPEG_SRCS,
+        ":mobile_target": [],
+        "//conditions:default": FFMPEG_SRCS + ["src/native/desktop.rs"],
+    }) + select({
+        ":mobile_video_config": FFMPEG_SRCS + ["src/native/mobile.rs"],
+        "//conditions:default": [],
+    }) + select({
+        ":android_video_config": ["src/native/mobile/android.rs"],
+        "//conditions:default": [],
     }),
     crate_features = select({
-        "@platforms//os:android": ["bazel_bindings"],
-        "@platforms//os:ios": ["bazel_bindings"],
+        ":mobile_target": ["bazel_bindings"],
         "//conditions:default": MEDIA_FEATURES,
+    }) + select({
+        ":mobile_video_config": ["ffmpeg"],
+        "//conditions:default": [],
     }),
     crate_root = "src/lib.rs",
     data = select({
@@ -299,8 +363,10 @@ rust_library(
     }),
     edition = "2024",
     link_deps = select({
-        "@platforms//os:android": [":voice_device"],
-        "@platforms//os:ios": [":voice_device"],
+        ":mobile_target": [":voice_device"],
+        "//conditions:default": [],
+    }) + select({
+        ":mobile_video_config": [":mobile_playback_api"],
         "//conditions:default": [],
     }),
     rustc_env = select({
@@ -311,8 +377,7 @@ rust_library(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = select({
-        "@platforms//os:android": VOICE_DEPS,
-        "@platforms//os:ios": VOICE_DEPS,
+        ":mobile_target": VOICE_DEPS,
         "//conditions:default": [
             ":xrack_ffmpeg_sys",
             "//crates/xrack-runtime:xrack_runtime",
@@ -320,6 +385,12 @@ rust_library(
             "@crates//:tokio",
             "@rules_rust//rust/runfiles",
         ],
+    }) + select({
+        ":mobile_video_config": [":xrack_ffmpeg_sys"],
+        "//conditions:default": [],
+    }) + select({
+        ":android_video_config": ["@crates//:jni"],
+        "//conditions:default": [],
     }),
 )
 
@@ -337,7 +408,7 @@ rust_test(
         "@platforms//os:linux": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    deps = VOICE_DEPS,
+    deps = VOICE_DEPS + ["@crates//:tempfile"],
 )
 
 cc_binary(
@@ -393,7 +464,7 @@ rust_test(
 
 exports_files(
     ["tests/sync.mp4"],
-    visibility = ["//examples/video:__pkg__", "//tools:__pkg__"],
+    visibility = ["//bindings/mobile/consumer:__pkg__", "//examples/video:__pkg__", "//tools:__pkg__"],
 )
 
 filegroup(

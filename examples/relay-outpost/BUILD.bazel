@@ -23,6 +23,214 @@ _SPARRING_YARD_ASSETS = [
     "//examples/puzzle3d:models/animated-panel.glb",
 ]
 
+_ENCOUNTER_SOURCES = ["//crates/xrack:ui/encounter.xr"]
+
+_DEFENSE_SOURCES = _ENCOUNTER_SOURCES + _ATTACK_SOURCES + [
+    "//crates/xrack:ui/projectiles.xr",
+    "//crates/xrack:ui/turret.xr",
+]
+
+_GRID_DEFENSE_SOURCES = _ENCOUNTER_SOURCES + [
+    "grid-defense-battle.xr",
+    "//crates/xrack:ui/build_grid.xr",
+    "//crates/xrack:ui/command_replay.xr",
+    "//crates/xrack:ui/game_random.xr",
+    "//crates/xrack:ui/health.xr",
+    "//crates/xrack:ui/turret.xr",
+    "//crates/xrack:ui/tile_level.xr",
+]
+
+xr_ui_library(
+    name = "grid_defense_ui",
+    src = "grid-defense.xr",
+    sources = _GRID_DEFENSE_SOURCES,
+)
+
+rust_binary(
+    name = "play_grid_defense",
+    srcs = ["play_grid_defense.rs"],
+    edition = "2024",
+    deps = [
+        ":grid_defense_ui",
+        "//examples/beacon-relay:checkpoint_storage",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "build_grid_probe_ui",
+    src = "build-grid-probe.xr",
+    sources = ["//crates/xrack:ui/build_grid.xr"],
+)
+
+xr_ui_library(
+    name = "command_replay_probe_ui",
+    src = "command-replay-probe.xr",
+    sources = ["//crates/xrack:ui/command_replay.xr"],
+)
+
+xr_ui_library(
+    name = "game_random_probe_ui",
+    src = "game-random-probe.xr",
+    sources = ["//crates/xrack:ui/game_random.xr"],
+)
+
+xr_ui_library(
+    name = "tile_level_probe_ui",
+    src = "tile-level-probe.xr",
+    sources = ["//crates/xrack:ui/tile_level.xr"],
+)
+
+rust_test(
+    name = "grid_defense_test",
+    srcs = ["grid_defense_test.rs"],
+    compile_data = [
+        "build-grid-probe.xr",
+        "command-replay-probe.xr",
+        "game-random-probe.xr",
+        "grid-defense.xr",
+        "tile-level-probe.xr",
+    ],
+    data = _GRID_DEFENSE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":build_grid_probe_ui",
+        ":command_replay_probe_ui",
+        ":game_random_probe_ui",
+        ":grid_defense_ui",
+        ":tile_level_probe_ui",
+        "//examples/beacon-relay:checkpoint_storage",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "grid_level_gpu_test",
+    srcs = ["grid_level_gpu_test.rs"],
+    compile_data = ["grid-defense.xr"],
+    data = _GRID_DEFENSE_SOURCES,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":grid_defense_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_defense_ui",
+    src = "relay-defense.xr",
+    sources = _DEFENSE_SOURCES,
+)
+
+rust_binary(
+    name = "play_relay_defense",
+    srcs = ["play_relay_defense.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_defense_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "health_pool_probe_ui",
+    src = "health-pool-probe.xr",
+    sources = ["//crates/xrack:ui/health.xr"],
+)
+
+xr_ui_library(
+    name = "turret_probe_ui",
+    src = "turret-probe.xr",
+    sources = [
+        "//crates/xrack:ui/health.xr",
+        "//crates/xrack:ui/turret.xr",
+    ],
+)
+
+xr_ui_library(
+    name = "projectile_flight_probe_ui",
+    src = "projectile-flight-probe.xr",
+    sources = [
+        "//crates/xrack:ui/health.xr",
+        "//crates/xrack:ui/projectiles.xr",
+    ],
+)
+
+rust_test(
+    name = "relay_defense_test",
+    srcs = ["relay_defense_test.rs"],
+    compile_data = [
+        "health-pool-probe.xr",
+        "projectile-flight-probe.xr",
+        "relay-defense.xr",
+        "turret-probe.xr",
+    ],
+    data = _DEFENSE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":health_pool_probe_ui",
+        ":projectile_flight_probe_ui",
+        ":relay_defense_ui",
+        ":turret_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_watch_ui",
+    src = "relay-watch.xr",
+    sources = _ENCOUNTER_SOURCES,
+)
+
+rust_binary(
+    name = "play_relay_watch",
+    srcs = ["play_relay_watch.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_watch_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "encounter_probe_ui",
+    src = "encounter-probe.xr",
+    sources = _ENCOUNTER_SOURCES,
+)
+
+rust_test(
+    name = "game_encounter_test",
+    srcs = ["game_encounter_test.rs"],
+    compile_data = [
+        "encounter-probe.xr",
+        "relay-watch.xr",
+    ],
+    data = _ENCOUNTER_SOURCES,
+    edition = "2024",
+    deps = [
+        ":encounter_probe_ui",
+        ":relay_watch_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 xr_ui_library(
     name = "sparring_yard_ui",
     src = "sparring-yard.xr",

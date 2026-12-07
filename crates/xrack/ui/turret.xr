@@ -1,0 +1,120 @@
+import { DamageMode } from "health.xr";
+
+export enum TurretPriority { Nearest, Frontmost }
+
+export struct TurretSpec {
+    id: string, position: point3d, range: float, interval: float,
+    damage: int, mode: DamageMode, priority: TurretPriority,
+}
+
+export struct TurretTarget { id: string, position: point3d, progress: float }
+export struct TurretShot {
+    turret: string, target: string, origin: point3d, impact: point3d,
+    damage: int, mode: DamageMode,
+}
+export struct TurretState { id: string, spec: TurretSpec, remaining: float, generation: int }
+
+struct TurretSelection { target: TurretTarget, distance: float }
+
+export component GameTurrets inherits Rectangle {
+    out property <[TurretState]> turrets <- Model.filter(root.roster, "id", "");
+    private property <[TurretState]> roster;
+    private property <TurretState> missing;
+    private property <TurretSelection> no-selection;
+    private property <TurretSelection> selection;
+    private property <int> sequence: 0;
+    private property <bool> advancing: false;
+
+    visible: false;
+
+    callback fired(shot: TurretShot);
+    pure callback can-engage(turret: TurretSpec, target: TurretTarget) -> bool => { true }
+
+    pure function valid-position(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function valid-spec(spec: TurretSpec) -> bool {
+        spec.id != "" && root.valid-position(spec.position) && spec.damage > 0
+            && spec.range > 0 && Math.is-finite(spec.range) && spec.interval > 0 && Math.is-finite(spec.interval)
+    }
+
+    callback deploy(spec: TurretSpec) -> bool => {
+        let accepted = root.valid-spec(spec) && root.sequence < 9223372036854775807
+            && Model.index-of(root.roster, "id", spec.id) < 0;
+        if accepted {
+            root.sequence += 1;
+            Model.append(root.roster, TurretState { id: spec.id, spec: spec, remaining: 0, generation: root.sequence });
+        }
+        accepted
+    }
+
+    callback configure(spec: TurretSpec) -> bool => {
+        let row = Model.index-of(root.roster, "id", spec.id);
+        let accepted = row >= 0 && root.valid-spec(spec);
+        if accepted {
+            let turret = Model.at(root.roster, row, root.missing);
+            Model.set(root.roster, row, TurretState { spec: spec, ..turret });
+        }
+        accepted
+    }
+
+    callback remove(id: string) -> bool => {
+        let row = Model.index-of(root.roster, "id", id);
+        if row >= 0 { Model.remove(root.roster, row); }
+        row >= 0
+    }
+
+    callback clear() => { root.roster = []; }
+
+    callback select(spec: TurretSpec, targets: [TurretTarget]) -> TurretTarget => {
+        root.selection = root.no-selection;
+        for candidate in targets {
+            if candidate.id != "" && root.valid-position(candidate.position) && Math.is-finite(candidate.progress) {
+                let offset = candidate.position;
+                let center = spec.position;
+                let distance = Math.hypot(Math.hypot(offset.x - center.x, offset.y - center.y), offset.z - center.z);
+                let current = root.selection;
+                let closest = distance < current.distance;
+                let preferred = current.target.id == "" || (spec.priority == TurretPriority::Nearest ? closest
+                    : candidate.progress > current.target.progress || (candidate.progress == current.target.progress && closest));
+                if preferred && distance <= spec.range && root.can-engage(spec, candidate) {
+                    root.selection = TurretSelection { target: candidate, distance: distance };
+                }
+            }
+        }
+        let target = root.selection.target;
+        root.selection = root.no-selection;
+        target
+    }
+
+    callback advance(seconds: float, targets: [TurretTarget]) => {
+        if !root.advancing && seconds >= 0 && Math.is-finite(seconds) {
+            root.advancing = true;
+            let turn = root.turrets;
+            for previous in turn {
+                let row = Model.index-of(root.roster, "id", previous.id);
+                let turret = Model.at(root.roster, row, root.missing);
+                if row >= 0 && turret.generation == previous.generation {
+                    let remaining = Math.max(0, turret.remaining - seconds);
+                    if remaining == 0 {
+                        let spec = turret.spec;
+                        let target = root.select(spec, targets);
+                        if target.id != "" {
+                            Model.set(root.roster, row, TurretState { remaining: spec.interval, ..turret });
+                            root.fired(TurretShot {
+                                turret: turret.id, target: target.id, origin: spec.position, impact: target.position,
+                                damage: spec.damage, mode: spec.mode,
+                            });
+                        } else if turret.remaining != 0 {
+                            Model.set(root.roster, row, TurretState { remaining: 0, ..turret });
+                        }
+                    } else if remaining != turret.remaining {
+                        Model.set(root.roster, row, TurretState { remaining: remaining, ..turret });
+                    }
+                }
+            }
+            root.advancing = false;
+        }
+    }
+}

@@ -1,0 +1,145 @@
+export enum GridBuildResult { Placed, Invalid, Duplicate, Occupied, Unreachable }
+
+export struct GridBuilding { id: string, cell: int, width: int, height: int }
+export struct GridRoute { start: int, goal: int }
+export struct GridTraveler { cell: int, next: int, fraction: float }
+
+export component TileBuildGrid inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> columns: 1;
+    in property <[GridRoute]> routes;
+
+    out property <[GridBuilding]> buildings <- Model.filter(root.placed, "id", "");
+    out property <int> revision: 0;
+    out property <int> map-columns: 0;
+    out property <int> rows <- root.map-columns > 0 ? Model.count(root.map) / root.map-columns : 0;
+
+    private property <[int]> map;
+    private property <[GridRoute]> protected;
+    private property <[GridBuilding]> placed;
+    private property <GridBuilding> missing;
+    private property <[int]> staged;
+    private property <[GridRoute]> staged-routes;
+    private property <bool> validation: false;
+
+    visible: false;
+
+    pure function path(start: int, goal: int) -> [int] {
+        Tiles2D.find-path(root.map, root.map-columns, start, goal, [1])
+    }
+
+    pure function walkable(cell: int) -> bool { Model.at(root.map, cell, 1) == 0 }
+
+    callback reset() -> bool => {
+        let count = Model.count(root.tiles);
+        let columns = root.columns;
+        root.validation = columns > 0 && count > 0 && count % columns == 0 && root.revision < 9223372036854775807;
+        if root.validation {
+            root.staged = [];
+            root.staged-routes = [];
+            for tile in root.tiles { Model.append(root.staged, tile == 0 ? 0 : 1); }
+            for route in root.routes {
+                if Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
+                    root.validation = false;
+                }
+                Model.append(root.staged-routes, route);
+            }
+            if root.validation {
+                root.map = root.staged;
+                root.protected = root.staged-routes;
+                root.placed = [];
+                root.map-columns = columns;
+                root.revision += 1;
+            }
+            root.staged = [];
+            root.staged-routes = [];
+        }
+        root.validation
+    }
+
+    callback place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult => {
+        let columns = Math.max(1, root.map-columns);
+        let valid = root.map-columns > 0 && root.revision < 9223372036854775807 && building.id != ""
+            && building.cell >= 0 && building.cell < Model.count(root.map)
+            && building.width > 0 && building.width <= columns - building.cell % columns
+            && building.height > 0 && building.height <= root.rows - building.cell / columns;
+        let duplicate = valid && Model.index-of(root.placed, "id", building.id) >= 0;
+        if valid && !duplicate {
+            root.staged = [];
+            for tile in root.map { Model.append(root.staged, tile); }
+            root.validation = true;
+            for dy in building.height {
+                for dx in building.width {
+                    let cell = building.cell + dx + dy * columns;
+                    if Model.at(root.map, cell, 1) != 0 { root.validation = false; }
+                    Model.set(root.staged, cell, 1);
+                }
+            }
+        }
+        let open = valid && !duplicate && root.validation;
+        if open {
+            for route in root.protected {
+                if root.validation && Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
+                    root.validation = false;
+                }
+            }
+            for route in live-routes {
+                if root.validation && Model.is-empty(Tiles2D.find-path(root.staged, columns, route.start, route.goal, [1])) {
+                    root.validation = false;
+                }
+            }
+            if root.validation {
+                root.map = root.staged;
+                Model.append(root.placed, building);
+                root.revision += 1;
+            }
+        }
+        root.staged = [];
+        !valid ? GridBuildResult::Invalid : duplicate ? GridBuildResult::Duplicate
+            : !open ? GridBuildResult::Occupied : !root.validation ? GridBuildResult::Unreachable : GridBuildResult::Placed
+    }
+
+    callback remove(id: string) -> bool => {
+        let row = Model.index-of(root.placed, "id", id);
+        let accepted = row >= 0 && root.revision < 9223372036854775807;
+        if accepted {
+            let building = Model.at(root.placed, row, root.missing);
+            for dy in building.height {
+                for dx in building.width { Model.set(root.map, building.cell + dx + dy * root.map-columns, 0); }
+            }
+            Model.remove(root.placed, row);
+            root.revision += 1;
+        }
+        accepted
+    }
+
+    pure function follow-path(anchor: int, goal: int, distance: float) -> GridTraveler {
+        let route = root.path(anchor, goal);
+        let progress = Math.min(Math.max(0, Model.count(route) - 1), distance);
+        let index = Math.floor(progress);
+        let fraction = progress - index;
+        GridTraveler {
+            cell: Model.at(route, index, anchor),
+            next: fraction > 0 ? Model.at(route, index + 1, -1) : -1,
+            fraction: fraction,
+        }
+    }
+
+    pure function walk(traveler: GridTraveler, goal: int, distance: float) -> GridTraveler {
+        let columns = Math.max(1, root.map-columns);
+        let underway = traveler.next >= 0;
+        let valid = root.walkable(traveler.cell) && Math.is-finite(traveler.fraction)
+            && (underway ? root.walkable(traveler.next) && traveler.fraction > 0 && traveler.fraction < 1
+                && Math.abs(traveler.cell % columns - traveler.next % columns)
+                    + Math.abs(traveler.cell / columns - traveler.next / columns) == 1
+                : traveler.next == -1 && traveler.fraction == 0);
+        let edge-progress = traveler.fraction + distance;
+        if !valid || distance <= 0 || !Math.is-finite(distance) {
+            traveler
+        } else if underway && edge-progress < 1 {
+            GridTraveler { fraction: edge-progress, ..traveler }
+        } else {
+            root.follow-path(underway ? traveler.next : traveler.cell, goal, underway ? edge-progress - 1 : distance)
+        }
+    }
+}

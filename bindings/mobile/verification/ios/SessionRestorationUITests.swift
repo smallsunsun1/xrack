@@ -1,0 +1,41 @@
+import XCTest
+
+final class SessionRestorationUITests: XCTestCase {
+    @MainActor
+    func testStandaloneSceneRecoversStateAfterProcessDeath() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.mobile-session")
+        app.launchArguments = ["--fresh-session"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 30))
+        app.buttons["Prepare draft"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Transient: 1"].exists)
+
+        background(app)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Transient: 1"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+
+        background(app)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Draft: [草稿🚀]"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Saved count: 17"].exists)
+        XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
+        XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+        XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
+    }
+
+    @MainActor
+    private func background(_ app: XCUIApplication) {
+        XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        let backgrounded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [backgrounded], timeout: 15), .completed)
+    }
+}

@@ -1,0 +1,49 @@
+import { DamageMode } from "../../crates/xrack/ui/health.xr";
+import { GameProjectile, GameProjectiles, ProjectileLaunch, ProjectileTarget } from "../../crates/xrack/ui/projectiles.xr";
+
+export component ProjectileFlightProbe inherits Window {
+    in-out property <point3d> target: Point3D.new(2, 0, 0);
+    in-out property <bool> target-live: true;
+    in-out property <float> wall: -1;
+    in-out property <bool> consume: false;
+    out property <int> active <- Model.count(flight.projectiles);
+    out property <point3d> position <- root.first.position;
+    out property <int> hits: 0;
+    out property <int> expired: 0;
+    out property <string> reason: "";
+    out property <point3d> end;
+    out property <float> remaining: 0;
+    out property <bool> committed: true;
+
+    private property <GameProjectile> missing;
+    private property <GameProjectile> first <- Model.at(flight.projectiles, 0, root.missing);
+
+    flight := GameProjectiles {
+        target-state(id) => { ProjectileTarget { valid: id == "target" && root.target-live, position: root.target } }
+        obstruction(start, finish, launch) => { root.wall }
+        impacted(projectile) => {
+            root.hits += 1;
+            root.end = projectile.position;
+            root.remaining = projectile.remaining;
+            root.committed = root.committed && Model.index-of(flight.projectiles, "id", projectile.id) < 0;
+            if root.consume { root.target-live = false; }
+        }
+        expired(projectile, reason) => {
+            root.expired += 1;
+            root.end = projectile.position;
+            root.reason = match reason {
+                TargetLost => "lost", TimedOut => "timeout", Blocked => "wall", InvalidMotion => "invalid",
+            };
+            root.committed = root.committed && Model.index-of(flight.projectiles, "id", projectile.id) < 0;
+        }
+    }
+
+    callback launch(speed: float, radius: float, lifetime: float) -> string => {
+        flight.launch(ProjectileLaunch {
+            source: "launcher", target: "target", origin: Point3D.new(0, 0, 0),
+            speed: speed, impact-radius: radius, lifetime: lifetime, damage: 1, mode: DamageMode::ShieldFirst,
+        })
+    }
+    callback advance(seconds: float) => { flight.advance(seconds); }
+    callback clear() => { flight.clear(); }
+}

@@ -3,6 +3,7 @@ pub(super) mod application;
 pub(super) mod back;
 pub(super) mod credentials;
 pub(super) mod directory;
+pub(super) mod document_open;
 pub(super) mod edit_menu;
 pub(crate) mod embedded_accessibility;
 pub(super) mod file_drop;
@@ -14,6 +15,7 @@ pub(super) mod notifications;
 pub(super) mod permissions;
 pub(super) mod pointer;
 pub(super) mod scene;
+mod session_state;
 pub(super) mod text;
 
 use self::accessibility_actions::NativeActions;
