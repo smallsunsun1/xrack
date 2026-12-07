@@ -219,6 +219,7 @@ pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentPosition,
     DocumentSelection, RichDocument,
 };
+pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
 pub use input_pattern::InputValidity;
 #[doc(hidden)]
@@ -260,8 +261,8 @@ pub use localization::LocaleContext;
 pub use localization::{LocaleBinding, LocaleId, TranslationCatalog, TranslationValue};
 pub use media::{
     MediaCommand, MediaFrame, MediaOptions, MediaQueue, MediaRegistration, MediaSession, MediaSlot,
-    MediaState, MediaStatus, SoundDistanceModel, SoundSpatial, SoundSpatialMode, open_media_session,
-    register_media_backend, register_sound_backend,
+    MediaState, MediaStatus, SoundDistanceModel, SoundSpatial, SoundSpatialMode,
+    open_media_session, register_media_backend, register_sound_backend,
 };
 #[doc(hidden)]
 pub use model::ModelEdit;
@@ -419,7 +420,6 @@ pub use viewport::{
 pub use viewport::{
     ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll, ViewportTarget,
 };
-pub use input::gamepad::GamepadEvent;
 pub use visual_transform::{Point2D, Transform2D, Vector2D};
 pub use window_status::{WindowCommand, WindowStatus};
 #[doc(hidden)]

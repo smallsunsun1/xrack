@@ -12318,7 +12318,11 @@ fn element<'a>(
                     } else if h.name == "tab-close-requested" {
                         "event tab-close-requested expects an int index and a string value".into()
                     } else if gamepad_changed {
-                        format!("event {} expects {} parameters", h.name, parameter_types.len())
+                        format!(
+                            "event {} expects {} parameters",
+                            h.name,
+                            parameter_types.len()
+                        )
                     } else if h.name == "row-moved" {
                         "event row-moved expects three int parameters".into()
                     } else if kind == "StackView" {

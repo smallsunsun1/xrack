@@ -443,7 +443,9 @@ impl Desktop {
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         commands
             .session_state
-            .replace(Some(Rc::new(crate::session_state::SessionState::new(save, restore))));
+            .replace(Some(Rc::new(crate::session_state::SessionState::new(
+                save, restore,
+            ))));
         Ok(())
     }
 
@@ -458,7 +460,9 @@ impl Desktop {
         handler: impl Fn(Result<crate::OpenedDocuments, String>) + 'static,
     ) -> Result<(), String> {
         if max_total_bytes == 0 || i64::try_from(max_total_bytes).is_err() {
-            return Err("Set a positive document byte limit within the 64-bit signed range.".into());
+            return Err(
+                "Set a positive document byte limit within the 64-bit signed range.".into(),
+            );
         }
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         commands
@@ -679,8 +683,15 @@ impl DesktopWindow {
     /// Android allows temporarily revealing hidden bars with edge gestures.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn set_system_bars(&self, options: crate::MobileSystemBars) -> Result<(), String> {
-        let commands = self.desktop.0.upgrade().ok_or("the XRack desktop is closed")?;
-        if commands.events(self.key).post(UserEvent::MobileSystemBars(options)) {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::MobileSystemBars(options))
+        {
             Ok(())
         } else {
             Err("the XRack desktop is closed".into())
@@ -1291,7 +1302,8 @@ impl DesktopRuntime {
         });
         let locale = LocaleContext::default();
         #[cfg(target_os = "android")]
-        if let Ok(tags) = crate::android::application::preferred_locale_tags(event_loop.android_app())
+        if let Ok(tags) =
+            crate::android::application::preferred_locale_tags(event_loop.android_app())
         {
             locale.set_system_locales(tags.split(','));
         }
@@ -1536,8 +1548,12 @@ impl DesktopRuntime {
             && let Err(error) = inbox.try_send((files, limit))
         {
             let message = match error {
-                std::sync::mpsc::TrySendError::Full(_) => "The document inbox is full. Open the files again after the current import.",
-                std::sync::mpsc::TrySendError::Disconnected(_) => "The document import worker has stopped.",
+                std::sync::mpsc::TrySendError::Full(_) => {
+                    "The document inbox is full. Open the files again after the current import."
+                }
+                std::sync::mpsc::TrySendError::Disconnected(_) => {
+                    "The document import worker has stopped."
+                }
             };
             self.deliver_documents(Err(message.into()));
         }
@@ -1823,7 +1839,8 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "android")]
-        if let Ok(tags) = crate::android::application::preferred_locale_tags(event_loop.android_app())
+        if let Ok(tags) =
+            crate::android::application::preferred_locale_tags(event_loop.android_app())
         {
             self.commands.locale.set_system_locales(tags.split(','));
         }
@@ -1914,7 +1931,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                     if let Some(session) = self.commands.session_state.borrow().as_ref() {
                         session.finish_startup();
                     }
-                    if self.commands.locale.set_system_locales(crate::ios_preferred_locales()) {
+                    if self
+                        .commands
+                        .locale
+                        .set_system_locales(crate::ios_preferred_locales())
+                    {
                         self.refresh_windows();
                     }
                 }
@@ -2132,22 +2153,22 @@ fn run(
         )?);
     }
     #[cfg(target_os = "ios")]
-    let _application_events =
-        crate::ios::application::install(
-            desktop.commands.proxy.clone(),
-            documents_enabled,
-            desktop.commands.session_state.borrow().clone(),
-        );
+    let _application_events = crate::ios::application::install(
+        desktop.commands.proxy.clone(),
+        documents_enabled,
+        desktop.commands.session_state.borrow().clone(),
+    );
     #[cfg(target_os = "android")]
-    let _application_events = if documents_enabled || desktop.commands.url_handler.borrow().is_some() {
-        Some(crate::android::application::Registration::new(
-            event_loop.android_app().clone(),
-            desktop.commands.proxy.clone(),
-            documents_enabled,
-        )?)
-    } else {
-        None
-    };
+    let _application_events =
+        if documents_enabled || desktop.commands.url_handler.borrow().is_some() {
+            Some(crate::android::application::Registration::new(
+                event_loop.android_app().clone(),
+                desktop.commands.proxy.clone(),
+                documents_enabled,
+            )?)
+        } else {
+            None
+        };
     event_loop
         .run_app(&mut desktop)
         .map_err(|error| error.to_string())?;

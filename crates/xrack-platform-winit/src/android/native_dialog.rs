@@ -7,7 +7,8 @@ mod share;
 
 use crate::{
     DeviceAuthentication, MobilePermission, PermissionStatus, device_authentication,
-    mobile_navigation, native_dialog::until_canceled,
+    mobile_navigation,
+    native_dialog::until_canceled,
     permission::{Operation, Request},
 };
 use android_activity::AndroidApp;
@@ -635,7 +636,11 @@ extern "system" fn finish_dialog<'local>(
             let value = match result {
                 0 => NativeDialogResult::Canceled,
                 2 => NativeDialogResult::Button(StandardButtonKind::Ok),
-                3 if matches!(pending.kind, DialogKind::Permission | DialogKind::Authentication) => {
+                3 if matches!(
+                    pending.kind,
+                    DialogKind::Permission | DialogKind::Authentication
+                ) =>
+                {
                     NativeDialogResult::Button(StandardButtonKind::No)
                 }
                 _ => NativeDialogResult::Failed(

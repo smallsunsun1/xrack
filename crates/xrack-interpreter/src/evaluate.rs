@@ -7523,7 +7523,10 @@ impl Component for Instance {
     }
 
     fn accepts_gamepad(&self) -> bool {
-        self.definition().root.handlers.contains_key(GAMEPAD_CHANGED)
+        self.definition()
+            .root
+            .handlers
+            .contains_key(GAMEPAD_CHANGED)
     }
 
     fn gamepad_changed(&mut self, event: xrack_runtime::GamepadEvent) {
@@ -8997,9 +9000,7 @@ fn physics_function(
         (JointBroken, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
             world.joint_broken(*joint).into()
         }
-        (BrokenJoints, [Value::PhysicsWorld3D(world)]) => {
-            Value::IntList(world.broken_joints())
-        }
+        (BrokenJoints, [Value::PhysicsWorld3D(world)]) => Value::IntList(world.broken_joints()),
         (JointPosition, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
             world.joint_position(*joint).into()
         }

@@ -314,7 +314,7 @@ impl PhysicsWorld3D {
         read().unwrap_or_default()
     }
 
-    /// Set the solver impulse limits checked after each fixed simulation step.
+    /// Set the limits for impulse values written back at the end of each fixed step.
     /// Zero disables that limit. Removing a joint explicitly never reports a break.
     pub fn set_joint_break_impulse(
         &self,
@@ -347,7 +347,7 @@ impl PhysicsWorld3D {
         .is_some()
     }
 
-    /// Read reaction and drive impulse magnitude, including a break in the latest batch.
+    /// Read the latest solver writeback, including a break in the latest batch.
     pub fn joint_linear_impulse(&self, joint: i64) -> f64 {
         self.joint_impulse(joint).linear
     }
@@ -814,12 +814,12 @@ mod tests {
         assert!(!world.set_joint_break_impulse(joint, 0.0, f64::NAN));
         assert!(world.set_joint_break_impulse(joint, 1.0, 0.0));
 
-        assert!(world.apply_impulse(load, Vector3D::new(0.4, 0.0, 0.0)));
+        assert!(world.apply_force(load, Vector3D::new(160.0, 0.0, 0.0)));
         assert!(world.step());
         assert!((0.2..1.0).contains(&world.joint_linear_impulse(joint)));
         assert!(!world.joint_broken(joint));
 
-        assert!(world.apply_impulse(load, Vector3D::new(4.0, 0.0, 0.0)));
+        assert!(world.apply_force(load, Vector3D::new(1200.0, 0.0, 0.0)));
         assert_eq!(world.advance(0.04, 4), 4);
         assert_eq!(world.broken_joints(), vec![joint]);
         assert!(world.joint_broken(joint));
@@ -842,13 +842,13 @@ mod tests {
         assert!(joint > 0);
         assert!(world.set_joint_break_impulse(joint, 0.0, 0.25));
         assert!(world.set_joint_break_impulse(joint, 0.0, 0.0));
-        assert!(world.apply_torque_impulse(load, Vector3D::new(0.0, 0.0, 1.0)));
+        assert!(world.apply_torque(load, Vector3D::new(0.0, 0.0, 400.0)));
         assert!(world.step());
         assert!(world.joint_angular_impulse(joint) > 0.25);
         assert!(world.broken_joints().is_empty());
 
         assert!(world.set_joint_break_impulse(joint, 0.0, 0.25));
-        assert!(world.apply_torque_impulse(load, Vector3D::new(0.0, 0.0, 1.0)));
+        assert!(world.apply_torque(load, Vector3D::new(0.0, 0.0, 400.0)));
         assert!(world.step());
         assert_eq!(world.broken_joints(), vec![joint]);
         assert!(world.joint_angular_impulse(joint) > 0.25);

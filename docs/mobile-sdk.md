@@ -334,7 +334,7 @@ bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
   //bindings/mobile:XRackMobileCore | grep '\.zip$')"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/mobile:package_sdk -- release \
-  --version 0.12.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
+  --version 0.13.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
   --android-sources "$PWD/crates/xrack-platform-winit/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"

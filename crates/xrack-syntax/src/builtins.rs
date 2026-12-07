@@ -1485,7 +1485,13 @@ pub const GAME_ACTION_FIELDS: &[(&str, Type)] = &[("action", Type::String), ("ke
 
 pub const GAMEPAD_CHANGED: &str = "gamepad-changed";
 pub const GAMEPAD_PARAMETER_NAMES: &[&str] = &[
-    "device", "connected", "left-stick", "right-stick", "buttons", "left-trigger", "right-trigger",
+    "device",
+    "connected",
+    "left-stick",
+    "right-stick",
+    "buttons",
+    "left-trigger",
+    "right-trigger",
 ];
 pub const GAMEPAD_PARAMETER_TYPES: &[Type] = &[
     Type::Int,
@@ -5574,7 +5580,9 @@ const fn geometry(
         GeometryFunction::TileCellIndex => ("Tiles2D", "cell-index", "int"),
         GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
-        GeometryFunction::NearestReachableWaypoint3D => ("Navigation3D", "nearest-reachable", "int"),
+        GeometryFunction::NearestReachableWaypoint3D => {
+            ("Navigation3D", "nearest-reachable", "int")
+        }
         GeometryFunction::TileMoveBox => ("Tiles2D", "move-box", "point2d"),
         GeometryFunction::TileContactCell => ("Tiles2D", "contact-cell", "int"),
         GeometryFunction::TexturePixel => ("TextureData2D", "pixel", "color"),

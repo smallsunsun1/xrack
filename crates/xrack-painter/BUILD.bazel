@@ -12,7 +12,7 @@ rust_library(
     aliases = aliases(),
     compile_data = glob(["src/**/*.wgsl"]),
     edition = "2024",
-    version = "0.12.0",
+    version = "0.13.0",
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True),
 )

@@ -1,16 +1,16 @@
 [package]
 name = "xrack-cargo-example"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 publish = false
 
 [workspace]
 
 [dependencies]
-xrack = "=0.12.0"
+xrack = "=0.13.0"
 
 [build-dependencies]
-xrack-build = "=0.12.0"
+xrack-build = "=0.13.0"
 
 [dev-dependencies]
-xrack-testing = "=0.12.0"
+xrack-testing = "=0.13.0"

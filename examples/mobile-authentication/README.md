@@ -27,6 +27,6 @@ bazel run --config=ios-sim //examples/mobile-authentication:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-可在启用系统认证的测试设备上验证 Face ID、Touch ID 或系统密码。用当前 SDK 版本生成 Xcode 测试项目，例如 `bindings/mobile/verification/make_ios_consumer.py --device-authentication --version 0.12.0 --local-package <解压的SDK> --out <项目目录>`。在同一个模拟器上安装独立示例，再运行 `DeviceAuthenticationUITests`。两条路径都应在系统认证取消或不可用时保留锁定状态，并允许再次发起请求。
+可在启用系统认证的测试设备上验证 Face ID、Touch ID 或系统密码。用当前 SDK 版本生成 Xcode 测试项目，例如 `bindings/mobile/verification/make_ios_consumer.py --device-authentication --version 0.13.0 --local-package <解压的SDK> --out <项目目录>`。在同一个模拟器上安装独立示例，再运行 `DeviceAuthenticationUITests`。两条路径都应在系统认证取消或不可用时保留锁定状态，并允许再次发起请求。
 
 在支持 Face ID 的 Simulator 中，从 **Features → Face ID** 启用 **Enrolled**。点 **Verify device owner** 后，从同一菜单选 **Matching Face**，确认界面显示 **Verified**。点 **Lock note** 后，笔记应恢复锁定。[模拟器 Face ID 测试](https://dipinkrishna.com/blog/2026/10/face-id-ios-simulator-command-line/)

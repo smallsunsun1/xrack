@@ -6,9 +6,9 @@ mod android;
 mod clipboard;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod credentials;
+mod desktop;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod device_authentication;
-mod desktop;
 #[cfg(target_os = "macos")]
 mod file_drop;
 mod frame;
@@ -17,14 +17,14 @@ mod frame_profiler;
 mod haptics;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "linux", test))]
+mod linux_gamepad;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod local_notification;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod location;
 #[cfg(target_os = "macos")]
 mod macos_gamepad;
-#[cfg(any(target_os = "linux", test))]
-mod linux_gamepad;
 #[cfg(any(target_os = "windows", test))]
 mod windows_gamepad;
 #[cfg(target_os = "ios")]
@@ -40,9 +40,9 @@ mod mobile_entry;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_navigation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-mod mobile_view;
-#[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_system_bars;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_view;
 mod native_dialog;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod network;
@@ -89,21 +89,15 @@ use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use credentials::MobileCredentialStore;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub use device_authentication::DeviceAuthentication;
-#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use desktop::{ApplicationState, ScreenAwakeGuard};
 pub use desktop::{
     Desktop, DesktopTray, DesktopWindow, run_desktop, run_desktop_with_frame_profile,
 };
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use device_authentication::DeviceAuthentication;
 pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use haptics::HapticFeedback;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub use network::{NetworkAvailability, NetworkStatus, NetworkWatch};
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub use mobile_system_bars::{MobileSystemBars, SystemBarContent};
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub use open_documents::OpenedDocuments;
 #[cfg(target_os = "ios")]
 pub use haptics::embedded_ios_haptic_feedback;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -111,7 +105,13 @@ pub use local_notification::LocalNotification;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use location::{LocationFix, LocationUpdates};
 #[cfg(any(target_os = "android", target_os = "ios"))]
+pub use mobile_system_bars::{MobileSystemBars, SystemBarContent};
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile_view::{MobileEmbeddedView, MobileSurfaceTarget};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use network::{NetworkAvailability, NetworkStatus, NetworkWatch};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use open_documents::OpenedDocuments;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use permission::{MobilePermission, PermissionStatus};
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -162,10 +162,10 @@ impl EmbeddedAccessibility {
 use desktop::{DesktopGraphics, HostedWindow, WindowEvents};
 use frame::FrameCache;
 #[cfg(target_os = "ios")]
-pub use ios::directory::IosDirectory;
-#[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::application::preferred_locales as ios_preferred_locales;
+#[cfg(target_os = "ios")]
+pub use ios::directory::IosDirectory;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::document_open::copy_native as copy_ios_opened_documents;
@@ -233,7 +233,10 @@ pub use {android_activity::AndroidApp, desktop::run_android};
 
 #[cfg(any(
     all(feature = "media", not(any(target_os = "android", target_os = "ios"))),
-    all(feature = "mobile_video", any(target_os = "android", target_os = "ios")),
+    all(
+        feature = "mobile_video",
+        any(target_os = "android", target_os = "ios")
+    ),
 ))]
 pub use xrack_media::install as install_media;
 #[cfg(feature = "media")]
@@ -257,7 +260,10 @@ pub fn register_android_media_host(
 fn install_media_backend() {
     #[cfg(any(
         all(feature = "media", not(any(target_os = "android", target_os = "ios"))),
-        all(feature = "mobile_video", any(target_os = "android", target_os = "ios")),
+        all(
+            feature = "mobile_video",
+            any(target_os = "android", target_os = "ios")
+        ),
     ))]
     install_media();
     #[cfg(all(
@@ -1470,8 +1476,10 @@ impl<C: Component> Application<C> {
             UserEvent::AuthenticateDevice(request) => {
                 if let Some(state) = &self.state {
                     #[cfg(target_os = "android")]
-                    let task =
-                        android::native_dialog::authenticate_device(request, state.android_app.clone());
+                    let task = android::native_dialog::authenticate_device(
+                        request,
+                        state.android_app.clone(),
+                    );
                     #[cfg(target_os = "ios")]
                     let task =
                         ios::device_authentication::present(request, state.ios_modal_queue.clone());
@@ -8905,7 +8913,7 @@ impl<C: Component> HostedWindow for Application<C> {
                 .as_ref()
                 .is_some_and(|state| state.window.has_focus())
             && self.component.accepts_gamepad())
-            .then(|| self.component.source_generation())
+        .then(|| self.component.source_generation())
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

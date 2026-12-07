@@ -12113,7 +12113,8 @@ fn sound_effect_completes_its_bindings_and_playback_signatures() {
         }),
         "{diagnostics:?}"
     );
-    let source = r#"component App inherits Window { chime := SoundEffect { low-pass-cutoff: "muffled"; } }"#;
+    let source =
+        r#"component App inherits Window { chime := SoundEffect { low-pass-cutoff: "muffled"; } }"#;
     let diagnostics = analysis::analyze(URI, source, None).diagnostics;
     assert!(
         diagnostics.values().flatten().any(|item| {
@@ -14244,7 +14245,9 @@ fn physics_position_motor_completes_and_requires_a_mutating_callback() {
         "component Demo inherits Window { callback drive(); drive() => { Physics3D.set-joint-pos|",
     );
     assert!(
-        items.iter().any(|item| item["label"] == "set-joint-position-motor"),
+        items
+            .iter()
+            .any(|item| item["label"] == "set-joint-position-motor"),
         "{items:?}"
     );
     let source = "component Demo inherits Window { property <physicsworld3d> world; callback drive(); drive() => { Physics3D.set-joint-position-motor(root.world, 1, 62, ";
@@ -14264,7 +14267,8 @@ fn physics_position_motor_completes_and_requires_a_mutating_callback() {
     let diagnostics = analysis::analyze(URI, invalid, None).diagnostics;
     assert!(
         diagnostics.values().flatten().any(|item| item["message"]
-            .as_str().is_some_and(|message| message.contains("requires an impure callback"))),
+            .as_str()
+            .is_some_and(|message| message.contains("requires an impure callback"))),
         "{diagnostics:?}"
     );
 }
@@ -15308,7 +15312,9 @@ fn physics_character_jump_request_exposes_both_windows_and_requires_a_callback()
         "component Demo inherits Window { callback jump(); jump() => { Physics3D.request-character-j|",
     );
     assert!(
-        items.iter().any(|item| item["label"] == "request-character-jump"),
+        items
+            .iter()
+            .any(|item| item["label"] == "request-character-jump"),
         "{items:?}"
     );
     let source = "component Demo inherits Window { callback jump(); jump() => { Physics3D.request-character-jump(";
@@ -15321,7 +15327,9 @@ fn physics_character_jump_request_exposes_both_windows_and_requires_a_callback()
         "component Demo inherits Window { out property <int> count <- Physics3D.character-jump-c|",
     );
     assert!(
-        count.iter().any(|item| item["label"] == "character-jump-count"),
+        count
+            .iter()
+            .any(|item| item["label"] == "character-jump-count"),
         "{count:?}"
     );
     let invalid = r#"
@@ -15333,7 +15341,8 @@ fn physics_character_jump_request_exposes_both_windows_and_requires_a_callback()
     let diagnostics = analysis::analyze(URI, invalid, None).diagnostics;
     assert!(
         diagnostics.values().flatten().any(|item| item["message"]
-            .as_str().is_some_and(|message| message.contains("requires an impure callback"))),
+            .as_str()
+            .is_some_and(|message| message.contains("requires an impure callback"))),
         "{diagnostics:?}"
     );
 }
@@ -20237,9 +20246,11 @@ fn gamepad_events_complete_on_windows_with_typed_parameters() {
         event["detail"],
         "gamepad-changed(device: int, connected: bool, left-stick: vector3d, right-stick: vector3d, buttons: int, left-trigger: float, right-trigger: float)"
     );
-    assert!(event["textEdit"]["newText"].as_str().is_some_and(
-        |text| text.contains("left-stick") && text.contains("right-trigger")
-    ));
+    assert!(
+        event["textEdit"]["newText"]
+            .as_str()
+            .is_some_and(|text| text.contains("left-stick") && text.contains("right-trigger"))
+    );
     assert!(
         complete_at("component Panel inherits Rectangle { gamepad-ch|")
             .iter()
@@ -20394,8 +20405,7 @@ fn navigation3d_completes_and_checks_structural_records() {
             .any(|item| item["label"] == "nearest-reachable"),
         "{projection:?}"
     );
-    let source =
-        "component App inherits Window { out property <int> node <- Navigation3D.nearest-reachable(";
+    let source = "component App inherits Window { out property <int> node <- Navigation3D.nearest-reachable(";
     let help = completion::signature_help(source, (0, source.len()), None);
     let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
     assert!(
@@ -20881,7 +20891,10 @@ fn game_interaction_completes_aims_targets_and_an_activation_signature() {
     }
     let source = r#"import { GameInteraction as Use } from "interaction.xr"; component App inherits Window { picker := Use {} Button { clicked => { picker.advance("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
-    assert_eq!(help["signatures"][0]["label"], "advance(seconds: float) -> bool");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "advance(seconds: float) -> bool"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21038,9 +21051,15 @@ fn navigation_terrain_completes_height_samples_geometry_and_plan_cells() {
 fn navigation_mesh_completes_triangle_fields_route_fields_and_locate_signature() {
     let root = workspace_fixture("navigation-mesh");
     for (name, source) in [
-        ("navigation_mesh.xr", include_str!("../../xrack/ui/navigation_mesh.xr")),
+        (
+            "navigation_mesh.xr",
+            include_str!("../../xrack/ui/navigation_mesh.xr"),
+        ),
         ("game3d.xr", include_str!("../../xrack/ui/game3d.xr")),
-        ("crowd_motion.xr", include_str!("../../xrack/ui/crowd_motion.xr")),
+        (
+            "crowd_motion.xr",
+            include_str!("../../xrack/ui/crowd_motion.xr"),
+        ),
     ] {
         std::fs::write(root.join(name), source).unwrap();
     }
@@ -21197,7 +21216,10 @@ fn game_behavior_tree_completes_node_variants_and_decision_fields() {
     }
     let source = r#"import { GameBehaviorTree as Tree } from "behavior_tree.xr"; component App inherits Window { brain := Tree {} Button { clicked => { brain.evaluate("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
-    assert_eq!(help["signatures"][0]["label"], "evaluate() -> BehaviorDecision");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "evaluate() -> BehaviorDecision"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21482,7 +21504,10 @@ fn build_grid_completes_footprints_route_results_and_placement_signature() {
     }
     let source = r#"import { TileBuildGrid as Board } from "build_grid.xr"; component App inherits Window { grid := Board {} Button { clicked => { grid.place("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
-    assert_eq!(help["signatures"][0]["label"], "place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "place(building: GridBuilding, live-routes: [GridRoute]) -> GridBuildResult"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21490,7 +21515,10 @@ fn build_grid_completes_footprints_route_results_and_placement_signature() {
 fn projectile_module_completes_tracking_and_impact_callbacks() {
     let root = workspace_fixture("game-projectiles-completion");
     for (name, source) in [
-        ("projectiles.xr", include_str!("../../xrack/ui/projectiles.xr")),
+        (
+            "projectiles.xr",
+            include_str!("../../xrack/ui/projectiles.xr"),
+        ),
         ("health.xr", include_str!("../../xrack/ui/health.xr")),
     ] {
         std::fs::write(root.join(name), source).unwrap();
@@ -21523,7 +21551,10 @@ fn projectile_module_completes_tracking_and_impact_callbacks() {
     }
     let source = r#"import { GameProjectiles as Flight } from "projectiles.xr"; component App inherits Window { flight := Flight {} Button { clicked => { flight.launch("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
-    assert_eq!(help["signatures"][0]["label"], "launch(spec: ProjectileLaunch) -> string");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "launch(spec: ProjectileLaunch) -> string"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21560,7 +21591,10 @@ fn turret_module_completes_selectors_shot_fields_and_configuration() {
     }
     let source = r#"import { GameTurrets as Battery } from "turret.xr"; component App inherits Window { battery := Battery {} Button { clicked => { battery.configure("#;
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
-    assert_eq!(help["signatures"][0]["label"], "configure(spec: TurretSpec) -> bool");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "configure(spec: TurretSpec) -> bool"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -21861,7 +21895,10 @@ fn game_save_module_completes_sections_and_codecs() {
     for (file, source) in [
         ("game_save.xr", include_str!("../../xrack/ui/game_save.xr")),
         ("inventory.xr", include_str!("../../xrack/ui/inventory.xr")),
-        ("objectives.xr", include_str!("../../xrack/ui/objectives.xr")),
+        (
+            "objectives.xr",
+            include_str!("../../xrack/ui/objectives.xr"),
+        ),
     ] {
         std::fs::write(root.join(file), source).unwrap();
     }
@@ -22029,7 +22066,8 @@ fn inventory_module_completes_stack_types_results_and_exchange_signature() {
     let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
     let signature = help["signatures"][0]["label"].as_str().unwrap_or_default();
     assert!(
-        signature.contains("costs: [InventoryStack]") && signature.contains("rewards: [InventoryStack]"),
+        signature.contains("costs: [InventoryStack]")
+            && signature.contains("rewards: [InventoryStack]"),
         "{help}"
     );
     std::fs::remove_dir_all(root).unwrap();

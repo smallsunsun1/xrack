@@ -901,7 +901,7 @@ mod tests {
         let panel = world.body_by_id("panel");
         assert!(joint > 0 && panel > 0);
         assert!(world.set_joint_break_impulse(joint, 1.0, 0.0));
-        assert!(world.apply_impulse(panel, Vector3D::new(3.0, 0.0, 0.0)));
+        assert!(world.apply_force(panel, Vector3D::new(1200.0, 0.0, 0.0)));
         assert!(world.step());
         assert!(world.joint_broken(joint));
         assert_eq!(world.joint_by_id("latch"), 0);

@@ -1571,8 +1571,10 @@ export component Probe inherits Window {
             );
         };
         let activate = |host: &mut Host| {
-            host.request(Request::Activate { scene_selection: None })
-                .unwrap();
+            host.request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap();
         };
         let input = |host: &mut Host, reset, samples| {
             host.request(Request::Gamepad {
@@ -1591,9 +1593,15 @@ export component Probe inherits Window {
         activate(&mut host);
         input(&mut host, false, vec![button(1), button(1), button(0)]).unwrap();
         assert_eq!(read(&host, "presses"), xrack_interpreter::HostValue::Int(1));
-        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(1));
+        assert_eq!(
+            read(&host, "releases"),
+            xrack_interpreter::HostValue::Int(1)
+        );
         input(&mut host, false, vec![button(1)]).unwrap();
-        assert_eq!(read(&host, "horizontal"), xrack_interpreter::HostValue::Float(0.75));
+        assert_eq!(
+            read(&host, "horizontal"),
+            xrack_interpreter::HostValue::Float(0.75)
+        );
 
         let mut malformed = button(0);
         malformed["buttons"] = serde_json::json!(-1);
@@ -1604,14 +1612,23 @@ export component Probe inherits Window {
         assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(1));
         activate(&mut host);
         assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(0));
-        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(2));
-        assert_eq!(read(&host, "horizontal"), xrack_interpreter::HostValue::Float(0.0));
+        assert_eq!(
+            read(&host, "releases"),
+            xrack_interpreter::HostValue::Int(2)
+        );
+        assert_eq!(
+            read(&host, "horizontal"),
+            xrack_interpreter::HostValue::Float(0.0)
+        );
 
         input(&mut host, false, vec![button(1)]).unwrap();
         input(&mut host, true, Vec::new()).unwrap();
         assert_eq!(read(&host, "held"), xrack_interpreter::HostValue::Int(0));
         assert_eq!(read(&host, "presses"), xrack_interpreter::HostValue::Int(3));
-        assert_eq!(read(&host, "releases"), xrack_interpreter::HostValue::Int(3));
+        assert_eq!(
+            read(&host, "releases"),
+            xrack_interpreter::HostValue::Int(3)
+        );
     }
 
     #[test]

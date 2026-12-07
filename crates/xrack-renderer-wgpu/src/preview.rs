@@ -1,12 +1,12 @@
 //! Interactive offscreen scenes for editor previews.
 mod gamepad;
-pub use gamepad::GamepadInput;
 pub use crate::preview_pointer::Contact as PointerContact;
 use crate::{
     EmbeddedEditor, EmbeddedKeyboard, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu,
     EmbeddedTouchPhase, PointerCaret, Renderer, TextSystem, TouchSelectionDrag,
     preview_pointer::{Captures, Context as PointerContext},
 };
+pub use gamepad::GamepadInput;
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
