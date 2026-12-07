@@ -1,0 +1,207 @@
+import { AbilityEventKind, AbilitySpec, AbilityState, AbilityTarget, GameAbilities } from "../../crates/xrack/ui/abilities.xr";
+import { EffectSpec, EffectStacking, GameEffects } from "../../crates/xrack/ui/status_effects.xr";
+
+export component PrismTransfer inherits Window {
+    title: "XRack · Prism Transfer"; width: 770px; height: 460px; background: #111b28;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready <- skills.ready;
+    out property <bool> blocked: false;
+    out property <int> delivered: 0;
+    out property <int> energy <- skills.energy;
+    out property <int> available <- skills.available-energy;
+    out property <int> ticket <- skills.casting.ticket;
+    out property <int> windup <- skills.casting.remaining;
+    out property <int> lockout <- skills.lockout;
+    out property <int> charges <- root.link.charges;
+    out property <int> recharge <- root.link.recharge-in;
+    out property <string> notice: "Start the transfer";
+    out property <string> last-target: "";
+
+    private property <AbilityState> link <- skills.current("link");
+    private property <int> logical-tick: 0;
+    private property <color> prism-color <- root.blocked ? #f0a27f : root.ticket > 0 ? #e6cc91 : #75dfc4;
+
+    boost := GameEffects {
+        definitions: [
+            EffectSpec {
+                id: "overdrive", duration: 6, interval: 0, pulse: 0,
+                stacking: EffectStacking::Refresh, max-stacks: 1, modifiers: [],
+            },
+        ];
+    }
+
+    skills := GameAbilities {
+        energy-capacity: 7;
+        definitions: [
+            AbilitySpec { id: "link", cost: 3, windup: 3, charges: 2, recharge: 6, lockout: 1 },
+            AbilitySpec { id: "prime", cost: 2, windup: 0, charges: 1, recharge: 4, lockout: 1 },
+        ];
+        can-target(id, target) => { id == "prime" || !root.blocked }
+        event(info) => {
+            if info.kind == AbilityEventKind::Released {
+                if info.cast.id == "prime" {
+                    boost.apply("overdrive");
+                    root.notice = "Amplified transfer ready";
+                } else {
+                    let active = boost.current("overdrive");
+                    root.delivered = Math.min(4, root.delivered + (active.stacks > 0 ? 2 : 1));
+                    root.last-target = match info.cast.target {
+                        Caster => "caster", Entity(entity) => entity,
+                        At2D(point) => "2D target", At3D(point) => "3D target",
+                    };
+                    root.notice = root.delivered == 4 ? "Prism charged" : "Link delivered";
+                }
+            } else if info.kind == AbilityEventKind::TargetLost {
+                root.notice = "Shield broke the link";
+            } else if info.kind == AbilityEventKind::Interrupted {
+                root.notice = "Link interrupted";
+            } else { root.notice = "Channeling"; }
+        }
+    }
+
+    callback attempt(id: string, target: AbilityTarget) => {
+        if root.delivered < 4 {
+            let message = match skills.use(id, target) {
+                Unconfigured => "Start the transfer", Unknown => "Unknown ability",
+                Busy => "Link in progress", Locked => "Shared cooldown",
+                NoCharge => "Recharging", NoEnergy => "Not enough energy",
+                InvalidTarget => "Prism shielded", Exhausted => "No tickets available", Ready => "",
+                Started(ticket) => "", Released(ticket) => "",
+            };
+            if message != "" { root.notice = message; }
+        }
+    }
+
+    callback link-flat() => { root.attempt("link", AbilityTarget::At2D(Point2D.new(254px, 87px))); }
+    callback link-depth() => { root.attempt("link", AbilityTarget::At3D(Point3D.new(1.3, 0.48, 0))); }
+    callback prime() => { root.attempt("prime", AbilityTarget::Caster); }
+    callback interrupt() => { skills.interrupt(root.ticket); }
+    callback toggle-shield() => { root.blocked = !root.blocked; }
+
+    callback reset() => {
+        skills.interrupt(root.ticket);
+        skills.configure();
+        boost.clear();
+        root.automatic = false;
+        root.blocked = false;
+        root.delivered = 0;
+        root.logical-tick = 0;
+        root.notice = "Choose the prism";
+        root.last-target = "";
+    }
+
+    callback advance() => {
+        if root.ready && root.delivered < 4 {
+            boost.tick();
+            skills.tick();
+            root.logical-tick = (root.logical-tick + 1) % 3;
+            if root.logical-tick == 0 { skills.restore-energy(1); }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 4;
+        running <- root.automatic && root.ready && root.delivered < 4;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    Text { x: 20px; y: 12px; width: 485px; height: 39px; text: "Prism Transfer"; font-size: 29px; color: #eaf5ff; }
+    Text {
+        x: 20px; y: 56px; width: 730px; height: 24px; color: #a8c2d7; font-size: 13px;
+        text: "Select the prism to send a link. Prime amplifies it. The shield can break an unfinished cast.";
+    }
+    Text {
+        x: 526px; y: 18px; width: 224px; height: 29px; horizontal-alignment: right;
+        text <- Strings.format("TRANSFERRED {} / 4", root.delivered); color <- root.prism-color;
+    }
+
+    Rectangle {
+        x: 20px; y: 94px; width: 355px; height: 188px; background: #20384b; border-radius: 8px;
+        Text { x: 13px; y: 8px; text: "2D / SIGNAL MAP"; font-size: 13px; color: #acc9dd; }
+        Rectangle { x: 113px; y: 94px; width: 143px; height: 4px; background: #507184; }
+        Rectangle {
+            x: 113px; y: 94px; width <- root.ticket > 0 ? (3 - root.windup) * 47px : root.delivered > 0 ? 141px : 0px;
+            height: 4px; background <- root.prism-color;
+        }
+        Rectangle {
+            x: 61px; y: 73px; width: 56px; height: 45px; border-radius: 7px; background: #41647b;
+            Rectangle { x: 11px; y: 12px; width: 34px; height: 21px; border-radius: 4px; background: #7896ad; }
+        }
+        Rectangle {
+            x: 246px; y: 62px; width: 65px; height: 67px; border-radius: 12px; background: #2b4b60;
+            border-width: 2px; border-color <- root.prism-color;
+            Rectangle { x: 17px; y: 18px; width: 31px; height: 31px; border-radius: 8px; background <- root.prism-color; }
+            flat-target := TouchArea {
+                width: 65px; height: 67px; enabled <- root.ready && root.delivered < 4;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside { root.link-flat(); }
+                }
+            }
+        }
+    }
+    view := SceneView3D {
+        x: 395px; y: 94px; width: 355px; height: 188px; camera: "eye";
+        scene-background: #20384b; scene-tone-map: none; ambient-intensity: 0.77;
+        eye := Camera3D {
+            position: Point3D.new(0.5, 4.1, 5.0); look-at-point: Point3D.new(0, 0.1, 0); orthographic-height: 3.6;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.6;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.13, 0);
+            scale: Vector3D.new(4.4, 0.26, 2); color: #3d6279; pickable: false;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-1.35, 0.28, 0);
+            scale: Vector3D.new(0.73, 0.56, 0.73); color: #7896ad; pickable: false;
+        }
+        prism := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.3, 0.48, 0);
+            scale: Vector3D.new(0.65, 0.96, 0.65); color <- root.prism-color;
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 30, 0));
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(-1.35 + (3 - root.windup) * 0.88, 0.47, 0);
+            scale: Vector3D.new(0.21, 0.21, 0.21); color: #ffe4a2;
+            visible <- root.ticket > 0; pickable: false;
+        }
+    }
+    Text { x: 408px; y: 103px; text: "3D / PRISM PLATFORM"; font-size: 13px; color: #acc9dd; }
+    depth-target := TouchArea {
+        x: 395px; y: 94px; width: 355px; height: 188px; enabled <- root.ready && root.delivered < 4;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside && view.pick(Point2D.new(event.x, event.y)) == "prism" {
+                root.link-depth();
+            }
+        }
+    }
+    status-label := Text {
+        x: 20px; y: 295px; width: 730px; height: 26px; font-size: 18px; color <- root.prism-color;
+        text <- root.ticket > 0 ? Strings.format("{} · {} steps left", root.notice, root.windup) : root.notice;
+    }
+    meter-label := Text {
+        x: 20px; y: 331px; width: 730px; height: 24px; font-size: 15px; color: #aac5d8;
+        text <- Strings.format("Energy {} / {}   ·   Free {}   ·   Charges {} / 2   ·   Recharge {}",
+            root.energy, skills.capacity, root.available, root.charges, root.recharge);
+    }
+
+    reset-button := Button { x: 20px; y: 389px; width: 77px; height: 37px; text <- root.ready ? "Reset" : "Start";
+        clicked => { root.reset(); } }
+    prime-button := Button { x: 107px; y: 389px; width: 88px; height: 37px; text: "Prime";
+        enabled <- root.ready && root.delivered < 4; clicked => { root.prime(); } }
+    link-button := Button { x: 205px; y: 389px; width: 89px; height: 37px; text: "Link";
+        enabled <- root.ready && root.delivered < 4; clicked => { root.attempt("link", AbilityTarget::Entity("prism")); } }
+    shield-button := Button { x: 304px; y: 389px; width: 122px; height: 37px;
+        text <- root.blocked ? "Open shield" : "Seal prism"; enabled <- root.ready;
+        clicked => { root.toggle-shield(); } }
+    interrupt-button := Button { x: 436px; y: 389px; width: 101px; height: 37px; text: "Interrupt";
+        enabled <- root.ticket > 0; clicked => { root.interrupt(); } }
+    step-button := Button { x: 547px; y: 389px; width: 90px; height: 37px; text: "Step";
+        enabled <- root.ready && root.delivered < 4 && !root.automatic; clicked => { root.advance(); } }
+    clock-button := Button { x: 647px; y: 389px; width: 103px; height: 37px;
+        text <- root.automatic ? "Pause" : "Run live"; enabled <- root.ready && root.delivered < 4;
+        clicked => { root.automatic = !root.automatic; } }
+}

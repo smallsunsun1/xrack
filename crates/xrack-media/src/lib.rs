@@ -16,6 +16,9 @@ pub mod voice;
 
 #[cfg(feature = "ffmpeg")]
 pub use decoder::{VideoDecoder, VideoFrame};
+#[cfg(all(target_os = "android", feature = "ffmpeg"))]
+#[doc(hidden)]
+pub use native::android_focus::register_android_focus;
 #[cfg(feature = "ffmpeg")]
 pub use native::load as check_native_backend;
 #[cfg(all(target_os = "android", feature = "ffmpeg"))]

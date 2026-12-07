@@ -13,6 +13,8 @@ pub(super) mod document_open;
 #[cfg(target_os = "android")]
 pub(super) mod emoji;
 #[cfg(target_os = "android")]
+pub(super) mod file_drop;
+#[cfg(target_os = "android")]
 pub(super) mod host;
 #[cfg(any(target_os = "android", test))]
 pub(super) mod keyboard;

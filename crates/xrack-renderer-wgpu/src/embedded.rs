@@ -604,6 +604,24 @@ impl EmbeddedView {
         ))
     }
 
+    /// Apply a native file drop interaction against the last prepared scene.
+    /// Returns whether this event delivered a completed batch to its original target.
+    pub fn native_file_drag(&mut self, event: xrack_layout::FileDragInput) -> bool {
+        if matches!(
+            event,
+            xrack_layout::FileDragInput::Copied { .. } | xrack_layout::FileDragInput::Failed { .. }
+        ) {
+            self.scene.advance(&mut self.renderer);
+        }
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        self.scene.native_file_drag(event)
+    }
+
+    /// Invalidate the native drag session when the input surface is detached.
+    pub fn clear_native_file_drag(&mut self) {
+        self.scene.clear_native_file_drag();
+    }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }

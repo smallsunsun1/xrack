@@ -41,6 +41,17 @@ python3 bindings/mobile/verification/make_ios_consumer.py --media-player \
 
 运行 `XRackConsumer` scheme 的 `MediaPlayerUITests` 可测试两种宿主。手动运行 SDK 示例时用 `--media-player` 启动参数。
 
+## 验证音频焦点和中断
+
+Android 测试可构建额外的焦点测试应用，再用 `--test_arg=--focus-apk=/绝对路径/focus_probe.apk` 运行 `android_mobile_video_test`。该应用通过后台广播向系统申请音频焦点，保持被测播放器窗口在前台。测试验证 XRack 收到焦点丢失后暂停，并在用户再次点击播放后继续。
+
+```sh
+bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //examples/video:focus_probe
+```
+
+iOS 消费示例在 `--audio-interruption` 模式下可发出 `AVAudioSession` 中断和结束通知。`MediaPlayerUITests/testAudioInterruptionPausesEmbeddedPlayer` 用它验证暂停和手动继续。
+
 ## 测试直播、回看和切档
 
 在 Mac 上启动直播生成脚本。它用带 `libx264` 编码器的 FFmpeg 生成 120 kbps 和 480 kbps 两档直播，每秒更新一次回看窗口。

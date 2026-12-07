@@ -1,0 +1,35 @@
+export component LocalNotificationsConsumer inherits Window {
+    width <- 380px;
+    height <- 380px;
+    in property <string> status: "Checking notifications";
+    in property <string> activation: "No reminder opened";
+    in property <bool> authorized: false;
+    callback authorize;
+    callback schedule-reminder;
+    callback schedule-cancelable;
+    callback cancel-reminder;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- root.status; }
+        Label { text <- root.activation; }
+        Button { text <- "Enable reminders"; clicked => { root.authorize(); } }
+        Button {
+            text <- "Schedule reminder";
+            enabled <- root.authorized;
+            clicked => { root.schedule-reminder(); }
+        }
+        Button {
+            text <- "Schedule cancelable reminder";
+            enabled <- root.authorized;
+            clicked => { root.schedule-cancelable(); }
+        }
+        Button {
+            text <- "Cancel reminder";
+            enabled <- root.authorized;
+            clicked => { root.cancel-reminder(); }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

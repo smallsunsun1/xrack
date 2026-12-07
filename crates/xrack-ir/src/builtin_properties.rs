@@ -5,6 +5,7 @@ pub fn builtin_property_names() -> impl Iterator<Item = &'static str> {
         xrack_syntax::builtins::CHARACTER_STATE_PROPERTIES
             .iter()
             .chain(xrack_syntax::builtins::SPRITE_FRAME_PROPERTIES)
+            .chain(xrack_syntax::builtins::SOUND_SPATIAL_FIELDS)
             .map(|&(name, _)| name),
     )
 }
@@ -52,15 +53,15 @@ const NAMES: &str = "
     current-x current-y cursor-offset cursor-shape data date debug-view debug-wireframe decal-target
     decimal-separator decimals default-font default-font-family default-font-italic
     default-font-size default-font-weight delay delegate-model-access density depth depth-bias
-    depth-fade-distance depth-of-field depth-prepass depth-test dim direction directivity
-    directivity-order directory disabled-dates disabled-weekdays dismiss-keyboard-on-drag display
-    display-month distance-cutoff distance-model dof-blur-radius dof-focus-distance dof-focus-range
+    depth-fade-distance depth-of-field depth-prepass depth-test dim direction
+    directory disabled-dates disabled-weekdays dismiss-keyboard-on-drag display
+    display-month dof-blur-radius dof-focus-distance dof-focus-range
     dot-size drag-auto-scroll drag-key drag-margin drag-select dragging drop-action drop-shadow-blur
     drop-shadow-color drop-shadow-offset-x drop-shadow-offset-y drop-shadow-spread duration
     duration-variation edge edit-on-click edit-on-double-click edit-on-key edit-on-selected-click
     edit-on-tab edit-on-typing edit-text editable effective-scroll-bar-height
     effective-scroll-bar-width effective-texture-height effective-texture-width emission-loop
-    emitter-extents emitter-fill emitter-forward emitter-id emitter-mesh emitter-mesh-scale
+    emitter-extents emitter-fill emitter-id emitter-mesh emitter-mesh-scale
     emitter-pitch emitter-point-randomize emitter-point-scale emitter-point-source emitter-roll
     emitter-scene-center emitter-scene-exclude emitter-scene-extents emitter-scene-root
     emitter-shape emitter-yaw enabled enabled-role end-angle end-size end-size-variation ended
@@ -100,10 +101,10 @@ const NAMES: &str = "
     lens-flare-starburst-map lens-flare-strength lens-flare-stretch-to-aspect lens-flare-threshold
     level lifetime lifetime-variation light-elevation light-yaw lightmap lightmap-height
     lightmap-intensity lightmap-mode lightmap-size lightmap-texels-per-unit lightmap-u lightmap-uv
-    lightmap-v lightmap-width lights linear-axis-lock linear-damping linear-fade link-color listener-position listener-right live
+    lightmap-v lightmap-width lights linear-axis-lock linear-damping linear-fade link-color live
     lod-bias lod-camera lod-fade-distance lod-fade-width lod-max-size lod-min-distance lod-of
     lod-switch look-at look-at-point look-at-up loops loops-remaining lower-position lower-value
-    low-pass-cutoff lower-visual-position manual-attenuation mass mass-mode material material-debug material-slots
+    low-pass-cutoff lower-visual-position mass mass-mode material material-debug material-slots
     material-variant max max-height max-lines max-particles max-size max-slope max-width maximized
     maximum maximum-date maximum-length maximum-time maximum-value media-title mesh mesh-asset
     mid-air-control min min-height min-size min-width minimized minimized-known minimum minimum-date
@@ -115,7 +116,7 @@ const NAMES: &str = "
     model-blend-time model-blend-velocity morph-weights motion-vector-enabled motion-vector-scale
     mouse-drag-pan-enabled mouse-selection-mode mouse-x mouse-y movable-columns movable-rows
     movement moving multi-select multi-touch multisample-count multisampling muted name-filters
-    near-clip network-bandwidth no-frame normal normal-angle occlusion-attenuation oit-method
+    near-clip network-bandwidth no-frame node-reference normal normal-angle oit-method
     opacity open open-side order-independent-transparency orient-to-path orientation
     orthographic-height orthographic-width outer-angle outer-radius overflow overwrite-mode padding
     padding-bottom padding-left padding-right padding-top panel-origin parallax-correction parent
@@ -127,12 +128,12 @@ const NAMES: &str = "
     particle-sort-mode particle-time password-character password-mask-delay password-visible
     pasteable path path-points path-up paused pending persistent-selection physics-debug
     physics-debug-body physics-material physics-world pickable pivot placeholder-text placeholder-text-color
-    placement playback-rate playing policy popup-open position position-variation preferred-height
+    placement playback-rate playing policy popup-open position-variation preferred-height
     preferred-width preload-meshes preload-model preload-ready preload-textures preserve-scroll-anchor
     press-and-hold-interval pressed pressed-x pressed-y preview-text primary progress progress-color
     progressive-aa pull-to-refresh push-mass quadratic-fade radius random-instances range rate
     read-only ready rebound-duration rebounding receive-contact-reports receive-trigger-reports receives-reflections receives-shadow
-    reference-distance reflection-capture-texels-per-frame reflection-clip-bias
+    reflection-capture-texels-per-frame reflection-clip-bias
     reflection-faces-per-frame reflection-filter-passes-per-frame reflection-filter-texels-per-frame
     reflection-probes refresh-mode refreshing render-extension-revision render-extensions
     render-format render-mode render-models render-overrides render-scale render-stats-revision

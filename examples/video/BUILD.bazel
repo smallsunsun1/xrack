@@ -1,3 +1,4 @@
+load("@rules_android//android:rules.bzl", "android_binary", "android_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
@@ -39,6 +40,23 @@ xr_mobile_application(
     display_name = "XRack Mobile Video",
     ios_bundle_id = "dev.xrack.mobile-video",
     deps = [":mobile_video_ui"],
+)
+
+android_library(
+    name = "focus_probe_lib",
+    srcs = ["testing/dev/xrack/audio_focus_probe/FocusReceiver.java"],
+    custom_package = "dev.xrack.audio_focus_probe",
+    manifest = "testing/AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)
+
+android_binary(
+    name = "focus_probe",
+    manifest = "testing/AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":focus_probe_lib"],
 )
 
 py_test(

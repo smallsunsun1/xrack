@@ -1,0 +1,185 @@
+export enum BehaviorNodeKind { Selector, Sequence, Inverter, Condition(string), Action(string) }
+export enum BehaviorStatus { Failure, Running, Success }
+export enum BehaviorIssue { Valid, Empty, InvalidRoot, DuplicateId, InvalidDepth, InvalidChildren, MissingArgument }
+
+export struct BehaviorNode { id: string, depth: int, kind: BehaviorNodeKind }
+export struct BehaviorDecision { status: BehaviorStatus, node: string, action: string }
+
+struct BehaviorPlanNode { definition: BehaviorNode, end: int }
+struct BehaviorFrame { kind: BehaviorNodeKind, end: int }
+
+export component GameBehaviorTree inherits Rectangle {
+    in property <[BehaviorNode]> nodes;
+    out property <BehaviorIssue> issue: BehaviorIssue::Empty;
+    out property <bool> ready <- !Model.is-empty(root.plan);
+    out property <BehaviorDecision> decision;
+
+    private property <BehaviorNode> missing-node;
+    private property <BehaviorPlanNode> missing-plan;
+    private property <BehaviorFrame> missing-frame;
+    private property <BehaviorDecision> candidate;
+    private property <[BehaviorPlanNode]> plan;
+    private property <[BehaviorPlanNode]> staged;
+    private property <[int]> parents;
+    private property <[BehaviorFrame]> stack;
+    private property <int> cursor: 0;
+    private property <bool> returning: false;
+    private property <bool> ended: false;
+    private property <bool> evaluating: false;
+    private property <BehaviorStatus> result: BehaviorStatus::Failure;
+
+    visible: false;
+
+    pure callback condition(key: string) -> bool => { false }
+    pure callback action-status(node: string, action: string) -> BehaviorStatus => { BehaviorStatus::Running }
+    callback decision-changed(previous: BehaviorDecision, next: BehaviorDecision);
+
+    pure function composite(kind: BehaviorNodeKind) -> bool {
+        kind == BehaviorNodeKind::Selector || kind == BehaviorNodeKind::Sequence || kind == BehaviorNodeKind::Inverter
+    }
+
+    pure function argument-present(kind: BehaviorNodeKind) -> bool {
+        match kind {
+            Condition(key) => key != "",
+            Action(key) => key != "",
+            Selector => true, Sequence => true, Inverter => true,
+        }
+    }
+
+    pure function check(node: BehaviorNode, index: int, composite: bool, children: bool) -> BehaviorIssue {
+        if (index == 0 && node.depth != 0) || (index > 0 && node.depth == 0) {
+            BehaviorIssue::InvalidRoot
+        } else if node.depth < 0 || node.depth > Model.count(root.parents) {
+            BehaviorIssue::InvalidDepth
+        } else if node.id == "" || Model.index-of(root.nodes, "id", node.id) != index {
+            BehaviorIssue::DuplicateId
+        } else if composite != children {
+            BehaviorIssue::InvalidChildren
+        } else if !root.argument-present(node.kind) {
+            BehaviorIssue::MissingArgument
+        } else { BehaviorIssue::Valid }
+    }
+
+    callback compile-node(node: BehaviorNode, index: int, count: int) => {
+        let next = Model.at(root.nodes, index + 1, root.missing-node);
+        let composite = root.composite(node.kind);
+        let children = index + 1 < count && next.depth > node.depth;
+        root.issue = root.check(node, index, composite, children);
+        if root.issue == BehaviorIssue::Valid {
+            for _ in Model.count(root.parents) - node.depth {
+                let top = Model.count(root.parents) - 1;
+                let parent = Model.at(root.parents, top, 0);
+                let previous = Model.at(root.staged, parent, root.missing-plan);
+                Model.set(root.staged, parent, BehaviorPlanNode { end: index, ..previous });
+                Model.remove(root.parents, top);
+            }
+            Model.append(root.staged, BehaviorPlanNode { definition: node, end: composite ? count : index + 1 });
+            if composite { Model.append(root.parents, index); }
+        }
+    }
+
+    callback configure() -> bool => {
+        if !root.evaluating {
+            let count = Model.count(root.nodes);
+            root.issue = count > 0 ? BehaviorIssue::Valid : BehaviorIssue::Empty;
+            root.staged = [];
+            root.parents = [];
+            for node[index] in root.nodes {
+                if root.issue == BehaviorIssue::Valid { root.compile-node(node, index, count); }
+            }
+            if root.issue == BehaviorIssue::Valid {
+                for node[index] in root.staged {
+                    let first-child = Model.at(root.staged, index + 1, root.missing-plan);
+                    if node.definition.kind == BehaviorNodeKind::Inverter && first-child.end != node.end {
+                        root.issue = BehaviorIssue::InvalidChildren;
+                    }
+                }
+            }
+            if root.issue == BehaviorIssue::Valid { root.plan = root.staged; }
+            root.staged = [];
+            root.parents = [];
+        }
+        !root.evaluating && root.issue == BehaviorIssue::Valid
+    }
+
+    pure function leaf(node: BehaviorNode) -> BehaviorDecision {
+        match node.kind {
+            Condition(key) => BehaviorDecision {
+                status: root.condition(key) ? BehaviorStatus::Success : BehaviorStatus::Failure,
+                node: "", action: "",
+            },
+            Action(key) => BehaviorDecision {
+                status: root.action-status(node.id, key), node: node.id, action: key,
+            },
+            Selector => BehaviorDecision { status: BehaviorStatus::Failure, node: "", action: "" },
+            Sequence => BehaviorDecision { status: BehaviorStatus::Failure, node: "", action: "" },
+            Inverter => BehaviorDecision { status: BehaviorStatus::Failure, node: "", action: "" },
+        }
+    }
+
+    callback visit() => {
+        let node = Model.at(root.plan, root.cursor, root.missing-plan);
+        let kind = node.definition.kind;
+        if root.composite(kind) {
+            Model.append(root.stack, BehaviorFrame { kind: kind, end: node.end });
+            root.cursor += 1;
+        } else {
+            let result = root.leaf(node.definition);
+            root.result = result.status;
+            if result.status == BehaviorStatus::Running { root.candidate = result; }
+            root.cursor = node.end;
+            root.returning = true;
+        }
+    }
+
+    pure function inverted(status: BehaviorStatus) -> BehaviorStatus {
+        match status {
+            Failure => BehaviorStatus::Success,
+            Success => BehaviorStatus::Failure,
+            Running => BehaviorStatus::Running,
+        }
+    }
+
+    callback unwind() => {
+        let top = Model.count(root.stack) - 1;
+        if top < 0 { root.ended = true; }
+        else {
+            let parent = Model.at(root.stack, top, root.missing-frame);
+            let closes = root.cursor >= parent.end || root.result == BehaviorStatus::Running
+                || parent.kind == BehaviorNodeKind::Inverter
+                || (parent.kind == BehaviorNodeKind::Selector && root.result == BehaviorStatus::Success)
+                || (parent.kind == BehaviorNodeKind::Sequence && root.result == BehaviorStatus::Failure);
+            if closes {
+                if parent.kind == BehaviorNodeKind::Inverter { root.result = root.inverted(root.result); }
+                root.cursor = parent.end;
+                Model.remove(root.stack, top);
+            } else { root.returning = false; }
+        }
+    }
+
+    callback evaluate() -> BehaviorDecision => {
+        if root.ready && !root.evaluating {
+            root.evaluating = true;
+            root.stack = [];
+            root.cursor = 0;
+            root.returning = false;
+            root.ended = false;
+            root.result = BehaviorStatus::Failure;
+            for _ in Model.count(root.plan) * 2 + 1 {
+                if !root.ended {
+                    if root.returning { root.unwind(); }
+                    else { root.visit(); }
+                }
+            }
+            let next = root.result == BehaviorStatus::Running ? root.candidate
+                : BehaviorDecision { status: root.result, node: "", action: "" };
+            let previous = root.decision;
+            if previous.status != next.status || previous.node != next.node || previous.action != next.action {
+                root.decision = next;
+                root.decision-changed(previous, next);
+            }
+            root.evaluating = false;
+        }
+        root.decision
+    }
+}

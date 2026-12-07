@@ -2,6 +2,28 @@ import XCTest
 
 final class MediaPlayerUITests: XCTestCase {
     @MainActor
+    func testAudioInterruptionPausesEmbeddedPlayer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--media-player", "--audio-interruption"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Video ready"].waitForExistence(timeout: 25))
+        let play = app.buttons["Play video"]
+        let playing = app.staticTexts["Playing video"]
+        play.tap()
+        XCTAssertTrue(playing.waitForExistence(timeout: 10))
+        app.buttons["Interrupt audio"].tap()
+        let paused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true"), object: play
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 10), .completed)
+        XCTAssertFalse(playing.waitForExistence(timeout: 1))
+        play.tap()
+        XCTAssertTrue(playing.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testEmbeddedPlayer() {
         let app = XCUIApplication()
         app.launchArguments = ["--media-player"]

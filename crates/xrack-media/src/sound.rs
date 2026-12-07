@@ -1,7 +1,11 @@
 //! Predecoded WAV effects sharing one miniaudio output per UI thread.
-use crate::audio_device::{AudioDevice, PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE};
+use crate::audio_device::{
+    AudioDevice, PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE, interruption_generation,
+};
 #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
 use crate::{VideoDecoder, player::AudioDecoder};
+#[cfg(target_os = "ios")]
+use std::sync::atomic::AtomicU32;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
@@ -20,7 +24,7 @@ use std::{
 use xrack_runtime::{MediaCommand, MediaOptions, MediaSession, MediaState, MediaStatus};
 
 const MAX_SAMPLES: usize = 10 * RATE as usize * CHANNELS;
-const ROUTING_RAMP_FRAMES: usize = RATE as usize / 200;
+const MIX_RAMP_FRAMES: usize = RATE as usize / 200;
 const STEREO_IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 struct StereoRouting {
@@ -93,7 +97,7 @@ impl LowPass {
         let target = Self::coefficient(cutoff_hz);
         if self.target != target {
             self.target = target;
-            self.remaining = ROUTING_RAMP_FRAMES;
+            self.remaining = MIX_RAMP_FRAMES;
         }
     }
 
@@ -120,10 +124,45 @@ impl LowPass {
     }
 }
 
+struct VolumeRamp {
+    current: f32,
+    target: f32,
+    remaining: usize,
+}
+
+impl VolumeRamp {
+    fn new(volume: f32) -> Self {
+        Self {
+            current: volume,
+            target: volume,
+            remaining: 0,
+        }
+    }
+
+    fn set(&mut self, volume: f32) {
+        if self.target != volume {
+            self.target = volume;
+            self.remaining = MIX_RAMP_FRAMES;
+        }
+    }
+
+    fn advance(&mut self) -> f32 {
+        if self.remaining > 0 {
+            self.current += (self.target - self.current) / self.remaining as f32;
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.current = self.target;
+            }
+        }
+        self.current
+    }
+}
+
 struct Voice {
     samples: Arc<[f32]>,
     cursor: usize,
-    volume: f32,
+    audio_generation: u32,
+    volume: VolumeRamp,
     loops_remaining: i64,
     routing: Option<StereoRouting>,
     low_pass: LowPass,
@@ -138,7 +177,7 @@ impl Voice {
         let target = StereoRouting::coefficients(gains);
         if routing.target != target {
             routing.target = target;
-            routing.remaining = ROUTING_RAMP_FRAMES;
+            routing.remaining = MIX_RAMP_FRAMES;
         }
     }
 
@@ -148,7 +187,7 @@ impl Voice {
             let count = remaining.len().min(output.len());
             let (current, rest) = output.split_at_mut(count);
             let filtering = self.low_pass.active();
-            if filtering || self.routing.is_some() {
+            if filtering || self.routing.is_some() || self.volume.remaining > 0 {
                 for (dest, source) in current.chunks_exact_mut(2).zip(remaining.chunks_exact(2)) {
                     let input = [source[0], source[1]];
                     let [left, right] = if filtering {
@@ -156,13 +195,14 @@ impl Voice {
                     } else {
                         input
                     };
+                    let volume = self.volume.advance();
                     if let Some(routing) = &mut self.routing {
                         let [ll, lr, rl, rr] = routing.advance();
-                        dest[0] += (ll * left + lr * right) * self.volume;
-                        dest[1] += (rl * left + rr * right) * self.volume;
+                        dest[0] += (ll * left + lr * right) * volume;
+                        dest[1] += (rl * left + rr * right) * volume;
                     } else {
-                        dest[0] += left * self.volume;
-                        dest[1] += right * self.volume;
+                        dest[0] += left * volume;
+                        dest[1] += right * volume;
                     }
                 }
                 if self.routing.as_ref().is_some_and(|routing| {
@@ -172,7 +212,7 @@ impl Voice {
                 }
             } else {
                 for (dest, &sample) in current.iter_mut().zip(remaining) {
-                    *dest += sample * self.volume;
+                    *dest += sample * self.volume.current;
                 }
             }
             if !filtering && count >= CHANNELS {
@@ -201,7 +241,11 @@ unsafe extern "C" fn render(user: *mut c_void, data: *mut f32, frames: u32, _del
     output.fill(0.0);
     let voices = unsafe { &*user.cast::<Voices>() };
     if let Ok(mut voices) = voices.try_lock() {
-        for voice in voices.values_mut() {
+        let generation = interruption_generation();
+        for voice in voices
+            .values_mut()
+            .filter(|voice| voice.audio_generation == generation)
+        {
             voice.mix(output);
         }
         for sample in output {
@@ -214,7 +258,17 @@ struct Mixer {
     voices: Arc<Voices>,
     next_id: Cell<u64>,
     ready: Arc<OnceLock<Result<(), String>>>,
-    lifetime: OnceCell<mpsc::Sender<()>>,
+    lifetime: OnceCell<mpsc::Sender<OutputCommand>>,
+    #[cfg(target_os = "ios")]
+    output_generation: Arc<AtomicU32>,
+}
+
+enum OutputCommand {
+    #[cfg(target_os = "ios")]
+    Resume {
+        generation: u32,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
 }
 
 thread_local! {
@@ -232,6 +286,8 @@ impl Mixer {
                 next_id: Cell::new(0),
                 ready: Arc::default(),
                 lifetime: OnceCell::new(),
+                #[cfg(target_os = "ios")]
+                output_generation: Arc::default(),
             });
             #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
             mixer.start()?;
@@ -247,12 +303,33 @@ impl Mixer {
         let (lifetime, shutdown) = mpsc::channel();
         let voices = self.voices.clone();
         let ready = self.ready.clone();
+        #[cfg(target_os = "ios")]
+        let output_generation = self.output_generation.clone();
         std::thread::Builder::new()
             .name("xrack-sound-output".into())
             .spawn(move || match AudioDevice::open_effect(voices, render) {
-                Ok(_device) => {
+                Ok(device) => {
+                    #[cfg(target_os = "ios")]
+                    output_generation.store(device.generation, Ordering::Release);
                     let _ = ready.set(Ok(()));
-                    let _ = shutdown.recv();
+                    #[cfg(target_os = "ios")]
+                    {
+                        let mut device = device;
+                        while let Ok(OutputCommand::Resume { generation, reply }) = shutdown.recv()
+                        {
+                            let result =
+                                device.resume(generation).map_err(|error| error.to_string());
+                            if result.is_ok() {
+                                output_generation.store(generation, Ordering::Release);
+                            }
+                            let _ = reply.send(result);
+                        }
+                    }
+                    #[cfg(not(target_os = "ios"))]
+                    {
+                        let _device = device;
+                        let _ = shutdown.recv();
+                    }
                 }
                 Err(error) => {
                     let _ = ready.set(Err(error.to_string()));
@@ -275,6 +352,9 @@ struct Sound {
     loops: i64,
     preload: Option<mpsc::Receiver<Samples>>,
     samples: Option<Samples>,
+    audio_generation: u32,
+    #[cfg(target_os = "ios")]
+    resume: Option<mpsc::Receiver<Result<(), String>>>,
     play_pending: bool,
     cancelled: Arc<AtomicBool>,
     state: MediaState,
@@ -303,6 +383,9 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
         loops: 1,
         preload: Some(preload),
         samples: None,
+        audio_generation: interruption_generation(),
+        #[cfg(target_os = "ios")]
+        resume: None,
         play_pending: false,
         cancelled,
         state: MediaState {
@@ -310,6 +393,50 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
             ..MediaState::default()
         },
     }))
+}
+
+#[cfg(target_os = "ios")]
+impl Sound {
+    fn prepare_output(&mut self) -> bool {
+        if !self.play_pending
+            || self.mixer.output_generation.load(Ordering::Acquire) == self.audio_generation
+        {
+            self.resume = None;
+            return true;
+        }
+        if let Some(resume) = &self.resume {
+            match resume.try_recv() {
+                Ok(result) => {
+                    self.resume = None;
+                    if let Err(error) = result {
+                        self.play_pending = false;
+                        self.state.error = error;
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.resume = None;
+                    self.play_pending = false;
+                    self.state.error = "The iOS audio output closed".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        } else if let Some(output) = self.mixer.lifetime.get() {
+            let (reply, result) = mpsc::sync_channel(1);
+            if output
+                .send(OutputCommand::Resume {
+                    generation: self.audio_generation,
+                    reply,
+                })
+                .is_ok()
+            {
+                self.resume = Some(result);
+            } else {
+                self.play_pending = false;
+                self.state.error = "The iOS audio output closed".into();
+            }
+        }
+        false
+    }
 }
 
 #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
@@ -409,6 +536,8 @@ impl MediaSession for Sound {
     fn command(&mut self, command: MediaCommand) {
         match command {
             MediaCommand::Play if self.state.status != MediaStatus::Failed => {
+                self.state.error.clear();
+                self.audio_generation = interruption_generation();
                 self.play_pending = true;
             }
             MediaCommand::Stop => {
@@ -444,7 +573,7 @@ impl MediaSession for Sound {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(&self.id)
         {
-            voice.volume = self.volume;
+            voice.volume.set(self.volume);
         }
     }
 
@@ -475,6 +604,10 @@ impl MediaSession for Sound {
     }
 
     fn sample(&mut self, _now: Instant) -> MediaState {
+        let generation = interruption_generation();
+        if std::mem::replace(&mut self.audio_generation, generation) != generation {
+            self.command(MediaCommand::Stop);
+        }
         if let Some(preload) = &self.preload {
             self.samples = match preload.try_recv() {
                 Ok(samples) => Some(samples),
@@ -494,6 +627,8 @@ impl MediaSession for Sound {
             let _ = self.mixer.ready.set(Err(error));
         }
         let device_ready = matches!(self.mixer.ready.get(), Some(Ok(())));
+        #[cfg(target_os = "ios")]
+        let device_ready = device_ready && self.prepare_output();
         let error = self
             .samples
             .as_ref()
@@ -530,7 +665,8 @@ impl MediaSession for Sound {
                     Voice {
                         samples: samples.clone(),
                         cursor: 0,
-                        volume: self.volume,
+                        audio_generation: self.audio_generation,
+                        volume: VolumeRamp::new(self.volume),
                         loops_remaining: self.loops,
                         routing: self.spatial.map(|gains| StereoRouting::new(Some(gains))),
                         low_pass: LowPass::new(self.cutoff_hz),
@@ -603,7 +739,8 @@ mod tests {
         let mut confirmation = Voice {
             samples: [0.5, 0.75, -0.5, 0.25].into(),
             cursor: 0,
-            volume: 0.5,
+            audio_generation: 0,
+            volume: VolumeRamp::new(0.5),
             loops_remaining: 1,
             routing: None,
             low_pass: LowPass::new(0.0),
@@ -611,7 +748,8 @@ mod tests {
         let mut notification = Voice {
             samples: [-0.5, 0.5].into(),
             cursor: 0,
-            volume: 0.25,
+            audio_generation: 0,
+            volume: VolumeRamp::new(0.25),
             loops_remaining: 1,
             routing: None,
             low_pass: LowPass::new(0.0),
@@ -635,12 +773,13 @@ mod tests {
     #[test]
     fn spatial_routing_moves_playing_voices_without_restarting_audio() {
         let mut voice = Voice {
-            samples: (0..ROUTING_RAMP_FRAMES * 4)
+            samples: (0..MIX_RAMP_FRAMES * 4)
                 .flat_map(|_| [0.5, 0.25])
                 .collect::<Vec<_>>()
                 .into(),
             cursor: 0,
-            volume: 1.0,
+            audio_generation: 0,
+            volume: VolumeRamp::new(1.0),
             loops_remaining: 2,
             routing: Some(StereoRouting::new(Some([1.0, 0.0]))),
             low_pass: LowPass::new(0.0),
@@ -652,7 +791,7 @@ mod tests {
         assert_eq!(voice.cursor, 2);
         assert_eq!(voice.loops_remaining, 2);
 
-        let mut ramp = [0.0; 2 * ROUTING_RAMP_FRAMES];
+        let mut ramp = [0.0; 2 * MIX_RAMP_FRAMES];
         voice.mix(&mut ramp);
         assert!(ramp[0] > 0.37 && ramp[1] > 0.0);
         assert_eq!(ramp[ramp.len() - 2..], [0.0, 0.375]);
@@ -662,6 +801,33 @@ mod tests {
         voice.mix(&mut ramp);
         assert_eq!(ramp[ramp.len() - 2..], [0.5, 0.25]);
         assert!(voice.routing.is_none());
+        assert_eq!(voice.loops_remaining, 2);
+    }
+
+    #[test]
+    fn changing_the_volume_smoothly_updates_both_channels_without_restarting_the_voice() {
+        let mut voice = Voice {
+            samples: vec![0.5; MIX_RAMP_FRAMES * CHANNELS * 3].into(),
+            cursor: 0,
+            audio_generation: 0,
+            volume: VolumeRamp::new(1.0),
+            loops_remaining: 2,
+            routing: None,
+            low_pass: LowPass::new(0.0),
+        };
+        let mut dry = [0.0; CHANNELS];
+        voice.mix(&mut dry);
+        assert_eq!(dry, [0.5; CHANNELS]);
+
+        voice.volume.set(0.25);
+        let mut ramp = [0.0; MIX_RAMP_FRAMES * CHANNELS];
+        voice.mix(&mut ramp);
+        assert!(ramp[0] < 0.5 && ramp[0] > 0.49);
+        for frame in ramp.chunks_exact(CHANNELS) {
+            assert_eq!(frame[0], frame[1]);
+        }
+        assert_eq!(ramp[ramp.len() - CHANNELS..], [0.125; CHANNELS]);
+        assert_eq!(voice.cursor, CHANNELS + ramp.len());
         assert_eq!(voice.loops_remaining, 2);
     }
 
@@ -678,7 +844,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into(),
             cursor: 0,
-            volume: 1.0,
+            audio_generation: 0,
+            volume: VolumeRamp::new(1.0),
             loops_remaining: 2,
             routing: None,
             low_pass: LowPass::new(0.0),
@@ -692,7 +859,7 @@ mod tests {
 
         let mut filtered = [0.0; 2048];
         voice.mix(&mut filtered);
-        let skip = ROUTING_RAMP_FRAMES * CHANNELS;
+        let skip = MIX_RAMP_FRAMES * CHANNELS;
         let dry = &voice.samples[before_filter + skip..voice.cursor];
         let energy = |frames: &[f32], channel: usize| {
             frames
@@ -706,7 +873,7 @@ mod tests {
         let before_bypass = voice.cursor;
         voice.low_pass.set_cutoff(0.0);
         assert_eq!((voice.cursor, voice.loops_remaining), (before_bypass, 2));
-        let mut restored = [0.0; 2 * (ROUTING_RAMP_FRAMES + 32)];
+        let mut restored = [0.0; 2 * (MIX_RAMP_FRAMES + 32)];
         voice.mix(&mut restored);
         assert_eq!(
             restored[skip..],
@@ -720,7 +887,8 @@ mod tests {
         let mut voice = Voice {
             samples: [0.25, -0.25, 0.5, -0.5].into(),
             cursor: 0,
-            volume: 1.0,
+            audio_generation: 0,
+            volume: VolumeRamp::new(1.0),
             loops_remaining: 2,
             routing: None,
             low_pass: LowPass::new(0.0),

@@ -1,0 +1,204 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationMesh3D, NavigationMeshLink3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+
+export component LiftRelay inherits Window {
+    title: "XRack · Lift Relay"; width: 760px; height: 446px; background: #111c2a;
+
+    in-out property <bool> automatic: false;
+    out property <bool> open: true;
+    out property <bool> two-way: false;
+    out property <bool> reverse: false;
+    out property <bool> planned: false;
+    out property <bool> found <- root.route.found;
+    out property <bool> arrived <- pilot.arrived;
+    out property <bool> waiting <- pilot.waiting;
+    out property <bool> boarded: false;
+    out property <int> ticket <- pilot.traversal.ticket;
+    out property <int> requests: 0;
+    out property <int> completions: 0;
+    out property <int> crossings <- Model.count(root.route.transfers);
+    out property <point3d> position <- root.boarded ? root.in-flight : pilot.position;
+    out property <string> active-link <- pilot.traversal.transfer.id;
+
+    private property <NavigationRoute3D> route;
+    private property <float> elapsed: 0;
+    private property <int> boarding-ticket: 0;
+    private property <point3d> station-west: Point3D.new(-2.38, 0, 0);
+    private property <point3d> station-east: Point3D.new(2.38, 1.6, 0);
+    private property <point3d> dock-west: Point3D.new(-0.73, 0, 0);
+    private property <point3d> dock-east: Point3D.new(0.73, 1.6, 0);
+    private property <point3d> in-flight <- root.mix(pilot.traversal.transfer.from, pilot.traversal.transfer.to,
+        root.elapsed * root.elapsed * (3 - 2 * root.elapsed));
+    private property <color> tone <- !root.open ? #e7a192 : root.waiting ? #f0c67c : #83ddbf;
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(-2.75, 0, -0.8) },
+            NavigationPoint3D { position: Point3D.new(-0.6, 0, -0.8) },
+            NavigationPoint3D { position: Point3D.new(-2.75, 0, 0.8) },
+            NavigationPoint3D { position: Point3D.new(-0.6, 0, 0.8) },
+            NavigationPoint3D { position: Point3D.new(0.6, 1.6, -0.8) },
+            NavigationPoint3D { position: Point3D.new(2.75, 1.6, -0.8) },
+            NavigationPoint3D { position: Point3D.new(0.6, 1.6, 0.8) },
+            NavigationPoint3D { position: Point3D.new(2.75, 1.6, 0.8) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true },
+            NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: true },
+            NavigationTriangle3D { a: 4, b: 5, c: 6, enabled: true },
+            NavigationTriangle3D { a: 5, b: 7, c: 6, enabled: true },
+        ];
+        traversal-links <- [
+            NavigationMeshLink3D {
+                id: "lift", from: root.dock-west, to: root.dock-east, tolerance: 0.1,
+                two-way: root.two-way, enabled: root.open, penalty: 1,
+            },
+        ];
+    }
+
+    pilot := NavigationPathFollower3D {
+        speed: 2;
+        transfer-requested(request) => { root.requests += 1; }
+    }
+
+    pure function mix(a: point3d, b: point3d, t: float) -> point3d {
+        Point3D.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+    }
+
+    pure function radar-x(point: point3d) -> length { 174px + point.x * 53px }
+    pure function radar-y(point: point3d) -> length { 125px - point.y * 43px }
+
+    callback plan() => {
+        root.planned = nav.bake();
+        root.route = nav.plan(root.reverse ? root.station-east : root.station-west,
+            root.reverse ? root.station-west : root.station-east, 0.12);
+        if root.route.found { pilot.follow-route(root.route); }
+        else { pilot.stop(); }
+        root.automatic = false;
+        root.boarded = false;
+        root.elapsed = 0;
+        root.boarding-ticket = 0;
+        root.requests = 0;
+        root.completions = 0;
+    }
+
+    callback toggle-gate() => { root.open = !root.open; root.plan(); }
+    callback toggle-direction() => { root.two-way = !root.two-way; root.plan(); }
+    callback reverse-route() => { root.reverse = !root.reverse; root.plan(); }
+
+    callback board() => {
+        if root.waiting && !root.boarded {
+            root.boarding-ticket = root.ticket;
+            root.elapsed = 0;
+            root.boarded = true;
+        }
+    }
+
+    callback complete(ticket: int) -> bool => { pilot.complete-transfer(ticket) }
+
+    callback advance(seconds: float) => {
+        if seconds > 0 && Math.is-finite(seconds) {
+            if root.boarded {
+                root.elapsed = Math.min(1, root.elapsed + seconds);
+                if root.elapsed >= 1 {
+                    if root.complete(root.boarding-ticket) { root.completions += 1; }
+                    root.boarded = false;
+                }
+            } else if root.found { pilot.advance(seconds); }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- root.automatic && root.found && !root.arrived;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 10px; width: 465px; height: 37px; text: "Lift Relay"; color: #edf6ff; font-size: 29px; }
+    Text {
+        x: 20px; y: 53px; width: 720px; height: 24px; color: #a9c3d8; font-size: 13px;
+        text: "Route across the gap. The pilot waits at the dock until you board the lift.";
+    }
+    route-label := Text {
+        x: 487px; y: 16px; width: 253px; height: 28px; font-size: 16px; horizontal-alignment: right; color <- root.tone;
+        text <- !root.planned ? "Awaiting route" : !root.found ? "No route" : root.arrived ? "Arrived"
+            : root.boarded ? "Crossing" : root.waiting ? "Waiting for lift" : "Route ready";
+    }
+
+    Rectangle {
+        x: 20px; y: 85px; width: 350px; height: 233px; border-radius: 9px; background: #20394d;
+        Text { x: 13px; y: 9px; text: "2D / ELEVATION MAP"; color: #acc9dd; font-size: 13px; }
+        Rectangle { x: 28px; y: 124px; width: 115px; height: 36px; background: #496a80; border-radius: 4px; }
+        Rectangle { x: 206px; y: 55px; width: 115px; height: 36px; background: #55788a; border-radius: 4px; }
+        Rectangle {
+            x <- root.radar-x(root.dock-west) - 5px; y <- root.radar-y(root.dock-west) - 5px; width: 10px; height: 10px;
+            border-radius: 3px; background <- root.tone;
+        }
+        Rectangle {
+            x <- root.radar-x(root.dock-east) - 5px; y <- root.radar-y(root.dock-east) - 5px; width: 10px; height: 10px;
+            border-radius: 3px; background <- root.tone;
+        }
+        for stop in root.route.points : Rectangle {
+            x <- root.radar-x(stop.position) - 3px; y <- root.radar-y(stop.position) - 3px;
+            width: 6px; height: 6px; border-radius: 3px; background: #c6d9e9;
+        }
+        Rectangle {
+            x <- root.radar-x(root.position) - 8px; y <- root.radar-y(root.position) - 8px; width: 16px; height: 16px;
+            border-radius: 8px; background: #83ddbf; visible <- root.found;
+        }
+    }
+
+    SceneView3D {
+        x: 390px; y: 85px; width: 350px; height: 233px; camera: "eye"; scene-background: #20394d;
+        scene-tone-map: none; ambient-intensity: 0.82;
+        eye := Camera3D {
+            position: Point3D.new(1.8, 5.7, 6.7); look-at-point: Point3D.new(0, 0.7, 0); orthographic-height: 4.9;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-1.675, -0.12, 0);
+            scale: Vector3D.new(2.15, 0.24, 1.6); color: #587c91;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.675, 1.48, 0);
+            scale: Vector3D.new(2.15, 0.24, 1.6); color: #638898;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.72, -0.72);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 0, 47));
+            scale: Vector3D.new(2.17, 0.055, 0.055); color: #aac1d3;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.position.x, root.position.y + 0.04, root.position.z);
+            scale: Vector3D.new(0.52, 0.08, 0.52); color: #e5b977; visible <- root.waiting;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.position.x, root.position.y + 0.21, root.position.z);
+            scale: Vector3D.new(0.32, 0.32, 0.32); color: #83ddbf; visible <- root.found;
+        }
+    }
+    Text { x: 403px; y: 94px; text: "3D / LIFT DECK"; color: #acc9dd; font-size: 13px; }
+
+    count-label := Text {
+        x: 20px; y: 334px; width: 720px; height: 26px; font-size: 15px; color: #a9c6db;
+        text <- Strings.format("Links {}   ·   Requests {}   ·   Completed {}   ·   Height {}",
+            root.crossings, root.requests, root.completions, Math.round(root.position.y * 100) / 100.0);
+    }
+
+    plan-button := Button { x: 20px; y: 384px; width: 81px; height: 39px; text: "Plan"; clicked => { root.plan(); } }
+    gate-button := Button { x: 109px; y: 384px; width: 92px; height: 39px; text <- root.open ? "Disable" : "Enable";
+        clicked => { root.toggle-gate(); } }
+    direction-button := Button { x: 209px; y: 384px; width: 107px; height: 39px; text <- root.two-way ? "Two-way" : "One-way";
+        clicked => { root.toggle-direction(); } }
+    reverse-button := Button { x: 324px; y: 384px; width: 93px; height: 39px; text: "Reverse";
+        clicked => { root.reverse-route(); } }
+    board-button := Button { x: 425px; y: 384px; width: 94px; height: 39px; text: "Board";
+        enabled <- root.waiting && !root.boarded; clicked => { root.board(); } }
+    step-button := Button { x: 527px; y: 384px; width: 87px; height: 39px; text: "Step";
+        enabled <- root.found && !root.arrived && !root.automatic; clicked => { root.advance(0.3); } }
+    clock-button := Button { x: 622px; y: 384px; width: 118px; height: 39px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.found && !root.arrived; clicked => { root.automatic = !root.automatic; } }
+}

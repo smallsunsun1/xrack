@@ -1,0 +1,128 @@
+export struct AudioBus { id: string, volume: float, muted: bool }
+export struct AudioDuck {
+    id: string, bus: string, active: bool, gain: float, attack: float, release: float,
+}
+
+struct DuckEnvelope {
+    key: string, bus: string, gain: float, start: float, goal: float,
+    elapsed: float, duration: float, release: float,
+}
+struct DuckKey { id: string }
+struct BusDuckLevel { id: string, gain: float }
+
+export component GameAudioMix inherits Rectangle {
+    in property <float> master-volume: 1;
+    in property <bool> muted: false;
+    in property <[AudioBus]> buses;
+    in property <[AudioDuck]> ducks;
+
+    out property <bool> ducking <- !Model.is-empty(root.envelopes);
+    out property <bool> transitioning: false;
+
+    private property <AudioBus> missing-bus;
+    private property <BusDuckLevel> dry: BusDuckLevel { id: "", gain: 1 };
+    private property <DuckEnvelope> resting: DuckEnvelope {
+        key: "", bus: "", gain: 1, start: 1, goal: 1, elapsed: 0, duration: 0, release: 0,
+    };
+    private property <[DuckEnvelope]> envelopes;
+    private property <[DuckEnvelope]> staged;
+    private property <[DuckKey]> seen;
+    private property <[BusDuckLevel]> levels;
+    private property <[BusDuckLevel]> staged-levels;
+    private property <bool> levels-changed: false;
+    private property <bool> next-transitioning: false;
+
+    visible: false;
+
+    pure function volume(value: float, fallback: float) -> float {
+        Math.is-finite(value) ? Math.clamp(value, 0, 1) : fallback
+    }
+
+    pure function seconds(value: float) -> float {
+        Math.is-finite(value) ? Math.max(0, value) : 0
+    }
+
+    pure function bus(id: string) -> AudioBus {
+        Model.at(root.buses, Model.index-of(root.buses, "id", id), root.missing-bus)
+    }
+
+    pure function duck-gain(bus: string) -> float {
+        let level = Model.at(root.levels, Model.index-of(root.levels, "id", bus), root.dry);
+        level.gain
+    }
+
+    pure function gain(id: string) -> float {
+        let bus = root.bus(id);
+        root.muted || bus.id == "" || bus.muted ? 0
+            : root.volume(root.master-volume, 1) * root.volume(bus.volume, 1) * root.duck-gain(id)
+    }
+
+    pure function key(id: string, bus: string) -> string {
+        Strings.replace-all(Strings.replace-all(id, "%", "%25"), ":", "%3A") + ":" + bus
+    }
+
+    pure function evolve(before: DuckEnvelope, goal: float, duration: float, release: float, delta: float) -> DuckEnvelope {
+        let changed = before.goal != goal || before.duration != duration;
+        let start = changed ? before.gain : before.start;
+        let elapsed = changed ? 0 : before.elapsed;
+        let elapsed-next = elapsed + Math.min(delta, Math.max(0, duration - elapsed));
+        let complete = duration == 0 || elapsed-next >= duration;
+        let gain = complete ? goal : start + (goal - start) * (elapsed-next / duration);
+        DuckEnvelope { goal: goal, duration: duration, release: release, start: start,
+            elapsed: elapsed-next, gain: gain, ..before }
+    }
+
+    callback accept(envelope: DuckEnvelope) => {
+        if envelope.gain != 1 || envelope.goal != 1 {
+            Model.append(root.staged, envelope);
+            root.next-transitioning = root.next-transitioning || envelope.gain != envelope.goal;
+        }
+        if envelope.gain < 1 {
+            let index = Model.index-of(root.staged-levels, "id", envelope.bus);
+            let current = Model.at(root.staged-levels, index, root.dry);
+            let level = BusDuckLevel { id: envelope.bus, gain: envelope.gain };
+            if index < 0 { Model.append(root.staged-levels, level); }
+            else if envelope.gain < current.gain { Model.set(root.staged-levels, index, level); }
+        }
+    }
+
+    callback advance(delta: float) => {
+        if delta >= 0 && Math.is-finite(delta) {
+            root.next-transitioning = false;
+            root.staged = [];
+            root.staged-levels = [];
+            root.seen = [];
+            for request in root.ducks {
+                let bus = root.bus(request.bus);
+                let key = root.key(request.id, request.bus);
+                if request.id != "" && bus.id != "" && Model.index-of(root.seen, "id", key) < 0 {
+                    Model.append(root.seen, DuckKey { id: key });
+                    let initial = DuckEnvelope { key: key, bus: bus.id, ..root.resting };
+                    let before = Model.at(root.envelopes, Model.index-of(root.envelopes, "key", key), initial);
+                    let goal = request.active ? root.volume(request.gain, 1) : 1;
+                    let release = root.seconds(request.release);
+                    let duration = request.active && goal < before.gain ? root.seconds(request.attack)
+                        : request.active && goal == before.goal ? before.duration : release;
+                    root.accept(root.evolve(before, goal, duration, release, delta));
+                }
+            }
+            for before in root.envelopes {
+                let bus = root.bus(before.bus);
+                if bus.id != "" && Model.index-of(root.seen, "id", before.key) < 0 {
+                    root.accept(root.evolve(before, 1, before.release, before.release, delta));
+                }
+            }
+            root.envelopes = root.staged;
+            root.transitioning = root.next-transitioning;
+            root.levels-changed = Model.count(root.staged-levels) != Model.count(root.levels);
+            for next in root.staged-levels {
+                let previous = Model.at(root.levels, Model.index-of(root.levels, "id", next.id), root.dry);
+                if previous.gain != next.gain { root.levels-changed = true; }
+            }
+            if root.levels-changed { root.levels = root.staged-levels; }
+            root.staged = [];
+            root.staged-levels = [];
+            root.seen = [];
+        }
+    }
+}

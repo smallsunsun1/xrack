@@ -1,0 +1,221 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { TriggerEvents } from "../../crates/xrack/ui/trigger_events.xr";
+
+export component TriggerRelay inherits Window {
+    title: "XRack · Trigger Relay";
+    width: 688px; height: 392px; background: #101923;
+
+    out property <string> planar-events: "";
+    out property <string> spatial-events: "";
+    out property <bool> planar-checkpoint: false;
+    out property <bool> spatial-checkpoint: false;
+    out property <int> planar-active: 0;
+    out property <int> spatial-active: 0;
+    out property <int> planar-steps <- flat.step-count;
+    out property <int> spatial-steps <- Physics3D.step-count(root.world);
+    out property <int> repeated: 0;
+    out property <bool> ready: false;
+
+    private property <bool> moving: false;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 0.05);
+    private property <int> sensor-2d: 0;
+    private property <int> sensor-3d: 0;
+    private property <int> first-2d: 0;
+    private property <int> next-2d: 0;
+    private property <int> first-3d: 0;
+    private property <int> next-3d: 0;
+    private property <BodyPose2D> first-pose <- flat.pose(root.first-2d);
+    private property <BodyPose2D> next-pose <- flat.pose(root.next-2d);
+
+    flat := PhysicsWorld2D {
+        gravity: Vector2D.new(0px, 0px); steps-per-second: 20;
+        stepped => { planar.deliver(); }
+    }
+    planar := TriggerEvents {
+        sensor <- root.sensor-2d;
+        step-count <- flat.step-count;
+        events <- flat.sensor-events(root.sensor-2d);
+        changed(event) => {
+            let name = event.body == root.first-2d ? "A" : "B";
+            root.planar-events = root.label(root.planar-events, name, event.entering);
+        }
+        entered(body) => {
+            root.planar-active += 1;
+            if body == root.next-2d { root.planar-checkpoint = true; }
+        }
+        exited(body) => { root.planar-active -= 1; }
+    }
+    spatial := TriggerEvents {
+        sensor <- root.sensor-3d;
+        step-count <- root.spatial-steps;
+        events <- Physics3D.trigger-events(root.world, root.sensor-3d);
+        changed(event) => {
+            let name = event.body == root.first-3d ? "A" : "B";
+            root.spatial-events = root.label(root.spatial-events, name, event.entering);
+        }
+        entered(body) => {
+            root.spatial-active += 1;
+            if body == root.next-3d { root.spatial-checkpoint = true; }
+        }
+        exited(body) => { root.spatial-active -= 1; }
+    }
+
+    pure function label(previous: string, name: string, entering: bool) -> string {
+        let prefix = previous == "" ? "" : previous + " · ";
+        prefix + name + (entering ? "+" : "−")
+    }
+
+    callback reset() => {
+        flat.clear();
+        Physics3D.clear(root.world);
+        root.planar-events = "";
+        root.spatial-events = "";
+        root.planar-active = 0;
+        root.spatial-active = 0;
+        root.planar-checkpoint = false;
+        root.spatial-checkpoint = false;
+        root.repeated = 0;
+        root.moving = false;
+        root.sensor-2d = flat.add-box-sensor(Point2D.new(0px, 0px), Vector2D.new(100px, 90px), 0);
+        root.first-2d = flat.add-box(Point2D.new(0px, 0px), Vector2D.new(24px, 34px), 1, 0, 0);
+        root.next-2d = flat.add-box(Point2D.new(-180px, 0px), Vector2D.new(24px, 34px), 1, 0, 0);
+        root.sensor-3d = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0, 0),
+            Vector3D.new(1, 1, 0.9), Vector3D.new(0, 0, 0));
+        root.first-3d = Physics3D.add-box(root.world, Point3D.new(0, 0, 0), Vector3D.new(0.24, 0.34, 0.34), 1, 0, 0);
+        root.next-3d = Physics3D.add-box(root.world, Point3D.new(-1.8, 0, 0), Vector3D.new(0.24, 0.34, 0.34), 1, 0, 0);
+        planar.reset();
+        spatial.reset();
+        root.ready = root.sensor-2d > 0 && root.first-2d > 0 && root.next-2d > 0
+            && root.sensor-3d > 0 && root.first-3d > 0 && root.next-3d > 0;
+        if root.ready {
+            flat.step();
+            Physics3D.step(root.world);
+            spatial.deliver();
+        }
+    }
+
+    callback start-motion() => {
+        if root.ready && !root.moving {
+            root.moving = true;
+            flat.impulse(root.first-2d, Vector2D.new(400px, 0px));
+            flat.impulse(root.next-2d, Vector2D.new(400px, 0px));
+            Physics3D.apply-impulse(root.world, root.first-3d, Vector3D.new(4, 0, 0));
+            Physics3D.apply-impulse(root.world, root.next-3d, Vector3D.new(4, 0, 0));
+        }
+    }
+
+    callback step() => {
+        root.start-motion();
+        if root.ready {
+            flat.step();
+            Physics3D.step(root.world);
+            spatial.deliver();
+        }
+    }
+
+    callback advance(seconds: float) => {
+        root.start-motion();
+        if root.ready {
+            flat.advance(seconds, 30);
+            Physics3D.advance(root.world, seconds, 30);
+            spatial.deliver();
+        }
+    }
+
+    callback repeat-delivery() => { root.repeated = planar.deliver() + spatial.deliver(); }
+
+    Text {
+        x: 18px; y: 13px; width: 652px; height: 34px; font-size: 26px;
+        text: "Trigger Relay"; color: #ecf4ff;
+    }
+    Text {
+        x: 18px; y: 50px; width: 652px; height: 23px;
+        text: "A starts inside the gate. B crosses it to activate the checkpoint."; color: #9eb5cb;
+    }
+
+    Rectangle {
+        x: 18px; y: 80px; width: 318px; height: 172px;
+        background: #172a3b; border-radius: 8px; clip: true;
+        Text { x: 12px; y: 6px; text: "2D PHYSICS"; color: #bdd2e5; font-size: 13px; }
+        Rectangle { x: 10px; y: 101px; width: 298px; height: 2px; background: #47657d; }
+        Rectangle {
+            x: 136px; y: 76px; width: 46px; height: 52px; border-radius: 6px;
+            background <- root.planar-active > 0 ? #2c7967 : #2b4b61;
+            border-color: #96d9c3; border-width: 1px;
+        }
+        Rectangle {
+            x <- 153px + root.first-pose.position.x * 0.46;
+            y: 94px; width: 12px; height: 16px; border-radius: 3px; background: #edb779;
+            visible <- root.ready;
+        }
+        Rectangle {
+            x <- 153px + root.next-pose.position.x * 0.46;
+            y: 94px; width: 12px; height: 16px; border-radius: 3px; background: #9ddbcf;
+            visible <- root.ready;
+        }
+    }
+    SceneView3D {
+        x: 352px; y: 80px; width: 318px; height: 172px;
+        camera: "eye"; scene-background: #172a3b; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(0, 5.5, 4.8); look-at-point: Point3D.new(0, 0, 0);
+            orthographic-height: 3.2;
+        }
+        Light3D { kind: "directional"; intensity: 1.2; }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.3, 0);
+            scale: Vector3D.new(6.2, 0.25, 1.3); color: #3b5874;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0);
+            scale: Vector3D.new(1, 0.06, 0.9); color <- root.spatial-active > 0 ? #52ab91 : #3f6581;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Physics3D.position(root.world, root.first-3d);
+            scale: Vector3D.new(0.24, 0.34, 0.34); color: #edb779; visible <- root.ready;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Physics3D.position(root.world, root.next-3d);
+            scale: Vector3D.new(0.24, 0.34, 0.34); color: #9ddbcf; visible <- root.ready;
+        }
+    }
+    Text { x: 364px; y: 86px; text: "3D PHYSICS"; color: #bdd2e5; font-size: 13px; }
+
+    planar-log := Text {
+        x: 18px; y: 260px; width: 318px; height: 25px; color: #edf5ff;
+        text <- root.planar-events == "" ? "Waiting for a simulation step" : root.planar-events;
+    }
+    spatial-log := Text {
+        x: 352px; y: 260px; width: 318px; height: 25px; color: #edf5ff;
+        text <- root.spatial-events == "" ? "Waiting for a simulation step" : root.spatial-events;
+    }
+    planar-status := Text {
+        x: 18px; y: 286px; width: 318px; height: 22px; color: #a7c9c6;
+        text <- root.planar-checkpoint ? "Checkpoint active" : "Checkpoint waiting";
+    }
+    spatial-status := Text {
+        x: 352px; y: 286px; width: 318px; height: 22px; color: #a7c9c6;
+        text <- root.spatial-checkpoint ? "Checkpoint active" : "Checkpoint waiting";
+    }
+    repeat-status := Text {
+        x: 18px; y: 360px; width: 652px; height: 21px; font-size: 13px; color: #a5bacd;
+        text <- Strings.format("Fixed steps: {} / {}   ·   Repeated delivery: {}", root.planar-steps,
+            root.spatial-steps, root.repeated);
+    }
+    reset-button := Button {
+        x: 18px; y: 317px; width: 144px; height: 36px;
+        text <- root.ready ? "Reset" : "Start"; clicked => { root.reset(); }
+    }
+    step-button := Button {
+        x: 173px; y: 317px; width: 130px; height: 36px;
+        text: "Single step"; enabled <- root.ready; clicked => { root.step(); }
+    }
+    batch-button := Button {
+        x: 314px; y: 317px; width: 170px; height: 36px;
+        text: "Advance 0.9 s"; enabled <- root.ready; clicked => { root.advance(0.9); }
+    }
+    repeat-button := Button {
+        x: 495px; y: 317px; width: 175px; height: 36px;
+        text: "Repeat delivery"; enabled <- root.ready; clicked => { root.repeat-delivery(); }
+    }
+}

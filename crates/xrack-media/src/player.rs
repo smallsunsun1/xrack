@@ -1,6 +1,9 @@
 //! Video is presented against the audio device clock when a soundtrack exists.
+#[cfg(target_os = "android")]
+use crate::native::android_focus::AudioFocusLease;
 use crate::{
     MediaError, VideoDecoder, VideoFrame,
+    audio_device::interruption_generation,
     decoder::{LiveWindow, check, is_network},
     subtitles,
 };
@@ -69,6 +72,7 @@ struct Playback {
     dirty: bool,
     request: Option<f64>,
     epoch: u64,
+    audio_generation: u32,
 
     audio: bool,
     audio_eof: bool,
@@ -132,6 +136,28 @@ impl Playback {
         self.anchor.map_or(self.state.position, |(position, at)| {
             position + now.saturating_duration_since(at).as_secs_f64() * self.options.playback_rate
         })
+    }
+
+    fn pause(&mut self, now: Instant) {
+        if self.state.playing {
+            let position = self.position(now);
+            if self.state.seekable {
+                self.reset(position);
+            } else {
+                self.state.position = position;
+                self.state.playing = false;
+                self.anchor = None;
+            }
+        }
+        self.requested_play = false;
+    }
+
+    fn observe_audio_interruption(&mut self, generation: u32, now: Instant) {
+        if std::mem::replace(&mut self.audio_generation, generation) != generation
+            && (self.state.has_audio || self.state.status == MediaStatus::Loading)
+        {
+            self.pause(now);
+        }
     }
 
     fn fill_audio(&mut self, output: &mut [f32], delay: u32, now: Instant) {
@@ -210,7 +236,9 @@ unsafe extern "C" fn render_audio(user: *mut c_void, samples: *mut f32, frames: 
         shared.started.elapsed().as_millis() as u64,
         Ordering::Relaxed,
     );
-    if let Ok(mut playback) = shared.state.try_lock() {
+    if let Ok(mut playback) = shared.state.try_lock()
+        && playback.audio_generation == interruption_generation()
+    {
         playback.fill_audio(output, delay, Instant::now());
     }
 }
@@ -231,7 +259,51 @@ impl Shared {
     }
 }
 
-struct Session(Arc<Shared>);
+struct Session(
+    Arc<Shared>,
+    #[cfg(target_os = "android")] Option<AudioFocusLease>,
+);
+
+impl Session {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self(
+            shared,
+            #[cfg(target_os = "android")]
+            None,
+        )
+    }
+
+    #[cfg(target_os = "android")]
+    fn refresh_audio_focus(&mut self, now: Instant) {
+        let (request, ready) = {
+            let mut playback = self.0.playback();
+            playback.observe_audio_interruption(interruption_generation(), now);
+            (
+                playback.requested_play && playback.audio,
+                playback.state.ready,
+            )
+        };
+        if !request || self.1.as_ref().is_some_and(|lease| !lease.is_current()) {
+            self.1.take();
+        }
+        if request && ready && self.1.is_none() {
+            match AudioFocusLease::acquire() {
+                Ok(lease) => {
+                    self.1 = Some(lease);
+                    let mut playback = self.0.playback();
+                    if playback.state.audio_error == "Android did not grant audio focus" {
+                        playback.state.audio_error.clear();
+                    }
+                }
+                Err(error) => {
+                    let mut playback = self.0.playback();
+                    playback.pause(now);
+                    playback.state.audio_error = error.into();
+                }
+            }
+        }
+    }
+}
 
 pub fn install() {
     xrack_runtime::register_media_backend(open);
@@ -256,6 +328,7 @@ fn start_session(
                 ..MediaState::default()
             },
             volume: volume as f32,
+            audio_generation: interruption_generation(),
             submitted: VecDeque::with_capacity(64),
             ..Playback::default()
         }),
@@ -283,7 +356,7 @@ fn start_session(
             }
         })
         .map_err(|error| error.to_string())?;
-    Ok((Session(shared), worker))
+    Ok((Session::new(shared), worker))
 }
 
 impl Drop for Session {
@@ -299,6 +372,7 @@ impl MediaSession for Session {
         let mut playback = self.0.playback();
         match command {
             MediaCommand::Play => {
+                playback.observe_audio_interruption(interruption_generation(), Instant::now());
                 let was_stopped = std::mem::take(&mut playback.stopped);
                 if playback.state.live {
                     playback.go_live |= was_stopped || playback.state.ended;
@@ -320,19 +394,7 @@ impl MediaSession for Session {
                 }
                 playback.requested_play = true;
             }
-            MediaCommand::Pause => {
-                if playback.state.playing {
-                    let position = playback.position(Instant::now());
-                    if playback.state.seekable {
-                        playback.reset(position);
-                    } else {
-                        playback.state.position = position;
-                        playback.state.playing = false;
-                        playback.anchor = None;
-                    }
-                }
-                playback.requested_play = false;
-            }
+            MediaCommand::Pause => playback.pause(Instant::now()),
             MediaCommand::Stop => {
                 playback.requested_play = false;
                 playback.stopped = true;
@@ -403,7 +465,10 @@ impl MediaSession for Session {
     }
 
     fn sample(&mut self, now: Instant) -> MediaState {
+        #[cfg(target_os = "android")]
+        self.refresh_audio_focus(now);
         let mut playback = self.0.playback();
+        playback.observe_audio_interruption(interruption_generation(), now);
         if playback.state.ready {
             if playback.buffering {
                 let available = playback
@@ -502,7 +567,13 @@ impl MediaSession for Session {
         }
         playback.dirty = false;
         playback.state.subtitle = subtitles::at(&playback.subtitles, playback.state.position);
-        playback.state.clone()
+        let state = playback.state.clone();
+        #[cfg(target_os = "android")]
+        if !playback.requested_play {
+            drop(playback);
+            self.1.take();
+        }
+        state
     }
 
     fn active(&self) -> bool {
@@ -910,6 +981,31 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
                 }
             }
         }
+        #[cfg(target_os = "ios")]
+        if playback.requested_play
+            && let Some(output) = device.as_mut()
+            && output.generation != playback.audio_generation
+        {
+            let generation = playback.audio_generation;
+            drop(playback);
+            let resumed = output.resume(generation);
+            let mut playback = shared.playback();
+            match resumed {
+                Ok(()) => {
+                    shared.audio_callback.store(
+                        shared.started.elapsed().as_millis() as u64,
+                        Ordering::Relaxed,
+                    );
+                    playback.state.audio_error.clear();
+                }
+                Err(error) => {
+                    playback.pause(Instant::now());
+                    playback.state.audio_error = error.to_string();
+                }
+            }
+            playback.dirty = true;
+            continue;
+        }
         if playback.state.playing
             && device
                 .as_ref()
@@ -1302,6 +1398,31 @@ mod tests {
     }
 
     #[test]
+    fn an_audio_interruption_pauses_at_the_current_position() {
+        let now = Instant::now();
+        let mut playback = Playback {
+            state: MediaState {
+                position: 3.0,
+                has_audio: true,
+                ready: true,
+                seekable: true,
+                playing: true,
+                ..MediaState::default()
+            },
+            audio_generation: 1,
+            requested_play: true,
+            ..Playback::default()
+        };
+        playback.observe_audio_interruption(1, now);
+        assert!(playback.requested_play);
+        playback.observe_audio_interruption(2, now);
+        assert!(!playback.requested_play);
+        assert!(!playback.state.playing);
+        assert_eq!(playback.state.position, 3.0);
+        assert_eq!(playback.request, Some(3.0));
+    }
+
+    #[test]
     fn adaptive_hls_uses_headroom_and_underruns() {
         let now = Instant::now();
         let mut policy = Adaptive {
@@ -1350,7 +1471,7 @@ mod tests {
         playback.fill_audio(&mut output, 480, now);
         assert!(output[..960].iter().all(|value| *value == 0.0));
         assert!(output[960..].iter().all(|value| *value == 0.25));
-        let mut session = Session(Arc::new(Shared {
+        let mut session = Session::new(Arc::new(Shared {
             state: Mutex::new(playback),
             wake: Condvar::new(),
             cancelled: Arc::default(),

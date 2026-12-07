@@ -12,6 +12,7 @@ struct PlanarShape3D { shape: string, position: point3d, size: vector3d }
 export component PhysicsWorld2D inherits Rectangle {
     in property <vector2d> gravity: Vector2D.new(0px, 981px);
     in property <int> steps-per-second: 60;
+    out property <int> step-count <- Physics3D.step-count(root.world);
 
     private property <physicsworld3d> world: Physics3D.new(root.planar-vector(root.gravity),
         1.0 / Math.clamp(root.steps-per-second, 1, 240));
@@ -206,6 +207,23 @@ export component PhysicsWorld2D inherits Rectangle {
         }
     }
 
+    callback drive-hinge-to(joint: PhysicsJoint2D, angle: float, stiffness: float,
+        damping: float, maximum-torque: float) -> bool => {
+        match joint {
+            Hinge(handle) => Physics3D.set-joint-position-motor(root.world, handle, angle, stiffness, damping, maximum-torque),
+            Invalid => false, Fixed(_) => false, Slider(_) => false, Distance(_) => false,
+        }
+    }
+
+    callback drive-slider-to(joint: PhysicsJoint2D, position: length, stiffness: float,
+        damping: float, maximum-force: float) -> bool => {
+        match joint {
+            Slider(handle) => Physics3D.set-joint-position-motor(root.world, handle, position / 100px,
+                stiffness, damping, maximum-force),
+            Invalid => false, Fixed(_) => false, Hinge(_) => false, Distance(_) => false,
+        }
+    }
+
     callback set-hinge-limits(joint: PhysicsJoint2D, minimum: float, maximum: float) -> bool => {
         match joint {
             Hinge(handle) => Physics3D.set-joint-limits(root.world, handle, minimum, maximum),
@@ -221,12 +239,33 @@ export component PhysicsWorld2D inherits Rectangle {
         handle > 0 && Physics3D.set-joint-limits(root.world, handle, minimum / 100px, maximum / 100px)
     }
 
-    callback remove-joint(joint: PhysicsJoint2D) -> bool => {
-        let handle = match joint {
+    pure function joint-handle(joint: PhysicsJoint2D) -> int {
+        match joint {
             Fixed(handle) => handle, Hinge(handle) => handle, Slider(handle) => handle, Distance(handle) => handle,
             Invalid => 0,
-        };
-        handle > 0 && Physics3D.remove-joint(root.world, handle)
+        }
+    }
+
+    callback set-joint-break-impulse(joint: PhysicsJoint2D, linear-limit: float, angular-limit: float) -> bool => {
+        Physics3D.set-joint-break-impulse(root.world, root.joint-handle(joint), linear-limit, angular-limit)
+    }
+
+    pure function joint-linear-impulse(joint: PhysicsJoint2D) -> float {
+        Physics3D.joint-linear-impulse(root.world, root.joint-handle(joint))
+    }
+
+    pure function joint-angular-impulse(joint: PhysicsJoint2D) -> float {
+        Physics3D.joint-angular-impulse(root.world, root.joint-handle(joint))
+    }
+
+    pure function joint-broken(joint: PhysicsJoint2D) -> bool {
+        Physics3D.joint-broken(root.world, root.joint-handle(joint))
+    }
+
+    pure function broken-joints() -> [int] { Physics3D.broken-joints(root.world) }
+
+    callback remove-joint(joint: PhysicsJoint2D) -> bool => {
+        Physics3D.remove-joint(root.world, root.joint-handle(joint))
     }
 
     callback add-box-sensor(center: point2d, size: vector2d, angle: float) -> int => {
@@ -262,6 +301,8 @@ export component PhysicsWorld2D inherits Rectangle {
         }
     }
 
+    pure function sensor-events(sensor: int) -> [int] { Physics3D.trigger-events(root.world, sensor) }
+
     pure function sensor-overlaps(sensor: int, body: int) -> bool {
         Physics3D.trigger-overlaps(root.world, sensor, body)
     }
@@ -280,6 +321,50 @@ export component PhysicsWorld2D inherits Rectangle {
         if accepted { root.stepping = false; }
         advanced
     }
+
+    callback advance(seconds: float, max-steps: int) -> int => {
+        let accepted = !root.stepping;
+        if accepted { root.stepping = true; }
+        let steps = accepted ? Physics3D.advance(root.world, seconds, max-steps) : 0;
+        if steps > 0 { root.stepped(); }
+        if accepted { root.stepping = false; }
+        steps
+    }
+}
+
+export component AcousticOcclusion2D inherits Rectangle {
+    in property <point2d> source-position;
+    in property <point2d> listener-position;
+    in property <int> source-body: 0;
+    in property <int> listener-body: 0;
+    in property <int> group-mask: 4294967295;
+    in property <length> max-distance: 3200px;
+    in property <float> blocked-gain: 0.35;
+    in property <float> blocked-cutoff: 850;
+    in property <bool> enabled: true;
+
+    out property <PhysicsHit2D> occluder <- root.hit.body == root.source-body ? root.miss : root.hit;
+    out property <bool> occluded <- root.occluder.body > 0;
+    out property <float> attenuation <- root.occluded
+        ? (Math.is-finite(root.blocked-gain) ? Math.clamp(root.blocked-gain, 0, 1) : 1) : 1;
+    out property <float> low-pass-cutoff <- root.occluded && Math.is-finite(root.blocked-cutoff)
+        ? Math.max(0, root.blocked-cutoff) : 0;
+
+    private property <PhysicsHit2D> miss;
+    private property <vector2d> offset <- Vector2D.new(root.source-position.x - root.listener-position.x,
+        root.source-position.y - root.listener-position.y);
+    private property <length> distance <- Math.hypot(root.offset.x / 1px, root.offset.y / 1px) * 1px;
+    private property <bool> has-path <- root.enabled && Math.is-finite(root.distance / 1px)
+        && root.distance > 0px && Math.is-finite(root.max-distance / 1px) && root.distance <= root.max-distance
+        && root.group-mask >= 0 && root.group-mask <= 4294967295;
+    private property <PhysicsHit2D> hit <- root.has-path
+        ? root.trace(root.listener-position, root.offset, root.distance, root.group-mask, root.listener-body)
+        : root.miss;
+
+    visible: false;
+
+    pure callback trace(origin: point2d, direction: vector2d, distance: length, mask: int, ignore: int) -> PhysicsHit2D
+        => { root.miss }
 }
 
 export component RigidBody2D inherits Rectangle {

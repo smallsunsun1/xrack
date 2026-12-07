@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from zipfile import ZipFile
 
-from package_sdk import NATIVE_LIBRARY, assemble_aar, check_aar
+from package_sdk import ANDROID, NATIVE_LIBRARY, assemble_aar, check_aar
 
 
 def elf_header(machine: int) -> bytes:
@@ -21,13 +21,45 @@ def elf_header(machine: int) -> bytes:
     )
 
 
-def host_aar(path: Path) -> None:
+def host_aar(
+    path: Path,
+    *,
+    authentication_exported: bool = False,
+    picker_exported: bool = False,
+    share_exported: bool = False,
+    reminders_exported: bool = False,
+) -> None:
     jar = BytesIO()
     with ZipFile(jar, "w") as classes:
-        for name in ("XRackActivity", "XRackSdk", "XRackSurfaceView"):
+        for name in (
+            "XRackActivity",
+            "XRackAuthenticationActivity",
+            "XRackDeviceAuthentication",
+            "XRackDocumentPicker",
+            "XRackLocalNotifications",
+            "XRackNotifications",
+            "XRackPhotoPicker",
+            "XRackPickerActivity",
+            "XRackSdk",
+            "XRackShareSheet",
+            "XRackShareSheetReceiver",
+            "XRackSurfaceView",
+        ):
             classes.writestr(f"dev/xrack/platform/{name}.class", b"class")
+    exported = str(authentication_exported).lower()
     with ZipFile(path, "w") as aar:
-        aar.writestr("AndroidManifest.xml", "<manifest><application/></manifest>")
+        aar.writestr(
+            "AndroidManifest.xml",
+            f'<manifest xmlns:android="{ANDROID}"><application>'
+            '<activity android:name="dev.xrack.platform.XRackAuthenticationActivity" '
+            f'android:exported="{exported}"/>'
+            '<activity android:name="dev.xrack.platform.XRackPickerActivity" '
+            f'android:exported="{str(picker_exported).lower()}"/>'
+            '<receiver android:name="dev.xrack.platform.XRackShareSheetReceiver" '
+            f'android:exported="{str(share_exported).lower()}"/>'
+            '<receiver android:name="dev.xrack.platform.XRackNotifications" '
+            f'android:exported="{str(reminders_exported).lower()}"/></application></manifest>',
+        )
         aar.writestr("classes.jar", jar.getvalue())
 
 
@@ -61,6 +93,18 @@ class AndroidPackageTests(TestCase):
                 assemble_aar(root / "host.aar", [arm, arm], output)
             self.assertFalse(output.exists())
 
+    def test_authentication_activity_must_be_private(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, authentication_exported=True)
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(
+                ValueError, "private XRack authentication Activity"
+            ):
+                assemble_aar(host, [arm], root / "xrack.aar")
+
     def test_archive_abi_directory_must_match_elf(self) -> None:
         with TemporaryDirectory() as directory:
             output = Path(directory) / "wrong.aar"
@@ -68,6 +112,38 @@ class AndroidPackageTests(TestCase):
                 aar.writestr(f"jni/arm64-v8a/{NATIVE_LIBRARY}", elf_header(62))
             with self.assertRaisesRegex(ValueError, "invalid.*arm64-v8a"):
                 check_aar(output)
+
+    def test_picker_activity_must_be_private(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, picker_exported=True)
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(ValueError, "private XRack picker Activity"):
+                assemble_aar(host, [arm], root / "xrack.aar")
+
+    def test_share_sheet_result_receiver_must_be_private(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, share_exported=True)
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(
+                ValueError, "private XRack share result receiver"
+            ):
+                assemble_aar(host, [arm], root / "xrack.aar")
+
+    def test_notification_receiver_must_be_private(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, reminders_exported=True)
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(ValueError, "private XRack local notification receiver"):
+                assemble_aar(host, [arm], root / "xrack.aar")
 
 
 if __name__ == "__main__":

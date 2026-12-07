@@ -1,4 +1,4 @@
-use super::text::CopyRevision;
+use super::{embedded_file_drop::Inbox, text::CopyRevision};
 use crate::{Application, TOUCH_HOLD_SLOP, UserEvent, desktop::WindowEvents};
 use block2::RcBlock;
 use objc2::{
@@ -27,7 +27,10 @@ use std::{
     cell::{Cell, RefCell},
     fs,
     path::{Component, Path},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tempfile::TempDir;
 use winit::window::{Window, WindowId};
@@ -99,13 +102,42 @@ struct TextHold {
 }
 
 struct DelegateState {
-    window: WindowId,
-    events: WindowEvents,
+    receiver: FileReceiver,
     snapshot: RefCell<Option<Snapshot>>,
     text_source: RefCell<Option<TextDragSource>>,
     text_hold: RefCell<Option<TextHold>>,
-    sequence: Cell<u64>,
     drag: Cell<Option<Drag>>,
+}
+
+#[derive(Clone)]
+pub(super) enum FileReceiver {
+    Window(WindowId, WindowEvents),
+    Embedded(Weak<Inbox>),
+}
+
+impl FileReceiver {
+    fn post(&self, input: FileDragInput, directory: Option<Arc<TempDir>>) -> bool {
+        match self {
+            Self::Window(window, events) => events.post(match directory {
+                Some(directory) => UserEvent::IosFilesCopied {
+                    window: *window,
+                    input,
+                    directory,
+                },
+                None => UserEvent::NativeFileDrag {
+                    window: *window,
+                    input,
+                },
+            }),
+            Self::Embedded(inbox) => {
+                let Some(inbox) = inbox.upgrade() else {
+                    return false;
+                };
+                inbox.send(input, directory);
+                true
+            }
+        }
+    }
 }
 
 declare_class!(
@@ -160,14 +192,23 @@ declare_class!(
         fn text_drag_began(&self, _: &UIDragInteraction, _: &DragSession) {
             let state = self.ivars();
             state.text_hold.replace(None);
-            state.events.post(UserEvent::IosTextDragStarted(state.window));
+            if let FileReceiver::Window(window, events) = &state.receiver {
+                events.post(UserEvent::IosTextDragStarted(*window));
+            }
         }
     }
 
     unsafe impl UIDropInteractionDelegate for FileDropDelegate {
         #[method(dropInteraction:canHandleSession:)]
         fn can_handle(&self, _: &UIDropInteraction, session: &Session) -> bool {
-            payload(session).is_some()
+            match (&self.ivars().receiver, payload(session)) {
+                (FileReceiver::Window(..), payload) => payload.is_some(),
+                (FileReceiver::Embedded(_), Some(Payload::Files(files))) => {
+                    files.len() <= crate::mobile_view::MAX_DROP_FILES && self.ivars().snapshot.borrow().as_ref()
+                        .is_some_and(|snapshot| crate::mobile_view::has_file_drop_target(snapshot.frame.scene()))
+                }
+                _ => false,
+            }
         }
 
         #[method_id(dropInteraction:sessionDidUpdate:)]
@@ -222,8 +263,8 @@ declare_class!(
                 return;
             };
             let batch = Arc::new(Batch {
-                window: self.ivars().window,
-                events: self.ivars().events.clone(),
+                receiver: self.ivars().receiver.clone(),
+                remaining: matches!(self.ivars().receiver, FileReceiver::Embedded(_)).then(|| Mutex::new(crate::mobile_view::MAX_DROP_BYTES)),
                 sequence: drag.sequence,
                 point,
                 target,
@@ -349,9 +390,10 @@ impl FileDropDelegate {
                 });
                 if phase == UIGestureRecognizerState::Ended
                     && let Some(hold) = hold.take()
+                    && let FileReceiver::Window(window, events) = &state.receiver
                 {
-                    state.events.post(UserEvent::IosSelectedTextHeld {
-                        window: state.window,
+                    events.post(UserEvent::IosSelectedTextHeld {
+                        window: *window,
                         target: hold.target,
                         context: hold.context,
                         point: hold.origin,
@@ -372,8 +414,8 @@ impl FileDropDelegate {
         {
             return drag;
         }
-        let sequence = self.ivars().sequence.get().wrapping_add(1);
-        self.ivars().sequence.set(sequence);
+        static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let sequence = NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let drag = Drag {
             session: identity,
             sequence,
@@ -416,6 +458,11 @@ impl FileDropDelegate {
             y: (location.y - origin.y) as f32,
         };
         let payload = payload(session)?;
+        if let FileReceiver::Embedded(_) = &self.ivars().receiver
+            && !matches!(&payload, Payload::Files(files) if files.len() <= crate::mobile_view::MAX_DROP_FILES)
+        {
+            return None;
+        }
         let snapshot = self.ivars().snapshot.borrow();
         let snapshot = snapshot.as_ref()?;
         let target = match &payload {
@@ -441,8 +488,10 @@ impl FileDropDelegate {
         target: Target,
         providers: Vec<Retained<NSItemProvider>>,
     ) {
-        let window = self.ivars().window;
-        let events = &self.ivars().events;
+        let FileReceiver::Window(window, events) = &self.ivars().receiver else {
+            return;
+        };
+        let window = *window;
         if !events.post(UserEvent::IosTextDropStarted {
             window,
             sequence,
@@ -490,10 +539,7 @@ impl FileDropDelegate {
     }
 
     fn post(&self, input: FileDragInput) -> bool {
-        self.ivars().events.post(UserEvent::NativeFileDrag {
-            window: self.ivars().window,
-            input,
-        })
+        self.ivars().receiver.post(input, None)
     }
 }
 
@@ -708,8 +754,8 @@ impl Pending {
 }
 
 struct Batch {
-    window: WindowId,
-    events: WindowEvents,
+    receiver: FileReceiver,
+    remaining: Option<Mutex<u64>>,
     sequence: u64,
     point: Point,
     target: Target,
@@ -720,6 +766,9 @@ struct Batch {
 
 impl Batch {
     fn copy(&self, index: usize, url: &NSURL, suggested: Option<&str>) -> Option<String> {
+        if matches!(&self.receiver, FileReceiver::Embedded(inbox) if inbox.strong_count() == 0) {
+            return None;
+        }
         // SAFETY: The immutable URL is borrowed from a provider completion.
         if !unsafe { url.isFileURL() }
             || unsafe { url.host() }
@@ -738,7 +787,17 @@ impl Batch {
         let item = self.directory.path().join(index.to_string());
         fs::create_dir(&item).ok()?;
         let destination = item.join(name);
-        fs::copy(source, &destination).ok()?;
+        if let Some(remaining) = &self.remaining {
+            use std::io::Read;
+            let mut remaining = remaining.lock().ok()?;
+            let mut input = fs::File::open(source).ok()?.take(*remaining + 1);
+            let bytes = std::io::copy(&mut input, &mut fs::File::create(&destination).ok()?).ok();
+            let available = bytes.and_then(|bytes| remaining.checked_sub(bytes));
+            *remaining = available.unwrap_or(0);
+            available?;
+        } else {
+            fs::copy(source, &destination).ok()?;
+        }
         Some(destination.to_str()?.to_owned())
     }
 
@@ -752,36 +811,37 @@ impl Batch {
             return;
         };
         if let Some(paths) = paths {
-            self.events.post(UserEvent::IosFilesCopied {
-                window: self.window,
-                input: FileDragInput::Copied {
+            self.receiver.post(
+                FileDragInput::Copied {
                     sequence: self.sequence,
                     point: self.point,
                     paths: paths.into(),
                     target: self.target.clone(),
                 },
-                directory: self.directory.clone(),
-            });
+                Some(self.directory.clone()),
+            );
         } else {
-            self.events.post(UserEvent::NativeFileDrag {
-                window: self.window,
-                input: FileDragInput::Failed {
+            self.receiver.post(
+                FileDragInput::Failed {
                     sequence: self.sequence,
                     point: self.point,
                     extensions: self.extensions.clone(),
                     target: self.target.clone(),
                     message: "Could not read one or more dropped files.".into(),
                 },
-            });
+                None,
+            );
         }
     }
 }
 
 pub(crate) struct FileDropBridge {
-    view: Retained<UIView>,
+    view: objc2::rc::Weak<UIView>,
     interaction: Retained<UIDropInteraction>,
-    drag: Retained<UIDragInteraction>,
-    text_hold: Retained<UILongPressGestureRecognizer>,
+    text_drag: Option<(
+        Retained<UIDragInteraction>,
+        Retained<UILongPressGestureRecognizer>,
+    )>,
     delegate: Retained<FileDropDelegate>,
     directories: Vec<Arc<TempDir>>,
 }
@@ -792,14 +852,17 @@ impl FileDropBridge {
         // SAFETY: The window supplies the live view, which is retained by the bridge.
         let view = unsafe { Retained::retain(std::ptr::from_ref(view).cast_mut()) }
             .ok_or("could not retain the UIKit view")?;
+        Self::attach(view, FileReceiver::Window(window.id(), events))
+    }
+
+    pub(super) fn attach(view: Retained<UIView>, receiver: FileReceiver) -> Result<Self, String> {
         let mtm = MainThreadMarker::new().ok_or("file drops require the UIKit main thread")?;
+        let enables_text_drag = matches!(&receiver, FileReceiver::Window(..));
         let delegate = mtm.alloc::<FileDropDelegate>().set_ivars(DelegateState {
-            window: window.id(),
-            events,
+            receiver,
             snapshot: RefCell::default(),
             text_source: RefCell::default(),
             text_hold: RefCell::default(),
-            sequence: Cell::default(),
             drag: Cell::default(),
         });
         // SAFETY: These views and interactions are owned by the UIKit main thread.
@@ -811,26 +874,28 @@ impl FileDropBridge {
             );
             interaction.setAllowsSimultaneousDropSessions(false);
             view.addInteraction(ProtocolObject::from_ref(&*interaction));
-            let drag = UIDragInteraction::initWithDelegate(
-                mtm.alloc(),
-                ProtocolObject::from_ref(&*delegate),
-            );
-            drag.setEnabled(false);
-            view.addInteraction(ProtocolObject::from_ref(&*drag));
-            let text_hold = UILongPressGestureRecognizer::initWithTarget_action(
-                mtm.alloc(),
-                Some(&delegate),
-                Some(sel!(xrackSelectedTextHeld:)),
-            );
-            text_hold.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            text_hold.setAllowableMovement(f64::from(TOUCH_HOLD_SLOP));
-            text_hold.setCancelsTouchesInView(false);
-            view.addGestureRecognizer(&text_hold);
+            let text_drag = enables_text_drag.then(|| {
+                let drag = UIDragInteraction::initWithDelegate(
+                    mtm.alloc(),
+                    ProtocolObject::from_ref(&*delegate),
+                );
+                drag.setEnabled(false);
+                view.addInteraction(ProtocolObject::from_ref(&*drag));
+                let text_hold = UILongPressGestureRecognizer::initWithTarget_action(
+                    mtm.alloc(),
+                    Some(&delegate),
+                    Some(sel!(xrackSelectedTextHeld:)),
+                );
+                text_hold.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                text_hold.setAllowableMovement(f64::from(TOUCH_HOLD_SLOP));
+                text_hold.setCancelsTouchesInView(false);
+                view.addGestureRecognizer(&text_hold);
+                (drag, text_hold)
+            });
             Ok(Self {
-                view,
+                view: objc2::rc::Weak::new(&*view),
                 interaction,
-                drag,
-                text_hold,
+                text_drag,
                 delegate,
                 directories: Vec::new(),
             })
@@ -849,8 +914,10 @@ impl FileDropBridge {
         self.delegate.ivars().text_source.replace(source);
         // SAFETY: The bridge is owned by the UIKit main thread.
         unsafe {
-            if self.drag.isEnabled() != enabled {
-                self.drag.setEnabled(enabled);
+            if let Some((drag, _)) = &self.text_drag
+                && drag.isEnabled() != enabled
+            {
+                drag.setEnabled(enabled);
             }
         }
     }
@@ -866,13 +933,14 @@ impl FileDropBridge {
 
 impl Drop for FileDropBridge {
     fn drop(&mut self) {
+        let Some(view) = self.view.load() else { return };
         // SAFETY: The bridge and interaction are destroyed on the UIKit main thread.
         unsafe {
-            self.view
-                .removeInteraction(ProtocolObject::from_ref(&*self.interaction));
-            self.view
-                .removeInteraction(ProtocolObject::from_ref(&*self.drag));
-            self.view.removeGestureRecognizer(&self.text_hold);
+            view.removeInteraction(ProtocolObject::from_ref(&*self.interaction));
+            if let Some((drag, text_hold)) = &self.text_drag {
+                view.removeInteraction(ProtocolObject::from_ref(&**drag));
+                view.removeGestureRecognizer(text_hold);
+            }
         };
     }
 }

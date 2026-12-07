@@ -20,7 +20,7 @@ rust_library(
 
 rust_shared_library(
     name = "xrack_mobile_runtime",
-    srcs = ["android.rs", "android_view.rs"],
+    srcs = ["android.rs", "android_view.rs", "android_view/file_drop.rs"],
     crate_name = "xrack_mobile_runtime",
     crate_root = "android.rs",
     edition = "2024",
@@ -46,7 +46,11 @@ py_binary(
     srcs = ["package_sdk.py"],
     data = [
         "XRackCompile.swift",
+        "XRackDocumentPicker.swift",
+        "XRackLocalNotifications.swift",
         "XRackMobile.swift",
+        "XRackPhotoPicker.swift",
+        "XRackShareSheet.swift",
         "xrack.gradle",
         "//crates/xrack:ui_modules",
     ],

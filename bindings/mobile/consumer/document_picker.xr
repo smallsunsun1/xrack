@@ -1,0 +1,30 @@
+export component DocumentPickerConsumer inherits Window {
+    width <- 360px;
+    height <- 420px;
+    in property <string> document-status: "Ready to open";
+    in property <string> contents: "No document imported";
+    in property <bool> has-document: false;
+    in property <bool> busy: false;
+    callback open-document;
+    callback save-document;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        Label { text <- root.document-status; }
+        Label { text <- root.contents; }
+        open := Button {
+            text <- "Open document";
+            min-height <- 46px;
+            enabled <- !root.busy;
+            clicked => { root.open-document(); }
+        }
+        save := Button {
+            text <- "Save a copy";
+            min-height <- 46px;
+            enabled <- root.has-document && !root.busy;
+            clicked => { root.save-document(); }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

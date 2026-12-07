@@ -1,8 +1,71 @@
+import LocalAuthentication
 import Network
 import QuartzCore
 import SwiftUI
 import UIKit
 import XRackMobileCore
+
+/// System verification of the device owner from a foreground scene.
+@MainActor public enum XRackDeviceAuthentication {
+    public enum Outcome: Sendable, Equatable {
+        case authenticated, canceled, unavailable
+    }
+
+    @MainActor private final class Challenge {
+        let context = LAContext()
+        func cancel() { context.invalidate() }
+    }
+
+    private static var authenticating = false
+
+    /// Call in response to a user action. Cancelling the task dismisses its prompt.
+    public static func authenticate(reason: String) async throws -> Outcome {
+        try Task.checkCancellation()
+        let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reason.isEmpty else {
+            throw XRackError(message: "Device authentication requires a nonempty reason.")
+        }
+        guard !authenticating else {
+            throw XRackError(message: "Another device authentication request is active.")
+        }
+        authenticating = true
+        let challenge = Challenge()
+        let context = challenge.context
+        defer {
+            challenge.cancel()
+            authenticating = false
+        }
+        do {
+            var failure: NSError?
+            guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else {
+                if let failure { throw failure }
+                throw XRackError(message: "iOS could not verify the device owner.")
+            }
+            if context.biometryType == .faceID {
+                let description = Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") as? String
+                guard let description, !description.isEmpty else {
+                    throw XRackError(message: "Add a nonempty NSFaceIDUsageDescription to the application's Info.plist.")
+                }
+            }
+            let passed = try await withTaskCancellationHandler {
+                try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            } onCancel: {
+                Task { @MainActor in challenge.cancel() }
+            }
+            try Task.checkCancellation()
+            guard passed else { throw XRackError(message: "iOS could not verify the device owner.") }
+            return .authenticated
+        } catch {
+            try Task.checkCancellation()
+            guard let failure = error as? LAError else { throw error }
+            switch failure.code {
+            case .appCancel, .systemCancel, .userCancel, .userFallback: return .canceled
+            case .passcodeNotSet, .biometryNotAvailable, .biometryNotEnrolled: return .unavailable
+            default: throw error
+            }
+        }
+    }
+}
 
 public enum XRackNetworkAvailability: Sendable, Equatable {
     case unknown, unavailable, available
@@ -67,7 +130,7 @@ public final class XRackOpenedDocuments: @unchecked Sendable {
         return batch
     }
 
-    private static func copyOnWorker(_ urls: [URL], maxTotalBytes: UInt64) throws -> XRackOpenedDocuments {
+    static func copyOnWorker(_ urls: [URL], maxTotalBytes: UInt64) throws -> XRackOpenedDocuments {
         let references = urls.map { $0 as NSURL }
         let handles: [UnsafeRawPointer?] = references.map {
             UnsafeRawPointer(Unmanaged.passUnretained($0).toOpaque())
@@ -538,7 +601,7 @@ public final class XRackView: UIView {
     }
 
     @MainActor
-    private final class AccessibilityWake {
+    private final class HostFrameWake {
         weak var view: XRackView?
         init(_ view: XRackView) { self.view = view }
     }
@@ -781,7 +844,7 @@ public final class XRackView: UIView {
                 }
                 attached = true
                 setInputActive(acceptsWindowInput)
-                try attachAccessibility(native.pointer, scale: scale)
+                try attachHostInteractions(native.pointer, scale: scale)
             }
             return native
         }
@@ -794,7 +857,7 @@ public final class XRackView: UIView {
         attached = true
         setInputActive(acceptsWindowInput)
         try syncContentGeometry(view)
-        try attachAccessibility(view, scale: scale)
+        try attachHostInteractions(view, scale: scale)
         return handle
     }
 
@@ -841,21 +904,27 @@ public final class XRackView: UIView {
         return convert(window.keyboardLayoutGuide.layoutFrame, from: window)
     }
 
-    private func attachAccessibility(_ view: OpaquePointer, scale: CGFloat) throws(XRackError) {
+    private static let wakeHost: xrack_job_fn = { context in
+        guard let context else { return }
+        let state = Unmanaged<HostFrameWake>.fromOpaque(context).takeUnretainedValue()
+        MainActor.assumeIsolated { state.view?.requestFrame() }
+    }
+
+    private static let releaseWake: xrack_drop_fn = { context in
+        if let context { Unmanaged<HostFrameWake>.fromOpaque(context).release() }
+    }
+
+    private func attachHostInteractions(_ view: OpaquePointer, scale: CGFloat) throws(XRackError) {
         accessibilityHost.contentScaleFactor = scale
-        let wake = Unmanaged.passRetained(AccessibilityWake(self)).toOpaque()
-        let result = xrack_view_set_ios_accessibility(
-            view, Unmanaged.passUnretained(accessibilityHost).toOpaque(),
-            { context in
-                guard let context else { return }
-                let state = Unmanaged<AccessibilityWake>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { state.view?.requestFrame() }
-            }, wake,
-            { context in
-                if let context { Unmanaged<AccessibilityWake>.fromOpaque(context).release() }
-            }
-        )
-        if result != 0 { throw XRackError.runtime() }
+        let accessibilityWake = Unmanaged.passRetained(HostFrameWake(self)).toOpaque()
+        guard xrack_view_set_ios_accessibility(
+            view, Unmanaged.passUnretained(accessibilityHost).toOpaque(), Self.wakeHost,
+            accessibilityWake, Self.releaseWake
+        ) == 0 else { throw XRackError.runtime() }
+        let dropWake = Unmanaged.passRetained(HostFrameWake(self)).toOpaque()
+        guard xrack_view_set_ios_file_drop(
+            view, Unmanaged.passUnretained(self).toOpaque(), Self.wakeHost, dropWake, Self.releaseWake
+        ) == 0 else { throw XRackError.runtime() }
     }
 
     private func drawFrame() {

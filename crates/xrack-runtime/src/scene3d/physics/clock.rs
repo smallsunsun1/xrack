@@ -188,6 +188,10 @@ impl PhysicsWorld3D {
         self.read_clock(|clock| clock.time_scale)
     }
 
+    pub fn step_count(&self) -> i64 {
+        self.read_clock(|clock| i64::try_from(clock.committed_steps).unwrap_or(i64::MAX))
+    }
+
     pub fn simulation_time(&self) -> f64 {
         self.read_clock(|clock| clock.committed_steps as f64 * clock.timestep)
     }
@@ -274,6 +278,7 @@ impl Simulation {
     fn step_batch(&mut self, steps: u32) {
         self.triggers.begin_batch();
         self.contact_events.begin_batch(&mut self.transitions);
+        self.broken_joints.clear();
         self.clear_character_reports();
         let report_contacts = self.transitions.has_body_contact_listener();
         let mut report_offset = 0;
@@ -288,6 +293,7 @@ impl Simulation {
                 &self.static_friction,
                 &mut self.transitions,
             );
+            self.break_overloaded_joints();
             self.finish_kinematic_step();
             self.contact_events.sample(
                 &self.world,

@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.xrack.audio_focus_probe">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="XRack Audio Focus Probe">
+        <receiver android:name=".FocusReceiver" android:exported="true" />
+    </application>
+</manifest>

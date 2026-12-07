@@ -73,6 +73,13 @@ public final class ShareReceiverActivity extends Activity {
                     int count;
                     while ((count = input.read(buffer)) != -1) { bytes.write(buffer, 0, count); }
                     if (bytes.size() != metadata.getLong(1)) { throw new IOException("Incorrect file size"); }
+                    try (Cursor names = getContentResolver().query(uri,
+                            new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                        if (names == null || !names.moveToFirst() || names.getColumnCount() != 1
+                                || !metadata.getString(0).equals(names.getString(0))) {
+                            throw new IOException("Incorrect projection for the shared file name");
+                        }
+                    }
                     addText(content, metadata.getString(0));
                     addText(content, new String(bytes.toByteArray(), StandardCharsets.UTF_8));
                 }

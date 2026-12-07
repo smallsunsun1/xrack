@@ -765,6 +765,10 @@ class BindingTest(unittest.TestCase):
         for _ in range(80):
             self.assertTrue(world.step())
         self.assertAlmostEqual(world.joint_position(joint), 0.7, places=2)
+        self.assertTrue(world.set_joint_position_motor(joint, 0.15, 95.0, 17.0, 30.0))
+        for _ in range(180):
+            self.assertTrue(world.step())
+        self.assertAlmostEqual(world.joint_position(joint), 0.15, places=2)
         self.assertTrue(world.remove_joint(joint))
         self.assertFalse(world.set_joint_limits(joint, 0.0, 1.0))
 

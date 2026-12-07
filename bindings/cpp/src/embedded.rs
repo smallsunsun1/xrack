@@ -278,6 +278,34 @@ pub unsafe extern "C" fn xrack_view_set_ios_accessibility(
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_ios_file_drop(
+    view: *const Handle<View>,
+    host: *mut std::ffi::c_void,
+    wake: JobFn,
+    user: *mut std::ffi::c_void,
+    release: DropFn,
+) -> i32 {
+    let context = Context { user, release };
+    ffi(-1, || {
+        let host = ptr::NonNull::new(host).ok_or("missing XRack UIKit drop host")?;
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no UIKit drop host".into());
+            };
+            // SAFETY: The supplied UIView receives points in the Metal surface's logical coordinates.
+            unsafe {
+                view.attach_ios_file_drop(host, move || {
+                    let _ = &context;
+                    wake(context.user);
+                })?;
+            }
+            Ok(0)
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_ios_haptic_feedback(
     host: *mut std::ffi::c_void,
     feedback: u32,

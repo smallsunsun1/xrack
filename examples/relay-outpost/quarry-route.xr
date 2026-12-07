@@ -1,0 +1,214 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationPathFollower3D, NavigationRoute3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationTerrain3D, NavigationTerrainCell3D, NavigationTerrainGeometry3D, NavigationTerrainHeight3D } from "../../crates/xrack/ui/navigation_terrain.xr";
+import { TileLevelCodec, TileLevelIssue } from "../../crates/xrack/ui/tile_level.xr";
+
+struct QuarrySurface {
+    id: string, mesh: string, geometry: NavigationTerrainGeometry3D, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+struct QuarryMarker { position: point3d, scale: vector3d, color: color }
+
+export component QuarryRoute inherits Window {
+    title: "XRack · Quarry Route"; width: 770px; height: 458px; background: #101c2a;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready <- terrain.ready;
+    out property <bool> found <- root.route.found;
+    out property <bool> arrived <- cart.arrived;
+    out property <bool> gate-hole <- root.gate.hole;
+    out property <bool> gate-rendered <- root.gate-hit.valid;
+    out property <int> triangle-count <- Model.count(terrain.geometry.indices) / 3;
+    out property <float> route-length: 0;
+    out property <point3d> position <- cart.position;
+
+    private property <int> columns: 5;
+    private property <int> start-cell: 5;
+    private property <int> goal-cell: 9;
+    private property <[int]> tiles;
+    private property <[NavigationTerrainHeight3D]> heights;
+    private property <NavigationRoute3D> route;
+    private property <NavigationPoint3D> missing;
+    private property <[QuarryMarker]> marks;
+    private property <NavigationTerrainCell3D> gate <- terrain.cell-at(7);
+    private property <NavigationTerrainCell3D> destination <- terrain.cell-at(root.goal-cell);
+    private property <scenemodel3d> ground <- Scene3D.prepare([
+        QuarrySurface {
+            id: "quarry", mesh: "", geometry: terrain.geometry, color: #65959b,
+            x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        },
+    ]);
+    private property <hit3d> gate-hit <- Scene3D.ray-hit(root.ground, Point3D.new(2.5, 5, 1.5), Vector3D.new(0, -1, 0), 10);
+    private property <color> signal <- root.gate-hole ? #e8af82 : #82e8d0;
+
+    codec := TileLevelCodec {}
+    terrain := NavigationTerrain3D { columns <- root.columns; tiles <- root.tiles; heights <- root.heights; }
+    cart := NavigationPathFollower3D { speed: 3; }
+
+    pure function map-x(position: point3d) -> length { 42px + position.x * 54px }
+    pure function map-y(position: point3d) -> length { 30px + position.z * 50px }
+
+    pure function cell-index(column: int, row: int) -> int {
+        column >= 0 && column < terrain.baked-columns && row >= 0 && row < terrain.baked-rows
+            ? row * terrain.baked-columns + column : -1
+    }
+
+    callback redraw-route() => {
+        root.marks = [];
+        root.route-length = 0;
+        for point[index] in root.route.points {
+            if index > 0 {
+                let before = Model.at(root.route.points, index - 1, root.missing);
+                let a = before.position;
+                let b = point.position;
+                root.route-length += Math.hypot(Math.hypot(b.x - a.x, b.y - a.y), b.z - a.z);
+                for step in 5 {
+                    let t = step / 5.0;
+                    if Math.hypot(b.x - a.x, b.z - a.z) > 0.01 {
+                        Model.append(root.marks, QuarryMarker {
+                            position: Point3D.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + 0.045, a.z + (b.z - a.z) * t),
+                            scale: Vector3D.new(0.065, 0.065, 0.065), color: #e8e3ac,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    callback rebuild() => {
+        if terrain.bake() {
+            root.route = terrain.plan-cells(root.start-cell, root.goal-cell);
+            if root.route.found { cart.follow-route(root.route); }
+            else { cart.stop(); }
+            root.redraw-route();
+        }
+    }
+
+    callback start() => {
+        let input = codec.decode("# # # # #\nS . . . G\n. # . # .\n. . . . .");
+        if input.issue == TileLevelIssue::Valid {
+            root.automatic = false;
+            root.columns = input.level.columns;
+            root.start-cell = input.level.entrance;
+            root.goal-cell = input.level.exit;
+            root.tiles = [];
+            for tile in input.level.cells { Model.append(root.tiles, tile); }
+            root.heights = [];
+            let stride = root.columns + 1;
+            let rows = Model.count(root.tiles) / root.columns;
+            for corner in stride * (rows + 1) {
+                Model.append(root.heights, NavigationTerrainHeight3D {
+                    offset: (corner % stride) * 0.22 + (corner / stride) * 0.06,
+                });
+            }
+            root.rebuild();
+        }
+    }
+
+    callback toggle(cell: int) => {
+        if root.ready && cell >= 0 && cell < Model.count(root.tiles) && cell != root.start-cell && cell != root.goal-cell {
+            let before = Model.at(root.tiles, cell, 1);
+            Model.set(root.tiles, cell, before == 1 ? 0 : 1);
+            root.rebuild();
+        }
+    }
+
+    callback advance(seconds: float) => { cart.advance(seconds); }
+
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- root.automatic && root.found && !root.arrived;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 10px; width: 485px; height: 40px; text: "Quarry Route"; font-size: 29px; color: #edf7ff; }
+    Text {
+        x: 20px; y: 50px; width: 730px; height: 26px; color: #a9c4d9; font-size: 13px;
+        text: "Click cells on the map to cut or fill the terrain. The cart and both views use the same surface.";
+    }
+    route-label := Text {
+        x: 504px; y: 16px; width: 246px; height: 28px; font-size: 16px; horizontal-alignment: right; color <- root.signal;
+        text <- !root.ready ? "Awaiting terrain" : !root.found ? "No route" : root.arrived ? "Arrived" : "Route ready";
+    }
+    Rectangle {
+        x: 20px; y: 85px; width: 354px; height: 265px; border-radius: 9px; background: #203b50;
+        Text { x: 13px; y: 8px; text: "2D / EDITABLE TILE MAP"; color: #a9c6dd; font-size: 13px; }
+        for cell in terrain.cells : Rectangle {
+            x <- root.map-x(cell.center) - 26px; y <- root.map-y(cell.center) - 24px;
+            width: 52px; height: 48px; border-radius: 4px;
+            background <- cell.hole ? #13283a : cell.index == root.start-cell ? #386d69
+                : cell.index == root.goal-cell ? #6d618e : #476f7c;
+            border-width <- cell.index == 7 ? 2px : 0px;
+            border-color <- root.signal;
+        }
+        for mark in root.marks : Rectangle {
+            x <- root.map-x(mark.position) - 2px; y <- root.map-y(mark.position) - 2px;
+            width: 4px; height: 4px; border-radius: 2px; background: #e8e3ac;
+        }
+        Rectangle {
+            x <- root.map-x(root.position) - 7px; y <- root.map-y(root.position) - 7px;
+            width: 14px; height: 14px; border-radius: 7px; background: #82e8d0; visible <- root.found;
+        }
+        map-edit := TouchArea {
+            x: 42px; y: 30px; width: 270px; height: 200px; enabled <- root.ready;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.inside {
+                    root.toggle(root.cell-index(Math.floor(event.x / 54px), Math.floor(event.y / 50px)));
+                }
+            }
+        }
+    }
+    view := SceneView3D {
+        x: 395px; y: 85px; width: 355px; height: 265px;
+        camera: "eye"; scene-background: #203b50; scene-tone-map: none; ambient-intensity: 0.83;
+        model <- root.ground;
+        eye := Camera3D {
+            position: Point3D.new(4.8, 7.8, 8.4); look-at-point: Point3D.new(2.5, 0.55, 2);
+            orthographic-height: 5.6;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.35;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:sphere"; color: #ffffff; visible <- root.found; pickable: false;
+            instance-table <- Scene3D.instance-table(root.marks);
+        }
+        Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(root.destination.center.x, root.destination.center.y + 0.11, root.destination.center.z);
+            scale: Vector3D.new(0.23, 0.22, 0.23); color: #cbb7ec; visible <- root.ready; pickable: false;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.position.x, root.position.y + 0.13, root.position.z);
+            scale: Vector3D.new(0.26, 0.26, 0.26); color: #82e8d0; visible <- root.found; pickable: false;
+        }
+    }
+    Text { x: 408px; y: 93px; text: "3D / GENERATED SURFACE"; color: #a9c6dd; font-size: 13px; }
+    surface-edit := TouchArea {
+        x: 395px; y: 85px; width: 355px; height: 265px; enabled <- root.ready;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside {
+                let hit = view.hit(Point2D.new(event.x, event.y));
+                if hit.valid && hit.object-id == "quarry" {
+                    root.toggle(root.cell-index(Math.floor(hit.position.x), Math.floor(hit.position.z)));
+                }
+            }
+        }
+    }
+    stats-label := Text {
+        x: 20px; y: 361px; width: 725px; height: 26px; color: #aac6dd; font-size: 15px;
+        text <- Strings.format("Triangles {}   ·   Distance {}   ·   Height {}",
+            root.triangle-count, Math.round(root.route-length * 10) / 10.0, Math.round(root.position.y * 100) / 100.0);
+    }
+
+    start-button := Button { x: 20px; y: 402px; width: 131px; height: 37px; text <- root.ready ? "Reset map" : "Build terrain";
+        clicked => { root.start(); } }
+    gate-button := Button { x: 161px; y: 402px; width: 124px; height: 37px; text <- root.gate-hole ? "Fill gate" : "Cut gate";
+        enabled <- root.ready; clicked => { root.toggle(7); } }
+    step-button := Button { x: 295px; y: 402px; width: 97px; height: 37px; text: "Step";
+        enabled <- root.found && !root.arrived && !root.automatic; clicked => { root.advance(0.35); } }
+    clock-button := Button { x: 402px; y: 402px; width: 109px; height: 37px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.found && !root.arrived; clicked => { root.automatic = !root.automatic; } }
+}

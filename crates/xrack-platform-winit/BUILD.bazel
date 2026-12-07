@@ -16,6 +16,7 @@ cc_library(
     linkopts = [
         "-Wl,-needed_framework,AVFoundation",
         "-Wl,-needed_framework,CoreLocation",
+        "-Wl,-needed_framework,LocalAuthentication",
         "-Wl,-needed_framework,Security",
         "-Wl,-needed_framework,UserNotifications",
     ],

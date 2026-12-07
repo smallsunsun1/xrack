@@ -9,10 +9,10 @@ pub use xrack_platform_winit as platform;
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use xrack_platform_winit::{
-    ApplicationState, CapturedPhoto, HapticFeedback, LocalNotification, LocationFix,
-    LocationUpdates, MobileCredentialStore, MobilePermission, MobileSystemBars, NetworkAvailability,
-    NetworkStatus, NetworkWatch, OpenedDocuments, PermissionStatus, PhotoSelection, ScreenAwakeGuard,
-    SystemBarContent,
+    ApplicationState, CapturedPhoto, DeviceAuthentication, HapticFeedback, LocalNotification,
+    LocationFix, LocationUpdates, MobileCredentialStore, MobilePermission, MobileSystemBars,
+    NetworkAvailability, NetworkStatus, NetworkWatch, OpenedDocuments, PermissionStatus,
+    PhotoSelection, ScreenAwakeGuard, SystemBarContent,
 };
 pub use xrack_platform_winit::{
     Desktop, DesktopTray, DesktopWindow, FrameProfileOptions, LocalTask, PresentationProfile,

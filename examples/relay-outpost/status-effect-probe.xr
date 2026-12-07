@@ -1,0 +1,57 @@
+import { ActiveGameEffect, EffectModifier, EffectSpec, EffectStacking, GameEffects } from "../../crates/xrack/ui/status_effects.xr";
+
+export component StatusEffectProbe inherits Window {
+    out property <float> speed <- effects.stat("travel", 10);
+    out property <int> remaining <- root.corrosion.remaining;
+    out property <int> stacks <- root.corrosion.stacks;
+    out property <int> pulse-in <- root.corrosion.until-pulse;
+    out property <int> active-count <- Model.count(effects.active);
+    out property <string> result: "";
+    out property <string> trace: "";
+
+    private property <ActiveGameEffect> corrosion <- effects.current("corrosion");
+    private property <[EffectModifier]> corrosion-modifiers: [
+        EffectModifier { stat: "travel", add: -1, multiplier: 0.5 },
+    ];
+
+    effects := GameEffects {
+        definitions <- [
+            EffectSpec {
+                id: "corrosion", duration: 4, interval: 2, pulse: -4,
+                stacking: EffectStacking::StackAndRefresh, max-stacks: 2, modifiers: root.corrosion-modifiers,
+            },
+            EffectSpec {
+                id: "boost", duration: 4, interval: 0, pulse: 0, stacking: EffectStacking::Refresh, max-stacks: 1,
+                modifiers: [EffectModifier { stat: "travel", add: 2, multiplier: 2 }],
+            },
+            EffectSpec {
+                id: "repair", duration: 2, interval: 2, pulse: 3,
+                stacking: EffectStacking::Ignore, max-stacks: 1, modifiers: [],
+            },
+            EffectSpec { id: "invalid", duration: 0, interval: 4, pulse: 0, stacking: EffectStacking::Ignore, max-stacks: 1, modifiers: [] },
+            EffectSpec { id: "duplicate", duration: 1, interval: 0, pulse: 0, stacking: EffectStacking::Ignore, max-stacks: 1, modifiers: [] },
+            EffectSpec { id: "duplicate", duration: 2, interval: 0, pulse: 0, stacking: EffectStacking::Ignore, max-stacks: 1, modifiers: [] },
+        ];
+        event(info) => {
+            let kind = match info.kind {
+                Applied => "apply", Refreshed => "refresh", Stacked => "stack",
+                Pulse => "pulse", Expired => "expire", Removed => "remove",
+            };
+            root.trace = root.trace + Strings.format("{}/{}:{},", info.id, kind, info.stacks);
+        }
+    }
+
+    callback apply(id: string) => {
+        root.result = match effects.apply(id) {
+            Applied => "applied", Refreshed => "refreshed", Stacked => "stacked", Ignored => "ignored",
+            Unknown => "unknown", Invalid => "invalid", Busy => "busy",
+        };
+    }
+
+    callback tick() => { effects.tick(); }
+    callback cleanse() => { effects.remove("corrosion"); }
+    callback clear-trace() => { root.trace = ""; }
+    callback edit-definition() => {
+        Model.set(root.corrosion-modifiers, 0, EffectModifier { stat: "travel", add: -2, multiplier: 1 });
+    }
+}

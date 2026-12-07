@@ -128,8 +128,10 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 | 恢复被系统重建的应用会话和导航位置 | [会话恢复示例](../examples/mobile-session/README.md) |
 | 保存并恢复离线草稿，用私有缓存暂存导出副本 | [离线笔记示例](../examples/mobile-notebook/README.md) |
 | 保存刷新令牌，在退出登录时清除本地凭据 | [移动端凭据存储](desktop.md#移动端凭据存储) |
+| 打开敏感页面前让系统验证设备所有者 | [设备认证示例](../examples/mobile-authentication/README.md) |
 | 拍照、从相册多选、保存照片 | [相机与相册示例](../examples/mobile-camera/README.md) |
 | 从系统「打开方式」接收文档 | [接收文档示例](../examples/mobile-documents/README.md) |
+| 从分屏中的其他应用拖入文件 | [系统文件拖放示例](../examples/mobile-file-drop/README.md) |
 | 读取文件、记住目录、导出或分享文件 | [文件与分享接口](desktop.md#ios-文件与相册) |
 | 播放点击、确认和提示音 | [移动 SoundEffect 示例](../examples/sound_effect/MOBILE.md) |
 | 播放本地视频和 HTTPS HLS、暂停和拖动进度 | [移动 MediaPlayer 示例](../examples/video/MOBILE.md) |

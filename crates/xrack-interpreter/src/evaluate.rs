@@ -8964,6 +8964,42 @@ fn physics_function(
             world.set_joint_motor(*joint, *first, *second)
         }
         .into(),
+        (
+            SetJointPositionMotor,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(joint),
+                Value::Float(target),
+                Value::Float(stiffness),
+                Value::Float(damping),
+                Value::Float(max_force),
+            ],
+        ) => world
+            .set_joint_position_motor(*joint, *target, *stiffness, *damping, *max_force)
+            .into(),
+        (
+            SetJointBreakImpulse,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(joint),
+                Value::Float(linear_limit),
+                Value::Float(angular_limit),
+            ],
+        ) => world
+            .set_joint_break_impulse(*joint, *linear_limit, *angular_limit)
+            .into(),
+        (JointLinearImpulse, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
+            world.joint_linear_impulse(*joint).into()
+        }
+        (JointAngularImpulse, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
+            world.joint_angular_impulse(*joint).into()
+        }
+        (JointBroken, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
+            world.joint_broken(*joint).into()
+        }
+        (BrokenJoints, [Value::PhysicsWorld3D(world)]) => {
+            Value::IntList(world.broken_joints())
+        }
         (JointPosition, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
             world.joint_position(*joint).into()
         }
@@ -8986,6 +9022,9 @@ fn physics_function(
         }
         (TriggerExited, [Value::PhysicsWorld3D(world), Value::Int(trigger)]) => {
             Value::IntList(world.trigger_exited(*trigger))
+        }
+        (TriggerEvents, [Value::PhysicsWorld3D(world), Value::Int(trigger)]) => {
+            Value::IntList(world.trigger_events(*trigger))
         }
         (IsKinematic, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.is_kinematic(*body).into()
@@ -9095,6 +9134,7 @@ fn physics_function(
         (IsRunning, [Value::PhysicsWorld3D(world)]) => world.is_running().into(),
         (TimeScale, [Value::PhysicsWorld3D(world)]) => world.time_scale().into(),
         (SimulationTime, [Value::PhysicsWorld3D(world)]) => world.simulation_time().into(),
+        (StepCount, [Value::PhysicsWorld3D(world)]) => world.step_count().into(),
         (DroppedTime, [Value::PhysicsWorld3D(world)]) => world.dropped_time().into(),
         (InterpolationAlpha, [Value::PhysicsWorld3D(world)]) => world.interpolation_alpha().into(),
         (InterpolatedPosition, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {

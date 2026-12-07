@@ -1,0 +1,234 @@
+import { AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
+import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component AnimationRelay inherits Window {
+    title: "XRack · Animation Relay";
+    width: 720px; height: 414px; background: #111c29;
+
+    in-out property <bool> automatic: false;
+    out property <bool> moving: false;
+    out property <string> state <- graph.playback.state;
+    out property <int> ticket <- graph.playback.ticket;
+    out property <string> flat-clip <- flat.active-clip;
+    out property <int> flat-frame <- flat.atlas-frame;
+    out property <string> depth-clip <- depth.active-clip;
+    out property <string> depth-target <- depth.target-clip;
+    out property <float> depth-blend <- depth.blend;
+    out property <int> completed-actions: 0;
+    out property <int> flat-cues: 0;
+    out property <int> depth-cues: 0;
+
+    private property <string> mesh: @mesh-url("../puzzle3d/models/animated-panel.glb");
+    private property <int> applied-ticket: 0;
+    private property <bool> flat-ended: false;
+    private property <bool> depth-ended: false;
+    private property <bool> started: false;
+    private property <string> error: "";
+
+    graph := GameAnimationGraph {
+        states: [
+            AnimationState { id: "idle", clip: "Step", looping: true, rate: 0.65 },
+            AnimationState { id: "moving", clip: "Slide", looping: true, rate: 1 },
+            AnimationState { id: "strike", clip: "Curve", looping: false, rate: 2 },
+            AnimationState { id: "hurt", clip: "Turn", looping: false, rate: 1.25 },
+        ];
+        transitions <- [
+            AnimationTransition { from: "idle", to: "moving", on: AnimationTransitionOn::Signal("move"), enabled: true, priority: 0, blend: 0.5 },
+            AnimationTransition { from: "moving", to: "idle", on: AnimationTransitionOn::Signal("stop"), enabled: true, priority: 0, blend: 0.5 },
+            AnimationTransition { from: "idle", to: "strike", on: AnimationTransitionOn::Signal("strike"), enabled: true, priority: 0, blend: 0 },
+            AnimationTransition { from: "moving", to: "strike", on: AnimationTransitionOn::Signal("strike"), enabled: true, priority: 0, blend: 0 },
+            AnimationTransition { from: "", to: "hurt", on: AnimationTransitionOn::Signal("hit"), enabled: true, priority: 4, blend: 0 },
+            AnimationTransition { from: "strike", to: "moving", on: AnimationTransitionOn::Finished, enabled: root.moving, priority: 0, blend: 0 },
+            AnimationTransition { from: "strike", to: "idle", on: AnimationTransitionOn::Finished, enabled: !root.moving, priority: 0, blend: 0 },
+            AnimationTransition { from: "hurt", to: "moving", on: AnimationTransitionOn::Finished, enabled: root.moving, priority: 0, blend: 0 },
+            AnimationTransition { from: "hurt", to: "idle", on: AnimationTransitionOn::Finished, enabled: !root.moving, priority: 0, blend: 0 },
+        ];
+        playable(state) => {
+            let sprite-clip = flat.clip-named(state.clip);
+            flat.duration-of(sprite-clip) > 0 && depth.duration-of(state.clip) > 0
+        }
+    }
+
+    depth := AnimationPlayer3D {
+        source <- root.mesh;
+        auto-clock: false;
+        looping <- graph.playback.looping;
+        rate <- graph.playback.rate;
+        markers: [AnimationMarker3D { clip: "Curve", name: "strike", time: 1 }];
+        marker-reached(marker) => {
+            if marker.clip == graph.playback.clip { root.depth-cues += 1; }
+        }
+        finished(clip) => {
+            if clip == graph.playback.clip && root.applied-ticket == graph.playback.ticket { root.depth-ended = true; }
+        }
+    }
+
+    callback sync-playback() => {
+        let request = graph.playback;
+        if request.ticket != root.applied-ticket {
+            root.applied-ticket = request.ticket;
+            root.flat-ended = false;
+            root.depth-ended = false;
+            if request.ticket > 0 {
+                flat.stop();
+                let sprite-started = flat.play(request.clip);
+                let model-started = request.blend > 0 && depth.active-clip != request.clip
+                    ? depth.transition-to(request.clip, request.blend) : depth.play(request.clip);
+                root.error = sprite-started && model-started ? "" : "The selected clip is unavailable";
+            } else {
+                flat.stop();
+                depth.stop();
+            }
+        }
+    }
+
+    callback start() => {
+        root.moving = false;
+        root.completed-actions = 0;
+        root.flat-cues = 0;
+        root.depth-cues = 0;
+        root.started = graph.start("idle");
+        root.error = root.started ? "" : "The idle clip is unavailable";
+        root.sync-playback();
+    }
+
+    callback toggle-movement() => {
+        if root.started {
+            root.moving = !root.moving;
+            graph.signal(root.moving ? "move" : "stop");
+            root.sync-playback();
+        }
+    }
+
+    callback strike() => {
+        if graph.signal("strike") { root.sync-playback(); }
+    }
+
+    callback hit() => {
+        if graph.signal("hit") { root.sync-playback(); }
+    }
+
+    callback advance(seconds: float) => {
+        root.sync-playback();
+        if root.started && root.error == "" {
+            flat.advance(seconds);
+            depth.advance(seconds);
+            if root.flat-ended && root.depth-ended {
+                let previous = graph.playback;
+                if graph.complete(previous.ticket) { root.completed-actions += 1; }
+                root.sync-playback();
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && root.started && root.error == "" && !graph.completed;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 420px; height: 36px;
+        text: "Animation Relay"; color: #ecf5ff; font-size: 28px;
+    }
+    state-label := Text {
+        x: 420px; y: 19px; width: 280px; height: 25px; horizontal-alignment: right;
+        text <- root.state == "" ? "Ready" : Strings.format("{} · Request {}", root.state, root.ticket);
+        color: #92dec6;
+    }
+    Text {
+        x: 20px; y: 58px; width: 680px; height: 22px;
+        text: "Both players follow the same states. Hit interrupts a strike; movement resumes after the reaction.";
+        color: #a7c0d7; font-size: 13px;
+    }
+
+    Rectangle {
+        x: 20px; y: 87px; width: 330px; height: 198px; background: #1a2f43; border-radius: 9px;
+        Text { x: 13px; y: 8px; text: "2D SPRITE"; color: #9ec6dc; font-size: 13px; }
+        Rectangle { x: 24px; y: 146px; width: 282px; height: 2px; background: #40617a; }
+        Rectangle {
+            x: 134px; y: 149px; width: 62px; height: 8px; border-radius: 4px; background: #19303b;
+        }
+        flat := AnimatedSprite2D {
+            x: 121px; y: 53px; width: 88px; height: 96px;
+            atlas: @image-url("../beacon-relay/runner-atlas.png");
+            columns: 3; rows: 2; auto-clock: false; rate <- graph.playback.rate;
+            clips: [
+                SpriteClip2D { name: "Step", frames: [0], fps: 1, looping: true },
+                SpriteClip2D { name: "Slide", frames: [1, 2], fps: 2, looping: true },
+                SpriteClip2D { name: "Curve", frames: [0, 3, 5, 0], fps: 2, looping: false },
+                SpriteClip2D { name: "Turn", frames: [4, 3, 4, 0], fps: 4, looping: false },
+            ];
+            markers: [SpriteMarker2D { clip: "Curve", name: "strike", frame: 2 }];
+            marker-reached(marker) => {
+                if marker.clip == graph.playback.clip { root.flat-cues += 1; }
+            }
+            finished(clip) => {
+                if clip == graph.playback.clip && root.applied-ticket == graph.playback.ticket { root.flat-ended = true; }
+            }
+        }
+        flat-info := Text {
+            x: 13px; y: 163px; width: 300px; height: 22px; color: #d5e9f8;
+            text <- Strings.format("{} · Frame {}", root.flat-clip, root.flat-frame);
+        }
+    }
+
+    SceneView3D {
+        x: 370px; y: 87px; width: 330px; height: 198px; camera: "eye";
+        scene-background: #1a2f43; ambient-intensity: 0.78; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(1.2, 3.0, 6.4); look-at-point: Point3D.new(0.45, 0.78, 0);
+            orthographic-height: 3.5;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.45));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.8, 0);
+            scale: Vector3D.new(5.4, 0.24, 1.8); color: #3c6275;
+        }
+        Model3D {
+            mesh <- root.mesh; color: #e5c478;
+            animation <- depth.active-clip; animation-time <- depth.time;
+            animation-to <- depth.target-clip; animation-to-time <- depth.target-time;
+            animation-blend <- depth.blend;
+        }
+    }
+    Text { x: 383px; y: 95px; text: "3D MODEL"; color: #9ec6dc; font-size: 13px; }
+    depth-info := Text {
+        x: 383px; y: 250px; width: 301px; height: 22px; color: #d5e9f8;
+        text <- root.depth-target == "" ? root.depth-clip
+            : Strings.format("{} to {} · {}%", root.depth-clip, root.depth-target, Math.round(root.depth-blend * 100));
+    }
+
+    cue-label := Text {
+        x: 20px; y: 297px; width: 680px; height: 25px; color: #abc7dc;
+        text <- root.error != "" ? root.error
+            : Strings.format("Strike markers {} / {}   ·   Completed actions {}", root.flat-cues, root.depth-cues, root.completed-actions);
+    }
+    start-button := Button {
+        x: 20px; y: 336px; width: 88px; height: 39px; text <- root.started ? "Reset" : "Start";
+        clicked => { root.start(); }
+    }
+    movement-button := Button {
+        x: 119px; y: 336px; width: 103px; height: 39px; enabled <- root.started;
+        text <- root.moving ? "Stop moving" : "Move"; clicked => { root.toggle-movement(); }
+    }
+    strike-button := Button {
+        x: 233px; y: 336px; width: 87px; height: 39px; enabled <- root.started;
+        text: "Strike"; clicked => { root.strike(); }
+    }
+    hit-button := Button {
+        x: 331px; y: 336px; width: 88px; height: 39px; enabled <- root.started;
+        text: "Hit"; clicked => { root.hit(); }
+    }
+    clock-button := Button {
+        x: 430px; y: 336px; width: 132px; height: 39px;
+        text <- root.automatic ? "Clock: Live" : "Clock: Manual"; clicked => { root.automatic = !root.automatic; }
+    }
+    step-button := Button {
+        x: 573px; y: 336px; width: 127px; height: 39px; enabled <- root.started && !root.automatic;
+        text: "Step 0.25 s"; clicked => { root.advance(0.25); }
+    }
+}

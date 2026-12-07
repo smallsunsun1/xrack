@@ -1,0 +1,240 @@
+import { BehaviorNode, BehaviorNodeKind, GameBehaviorTree } from "../../crates/xrack/ui/behavior_tree.xr";
+import { TileNavigationAgent2D, TileRouteState2D } from "../../crates/xrack/ui/game2d.xr";
+import { NavigationAgent3D, NavigationLink3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+
+struct SentryMarker { position: point3d, scale: vector3d, color: color }
+
+export component SentryRelay inherits Window {
+    title: "XRack · Sentry Relay";
+    width: 740px; height: 428px; background: #111c29;
+
+    in-out property <bool> automatic: false;
+    out property <bool> active: false;
+    out property <bool> signal-visible: false;
+    out property <bool> alert: false;
+    out property <int> signal-cell: 14;
+    out property <int> last-seen: -1;
+    out property <string> action <- brain.decision.action;
+    out property <int> destination: -1;
+    out property <int> flat-anchor <- flat.anchor;
+    out property <int> depth-anchor <- depth.anchor;
+    out property <int> switches: 0;
+
+    private property <int> patrol-goal: 4;
+    private property <[int]> tiles: [0,0,0,0,0, 0,0,1,0,0, 0,0,0,0,0];
+    private property <[NavigationPoint3D]> points;
+    private property <[NavigationLink3D]> links;
+    private property <[SentryMarker]> board-markers;
+    private property <[SentryMarker]> route-markers;
+    private property <int> shown-anchor: -1;
+    private property <int> shown-destination: -1;
+    private property <point2d> signal-point <- flat.cell-center(root.signal-cell);
+    private property <color> guard-color <- root.action == "retreat" ? #ef957d
+        : root.action == "pursue" ? #f4c67f : root.action == "investigate" ? #beaddf : #77d5be;
+
+    brain := GameBehaviorTree {
+        nodes: [
+            BehaviorNode { id: "root", depth: 0, kind: BehaviorNodeKind::Selector },
+            BehaviorNode { id: "danger", depth: 1, kind: BehaviorNodeKind::Sequence },
+            BehaviorNode { id: "unsafe", depth: 2, kind: BehaviorNodeKind::Inverter },
+            BehaviorNode { id: "safe", depth: 3, kind: BehaviorNodeKind::Condition("safe") },
+            BehaviorNode { id: "retreat", depth: 2, kind: BehaviorNodeKind::Action("retreat") },
+            BehaviorNode { id: "detect", depth: 1, kind: BehaviorNodeKind::Sequence },
+            BehaviorNode { id: "visible", depth: 2, kind: BehaviorNodeKind::Condition("visible") },
+            BehaviorNode { id: "pursue", depth: 2, kind: BehaviorNodeKind::Action("pursue") },
+            BehaviorNode { id: "search", depth: 1, kind: BehaviorNodeKind::Sequence },
+            BehaviorNode { id: "remembered", depth: 2, kind: BehaviorNodeKind::Condition("remembered") },
+            BehaviorNode { id: "investigate", depth: 2, kind: BehaviorNodeKind::Action("investigate") },
+            BehaviorNode { id: "patrol", depth: 1, kind: BehaviorNodeKind::Action("patrol") },
+        ];
+        condition(key) => {
+            key == "safe" ? !root.alert : key == "visible" ? root.signal-visible
+                : key == "remembered" && root.last-seen >= 0
+        }
+        decision-changed(previous, next) => { root.switches += 1; }
+    }
+
+    depth := NavigationAgent3D {
+        points <- root.points;
+        links <- root.links;
+        speed: 2;
+    }
+
+    pure function world(cell: int, height: float) -> point3d {
+        Point3D.new(cell % 5 - 2, height, cell / 5 - 1)
+    }
+
+    callback connect(first: int, second: int) => {
+        if Model.at(root.tiles, second, 1) == 0 {
+            Model.append(root.links, NavigationLink3D {
+                from-node: first, to-node: second, enabled: true, two-way: true, penalty: 0,
+            });
+        }
+    }
+
+    callback start() => {
+        root.points = [];
+        root.links = [];
+        root.board-markers = [];
+        root.shown-anchor = -1;
+        root.shown-destination = -1;
+        for tile[cell] in root.tiles {
+            Model.append(root.points, NavigationPoint3D { position: root.world(cell, 0.32) });
+            Model.append(root.board-markers, SentryMarker {
+                position: root.world(cell, 0.01),
+                scale: tile != 0 ? Vector3D.new(0.89, 0.85, 0.89) : Vector3D.new(0.94, 0.08, 0.94),
+                color: tile != 0 ? #657281 : cell == 0 ? #468774 : #547b94,
+            });
+            if tile == 0 {
+                if cell % 5 < 4 { root.connect(cell, cell + 1); }
+                root.connect(cell, cell + 5);
+            }
+        }
+        root.alert = false;
+        root.signal-visible = false;
+        root.signal-cell = 14;
+        root.last-seen = -1;
+        root.patrol-goal = 4;
+        root.active = brain.configure() && flat.place(0) && depth.place(0);
+        root.advance(0);
+        root.switches = 0;
+    }
+
+    callback update-route-markers() => {
+        if depth.anchor != root.shown-anchor || depth.destination != root.shown-destination {
+            root.shown-anchor = depth.anchor;
+            root.shown-destination = depth.destination;
+            root.route-markers = [];
+            for node[index] in depth.route {
+                if index > 0 {
+                    Model.append(root.route-markers, SentryMarker {
+                        position: root.world(node, 0.11), scale: Vector3D.new(0.15, 0.11, 0.15), color: #a3e2eb,
+                    });
+                }
+            }
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if root.active {
+            if root.signal-visible { root.last-seen = root.signal-cell; }
+            let next = brain.evaluate();
+            root.destination = next.action == "retreat" ? 0 : next.action == "pursue" ? root.signal-cell
+                : next.action == "investigate" ? root.last-seen : root.patrol-goal;
+            flat.destination = root.destination;
+            depth.destination = root.destination;
+            flat.step(seconds);
+            depth.step(seconds);
+            root.update-route-markers();
+            if flat.state == TileRouteState2D::Arrived && depth.arrived {
+                if next.action == "investigate" { root.last-seen = -1; }
+                if next.action == "patrol" { root.patrol-goal = root.patrol-goal == 4 ? 0 : 4; }
+            }
+        }
+    }
+
+    callback toggle-signal() => { root.signal-visible = !root.signal-visible; root.advance(0); }
+    callback move-signal() => { root.signal-cell = root.signal-cell == 14 ? 10 : 14; root.advance(0); }
+    callback toggle-alert() => { root.alert = !root.alert; root.advance(0); }
+
+    clock := GameClock {
+        running <- root.active && root.automatic;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text {
+        x: 20px; y: 12px; width: 436px; height: 36px;
+        text: "Sentry Relay"; color: #ecf5ff; font-size: 29px;
+    }
+    decision-label := Text {
+        x: 448px; y: 19px; width: 272px; height: 26px;
+        horizontal-alignment: right; color <- root.guard-color;
+        text <- root.action == "" ? "Ready" : Strings.format("{} · Node {}", root.action, root.destination);
+    }
+    Text {
+        x: 20px; y: 55px; width: 700px; height: 25px; font-size: 13px;
+        text: "Reveal the beacon to draw the sentries. An alert sends both back to the west station.";
+        color: #a5bfd7;
+    }
+
+    Rectangle {
+        x: 20px; y: 89px; width: 340px; height: 215px; border-radius: 9px; background: #1a3044;
+        Text { x: 13px; y: 9px; text: "2D TILE ROUTE"; color: #9fc8df; font-size: 13px; }
+        Rectangle {
+            x: 30px; y: 32px; width: 280px; height: 168px;
+            for tile[cell] in root.tiles : Rectangle {
+                x <- (cell % 5) * 56px + 1px; y <- (cell / 5) * 56px + 1px;
+                width: 54px; height: 54px; border-radius: 5px;
+                background <- tile != 0 ? #465466 : cell == 0 ? #2f665e : #253e55;
+            }
+            for cell in flat.route : Rectangle {
+                x <- (cell % 5) * 56px + 25px; y <- (cell / 5) * 56px + 25px;
+                width: 6px; height: 6px; border-radius: 3px; background: #5a9baa;
+            }
+            Rectangle {
+                x <- root.signal-point.x - 10px; y <- root.signal-point.y - 10px;
+                width: 20px; height: 20px; border-radius: 10px; background: #f9bb6e;
+                opacity <- root.signal-visible ? 1 : 0.25;
+            }
+            flat := TileNavigationAgent2D {
+                tiles <- root.tiles; map-columns: 5; tile-width: 56px; tile-height: 56px;
+                body-width: 23px; body-height: 23px; speed: 112px;
+                Rectangle {
+                    width: 23px; height: 23px; border-radius: 7px; background <- root.guard-color;
+                }
+            }
+        }
+    }
+
+    SceneView3D {
+        x: 380px; y: 89px; width: 340px; height: 215px; camera: "eye";
+        scene-background: #1a3044; scene-tone-map: none; ambient-intensity: 0.83;
+        eye := Camera3D {
+            position: Point3D.new(0.5, 7.2, 5.6); look-at-point: Point3D.new(0, 0, 0); orthographic-height: 4.15;
+        }
+        Light3D { kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.34)); }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.14, 0);
+            scale: Vector3D.new(5, 0.25, 3); color: #304d64;
+        }
+        board := Model3D {
+            mesh: "primitive:box"; color: #ffffff; visible <- root.active;
+            instance-table <- Scene3D.instance-table(root.board-markers);
+        }
+        route := Model3D {
+            mesh: "primitive:sphere"; color: #ffffff;
+            visible <- !Model.is-empty(root.route-markers);
+            instance-table <- Scene3D.instance-table(root.route-markers);
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.world(root.signal-cell, 0.24);
+            scale: Vector3D.new(0.32, 0.32, 0.32);
+            color <- root.signal-visible ? #f9bb6e : #685b55;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- depth.position;
+            scale: Vector3D.new(0.41, 0.56, 0.41);
+            color <- root.guard-color; visible <- root.active;
+        }
+    }
+    Text { x: 393px; y: 98px; text: "3D WAYPOINT ROUTE"; color: #9fc8df; font-size: 13px; }
+    memory-label := Text {
+        x: 20px; y: 314px; width: 700px; height: 23px; color: #afcada;
+        text <- Strings.format("2D at {}   ·   3D at {}   ·   Last seen {}   ·   Decisions {}",
+            root.flat-anchor, root.depth-anchor, root.last-seen, root.switches);
+    }
+
+    start-button := Button { x: 20px; y: 351px; width: 87px; height: 39px;
+        text <- root.active ? "Reset" : "Start"; clicked => { root.start(); } }
+    signal-button := Button { x: 117px; y: 351px; width: 120px; height: 39px; enabled <- root.active;
+        text <- root.signal-visible ? "Hide" : "Reveal"; clicked => { root.toggle-signal(); } }
+    move-button := Button { x: 247px; y: 351px; width: 104px; height: 39px; enabled <- root.active;
+        text: "Move"; clicked => { root.move-signal(); } }
+    alert-button := Button { x: 361px; y: 351px; width: 104px; height: 39px; enabled <- root.active;
+        text <- root.alert ? "Clear alert" : "Raise alert"; clicked => { root.toggle-alert(); } }
+    clock-button := Button { x: 475px; y: 351px; width: 129px; height: 39px; enabled <- root.active;
+        text <- root.automatic ? "Clock: Live" : "Clock: Manual"; clicked => { root.automatic = !root.automatic; } }
+    step-button := Button { x: 614px; y: 351px; width: 106px; height: 39px; enabled <- root.active && !root.automatic;
+        text: "Step 0.5 s"; clicked => { root.advance(0.5); } }
+}

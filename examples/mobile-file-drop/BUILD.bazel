@@ -1,0 +1,31 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "file_drop_ui",
+    src = "//bindings/mobile/consumer:file_drop.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.file_drop",
+    display_name = "XRack File Drop",
+    ios_bundle_id = "dev.xrack.file-drop",
+    deps = [":file_drop_ui"],
+)
+
+py_test(
+    name = "android_file_drop_ui_test",
+    size = "medium",
+    srcs = ["android_file_drop_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    main = "android_file_drop_ui_test.py",
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

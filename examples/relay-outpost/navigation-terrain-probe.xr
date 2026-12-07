@@ -1,0 +1,61 @@
+import { NavigationMeshLink3D, NavigationRoute3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationTerrain3D, NavigationTerrainHeight3D } from "../../crates/xrack/ui/navigation_terrain.xr";
+
+export component NavigationTerrainProbe inherits Window {
+    in-out property <int> columns: 2;
+    in-out property <float> size: 2;
+    in-out property <float> slope: 45;
+    in-out property <bool> bridge: false;
+    out property <int> cells <- Model.count(ground.cells);
+    out property <int> vertices <- Model.count(ground.geometry.vertices);
+    out property <int> indices <- Model.count(ground.geometry.indices);
+    out property <int> walkable <- ground.walkable-count;
+    out property <int> portals <- ground.portal-count;
+    out property <int> transfers <- Model.count(root.route.transfers);
+    out property <point3d> center;
+    out property <bool> hole: false;
+    out property <bool> found <- root.route.found;
+    out property <int> points <- Model.count(root.route.points);
+    out property <string> issue <- match ground.issue {
+        Valid => "valid", InvalidGrid => "grid", TooLarge => "limit",
+        InvalidHeights => "heights", InvalidCoordinates => "coordinates", InvalidNavigation => "navigation",
+    };
+
+    private property <[int]> tiles: [0, 0];
+    private property <[NavigationTerrainHeight3D]> heights: [
+        NavigationTerrainHeight3D { offset: 0 },
+        NavigationTerrainHeight3D { offset: 0.4 },
+        NavigationTerrainHeight3D { offset: 0.8 },
+        NavigationTerrainHeight3D { offset: 0.2 },
+        NavigationTerrainHeight3D { offset: 0.6 },
+        NavigationTerrainHeight3D { offset: 1 },
+    ];
+    private property <NavigationRoute3D> route;
+
+    ground := NavigationTerrain3D {
+        columns <- root.columns; tiles <- root.tiles; heights <- root.heights;
+        cell-size <- root.size; max-slope <- root.slope;
+        origin: Point3D.new(7, 5, -3); hole-tiles: [1, 9];
+        traversal-links <- [
+            NavigationMeshLink3D { id: "bridge", from: Point3D.new(8, 5, -2), to: Point3D.new(12, 5, -2),
+                enabled: root.bridge, two-way: true, tolerance: 0.1, penalty: 0 },
+        ];
+    }
+
+    callback bake() -> bool => { ground.bake() }
+    callback select(index: int) => {
+        let cell = ground.cell-at(index);
+        root.center = cell.center;
+        root.hole = cell.hole;
+    }
+    callback plan(from: int, to: int) => { root.route = ground.plan-cells(from, to); }
+    callback drop-height() => { Model.remove(root.heights, Model.count(root.heights) - 1); }
+    callback empty-terrain() => { root.heights = []; root.tiles = [1, 9]; }
+    callback split-terrain() => { root.columns = 3; root.heights = []; root.tiles = [0, 1, 0]; }
+    callback flat-grid(columns: int, rows: int) => {
+        root.columns = columns;
+        root.heights = [];
+        root.tiles = [];
+        for _ in columns * rows { Model.append(root.tiles, 0); }
+    }
+}

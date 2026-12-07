@@ -3,6 +3,51 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+_AUDIO_CONSOLE_SOURCES = ["//crates/xrack:ui/audio_mix.xr"]
+_AUDIO_CONSOLE_ASSETS = ["beacon.wav", "click.wav"]
+
+xr_ui_library(
+    name = "audio_console_ui",
+    src = "audio-console.xr",
+    assets = _AUDIO_CONSOLE_ASSETS,
+    sources = _AUDIO_CONSOLE_SOURCES,
+)
+
+rust_binary(
+    name = "play_audio_console",
+    srcs = ["play_audio_console.rs"],
+    data = _AUDIO_CONSOLE_ASSETS,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":audio_console_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "audio_mix_probe_ui",
+    src = "audio-mix-probe.xr",
+    sources = _AUDIO_CONSOLE_SOURCES,
+)
+
+rust_test(
+    name = "audio_console_test",
+    srcs = ["audio_console_test.rs"],
+    compile_data = ["audio-console.xr", "audio-mix-probe.xr"],
+    data = _AUDIO_CONSOLE_ASSETS + _AUDIO_CONSOLE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":audio_console_ui",
+        ":audio_mix_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 _GAME3D_SOURCES = [
     "//crates/xrack:ui/crowd_motion.xr",
     "//crates/xrack:ui/game3d.xr",
@@ -27,18 +72,43 @@ rust_binary(
     ],
 )
 
+_PLANAR_SOURCES = [
+    "//crates/xrack:ui/animation_timeline.xr",
+    "//crates/xrack:ui/crowd_motion.xr",
+    "//crates/xrack:ui/game2d.xr",
+]
+
+xr_ui_library(
+    name = "planar_acoustics_ui",
+    src = "planar-acoustics.xr",
+    assets = ["beacon.wav"],
+    sources = _PLANAR_SOURCES,
+)
+
+rust_binary(
+    name = "play_planar_acoustics",
+    srcs = ["play_planar_acoustics.rs"],
+    data = ["beacon.wav"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":planar_acoustics_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 rust_test(
     name = "sound_occlusion_test",
     srcs = ["sound_occlusion_test.rs"],
-    compile_data = ["sound-occlusion.xr"],
-    data = [
+    compile_data = ["planar-acoustics.xr", "sound-occlusion.xr"],
+    data = _PLANAR_SOURCES + [
         "beacon.wav",
-        "//crates/xrack:ui/crowd_motion.xr",
         "//crates/xrack:ui/game3d.xr",
     ],
     edition = "2024",
     deps = [
         ":acoustic_lab_ui",
+        ":planar_acoustics_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",

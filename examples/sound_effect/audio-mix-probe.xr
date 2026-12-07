@@ -1,0 +1,23 @@
+import { AudioBus, AudioDuck, GameAudioMix } from "../../crates/xrack/ui/audio_mix.xr";
+
+export component AudioMixProbe inherits Window {
+    in-out property <string> send-to: "left";
+    in-out property <bool> present: true;
+
+    out property <float> left <- mix.gain("left");
+    out property <float> right <- mix.gain("right");
+    out property <bool> ducking <- mix.ducking;
+    out property <bool> transitioning <- mix.transitioning;
+
+    private property <[AudioDuck]> empty;
+    mix := GameAudioMix {
+        buses: [
+            AudioBus { id: "left", volume: 1, muted: false },
+            AudioBus { id: "right", volume: 1, muted: false },
+        ];
+        ducks <- root.present ? [
+            AudioDuck { id: "cue", bus: root.send-to, active: true, gain: 0.2, attack: 0.2, release: 0.4 },
+        ] : root.empty;
+    }
+    callback advance(delta: float) => { mix.advance(delta); }
+}

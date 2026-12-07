@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.Choreographer
+import android.view.DragEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -41,6 +42,25 @@ class XRackSurfaceView @JvmOverloads constructor(
     private var handle = 0L
     private var surfaceAttached = false
     private var framePending = false
+    private val droppedFiles = mutableListOf<XRackOpenedDocuments>()
+    private val fileDrop = XRackFileDrop(
+        context,
+        canStart = { nativeHasFileDropTargets(handle) },
+        offer = { sequence, x, y, drop ->
+            nativeOfferFileDrop(handle, sequence, x / density, y / density, drop).also { scheduleFrame() }
+        },
+        leave = { sequence -> nativeLeaveFileDrop(handle, sequence); scheduleFrame() },
+        finish = finish@ { sequence, copies, error ->
+            val token = handle
+            if (token == 0L || !surfaceAttached) return@finish false
+            val paths = copies?.files?.map(File::getAbsolutePath)?.toTypedArray() ?: emptyArray()
+            val delivered = nativeFinishFileDrop(token, sequence, paths, error)
+            if (token != handle) return@finish false
+            if (delivered && copies != null) droppedFiles += copies
+            scheduleFrame()
+            delivered
+        },
+    )
     private val pressedHardwareKeys = mutableMapOf<Long, Boolean>()
     private var deadKey: Pair<Int, Int>? = null
     private var tapStart: PointF? = null
@@ -235,7 +255,12 @@ class XRackSurfaceView @JvmOverloads constructor(
             handle = 0
         }
         callbacks.clear()
+        droppedFiles.forEach(XRackOpenedDocuments::close)
+        droppedFiles.clear()
     }
+
+    override fun onDragEvent(event: DragEvent): Boolean =
+        surfaceAttached && handle != 0L && isShown && fileDrop.onDrag(event)
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
@@ -576,6 +601,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     private fun detachSurface() {
+        fileDrop.detach()
         discardWindowTouches()
         clearHardwareKeys()
         cancelFrame()
@@ -633,6 +659,10 @@ class XRackSurfaceView @JvmOverloads constructor(
                                           increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean)
     private external fun nativeDetach(handle: Long)
     private external fun nativeClose(handle: Long)
+    private external fun nativeHasFileDropTargets(handle: Long): Boolean
+    private external fun nativeOfferFileDrop(handle: Long, sequence: Long, x: Float, y: Float, drop: Boolean): Boolean
+    private external fun nativeLeaveFileDrop(handle: Long, sequence: Long)
+    private external fun nativeFinishFileDrop(handle: Long, sequence: Long, paths: Array<String>, error: String?): Boolean
     private external fun nativePresent(handle: Long): Long
     private external fun nativeContact(handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean)
     private external fun nativeCancelContacts(handle: Long)

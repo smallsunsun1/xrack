@@ -14,10 +14,10 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.LongSparseArray
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import java.util.ArrayDeque
+import java.io.File
 
 open class XRackActivity : NativeActivity(), LifecycleOwner {
     companion object {
@@ -47,6 +48,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private var pending = 0L
     private var pickingDocuments = false
     private var requestingPermission = false
+    private var cancelAuthentication: (() -> Unit)? = null
     private val location = XRackLocation(this)
     private var cameraOutput: Uri? = null
     private var shareCallback: PendingIntent? = null
@@ -62,10 +64,19 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private val pendingApplicationIntents = ArrayDeque<Intent>()
     private var acceptsDocuments = false
     private val webViews = LongSparseArray<XRackWebView>()
+    private var fileDropToken = 0L
+    private var fileDrop: XRackFileDrop? = null
+    private var fileDropView: View? = null
 
     external fun webViewEvent(token: Long, kind: Int, message: String)
     private external fun openUrl(token: Long, url: String): Boolean
     private external fun openDocuments(token: Long, intent: Intent): Boolean
+    private external fun fileDropCanStart(token: Long): Boolean
+    private external fun fileDropOffer(token: Long, sequence: Long, x: Float, y: Float, drop: Boolean): Boolean
+    private external fun fileDropLeave(token: Long, sequence: Long)
+    private external fun fileDropFinish(
+        token: Long, sequence: Long, copies: XRackOpenedDocuments?, paths: Array<String>, error: String?,
+    ): Boolean
     private external fun publishXrackNetwork(token: Long, availability: Int, metered: Int)
     external fun editText(
         token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
@@ -134,6 +145,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        removeFileDrops()
         removeSystemEvents()
         location.cancelAll("The Android activity is closing.")
         while (webViews.size() != 0) {
@@ -372,6 +384,42 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         removeBackCallback = null
     }
 
+    private fun mountFileDrops(token: Long) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || token < fileDropToken) return@runOnUiThread
+            val content = findViewById<ViewGroup>(android.R.id.content) ?: return@runOnUiThread
+            // NativeActivity installs its surface view as the first child. Drag coordinates are view-local.
+            val surface = content.getChildAt(0) ?: content
+            removeFileDrops()
+            fileDropToken = token
+            val listener = XRackFileDrop(
+                this,
+                canStart = { fileDropCanStart(token) },
+                offer = { sequence, x, y, drop -> fileDropOffer(token, sequence, x, y, drop) },
+                leave = { sequence -> fileDropLeave(token, sequence) },
+                finish = { sequence, copies, error ->
+                    val paths = copies?.files?.map(File::getAbsolutePath)?.toTypedArray() ?: emptyArray()
+                    fileDropToken == token && fileDropFinish(token, sequence, copies, paths, error)
+                },
+            )
+            fileDrop = listener
+            fileDropView = surface
+            surface.setOnDragListener { _, event -> listener.onDrag(event) }
+        }
+    }
+
+    private fun unmountFileDrops(token: Long) {
+        runOnUiThread { if (fileDropToken == token) removeFileDrops() }
+    }
+
+    private fun removeFileDrops() {
+        fileDropView?.setOnDragListener(null)
+        fileDropView = null
+        fileDrop?.detach()
+        fileDrop = null
+        fileDropToken = 0L
+    }
+
     private fun publishAppearance() {
         val token = systemToken
         if (token == 0L) return
@@ -430,24 +478,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun showPhotoPicker(token: Long, limit: Int) {
         startDialog(token) {
             pickingDocuments = true
-            val extension = if (Build.VERSION.SDK_INT >= 30) SdkExtensions.getExtensionVersion(30) else 0
-            if (Build.VERSION.SDK_INT >= 33 || extension >= 2) {
-                val picker = Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
-                if (limit > 1) {
-                    picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(limit, MediaStore.getPickImagesMaxLimit()))
-                    if (extension >= 12) picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_IN_ORDER, true)
-                }
-                try {
-                    startActivityForResult(picker, PICK_FILES)
-                    return@startDialog
-                } catch (_: ActivityNotFoundException) {
-                    // Some Android distributions ship without the Photo Picker activity.
-                }
-            }
-            val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
-            startActivityForResult(fallback, PICK_FILES)
+            XRackPhotoPicker.launch(this, PICK_FILES, limit)
         }
     }
 
@@ -493,6 +524,28 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             }
             requestingPermission = true
             requestPermissions(permissions, REQUEST_PERMISSION)
+        }
+    }
+
+    private fun showDeviceAuthentication(token: Long, reason: String) {
+        startDialog(token) {
+            val cancel = XRackDeviceAuthentication.start(this, reason) { result ->
+                result.fold({ outcome ->
+                    val status = when (outcome) {
+                        XRackDeviceAuthentication.Outcome.Authenticated -> 2
+                        XRackDeviceAuthentication.Outcome.Canceled -> 0
+                        XRackDeviceAuthentication.Outcome.Unavailable -> 3
+                    }
+                    complete(token, status, "")
+                }, { error -> complete(token, -1, error.message ?: error.toString()) })
+            }
+            if (pending == token) cancelAuthentication = cancel
+        }
+    }
+
+    private fun cancelDeviceAuthentication(token: Long) {
+        runOnUiThread {
+            if (pending == token) cancelAuthentication?.invoke()
         }
     }
 
@@ -589,6 +642,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         pending = 0
         pickingDocuments = false
         requestingPermission = false
+        val cancelAuthentication = cancelAuthentication
+        this.cancelAuthentication = null
+        cancelAuthentication?.invoke()
         cameraOutput?.let { revokeUriPermission(it, CAMERA_GRANTS) }
         cameraOutput = null
         shareCallback?.cancel()

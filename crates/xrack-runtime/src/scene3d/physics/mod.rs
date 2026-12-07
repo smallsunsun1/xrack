@@ -58,7 +58,7 @@ use contacts::{ContactReports, StepEvents};
 use debug::PhysicsDebugCache;
 pub use debug::{PhysicsDebugLines, PhysicsDebugVertex};
 use dynamics::Load;
-use joints::JointEntry;
+use joints::{BrokenJoint, JointEntry, JointImpulse};
 use kinematic::KinematicMotion;
 pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
@@ -98,6 +98,8 @@ struct Simulation {
     authored_joints_changed: bool,
     joints: BTreeMap<i64, JointEntry>,
     bounded_distance_joints: BTreeMap<i64, ImpulseJointHandle>,
+    breakable_joints: BTreeMap<i64, JointImpulse>,
+    broken_joints: Vec<BrokenJoint>,
     triggers: Triggers,
     contacts: ContactReports,
     contact_events: contact_events::ContactEvents,
@@ -132,8 +134,7 @@ struct Triggers {
 struct TriggerState {
     occupants: BTreeMap<i64, TriggerOccupant>,
     reporting_count: usize,
-    entered: Vec<i64>,
-    exited: Vec<i64>,
+    events: Vec<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +216,8 @@ impl PhysicsWorld3D {
                 authored_joints_changed: false,
                 joints: BTreeMap::new(),
                 bounded_distance_joints: BTreeMap::new(),
+                breakable_joints: BTreeMap::new(),
+                broken_joints: Vec::new(),
                 triggers: Triggers::default(),
                 contacts: ContactReports::default(),
                 contact_events: contact_events::ContactEvents::default(),
@@ -344,12 +347,33 @@ impl PhysicsWorld3D {
 
     /// Return the body handles that entered during the latest completed step or batch.
     pub fn trigger_entered(&self, trigger: i64) -> Vec<i64> {
-        self.read_trigger(trigger, |trigger| trigger.entered.clone())
+        self.read_trigger(trigger, |state| {
+            state
+                .events
+                .iter()
+                .copied()
+                .filter(|&event| event > 0)
+                .collect()
+        })
     }
 
     /// Return the body handles that exited during the latest completed step or batch.
     pub fn trigger_exited(&self, trigger: i64) -> Vec<i64> {
-        self.read_trigger(trigger, |trigger| trigger.exited.clone())
+        self.read_trigger(trigger, |state| {
+            state
+                .events
+                .iter()
+                .copied()
+                .filter(|&event| event < 0)
+                .map(|event| -event)
+                .collect()
+        })
+    }
+
+    /// Return the latest step batch in delivery order, with positive handles for entrances
+    /// and negative handles for exits.
+    pub fn trigger_events(&self, trigger: i64) -> Vec<i64> {
+        self.read_trigger(trigger, |state| state.events.clone())
     }
 
     /// Set the group's index and ignored mask. Queries see the change immediately;
@@ -462,6 +486,8 @@ impl PhysicsWorld3D {
             simulation.authored_joints.clear();
             simulation.joints.clear();
             simulation.bounded_distance_joints.clear();
+            simulation.breakable_joints.clear();
+            simulation.broken_joints.clear();
             simulation.triggers = Triggers {
                 changed: !simulation.triggers.states.is_empty(),
                 ..Triggers::default()
@@ -648,6 +674,8 @@ impl Simulation {
         for joint in joints {
             self.untrack_joint(joint);
         }
+        self.authored_joints
+            .retain(|_, joint| joint.handle.is_some() || !joint.endpoints.contains(&body));
         self.bodies.remove(&body);
         self.settings_changed = true;
         self.pose_history.remove(&body);
@@ -684,8 +712,7 @@ impl Triggers {
         self.changed |= !self.reported.is_empty();
         for trigger in self.reported.drain(..) {
             if let Some(state) = self.states.get_mut(&trigger) {
-                state.entered.clear();
-                state.exited.clear();
+                state.events.clear();
             }
         }
     }
@@ -828,14 +855,10 @@ impl TriggerState {
     }
 
     fn report(&mut self, trigger: i64, body: i64, entered: bool, reported: &mut Vec<i64>) {
-        if self.entered.is_empty() && self.exited.is_empty() {
+        if self.events.is_empty() {
             reported.push(trigger);
         }
-        if entered {
-            self.entered.push(body);
-        } else {
-            self.exited.push(body);
-        }
+        self.events.push(if entered { body } else { -body });
     }
 }
 
@@ -1089,6 +1112,11 @@ mod tests {
         assert!((world.velocity(ball).x - 60.0).abs() < 1e-3);
         assert_eq!(world.trigger_entered(trigger), [ball]);
         assert_eq!(world.trigger_exited(trigger), [ball]);
+        assert_eq!(world.trigger_events(trigger), [ball, -ball]);
+        assert_eq!(world.step_count(), 1);
+        assert_eq!(world.advance(0.0, 10), 0);
+        assert_eq!(world.trigger_events(trigger), [ball, -ball]);
+        assert_eq!(world.step_count(), 1);
         assert_eq!(world.trigger_count(trigger), 0);
     }
 

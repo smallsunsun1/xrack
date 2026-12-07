@@ -72,6 +72,13 @@ public final class ControlsProbe extends Instrumentation {
                     verifyEmbeddedWindows();
                     coverage = "embedded SDK split windows, independent drafts and counts, retired input connection";
                 }
+                case "native-file-drop" -> {
+                    AccessibilityServiceInfo service = automation.getServiceInfo();
+                    service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    automation.setServiceInfo(service);
+                    verifyNativeFileDrop();
+                    coverage = "Android cross-app file drop, target clipping, extension filtering and ordered copies";
+                }
                 case "embedded-restore" -> {
                     verifyEmbeddedRestoration();
                     coverage = "embedded SDK Bundle recreation, Unicode draft, record list and navigation";
@@ -294,6 +301,45 @@ public final class ControlsProbe extends Instrumentation {
     private boolean hasInputMethodWindow() {
         return automation.getWindows().stream().anyMatch(
                 window -> window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD);
+    }
+
+    private void verifyNativeFileDrop() {
+        String target = "dev.xrack.file_drop";
+        String source = "dev.xrack.sdk.consumer";
+        String[] starts = {"Drag two documents", "Drag mixed batch", "Drag two documents"};
+        String[] ends = {"Batches: 0", "Drop text files", "Drop text files"};
+        for (int trial = 0; trial < starts.length; trial++) {
+            Rect origin = bounds(waitForWindowNode(source, starts[trial]));
+            Rect destination = bounds(waitForWindowNode(target, ends[trial]));
+            require(!Rect.intersects(origin, destination), "source and receiver overlap");
+            PointF from = pointIn(origin, 0.5f, 0.5f);
+            PointF to = pointIn(destination, 0.5f, 0.5f);
+            long down = SystemClock.uptimeMillis();
+            touch(down, MotionEvent.ACTION_DOWN, 0, from);
+            SystemClock.sleep(120);
+            for (int step = 1; step <= 32; step++) {
+                float progress = step / 32f;
+                touch(down, MotionEvent.ACTION_MOVE, 0, new PointF(
+                        from.x + (to.x - from.x) * progress,
+                        from.y + (to.y - from.y) * progress));
+            }
+            touch(down, MotionEvent.ACTION_UP, 0, to);
+            if (trial < 2) SystemClock.sleep(300);
+            waitForWindowNode(target, trial == 2 ? "Batches: 1" : "Batches: 0");
+        }
+        waitForWindowNode(target, "巡检.TXT: first | next.md: second");
+    }
+
+    private AccessibilityNodeInfo waitForWindowNode(String owner, String label) {
+        long deadline = SystemClock.uptimeMillis() + 15_000;
+        do {
+            for (AccessibilityWindowInfo window : automation.getWindows()) {
+                AccessibilityNodeInfo node = findInWindow(window.getRoot(), owner, label, candidate -> true);
+                if (node != null && !screenBounds(node).isEmpty()) return node;
+            }
+            SystemClock.sleep(120);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Could not locate " + owner + " view with label " + label);
     }
 
     private void hideWorkspaceKeyboard() {
@@ -886,7 +932,12 @@ public final class ControlsProbe extends Instrumentation {
 
     private AccessibilityNodeInfo findInWindow(AccessibilityNodeInfo root, String label,
                                                Predicate<AccessibilityNodeInfo> state) {
-        if (root == null || !packageName.equals(String.valueOf(root.getPackageName()))) { return null; }
+        return findInWindow(root, packageName, label, state);
+    }
+
+    private AccessibilityNodeInfo findInWindow(AccessibilityNodeInfo root, String owner, String label,
+                                               Predicate<AccessibilityNodeInfo> state) {
+        if (root == null || !owner.equals(String.valueOf(root.getPackageName()))) { return null; }
         ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
         pending.add(root);
         while (!pending.isEmpty()) {

@@ -1,3 +1,5 @@
+mod file_drop;
+
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
     objects::{JByteArray, JObject, JObjectArray, JString, JValue},
@@ -83,14 +85,22 @@ fn extent(width: i32, height: i32) -> Result<[u32; 2]> {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'local>(
     mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
+    view: JObject<'local>,
     path: JString<'local>,
     component: JString<'local>,
     saved: JByteArray<'local>,
     preferred_locales: JString<'local>,
 ) -> i64 {
     env.with_env(|env| {
-        xrack_platform_winit::register_android_media_tls(env.get_java_vm()?);
+        let context = env
+            .call_method(
+                &view,
+                jni_str!("getContext"),
+                jni_sig!("()Landroid/content/Context;"),
+                &[],
+            )?
+            .l()?;
+        xrack_platform_winit::register_android_media_host(env, &context)?;
         let path = path.try_to_string(env)?;
         let component = component.try_to_string(env)?;
         let saved = (!saved.is_null())

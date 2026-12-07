@@ -1,0 +1,255 @@
+import { PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameInteraction, InteractionAim, InteractionLocation, InteractionTarget } from "../../crates/xrack/ui/interaction.xr";
+import { GameInventory, InventoryItem, InventoryResult } from "../../crates/xrack/ui/inventory.xr";
+
+export component AirlockRelay inherits Window {
+    title: "XRack · Airlock Relay";
+    width: 760px; height: 444px; background: #101a26;
+
+    out property <bool> spatial: false;
+    out property <int> station: 0;
+    out property <bool> facing-right: true;
+    out property <bool> shutters-closed: false;
+    out property <bool> cell-recovered: false;
+    out property <int> cells <- pack.quantity("cell");
+    out property <bool> door-open: false;
+    out property <string> selected <- action.target.id;
+    out property <bool> holding <- action.holding;
+    out property <float> progress <- action.progress;
+
+    private property <int> flat-near: 0;
+    private property <int> flat-far: 0;
+    private property <int> world-near: 0;
+    private property <int> world-far: 0;
+    private property <length> player-x <- root.station * 45px;
+    private property <float> hall-x <- root.player-x / 100px;
+    private property <float> horizontal <- root.facing-right ? 1 : -1;
+    private property <point2d> flat-eye <- Point2D.new(root.player-x, 0px);
+    private property <point3d> world-eye <- Point3D.new(root.hall-x, 0.45, 0);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <bool> initialize: true;
+
+    flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    pack := GameInventory {
+        capacity: 1;
+        catalog: [InventoryItem { id: "cell", stack-limit: 1 }];
+    }
+
+    action := GameInteraction {
+        aim <- root.spatial ? InteractionAim::In3D(root.world-eye, Vector3D.new(root.horizontal, 0, 0))
+            : InteractionAim::In2D(root.flat-eye, Vector2D.new(root.horizontal * 1px, 0px));
+        field-of-view: 100;
+        targets <- [
+            InteractionTarget {
+                id: "cell", prompt: "Take power cell", enabled: !root.cell-recovered, priority: 0, hold-time: 0,
+                location: root.spatial ? InteractionLocation::In3D(Point3D.new(0.7, 0.45, 0), 1)
+                    : InteractionLocation::In2D(Point2D.new(70px, 0px), 100px),
+            },
+            InteractionTarget {
+                id: "airlock", prompt: "Hold to open airlock", enabled: root.cells > 0 && !root.door-open,
+                priority: 1, hold-time: 0.6,
+                location: root.spatial ? InteractionLocation::In3D(Point3D.new(2.3, 0.45, 0), 1.05)
+                    : InteractionLocation::In2D(Point2D.new(230px, 0px), 105px),
+            },
+        ];
+        can-see(target) => {
+            match target.location {
+                In2D(position, _) => root.flat-visible(position),
+                In3D(position, _) => root.spatial-visible(position),
+            }
+        }
+        activated(target) => {
+            if target.id == "cell" && pack.add("cell", 1) == InventoryResult::Applied {
+                root.cell-recovered = true;
+            } else if target.id == "airlock" && pack.take("cell", 1) == InventoryResult::Applied {
+                root.door-open = true;
+            }
+        }
+    }
+
+    bootstrap := Timer {
+        interval: 1; running <-> root.initialize;
+        triggered => { action.refresh(); }
+    }
+    hold-clock := GameClock {
+        running <- root.holding;
+        step(delta, elapsed, tick) => { action.advance(delta); }
+    }
+
+    pure function flat-visible(position: point2d) -> bool {
+        let dx = position.x - root.player-x;
+        let direction = Vector2D.new(dx, 0px);
+        let hit = flat.ray-cast(root.flat-eye, direction, Math.abs(dx), 4294967295, 0, false);
+        hit.body == 0
+    }
+
+    pure function spatial-visible(position: point3d) -> bool {
+        let dx = position.x - root.hall-x;
+        let direction = Vector3D.new(dx, 0, 0);
+        let hit = Physics3D.ray-cast(root.world, root.world-eye, direction, Math.abs(dx), 4294967295, 0, false);
+        hit.body == 0
+    }
+
+    callback move-station(offset: int) => {
+        let station = Math.clamp(root.station + Math.clamp(offset, -5, 5), 0, 5);
+        let travel = (station - root.station) * 45px;
+        if root.flat-visible(Point2D.new(root.player-x + travel, 0px)) {
+            root.station = station;
+        }
+        action.refresh();
+    }
+
+    callback turn() => {
+        root.facing-right = !root.facing-right;
+        action.refresh();
+    }
+
+    callback switch-view() => {
+        action.release();
+        root.spatial = !root.spatial;
+        action.refresh();
+    }
+
+    callback toggle-shutters() => {
+        if root.shutters-closed {
+            flat.remove(root.flat-near);
+            flat.remove(root.flat-far);
+            Physics3D.remove(root.world, root.world-near);
+            Physics3D.remove(root.world, root.world-far);
+            root.shutters-closed = false;
+        } else {
+            root.flat-near = flat.add-box(Point2D.new(35px, 0px), Vector2D.new(10px, 70px), 0, 0, 0);
+            root.flat-far = flat.add-box(Point2D.new(175px, 0px), Vector2D.new(10px, 70px), 0, 0, 0);
+            root.world-near = Physics3D.add-box(root.world, Point3D.new(0.35, 0.45, 0),
+                Vector3D.new(0.10, 0.90, 0.7), 0, 0, 0);
+            root.world-far = Physics3D.add-box(root.world, Point3D.new(1.75, 0.45, 0),
+                Vector3D.new(0.10, 0.90, 0.7), 0, 0, 0);
+            root.shutters-closed = true;
+        }
+        action.refresh();
+    }
+
+    callback press-use() -> bool => { action.press() }
+    callback release-use() => { action.release(); }
+    callback advance-use(seconds: float) -> bool => { action.advance(seconds) }
+
+    Text {
+        x: 20px; y: 13px; width: 430px; height: 33px;
+        text: "Airlock Relay"; font-size: 28px; color: #ecf4ff;
+    }
+    door-status := Text {
+        x: 501px; y: 17px; width: 239px; height: 25px; horizontal-alignment: right;
+        text <- root.door-open ? "AIRLOCK OPEN" : "AIRLOCK SECURED";
+        color <- root.door-open ? #92e4c0 : #dec58a;
+    }
+    Text {
+        x: 20px; y: 52px; width: 720px; height: 22px;
+        text: "Recover the cell, then hold Use at the airlock. Shutters block line of sight."; color: #abc0d5;
+    }
+
+    Rectangle {
+        x: 20px; y: 84px; width: 350px; height: 193px; background: #182b3c; border-radius: 9px;
+        Text {
+            x: 12px; y: 9px; text <- root.spatial ? "2D VIEW" : "2D VIEW · ACTIVE AIM"; color: #a5cbd6; font-size: 13px;
+        }
+        Rectangle {
+            x: 12px; y: 55px; width: 324px; height: 100px; background: #20394b; border-radius: 8px;
+        }
+        Rectangle { x: 20px; y: 103px; width: 295px; height: 2px; background: #406175; }
+        Rectangle {
+            x: 91px; y: 94px; width: 18px; height: 18px; border-radius: 4px;
+            border-width: 2px; border-color <- root.selected == "cell" ? #ffffd6 : #e1a66c;
+            background: #dda35d; visible <- !root.cell-recovered;
+        }
+        Rectangle {
+            x: 250px; y: 62px; width: 21px; height: 84px; border-radius: 5px;
+            background <- root.door-open ? #4dab8e : #537e95;
+            border-width: 2px; border-color <- root.selected == "airlock" ? #baf4d7 : #79a7bd;
+        }
+        Rectangle { x: 61px; y: 69px; width: 8px; height: 70px; background: #cb8080; visible <- root.shutters-closed; }
+        Rectangle { x: 201px; y: 69px; width: 8px; height: 70px; background: #cb8080; visible <- root.shutters-closed; }
+        Rectangle {
+            x <- root.player-x + 21px; y: 94px; width: 18px; height: 18px;
+            border-radius: 9px; background: #a9e9db;
+        }
+        Rectangle {
+            x <- root.player-x + (root.facing-right ? 38px : 16px); y: 102px;
+            width: 5px; height: 2px; background: #e4fff6;
+        }
+    }
+
+    view := SceneView3D {
+        x: 390px; y: 84px; width: 350px; height: 193px;
+        camera: "eye"; scene-background: #182b3c; ambient-intensity: 0.78; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(1.45, 4.4, 4.3); look-at-point: Point3D.new(1.45, 0.32, 0);
+            orthographic-height: 2.36;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.25;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.85, -0.4));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.45, -0.12, 0);
+            scale: Vector3D.new(3.45, 0.20, 1.42); color: #345168;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2.3, 0.55, 0);
+            scale: Vector3D.new(0.18, 1.15, 1.05);
+            color <- root.door-open ? #61cd9c : root.selected == "airlock" ? #93d9cb : #54809a;
+            visible <- !root.door-open;
+        }
+        Model3D {
+            mesh: "primitive:cylinder"; position: Point3D.new(0.7, 0.2, 0);
+            scale: Vector3D.new(0.22, 0.35, 0.22);
+            color <- root.selected == "cell" ? #ffe28f : #dfa66b;
+            visible <- !root.cell-recovered;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0.35, 0.45, 0);
+            scale: Vector3D.new(0.1, 0.9, 0.7); color: #cb8080; visible <- root.shutters-closed;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.75, 0.45, 0);
+            scale: Vector3D.new(0.1, 0.9, 0.7); color: #cb8080; visible <- root.shutters-closed;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.hall-x, 0.26, 0);
+            scale: Vector3D.new(0.28, 0.49, 0.30); color: #a9e9db;
+        }
+    }
+    Text {
+        x: 402px; y: 93px; text <- root.spatial ? "3D VIEW · ACTIVE AIM" : "3D VIEW"; color: #a5cbd6; font-size: 13px;
+    }
+
+    back-button := Button { x: 20px; y: 291px; width: 130px; height: 36px;
+        text: "Move left"; enabled <- root.station > 0; clicked => { root.move-station(-1); } }
+    forward-button := Button { x: 161px; y: 291px; width: 130px; height: 36px;
+        text: "Move right"; enabled <- root.station < 5; clicked => { root.move-station(1); } }
+    turn-button := Button { x: 302px; y: 291px; width: 96px; height: 36px; text: "Turn"; clicked => { root.turn(); } }
+    shutter-button := Button { x: 409px; y: 291px; width: 158px; height: 36px;
+        text <- root.shutters-closed ? "Open shutters" : "Close shutters"; clicked => { root.toggle-shutters(); } }
+    switch-button := Button { x: 578px; y: 291px; width: 162px; height: 36px;
+        text <- root.spatial ? "Aim in 2D" : "Aim in 3D"; clicked => { root.switch-view(); } }
+
+    target-label := Text {
+        x: 20px; y: 340px; width: 459px; height: 22px;
+        text <- action.available ? action.target.prompt : "No target in reach and sight"; color: #d6e8f7;
+    }
+    cells-label := Text {
+        x: 500px; y: 340px; width: 240px; height: 23px; horizontal-alignment: right;
+        text <- Strings.format("Power cells: {} / 1", root.cells); color: #a7c5d6;
+    }
+    use-button := Button {
+        x: 20px; y: 376px; width: 214px; height: 43px;
+        text <- action.available ? action.target.prompt : "Use";
+        enabled <- action.available;
+        pressed => { root.press-use(); }
+        released => { root.release-use(); }
+        canceled => { root.release-use(); }
+    }
+    Rectangle {
+        x: 254px; y: 394px; width: 486px; height: 7px; border-radius: 3px; background: #2c4658;
+        Rectangle { width <- root.progress * 486px; height: 7px; border-radius: 3px; background: #81dbbb; }
+    }
+}

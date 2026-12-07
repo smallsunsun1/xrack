@@ -9,6 +9,8 @@ typedef struct XrackAudioDevice XrackAudioDevice;
 XrackAudioDevice *xr_audio_open(xr_audio_render render, void *user);
 XrackAudioDevice *xr_sound_audio_open(xr_audio_render render, void *user);
 void xr_audio_close(XrackAudioDevice *audio);
+uint32_t xr_audio_interruption_generation(void);
+int xr_audio_resume(XrackAudioDevice *audio);
 
 // Decode to interleaved stereo f32 at 48 kHz. The caller supplies space for max_frames.
 int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,

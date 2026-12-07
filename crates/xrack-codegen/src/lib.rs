@@ -13494,10 +13494,14 @@ impl<'a> Generator<'a> {
                         {
                             let field = ident(name);
                             let value = self.visual_value(binding, &self.visuals)?;
-                            let value = if *name == "distance-model" {
-                                quote!(::xrack_runtime::SoundDistanceModel::named(&(#value)))
-                            } else {
-                                value
+                            let value = match *name {
+                                "distance-model" => {
+                                    quote!(::xrack_runtime::SoundDistanceModel::named(&(#value)))
+                                }
+                                "spatial-mode" => {
+                                    quote!(::xrack_runtime::SoundSpatialMode::named(&(#value)))
+                                }
+                                _ => value,
                             };
                             fields.push(quote!(#field: #value,));
                         }

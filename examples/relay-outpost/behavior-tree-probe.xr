@@ -1,0 +1,44 @@
+import { BehaviorIssue, BehaviorNode, BehaviorNodeKind, BehaviorStatus, GameBehaviorTree } from "../../crates/xrack/ui/behavior_tree.xr";
+
+export component BehaviorTreeProbe inherits Window {
+    in-out property <bool> guard: false;
+    in-out property <int> outcome: 1;
+    in-out property <int> shape: 0;
+    out property <string> action <- brain.decision.action;
+    out property <string> node <- brain.decision.node;
+    out property <string> status <- match brain.decision.status {
+        Failure => "failure", Running => "running", Success => "success",
+    };
+    out property <string> issue <- match brain.issue {
+        Valid => "valid", Empty => "empty", InvalidRoot => "root", DuplicateId => "id",
+        InvalidDepth => "depth", InvalidChildren => "children", MissingArgument => "argument",
+    };
+    out property <bool> ready <- brain.ready;
+    out property <int> changes: 0;
+
+    brain := GameBehaviorTree {
+        nodes <- [
+            BehaviorNode { id: "root", depth: 0, kind: BehaviorNodeKind::Selector },
+            BehaviorNode { id: "preferred", depth: 1, kind: root.shape == 3
+                ? BehaviorNodeKind::Inverter : BehaviorNodeKind::Sequence },
+            BehaviorNode { id: "guard", depth: root.shape == 1 ? 3 : 2, kind: BehaviorNodeKind::Condition("guard") },
+            BehaviorNode { id: root.shape == 2 ? "guard" : "primary", depth: 2, kind: BehaviorNodeKind::Action("primary") },
+            BehaviorNode { id: "followup", depth: 2, kind: BehaviorNodeKind::Action("followup") },
+            BehaviorNode { id: "fallback", depth: 1, kind: root.shape == 4
+                ? BehaviorNodeKind::Action("") : BehaviorNodeKind::Action("fallback") },
+        ];
+        condition(key) => { key == "guard" && root.guard }
+        action-status(node, action) => {
+            if action == "primary" {
+                root.outcome == 0 ? BehaviorStatus::Failure
+                    : root.outcome == 1 ? BehaviorStatus::Running : BehaviorStatus::Success
+            } else if action == "fallback" && root.outcome == 3 { BehaviorStatus::Failure }
+            else if action == "followup" && root.outcome == 3 { BehaviorStatus::Success }
+            else { BehaviorStatus::Running }
+        }
+        decision-changed(previous, next) => { root.changes += 1; }
+    }
+
+    callback configure() -> bool => { brain.configure() }
+    callback tick() => { brain.evaluate(); }
+}

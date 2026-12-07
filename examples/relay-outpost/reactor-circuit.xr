@@ -1,0 +1,176 @@
+import { ActiveGameEffect, EffectEventKind, EffectModifier, EffectSpec, EffectStacking, GameEffects } from "../../crates/xrack/ui/status_effects.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+
+export component ReactorCircuit inherits Window {
+    title: "XRack · Reactor Circuit"; width: 756px; height: 450px; background: #111b28;
+
+    in-out property <bool> automatic: false;
+    out property <int> integrity <- vitality.state.health;
+    out property <float> speed <- effects.stat("travel", 1);
+    out property <float> progress: 0;
+    out property <bool> evacuated <- root.progress >= 100;
+    out property <int> corrosion-stacks <- root.corrosion.stacks;
+    out property <int> boost-time <- root.boost.remaining;
+    out property <int> repair-time <- root.repair.remaining;
+    out property <int> pulses: 0;
+
+    private property <color> signal <- !vitality.alive ? #ef8d7a : root.corrosion-stacks > 0 ? #f2b375 : #72d8c6;
+    private property <float> shuttle-x <- root.progress / 100 * 4.3 - 2.15;
+    private property <ActiveGameEffect> corrosion <- effects.current("corrosion");
+    private property <ActiveGameEffect> boost <- effects.current("boost");
+    private property <ActiveGameEffect> repair <- effects.current("repair");
+
+    vitality := GameHealth { spawn-health: 96; hit-protection: 0; }
+
+    effects := GameEffects {
+        definitions: [
+            EffectSpec {
+                id: "corrosion", duration: 8, interval: 2, pulse: -6,
+                stacking: EffectStacking::StackAndRefresh, max-stacks: 3,
+                modifiers: [EffectModifier { stat: "travel", add: -0.25, multiplier: 1 }],
+            },
+            EffectSpec {
+                id: "boost", duration: 6, interval: 0, pulse: 0,
+                stacking: EffectStacking::Refresh, max-stacks: 1,
+                modifiers: [EffectModifier { stat: "travel", add: 0, multiplier: 1.5 }],
+            },
+            EffectSpec {
+                id: "repair", duration: 4, interval: 2, pulse: 8,
+                stacking: EffectStacking::Ignore, max-stacks: 1, modifiers: [],
+            },
+        ];
+        event(info) => {
+            if info.kind == EffectEventKind::Pulse {
+                root.pulses += 1;
+                if info.amount < 0 {
+                    vitality.apply-damage(-info.amount * info.stacks, DamageMode::BypassShield, info.id);
+                } else {
+                    vitality.restore(info.amount * info.stacks, 0);
+                }
+            }
+        }
+    }
+
+    callback apply-effect(id: string) => {
+        if vitality.alive && !root.evacuated { effects.apply(id); }
+    }
+
+    callback cleanse() => { effects.remove("corrosion"); }
+
+    callback advance() => {
+        if vitality.alive && !root.evacuated {
+            let speed = root.speed;
+            effects.tick();
+            if vitality.alive { root.progress = Math.min(100, root.progress + speed * 4); }
+        }
+    }
+
+    callback reset() => {
+        root.automatic = false;
+        effects.clear();
+        vitality.respawn();
+        root.progress = 0;
+        root.pulses = 0;
+    }
+
+    clock := GameClock {
+        steps-per-second: 4;
+        running <- root.automatic && vitality.alive && !root.evacuated;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    Text { x: 20px; y: 11px; width: 525px; height: 40px; text: "Reactor Circuit"; font-size: 29px; color: #eaf6ff; }
+    Text {
+        x: 20px; y: 55px; width: 710px; height: 24px; font-size: 13px; color: #a9c3d6;
+        text: "Reach extraction. Corrosion slows the shuttle and drains integrity every two steps.";
+    }
+    Text {
+        x: 541px; y: 16px; width: 195px; height: 30px; font-size: 15px;
+        horizontal-alignment: right; color <- root.signal;
+        text <- root.evacuated ? "EXTRACTED" : vitality.alive ? "REACTOR ONLINE" : "SHUTTLE LOST";
+    }
+
+    Rectangle {
+        x: 20px; y: 94px; width: 348px; height: 189px; border-radius: 9px; background: #1a3044;
+        Text { x: 13px; y: 9px; text: "2D / TRACK MAP"; color: #a9c8de; font-size: 13px; }
+        Rectangle {
+            x: 24px; y: 58px; width: 300px; height: 83px; border-radius: 8px; background: #243f53;
+            border-width: 1px; border-color: #36586d;
+            Rectangle { x: 262px; y: 6px; width: 31px; height: 71px; background: #346e69; border-radius: 5px; }
+            for mark in 7 : Rectangle {
+                x <- 24px + mark * 41px; y: 9px; width: 1px; height: 65px; background: #3a5770;
+            }
+            Rectangle {
+                x <- 10px + root.progress / 100 * 245px; y: 29px;
+                width: 36px; height: 25px; border-radius: 5px; background <- root.signal;
+                Rectangle { x: 11px; y: 6px; width: 15px; height: 12px; border-radius: 2px; background: #21384b; }
+            }
+        }
+        Rectangle {
+            x: 24px; y: 157px; width: 300px; height: 6px; border-radius: 3px; background: #2a485d;
+            Rectangle { width <- root.progress * 3px; height: 6px; border-radius: 3px; background <- root.signal; }
+        }
+    }
+
+    SceneView3D {
+        x: 388px; y: 94px; width: 348px; height: 189px; scene-background: #1a3044; camera: "eye";
+        scene-tone-map: none; ambient-intensity: 0.8;
+        eye := Camera3D {
+            position: Point3D.new(1.5, 4.8, 5.8); look-at-point: Point3D.new(0, 0, 0); orthographic-height: 3.65;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.8;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.14, 0);
+            scale: Vector3D.new(5.35, 0.28, 1.7); color: #3a637b;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.035, -0.74);
+            scale: Vector3D.new(5.25, 0.07, 0.05); color: #7194a5;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.035, 0.74);
+            scale: Vector3D.new(5.25, 0.07, 0.05); color: #7194a5;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2.15, 0.02, 0);
+            scale: Vector3D.new(0.64, 0.05, 1.36); color: #4f9e8e;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.shuttle-x, 0.21, 0);
+            scale: Vector3D.new(0.62, 0.33, 0.58); color <- root.signal;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.shuttle-x, 0.42, 0);
+            scale: Vector3D.new(0.36, 0.15, 0.45); color: #243d55;
+        }
+    }
+    Text { x: 401px; y: 103px; text: "3D / SERVICE DECK"; color: #a9c8de; font-size: 13px; }
+
+    integrity-label := Text {
+        x: 20px; y: 293px; width: 400px; height: 26px; font-size: 17px; color: #e8f5ff;
+        text <- Strings.format("Integrity {} / 96 · Travel {}%", root.integrity, Math.floor(root.progress));
+    }
+    effects-label := Text {
+        x: 20px; y: 330px; width: 710px; height: 26px; font-size: 15px; color: #adc9dd;
+        text <- Strings.format("Corrode ×{}   ·   Boost {}   ·   Repair {}   ·   Pulses {}",
+            root.corrosion-stacks, root.boost-time, root.repair-time, root.pulses);
+    }
+
+    corrode-button := Button { x: 20px; y: 382px; width: 99px; height: 39px; text: "Corrode";
+        clicked => { root.apply-effect("corrosion"); } }
+    boost-button := Button { x: 129px; y: 382px; width: 87px; height: 39px; text: "Boost";
+        clicked => { root.apply-effect("boost"); } }
+    repair-button := Button { x: 226px; y: 382px; width: 87px; height: 39px; text: "Repair";
+        clicked => { root.apply-effect("repair"); } }
+    cleanse-button := Button { x: 323px; y: 382px; width: 93px; height: 39px; text: "Cleanse";
+        enabled <- root.corrosion-stacks > 0; clicked => { root.cleanse(); } }
+    step-button := Button { x: 426px; y: 382px; width: 96px; height: 39px; text: "Step";
+        enabled <- !root.automatic && vitality.alive && !root.evacuated; clicked => { root.advance(); } }
+    clock-button := Button { x: 532px; y: 382px; width: 111px; height: 39px;
+        text <- root.automatic ? "Pause" : "Run live"; clicked => { root.automatic = !root.automatic; } }
+    reset-button := Button { x: 653px; y: 382px; width: 83px; height: 39px; text: "Reset";
+        clicked => { root.reset(); } }
+}

@@ -1603,6 +1603,13 @@ pub const POSITION_CHILD_METHOD: BuiltinSignature = BuiltinSignature {
 };
 
 pub const SOUND_SPATIAL_FIELDS: &[(&str, Type)] = &[
+    ("spatial-mode", Type::String),
+    ("position-2d", Type::Point2D),
+    ("listener-position-2d", Type::Point2D),
+    ("listener-right-2d", Type::Vector2D),
+    ("emitter-forward-2d", Type::Vector2D),
+    ("reference-distance-2d", Type::Length),
+    ("distance-cutoff-2d", Type::Length),
     ("position", Type::Point3D),
     ("listener-position", Type::Point3D),
     ("listener-right", Type::Vector3D),
@@ -1614,6 +1621,11 @@ pub const SOUND_SPATIAL_FIELDS: &[(&str, Type)] = &[
     ("directivity", Type::Float),
     ("directivity-order", Type::Float),
     ("occlusion-attenuation", Type::Float),
+];
+
+pub const SOUND_SPATIAL_MODES: &[(&str, &str)] = &[
+    ("2d", "Planar positions and distances in logical pixels"),
+    ("3d", "World positions and distances in scene units"),
 ];
 
 pub const SOUND_DISTANCE_MODELS: &[(&str, &str)] = &[
@@ -2400,12 +2412,19 @@ operations!(PhysicsFunction {
     AddDistanceJoint => "add-distance-joint",
     SetJointLimits => "set-joint-limits",
     SetJointMotor => "set-joint-motor",
+    SetJointPositionMotor => "set-joint-position-motor",
+    SetJointBreakImpulse => "set-joint-break-impulse",
     JointPosition => "joint-position",
+    JointLinearImpulse => "joint-linear-impulse",
+    JointAngularImpulse => "joint-angular-impulse",
+    JointBroken => "joint-broken",
+    BrokenJoints => "broken-joints",
     RemoveJoint => "remove-joint",
     TriggerCount => "trigger-count",
     TriggerOverlaps => "trigger-overlaps",
     TriggerEntered => "trigger-entered",
     TriggerExited => "trigger-exited",
+    TriggerEvents => "trigger-events",
     SetKinematicTarget => "set-kinematic-target",
     SetKinematicTargetWithPivot => "set-kinematic-target-with-pivot",
     SetKinematic => "set-kinematic",
@@ -2419,6 +2438,7 @@ operations!(PhysicsFunction {
     IsRunning => "is-running",
     TimeScale => "time-scale",
     SimulationTime => "simulation-time",
+    StepCount => "step-count",
     DroppedTime => "dropped-time",
     InterpolationAlpha => "interpolation-alpha",
     InterpolatedPosition => "interpolated-position",
@@ -2518,10 +2538,13 @@ impl PhysicsFunction {
             | Self::CharacterSupport
             | Self::CharacterJumpCount
             | Self::TriggerCount
+            | Self::StepCount
             | Self::Advance
             | Self::AdvanceRealtime
             | Self::CcdSubsteps => Type::Int,
             Self::JointPosition
+            | Self::JointLinearImpulse
+            | Self::JointAngularImpulse
             | Self::StaticFriction
             | Self::DynamicFriction
             | Self::Restitution
@@ -2538,9 +2561,11 @@ impl PhysicsFunction {
             Self::RayCastAll | Self::ShapeCastAll => Type::PhysicsHit3DList,
             Self::TriggerEntered
             | Self::TriggerExited
+            | Self::TriggerEvents
             | Self::ShapeOverlap
             | Self::ContactBodies
             | Self::ContactEntered
+            | Self::BrokenJoints
             | Self::ContactExited => Type::IntList,
             Self::Position
             | Self::CenterOfMass
@@ -2566,6 +2591,9 @@ impl PhysicsFunction {
             | Self::SetCharacterHitReports
             | Self::SetJointLimits
             | Self::SetJointMotor
+            | Self::SetJointPositionMotor
+            | Self::SetJointBreakImpulse
+            | Self::JointBroken
             | Self::RemoveJoint
             | Self::SetKinematicTarget
             | Self::SetKinematicTargetWithPivot
@@ -2644,6 +2672,8 @@ impl PhysicsFunction {
                 | Self::AddDistanceJoint
                 | Self::SetJointLimits
                 | Self::SetJointMotor
+                | Self::SetJointPositionMotor
+                | Self::SetJointBreakImpulse
                 | Self::RemoveJoint
                 | Self::SetKinematicTarget
                 | Self::SetKinematicTargetWithPivot
@@ -5791,10 +5821,13 @@ const fn physics(
         | PhysicsFunction::CharacterSupport
         | PhysicsFunction::CharacterJumpCount
         | PhysicsFunction::TriggerCount
+        | PhysicsFunction::StepCount
         | PhysicsFunction::Advance
         | PhysicsFunction::AdvanceRealtime
         | PhysicsFunction::CcdSubsteps => "int",
         PhysicsFunction::JointPosition
+        | PhysicsFunction::JointLinearImpulse
+        | PhysicsFunction::JointAngularImpulse
         | PhysicsFunction::StaticFriction
         | PhysicsFunction::DynamicFriction
         | PhysicsFunction::Restitution
@@ -5811,9 +5844,11 @@ const fn physics(
         PhysicsFunction::RayCastAll | PhysicsFunction::ShapeCastAll => "[physicshit3d]",
         PhysicsFunction::TriggerEntered
         | PhysicsFunction::TriggerExited
+        | PhysicsFunction::TriggerEvents
         | PhysicsFunction::ShapeOverlap
         | PhysicsFunction::ContactBodies
         | PhysicsFunction::ContactEntered
+        | PhysicsFunction::BrokenJoints
         | PhysicsFunction::ContactExited => "[int]",
         PhysicsFunction::Position
         | PhysicsFunction::CenterOfMass
@@ -6316,6 +6351,48 @@ pub const FUNCTIONS: &[Function] = &[
         "Drive a hinge in degrees per second or a slider in world units per second. Zero maximum force disables the drive.",
     ),
     physics(
+        PhysicsFunction::SetJointPositionMotor,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_JOINT,
+            Parameter::with_type("target: float", &Type::Float),
+            Parameter::with_type("stiffness: float", &Type::Float),
+            Parameter::with_type("damping: float", &Type::Float),
+            Parameter::with_type("max-force: float", &Type::Float),
+        ],
+        "Hold a hinge angle in degrees or a slider position in world units with a damped motor. The target is clamped to the joint limits. Zero maximum force disables the drive.",
+    ),
+    physics(
+        PhysicsFunction::SetJointBreakImpulse,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_JOINT,
+            Parameter::with_type("linear-limit: float", &Type::Float),
+            Parameter::with_type("angular-limit: float", &Type::Float),
+        ],
+        "Detach a joint after a fixed step whose solver impulse exceeds either limit. Zero disables that limit.",
+    ),
+    physics(
+        PhysicsFunction::JointLinearImpulse,
+        &[PHYSICS_WORLD, PHYSICS_JOINT],
+        "Read the linear impulse magnitude, including the load at a break reported in the latest batch.",
+    ),
+    physics(
+        PhysicsFunction::JointAngularImpulse,
+        &[PHYSICS_WORLD, PHYSICS_JOINT],
+        "Read the angular impulse magnitude, including the load at a break reported in the latest batch.",
+    ),
+    physics(
+        PhysicsFunction::JointBroken,
+        &[PHYSICS_WORLD, PHYSICS_JOINT],
+        "Check whether a joint was detached by an impulse limit in the latest simulation batch.",
+    ),
+    physics(
+        PhysicsFunction::BrokenJoints,
+        &[PHYSICS_WORLD],
+        "Return impulse-break handles from the latest simulation batch in step order.",
+    ),
+    physics(
         PhysicsFunction::JointPosition,
         &[PHYSICS_WORLD, PHYSICS_JOINT],
         "Read the relative hinge angle in degrees, slider travel, or distance between anchors.",
@@ -6344,6 +6421,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::TriggerExited,
         &[PHYSICS_WORLD, PHYSICS_TRIGGER],
         "Return the handles of bodies that exited a trigger during the latest completed step.",
+    ),
+    physics(
+        PhysicsFunction::TriggerEvents,
+        &[PHYSICS_WORLD, PHYSICS_TRIGGER],
+        "Return the latest trigger events in order, with a positive body handle for entry and a negative handle for exit.",
     ),
     physics(
         PhysicsFunction::Advance,
@@ -6389,6 +6471,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::SimulationTime,
         &[PHYSICS_WORLD],
         "Read the committed simulation time in seconds.",
+    ),
+    physics(
+        PhysicsFunction::StepCount,
+        &[PHYSICS_WORLD],
+        "Read the number of fixed steps committed since the world was created or cleared.",
     ),
     physics(
         PhysicsFunction::DroppedTime,

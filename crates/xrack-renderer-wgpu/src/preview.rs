@@ -1968,6 +1968,26 @@ impl PreviewScene {
         self.dispatch_drag(update, &scene)
     }
 
+    pub(crate) fn native_file_drag(&mut self, event: FileDragInput) -> bool {
+        let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let scene = scene.clone();
+        let update = self.input.file_drag_event(&scene, layout, event);
+        let dropped = update
+            .events
+            .iter()
+            .any(|event| matches!(event.event, xrack_runtime::DragEvent::FilesDropped(_)));
+        let _scroll = self.scroll.enter();
+        let _focus = self.focus.enter();
+        self.dispatch_drag(update, &scene);
+        dropped
+    }
+
+    pub(crate) fn clear_native_file_drag(&mut self) {
+        self.input.clear_file_drag();
+    }
+
     pub fn begin_pointer(&mut self, point: Point) -> bool {
         self.begin_pointer_for_device(point, false, false)
     }

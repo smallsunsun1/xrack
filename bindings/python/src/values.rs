@@ -1328,8 +1328,41 @@ impl PhysicsWorld3D {
         self.0.set_joint_motor(joint, velocity, max_force)
     }
 
+    fn set_joint_position_motor(
+        &self,
+        joint: i64,
+        target: f64,
+        stiffness: f64,
+        damping: f64,
+        max_force: f64,
+    ) -> bool {
+        self.0
+            .set_joint_position_motor(joint, target, stiffness, damping, max_force)
+    }
+
     fn joint_position(&self, joint: i64) -> f64 {
         self.0.joint_position(joint)
+    }
+
+    fn set_joint_break_impulse(&self, joint: i64, linear_limit: f64, angular_limit: f64) -> bool {
+        self.0
+            .set_joint_break_impulse(joint, linear_limit, angular_limit)
+    }
+
+    fn joint_linear_impulse(&self, joint: i64) -> f64 {
+        self.0.joint_linear_impulse(joint)
+    }
+
+    fn joint_angular_impulse(&self, joint: i64) -> f64 {
+        self.0.joint_angular_impulse(joint)
+    }
+
+    fn joint_broken(&self, joint: i64) -> bool {
+        self.0.joint_broken(joint)
+    }
+
+    fn broken_joints(&self) -> Vec<i64> {
+        self.0.broken_joints()
     }
 
     fn remove_joint(&self, joint: i64) -> bool {
@@ -3094,6 +3127,7 @@ macro_rules! bridge_values {
                 | HostValue::SceneSectionPlanes(_)
                 | HostValue::ScenePathPoints(_)
                 | HostValue::SceneEffects(_)
+                | HostValue::ScenePreloadMeshes(_)
                 | HostValue::ScenePreloadTextures(_)
                 | HostValue::SceneCaptures(_)
                 | HostValue::SceneRenderModels(_)

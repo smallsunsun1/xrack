@@ -11,11 +11,35 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 
 
-def make_project(output: Path, *, localization: bool = False) -> None:
+def make_project(
+    output: Path,
+    *,
+    localization: bool = False,
+    device_authentication: bool = False,
+    document_picker: bool = False,
+    local_notifications: bool = False,
+) -> None:
+    face_id = (
+        {
+            "NSFaceIDUsageDescription": "Verify your identity to open the sample private note."
+        }
+        if device_authentication
+        else {}
+    )
     (output / "Info.plist").write_bytes(
         plistlib.dumps(
             {
                 **({"CFBundleLocalizations": ["en", "fr"]} if localization else {}),
+                **face_id,
+                **({"XRackLocalNotificationsFixture": True} if local_notifications else {}),
+                **(
+                    {
+                        "UIFileSharingEnabled": True,
+                        "LSSupportsOpeningDocumentsInPlace": True,
+                    }
+                    if document_picker
+                    else {}
+                ),
                 "NSUserActivityTypes": [
                     "dev.xrack.consumer.restoration",
                     "dev.xrack.consumer.workspace",
@@ -244,6 +268,36 @@ def main() -> None:
         action="store_true",
         help="Generate the mobile MediaPlayer fixture and its playback test.",
     )
+    source.add_argument(
+        "--device-authentication",
+        action="store_true",
+        help="Generate the device authentication fixture and its UI tests.",
+    )
+    source.add_argument(
+        "--file-drop",
+        action="store_true",
+        help="Generate the embedded UIKit file-drop fixture and its UI test.",
+    )
+    source.add_argument(
+        "--photo-picker",
+        action="store_true",
+        help="Generate the embedded photo-picker fixture and its UI test.",
+    )
+    source.add_argument(
+        "--share-sheet",
+        action="store_true",
+        help="Generate the system share sheet fixture and its UI tests.",
+    )
+    source.add_argument(
+        "--document-picker",
+        action="store_true",
+        help="Generate the document picker fixture and its import and export UI test.",
+    )
+    source.add_argument(
+        "--local-notifications",
+        action="store_true",
+        help="Generate the local notification fixture and its UI test.",
+    )
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
@@ -269,6 +323,18 @@ def main() -> None:
         tests = "SoundEffectUITests.swift"
     elif args.media_player:
         tests = "MediaPlayerUITests.swift"
+    elif args.device_authentication:
+        tests = "DeviceAuthenticationUITests.swift"
+    elif args.file_drop:
+        tests = "FileDropUITests.swift"
+    elif args.photo_picker:
+        tests = "PhotoPickerUITests.swift"
+    elif args.share_sheet:
+        tests = "ShareSheetUITests.swift"
+    elif args.document_picker:
+        tests = "DocumentPickerUITests.swift"
+    elif args.local_notifications:
+        tests = "LocalNotificationsUITests.swift"
     shutil.copy2(HERE / "ios" / tests, args.out / "ConsumerUITests.swift")
     ui_source: Path = args.source or HERE.parent / "consumer" / (
         "localized_ui" if args.localization else "consumer.xr"
@@ -283,6 +349,19 @@ def main() -> None:
         shutil.copy2(
             repository / "crates/xrack-media/tests/sync.mp4", target / "UI/sync.mp4"
         )
+    elif args.device_authentication:
+        example = HERE.parents[2] / "examples/mobile-authentication/authentication.xr"
+        shutil.copy2(example, target / "UI/main.xr")
+    elif args.file_drop:
+        shutil.copy2(HERE.parent / "consumer/file_drop.xr", target / "UI/main.xr")
+    elif args.photo_picker:
+        shutil.copy2(HERE.parent / "consumer/photo_picker.xr", target / "UI/main.xr")
+    elif args.share_sheet:
+        shutil.copy2(HERE.parent / "consumer/share_sheet.xr", target / "UI/main.xr")
+    elif args.document_picker:
+        shutil.copy2(HERE.parent / "consumer/document_picker.xr", target / "UI/main.xr")
+    elif args.local_notifications:
+        shutil.copy2(HERE.parent / "consumer/local_notifications.xr", target / "UI/main.xr")
     elif ui_source.is_dir():
         shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
     else:
@@ -316,7 +395,13 @@ public enum UIResources {
 """,
         encoding="utf-8",
     )
-    make_project(args.out, localization=args.localization)
+    make_project(
+        args.out,
+        localization=args.localization,
+        device_authentication=args.device_authentication,
+        document_picker=args.document_picker,
+        local_notifications=args.local_notifications,
+    )
 
 
 if __name__ == "__main__":

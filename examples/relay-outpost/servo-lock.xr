@@ -1,0 +1,170 @@
+import { BodyPose2D, PhysicsJoint2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component ServoLock inherits Window {
+    title: "XRack · Servo Lock"; width: 760px; height: 458px; background: #111b28;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready: false;
+    out property <bool> open: false;
+    out property <bool> obstructed <- root.barrier > 0;
+    out property <bool> accepted: false;
+    out property <length> travel <- flat.joint-length(root.slide);
+    out property <float> angle <- Physics3D.joint-position(root.world, root.hinge);
+    out property <bool> aligned <- root.ready && Math.abs(root.travel - root.target-travel) <= 1px
+        && Math.abs(root.angle - root.target-angle) <= 1;
+    out property <int> ticks: 0;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 120);
+    private property <PhysicsJoint2D> slide;
+    private property <int> plate: 0;
+    private property <int> barrier: 0;
+    private property <int> hinge: 0;
+    private property <int> door: 0;
+    private property <point2d> plate-home: Point2D.new(53px, 106px);
+    private property <point3d> pin: Point3D.new(-0.8, 0.8, 0);
+    private property <point3d> door-home: Point3D.new(0.1, 0.8, 0);
+    private property <vector3d> door-size: Vector3D.new(1.8, 1.4, 0.12);
+    private property <BodyPose2D> plate-pose <- flat.pose(root.plate);
+    private property <point3d> door-position <- Physics3D.position(root.world, root.door);
+    private property <vector3d> door-angles <- Physics3D.rotation(root.world, root.door);
+    private property <length> target-travel <- root.open ? 90px : 0px;
+    private property <float> target-angle <- root.open ? 62 : 0;
+    private property <color> accent <- root.aligned ? #81dec5 : root.obstructed && root.open ? #f1a98a : #ebcc8a;
+
+    flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); steps-per-second: 120; }
+
+    callback drive(request-open: bool) -> bool => {
+        let linear = request-open ? 90px : 0px;
+        let degrees = request-open ? 62 : 0;
+        let accepted = root.ready && flat.drive-slider-to(root.slide, linear, 100, 18, 25)
+            && Physics3D.set-joint-position-motor(root.world, root.hinge, degrees, 100, 18, 55);
+        if accepted { root.open = request-open; }
+        root.accepted = accepted;
+        accepted
+    }
+
+    callback start() => {
+        flat.clear();
+        Physics3D.clear(root.world);
+        root.barrier = 0;
+        root.automatic = false;
+        root.ticks = 0;
+        let track = flat.add-box(Point2D.new(15px, 106px), Vector2D.new(12px, 62px), 0, 0.1, 0);
+        root.plate = flat.add-box(root.plate-home, Vector2D.new(34px, 56px), 1, 0.1, 0);
+        root.slide = flat.add-slider(track, root.plate, root.plate-home, Vector2D.new(100px, 0px), -12px, 110px);
+        let post = Physics3D.add-sphere(root.world, root.pin, 0.1, 0, 0.15, 0);
+        root.door = Physics3D.add-box(root.world, root.door-home, root.door-size, 1, 0.2, 0);
+        root.hinge = Physics3D.add-revolute-joint(root.world, post, root.door, root.pin,
+            Vector3D.new(0, 1, 0), -12, 85);
+        root.ready = root.hinge > 0 && match root.slide {
+            Slider(handle) => handle > 0,
+            Invalid => false, Fixed(_) => false, Hinge(_) => false, Distance(_) => false,
+        };
+        root.drive(false);
+    }
+
+    callback toggle-blocker() => {
+        if root.ready {
+            if root.barrier > 0 {
+                if flat.remove(root.barrier) { root.barrier = 0; }
+            } else {
+                root.barrier = flat.add-box(Point2D.new(133px, 106px), Vector2D.new(18px, 65px), 0, 0.2, 0);
+            }
+        }
+    }
+
+    callback step(count: int) => {
+        if root.ready {
+            for _ in Math.clamp(count, 0, 480) {
+                if flat.step() && Physics3D.step(root.world) { root.ticks += 1; }
+            }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 120;
+        running <- root.automatic && root.ready;
+        step(delta, elapsed, tick) => { root.step(1); }
+    }
+
+    Text { x: 20px; y: 10px; width: 470px; height: 40px; text: "Servo Lock"; font-size: 29px; color: #ebf6ff; }
+    Text {
+        x: 20px; y: 52px; width: 720px; height: 26px; color: #adc6d9; font-size: 13px;
+        text: "Command both gates to a position. Add a stop block and watch the slide wait while the hinge opens.";
+    }
+    status-label := Text {
+        x: 498px; y: 17px; width: 242px; height: 28px; horizontal-alignment: right; font-size: 16px; color <- root.accent;
+        text <- !root.ready ? "Awaiting rig" : root.aligned ? root.open ? "Dock open" : "Dock sealed"
+            : root.open && root.obstructed ? "Track obstructed" : "Moving";
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 350px; height: 242px; background: #203a4e; border-radius: 9px;
+        Text { x: 13px; y: 9px; text: "2D / SLIDING INTERLOCK"; color: #a8cadc; font-size: 13px; }
+        Rectangle {
+            x: 55px; y: 29px; width: 246px; height: 166px; background: #182e40; border-radius: 8px;
+            Rectangle { x: 12px; y: 75px; width: 195px; height: 6px; border-radius: 3px; background: #3e637a; }
+            Rectangle { x: 12px; y: 130px; width: 195px; height: 6px; border-radius: 3px; background: #3e637a; }
+            Rectangle { x: 33px; y: 74px; width: 40px; height: 64px; border-radius: 6px;
+                border-width: 1px; border-color: #53768b; background: #1e3748; }
+            Rectangle { x: 123px; y: 74px; width: 40px; height: 64px; border-radius: 6px;
+                border-width: 1px; border-color: #53768b; background: #1e3748; }
+            Rectangle {
+                x <- root.plate-pose.position.x - 17px; y <- root.plate-pose.position.y - 28px;
+                width: 34px; height: 56px; border-radius: 6px; background: #83ddc4; visible <- root.ready;
+                Rectangle { x: 8px; y: 12px; width: 18px; height: 32px; border-radius: 4px; background: #4b948e; }
+            }
+            Rectangle { x: 124px; y: 74px; width: 18px; height: 65px; border-radius: 4px;
+                background: #e6a080; visible <- root.obstructed; }
+        }
+        Text {
+            x: 14px; y: 203px; width: 320px; height: 25px; color: #b5d0df; font-size: 14px;
+            text <- Strings.format("Travel {} / {} px", Math.round(root.travel / 1px), Math.round(root.target-travel / 1px));
+        }
+    }
+
+    SceneView3D {
+        x: 390px; y: 86px; width: 350px; height: 242px; camera: "eye"; scene-background: #203a4e;
+        scene-tone-map: none; ambient-intensity: 0.86;
+        eye := Camera3D {
+            position: Point3D.new(3.1, 3.4, 5.2); look-at-point: Point3D.new(0, 0.75, 0); orthographic-height: 3.8;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.28));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0); scale: Vector3D.new(3.9, 0.24, 3);
+            color: #3d5d72; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.82, 0.8, 0);
+            scale: Vector3D.new(0.17, 1.6, 0.21); color: #87a4b8; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1.06, 0.8, 0);
+            scale: Vector3D.new(0.17, 1.6, 0.21); color: #87a4b8; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.door-position; scale <- root.door-size;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(root.door-angles.y, root.door-angles.x, root.door-angles.z));
+            color: #80c9b7; visible <- root.ready;
+        }
+    }
+    Text { x: 403px; y: 95px; text: "3D / HINGED GATE"; color: #a8cadc; font-size: 13px; }
+    Text {
+        x: 404px; y: 289px; width: 320px; height: 25px; color: #b5d0df; font-size: 14px;
+        text <- Strings.format("Angle {} / {}°", Math.round(root.angle), root.target-angle);
+    }
+
+    stats-label := Text {
+        x: 20px; y: 342px; width: 720px; height: 26px; color: #b0cada; font-size: 15px;
+        text <- Strings.format("Travel {} px   ·   Hinge {}°   ·   Steps {}",
+            Math.round(root.travel / 1px), Math.round(root.angle), root.ticks);
+    }
+
+    start-button := Button { x: 20px; y: 394px; width: 113px; height: 38px; text <- root.ready ? "Reset" : "Build rig";
+        clicked => { root.start(); } }
+    gate-button := Button { x: 143px; y: 394px; width: 109px; height: 38px; text <- root.open ? "Close gates" : "Open gates";
+        enabled <- root.ready; clicked => { root.drive(!root.open); } }
+    blocker-button := Button { x: 262px; y: 394px; width: 141px; height: 38px; text <- root.obstructed ? "Remove stop" : "Insert stop";
+        enabled <- root.ready; clicked => { root.toggle-blocker(); } }
+    step-button := Button { x: 413px; y: 394px; width: 89px; height: 38px; text: "Step";
+        enabled <- root.ready && !root.automatic; clicked => { root.step(24); } }
+    clock-button := Button { x: 512px; y: 394px; width: 111px; height: 38px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.ready; clicked => { root.automatic = !root.automatic; } }
+}

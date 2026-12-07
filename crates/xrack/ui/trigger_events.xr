@@ -1,0 +1,50 @@
+export struct TriggerEvent { sensor: int, body: int, entering: bool }
+
+export component TriggerEvents inherits Rectangle {
+    in property <int> sensor: 0;
+    in property <int> step-count: 0;
+    in property <[int]> events;
+
+    private property <int> delivered-sensor: 0;
+    private property <int> delivered-step: 0;
+    private property <int> count: 0;
+    private property <bool> delivering: false;
+
+    visible: false;
+
+    callback entered(body: int);
+    callback exited(body: int);
+    callback changed(event: TriggerEvent);
+
+    callback reset() => {
+        if !root.delivering {
+            root.delivered-sensor = root.sensor;
+            root.delivered-step = root.step-count;
+        }
+    }
+
+    callback deliver() -> int => {
+        let sensor = root.sensor;
+        let step = root.step-count;
+        let ready = !root.delivering && sensor > 0 && step > 0
+            && (sensor != root.delivered-sensor || step != root.delivered-step);
+        if ready {
+            root.delivering = true;
+            root.delivered-sensor = sensor;
+            root.delivered-step = step;
+            root.count = 0;
+            let entries = root.events;
+            for entry in entries {
+                if entry != 0 {
+                    let body = Math.abs(entry);
+                    let entering = entry > 0;
+                    root.count += 1;
+                    root.changed(TriggerEvent { sensor: sensor, body: body, entering: entering });
+                    if entering { root.entered(body); } else { root.exited(body); }
+                }
+            }
+            root.delivering = false;
+        }
+        ready ? root.count : 0
+    }
+}

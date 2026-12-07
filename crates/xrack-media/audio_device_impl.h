@@ -14,6 +14,9 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 #include <stdbool.h>
+#ifdef XRACK_MOBILE_VOICE
+#include <stdatomic.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -94,6 +97,19 @@ struct XrackAudioDevice {
     bool host_session;
 };
 
+#ifdef XRACK_MOBILE_VOICE
+static _Atomic uint32_t audio_interruptions;
+
+uint32_t xr_audio_interruption_generation(void) {
+    return atomic_load_explicit(&audio_interruptions, memory_order_acquire);
+}
+
+static void output_notification(const ma_device_notification *notification) {
+    if (notification->type == ma_device_notification_type_interruption_began)
+        atomic_fetch_add_explicit(&audio_interruptions, 1, memory_order_release);
+}
+#endif
+
 static void output(ma_device *device, void *buffer, const void *input, ma_uint32 frames) {
     (void)input;
     XrackAudioDevice *audio = device->pUserData;
@@ -118,6 +134,18 @@ static ma_result open_effect_device(ma_device *device, const ma_device_config *c
         ma_device_uninit(device);
     return result;
 }
+
+int xr_audio_resume(XrackAudioDevice *audio) {
+    if (ma_device_is_started(&audio->device))
+        return MA_SUCCESS;
+    if (!audio->fixture) {
+        @autoreleasepool {
+            if (![[AVAudioSession sharedInstance] setActive:YES error:NULL])
+                return MA_ERROR;
+        }
+    }
+    return ma_device_start(&audio->device);
+}
 #endif
 
 static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool effect) {
@@ -132,6 +160,9 @@ static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool eff
     config.sampleRate = 48000;
     config.periodSizeInMilliseconds = 10;
     config.dataCallback = output;
+#ifdef XRACK_MOBILE_VOICE
+    config.notificationCallback = output_notification;
+#endif
     config.pUserData = audio;
     const char *test_device = getenv("XRACK_MEDIA_TEST_AUDIO");
     audio->fixture = test_device && test_device[0] == '1' && test_device[1] == '\0';
@@ -166,8 +197,6 @@ void xr_audio_close(XrackAudioDevice *audio) {
 }
 
 #ifdef XRACK_MOBILE_VOICE
-#include <stdatomic.h>
-
 int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,
                        uint64_t max_frames, uint64_t *frames) {
     *frames = 0;

@@ -1,0 +1,153 @@
+export enum InteractionLocation { In2D(point2d, length), In3D(point3d, float) }
+export enum InteractionAim { In2D(point2d, vector2d), In3D(point3d, vector3d) }
+
+export struct InteractionTarget {
+    id: string, prompt: string, location: InteractionLocation,
+    enabled: bool, priority: int, hold-time: float,
+}
+
+struct InteractionMeasurement { valid: bool, distance: float }
+
+export component GameInteraction inherits Rectangle {
+    in property <InteractionAim> aim;
+    in property <float> field-of-view: 360;
+    in property <bool> enabled: true;
+    in property <[InteractionTarget]> targets;
+
+    out property <InteractionTarget> target;
+    out property <bool> available <- root.target.id != "";
+    out property <bool> holding: false;
+    out property <float> progress: 0;
+
+    private property <InteractionTarget> none;
+    private property <InteractionTarget> best;
+    private property <float> best-distance: 0;
+    private property <InteractionMeasurement> missing;
+    private property <float> elapsed: 0;
+    private property <bool> pressed: false;
+    private property <bool> dispatching: false;
+
+    visible: false;
+
+    pure callback can-see(target: InteractionTarget) -> bool => { true }
+    callback activated(target: InteractionTarget);
+
+    pure function magnitude(value: vector3d) -> float {
+        Math.hypot(Math.hypot(value.x, value.y), value.z)
+    }
+
+    pure function unit(value: vector3d, magnitude: float) -> vector3d {
+        Vector3D.new(value.x / magnitude, value.y / magnitude, value.z / magnitude)
+    }
+
+    pure function measure(offset: vector3d, forward: vector3d, reach: float) -> InteractionMeasurement {
+        let distance = root.magnitude(offset);
+        let forward-length = root.magnitude(forward);
+        let field = root.field-of-view;
+        let in-range = reach > 0 && Math.is-finite(reach) && Math.is-finite(distance) && distance <= reach;
+        let valid-field = Math.is-finite(field) && field > 0 && field <= 360;
+        let facing = in-range && valid-field && (distance == 0 || field == 360
+            || (forward-length > 0 && Math.is-finite(forward-length)
+                && Vector3D.dot(root.unit(offset, distance), root.unit(forward, forward-length))
+                    >= Math.cos(Math.to-radians(field) / 2) - 0.000000000001));
+        InteractionMeasurement { valid: facing, distance: distance }
+    }
+
+    pure function sample(target: InteractionTarget) -> InteractionMeasurement {
+        if !root.enabled || !target.enabled || target.id == "" || !Math.is-finite(target.hold-time) || target.hold-time < 0 {
+            root.missing
+        } else {
+            match target.location {
+                In2D(position, reach) => match root.aim {
+                    In2D(origin, forward) => root.measure(
+                        Vector3D.new((position.x - origin.x) / 1px, (position.y - origin.y) / 1px, 0),
+                        Vector3D.new(forward.x / 1px, forward.y / 1px, 0), reach / 1px),
+                    In3D(_, _) => root.missing,
+                },
+                In3D(position, reach) => match root.aim {
+                    In2D(_, _) => root.missing,
+                    In3D(origin, forward) => root.measure(
+                        Vector3D.new(position.x - origin.x, position.y - origin.y, position.z - origin.z), forward, reach),
+                },
+            }
+        }
+    }
+
+    callback reset-hold() => {
+        root.holding = false;
+        root.progress = 0;
+        root.elapsed = 0;
+    }
+
+    callback refresh() => {
+        let current = root.target;
+        let retained = root.holding ? Model.at(root.targets, Model.index-of(root.targets, "id", current.id), root.none) : root.none;
+        let sample = root.sample(retained);
+        if sample.valid && retained.hold-time == current.hold-time && root.can-see(retained) {
+            root.target = retained;
+        } else {
+            if root.holding { root.reset-hold(); }
+            root.best = root.none;
+            root.best-distance = 0;
+            for candidate[row] in root.targets {
+                let measured = root.sample(candidate);
+                let prefer = root.best.id == "" || candidate.priority > root.best.priority
+                    || (candidate.priority == root.best.priority && (measured.distance < root.best-distance
+                        || (measured.distance == root.best-distance && candidate.id == current.id)));
+                if measured.valid && prefer && Model.index-of(root.targets, "id", candidate.id) == row
+                    && root.can-see(candidate) {
+                    root.best = candidate;
+                    root.best-distance = measured.distance;
+                }
+            }
+            if root.best.id != current.id { root.reset-hold(); }
+            root.target = root.best;
+        }
+    }
+
+    callback finish(target: InteractionTarget) => {
+        root.holding = false;
+        root.progress = 1;
+        root.dispatching = true;
+        root.activated(target);
+        root.dispatching = false;
+        root.refresh();
+    }
+
+    callback press() -> bool => {
+        let fresh = !root.pressed && !root.dispatching;
+        if fresh {
+            root.pressed = true;
+            root.refresh();
+        }
+        let accepted = fresh && root.available;
+        if accepted {
+            let target = root.target;
+            if target.hold-time == 0 { root.finish(target); }
+            else {
+                root.reset-hold();
+                root.holding = true;
+            }
+        }
+        accepted
+    }
+
+    callback release() => {
+        root.pressed = false;
+        root.reset-hold();
+    }
+
+    callback advance(seconds: float) -> bool => {
+        if !root.dispatching { root.refresh(); }
+        let target = root.target;
+        let advancing = !root.dispatching && root.holding && seconds > 0 && Math.is-finite(seconds);
+        let remaining = target.hold-time - root.elapsed;
+        let complete = advancing && seconds >= remaining;
+        if complete { root.finish(target); }
+        else if advancing {
+            root.elapsed += seconds;
+            root.progress = root.elapsed / target.hold-time;
+        }
+        complete
+    }
+}

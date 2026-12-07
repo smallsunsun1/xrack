@@ -1,0 +1,43 @@
+import { GameInteraction, InteractionAim, InteractionLocation, InteractionTarget } from "../../crates/xrack/ui/interaction.xr";
+
+export component InteractionProbe inherits Window {
+    in-out property <bool> reverse: false;
+    in-out property <bool> urgent: false;
+    in-out property <bool> obscured: false;
+    in-out property <bool> spatial: false;
+    in-out property <bool> nearer: false;
+
+    out property <string> selected <- action.target.id;
+    out property <float> progress <- action.progress;
+    out property <bool> holding <- action.holding;
+    out property <string> dispatched: "";
+
+    private property <InteractionTarget> alpha: InteractionTarget {
+        id: "alpha", prompt: "Hold alpha", location: InteractionLocation::In2D(Point2D.new(40px, 0px), 100px),
+        enabled: true, priority: 0, hold-time: 1.0,
+    };
+    private property <InteractionTarget> beta <- InteractionTarget {
+        id: "beta", prompt: "Press beta", location: InteractionLocation::In2D(Point2D.new(root.nearer ? 20px : 40px, 0px), 100px),
+        enabled: true, priority: 0, hold-time: 0,
+    };
+    private property <InteractionTarget> alarm <- InteractionTarget {
+        id: "alarm", prompt: "Acknowledge", location: InteractionLocation::In2D(Point2D.new(90px, 0px), 100px),
+        enabled: root.urgent, priority: 2, hold-time: 0,
+    };
+
+    action := GameInteraction {
+        aim <- root.spatial ? InteractionAim::In3D(Point3D.new(0, 0, 0), Vector3D.new(1, 0, 0))
+            : InteractionAim::In2D(Point2D.new(0px, 0px), Vector2D.new(2px, 0px));
+        field-of-view: 90;
+        targets <- root.reverse ? [root.beta, root.alpha, root.alarm] : [root.alpha, root.beta, root.alarm];
+        can-see(target) => { target.id != "alpha" || !root.obscured }
+        activated(target) => {
+            root.dispatched += target.id + ";";
+        }
+    }
+
+    callback refresh() => { action.refresh(); }
+    callback press() -> bool => { action.press() }
+    callback release() => { action.release(); }
+    callback advance(seconds: float) -> bool => { action.advance(seconds) }
+}

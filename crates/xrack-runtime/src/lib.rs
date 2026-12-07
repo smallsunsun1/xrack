@@ -260,7 +260,7 @@ pub use localization::LocaleContext;
 pub use localization::{LocaleBinding, LocaleId, TranslationCatalog, TranslationValue};
 pub use media::{
     MediaCommand, MediaFrame, MediaOptions, MediaQueue, MediaRegistration, MediaSession, MediaSlot,
-    MediaState, MediaStatus, SoundDistanceModel, SoundSpatial, open_media_session,
+    MediaState, MediaStatus, SoundDistanceModel, SoundSpatial, SoundSpatialMode, open_media_session,
     register_media_backend, register_sound_backend,
 };
 #[doc(hidden)]

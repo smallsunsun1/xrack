@@ -1,0 +1,36 @@
+export component DeviceLock inherits Window {
+    title <- "XRack Device Lock";
+    width <- 390px;
+    height <- 440px;
+    background <- #101a27;
+    color-scheme <- dark;
+    accent-color <- #7fd6bd;
+
+    in property <bool> unlocked: false;
+    in property <bool> busy: false;
+    in property <string> status: "Locked";
+    callback verify;
+    callback lock;
+
+    VerticalLayout {
+        padding <- 24px;
+        spacing <- 16px;
+        Label { text <- "Private note"; font-size <- 30px; font-weight <- 700; }
+        Label { text <- root.status; accessible-name <- root.status; wrap <- word-wrap; }
+        if root.unlocked: Label { text <- "Sample note unlocked"; }
+        verify-button := Button {
+            text <- "Verify device owner";
+            min-height <- 48px;
+            visible <- !root.unlocked;
+            enabled <- !root.busy;
+            clicked => { root.verify(); }
+        }
+        lock-button := Button {
+            text <- "Lock note";
+            min-height <- 48px;
+            visible <- root.unlocked;
+            clicked => { root.lock(); }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

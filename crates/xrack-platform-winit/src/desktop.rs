@@ -758,6 +758,37 @@ impl DesktopWindow {
             .await
     }
 
+    /// Ask the active mobile window to present system device-owner authentication.
+    /// Call in response to a user action. Dropping the future cancels the request.
+    pub async fn authenticate_device(
+        &self,
+        reason: impl Into<String>,
+    ) -> Result<crate::DeviceAuthentication, String> {
+        let reason = reason.into();
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err("Device authentication requires a nonempty reason.".into());
+        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::AuthenticateDevice(
+            crate::device_authentication::Request {
+                reason: reason.to_owned(),
+                reply,
+            },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before authentication finished")?
+    }
+
     /// Open the mobile system camera and return its temporary JPEG, if the user takes a photo.
     /// Call from a user action. iOS requires `NSCameraUsageDescription` in the application's Info.plist.
     pub async fn capture_photo(&self) -> Result<Option<crate::CapturedPhoto>, String> {
@@ -2070,10 +2101,7 @@ pub fn run_android(
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(feature = "mobile_video")]
-    {
-        // SAFETY: AndroidApp supplies the process VM for the lifetime of this application.
-        crate::register_android_media_tls(unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) });
-    }
+    crate::android::directory::with_activity(&app, crate::register_android_media_host)?;
     run(
         EventLoop::new(app),
         crate::FrameProfileOptions::default(),

@@ -59,8 +59,8 @@ pub struct PhysicsJointSpec {
 
 pub(super) struct AuthoredJoint {
     owner: Option<MountedItemId>,
-    handle: i64,
-    endpoints: [i64; 2],
+    pub(super) handle: Option<i64>,
+    pub(super) endpoints: [i64; 2],
     spec: PhysicsJointSpec,
 }
 
@@ -87,7 +87,7 @@ struct PreparedJoint {
 
 #[derive(Default)]
 struct JointChanges {
-    remove: Vec<i64>,
+    remove: Vec<String>,
     add: Vec<PreparedJoint>,
 }
 
@@ -328,7 +328,7 @@ impl Simulation {
                     return None;
                 }
                 if current.endpoints == endpoints && &current.spec == spec {
-                    retained.insert(current.handle);
+                    retained.insert(spec.id.as_str());
                     continue;
                 }
             }
@@ -341,14 +341,16 @@ impl Simulation {
                 data,
             });
         }
-        for joint in self
+        for (name, joint) in self
             .authored_joints
-            .values()
-            .filter(|joint| joint.owner == owner && !retained.contains(&joint.handle))
+            .iter()
+            .filter(|(name, joint)| joint.owner == owner && !retained.contains(name.as_str()))
         {
-            let entry = self.joints.get(&joint.handle)?;
-            self.world.impulse_joints.get(entry.handle)?;
-            changes.remove.push(joint.handle);
+            if let Some(handle) = joint.handle {
+                let entry = self.joints.get(&handle)?;
+                self.world.impulse_joints.get(entry.handle)?;
+            }
+            changes.remove.push(name.clone());
         }
         Some(changes)
     }
@@ -681,8 +683,12 @@ impl PhysicsWorld3D {
                 }
                 simulation.authored_bodies.get_mut(id)?.settings = settings;
             }
-            for joint in joints.remove {
-                simulation.remove_joint(joint)?;
+            for name in joints.remove {
+                if let Some(handle) = simulation.authored_joints.get(&name)?.handle {
+                    simulation.remove_joint(handle)?;
+                } else {
+                    simulation.authored_joints.remove(&name);
+                }
             }
             for (id, handle) in removed {
                 simulation.remove_physics_body(handle)?;
@@ -746,7 +752,7 @@ impl PhysicsWorld3D {
                     name,
                     AuthoredJoint {
                         owner,
-                        handle,
+                        handle: Some(handle),
                         endpoints: joint.endpoints,
                         spec: joint.spec,
                     },
@@ -786,7 +792,7 @@ impl PhysicsWorld3D {
             let state = self.0.as_ref()?;
             state.authored_joints_changed.track();
             let simulation = state.state.try_borrow().ok()?;
-            authored_by_id(&simulation.authored_joints, id).map(|joint| joint.handle)
+            authored_by_id(&simulation.authored_joints, id).and_then(|joint| joint.handle)
         };
         read().unwrap_or_default()
     }
@@ -872,6 +878,40 @@ mod tests {
             friction: 0.3,
             restitution: 0.0,
         }
+    }
+
+    #[test]
+    fn broken_authored_joint_stays_detached_until_the_declaration_changes() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let bodies = vec![body("rack", "fixed", 0.0), body("panel", "dynamic", 1.0)];
+        let spec = PhysicsJointSpec {
+            id: "latch".into(),
+            kind: "fixed".into(),
+            first: "rack".into(),
+            second: "panel".into(),
+            first_anchor: Point3D::default(),
+            second_anchor: Point3D::new(-1.0, 0.0, 0.0),
+            first_rotation: Vector3D::default(),
+            second_rotation: Vector3D::default(),
+            min: None,
+            max: None,
+        };
+        assert!(world.sync_scene(bodies.clone(), vec![spec.clone()], |_| None));
+        let joint = world.joint_by_id("latch");
+        let panel = world.body_by_id("panel");
+        assert!(joint > 0 && panel > 0);
+        assert!(world.set_joint_break_impulse(joint, 1.0, 0.0));
+        assert!(world.apply_impulse(panel, Vector3D::new(3.0, 0.0, 0.0)));
+        assert!(world.step());
+        assert!(world.joint_broken(joint));
+        assert_eq!(world.joint_by_id("latch"), 0);
+
+        assert!(world.sync_scene(bodies.clone(), vec![spec.clone()], |_| None));
+        assert_eq!(world.joint_by_id("latch"), 0);
+        assert_eq!(world.body_by_id("panel"), panel);
+        assert!(world.sync_scene(bodies.clone(), Vec::new(), |_| None));
+        assert!(world.sync_scene(bodies, vec![spec], |_| None));
+        assert!(world.joint_by_id("latch") > joint);
     }
 
     #[test]

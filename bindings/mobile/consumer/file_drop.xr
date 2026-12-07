@@ -1,0 +1,38 @@
+export component FileDropConsumer inherits Window {
+    width <- 360px;
+    height <- 420px;
+    in property <string> contents: "No files imported";
+    in property <bool> accepting: true;
+    out property <int> batches: 0;
+    out property <string> error: "";
+    callback imported([string]);
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        Label { text <- "Batches: " + root.batches; }
+        Label { text <- root.contents; }
+        Label { text <- root.error; visible <- root.error != ""; }
+        drop-zone := DropArea {
+            accept-files <- root.accepting;
+            file-extensions <- ["txt", "md"];
+            vertical-stretch <- 1;
+            files-dropped(paths) => {
+                root.batches += 1;
+                root.error = "";
+                root.imported(paths);
+            }
+            files-failed(message) => { root.error = message; }
+            Rectangle {
+                background <- #dbeafe;
+                Label {
+                    text <- "Drop text files";
+                    anchor-fill: parent;
+                    color <- #172f55;
+                    horizontal-alignment <- center;
+                    vertical-alignment <- center;
+                }
+            }
+        }
+    }
+}

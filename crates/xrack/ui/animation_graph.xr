@@ -1,0 +1,109 @@
+export enum AnimationTransitionOn { Signal(string), Finished }
+
+export struct AnimationState { id: string, clip: string, looping: bool, rate: float }
+
+export struct AnimationTransition {
+    from: string, to: string, on: AnimationTransitionOn,
+    enabled: bool, priority: int, blend: float,
+}
+
+export struct AnimationRequest {
+    state: string, clip: string, ticket: int, looping: bool, rate: float, blend: float,
+}
+
+export component GameAnimationGraph inherits Rectangle {
+    in property <[AnimationState]> states;
+    in property <[AnimationTransition]> transitions;
+
+    out property <AnimationRequest> playback;
+    out property <bool> active <- root.playback.ticket > 0;
+    out property <bool> completed: false;
+
+    private property <AnimationRequest> empty-playback;
+    private property <AnimationState> missing;
+    private property <AnimationState> chosen;
+    private property <AnimationTransition> empty-edge;
+    private property <AnimationTransition> best-edge;
+    private property <int> sequence: 0;
+
+    visible: false;
+
+    pure callback playable(state: AnimationState) -> bool => { true }
+
+    pure function named(id: string) -> AnimationState {
+        Model.at(root.states, Model.index-of(root.states, "id", id), root.missing)
+    }
+
+    pure function usable(state: AnimationState) -> bool {
+        state.id != "" && state.clip != "" && state.rate != 0 && Math.is-finite(state.rate) && root.playable(state)
+    }
+
+    pure function matches(left: AnimationTransitionOn, right: AnimationTransitionOn) -> bool {
+        match left {
+            Signal(name) => match right {
+                Signal(other) => name == other,
+                Finished => false,
+            },
+            Finished => match right {
+                Signal(_) => false,
+                Finished => true,
+            },
+        }
+    }
+
+    callback request(state: AnimationState, blend: float) -> bool => {
+        let accepted = root.sequence < 9223372036854775807;
+        if accepted {
+            root.sequence += 1;
+            root.completed = false;
+            root.playback = AnimationRequest {
+                state: state.id, clip: state.clip, ticket: root.sequence,
+                looping: state.looping, rate: state.rate, blend: blend,
+            };
+        }
+        accepted
+    }
+
+    callback start(id: string) -> bool => {
+        let state = root.named(id);
+        root.usable(state) && root.request(state, 0)
+    }
+
+    callback stop() => {
+        root.playback = root.empty-playback;
+        root.completed = false;
+    }
+
+    callback resolve(on: AnimationTransitionOn) -> bool => {
+        root.best-edge = root.empty-edge;
+        root.chosen = root.missing;
+        let current = root.playback.state;
+        for edge in root.transitions {
+            let from-current = edge.from == current;
+            let prefer = root.chosen.id == "" || edge.priority > root.best-edge.priority
+                || (edge.priority == root.best-edge.priority && from-current && root.best-edge.from != current);
+            if edge.enabled && prefer && (edge.from == "" || from-current) && root.matches(edge.on, on)
+                && edge.blend >= 0 && Math.is-finite(edge.blend) {
+                let state = root.named(edge.to);
+                if root.usable(state) {
+                    root.best-edge = edge;
+                    root.chosen = state;
+                }
+            }
+        }
+        root.chosen.id != "" && root.request(root.chosen, root.best-edge.blend)
+    }
+
+    callback signal(name: string) -> bool => {
+        root.active && name != "" && root.resolve(AnimationTransitionOn::Signal(name))
+    }
+
+    callback complete(ticket: int) -> bool => {
+        let accepted = root.active && ticket == root.playback.ticket && !root.playback.looping && !root.completed;
+        if accepted {
+            root.completed = true;
+            root.resolve(AnimationTransitionOn::Finished);
+        }
+        accepted
+    }
+}

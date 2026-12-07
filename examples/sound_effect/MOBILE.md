@@ -34,3 +34,5 @@ python3 bindings/mobile/verification/make_ios_consumer.py --sound-effect \
 ```
 
 `XRackConsumer` scheme 中的 `SoundEffectUITests` 会分别验证独立应用和嵌入 SDK。手动启动消费应用时用 `--sound-effect`。
+
+`SoundEffectUITests/testAudioInterruptionStopsLoopingEffect` 在模拟器中向 iOS 音频会话发出中断和结束通知，验证中断会停止循环音效，用户重新触发后才播放。

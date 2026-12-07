@@ -2,7 +2,7 @@
 
 mod spatial;
 
-pub use spatial::{SoundDistanceModel, SoundSpatial};
+pub use spatial::{SoundDistanceModel, SoundSpatial, SoundSpatialMode};
 
 use crate::{Node, Property, Value};
 use std::{

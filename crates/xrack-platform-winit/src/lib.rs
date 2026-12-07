@@ -6,6 +6,8 @@ mod android;
 mod clipboard;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod credentials;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod device_authentication;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod file_drop;
@@ -86,6 +88,8 @@ use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use credentials::MobileCredentialStore;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use device_authentication::DeviceAuthentication;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use desktop::{ApplicationState, ScreenAwakeGuard};
 pub use desktop::{
@@ -235,12 +239,19 @@ pub use xrack_media::install as install_media;
 #[cfg(feature = "media")]
 pub use xrack_media::voice;
 
-/// Provide the Android process VM for platform TLS verification on media workers.
+/// Provide the Android application context for audio focus and platform TLS.
 #[cfg(target_os = "android")]
 #[doc(hidden)]
-pub fn register_android_media_tls(_vm: jni::JavaVM) {
+pub fn register_android_media_host(
+    _env: &mut jni::Env<'_>,
+    _context: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<()> {
     #[cfg(feature = "mobile_video")]
-    xrack_media::set_android_tls_vm(_vm);
+    {
+        xrack_media::set_android_tls_vm(_env.get_java_vm()?);
+        xrack_media::register_android_focus(_env, _context)?;
+    }
+    Ok(())
 }
 
 fn install_media_backend() {
@@ -290,6 +301,8 @@ struct WindowState {
     android_app: AndroidApp,
     #[cfg(target_os = "android")]
     android_text: Option<android::text::TextInput>,
+    #[cfg(target_os = "android")]
+    android_file_drop: Option<android::file_drop::Bridge>,
     #[cfg(target_os = "android")]
     android_spin_step_focus: Option<Target>,
     #[cfg(target_os = "android")]
@@ -570,6 +583,8 @@ impl WindowState {
             android_app,
             #[cfg(target_os = "android")]
             android_text: None,
+            #[cfg(target_os = "android")]
+            android_file_drop: None,
             #[cfg(not(target_os = "android"))]
             applied_cursor: Cell::new(None),
             frame: FrameCache::default(),
@@ -746,6 +761,8 @@ pub(crate) enum UserEvent {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     MobilePermission(permission::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
+    AuthenticateDevice(device_authentication::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     CurrentLocation(location::Request),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     WatchLocation(location::WatchRequest),
@@ -775,6 +792,8 @@ pub(crate) enum UserEvent {
     AndroidBack {
         token: i64,
     },
+    #[cfg(target_os = "android")]
+    AndroidFileDrop(i64, android::file_drop::Event),
     NativeDialogFinished {
         id: u64,
         result: NativeDialogResult,
@@ -1119,6 +1138,8 @@ struct Application<C> {
     modifiers: ModifiersState,
     #[cfg(target_os = "android")]
     android_keyboard: android::keyboard::Keyboard,
+    #[cfg(target_os = "android")]
+    android_dropped_files: Vec<android::file_drop::Copies>,
     list_ime_focus: Option<xrack_layout::Target>,
     inspection_press: bool,
     web_views: web_view::NativeViews,
@@ -1205,6 +1226,8 @@ impl<C: Component> Application<C> {
             modifiers: ModifiersState::default(),
             #[cfg(target_os = "android")]
             android_keyboard: android::keyboard::Keyboard::default(),
+            #[cfg(target_os = "android")]
+            android_dropped_files: Vec::new(),
             list_ime_focus: None,
             inspection_press: false,
             web_views: web_view::NativeViews::default(),
@@ -1444,6 +1467,21 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::AuthenticateDevice(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::authenticate_device(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task =
+                        ios::device_authentication::present(request, state.ios_modal_queue.clone());
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             UserEvent::CurrentLocation(request) => {
                 if let Some(_state) = &self.state {
                     #[cfg(target_os = "android")]
@@ -1611,6 +1649,11 @@ impl<C: Component> Application<C> {
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             UserEvent::NativeFileDrag { window, input } => {
                 self.update_native_file_drag(window, input);
+                false
+            }
+            #[cfg(target_os = "android")]
+            UserEvent::AndroidFileDrop(token, event) => {
+                self.android_file_drop(token, event);
                 false
             }
             #[cfg(target_os = "ios")]
@@ -2957,10 +3000,16 @@ impl<C: Component> Application<C> {
             self.web_views
                 .sync(scene, layout, &self.input, state.window.scale_factor());
         }
+        #[cfg(target_os = "android")]
+        let first_frame = self.frame.prepared().is_none();
         let previous = self.frame.replace(frame);
         self.flush_swipe_events(Some(&previous));
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         self.install_file_drop();
+        #[cfg(target_os = "android")]
+        if first_frame || !Rc::ptr_eq(&previous, self.frame.scene()) {
+            self.sync_android_file_drop();
+        }
         self.dispatch_drag(drag);
         self.dispatch_drag(files);
         if let Some((previous, event)) = cancelled_gesture {
@@ -4296,7 +4345,7 @@ impl<C: Component> Application<C> {
         false
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     fn update_native_file_drag(
         &mut self,
         window: WindowId,

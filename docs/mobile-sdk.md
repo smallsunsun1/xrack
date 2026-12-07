@@ -146,6 +146,12 @@ Android 用 `XRackNetworkMonitor(context)` 观察默认网络，其 `status` 是
 
 Swift 用 `XRackNetworkMonitor()` 启动观察，在 `Task` 中通过 `for await status in monitor.updates` 接收更新。保留监视对象直到订阅结束，调用 `cancel()` 会停止观察并结束流。两端可以把状态写入同一组 `.xr` 属性。[网络状态示例](../examples/mobile-network/README.md)
 
+### 设备认证
+
+在用户点击解锁或确认敏感操作后，Kotlin 协程可调用 `XRackDeviceAuthentication.authenticate(activity, "解锁私密笔记")`，Swift 主线程的 `Task` 可调用 `try await XRackDeviceAuthentication.authenticate(reason: "解锁私密笔记")`。两端都返回通过、取消或不可用。只有通过才能执行需要二次验证的操作。取消宿主任务会关闭对应的系统请求。
+
+Android 应用声明 `android.permission.USE_BIOMETRIC`。支持的系统使用强生物识别或系统锁屏凭据，API 26 至 29 使用系统锁屏凭据。启用 Face ID 的 iOS 应用在 Info.plist 中写入 `NSFaceIDUsageDescription`。认证只返回操作结果，应用可在自己的生命周期内决定何时重新锁定页面。要保护存储中的资料，继续使用相应的加密和凭据存储机制。[设备认证示例](../examples/mobile-authentication/README.md) · [Android BiometricPrompt](https://developer.android.com/reference/android/hardware/biometrics/BiometricPrompt.Builder) · [Apple LocalAuthentication](https://developer.apple.com/documentation/localauthentication/lacontext)
+
 ### 移动端系统栏
 
 Android 的宿主可在主线程调用 `XRackSystemBars(...).applyTo(window)`。在 UIKit 中，用 `XRackViewController(component:systemBars:)` 作为窗口根控制器，再修改控制器的 `systemBars`。如需把它放在现有容器控制器内，由父控制器通过 UIKit 的子控制器转发接口决定系统栏外观。[系统栏示例](../examples/mobile-system-bars/README.md)
@@ -155,6 +161,30 @@ Android 的宿主可在主线程调用 `XRackSystemBars(...).applyTo(window)`。
 宿主继续通过自己的 Activity 或场景代理接收系统事件。Kotlin 将 `onCreate` 或 `onNewIntent` 收到的 Intent 传入 `XRackOpenedDocuments.copyFromIntent(context, intent, maxTotalBytes)`，在协程中读取 `files`，再通过 `use` 或 `close()` 释放批次。
 
 Swift 将场景代理收到的文件 URL 传入 `try await XRackOpenedDocuments.copy(from: urls, maxTotalBytes: limit)`。冷启动用 `UIScene.ConnectionOptions.urlContexts`，运行中用 `scene(_:openURLContexts:)`。SDK 在工作线程进行协调读取，返回的批次持有缓存文件直到对象释放。两端均按批次处理上限，失败时清理临时副本。[接收文档示例](../examples/mobile-documents/README.md)
+
+### 选择和另存文件
+
+在用户点击后，Kotlin 可调用 `XRackDocumentPicker.pickFiles(activity, mimeTypes = listOf("text/plain"), limit = 1)`，Swift 对应 `try await XRackDocumentPicker.pickFiles(from: controller, contentTypes: [.plainText], limit: 1)`。系统文件界面允许选择本地或文档提供方中的文件。一次可选 1 到 32 份，默认共用 64 MiB 的复制上限。SDK 按系统返回的顺序复制文件，取消时返回 `null` 或 `nil`。读取期间请保留批次对象。[Android 文档选择](https://developer.android.com/guide/components/intents-common#OpenFile) · [UIKit 文件选择器](https://developer.apple.com/documentation/uikit/uidocumentpickerviewcontroller)
+
+要另存一份文件，调用 Kotlin 的 `XRackDocumentPicker.exportFile(activity, file)` 或 Swift 的 `try await XRackDocumentPicker.exportFile(url, from: controller)`。SDK 先创建私有快照，再由用户在系统文件界面选择保存位置。保存完成返回 `true`，用户取消返回 `false`。Android 用系统另存为界面处理文件名，iOS 通过系统文件选择器导出副本。
+
+Android 的 `EmbeddedActivity` 可用 `--ez xrack-document-picker true` 启动。回归用例运行 `embedded_android_ui_test` 并传入 `--test_arg=--document-picker`。iOS 用 `make_ios_consumer.py --document-picker` 生成工程并运行 `DocumentPickerUITests`。测试通过系统文件界面打开文档、取消、保存副本，再读回导出的文件。[共用 `.xr` 示例](../bindings/mobile/consumer/document_picker.xr)
+
+### 从系统相册选图
+
+在用户回调中用 Kotlin 的 `XRackPhotoPicker.pickImages(activity, limit = 2)`，或 Swift 的 `try await XRackPhotoPicker.pickImages(from: controller, limit: 2)`。两端都调用系统相册，只接收用户选择的图片。Android 在系统 Photo Picker 不可用时使用图片文件选择器。iOS 在支持的资产上优先保留当前格式。[Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker) · [Apple 选图示例](https://developer.apple.com/documentation/PhotoKit/selecting-photos-and-videos-in-ios)
+
+一次可选 1 到 32 张，`maxTotalBytes` 的默认值为 64 MiB。SDK 按系统返回的顺序复制到应用私有目录，支持有序选择的系统会保留用户点选顺序。用户取消时返回 `null` 或 `nil`。复制失败时整批回滚。请在读取期间保留选择对象，Android 用 `close()` 释放副本，Swift 在选择对象释放时清理。
+
+两端的 SDK 验证项目加载同一份 `.xr`。Android 可用 `EmbeddedActivity` 的 `--ez xrack-photo-picker true` 启动，或在专用模拟器上运行 `//bindings/mobile/consumer:embedded_android_ui_test`，在常规的 APK 和模拟器参数之外传入 `--test_arg=--photo-picker`。iOS 用 `make_ios_consumer.py` 的 `--photo-picker` 选项生成工程。运行 `PhotoPickerUITests` 前，用 `xcrun simctl addmedia` 依次向测试模拟器导入 48×48 和 64×48 像素的图片，确保它们是最近添加的两张。[共用选图示例](../bindings/mobile/consumer/photo_picker.xr)
+
+### 系统分享
+
+在用户点击后，Kotlin 可调用 `XRackShareSheet.shareText(activity, text)` 或 `shareFiles(activity, files)`。Swift 对应 `try await XRackShareSheet.shareText(text, from: controller)` 和 `shareFiles(urls, from: controller)`。iPad 会使用当前窗口中的 `anchor` 视图定位弹层，省略时以宿主视图中央为锚点。[Android Sharesheet](https://developer.android.com/training/sharing/send) · [UIKit 分享弹层](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller)
+
+Android 在系统报告用户选择了目标或执行了分享面板动作时返回 `true`，iOS 在所选操作完成时返回 `true`。关闭分享面板返回 `false`。文件分享一次接收 1 到 32 份文件，`maxTotalBytes` 默认为 64 MiB。系统收到的是私有副本，Android 目标应用通过临时只读 URI 取得副本，副本可供接收方在面板关闭后读取。Android 临时缓存有效期为一天，iOS 在系统操作结束后释放副本。
+
+Android 的验证项目可用 `--ez xrack-share-sheet true` 启动，或使用 `embedded_android_ui_test` 的 `--test_arg=--share-sheet` 和 `--test_arg=--share-receiver-apk=<接收端 APK>`。iOS 用 `make_ios_consumer.py` 的 `--share-sheet` 选项生成项目，在 iPad 模拟器运行 `ShareSheetUITests`。[共用分享示例](../bindings/mobile/consumer/share_sheet.xr)
 
 ## 页面状态恢复
 
@@ -270,6 +300,14 @@ iOS 的 Dynamic Type 和 Android 的系统字体大小同时影响文字测量�
 Android 的 `--ez xrack-appearance true` 和 iOS 的 `--appearance` 会打开同一个 `AppearanceConsumer`。 独立 Rust 应用也可以运行这个组件，使用原生设置验证同样的布局和动画行为。可通过系统设置改变主题、字体大小和动画偏好。对照两行文字可以检查继承方向与显式从左到右的区别，点 **Change width** 可以观察动画。iOS 示例的 **Change host traits** 可以在应用内切换视图的主题、字体大小和方向。[独立应用示例与 Android 回归命令](../examples/mobile-appearance/README.md)
 
 在 Android 13 及以上的测试模拟器上，可用 `bazel run //bazel:adb -- -s <模拟器编号> shell cmd locale set-app-locales dev.xrack.sdk.consumer --locales ar` 切到阿拉伯语，再省略 `--locales ar` 恢复跟随系统语言。[Android 应用语言设置](https://developer.android.com/guide/topics/resources/app-languages)
+
+## 嵌入视图的文件拖放
+
+在 `XRackSurfaceView` 和 `XRackView` 中声明 `DropArea { accept-files: true; }` 就可以接收系统拖入的文件。Android 从拖放事件取得临时 `content://` 读取授权，iOS 在 `UIDropInteraction` 中向文件提供方请求副本。应用可通过 `file-extensions` 筛选目标，用 `position-changed` 和 `exited` 提供拖动反馈。[Android 多窗口拖放](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window) · [UIKit 拖放](https://developer.apple.com/documentation/uikit/making-a-view-into-a-drop-destination)
+
+每批最多 32 个文件，共用 64 MiB 的复制上限。XRack 在复制完成后复查目标及扩展名，按源顺序把应用私有副本的路径交给 `files-entered` 和 `files-dropped`。复制失败时可处理 `files-failed`。嵌入视图关闭时清理副本，需要长期保留的文件应在业务回调中移入应用自己的存储目录。
+
+两套 SDK 示例加载同一个 `FileDropConsumer`。Android 用 `--ez xrack-file-drop true` 启动 `EmbeddedActivity`，从 **Drag two documents** 拖到 **Drop text files**。也可运行 `//bindings/mobile/consumer:embedded_android_ui_test` 并传入 `--test_arg=--file-drop`。iOS 用 `make_ios_consumer.py --file-drop` 生成 SDK 测试项目，运行 `FileDropUITests`。用例检查文件顺序及内容，并拒绝混合扩展名和复制期间失效的目标。[共用 .xr 示例](../bindings/mobile/consumer/file_drop.xr)
 
 ## 嵌入视图的多点触控
 

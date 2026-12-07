@@ -40,6 +40,7 @@ FRAMEWORKS = (
     "CoreText",
     "Foundation",
     "ImageIO",
+    "LocalAuthentication",
     "Metal",
     "Network",
     "PhotosUI",
@@ -96,10 +97,25 @@ def check_aar(path: Path) -> None:
         if not abis:
             raise ValueError("the AAR has no XRack Android runtime")
         with ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
-            for name in ("XRackActivity", "XRackSdk", "XRackSurfaceView"):
+            for name in (
+                "XRackActivity",
+                "XRackAuthenticationActivity",
+                "XRackDeviceAuthentication",
+                "XRackDocumentPicker",
+                "XRackLocalNotifications",
+                "XRackNotifications",
+                "XRackPhotoPicker",
+                "XRackPickerActivity",
+                "XRackSdk",
+                "XRackShareSheet",
+                "XRackShareSheetReceiver",
+                "XRackSurfaceView",
+            ):
                 classes.getinfo(f"dev/xrack/platform/{name}.class")
         manifest = ET.fromstring(archive.read("AndroidManifest.xml"))
-        activity = manifest.find("./application/activity")
+        activity = manifest.find(
+            f"./application/activity[@{{{ANDROID}}}name='dev.xrack.platform.XRackActivity']"
+        )
         if (
             activity is None
             or activity.get(f"{{{ANDROID}}}exported") != "false"
@@ -107,6 +123,29 @@ def check_aar(path: Path) -> None:
             is None
         ):
             raise ValueError("expected the private XRack SDK Activity")
+        authentication = manifest.find(
+            f"./application/activity[@{{{ANDROID}}}name='dev.xrack.platform.XRackAuthenticationActivity']"
+        )
+        if (
+            authentication is None
+            or authentication.get(f"{{{ANDROID}}}exported") != "false"
+        ):
+            raise ValueError("expected the private XRack authentication Activity")
+        picker = manifest.find(
+            f"./application/activity[@{{{ANDROID}}}name='dev.xrack.platform.XRackPickerActivity']"
+        )
+        if picker is None or picker.get(f"{{{ANDROID}}}exported") != "false":
+            raise ValueError("expected the private XRack picker Activity")
+        share = manifest.find(
+            f"./application/receiver[@{{{ANDROID}}}name='dev.xrack.platform.XRackShareSheetReceiver']"
+        )
+        if share is None or share.get(f"{{{ANDROID}}}exported") != "false":
+            raise ValueError("expected the private XRack share result receiver")
+        reminders = manifest.find(
+            f"./application/receiver[@{{{ANDROID}}}name='dev.xrack.platform.XRackNotifications']"
+        )
+        if reminders is None or reminders.get(f"{{{ANDROID}}}exported") != "false":
+            raise ValueError("expected the private XRack local notification receiver")
 
 
 def assemble_aar(host: Path, libraries: list[Path], out: Path) -> None:
@@ -364,11 +403,14 @@ def package_ios(
 
 def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None:
     archive.writestr(zip_entry("Package.swift"), manifest)
-    include_file(
-        archive,
-        INPUTS / "XRackMobile.swift",
-        "Sources/XRackMobile/XRackMobile.swift",
-    )
+    for source in (
+        "XRackDocumentPicker.swift",
+        "XRackLocalNotifications.swift",
+        "XRackMobile.swift",
+        "XRackPhotoPicker.swift",
+        "XRackShareSheet.swift",
+    ):
+        include_file(archive, INPUTS / source, f"Sources/XRackMobile/{source}")
     if plugin:
         include_file(
             archive,

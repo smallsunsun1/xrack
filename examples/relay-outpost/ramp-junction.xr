@@ -1,0 +1,233 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationLocation3D, NavigationMesh3D, NavigationMeshIssue, NavigationPathFollower3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+
+component RampCourse inherits Rectangle {
+    in property <bool> open: true;
+    in property <int> fault: 0;
+    in property <bool> upper-deck: false;
+    in property <bool> all-walkable: true;
+    out property <[NavigationPoint3D]> vertices <- [
+        NavigationPoint3D { position: Point3D.new(0, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(2, 0, 0) },
+        NavigationPoint3D { position: Point3D.new(0, 0, 2) },
+        NavigationPoint3D { position: Point3D.new(2, 0, 2) },
+        NavigationPoint3D { position: Point3D.new(4, 1, 0) },
+        NavigationPoint3D { position: Point3D.new(4, 1, 2) },
+        NavigationPoint3D { position: Point3D.new(2, 0, 4) },
+        NavigationPoint3D { position: Point3D.new(4, 1, 4) },
+        NavigationPoint3D { position: Point3D.new(0, 2, 0) },
+        NavigationPoint3D { position: Point3D.new(2, 2, 0) },
+        NavigationPoint3D { position: Point3D.new(0, 2, 2) },
+        NavigationPoint3D { position: Point3D.new(2, 2, 2) },
+    ];
+    out property <[NavigationTriangle3D]> triangles <- [
+        NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: root.all-walkable },
+        NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: root.all-walkable },
+        NavigationTriangle3D { a: 1, b: 4, c: root.fault == 1 ? 99 : 3, enabled: root.all-walkable && root.open },
+        NavigationTriangle3D { a: 4, b: 5, c: 3, enabled: root.all-walkable && root.open },
+        NavigationTriangle3D { a: 3, b: 5, c: 6, enabled: root.all-walkable },
+        NavigationTriangle3D { a: 5, b: root.fault == 2 ? 3 : 7, c: 6, enabled: root.all-walkable },
+        NavigationTriangle3D { a: root.fault == 3 ? 1 : 8, b: root.fault == 3 ? 3 : 9, c: 10,
+            enabled: root.all-walkable && root.upper-deck },
+        NavigationTriangle3D { a: 9, b: 11, c: 10, enabled: root.all-walkable && root.upper-deck },
+    ];
+
+    out property <point3d> start: Point3D.new(0.4, 0, 1.65);
+    out property <point3d> goal: Point3D.new(2.4, 0.2, 3.7);
+    visible: false;
+}
+
+struct RampMarker { position: point3d, scale: vector3d, color: color }
+
+export component RampJunction inherits Window {
+    title: "XRack · Ramp Junction"; width: 760px; height: 468px; background: #111b28;
+
+    in-out property <bool> automatic: false;
+    out property <bool> open: true;
+    out property <bool> found <- root.route.found;
+    out property <bool> arrived <- runner.arrived;
+    out property <int> path-count <- Model.count(root.route.points);
+    out property <int> portal-count <- nav.portal-count;
+    out property <point3d> position <- runner.position;
+    out property <bool> ready: false;
+
+    private property <NavigationRoute3D> route;
+    private property <NavigationPoint3D> missing;
+    private property <[RampMarker]> markers;
+    private property <color> accent <- root.open ? #76d8bf : #e99b7c;
+
+    course := RampCourse { open <- root.open; }
+    nav := NavigationMesh3D {
+        vertices <- course.vertices;
+        triangles <- course.triangles;
+    }
+    runner := NavigationPathFollower3D { speed: 2; }
+
+    pure function map-x(point: point3d) -> length { 62px + point.x * 57px }
+    pure function map-y(point: point3d) -> length { 34px + point.z * 50px }
+
+    callback replan() => {
+        root.ready = nav.bake();
+        root.route = nav.plan(course.start, course.goal, 0.12);
+        root.markers = [];
+        if root.route.found {
+            runner.follow-route(root.route);
+            for next[index] in root.route.points {
+                if index > 0 {
+                    let first = Model.at(root.route.points, index - 1, root.missing);
+                    for step in 6 {
+                        let t = step / 6.0;
+                        Model.append(root.markers, RampMarker {
+                            position: Point3D.new(first.position.x + (next.position.x - first.position.x) * t,
+                                first.position.y + (next.position.y - first.position.y) * t + 0.055,
+                                first.position.z + (next.position.z - first.position.z) * t),
+                            scale: Vector3D.new(0.09, 0.09, 0.09), color: #d4e6f4,
+                        });
+                    }
+                }
+            }
+        } else { runner.stop(); }
+    }
+
+    callback toggle-gate() => { root.open = !root.open; root.replan(); }
+    callback advance(seconds: float) => { runner.advance(seconds); }
+
+    clock := GameClock {
+        steps-per-second: 12;
+        running <- root.automatic && root.found && !root.arrived;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 11px; width: 478px; height: 37px; text: "Ramp Junction"; color: #eaf5ff; font-size: 29px; }
+    Text {
+        x: 20px; y: 53px; width: 720px; height: 24px; color: #a8c3d7; font-size: 13px;
+        text: "One triangle mesh, two views. Close the ramp gate to remove its connection.";
+    }
+    route-label := Text {
+        x: 500px; y: 16px; width: 240px; height: 27px; font-size: 16px; horizontal-alignment: right; color <- root.accent;
+        text <- !root.ready ? "Awaiting bake" : !root.found ? "No route" : root.arrived ? "Arrived" : "Route ready";
+    }
+
+    Rectangle {
+        x: 20px; y: 85px; width: 350px; height: 275px; border-radius: 8px; background: #20394e;
+        Text { x: 13px; y: 8px; text: "2D / WALKABLE SURFACE"; color: #acc9dd; font-size: 13px; }
+        Rectangle { x: 62px; y: 34px; width: 114px; height: 100px; background: #3b5b72; }
+        Rectangle { x: 176px; y: 34px; width: 114px; height: 100px; background <- root.open ? #487385 : #77564f; }
+        Rectangle { x: 176px; y: 134px; width: 114px; height: 100px; background: #4c7884; }
+        Rectangle { x: 172px; y: 35px; width: 7px; height: 98px; background <- root.accent; }
+        for mark in root.markers : Rectangle {
+            x <- root.map-x(mark.position) - 2px; y <- root.map-y(mark.position) - 2px; width: 4px; height: 4px;
+            border-radius: 2px; background: #d4e6f4;
+        }
+        Rectangle {
+            x <- root.map-x(course.goal) - 9px; y <- root.map-y(course.goal) - 9px; width: 18px; height: 18px;
+            border-radius: 4px; background: #c5b0df;
+        }
+        Rectangle {
+            x <- root.map-x(root.position) - 7px; y <- root.map-y(root.position) - 7px; width: 14px; height: 14px;
+            border-radius: 7px; background: #82e2c8; visible <- root.found;
+        }
+    }
+
+    SceneView3D {
+        x: 390px; y: 85px; width: 350px; height: 275px; camera: "eye"; scene-background: #20394e;
+        scene-tone-map: none; ambient-intensity: 0.85;
+        eye := Camera3D {
+            position: Point3D.new(4.35, 8.1, 8.7); look-at-point: Point3D.new(2, 0, 2); orthographic-height: 6.1;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.9, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1, -0.12, 1); scale: Vector3D.new(2, 0.24, 2); color: #567a90;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3, 0.4, 1); scale: Vector3D.new(2.236, 0.18, 2);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 0, 26.565)); color <- root.open ? #6097a2 : #9f7b6e;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3, 0.4, 3); scale: Vector3D.new(2.236, 0.18, 2);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 0, 26.565)); color: #679fa7;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(2, 0.22, 1); scale: Vector3D.new(0.12, 0.55, 1.98);
+            color: #e99b7c; visible <- !root.open;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; color: #ffffff; visible <- root.found;
+            instance-table <- Scene3D.instance-table(root.markers);
+        }
+        Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(course.goal.x, course.goal.y + 0.11, course.goal.z);
+            scale: Vector3D.new(0.23, 0.22, 0.23); color: #c5b0df;
+        }
+        Model3D {
+            mesh: "primitive:sphere";
+            position <- Point3D.new(root.position.x, root.position.y + 0.15, root.position.z);
+            scale: Vector3D.new(0.29, 0.29, 0.29); color: #82e2c8; visible <- root.found;
+        }
+    }
+    Text { x: 403px; y: 93px; text: "3D / RAMP DECK"; color: #acc9dd; font-size: 13px; }
+    stats-label := Text {
+        x: 20px; y: 372px; width: 720px; height: 24px; color: #adc9dc; font-size: 15px;
+        text <- Strings.format("Portals {}   ·   Path points {}   ·   Height {}",
+            root.portal-count, root.path-count, Math.round(root.position.y * 100) / 100.0);
+    }
+
+    plan-button := Button { x: 20px; y: 410px; width: 136px; height: 37px; text: "Bake and plan"; clicked => { root.replan(); } }
+    gate-button := Button { x: 166px; y: 410px; width: 128px; height: 37px; text <- root.open ? "Close gate" : "Open gate";
+        clicked => { root.toggle-gate(); } }
+    step-button := Button { x: 304px; y: 410px; width: 104px; height: 37px; text: "Step";
+        enabled <- root.found && !root.arrived && !root.automatic; clicked => { root.advance(0.35); } }
+    clock-button := Button { x: 418px; y: 410px; width: 112px; height: 37px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.found && !root.arrived; clicked => { root.automatic = !root.automatic; } }
+}
+
+export component NavigationMeshProbe inherits Window {
+    in-out property <bool> open: true;
+    in-out property <int> fault: 0;
+    in-out property <bool> upper-deck: false;
+    in-out property <bool> all-walkable: true;
+    in-out property <float> slope: 45;
+    in-out property <float> width-limit: 0;
+    out property <bool> found <- root.route.found;
+    out property <int> faces <- Model.count(root.route.faces);
+    out property <int> points <- Model.count(root.route.points);
+    out property <int> walkable <- nav.walkable-count;
+    out property <int> portals <- nav.portal-count;
+    out property <bool> valid-location <- root.location.valid;
+    out property <int> located-face <- root.location.face;
+    out property <point3d> projected <- root.location.position;
+    out property <point3d> sample;
+    out property <string> issue <- match nav.issue {
+        Valid => "valid", Empty => "empty", InvalidSettings => "settings", InvalidVertex => "vertex",
+        InvalidTriangle => "triangle", NonManifold => "edge", InvalidLink => "link",
+    };
+
+    private property <NavigationRoute3D> route;
+    private property <NavigationLocation3D> location;
+    private property <NavigationPoint3D> missing;
+
+    course := RampCourse {
+        open <- root.open; fault <- root.fault; upper-deck <- root.upper-deck; all-walkable <- root.all-walkable;
+    }
+    nav := NavigationMesh3D {
+        vertices <- course.vertices;
+        triangles <- course.triangles;
+        max-slope <- root.slope;
+        min-portal-width <- root.width-limit;
+    }
+
+    callback bake() -> bool => { nav.bake() }
+    callback plan(reverse: bool) => {
+        root.route = nav.plan(reverse ? course.goal : course.start, reverse ? course.start : course.goal, 0.12);
+    }
+    callback plan-between(from: point3d, to: point3d) => { root.route = nav.plan(from, to, 0.12); }
+    callback project(point: point3d, tolerance: float) => { root.location = nav.locate(point, tolerance); }
+    callback read(index: int) => {
+        let point = Model.at(root.route.points, index, root.missing);
+        root.sample = point.position;
+    }
+}

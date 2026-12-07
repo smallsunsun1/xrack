@@ -6,7 +6,8 @@ mod photos;
 mod share;
 
 use crate::{
-    MobilePermission, PermissionStatus, mobile_navigation,
+    DeviceAuthentication, MobilePermission, PermissionStatus, device_authentication,
+    mobile_navigation, native_dialog::until_canceled,
     permission::{Operation, Request},
 };
 use android_activity::AndroidApp;
@@ -37,7 +38,7 @@ static PENDING: LazyLock<Mutex<HashMap<i64, PendingReply>>> =
 static BUSY_ACTIVITIES: LazyLock<Mutex<HashSet<usize>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-struct Pending(i64);
+struct Pending<'a>(i64, Option<&'a AndroidApp>);
 
 struct PendingReply {
     send: oneshot::Sender<NativeDialogResult>,
@@ -52,6 +53,7 @@ enum DialogKind {
     Message(MessageButtons),
     Share,
     Permission,
+    Authentication,
     Camera,
     ExternalTarget,
 }
@@ -63,6 +65,7 @@ enum Dialog<'a> {
     ShareText(&'a str),
     ShareFiles(&'a share::FileIntent),
     Permission(&'a str),
+    Authentication(&'a str),
     Camera(&'a str),
     ExternalTarget(&'a mobile_navigation::Target),
 }
@@ -75,6 +78,7 @@ impl Dialog<'_> {
             Self::Message(buttons, ..) => DialogKind::Message(*buttons),
             Self::ShareText(_) | Self::ShareFiles(_) => DialogKind::Share,
             Self::Permission(_) => DialogKind::Permission,
+            Self::Authentication(_) => DialogKind::Authentication,
             Self::Camera(_) => DialogKind::Camera,
             Self::ExternalTarget(_) => DialogKind::ExternalTarget,
         }
@@ -116,6 +120,28 @@ pub(crate) async fn permission(request: Request, app: AndroidApp) {
         )),
         Err(error) => Err(error),
     };
+    let _ = request.reply.send(result);
+}
+
+pub(crate) async fn authenticate_device(
+    mut request: device_authentication::Request,
+    app: AndroidApp,
+) {
+    let result = until_canceled(
+        request.reply.closed(),
+        open(&app, Dialog::Authentication(&request.reason)),
+    )
+    .await;
+    let Some(result) = result else { return };
+    let result = result.and_then(|panel| match panel.result {
+        NativeDialogResult::Button(StandardButtonKind::Ok) => {
+            Ok(DeviceAuthentication::Authenticated)
+        }
+        NativeDialogResult::Button(StandardButtonKind::No) => Ok(DeviceAuthentication::Unavailable),
+        NativeDialogResult::Canceled => Ok(DeviceAuthentication::Canceled),
+        NativeDialogResult::Failed(error) => Err(error),
+        _ => Err("The Android activity returned an unexpected authentication result.".into()),
+    });
     let _ = request.reply.send(result);
 }
 
@@ -375,10 +401,21 @@ async fn document_worker<T: Send + 'static>(
         .map_err(|_| "The Android document worker stopped.")?
 }
 
-impl Drop for Pending {
+impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        if let Ok(mut pending) = PENDING.lock() {
-            pending.remove(&self.0);
+        let removed = PENDING
+            .lock()
+            .is_ok_and(|mut pending| pending.remove(&self.0).is_some());
+        if removed && let Some(app) = self.1 {
+            let _ = crate::android::directory::with_activity(app, |env, activity| {
+                env.call_method(
+                    activity,
+                    jni_str!("cancelDeviceAuthentication"),
+                    jni_sig!("(J)V"),
+                    &[JValue::Long(self.0)],
+                )?;
+                Ok(())
+            });
         }
     }
 }
@@ -467,7 +504,10 @@ async fn open_panel(
             share: None,
         },
     );
-    let _pending = Pending(token);
+    let _pending = Pending(
+        token,
+        (dialog.kind() == DialogKind::Authentication).then_some(app),
+    );
     crate::android::directory::with_activity(app, |env, activity| {
         let class = env.get_object_class(activity)?;
         // SAFETY: Both callbacks use the instance JNI ABI declared by XRackActivity.
@@ -537,6 +577,15 @@ async fn open_panel(
                     &[JValue::Long(token), JValue::Object(name.as_ref())],
                 )?;
             }
+            Dialog::Authentication(reason) => {
+                let reason = env.new_string(reason)?;
+                env.call_method(
+                    activity,
+                    jni_str!("showDeviceAuthentication"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(token), JValue::Object(reason.as_ref())],
+                )?;
+            }
             Dialog::Camera(directory) => {
                 let directory = env.new_string(directory)?;
                 env.call_method(
@@ -586,7 +635,7 @@ extern "system" fn finish_dialog<'local>(
             let value = match result {
                 0 => NativeDialogResult::Canceled,
                 2 => NativeDialogResult::Button(StandardButtonKind::Ok),
-                3 if pending.kind == DialogKind::Permission => {
+                3 if matches!(pending.kind, DialogKind::Permission | DialogKind::Authentication) => {
                     NativeDialogResult::Button(StandardButtonKind::No)
                 }
                 _ => NativeDialogResult::Failed(

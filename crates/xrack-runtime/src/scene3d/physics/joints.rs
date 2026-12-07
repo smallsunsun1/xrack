@@ -1,8 +1,8 @@
 //! Rigid-body constraints authored in world coordinates.
 
 use rapier3d::prelude::{
-    GenericJoint, GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis, Pose, Real,
-    Rotation, Vector,
+    GenericJoint, GenericJointBuilder, ImpulseJoint, ImpulseJointHandle, JointAxesMask, JointAxis,
+    Pose, Real, Rotation, Vector,
 };
 
 use super::{PhysicsWorld3D, Simulation, vector};
@@ -12,6 +12,17 @@ pub(super) struct JointEntry {
     pub(super) handle: ImpulseJointHandle,
     kind: JointKind,
     name: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct JointImpulse {
+    linear: f64,
+    angular: f64,
+}
+
+pub(super) struct BrokenJoint {
+    id: i64,
+    impulse: JointImpulse,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,6 +71,22 @@ impl JointKind {
         let (min, max) = (min as Real, max as Real);
         let valid = min.is_finite() && max.is_finite() && (self != Self::Distance || max > 0.0);
         valid.then_some((axis, [min, max]))
+    }
+
+    fn motor_axis(self) -> Option<JointAxis> {
+        match self {
+            Self::Revolute => Some(JointAxis::AngX),
+            Self::Prismatic => Some(JointAxis::LinX),
+            _ => None,
+        }
+    }
+
+    fn motor_units(self, value: f64) -> Real {
+        if self == Self::Revolute {
+            value.to_radians() as Real
+        } else {
+            value as Real
+        }
     }
 }
 
@@ -182,11 +209,8 @@ impl PhysicsWorld3D {
                 .joints
                 .get(&joint)
                 .map(|entry| (entry.handle, entry.kind))?;
-            let (axis, speed) = match kind {
-                JointKind::Revolute => (JointAxis::AngX, velocity.to_radians() as Real),
-                JointKind::Prismatic => (JointAxis::LinX, velocity as Real),
-                _ => return None,
-            };
+            let axis = kind.motor_axis()?;
+            let speed = kind.motor_units(velocity);
             if !speed.is_finite() {
                 return None;
             }
@@ -197,6 +221,60 @@ impl PhysicsWorld3D {
             } else {
                 joint.data.set_motor_velocity(axis, speed, responsiveness);
                 joint.data.set_motor_max_force(axis, max_force);
+            }
+            Some(())
+        };
+        configure().is_some()
+    }
+
+    /// Drive a hinge to an angle in degrees or a slider to signed world-unit travel.
+    /// The target is constrained to the joint's current limits. Zero force disables the drive.
+    pub fn set_joint_position_motor(
+        &self,
+        joint: i64,
+        target: f64,
+        stiffness: f64,
+        damping: f64,
+        max_force: f64,
+    ) -> bool {
+        if ![stiffness, damping, max_force]
+            .into_iter()
+            .all(|value| value >= 0.0 && (value as Real).is_finite())
+        {
+            return false;
+        }
+        let (stiffness, damping, max_force) =
+            (stiffness as Real, damping as Real, max_force as Real);
+        if max_force > 0.0 && stiffness == 0.0 {
+            return false;
+        }
+        let configure = || {
+            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
+            let entry = simulation.joints.get(&joint)?;
+            let (handle, kind) = (entry.handle, entry.kind);
+            let axis = kind.motor_axis()?;
+            let target = kind.motor_units(target);
+            if !target.is_finite() {
+                return None;
+            }
+            let constraint = simulation.world.impulse_joints.get_mut(handle, true)?;
+            if max_force == 0.0 {
+                constraint.data.motor_axes.remove(axis.into());
+            } else {
+                let target = if kind == JointKind::Revolute {
+                    let pi = std::f64::consts::PI as Real;
+                    target.clamp(-pi, pi)
+                } else {
+                    target
+                };
+                let target = constraint
+                    .data
+                    .limits(axis)
+                    .map_or(target, |limits| target.clamp(limits.min, limits.max));
+                constraint
+                    .data
+                    .set_motor_position(axis, target, stiffness, damping)
+                    .set_motor_max_force(axis, max_force);
             }
             Some(())
         };
@@ -232,6 +310,98 @@ impl PhysicsWorld3D {
                 _ => 0.0,
             };
             Some(f64::from(value))
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Set the solver impulse limits checked after each fixed simulation step.
+    /// Zero disables that limit. Removing a joint explicitly never reports a break.
+    pub fn set_joint_break_impulse(
+        &self,
+        joint: i64,
+        linear_limit: f64,
+        angular_limit: f64,
+    ) -> bool {
+        if ![linear_limit, angular_limit]
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.0)
+        {
+            return false;
+        }
+        self.update(|simulation| {
+            let entry = simulation.joints.get(&joint)?;
+            simulation.world.impulse_joints.get(entry.handle)?;
+            if linear_limit == 0.0 && angular_limit == 0.0 {
+                simulation.breakable_joints.remove(&joint);
+            } else {
+                simulation.breakable_joints.insert(
+                    joint,
+                    JointImpulse {
+                        linear: linear_limit,
+                        angular: angular_limit,
+                    },
+                );
+            }
+            Some(())
+        })
+        .is_some()
+    }
+
+    /// Read reaction and drive impulse magnitude, including a break in the latest batch.
+    pub fn joint_linear_impulse(&self, joint: i64) -> f64 {
+        self.joint_impulse(joint).linear
+    }
+
+    pub fn joint_angular_impulse(&self, joint: i64) -> f64 {
+        self.joint_impulse(joint).angular
+    }
+
+    fn joint_impulse(&self, joint: i64) -> JointImpulse {
+        let read = || {
+            let state = self.0.as_ref()?;
+            state.changed.track();
+            let simulation = state.state.try_borrow().ok()?;
+            if let Some(report) = simulation
+                .broken_joints
+                .iter()
+                .find(|report| report.id == joint)
+            {
+                Some(report.impulse)
+            } else {
+                simulation.solved_joint_impulse(joint)
+            }
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Return the joint handles broken by the latest simulation batch, in step order.
+    pub fn broken_joints(&self) -> Vec<i64> {
+        let read = || {
+            let state = self.0.as_ref()?;
+            state.changed.track();
+            let simulation = state.state.try_borrow().ok()?;
+            Some(
+                simulation
+                    .broken_joints
+                    .iter()
+                    .map(|report| report.id)
+                    .collect(),
+            )
+        };
+        read().unwrap_or_default()
+    }
+
+    pub fn joint_broken(&self, joint: i64) -> bool {
+        let read = || {
+            let state = self.0.as_ref()?;
+            state.changed.track();
+            let simulation = state.state.try_borrow().ok()?;
+            Some(
+                simulation
+                    .broken_joints
+                    .iter()
+                    .any(|report| report.id == joint),
+            )
         };
         read().unwrap_or_default()
     }
@@ -338,10 +508,71 @@ impl Simulation {
     }
 
     pub(super) fn untrack_joint(&mut self, joint: i64) {
-        if let Some(name) = self.joints.remove(&joint).and_then(|entry| entry.name) {
+        if let Some(name) = self.forget_joint(joint) {
             self.authored_joints_changed |= self.authored_joints.remove(&name).is_some();
         }
+    }
+
+    fn forget_joint(&mut self, joint: i64) -> Option<String> {
         self.bounded_distance_joints.remove(&joint);
+        self.breakable_joints.remove(&joint);
+        self.joints.remove(&joint).and_then(|entry| entry.name)
+    }
+
+    fn solved_joint_impulse(&self, joint: i64) -> Option<JointImpulse> {
+        let handle = self.joints.get(&joint)?.handle;
+        let joint = self.world.impulse_joints.get(handle)?;
+        let first = self.world.bodies.get(joint.body1())?;
+        let second = self.world.bodies.get(joint.body2())?;
+        if !joint.data.is_enabled()
+            || !first.is_enabled()
+            || !second.is_enabled()
+            || ![first, second]
+                .into_iter()
+                .any(|body| body.is_dynamic() && !body.is_sleeping())
+        {
+            return None;
+        }
+        let magnitude = |axes: [JointAxis; 3]| {
+            let [x, y, z] = axes.map(|axis| impulse_along(joint, axis));
+            x.hypot(y).hypot(z)
+        };
+        let impulse = JointImpulse {
+            linear: magnitude([JointAxis::LinX, JointAxis::LinY, JointAxis::LinZ]),
+            angular: magnitude([JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ]),
+        };
+        (impulse.linear.is_finite() && impulse.angular.is_finite()).then_some(impulse)
+    }
+
+    pub(super) fn break_overloaded_joints(&mut self) {
+        if self.breakable_joints.is_empty() {
+            return;
+        }
+        let broken: Vec<_> = self
+            .breakable_joints
+            .iter()
+            .filter_map(|(&id, limit)| {
+                let impulse = self.solved_joint_impulse(id)?;
+                let exceeded = (limit.linear > 0.0 && impulse.linear > limit.linear)
+                    || (limit.angular > 0.0 && impulse.angular > limit.angular);
+                exceeded.then_some(BrokenJoint { id, impulse })
+            })
+            .collect();
+        for report in broken {
+            let Some(entry) = self.joints.get(&report.id) else {
+                continue;
+            };
+            if self.world.remove_impulse_joint(entry.handle).is_none() {
+                continue;
+            }
+            if let Some(name) = self.forget_joint(report.id)
+                && let Some(declaration) = self.authored_joints.get_mut(&name)
+            {
+                declaration.handle = None;
+                self.authored_joints_changed = true;
+            }
+            self.broken_joints.push(report);
+        }
     }
 
     pub(super) fn align_distance_joints(&mut self) {
@@ -369,6 +600,24 @@ impl Simulation {
             }
         }
     }
+}
+
+fn impulse_along(joint: &ImpulseJoint, axis: JointAxis) -> f64 {
+    let locked = if joint.data.locked_axes.contains(axis.into()) {
+        f64::from(joint.impulses[axis as usize]).abs()
+    } else {
+        0.0
+    };
+    let limit = joint
+        .data
+        .limits(axis)
+        .map_or(0.0, |limit| f64::from(limit.impulse).abs());
+    let motor = joint
+        .data
+        .motor(axis)
+        .map_or(0.0, |motor| f64::from(motor.impulse).abs());
+    // Motors and stops can load the same axis in opposing directions.
+    locked + limit + motor
 }
 
 pub(super) fn distance_coupling(min: Real) -> JointAxesMask {
@@ -492,6 +741,119 @@ mod tests {
         assert!(world.set_joint_motor(joint, -3.0, 50.0));
         simulate(&world, 160);
         assert!((world.joint_position(joint) + 0.6).abs() < 0.025);
+    }
+
+    #[test]
+    fn position_motors_hold_the_target_and_respect_physics_limits() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 1.0 / 120.0);
+        let origin = Point3D::default();
+        let mount = world.add_sphere(origin, 0.08, 0.0, 0.0, 0.0);
+        let door = world.add_box(
+            Point3D::new(1.0, 0.0, 0.0),
+            Vector3D::new(2.0, 0.6, 0.15),
+            1.0,
+            0.0,
+            0.0,
+        );
+        let hinge = world.add_revolute_joint(
+            mount,
+            door,
+            origin,
+            Vector3D::new(0.0, 1.0, 0.0),
+            -30.0,
+            70.0,
+        );
+        assert!(hinge > 0);
+        assert!(!world.set_joint_position_motor(hinge, f64::NAN, 100.0, 18.0, 50.0));
+        assert!(!world.set_joint_position_motor(hinge, 38.0, 0.0, 18.0, 50.0));
+        assert!(world.set_joint_position_motor(hinge, 38.0, 100.0, 18.0, 50.0));
+        simulate(&world, 360);
+        assert!((world.joint_position(hinge) - 38.0).abs() < 0.5);
+        assert!(world.apply_torque_impulse(door, Vector3D::new(0.0, -0.75, 0.0)));
+        simulate(&world, 360);
+        assert!((world.joint_position(hinge) - 38.0).abs() < 0.5);
+
+        let slider = world.add_sphere(Point3D::new(4.0, 0.0, 0.0), 0.15, 1.0, 0.0, 0.0);
+        let track = world.add_prismatic_joint(
+            mount,
+            slider,
+            Point3D::new(4.0, 0.0, 0.0),
+            Vector3D::new(1.0, 0.0, 0.0),
+            -0.9,
+            1.1,
+        );
+        assert!(track > 0);
+        assert!(world.set_joint_position_motor(track, -0.5, 95.0, 17.0, 60.0));
+        simulate(&world, 260);
+        assert!((world.joint_position(track) + 0.5).abs() < 0.025);
+        assert!(world.set_joint_position_motor(track, 4.0, 95.0, 17.0, 60.0));
+        simulate(&world, 260);
+        assert!((world.joint_position(track) - 1.1).abs() < 0.025);
+
+        assert!(world.set_joint_motor(track, -1.0, 50.0));
+        simulate(&world, 90);
+        assert!(world.joint_position(track) < 0.8);
+        assert!(world.set_joint_position_motor(track, 0.0, 0.0, 0.0, 0.0));
+        let held = world.joint_position(track);
+        assert!(world.apply_impulse(slider, Vector3D::new(-1.0, 0.0, 0.0)));
+        simulate(&world, 40);
+        assert!(world.joint_position(track) < held - 0.2);
+        assert!(world.remove_joint(track));
+        assert!(!world.set_joint_position_motor(track, 0.0, 1.0, 0.0, 3.0));
+    }
+
+    #[test]
+    fn breakable_joints_report_overload_once_across_a_step_batch() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let origin = Point3D::default();
+        let support = world.add_sphere(origin, 0.08, 0.0, 0.0, 0.0);
+        let load = world.add_sphere(Point3D::new(1.0, 0.0, 0.0), 0.2, 1.0, 0.0, 0.0);
+        let joint = world.add_fixed_joint(support, load, origin);
+        assert!(joint > 0);
+        assert!(!world.set_joint_break_impulse(joint, -0.1, 0.0));
+        assert!(!world.set_joint_break_impulse(joint, 0.0, f64::NAN));
+        assert!(world.set_joint_break_impulse(joint, 1.0, 0.0));
+
+        assert!(world.apply_impulse(load, Vector3D::new(0.4, 0.0, 0.0)));
+        assert!(world.step());
+        assert!((0.2..1.0).contains(&world.joint_linear_impulse(joint)));
+        assert!(!world.joint_broken(joint));
+
+        assert!(world.apply_impulse(load, Vector3D::new(4.0, 0.0, 0.0)));
+        assert_eq!(world.advance(0.04, 4), 4);
+        assert_eq!(world.broken_joints(), vec![joint]);
+        assert!(world.joint_broken(joint));
+        assert!(world.joint_linear_impulse(joint) > 1.0);
+        assert!(!world.remove_joint(joint));
+        assert!(world.apply_impulse(load, Vector3D::new(1.0, 0.0, 0.0)));
+        assert!(world.step());
+        assert!(world.position(load).x > 1.0);
+        assert!(world.broken_joints().is_empty());
+        assert_eq!(world.joint_linear_impulse(joint), 0.0);
+    }
+
+    #[test]
+    fn angular_break_threshold_and_disarming_are_independent_of_linear_load() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let origin = Point3D::default();
+        let support = world.add_sphere(origin, 0.125, 0.0, 0.0, 0.0);
+        let load = world.add_box(origin, Vector3D::new(0.6, 0.7, 0.8), 1.0, 0.0, 0.0);
+        let joint = world.add_fixed_joint(support, load, origin);
+        assert!(joint > 0);
+        assert!(world.set_joint_break_impulse(joint, 0.0, 0.25));
+        assert!(world.set_joint_break_impulse(joint, 0.0, 0.0));
+        assert!(world.apply_torque_impulse(load, Vector3D::new(0.0, 0.0, 1.0)));
+        assert!(world.step());
+        assert!(world.joint_angular_impulse(joint) > 0.25);
+        assert!(world.broken_joints().is_empty());
+
+        assert!(world.set_joint_break_impulse(joint, 0.0, 0.25));
+        assert!(world.apply_torque_impulse(load, Vector3D::new(0.0, 0.0, 1.0)));
+        assert!(world.step());
+        assert_eq!(world.broken_joints(), vec![joint]);
+        assert!(world.joint_angular_impulse(joint) > 0.25);
+        assert!(world.clear());
+        assert!(world.broken_joints().is_empty());
     }
 
     #[test]

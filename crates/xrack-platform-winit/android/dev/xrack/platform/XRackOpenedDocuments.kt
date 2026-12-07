@@ -19,13 +19,16 @@ class XRackOpenedDocuments private constructor(
 ) : AutoCloseable {
     companion object {
         /** Copy the read grants delivered with a file VIEW or SEND intent. Call while the grant is still in scope. */
-        suspend fun copyFromIntent(context: Context, intent: Intent, maxTotalBytes: Long): XRackOpenedDocuments {
+        suspend fun copyFromIntent(context: Context, intent: Intent, maxTotalBytes: Long): XRackOpenedDocuments =
+            copyFromUris(context, readUris(intent), maxTotalBytes)
+
+        internal suspend fun copyFromUris(context: Context, uris: List<Uri>, maxTotalBytes: Long): XRackOpenedDocuments {
             var directory: File? = null
             try {
                 return withContext(Dispatchers.IO) {
                     val staging = Files.createTempDirectory(context.cacheDir.toPath(), "xrack-open-").toFile()
                     directory = staging
-                    XRackOpenedDocuments(staging, copyInto(context, intent, staging, maxTotalBytes))
+                    XRackOpenedDocuments(staging, copyInto(context, uris, staging, maxTotalBytes))
                 }
             } catch (failure: Exception) {
                 withContext(Dispatchers.IO + NonCancellable) { directory?.deleteRecursively() }
@@ -39,9 +42,12 @@ class XRackOpenedDocuments private constructor(
 
         internal fun copyInto(
             context: Context, intent: Intent, directory: File, maxTotalBytes: Long,
+        ): List<File> = copyInto(context, readUris(intent), directory, maxTotalBytes)
+
+        private fun copyInto(
+            context: Context, uris: List<Uri>, directory: File, maxTotalBytes: Long,
         ): List<File> {
             require(maxTotalBytes > 0) { "The document byte limit must be positive." }
-            val uris = readUris(intent)
             require(uris.size in 1..32 && uris.all { it.scheme == "content" }) {
                 "Open between one and 32 content URIs per request."
             }
@@ -59,14 +65,7 @@ class XRackOpenedDocuments private constructor(
                     ?: throw IOException("Could not open the received document.")
                 input.use { source ->
                     destination.outputStream().use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            val length = source.read(buffer, 0, remaining.coerceAtMost(buffer.size.toLong() - 1).toInt() + 1)
-                            if (length < 0) break
-                            if (length > remaining) throw IOException("The received documents exceed the requested byte limit.")
-                            output.write(buffer, 0, length)
-                            remaining -= length
-                        }
+                        remaining -= copyWithinBudget(source, output, remaining, "The received documents exceed the requested byte limit.")
                     }
                 }
                 destination

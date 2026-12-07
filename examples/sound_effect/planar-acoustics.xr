@@ -1,0 +1,152 @@
+import { AcousticOcclusion2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component PlanarAcoustics inherits Window {
+    title: "XRack · Planar Acoustics";
+    width: 704px; height: 468px; background: #101b26;
+
+    in-out property <bool> source-right: false;
+    in-out property <bool> source-far: false;
+    in-out property <bool> listener-turned: false;
+    out property <bool> occluded <- acoustic.occluded;
+    out property <float> attenuation <- acoustic.attenuation;
+    out property <float> cutoff <- acoustic.low-pass-cutoff;
+    out property <bool> playing <- beacon.playing;
+    out property <bool> ready <- beacon.ready;
+    out property <string> audio-status <- beacon.status;
+
+    private property <int> wall: 0;
+    private property <point2d> source-position <- Point2D.new(root.source-right ? 172px : -172px,
+        root.source-far ? -195px : -44px);
+    private property <point2d> listener-position: Point2D.new(0px, 130px);
+    private property <vector2d> listener-right <- Vector2D.new(root.listener-turned ? -1px : 1px, 0px);
+
+    arena := PhysicsWorld2D {
+        gravity: Vector2D.new(0px, 0px);
+    }
+
+    acoustic := AcousticOcclusion2D {
+        source-position <- root.source-position;
+        listener-position <- root.listener-position;
+        max-distance: 540px;
+        trace(origin, direction, distance, mask, ignore) => {
+            arena.ray-cast(origin, direction, distance, mask, ignore, false)
+        }
+    }
+
+    beacon := SoundEffect {
+        source: "beacon.wav";
+        volume: 0.52;
+        loops: -1;
+        spatial: true;
+        spatial-mode: "2d";
+        position-2d <- root.source-position;
+        listener-position-2d <- root.listener-position;
+        listener-right-2d <- root.listener-right;
+        reference-distance-2d: 250px;
+        distance-cutoff-2d: 540px;
+        distance-model: "linear";
+        occlusion-attenuation <- acoustic.attenuation;
+        low-pass-cutoff <- acoustic.low-pass-cutoff;
+    }
+
+    callback start-audio() => { beacon.play(); }
+    callback stop-audio() => { beacon.stop(); }
+
+    callback set-wall(present: bool) => {
+        if present && root.wall == 0 {
+            root.wall = arena.add-box(Point2D.new(0px, 33px), Vector2D.new(520px, 22px), 0, 0, 0);
+        } else if !present && root.wall > 0 {
+            arena.remove(root.wall);
+            root.wall = 0;
+        }
+    }
+
+    pure function map-x(x: length) -> length { 330px + x * 1.35 }
+    pure function map-y(y: length) -> length { 153px + y * 0.58 }
+
+    Text {
+        x: 22px; y: 12px; width: 400px; height: 40px; text: "Planar Acoustics";
+        font-size: 28px; color: #e9f4ff;
+    }
+    sound-status := Text {
+        x: 22px; y: 56px; width: 340px; height: 23px; color: #abd1e5;
+        text <- root.audio-status == "failed" ? beacon.error
+            : root.playing ? "Beacon playing" : "Play the beacon, then move it or add a wall";
+    }
+    occlusion-status := Text {
+        x: 365px; y: 56px; width: 317px; height: 23px; horizontal-alignment: right;
+        text <- root.occluded ? "Obstructed · 850 Hz cutoff" : "Direct sound";
+        color <- root.occluded ? #ffc092 : #9be7d7;
+    }
+
+    Rectangle {
+        x: 22px; y: 89px; width: 660px; height: 278px; border-radius: 10px; background: #192d40;
+        Rectangle {
+            x: 43px; y: 26px; width: 574px; height: 226px;
+            border-radius: 10px; border-width: 1px; border-color: #39566d; background: #203b51;
+        }
+        for offset in [77, 141, 205] : Rectangle {
+            x: 44px; y <- offset * 1px; width: 572px; height: 1px; background: #39536a;
+        }
+        Rectangle {
+            x: 21px; y <- root.map-y(33px) - 7px; width: 618px; height: 14px;
+            border-radius: 4px; background: #c98872; visible <- root.wall > 0;
+        }
+        Rectangle {
+            x <- root.map-x(root.source-position.x) - 12px;
+            y <- root.map-y(root.source-position.y) - 12px;
+            width: 24px; height: 24px; border-radius: 12px; background: #f6b577;
+            border-width: 2px; border-color: #ffdcad;
+        }
+        Text {
+            x <- root.map-x(root.source-position.x) - 36px;
+            y <- root.map-y(root.source-position.y) + 17px;
+            width: 72px; height: 22px; horizontal-alignment: center; text: "Beacon"; color: #ffd4aa;
+        }
+        Rectangle {
+            x <- root.map-x(root.listener-position.x) - 14px;
+            y <- root.map-y(root.listener-position.y) - 14px;
+            width: 28px; height: 28px; border-radius: 6px; background: #70ccdf;
+            border-width: 1px; border-color: #b1f6ff;
+        }
+        Rectangle {
+            x <- root.map-x(root.listener-position.x) + (root.listener-turned ? -28px : 17px);
+            y <- root.map-y(root.listener-position.y) - 1px;
+            width: 11px; height: 2px; background: #e3fbff;
+        }
+        Text {
+            x <- root.map-x(root.listener-position.x) - 50px;
+            y <- root.map-y(root.listener-position.y) + 17px;
+            width: 100px; height: 22px; horizontal-alignment: center; text: "Listener"; color: #b3eaf2;
+        }
+    }
+
+    listen-status := Text {
+        x: 22px; y: 378px; width: 660px; height: 22px; font-size: 13px; color: #abc5d8;
+        text <- root.source-right != root.listener-turned ? "Beacon on the listener’s right" : "Beacon on the listener’s left";
+    }
+    play-button := Button {
+        x: 22px; y: 410px; width: 80px; height: 37px; text: "Play";
+        clicked => { root.start-audio(); }
+    }
+    stop-button := Button {
+        x: 111px; y: 410px; width: 76px; height: 37px; text: "Stop";
+        clicked => { root.stop-audio(); }
+    }
+    side-button := Button {
+        x: 196px; y: 410px; width: 106px; height: 37px; text <- root.source-right ? "Move left" : "Move right";
+        clicked => { root.source-right = !root.source-right; }
+    }
+    distance-button := Button {
+        x: 311px; y: 410px; width: 114px; height: 37px; text <- root.source-far ? "Move nearer" : "Move farther";
+        clicked => { root.source-far = !root.source-far; }
+    }
+    turn-button := Button {
+        x: 434px; y: 410px; width: 115px; height: 37px; text: "Turn listener";
+        clicked => { root.listener-turned = !root.listener-turned; }
+    }
+    wall-button := Button {
+        x: 558px; y: 410px; width: 124px; height: 37px; text <- root.wall > 0 ? "Remove wall" : "Place wall";
+        clicked => { root.set-wall(root.wall == 0); }
+    }
+}

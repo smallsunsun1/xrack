@@ -1,0 +1,29 @@
+export component PhotoPickerConsumer inherits Window {
+    width <- 360px;
+    height <- 420px;
+    in property <string> photo-status: "Ready to pick";
+    in property <string> photo-sizes: "No photos imported";
+    in property <bool> busy: false;
+    callback pick-photos;
+    callback pick-small-budget;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        Label { text <- root.photo-status; }
+        Label { text <- root.photo-sizes; }
+        pick := Button {
+            text <- "Pick photos";
+            min-height <- 46px;
+            enabled <- !root.busy;
+            clicked => { root.pick-photos(); }
+        }
+        small-budget := Button {
+            text <- "Pick with small budget";
+            min-height <- 46px;
+            enabled <- !root.busy;
+            clicked => { root.pick-small-budget(); }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

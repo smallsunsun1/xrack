@@ -1,0 +1,57 @@
+import { AbilitySpec, AbilityState, AbilityTarget, GameAbilities } from "../../crates/xrack/ui/abilities.xr";
+
+export component AbilityProbe inherits Window {
+    in-out property <bool> sight: true;
+    in-out property <bool> malformed: false;
+    out property <int> energy <- book.energy;
+    out property <int> available <- book.available-energy;
+    out property <int> charges <- root.pulse.charges;
+    out property <int> recharge <- root.pulse.recharge-in;
+    out property <int> remaining <- book.casting.remaining;
+    out property <int> ticket <- book.casting.ticket;
+    out property <int> lockout <- book.lockout;
+    out property <string> result: "";
+    out property <string> trace: "";
+    out property <int> energy-in-event: 0;
+
+    private property <AbilityState> pulse <- book.current("pulse");
+
+    book := GameAbilities {
+        energy-capacity: 7;
+        definitions <- [
+            AbilitySpec { id: "pulse", cost: 3, charges: 2, windup: 2, recharge: 5, lockout: 1 },
+            AbilitySpec { id: root.malformed ? "pulse" : "scan", cost: 2, charges: 2, windup: 0, recharge: 3, lockout: 0 },
+        ];
+        can-target(id, target) => { id == "scan" || root.sight }
+        event(info) => {
+            let stage = match info.kind {
+                Started => "start", Released => "release", Interrupted => "interrupt", TargetLost => "lost",
+            };
+            let target = match info.cast.target {
+                Caster => "caster", Entity(id) => id,
+                At2D(p) => Strings.format("2D {}", p.x / 1px), At3D(p) => Strings.format("3D {}", p.z),
+            };
+            root.trace = root.trace + Strings.format("{}:{}/{},", stage, info.cast.ticket, target);
+            root.energy-in-event = book.energy;
+        }
+    }
+
+    callback configure() -> bool => { book.configure() }
+
+    callback request(id: string, mode: int) => {
+        let target = mode == 1 ? AbilityTarget::At2D(Point2D.new(12px, 4px))
+            : mode == 2 ? AbilityTarget::At3D(Point3D.new(1, 3, -2))
+            : mode == 3 ? AbilityTarget::Entity("") : AbilityTarget::Caster;
+        root.result = match book.use(id, target) {
+            Unconfigured => "unconfigured", Unknown => "unknown", Busy => "busy", Locked => "locked",
+            NoCharge => "no-charge", NoEnergy => "no-energy", InvalidTarget => "invalid-target",
+            Exhausted => "exhausted", Ready => "ready",
+            Started(ticket) => Strings.format("started {}", ticket),
+            Released(ticket) => Strings.format("released {}", ticket),
+        };
+    }
+
+    callback interrupt(ticket: int) -> bool => { book.interrupt(ticket) }
+    callback refill(amount: int) -> int => { book.restore-energy(amount) }
+    callback tick() => { book.tick(); }
+}

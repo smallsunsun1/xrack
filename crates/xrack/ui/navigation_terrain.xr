@@ -1,0 +1,199 @@
+import { NavigationPoint3D } from "game3d.xr";
+import { NavigationLocation3D, NavigationMesh3D, NavigationMeshLink3D, NavigationRoute3D, NavigationTriangle3D } from "navigation_mesh.xr";
+
+export enum NavigationTerrainIssue { Valid, InvalidGrid, TooLarge, InvalidHeights, InvalidCoordinates, InvalidNavigation }
+
+export struct NavigationTerrainHeight3D { offset: float }
+export struct NavigationTerrainGeometry3D { vertices: [NavigationPoint3D], indices: [int] }
+export struct NavigationTerrainCell3D { index: int, tile: int, hole: bool, center: point3d }
+
+struct NavigationTerrainSurface3D {
+    columns: int, rows: int, geometry: NavigationTerrainGeometry3D, cells: [NavigationTerrainCell3D],
+}
+
+component TerrainPlanner3D inherits Rectangle {
+    in property <int> columns: 0;
+    in property <[int]> tiles;
+    in property <[int]> hole-tiles: [1];
+    in property <[NavigationTerrainHeight3D]> heights;
+    in property <point3d> origin;
+    in property <float> cell-size: 1;
+    in property <float> max-slope: 45;
+    in property <float> min-portal-width: 0;
+    in property <[NavigationMeshLink3D]> traversal-links;
+
+    out property <NavigationTerrainIssue> issue: NavigationTerrainIssue::InvalidGrid;
+    out property <NavigationTerrainSurface3D> surface;
+    out property <int> walkable-count <- mesh.walkable-count;
+    out property <int> portal-count <- mesh.portal-count;
+    out property <int> traversal-link-count <- mesh.traversal-link-count;
+
+    private property <[NavigationPoint3D]> vertices;
+    private property <[NavigationTriangle3D]> triangles;
+    private property <[int]> indices;
+    private property <[NavigationTerrainCell3D]> cells;
+    private property <NavigationPoint3D> missing-point;
+    private property <NavigationTerrainHeight3D> flat-height;
+    private property <NavigationTerrainCell3D> missing-cell: NavigationTerrainCell3D {
+        index: -1, tile: 0, hole: true, center: Point3D.new(0, 0, 0),
+    };
+    private property <[NavigationPoint3D]> empty-vertices;
+    private property <NavigationRoute3D> no-route;
+    private property <bool> hole: false;
+
+    visible: false;
+
+    mesh := NavigationMesh3D {
+        vertices <- root.vertices;
+        triangles <- root.triangles;
+        max-slope <- root.max-slope;
+        min-portal-width <- root.min-portal-width;
+        traversal-links <- root.traversal-links;
+    }
+
+    pure function valid-position(point: point3d) -> bool {
+        Math.abs(point.x) <= 10000 && Math.abs(point.y) <= 10000 && Math.abs(point.z) <= 10000
+    }
+
+    pure function check-grid(count: int) -> NavigationTerrainIssue {
+        count > 4096 ? NavigationTerrainIssue::TooLarge
+            : root.columns <= 0 || count == 0 || count % root.columns != 0 ? NavigationTerrainIssue::InvalidGrid
+            : !Math.is-finite(root.cell-size) || root.cell-size < 0.001 || !root.valid-position(root.origin)
+                ? NavigationTerrainIssue::InvalidCoordinates
+            : NavigationTerrainIssue::Valid
+    }
+
+    callback vertex(index: int, stride: int) => {
+        let sample = Model.at(root.heights, index, root.flat-height);
+        let height = sample.offset;
+        let position = Point3D.new(root.origin.x + (index % stride) * root.cell-size, root.origin.y + height,
+            root.origin.z + (index / stride) * root.cell-size);
+        if !Math.is-finite(height) { root.issue = NavigationTerrainIssue::InvalidHeights; }
+        else if !root.valid-position(position) { root.issue = NavigationTerrainIssue::InvalidCoordinates; }
+        else { Model.append(root.vertices, NavigationPoint3D { position: position }); }
+    }
+
+    callback triangle(a: int, b: int, c: int) => {
+        Model.append(root.triangles, NavigationTriangle3D { a: a, b: b, c: c, enabled: true });
+        Model.append(root.indices, a);
+        Model.append(root.indices, b);
+        Model.append(root.indices, c);
+    }
+
+    callback cell(tile: int, index: int, columns: int) => {
+        let stride = columns + 1;
+        let nw = (index / columns) * stride + index % columns;
+        let ne = nw + 1;
+        let sw = nw + stride;
+        let se = sw + 1;
+        let right = Model.at(root.vertices, ne, root.missing-point);
+        let left = Model.at(root.vertices, sw, root.missing-point);
+        let center = Point3D.new((right.position.x + left.position.x) / 2,
+            (right.position.y + left.position.y) / 2, (right.position.z + left.position.z) / 2);
+        root.hole = false;
+        for id in root.hole-tiles {
+            if id == tile { root.hole = true; }
+        }
+        Model.append(root.cells, NavigationTerrainCell3D { index: index, tile: tile, hole: root.hole, center: center });
+        if !root.hole {
+            // The shared NE-SW diagonal passes through the cell center.
+            root.triangle(nw, sw, ne);
+            root.triangle(ne, sw, se);
+        }
+    }
+
+    callback bake() -> bool => {
+        let count = Model.count(root.tiles);
+        let columns = root.columns;
+        root.issue = root.check-grid(count);
+        if root.issue == NavigationTerrainIssue::Valid {
+            let rows = count / columns;
+            let stride = columns + 1;
+            let corners = (rows + 1) * stride;
+            let samples = Model.count(root.heights);
+            if samples > 0 && samples != corners { root.issue = NavigationTerrainIssue::InvalidHeights; }
+            else {
+                root.vertices = [];
+                root.triangles = [];
+                root.indices = [];
+                root.cells = [];
+                for index in corners {
+                    if root.issue == NavigationTerrainIssue::Valid { root.vertex(index, stride); }
+                }
+                if root.issue == NavigationTerrainIssue::Valid {
+                    for tile[index] in root.tiles { root.cell(tile, index, columns); }
+                    if mesh.bake() {
+                        root.surface = NavigationTerrainSurface3D {
+                            columns: columns, rows: rows, cells: root.cells,
+                            geometry: NavigationTerrainGeometry3D {
+                                vertices: Model.is-empty(root.indices) ? root.empty-vertices : root.vertices,
+                                indices: root.indices,
+                            },
+                        };
+                    } else { root.issue = NavigationTerrainIssue::InvalidNavigation; }
+                }
+                root.vertices = [];
+                root.triangles = [];
+                root.indices = [];
+                root.cells = [];
+            }
+        }
+        root.issue == NavigationTerrainIssue::Valid
+    }
+
+    pure function cell-at(index: int) -> NavigationTerrainCell3D {
+        Model.at(root.surface.cells, index, root.missing-cell)
+    }
+
+    callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { mesh.locate(point, tolerance) }
+
+    callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { mesh.plan(from, to, tolerance) }
+
+    callback plan-cells(from: int, to: int) -> NavigationRoute3D => {
+        let start = root.cell-at(from);
+        let goal = root.cell-at(to);
+        !start.hole && !goal.hole ? mesh.plan(start.center, goal.center, 0.0000001) : root.no-route
+    }
+}
+
+export component NavigationTerrain3D inherits Rectangle {
+    in property <int> columns: 0;
+    in property <[int]> tiles;
+    in property <[int]> hole-tiles: [1];
+    in property <[NavigationTerrainHeight3D]> heights;
+    in property <point3d> origin;
+    in property <float> cell-size: 1;
+    in property <float> max-slope: 45;
+    in property <float> min-portal-width: 0;
+    in property <[NavigationMeshLink3D]> traversal-links;
+
+    out property <NavigationTerrainIssue> issue <- planner.issue;
+    out property <bool> ready <- root.baked-columns > 0;
+    out property <int> baked-columns <- planner.surface.columns;
+    out property <int> baked-rows <- planner.surface.rows;
+    out property <NavigationTerrainGeometry3D> geometry <- planner.surface.geometry;
+    out property <[NavigationTerrainCell3D]> cells <- planner.surface.cells;
+    out property <int> walkable-count <- planner.walkable-count;
+    out property <int> portal-count <- planner.portal-count;
+    out property <int> traversal-link-count <- planner.traversal-link-count;
+
+    visible: false;
+
+    planner := TerrainPlanner3D {
+        columns <- root.columns;
+        tiles <- root.tiles;
+        hole-tiles <- root.hole-tiles;
+        heights <- root.heights;
+        origin <- root.origin;
+        cell-size <- root.cell-size;
+        max-slope <- root.max-slope;
+        min-portal-width <- root.min-portal-width;
+        traversal-links <- root.traversal-links;
+    }
+
+    callback bake() -> bool => { planner.bake() }
+    pure function cell-at(index: int) -> NavigationTerrainCell3D { planner.cell-at(index) }
+    callback plan-cells(from: int, to: int) -> NavigationRoute3D => { planner.plan-cells(from, to) }
+    callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { planner.locate(point, tolerance) }
+    callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { planner.plan(from, to, tolerance) }
+}

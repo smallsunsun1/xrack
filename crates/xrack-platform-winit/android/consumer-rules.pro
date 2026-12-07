@@ -31,3 +31,11 @@
 -keep class dev.xrack.platform.XRackClipboardRequest {
     <init>(long, java.lang.String);
 }
+-keepclassmembers class dev.xrack.platform.XRackOpenedDocuments {
+    void close();
+}
+-keep class dev.xrack.platform.XRackAudioFocus {
+    static long acquire(android.content.Context);
+    static void release(long);
+    static native void lostAudioFocus();
+}

@@ -1635,7 +1635,14 @@ LogicalResult ElementOp::verify() {
       if (auto bind = dyn_cast<BindOp>(child)) {
         auto name = bind.getName();
         auto type = bind.getInput().getType();
-        if (!(((name == "source" || name == "distance-model") && isa<StringType>(type)) ||
+        if (!(((name == "source" || name == "distance-model" ||
+                 name == "spatial-mode") && isa<StringType>(type)) ||
+              ((name == "position-2d" || name == "listener-position-2d") &&
+               isa<Point2DType>(type)) ||
+              ((name == "listener-right-2d" || name == "emitter-forward-2d") &&
+               isa<Vector2DType>(type)) ||
+              ((name == "reference-distance-2d" || name == "distance-cutoff-2d") &&
+               isa<LengthType>(type)) ||
               ((name == "volume" || name == "reference-distance" ||
                 name == "distance-cutoff" || name == "manual-attenuation" ||
                 name == "directivity" || name == "directivity-order" ||
@@ -5276,7 +5283,9 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "set-collision-filter", "set-contact-reports", "set-contact-events", "set-kinematic-contact-reports",
                      "add-fixed-joint", "add-spherical-joint", "add-revolute-joint",
                      "add-prismatic-joint", "add-distance-joint", "set-joint-limits",
-                     "set-joint-motor", "remove-joint", "step", "apply-impulse", "remove", "clear",
+                     "set-joint-motor", "set-joint-position-motor", "set-joint-break-impulse",
+                     "remove-joint", "step",
+                     "apply-impulse", "remove", "clear",
                      "advance", "advance-realtime", "set-running", "set-time-scale", "set-pose-interpolation",
                      "set-ccd-substeps", "set-body-ccd", "set-soft-ccd", "set-length-unit",
                      "set-gravity", "use-character-world-gravity",
@@ -5391,8 +5400,11 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else if (operation == "add-distance-joint") {
     expected = {world, integer, integer, point, point, number, number};
     result = integer;
-  } else if (operation == "set-joint-limits" || operation == "set-joint-motor" || operation == "set-damping") {
+  } else if (operation == "set-joint-limits" || operation == "set-joint-motor" ||
+             operation == "set-joint-break-impulse" || operation == "set-damping") {
     expected = {world, integer, number, number};
+  } else if (operation == "set-joint-position-motor") {
+    expected = {world, integer, number, number, number, number};
   } else if (operation == "set-material") {
     expected = {world, integer, number, number, number};
   } else if (operation == "set-ccd-substeps") {
@@ -5422,16 +5434,20 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else if (operation == "inertia-column") {
     expected = {world, integer, integer};
     result = vector;
-  } else if (operation == "joint-position" || operation == "static-friction" ||
+  } else if (operation == "joint-position" || operation == "joint-linear-impulse" ||
+             operation == "joint-angular-impulse" || operation == "static-friction" ||
              operation == "dynamic-friction" || operation == "restitution" ||
              operation == "mass" || operation == "soft-ccd") {
     expected = {world, integer};
     result = number;
-  } else if (operation == "remove-joint" || operation == "use-default-density" ||
+  } else if (operation == "remove-joint" || operation == "joint-broken" || operation == "use-default-density" ||
              operation == "use-character-world-gravity" || operation == "body-ccd") {
     expected = {world, integer};
+  } else if (operation == "broken-joints") {
+    expected = {world};
+    result = IntListType::get(getContext());
   } else if (operation == "trigger-count" || operation == "trigger-entered" ||
-             operation == "trigger-exited" || operation == "contact-bodies" ||
+             operation == "trigger-exited" || operation == "trigger-events" || operation == "contact-bodies" ||
              operation == "contact-entered" || operation == "contact-exited") {
     expected = {world, integer};
     result = operation == "trigger-count" ? integer : Type(IntListType::get(getContext()));
@@ -5444,6 +5460,9 @@ LogicalResult PhysicsFunctionOp::verify() {
     result = integer;
   } else if (operation == "advance-realtime") {
     expected = {world, integer};
+    result = integer;
+  } else if (operation == "step-count") {
+    expected = {world};
     result = integer;
   } else if (operation == "step" || operation == "clear" || operation == "is-running" ||
              operation == "report-static-kinematic-collisions" ||

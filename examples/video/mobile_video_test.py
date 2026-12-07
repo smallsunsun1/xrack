@@ -20,6 +20,7 @@ def verify(
     https: bool,
     untrusted_url: str | None,
     live: bool,
+    focus: bool = False,
 ) -> None:
     target = f"{package}/{activity}"
     device.call("shell", "am", "force-stop", package)
@@ -62,6 +63,9 @@ def verify(
         device.tap("Stop video")
         device.find("Stopped video")
         print(f"PASS {package}: H.264/AAC playback, seek, pause and suspension")
+        if focus:
+            verify_focus(device, screen)
+            print(f"PASS {package}: competing Android focus paused playback until Play")
         if untrusted_url:
             device.tap("Media URL")
             screen.type_text(untrusted_url)
@@ -122,6 +126,39 @@ def verify_live(device: Device, screen: images.Emulator) -> None:
     screen.visible("Playing video", "At live edge")
 
 
+def verify_focus(device: Device, screen: images.Emulator) -> None:
+    device.tap("Play video")
+    screen.visible("Playing video")
+    receiver = "dev.xrack.audio_focus_probe/.FocusReceiver"
+    result = device.call(
+        "shell",
+        "am",
+        "broadcast",
+        "-n",
+        receiver,
+        "-a",
+        "dev.xrack.audio_focus_probe.TAKE",
+    )
+    assert "focus granted" in result, result
+    try:
+        device.find("Video ready", "Seek complete")
+    finally:
+        device.call(
+            "shell",
+            "am",
+            "broadcast",
+            "-n",
+            receiver,
+            "-a",
+            "dev.xrack.audio_focus_probe.RELEASE",
+        )
+    device.find("Video ready", "Seek complete")
+    device.tap("Play video")
+    screen.visible("Playing video")
+    screen.tap(screen.visible("Stop video"), "Stop video")
+    device.find("Stopped video")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", type=Path, required=True)
@@ -131,9 +168,12 @@ def main() -> None:
     parser.add_argument("--https", action="store_true")
     parser.add_argument("--untrusted-url")
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--focus-apk", type=Path)
     args = parser.parse_args()
     device = Device(args.adb, args.serial)
-    for apk in (args.apk, args.embedded_apk):
+    for apk in (args.apk, args.embedded_apk, args.focus_apk):
+        if apk is None:
+            continue
         device.call("install", "-r", str(apk.resolve()))
     with tempfile.TemporaryDirectory() as directory:
         recognize = Path(directory) / "screen_text"
@@ -161,6 +201,7 @@ def main() -> None:
             args.https,
             args.untrusted_url,
             args.live,
+            args.focus_apk is not None,
         )
         verify(
             device,
@@ -171,6 +212,7 @@ def main() -> None:
             args.https,
             args.untrusted_url,
             args.live,
+            args.focus_apk is not None,
         )
 
 

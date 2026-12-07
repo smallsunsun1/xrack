@@ -1,0 +1,34 @@
+import { AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
+
+export component AnimationGraphProbe inherits Window {
+    in-out property <bool> return-enabled: false;
+    in-out property <bool> blocked: false;
+
+    out property <string> state <- graph.playback.state;
+    out property <int> ticket <- graph.playback.ticket;
+    out property <float> blend <- graph.playback.blend;
+    out property <bool> completed <- graph.completed;
+
+    graph := GameAnimationGraph {
+        states: [
+            AnimationState { id: "idle", clip: "idle", looping: true, rate: 1 },
+            AnimationState { id: "action", clip: "action", looping: false, rate: 1 },
+            AnimationState { id: "hurt", clip: "hurt", looping: false, rate: 1 },
+            AnimationState { id: "fallback", clip: "fallback", looping: true, rate: 1 },
+        ];
+        transitions <- [
+            AnimationTransition { from: "", to: "fallback", on: AnimationTransitionOn::Signal("go"), enabled: true, priority: 2, blend: 0.1 },
+            AnimationTransition { from: "idle", to: "action", on: AnimationTransitionOn::Signal("go"), enabled: true, priority: 2, blend: 0.25 },
+            AnimationTransition { from: "idle", to: "unknown", on: AnimationTransitionOn::Signal("go"), enabled: true, priority: 8, blend: 0 },
+            AnimationTransition { from: "idle", to: "hurt", on: AnimationTransitionOn::Signal("go"), enabled: false, priority: 9, blend: 0 },
+            AnimationTransition { from: "", to: "hurt", on: AnimationTransitionOn::Signal("hit"), enabled: true, priority: 4, blend: 0 },
+            AnimationTransition { from: "action", to: "idle", on: AnimationTransitionOn::Finished, enabled: root.return-enabled, priority: 0, blend: 0 },
+        ];
+        playable(state) => { state.id != "action" || !root.blocked }
+    }
+
+    callback start(id: string) -> bool => { graph.start(id) }
+    callback signal(name: string) -> bool => { graph.signal(name) }
+    callback complete(ticket: int) -> bool => { graph.complete(ticket) }
+    callback stop() => { graph.stop(); }
+}

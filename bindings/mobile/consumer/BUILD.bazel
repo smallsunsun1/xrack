@@ -4,6 +4,8 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+exports_files(["file_drop.xr"], visibility = ["//examples/mobile-file-drop:__pkg__"])
+
 aar_import(
     name = "published_sdk",
     aar = "//bindings/mobile:android_sdk",
@@ -24,6 +26,59 @@ genrule(
     outs = ["assets/consumer.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location consumer.xr) -o $@",
     tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "authentication_module",
+    srcs = ["//examples/mobile-authentication:authentication.xr"],
+    outs = ["assets/authentication.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "file_drop_module",
+    srcs = ["file_drop.xr"],
+    outs = ["assets/file-drop.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "photo_picker_module",
+    srcs = ["photo_picker.xr"],
+    outs = ["assets/photo-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "document_picker_module",
+    srcs = ["document_picker.xr"],
+    outs = ["assets/document-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "share_sheet_module",
+    srcs = ["share_sheet.xr"],
+    outs = ["assets/share-sheet.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "local_notifications_module",
+    srcs = ["local_notifications.xr"],
+    outs = ["assets/local-notifications.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location local_notifications.xr) -o $@",
     tools = ["//crates/xrack-compiler:xrackc"],
 )
 
@@ -138,9 +193,15 @@ kt_android_library(
 android_binary(
     name = "android_sdk_consumer",
     assets = [
+        ":authentication_module",
         ":compiled_module",
+        ":document_picker_module",
+        ":file_drop_module",
         ":localization_module",
+        ":local_notifications_module",
         ":media_player_module",
+        ":photo_picker_module",
+        ":share_sheet_module",
         ":sound_effect_module",
     ],
     assets_dir = "assets",

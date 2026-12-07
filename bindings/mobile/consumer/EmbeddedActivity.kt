@@ -1,12 +1,19 @@
 package dev.xrack.sdk.consumer
 
+import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.Button
@@ -15,8 +22,14 @@ import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import dev.xrack.platform.XRackSdk
+import dev.xrack.platform.XRackShareProvider
+import dev.xrack.platform.XRackDeviceAuthentication
+import dev.xrack.platform.XRackDocumentPicker
+import dev.xrack.platform.XRackLocalNotifications
 import dev.xrack.platform.XRackNetworkMonitor
 import dev.xrack.platform.XRackOpenedDocuments
+import dev.xrack.platform.XRackPhotoPicker
+import dev.xrack.platform.XRackShareSheet
 import dev.xrack.platform.XRackSystemBarContent
 import dev.xrack.platform.XRackSystemBars
 import dev.xrack.platform.XRackSurfaceView
@@ -24,11 +37,17 @@ import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class EmbeddedActivity : Activity() {
+    private companion object {
+        const val NOTIFICATION_PERMISSION = 617
+    }
+
     private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path")
     private val restorationKey = "dev.xrack.consumer.screen-state"
     private var restoration = false
@@ -39,6 +58,15 @@ class EmbeddedActivity : Activity() {
     private var networkUpdates: Job? = null
     private var documentPanel: XRackSurfaceView? = null
     private var documentImport: Job? = null
+    private var deviceAuthentication: Job? = null
+    private val fileDragSources = mutableListOf<Intent>()
+    private var photoTask: Job? = null
+    private var selectedPhotos: XRackOpenedDocuments? = null
+    private var shareTask: Job? = null
+    private var fileTask: Job? = null
+    private var pickedDocuments: XRackOpenedDocuments? = null
+    private var reminderPanel: XRackSurfaceView? = null
+    private var reminderTask: Job? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,12 +74,27 @@ class EmbeddedActivity : Activity() {
         val localization = intent.getBooleanExtra("xrack-locales", false)
         val sound = intent.getBooleanExtra("xrack-sound-effect", false)
         val video = intent.getBooleanExtra("xrack-media-player", false)
+        val authentication = intent.getBooleanExtra("xrack-authentication", false)
+        val fileDrop = intent.getBooleanExtra("xrack-file-drop", false)
+        val photoPicker = intent.getBooleanExtra("xrack-photo-picker", false)
+        val shareSheet = intent.getBooleanExtra("xrack-share-sheet", false)
+        val documentPicker = intent.getBooleanExtra("xrack-document-picker", false)
+        val activation = XRackLocalNotifications.activation(intent)
+        val reminders = intent.getBooleanExtra("xrack-reminders", false) || activation != null
         val module = when {
             video -> prepareMediaFixture("video", "sync.mp4")
             sound -> prepareMediaFixture("sound", "click.wav")
             localization -> XRackSdk.prepareBundledUi(this)
-            else -> File(cacheDir, "consumer.mlir").also { file ->
-                assets.open("consumer.mlir").use { source ->
+            else -> File(cacheDir, when {
+                reminders -> "local-notifications.mlir"
+                documentPicker -> "document-picker.mlir"
+                shareSheet -> "share-sheet.mlir"
+                photoPicker -> "photo-picker.mlir"
+                fileDrop -> "file-drop.mlir"
+                authentication -> "authentication.mlir"
+                else -> "consumer.mlir"
+            }).also { file ->
+                assets.open(file.name).use { source ->
                     file.outputStream().use { output -> source.copyTo(output) }
                 }
             }
@@ -89,6 +132,12 @@ class EmbeddedActivity : Activity() {
         }
         val saved = if (restoration || workspace != null) savedInstanceState?.getByteArray(restorationKey) else null
         view.open(module, when {
+            reminders -> "LocalNotificationsConsumer"
+            documentPicker -> "DocumentPickerConsumer"
+            shareSheet -> "ShareSheetConsumer"
+            photoPicker -> "PhotoPickerConsumer"
+            fileDrop -> "FileDropConsumer"
+            authentication -> "DeviceLock"
             video -> "MobileVideo"
             sound -> "SoundDemo"
             localization -> "LocalizedConsumer"
@@ -106,6 +155,61 @@ class EmbeddedActivity : Activity() {
             textMenuOnly -> "TextMenuConsumer"
             else -> "Consumer"
         }, restoring = saved)
+        if (reminders) {
+            showReminders(view)
+            activation?.let { showReminderActivation(view, it) }
+            return
+        }
+        if (documentPicker) {
+            showDocumentPicker(view)
+            return
+        }
+        if (shareSheet) {
+            showShareSheet(view)
+            return
+        }
+        if (photoPicker) {
+            showPhotoPicker(view)
+            return
+        }
+        if (fileDrop) {
+            showFileDrop(view)
+            return
+        }
+        if (authentication) {
+            view.on("lock") {
+                view.setValue("unlocked", XRackValue.Bool(false))
+                view.setValue("status", XRackValue.String("Locked"))
+                null
+            }
+            view.on("verify") {
+                if (deviceAuthentication?.isActive != true) {
+                    view.setValue("busy", XRackValue.Bool(true))
+                    view.setValue("status", XRackValue.String("Waiting for system verification"))
+                    deviceAuthentication = MainScope().launch {
+                        val status = try {
+                            when (XRackDeviceAuthentication.authenticate(this@EmbeddedActivity, "Unlock the private note")) {
+                                XRackDeviceAuthentication.Outcome.Authenticated -> {
+                                    view.setValue("unlocked", XRackValue.Bool(true))
+                                    "Verified"
+                                }
+                                XRackDeviceAuthentication.Outcome.Canceled -> "Verification canceled"
+                                XRackDeviceAuthentication.Outcome.Unavailable -> "Set a device screen lock first"
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: RuntimeException) {
+                            error.message ?: "Device verification failed"
+                        }
+                        view.setValue("busy", XRackValue.Bool(false))
+                        view.setValue("status", XRackValue.String(status))
+                    }
+                }
+                null
+            }
+            setContentView(view)
+            return
+        }
         if (sound || video) {
             setContentView(view)
             return
@@ -414,6 +518,10 @@ class EmbeddedActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        XRackLocalNotifications.activation(intent)?.let { activation ->
+            reminderPanel?.let { view -> showReminderActivation(view, activation) }
+            return
+        }
         documentPanel?.let { panel ->
             setIntent(intent)
             receiveDocuments(panel, intent)
@@ -481,6 +589,15 @@ class EmbeddedActivity : Activity() {
     }
 
     override fun onDestroy() {
+        reminderTask?.cancel()
+        reminderPanel = null
+        fileTask?.cancel()
+        pickedDocuments?.close()
+        shareTask?.cancel()
+        photoTask?.cancel()
+        selectedPhotos?.close()
+        fileDragSources.forEach { XRackShareProvider.discard(this, it) }
+        deviceAuthentication?.cancel()
         documentImport?.cancel()
         stopNetwork()
         removeSystemBack?.invoke()
@@ -489,5 +606,300 @@ class EmbeddedActivity : Activity() {
         xrack?.close()
         xrack = null
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION) reminderPanel?.let(::updateReminderAuthorization)
+    }
+
+    private fun updateReminderAuthorization(view: XRackSurfaceView) {
+        val enabled = XRackLocalNotifications.isEnabled(this)
+        view.setValue("authorized", XRackValue.Bool(enabled))
+        view.setValue("status", XRackValue.String(if (enabled) "Reminders enabled" else "Permission required"))
+    }
+
+    private fun showReminderActivation(view: XRackSurfaceView, activation: XRackLocalNotifications.Activation) {
+        view.setValue("activation", XRackValue.String("Opened ${activation.id}: ${activation.route}"))
+    }
+
+    private fun showReminders(view: XRackSurfaceView) {
+        reminderPanel = view
+        updateReminderAuthorization(view)
+        view.on("authorize") {
+            if (Build.VERSION.SDK_INT >= 33 && !XRackLocalNotifications.isEnabled(this)) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION)
+            }
+            null
+        }
+        fun submit(status: String, operation: suspend () -> Unit) {
+            if (reminderTask?.isActive == true) return
+            reminderTask = MainScope().launch {
+                val result = try {
+                    operation()
+                    status
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    error.message ?: "Reminder failed"
+                }
+                view.setValue("status", XRackValue.String(result))
+            }
+        }
+        view.on("schedule-reminder") {
+            submit("Reminder scheduled") {
+                XRackLocalNotifications.schedule(this, XRackLocalNotifications.Request(
+                    "field-trip", "XRack field trip", "Review the itinerary", "itinerary/42", delayMillis = 1_000,
+                ))
+            }
+            null
+        }
+        view.on("schedule-cancelable") {
+            submit("Cancelable reminder scheduled") {
+                XRackLocalNotifications.schedule(this, XRackLocalNotifications.Request(
+                    "discard", "XRack canceled reminder", "This reminder will be canceled", delayMillis = 60_000,
+                ))
+            }
+            null
+        }
+        view.on("cancel-reminder") {
+            submit("Reminder canceled") { XRackLocalNotifications.cancel(this, "discard") }
+            null
+        }
+        setContentView(view)
+    }
+
+    private fun showDocumentPicker(view: XRackSurfaceView) {
+        fun status(text: String) { view.setValue("document-status", XRackValue.String(text)) }
+        fun runPicker(operation: suspend () -> Unit) {
+            if (fileTask?.isActive == true) return
+            view.setValue("busy", XRackValue.Bool(true))
+            fileTask = MainScope().launch {
+                try {
+                    operation()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    status(error.message ?: "Document operation failed")
+                } finally {
+                    if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                }
+            }
+        }
+        view.on("open-document") {
+            runPicker {
+                val batch = XRackDocumentPicker.pickFiles(this@EmbeddedActivity, listOf("text/plain"), maxTotalBytes = 16_384)
+                if (batch == null) {
+                    status("Open canceled")
+                } else {
+                    var kept = false
+                    try {
+                        val text = withContext(Dispatchers.IO) { batch.files.single().readText() }
+                        view.setValue("contents", XRackValue.String(text))
+                        view.setValue("has-document", XRackValue.Bool(true))
+                        pickedDocuments?.close()
+                        pickedDocuments = batch
+                        kept = true
+                        status("Document imported")
+                    } finally {
+                        if (!kept) batch.close()
+                    }
+                }
+            }
+            null
+        }
+        view.on("save-document") {
+            val original = pickedDocuments?.files?.singleOrNull() ?: return@on null
+            runPicker {
+                val snapshot = withContext(Dispatchers.IO) {
+                    File(cacheDir, "copy-${original.name}").apply { original.copyTo(this, overwrite = true) }
+                }
+                try {
+                    status(if (XRackDocumentPicker.exportFile(this@EmbeddedActivity, snapshot)) "Document exported" else "Save canceled")
+                } finally {
+                    snapshot.delete()
+                }
+            }
+            null
+        }
+        setContentView(view)
+    }
+
+    private fun showShareSheet(view: XRackSurfaceView) {
+        fun status(text: String) { view.setValue("share-status", XRackValue.String(text)) }
+        fun share(budget: Long?) {
+            if (shareTask?.isActive == true) return
+            view.setValue("busy", XRackValue.Bool(true))
+            status("Sharing")
+            shareTask = MainScope().launch {
+                try {
+                    val confirmed = if (budget == null) {
+                        XRackShareSheet.shareText(this@EmbeddedActivity, "XRack share note")
+                    } else {
+                        val files = withContext(Dispatchers.IO) {
+                            listOf(File(cacheDir, "report.txt").apply { writeText("Inspection passed") },
+                                File(cacheDir, "audit.txt").apply { writeText("Checklist saved") })
+                        }
+                        XRackShareSheet.shareFiles(this@EmbeddedActivity, files, budget)
+                    }
+                    status(if (confirmed) "Share confirmed" else "Share canceled")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    status("Share failed")
+                } finally {
+                    if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                }
+            }
+        }
+        view.on("share-text") { share(null); null }
+        view.on("share-files") { share(64L * 1024 * 1024); null }
+        view.on("share-small-budget") { share(1); null }
+        setContentView(view)
+    }
+
+    private fun showPhotoPicker(view: XRackSurfaceView) {
+        fun status(text: String) { view.setValue("photo-status", XRackValue.String(text)) }
+        fun busy(value: Boolean) { view.setValue("busy", XRackValue.Bool(value)) }
+        fun choose(maxTotalBytes: Long) {
+            if (photoTask?.isActive == true) return
+            busy(true)
+            status("Picking photos")
+            photoTask = MainScope().launch {
+                var pending: XRackOpenedDocuments? = null
+                try {
+                    val batch = XRackPhotoPicker.pickImages(this@EmbeddedActivity, 2, maxTotalBytes)
+                    if (batch == null) {
+                        status("Photo selection canceled")
+                        return@launch
+                    }
+                    pending = batch
+                    val sizes = withContext(Dispatchers.IO) {
+                        batch.files.joinToString(" | ") { file ->
+                            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(file.absolutePath, options)
+                            check(options.outWidth > 0 && options.outHeight > 0) { "The copied photo could not be decoded." }
+                            "${options.outWidth}x${options.outHeight}"
+                        }
+                    }
+                    view.setValue("photo-sizes", XRackValue.String(sizes))
+                    selectedPhotos?.close()
+                    selectedPhotos = batch
+                    pending = null
+                    status("Imported ${batch.files.size} photos")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    status("Photo import failed")
+                } finally {
+                    pending?.close()
+                    if (!isDestroyed) busy(false)
+                }
+            }
+        }
+        view.on("pick-photos") { choose(64L * 1024 * 1024); null }
+        view.on("pick-small-budget") { choose(1); null }
+        setContentView(view)
+        if (intent.getBooleanExtra("xrack-seed-photos", false) && Build.VERSION.SDK_INT >= 29) {
+            busy(true)
+            photoTask = MainScope().launch {
+                try {
+                    withContext(Dispatchers.IO) { seedTestPhotos() }
+                    status("Test photos ready")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    status("Test photos unavailable")
+                } finally {
+                    if (!isDestroyed) busy(false)
+                }
+            }
+        }
+    }
+
+    private fun seedTestPhotos() {
+        val fixtures = listOf(Triple("xrack-sdk-red.png", 48, 0xffff0000.toInt()),
+            Triple("xrack-sdk-blue.png", 64, 0xff0000ff.toInt()))
+        fixtures.forEachIndexed { index, (name, width, color) ->
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val directory = "Pictures/XRack SDK Tests/"
+            contentResolver.delete(collection,
+                "${MediaStore.Images.Media.RELATIVE_PATH}=? AND ${MediaStore.Images.Media.DISPLAY_NAME}=?",
+                arrayOf(directory, name))
+            val metadata = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, directory)
+                put(MediaStore.Images.Media.DATE_TAKEN, 1_955_174_400_000L + index * 86_400_000L)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = checkNotNull(contentResolver.insert(collection, metadata))
+            try {
+                val bitmap = Bitmap.createBitmap(width, 48, Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(color)
+                    checkNotNull(contentResolver.openOutputStream(uri)).use { stream ->
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+                contentResolver.update(uri, ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }, null, null)
+            } catch (failure: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw failure
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showFileDrop(view: XRackSurfaceView) {
+        view.on("imported") { values ->
+            val paths = (values.single() as XRackValue.List).values.map { (it as XRackValue.String).value }
+            val summary = paths.joinToString(" | ") { path ->
+                val file = File(path)
+                "${file.name}: ${file.readText()}"
+            }
+            view.setValue("contents", XRackValue.String(summary))
+            null
+        }
+        fun source(label: String, files: List<Pair<String, String>>): TextView {
+            val paths = files.map { (name, contents) ->
+                File(cacheDir, name).apply { writeText(contents) }.absolutePath
+            }
+            val payload = XRackShareProvider.prepare(this, paths.toTypedArray())
+            fileDragSources += payload
+            return TextView(this).apply {
+                text = label
+                textSize = 18f
+                setPadding(24, 18, 24, 18)
+                setOnTouchListener { source, event ->
+                    event.actionMasked == MotionEvent.ACTION_DOWN && source.startDragAndDrop(
+                        payload.clipData, View.DragShadowBuilder(source), null,
+                        View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ,
+                    )
+                }
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { parent, insets ->
+                val top = if (Build.VERSION.SDK_INT >= 30) {
+                    insets.getInsets(WindowInsets.Type.systemBars()).top
+                } else insets.systemWindowInsetTop
+                // Keep the handles clear of the system's split-screen resize affordance.
+                val dragClearance = (56 * resources.displayMetrics.density).toInt()
+                parent.setPadding(0, top + dragClearance, 0, 0)
+                insets
+            }
+            addView(source("Drag two documents", listOf("巡检.TXT" to "first", "next.md" to "second")))
+            addView(source("Drag mixed batch", listOf("document.txt" to "first", "wrong.png" to "second")))
+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
     }
 }

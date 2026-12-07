@@ -29,7 +29,9 @@ class XRackShareProvider : ContentProvider() {
         private val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
 
         @JvmStatic
-        fun prepare(context: Context, sources: Array<String>): Intent {
+        fun prepare(context: Context, sources: Array<String>): Intent = prepare(context, sources, null)
+
+        internal fun prepare(context: Context, sources: Array<String>, maxTotalBytes: Long?): Intent {
             require(sources.isNotEmpty()) { "Choose at least one file to share." }
             val root = root(context)
             Files.createDirectories(root.toPath())
@@ -39,6 +41,7 @@ class XRackShareProvider : ContentProvider() {
             try {
                 val uris = ArrayList<Uri>(sources.size)
                 var type: String? = null
+                var remaining = maxTotalBytes
                 for ((index, path) in sources.withIndex()) {
                     val source = File(path)
                     if (!source.isAbsolute || !source.isFile) {
@@ -46,7 +49,18 @@ class XRackShareProvider : ContentProvider() {
                     }
                     val directory = File(batch, index.toString())
                     Files.createDirectory(directory.toPath())
-                    Files.copy(source.toPath(), File(directory, source.name).toPath())
+                    val destination = File(directory, source.name)
+                    val budget = remaining
+                    if (budget == null) {
+                        Files.copy(source.toPath(), destination.toPath())
+                    } else {
+                        val size = source.inputStream().use { input ->
+                            destination.outputStream().use { output ->
+                                copyWithinBudget(input, output, budget, "The shared files exceed the requested byte limit.")
+                            }
+                        }
+                        remaining = budget - size
+                    }
                     uris.add(Uri.Builder().scheme("content").authority(authority(context))
                         .appendPath(batch.name).appendPath(directory.name).appendPath(source.name).build())
                     type = commonType(type, mimeType(source.name))
@@ -145,7 +159,12 @@ class XRackShareProvider : ContentProvider() {
     ): Cursor = MatrixCursor(projection ?: columns, 1).apply {
         try {
             val file = resolve(uri)
-            newRow().add(OpenableColumns.DISPLAY_NAME, file.name).add(OpenableColumns.SIZE, file.length())
+            val row = newRow()
+            for (column in columnNames) row.add(when (column) {
+                OpenableColumns.DISPLAY_NAME -> file.name
+                OpenableColumns.SIZE -> file.length()
+                else -> null
+            })
         } catch (_: FileNotFoundException) {
             // A cache eviction can invalidate a URI while the chooser is showing it.
         }

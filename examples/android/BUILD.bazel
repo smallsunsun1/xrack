@@ -19,8 +19,10 @@ py_library(
     visibility = [
         "//bindings/mobile/consumer:__pkg__",
         "//examples/mobile-appearance:__pkg__",
+        "//examples/mobile-authentication:__pkg__",
         "//examples/mobile-credentials:__pkg__",
         "//examples/mobile-documents:__pkg__",
+        "//examples/mobile-file-drop:__pkg__",
         "//examples/mobile-localization:__pkg__",
         "//examples/mobile-location:__pkg__",
         "//examples/mobile-network:__pkg__",

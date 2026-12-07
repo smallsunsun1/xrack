@@ -64,6 +64,10 @@ int xrack_view_present(xrack_view *view);
    action. The function consumes context, including on failure. */
 int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
                                      xrack_job_fn wake, void *context, xrack_drop_fn release);
+/* Install UIDropInteraction on the UIView that receives input, using its logical
+   coordinates. Wake runs on the UIKit main thread. This consumes context. */
+int xrack_view_set_ios_file_drop(xrack_view *view, void *host,
+                                xrack_job_fn wake, void *context, xrack_drop_fn release);
 typedef struct xrack_documents xrack_documents;
 /* NSURL pointers must remain alive for the copy. Call on a document worker.
    Paths belong to the returned batch until xrack_documents_drop. */

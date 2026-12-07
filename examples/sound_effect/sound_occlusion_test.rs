@@ -1,4 +1,5 @@
 use acoustic_lab_ui::AcousticLab;
+use planar_acoustics_ui::PlanarAcoustics;
 use std::{cell::RefCell, time::Instant};
 use xrack_interpreter::Program;
 use xrack_layout::{Size, WindowEffects, layout};
@@ -75,9 +76,7 @@ fn update(ui: &impl Component, queue: &mut MediaQueue) -> Vec<Output> {
     OUTPUT.take()
 }
 
-#[test]
-fn wall_and_source_motion_update_the_same_playing_voice_in_both_backends()
--> Result<(), Box<dyn std::error::Error>> {
+fn register_demo_backend() {
     xrack_runtime::register_sound_backend(|path, volume| {
         assert!(
             path.ends_with("examples/sound_effect/beacon.wav"),
@@ -87,6 +86,12 @@ fn wall_and_source_motion_update_the_same_playing_voice_in_both_backends()
         OUTPUT.with_borrow_mut(|events| events.push(Output::Open));
         Ok(Box::new(Sound { playing: false }))
     });
+}
+
+#[test]
+fn wall_and_source_motion_update_the_same_playing_voice_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    register_demo_backend();
 
     const SOURCE: &str = "examples/sound_effect/sound-occlusion.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -158,5 +163,75 @@ fn wall_and_source_motion_update_the_same_playing_voice_in_both_backends()
     assert_eq!(interpreted.get("playing")?, Value::Bool(true));
     assert_eq!(interpreted.get("occluded")?, Value::Bool(false));
     assert_eq!(interpreted.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn planar_occlusion_and_listener_orientation_update_the_playing_voice_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    register_demo_backend();
+    const SOURCE: &str = "examples/sound_effect/planar-acoustics.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("planar-acoustics.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let live = program.create("PlanarAcoustics")?;
+    let mut aot = PlanarAcoustics::new();
+    let (mut aot_queue, mut live_queue) = (MediaQueue::default(), MediaQueue::default());
+    let mut sample = |native: &PlanarAcoustics| {
+        let changes = update(native, &mut aot_queue);
+        assert_eq!(changes, update(&live, &mut live_queue));
+        changes
+    };
+    let opened = sample(&aot);
+    let [Output::Open, Output::Configure(-1), Output::Spatial(left)] = opened.as_slice() else {
+        return Err(format!("unexpected preload events: {opened:?}").into());
+    };
+    assert!(left[0] > left[1]);
+
+    aot.invoke_start_audio();
+    live.invoke("start-audio", &[])?;
+    assert_eq!(sample(&aot), [Output::Command(MediaCommand::Play)]);
+
+    aot.set_source_right(true);
+    live.set("source-right", true.into())?;
+    assert_eq!(sample(&aot), [Output::Spatial([left[1], left[0]])]);
+
+    aot.set_listener_turned(true);
+    live.set("listener-turned", true.into())?;
+    assert_eq!(sample(&aot), [Output::Spatial(*left)]);
+
+    aot.invoke_set_wall(true);
+    live.invoke("set-wall", &[true.into()])?;
+    let blocked = sample(&aot);
+    let [Output::Spatial(muffled), Output::LowPass(850.0)] = blocked.as_slice() else {
+        return Err(format!("unexpected obstruction events: {blocked:?}").into());
+    };
+    assert!((muffled[0] - 0.35 * left[0]).abs() < 1e-6);
+    assert!(aot.get_occluded() && aot.get_playing());
+
+    aot.set_source_far(true);
+    live.set("source-far", true.into())?;
+    let moved = sample(&aot);
+    let [Output::Spatial(far)] = moved.as_slice() else {
+        return Err(format!("unexpected distance events: {moved:?}").into());
+    };
+    let energy = |gains: &[f32; 2]| gains[0].powi(2) + gains[1].powi(2);
+    assert!(energy(far) < energy(muffled));
+    assert!(far[0] > far[1]);
+
+    aot.invoke_set_wall(false);
+    live.invoke("set-wall", &[false.into()])?;
+    let cleared = sample(&aot);
+    assert!(
+        matches!(cleared.as_slice(), [Output::Spatial(gains), Output::LowPass(0.0)]
+            if energy(gains) > energy(far))
+    );
+    assert!(aot.get_playing() && !aot.get_occluded());
+    assert_eq!(live.get("playing")?, true.into());
+    assert_eq!(live.get("occluded")?, false.into());
+    assert_eq!(live.take_error(), None);
     Ok(())
 }

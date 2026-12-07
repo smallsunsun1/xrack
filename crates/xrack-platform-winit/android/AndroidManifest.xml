@@ -1,10 +1,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.xrack.platform">
     <application>
+        <activity
+            android:name="dev.xrack.platform.XRackAuthenticationActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="dev.xrack.platform.XRackPickerActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver
             android:name="dev.xrack.platform.XRackNotifications"
             android:exported="false" />
         <receiver
             android:name="dev.xrack.platform.XRackActivity$ShareResultReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="dev.xrack.platform.XRackShareSheetReceiver"
             android:exported="false" />
         <provider
             android:name="dev.xrack.platform.XRackShareProvider"

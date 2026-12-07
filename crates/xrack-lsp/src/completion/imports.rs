@@ -4958,6 +4958,7 @@ pub(super) fn scene_string_options(
         "camera-fov-axis" => xrack_parser::builtins::SCENE_CAMERA_FOV_AXES,
         "billboard-mode" => xrack_parser::builtins::ITEM_2D_BILLBOARD_MODES,
         "distance-model" => xrack_parser::builtins::SOUND_DISTANCE_MODELS,
+        "spatial-mode" => xrack_parser::builtins::SOUND_SPATIAL_MODES,
         "camera-clip-space" => xrack_parser::builtins::SCENE_CAMERA_CLIP_SPACES,
         "skybox-mode" => xrack_parser::builtins::SCENE_SKYBOX_MODES,
         "material-workflow" => xrack_parser::builtins::SCENE_MATERIAL_WORKFLOWS,
@@ -5231,7 +5232,7 @@ pub(super) fn scene_string_options(
         )
     {
         true
-    } else if field.text == "distance-model" {
+    } else if matches!(field.text, "distance-model" | "spatial-mode") {
         matches!(
             role,
             Role::Element {

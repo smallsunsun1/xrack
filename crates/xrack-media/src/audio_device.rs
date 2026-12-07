@@ -8,9 +8,21 @@ use xrack_audio_sys::XrackAudioDevice;
 pub(crate) const PLAYBACK_CHANNELS: usize = 2;
 pub(crate) const PLAYBACK_RATE: u32 = 48_000;
 
+pub(crate) fn interruption_generation() -> u32 {
+    #[cfg(target_os = "ios")]
+    // SAFETY: The native implementation reads a process-lifetime atomic counter.
+    return unsafe { xrack_audio_sys::xr_audio_interruption_generation() };
+    #[cfg(all(target_os = "android", feature = "ffmpeg"))]
+    return crate::native::android_focus::interruption_generation();
+    #[cfg(not(any(target_os = "ios", all(target_os = "android", feature = "ffmpeg"))))]
+    0
+}
+
 pub(crate) struct AudioDevice<T> {
     handle: NonNull<XrackAudioDevice>,
     close: unsafe extern "C" fn(*mut XrackAudioDevice),
+    #[cfg(target_os = "ios")]
+    pub(crate) generation: u32,
     pub(crate) state: Arc<T>,
 }
 
@@ -34,6 +46,8 @@ impl<T: Send + Sync> AudioDevice<T> {
         render: unsafe extern "C" fn(*mut c_void, *mut f32, u32, u32),
         _effect: bool,
     ) -> Result<Self, MediaError> {
+        #[cfg(target_os = "ios")]
+        let generation = interruption_generation();
         #[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
         let (open, close) = {
             crate::native::load().map_err(|error| MediaError(error.into()))?;
@@ -62,8 +76,21 @@ impl<T: Send + Sync> AudioDevice<T> {
         Ok(Self {
             handle,
             close,
+            #[cfg(target_os = "ios")]
+            generation,
             state,
         })
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn resume(&mut self, generation: u32) -> Result<(), MediaError> {
+        // SAFETY: The audio worker owns this live device and serializes start and close.
+        let result = unsafe { xrack_audio_sys::xr_audio_resume(self.handle.as_ptr()) };
+        if result != 0 {
+            return Err(MediaError("Could not resume the iOS audio output".into()));
+        }
+        self.generation = generation;
+        Ok(())
     }
 }
 

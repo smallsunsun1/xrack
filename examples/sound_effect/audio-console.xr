@@ -1,0 +1,136 @@
+import { AudioBus, AudioDuck, GameAudioMix } from "../../crates/xrack/ui/audio_mix.xr";
+
+export component AudioConsole inherits Window {
+    title: "XRack · Game Audio Console";
+    width: 700px; height: 420px; background: #101b27;
+
+    in-out property <float> master-volume: 1;
+    in-out property <float> ambience-volume: 0.6;
+    in-out property <float> effects-volume: 0.55;
+    in-out property <float> radio-volume: 0.75;
+    in-out property <bool> muted: false;
+
+    out property <float> room-gain <- mix.gain("ambience");
+    out property <float> effects-gain <- mix.gain("effects");
+    out property <float> radio-gain <- mix.gain("dialogue");
+    out property <bool> ducking <- mix.ducking;
+    out property <bool> transitioning <- mix.transitioning;
+    out property <bool> ambience-on <- ambience.playing;
+    out property <bool> radio-on <- radio.playing;
+    out property <bool> priority-on <- priority.playing;
+
+    private property <bool> radio-request <- root.radio-on && !root.muted && root.master-volume > 0 && root.radio-volume > 0;
+    private property <bool> priority-request <- root.priority-on && !root.muted && root.master-volume > 0 && root.radio-volume > 0;
+    private property <[AudioDuck]> no-ducks;
+    private property <AudioDuck> radio-duck: AudioDuck {
+        id: "radio", bus: "ambience", active: true, gain: 0.3, attack: 0.2, release: 0.4,
+    };
+    private property <AudioDuck> priority-duck: AudioDuck {
+        id: "priority", bus: "ambience", active: true, gain: 0.15, attack: 0.1, release: 0.25,
+    };
+
+    mix := GameAudioMix {
+        master-volume <- root.master-volume;
+        muted <- root.muted;
+        buses <- [
+            AudioBus { id: "ambience", volume: root.ambience-volume, muted: false },
+            AudioBus { id: "effects", volume: root.effects-volume, muted: false },
+            AudioBus { id: "dialogue", volume: root.radio-volume, muted: false },
+        ];
+        ducks <- root.radio-request
+            ? (root.priority-request ? [root.radio-duck, root.priority-duck] : [root.radio-duck])
+            : (root.priority-request ? [root.priority-duck] : root.no-ducks);
+    }
+    ambience := SoundEffect { source: "beacon.wav"; loops: -1; volume <- root.room-gain; }
+    effects := SoundEffect { source: "click.wav"; volume <- root.effects-gain; }
+    radio := SoundEffect { source: "click.wav"; loops: 4; volume <- root.radio-gain; }
+    priority := SoundEffect { source: "click.wav"; loops: 2; volume <- root.radio-gain * 0.8; }
+
+    clock := GameClock {
+        running <- root.radio-on || root.priority-on || root.ducking;
+        step(delta, elapsed, tick) => { root.advance-mix(delta); }
+    }
+
+    callback start-room() => { ambience.play(); }
+    callback stop-room() => { ambience.stop(); }
+    callback play-effect() => { effects.play(); }
+    callback start-radio() => { radio.play(); }
+    callback start-priority() => { priority.play(); }
+    callback stop-radio() => { radio.stop(); }
+    callback stop-priority() => { priority.stop(); }
+    callback advance-mix(seconds: float) => { mix.advance(seconds); }
+
+    Text {
+        x: 20px; y: 13px; width: 450px; height: 34px;
+        text: "Game Audio Console"; font-size: 27px; color: #eaf5ff;
+    }
+    mix-status := Text {
+        x: 420px; y: 19px; width: 260px; height: 22px; horizontal-alignment: right;
+        text <- root.transitioning ? "Fading" : root.ducking ? "Ambience ducked" : "Dry mix";
+        color <- root.ducking ? #ffcb9c : #9edec7;
+    }
+    Text {
+        x: 20px; y: 52px; width: 660px; height: 24px; color: #acc0d3;
+        text: "Radio cues lower the ambience. The strongest active cue sets the reduction.";
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 660px; height: 226px; background: #192d41; border-radius: 10px;
+        Text { x: 16px; y: 16px; text: "Master"; color: #b8d0e2; }
+        master-slider := Slider { x: 151px; y: 11px; width: 306px; height: 30px; minimum: 0; maximum: 1; value <-> root.master-volume; }
+        mute-button := Button {
+            x: 473px; y: 10px; width: 167px; height: 32px;
+            text <- root.muted ? "Unmute all" : "Mute all"; clicked => { root.muted = !root.muted; }
+        }
+
+        Text { x: 16px; y: 70px; text: "Ambience"; color: #b8d0e2; }
+        room-slider := Slider { x: 151px; y: 65px; width: 306px; height: 30px; minimum: 0; maximum: 1; value <-> root.ambience-volume; }
+        room-level := Text {
+            x: 473px; y: 66px; width: 161px; height: 24px; horizontal-alignment: right;
+            text <- Strings.format("Output {}%", Math.round(root.room-gain * 100)); color: #d7efe5;
+        }
+        Rectangle {
+            x: 473px; y: 94px; width: 161px; height: 4px; border-radius: 2px; background: #35516a;
+            Rectangle { width <- root.room-gain * 161px; height: 4px; border-radius: 2px; background: #80d8bd; }
+        }
+
+        Text { x: 16px; y: 128px; text: "Effects"; color: #b8d0e2; }
+        sfx-slider := Slider { x: 151px; y: 123px; width: 306px; height: 30px; minimum: 0; maximum: 1; value <-> root.effects-volume; }
+        Text {
+            x: 473px; y: 125px; width: 161px; height: 24px; horizontal-alignment: right;
+            text <- Strings.format("Output {}%", Math.round(root.effects-gain * 100)); color: #d7efe5;
+        }
+
+        Text { x: 16px; y: 183px; text: "Dialogue"; color: #b8d0e2; }
+        radio-slider := Slider { x: 151px; y: 178px; width: 306px; height: 30px; minimum: 0; maximum: 1; value <-> root.radio-volume; }
+        Text {
+            x: 473px; y: 180px; width: 161px; height: 24px; horizontal-alignment: right;
+            text <- Strings.format("Output {}%", Math.round(root.radio-gain * 100)); color: #d7efe5;
+        }
+    }
+
+    room-button := Button {
+        x: 20px; y: 331px; width: 160px; height: 39px;
+        text <- root.ambience-on ? "Stop ambience" : "Play ambience";
+        clicked => { if root.ambience-on { root.stop-room(); } else { root.start-room(); } }
+    }
+    effect-button := Button { x: 191px; y: 331px; width: 122px; height: 39px; text: "Play effect"; clicked => { root.play-effect(); } }
+    radio-button := Button {
+        x: 324px; y: 331px; width: 154px; height: 39px;
+        text <- root.radio-on ? "Stop radio" : "Radio cue";
+        clicked => { if root.radio-on { root.stop-radio(); } else { root.start-radio(); } }
+    }
+    priority-button := Button {
+        x: 489px; y: 331px; width: 191px; height: 39px;
+        text <- root.priority-on ? "Stop priority cue" : "Priority cue";
+        clicked => { if root.priority-on { root.stop-priority(); } else { root.start-priority(); } }
+    }
+    voice-status := Text {
+        x: 20px; y: 384px; width: 660px; height: 23px; color: #98b6cb;
+        text <- ambience.status == "failed" ? ambience.error
+            : (root.radio-on && root.priority-on) ? "Radio and priority cues playing"
+            : root.radio-on ? "Radio cue playing"
+            : root.priority-on ? "Priority cue playing"
+            : root.ambience-on ? "Ambience loop playing" : "Start the ambience to hear the mix";
+    }
+}
