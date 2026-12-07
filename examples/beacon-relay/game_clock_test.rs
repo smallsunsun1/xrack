@@ -64,7 +64,12 @@ fn verify_views(aot: &BeaconRelay, interp: &Instance) {
     assert_eq!(interp.take_error(), None);
 }
 
-fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64, drone: [f64; 2]) {
+fn verify_board_and_scene(
+    ui: &impl Component,
+    x: f64,
+    y: f64,
+    drone: [f64; 2],
+) -> Result<(), &'static str> {
     fn named<'a>(node: &'a Node, id: &str) -> Option<&'a Node> {
         if node.element_id() == Some(id) {
             return Some(node);
@@ -73,7 +78,7 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64, drone: [f64; 2]) 
     }
 
     let scene = ui.render_shared();
-    let rover = named(&scene, "rover").unwrap();
+    let rover = named(&scene, "rover").ok_or("missing rover on the game board")?;
     assert_eq!(
         rover.properties.get("x"),
         Some(&Value::Length(Length(27.0 + 36.0 * x)))
@@ -82,23 +87,23 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64, drone: [f64; 2]) 
         rover.properties.get("y"),
         Some(&Value::Length(Length(9.0 + 36.0 * y)))
     );
-    let stage = named(&scene, "stage").unwrap();
+    let stage = named(&scene, "stage").ok_or("missing 3D stage")?;
     let Some(Value::SceneObjects(model)) = stage.properties.get("model") else {
-        panic!("missing 3D scene model");
+        return Err("missing 3D scene model");
     };
     let position = model
         .map_position("rover-solid", "", Point3D::default())
-        .unwrap();
+        .ok_or("missing rover position in the 3D scene")?;
     assert!((position.x - (x - 4.0)).abs() < 1e-5);
     assert!((position.z - (y - 3.0)).abs() < 1e-5);
-    let body = named(&scene, "drone").unwrap();
+    let body = named(&scene, "drone").ok_or("missing drone on the game board")?;
     assert_eq!(
         body.properties.get("x"),
         Some(&Value::Length(Length(30.0 + 36.0 * drone[0])))
     );
     let world = model
         .map_position("drone-solid", "", Point3D::default())
-        .unwrap();
+        .ok_or("missing drone position in the 3D scene")?;
     assert!((world.x - (drone[0] - 4.0)).abs() < 1e-5 && (world.z - (drone[1] - 3.0)).abs() < 1e-5);
     let inspection = model.inspection_nodes();
     let walls: Vec<_> = inspection
@@ -113,6 +118,7 @@ fn verify_board_and_scene(ui: &impl Component, x: f64, y: f64, drone: [f64; 2]) 
             .iter()
             .any(|wall| wall.world_position[0] == -3.0 && wall.world_position[2] == 0.0)
     );
+    Ok(())
 }
 
 #[test]
@@ -145,8 +151,8 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
         verify_views(&aot, &interp);
     }
     assert!((aot.get_player_x() - (1.0 + 28.0 / 60.0)).abs() < 1e-12);
-    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
-    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
+    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0])?;
+    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0])?;
 
     native_clock.clocks.reset_frame_baselines();
     preview_clock.clocks.reset_frame_baselines();
@@ -242,7 +248,7 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
     }
     assert!(!aot.get_drone_moving());
     assert_eq!([aot.get_drone_x(), aot.get_drone_y()], [7.0, 2.0]);
-    verify_board_and_scene(&aot, 1.0, 2.0, [7.0, 2.0]);
-    verify_board_and_scene(&interp, 1.0, 2.0, [7.0, 2.0]);
+    verify_board_and_scene(&aot, 1.0, 2.0, [7.0, 2.0])?;
+    verify_board_and_scene(&interp, 1.0, 2.0, [7.0, 2.0])?;
     Ok(())
 }
