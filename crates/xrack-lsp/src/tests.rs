@@ -6550,21 +6550,21 @@ fn spatial_pose_properties_complete_only_for_node_references() {
             .iter()
             .any(|item| item["label"] == "world-position")
     );
-    let uri = "file:///poses/main.xr";
-    let marker = "file:///poses/marker.xr";
-    let helper = "file:///poses/base.xr";
+    let uri = fixture_uri("poses/main.xr");
+    let marker = fixture_uri("poses/marker.xr");
+    let helper = fixture_uri("poses/base.xr");
     let imported = format!(
         "import {{ Marker }} from \"marker.xr\";\n{}",
         spatial.replace("marker := Node3D", "marker := Marker")
     );
     let workspace = completion::Workspace::new(
-        uri,
+        &uri,
         [
             (
-                marker,
+                marker.as_str(),
                 "import { Base } from \"base.xr\"; export component Marker inherits Base {}",
             ),
-            (helper, "export component Base inherits Model3D {}"),
+            (helper.as_str(), "export component Base inherits Model3D {}"),
         ]
         .into_iter(),
     )
@@ -16487,14 +16487,18 @@ fn shader_texture_capture_completion_uses_the_owning_viewport() {
 
 #[test]
 fn capture_shader_constants_complete_and_navigate_in_unsaved_wgsl() {
-    let uri = "file:///xrack/main.xr";
-    let shader_uri = "file:///xrack/passes.wgsl";
-    let material_uri = "file:///xrack/material.wgsl";
+    let uri = fixture_uri("capture/main.xr");
+    let shader_uri = fixture_uri("capture/passes.wgsl");
+    let material_uri = fixture_uri("capture/material.wgsl");
     let shader = "@id(17) override PASS_GAIN: f32 = 1.0;\n// override PASS_COMMENT: f32 = 0.0;";
     let material = "override MATERIAL_SHIFT: f32 = 0.0;";
     let workspace = completion::Workspace::new(
-        uri,
-        [(shader_uri, shader), (material_uri, material)].into_iter(),
+        &uri,
+        [
+            (shader_uri.as_str(), shader),
+            (material_uri.as_str(), material),
+        ]
+        .into_iter(),
     )
     .unwrap();
     let source = r#"
@@ -16512,9 +16516,9 @@ fn capture_shader_constants_complete_and_navigate_in_unsaved_wgsl() {
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["label"], "PASS_GAIN");
     assert_eq!(
-        request_at("textDocument/definition", uri, source, Some(&workspace)),
+        request_at("textDocument/definition", &uri, source, Some(&workspace)),
         location_at(
-            shader_uri,
+            &shader_uri,
             &shader.replacen("PASS_GAIN", "|PASS_GAIN", 1),
             "PASS_GAIN"
         )
@@ -16524,9 +16528,9 @@ fn capture_shader_constants_complete_and_navigate_in_unsaved_wgsl() {
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["label"], "MATERIAL_SHIFT");
     assert_eq!(
-        request_at("textDocument/definition", uri, &source, Some(&workspace)),
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
         location_at(
-            material_uri,
+            &material_uri,
             &material.replacen("MATERIAL_SHIFT", "|MATERIAL_SHIFT", 1),
             "MATERIAL_SHIFT"
         )
