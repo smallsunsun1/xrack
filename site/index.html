@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="XRack is a declarative native desktop UI framework with 2D controls and 3D scenes, powered by Rust and MLIR.">
+  <meta name="description" content="Build native desktop and mobile apps with declarative 2D controls, interactive 3D scenes, and bindings for Rust, Python, C++, Swift, and Kotlin.">
   <meta name="theme-color" content="#f8f6ef">
-  <meta property="og:title" content="XRack · Native desktop UI">
-  <meta property="og:description" content="Describe your interface in .xr, build it as Rust, and preview it while you edit.">
-  <meta property="og:image" content="https://smallsunsun1.github.io/xrack/assets/live-preview.png">
+  <meta property="og:title" content="XRack · Native UI and interactive 3D">
+  <meta property="og:description" content="Build native apps, 3D tools, and games with .xr. Preview your interface in VS Code and connect it to your application code.">
+  <meta property="og:image" content="https://smallsunsun1.github.io/xrack/assets/beacon-relay.webp">
   <link rel="canonical" href="https://smallsunsun1.github.io/xrack/">
   <link rel="icon" href="./assets/xrack.png">
   <link rel="stylesheet" href="./theme.css">
   <script src="./main.js" defer></script>
-  <title>XRack · Native desktop UI</title>
+  <title>XRack · Native UI and interactive 3D</title>
 </head>
 <body>
   <a class="skip" href="#main" data-zh="跳到正文">Skip to content</a>
@@ -22,10 +22,11 @@
         <img src="./assets/xrack.png" width="32" height="32" alt="">
         <span>XRack</span>
       </a>
-      <nav aria-label="Main navigation">
-        <a href="#start" data-zh="学习 XRack">Learn</a>
-        <a href="./reference.html" data-zh="参考">Reference</a>
+      <nav aria-label="Main navigation" data-aria-label-zh="主导航">
+        <a href="#start" data-zh="快速开始">Get started</a>
         <a href="#scene3d">3D</a>
+        <a href="#sdks">SDKs</a>
+        <a href="./reference.html" data-zh="参考">Reference</a>
         <a href="#architecture" data-zh="架构">Architecture</a>
       </nav>
       <div class="topbar-actions">
@@ -39,11 +40,11 @@
     <section class="hero wrap" id="top" aria-labelledby="hero-title">
       <img class="hero-logo" src="./assets/xrack.png" width="82" height="82" alt="">
       <h1 id="hero-title">XRack</h1>
-      <p class="hero-tagline" data-zh="构建原生桌面界面的声明式框架">A declarative framework for native desktop UI</p>
-      <p class="hero-description" data-zh="用 .xr 组装界面，在 Rust 或 Python 中编写应用逻辑。">Compose your interface in <code>.xr</code> and write app logic in Rust or Python.</p>
+      <p class="hero-tagline" data-zh="用声明式界面构建原生应用和交互式 3D">Declarative native UI with interactive 3D</p>
+      <p class="hero-description" data-zh="用 .xr 构建桌面和移动界面，将表单、画布和 3D 视口放进同一个应用。">Build desktop and mobile interfaces in <code>.xr</code>, with forms, canvas drawing, and 3D viewports in the same app.</p>
       <div class="hero-actions">
-        <a class="button button-primary" href="#start"><span data-zh="学习 XRack">Learn XRack</span><span aria-hidden="true">↘</span></a>
-        <a class="button button-secondary" href="./reference.html"><span data-zh="控件与语法参考">Controls &amp; syntax</span><span aria-hidden="true">↗</span></a>
+        <a class="button button-primary" href="#start"><span data-zh="快速开始">Get started</span><span aria-hidden="true">↘</span></a>
+        <a class="button button-secondary" href="#scene3d"><span data-zh="探索 3D 示例">Explore 3D examples</span><span aria-hidden="true">↘</span></a>
       </div>
     </section>
 
@@ -94,19 +95,116 @@
       </div>
     </section>
 
-    <section class="scene-showcase wrap" id="scene3d" aria-labelledby="scene-title">
-      <div class="section-title">
-        <h2 id="scene-title" data-zh="在同一窗口组合 2D 与 3D">Compose 2D and 3D in one window</h2>
-        <p data-zh="把 SceneView3D 放进普通布局，用 .xr 绑定模型、相机和光照。点击按钮更新场景，或在视口拾取物体。">Place a <code>SceneView3D</code> in a regular layout and bind its model, camera, and lighting in <code>.xr</code>. Update the scene from a button or pick objects inside the viewport.</p>
-        <div class="doc-links">
-          <a href="./reference.html#scene3d"><span data-zh="3D 入门与示例">3D guide and examples</span> ↗</a>
-          <a href="./reference.html#api-SceneView3D">SceneView3D API ↗</a>
+    <section class="scene-showcase" id="scene3d" aria-labelledby="scene-title">
+      <div class="wrap">
+        <div class="scene-heading">
+          <div class="section-title">
+            <h2 id="scene-title" data-zh="在一个界面里组合 2D 控件和 3D 场景">Compose 2D controls and 3D scenes</h2>
+            <p data-zh="SceneView3D 和普通控件一起参与布局。用 .xr 绑定相机、模型和材质，让工具栏、属性面板和视口共享应用状态。">Lay out a <code>SceneView3D</code> alongside ordinary controls. Bind its cameras, models, and materials in <code>.xr</code> so toolbars, property panels, and viewports share application state.</p>
+          </div>
+          <div class="doc-links">
+            <a href="./reference.html#scene3d"><span data-zh="3D 指南">3D guide</span> ↗</a>
+            <a href="./reference.html#api-SceneView3D">SceneView3D API ↗</a>
+          </div>
+        </div>
+        <div class="scene-gallery">
+          <div class="scene-tabs" role="tablist" aria-label="3D examples" data-aria-label-zh="3D 示例" hidden>
+            <button type="button" id="tab-meshes" role="tab" aria-controls="scene-meshes" aria-selected="true" data-zh="模型与材质">Meshes &amp; materials</button>
+            <button type="button" id="tab-gizmo" role="tab" aria-controls="scene-gizmo" aria-selected="false" data-zh="场景编辑">Scene editing</button>
+            <button type="button" id="tab-capture" role="tab" aria-controls="scene-capture" aria-selected="false" data-zh="渲染捕获">Render captures</button>
+            <button type="button" id="tab-beacon" role="tab" aria-controls="scene-beacon" aria-selected="false" data-zh="2D / 3D 游戏">2D / 3D games</button>
+          </div>
+          <article class="scene-panel" id="scene-meshes" aria-labelledby="demo-meshes">
+            <figure class="scene-frame">
+              <img src="./assets/primitive-meshes.webp" width="1300" height="868" loading="lazy" alt="A textured plane, a cylinder, and a cone casting shadows above 2D controls" data-alt-zh="贴图平面、圆柱与圆锥在场景中投下阴影，下方是普通 2D 控件">
+            </figure>
+            <div class="scene-copy">
+              <h3 id="demo-meshes" data-zh="基础图元">Primitive meshes</h3>
+              <p data-zh="通过复选框切换相机、材质、裁剪和粒子。构建更复杂的场景时，可以加载带动画的 glTF，并使用 PBR 或自定义 WGSL 材质。">Toggle camera framing, materials, clipping, and particles from 2D controls. For larger scenes, load animated glTF assets and use PBR materials or your own WGSL shaders.</p>
+              <a class="scene-source" href="https://github.com/smallsunsun1/xrack/blob/main/examples/puzzle3d/primitive_meshes.xr" data-zh="查看 .xr 源码">View .xr source</a>
+              <div class="scene-command">
+                <code id="run-meshes">bazel run //examples/puzzle3d:play_primitive_meshes</code>
+                <button type="button" data-copy="run-meshes" data-zh="复制" aria-label="Copy the primitive meshes command" data-aria-label-zh="复制基础图元的运行命令" disabled>Copy</button>
+              </div>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </article>
+          <article class="scene-panel" id="scene-gizmo" aria-labelledby="demo-gizmo">
+            <figure class="scene-frame">
+              <img src="./assets/transform-gizmo.webp" width="1000" height="812" loading="lazy" alt="Red, green, and blue translation handles on a cube in a perspective grid" data-alt-zh="透视网格中，立方体显示红、绿、蓝三轴平移手柄">
+            </figure>
+            <div class="scene-copy">
+              <h3 id="demo-gizmo" data-zh="3D 变换手柄">Transform gizmo</h3>
+              <p data-zh="拖动手柄来平移、旋转和缩放模型。切换世界与局部坐标，并试用网格吸附和固定像素大小的手柄。">Drag handles to move, rotate, and scale a model. Switch between world and local axes, and try grid snapping and handles that stay the same size on screen.</p>
+              <a class="scene-source" href="https://github.com/smallsunsun1/xrack/blob/main/examples/puzzle3d/gizmo3d.xr" data-zh="查看 .xr 源码">View .xr source</a>
+              <div class="scene-command">
+                <code id="run-gizmo">bazel run //examples/puzzle3d:play_gizmo3d</code>
+                <button type="button" data-copy="run-gizmo" data-zh="复制" aria-label="Copy the transform gizmo command" data-aria-label-zh="复制变换手柄的运行命令" disabled>Copy</button>
+              </div>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </article>
+          <article class="scene-panel" id="scene-capture" aria-labelledby="demo-capture">
+            <figure class="scene-frame">
+              <img src="./assets/scene-capture.webp" width="1120" height="764" loading="lazy" alt="A named 3D scene capture shown in two panels with different texture sampling modes" data-alt-zh="同一个具名 3D 捕获以不同的纹理采样方式显示在两个面板中">
+            </figure>
+            <div class="scene-copy">
+              <h3 id="demo-capture" data-zh="具名渲染捕获">Named scene captures</h3>
+              <p data-zh="换一个相机和图层组合，把捕获结果作为纹理供两个面板共享。在自定义渲染通道中还可输出深度、法线和其他具名数据，供后续效果读取。">Change the camera or selected layers, then reuse the capture as a texture in two panels. Custom render passes can also expose depth, normals, and named data to later effects.</p>
+              <a class="scene-source" href="https://github.com/smallsunsun1/xrack/blob/main/examples/puzzle3d/scene_capture.xr" data-zh="查看 .xr 源码">View .xr source</a>
+              <div class="scene-command">
+                <code id="run-capture">bazel run //examples/puzzle3d:play_scene_capture</code>
+                <button type="button" data-copy="run-capture" data-zh="复制" aria-label="Copy the scene capture command" data-aria-label-zh="复制渲染捕获的运行命令" disabled>Copy</button>
+              </div>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </article>
+          <article class="scene-panel" id="scene-beacon" aria-labelledby="demo-beacon">
+            <figure class="scene-frame">
+              <img src="./assets/beacon-relay.webp" width="1200" height="690" loading="lazy" alt="Beacon Relay displaying the same rover, walls, and beacon in a 2D tile map and a 3D view" data-alt-zh="Beacon Relay 并排显示同一辆小车、墙体和信标的 2D 图块地图与 3D 视图">
+            </figure>
+            <div class="scene-copy">
+              <h3 id="demo-beacon">Beacon Relay</h3>
+              <p data-zh="在图块地图上驾驶小车，从右侧 3D 视口观察同一份游戏状态。示例包含固定步进、镜头跟随和点击派遣巡检车寻路。">Drive a rover through a tile map and watch the same game state in a 3D viewport. The demo includes fixed-step movement, a following camera, and click-to-route pathfinding.</p>
+              <a class="scene-source" href="https://github.com/smallsunsun1/xrack/blob/main/examples/beacon-relay/relay.xr" data-zh="查看 .xr 源码">View .xr source</a>
+              <div class="scene-command">
+                <code id="run-beacon">bazel run //examples/beacon-relay:play</code>
+                <button type="button" data-copy="run-beacon" data-zh="复制" aria-label="Copy the Beacon Relay command" data-aria-label-zh="复制 Beacon Relay 的运行命令" disabled>Copy</button>
+              </div>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </article>
         </div>
       </div>
-      <figure class="preview-image">
-        <img src="./assets/primitive-meshes.webp" width="1300" height="868" loading="lazy" alt="XRack rendering a textured rectangle, a cylinder, and a cone above 2D checkboxes" data-alt-zh="XRack 中的贴图矩形、圆柱和圆锥，下方是普通 2D 复选框">
-        <figcaption data-zh="基础图元示例。下方的复选框可调整相机、材质和粒子。">The primitive meshes example. The checkboxes control the camera, materials, and particles.</figcaption>
-      </figure>
+    </section>
+
+    <section class="sdk-showcase wrap" id="sdks" aria-labelledby="sdk-title">
+      <div class="section-title">
+        <h2 id="sdk-title" data-zh="用熟悉的语言接入 XRack">Bring XRack into your application</h2>
+        <p data-zh="在 .xr 中定义界面公开的属性和回调，并从应用代码读写状态、处理事件。">Define the UI's public properties and callbacks in <code>.xr</code>. Connect them to application state and event handlers in your host language.</p>
+      </div>
+      <div class="sdk-grid">
+        <article class="sdk-card">
+          <h3>Rust</h3>
+          <p data-zh="通过 xrack-build 在 Cargo 构建时生成带类型的组件。解释器也能在运行时加载编译后的 MLIR。">Generate typed components at Cargo build time with <code>xrack-build</code>, or load compiled MLIR through the interpreter.</p>
+          <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/cargo.md" data-zh="Cargo 接入 ↗">Cargo guide ↗</a>
+        </article>
+        <article class="sdk-card">
+          <h3>Python</h3>
+          <p data-zh="从 Python 加载 .xr，把 asyncio 处理函数连接到回调，或为组件生成带类型的 Python 包装。">Load <code>.xr</code> from Python, connect callbacks to <code>asyncio</code>, and generate typed component wrappers.</p>
+          <a href="https://github.com/smallsunsun1/xrack/tree/main/bindings/python" data-zh="Python 接入 ↗">Python guide ↗</a>
+        </article>
+        <article class="sdk-card">
+          <h3>C++20</h3>
+          <p data-zh="CMake SDK 在构建时编译 .xr 并生成 C++ 头文件，应用通过这些接口访问组件。">The CMake SDK compiles <code>.xr</code> and generates C++ headers for accessing components from your application.</p>
+          <a href="https://github.com/smallsunsun1/xrack/tree/main/bindings/cpp" data-zh="C++ SDK ↗">C++ SDK ↗</a>
+        </article>
+        <article class="sdk-card">
+          <h3>Android &amp; iOS</h3>
+          <p data-zh="用 Rust 构建独立移动应用，或通过 Android AAR 和 iOS Swift Package 在现有应用中嵌入视图。">Build a standalone mobile app in Rust or embed a view in an existing app through the Android AAR or iOS Swift Package.</p>
+          <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/mobile-sdk.md" data-zh="移动 SDK ↗">Mobile SDK ↗</a>
+        </article>
+      </div>
     </section>
 
     <section class="workflow" id="workflow" aria-labelledby="workflow-title">
@@ -159,12 +257,12 @@
         <div class="terminal">
           <div class="terminal-bar">
             <span data-zh="计数器示例">Counter example</span>
-            <button type="button" id="copy" data-zh="复制" disabled>Copy</button>
+            <button type="button" data-copy="commands" data-zh="复制" disabled>Copy</button>
           </div>
           <pre><code id="commands">git clone https://github.com/smallsunsun1/xrack.git
 cd xrack
 bazel run //examples/counter:counter</code></pre>
-          <p id="copy-status" role="status"></p>
+          <p class="copy-status" role="status"></p>
         </div>
       </div>
     </section>
@@ -173,6 +271,7 @@ bazel run //examples/counter:counter</code></pre>
   <footer class="wrap footer">
     <a class="brand" href="#top" aria-label="XRack"><img src="./assets/xrack.png" width="27" height="27" alt=""><span>XRack</span></a>
     <span class="license" data-zh="MIT 或 Apache-2.0 许可">MIT or Apache-2.0 license</span>
+    <a href="https://github.com/smallsunsun1/xrack/blob/main/README.en.md"><span data-zh="英文 README">English README</span> ↗</a>
     <a href="./reference.html"><span data-zh="参考文档">Reference</span> ↗</a>
     <a href="https://github.com/smallsunsun1/xrack/releases"><span data-zh="发行版本">Releases</span> ↗</a>
     <a href="https://github.com/smallsunsun1/xrack">GitHub ↗</a>

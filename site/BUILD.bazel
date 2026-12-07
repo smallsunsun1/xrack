@@ -31,8 +31,11 @@ genrule(
 genrule(
     name = "pages",
     srcs = [
+        "assets/beacon-relay.webp",
         "assets/live-preview.png",
         "assets/primitive-meshes.webp",
+        "assets/scene-capture.webp",
+        "assets/transform-gizmo.webp",
         "assets/xrack.png",
         "index.html",
         "main.js",
@@ -52,7 +55,10 @@ genrule(
             theme.css=$(location theme.css) \\
             assets/xrack.png=$(location assets/xrack.png) \\
             assets/live-preview.png=$(location assets/live-preview.png) \\
-            assets/primitive-meshes.webp=$(location assets/primitive-meshes.webp)
+            assets/primitive-meshes.webp=$(location assets/primitive-meshes.webp) \\
+            assets/transform-gizmo.webp=$(location assets/transform-gizmo.webp) \\
+            assets/scene-capture.webp=$(location assets/scene-capture.webp) \\
+            assets/beacon-relay.webp=$(location assets/beacon-relay.webp)
     """,
     tools = ["@bazel_tools//tools/zip:zipper"],
 )
