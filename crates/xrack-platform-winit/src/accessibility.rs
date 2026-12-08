@@ -4184,6 +4184,12 @@ mod tests {
         assert_eq!(update.focus, switch_id);
     }
 
+    fn accessibility_test_text_system() -> TextSystem {
+        // Use the repository's small demo font for deterministic test geometry.
+        TextSystem::from_fonts([(include_bytes!("../test-data/accessibility.ttc").to_vec(), 0)])
+            .unwrap_or_else(|error| panic!("could not load the accessibility test font: {error}"))
+    }
+
     #[test]
     fn single_line_drag_scroll_moves_accessible_text_without_a_caret_change() {
         let mut node = Node::new("LineEdit", Some("input"));
@@ -4193,7 +4199,7 @@ mod tests {
             .insert("text", "long text ".repeat(16).into());
         let scene = Rc::new(node);
         let frame = Rc::new(layout(&scene, Size::new(140.0, 32.0), &mut Text));
-        let text = TextSystem::system().unwrap();
+        let text = accessibility_test_text_system();
         let mut input = Interaction::default();
         input.accessibility_focus(input.accessibility_target(&scene, &frame, &[]).unwrap());
         input.editor = Some(Default::default());
@@ -4247,7 +4253,7 @@ mod tests {
         let frame = Rc::new(layout(&scene, Size::new(220.0, 36.0), &mut Text));
         let geometry = SearchGeometry::for_layout(&frame);
         let input = Interaction::default();
-        let text = TextSystem::system().unwrap();
+        let text = accessibility_test_text_system();
         let update = Projection::default()
             .update(&scene, &frame, &input, 1.0, Some(&text))
             .unwrap();
@@ -5078,7 +5084,7 @@ mod tests {
             .properties
             .insert("accessible-name", "Document".to_owned().into());
         let scene = Rc::new(label);
-        let mut text = TextSystem::system().unwrap();
+        let mut text = accessibility_test_text_system();
         let frame = Rc::new(layout(&scene, Size::new(280.0, 120.0), &mut text));
         let mut input = Interaction::default();
         input.accessibility_focus(input.accessibility_target(&scene, &frame, &[]).unwrap());

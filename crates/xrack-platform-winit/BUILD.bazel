@@ -65,6 +65,7 @@ rust_library(
 rust_test(
     name = "async_test",
     size = "small",
+    compile_data = ["test-data/accessibility.ttc"],
     crate = ":xrack_platform_winit",
     deps = ["@crates//:tokio"],
 )
