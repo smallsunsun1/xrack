@@ -1684,6 +1684,7 @@ class BindingTest(unittest.TestCase):
                 ("input-mode", xrack.InputType.Url),
                 ("input-mode", xrack.InputType.Tel),
                 ("input-hint", xrack.InputPurpose.OneTimeCode),
+                ("input-hint", xrack.InputPurpose.AddressSublocality),
                 ("keyboard-case", xrack.KeyboardCapitalization.None_),
                 ("enter-action", xrack.ReturnKey.Done),
                 ("status-priority", xrack.AccessibleLive.Assertive),
