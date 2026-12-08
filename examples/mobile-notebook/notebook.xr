@@ -8,9 +8,23 @@ export component Notebook inherits Window {
     in property <bool> busy: true;
     in property <string> status: "Loading draft";
     in property <bool> screen-awake: false;
+    in property <string> export-source: "";
     callback save-draft;
     callback export-draft;
+    callback show-export;
+    callback export-finished(string);
     callback toggle-screen-awake;
+
+    show-export => { save-copy.open(); }
+    save-copy := FileDialog {
+        mode <- save-file;
+        title <- "Export note";
+        export-source <- root.export-source;
+        file-name <- "note.txt";
+        exported => { root.export-finished("Copy exported"); }
+        canceled => { root.export-finished("Export canceled"); }
+        failed(message) => { root.export-finished("Could not export: " + message); }
+    }
 
     VerticalLayout {
         padding <- 24px;

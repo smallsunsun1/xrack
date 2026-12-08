@@ -3,6 +3,21 @@ import UniformTypeIdentifiers
 
 /// Import or export files using the system document picker.
 @MainActor public enum XRackDocumentPicker {
+    /// Returns a security-scoped folder selected in Files, or nil on dismissal.
+    public static func pickDirectory(from presenter: UIViewController) async throws -> XRackDocumentDirectory? {
+        try await pickDirectory(from: presenter, writable: false)
+    }
+
+    /// Select a folder for reading or for creating new items under its security scope.
+    public static func pickDirectory(from presenter: UIViewController, writable: Bool) async throws -> XRackDocumentDirectory? {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        let urls = try await DocumentPickerRequest(picker).present(from: presenter)
+        guard let url = urls.first else { return nil }
+        let directory = try XRackDocumentDirectory(url: url, writable: writable)
+        if writable { try await directory.validateAccess() }
+        return directory
+    }
+
     /// Returns nil on dismissal. Keep the batch alive while using its private copies.
     public static func pickFiles(
         from presenter: UIViewController,

@@ -18,9 +18,14 @@ impl Instance {
                     _ => default,
                 })
             };
-            return Ok(Some(TimerConfig::fixed_step(
-                read("steps-per-second", TimerConfig::DEFAULT_GAME_RATE)?,
-                read("max-steps-per-frame", TimerConfig::DEFAULT_GAME_MAX_STEPS)?,
+            let rate = read("steps-per-second", TimerConfig::DEFAULT_GAME_RATE)?;
+            let max_steps = read("max-steps-per-frame", TimerConfig::DEFAULT_GAME_MAX_STEPS)?;
+            let time_scale = match self.binding_value(timer, "time-scale")? {
+                Some(Value::Float(value)) => value,
+                _ => TimerConfig::DEFAULT_GAME_TIME_SCALE,
+            };
+            return Ok(Some(TimerConfig::scaled_fixed_step(
+                rate, max_steps, time_scale,
             )));
         }
         if matches!(timer.visual, Visual::Builtin(ItemKind::FrameAnimation)) {

@@ -1,4 +1,5 @@
 use acoustic_lab_ui::AcousticLab;
+use beacon_rooms_ui::BeaconRooms;
 use planar_acoustics_ui::PlanarAcoustics;
 use std::{cell::RefCell, time::Instant};
 use xrack_interpreter::Program;
@@ -14,6 +15,7 @@ enum Output {
     Configure(i64),
     Spatial([f32; 2]),
     LowPass(f64),
+    Volume(f64),
     Command(MediaCommand),
 }
 
@@ -23,6 +25,7 @@ thread_local! {
 
 struct Sound {
     playing: bool,
+    track_volume: bool,
 }
 
 impl MediaSession for Sound {
@@ -31,7 +34,11 @@ impl MediaSession for Sound {
         OUTPUT.with_borrow_mut(|events| events.push(Output::Command(command)));
     }
 
-    fn set_volume(&mut self, _: f64) {}
+    fn set_volume(&mut self, volume: f64) {
+        if self.track_volume {
+            OUTPUT.with_borrow_mut(|events| events.push(Output::Volume(volume)));
+        }
+    }
 
     fn configure(&mut self, options: &MediaOptions) {
         OUTPUT.with_borrow_mut(|events| events.push(Output::Configure(options.loops)));
@@ -84,7 +91,10 @@ fn register_demo_backend() {
         );
         assert_eq!(volume, 0.52);
         OUTPUT.with_borrow_mut(|events| events.push(Output::Open));
-        Ok(Box::new(Sound { playing: false }))
+        Ok(Box::new(Sound {
+            playing: false,
+            track_volume: false,
+        }))
     });
 }
 
@@ -234,4 +244,153 @@ fn planar_occlusion_and_listener_orientation_update_the_playing_voice_in_both_ba
     assert_eq!(live.get("occluded")?, false.into());
     assert_eq!(live.take_error(), None);
     Ok(())
+}
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn audio_rooms() -> TestResult<(BeaconRooms, xrack_interpreter::Instance)> {
+    let file = "examples/sound_effect/beacon-rooms.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("beacon-rooms.xr"), file, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, file, None)?;
+    let live = program.create("BeaconRooms")?;
+    live.set("automatic", false.into())?;
+    let mut native = BeaconRooms::new();
+    native.set_automatic(false);
+    Ok((native, live))
+}
+
+fn compare_mix(native: &BeaconRooms, live: &xrack_interpreter::Instance) -> TestResult {
+    for (name, value) in [
+        ("outside", native.get_outside()),
+        ("yard", native.get_yard()),
+        ("booth", native.get_booth()),
+        ("cutoff", native.get_cutoff()),
+        ("volume", native.get_volume()),
+    ] {
+        assert_eq!(live.get(name)?, Value::Float(value), "{name}");
+    }
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn zones_fade_the_same_playing_voice_and_keep_the_mix_across_coordinate_modes() -> TestResult {
+    xrack_runtime::register_sound_backend(|path, _| {
+        assert!(
+            path.ends_with("examples/sound_effect/beacon.wav"),
+            "{path:?}"
+        );
+        OUTPUT.with_borrow_mut(|events| events.push(Output::Open));
+        Ok(Box::new(Sound {
+            playing: false,
+            track_volume: true,
+        }))
+    });
+    let (mut native, live) = audio_rooms()?;
+    native.invoke_setup();
+    live.invoke("setup", &[])?;
+    let (mut native_sound, mut live_sound) = (MediaQueue::default(), MediaQueue::default());
+    assert_eq!(
+        update(&native, &mut native_sound),
+        update(&live, &mut live_sound)
+    );
+    native.invoke_start_audio();
+    live.invoke("start-audio", &[])?;
+    let first = update(&native, &mut native_sound);
+    assert_eq!(first, update(&live, &mut live_sound));
+    assert!(first.contains(&Output::Command(MediaCommand::Play)));
+
+    native.invoke_move("Yard".into());
+    live.invoke("move", &[Value::String("Yard".into())])?;
+    native.invoke_settle();
+    live.invoke("settle", &[])?;
+    assert_eq!(native.get_yard(), 1.0);
+    assert_eq!(native.get_cutoff(), 0.0);
+    compare_mix(&native, &live)?;
+    assert_eq!(
+        update(&native, &mut native_sound),
+        update(&live, &mut live_sound)
+    );
+
+    native.invoke_move("Door".into());
+    live.invoke("move", &[Value::String("Door".into())])?;
+    native.invoke_advance_sound(0.2);
+    live.invoke("advance-sound", &[0.2.into()])?;
+    assert_eq!(native.get_booth(), 0.5);
+    assert!((native.get_yard() - 0.75_f64.sqrt()).abs() < 1e-12);
+    let cutoff = 20_000_f64.powf(0.75) * 800_f64.powf(0.25);
+    assert!((native.get_cutoff() - cutoff).abs() < 1e-8);
+    compare_mix(&native, &live)?;
+    let changed = update(&native, &mut native_sound);
+    assert_eq!(changed, update(&live, &mut live_sound));
+    assert!(changed.contains(&Output::LowPass(native.get_cutoff())));
+    assert!(changed.contains(&Output::Volume(native.get_volume())));
+    assert!(
+        !changed
+            .iter()
+            .any(|entry| matches!(entry, Output::Open | Output::Command(_)))
+    );
+
+    native.invoke_settle();
+    live.invoke("settle", &[])?;
+    assert!((native.get_cutoff() - 4000.0).abs() < 1e-8);
+    let blend = (
+        native.get_outside(),
+        native.get_yard(),
+        native.get_booth(),
+        native.get_cutoff(),
+    );
+    native.invoke_switch_space();
+    live.invoke("switch-space", &[])?;
+    native.invoke_settle();
+    live.invoke("settle", &[])?;
+    compare_mix(&native, &live)?;
+    assert_eq!(
+        blend,
+        (
+            native.get_outside(),
+            native.get_yard(),
+            native.get_booth(),
+            native.get_cutoff()
+        )
+    );
+
+    native.invoke_disable_booth();
+    live.invoke("disable-booth", &[])?;
+    native.invoke_advance_sound(0.2);
+    live.invoke("advance-sound", &[0.2.into()])?;
+    compare_mix(&native, &live)?;
+    assert_eq!(native.get_booth(), 0.5);
+    native.invoke_settle();
+    live.invoke("settle", &[])?;
+    assert_eq!(native.get_booth(), 0.0);
+    assert_eq!(native.get_cutoff(), 0.0);
+    compare_mix(&native, &live)?;
+    let restored = update(&native, &mut native_sound);
+    assert_eq!(restored, update(&live, &mut live_sound));
+    assert!(
+        !restored
+            .iter()
+            .any(|entry| matches!(entry, Output::Open | Output::Command(_)))
+    );
+    assert!(native.get_playing());
+    Ok(())
+}
+
+#[test]
+fn equal_priority_areas_share_power_without_leaving_an_unassigned_dry_signal() -> TestResult {
+    let (mut native, live) = audio_rooms()?;
+    native.set_equal_priority(true);
+    live.set("equal-priority", true.into())?;
+    native.invoke_setup();
+    live.invoke("setup", &[])?;
+    native.invoke_move("Door".into());
+    live.invoke("move", &[Value::String("Door".into())])?;
+    native.invoke_settle();
+    live.invoke("settle", &[])?;
+    assert_eq!(native.get_outside(), 0.0);
+    assert!((native.get_booth().powi(2) - 1.0 / 3.0).abs() < 1e-12);
+    assert!((native.get_yard().powi(2) - 2.0 / 3.0).abs() < 1e-12);
+    compare_mix(&native, &live)
 }

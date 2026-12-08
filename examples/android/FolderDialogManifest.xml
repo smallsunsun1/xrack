@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.xrack.folder_dialog" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:label="XRack Folder Import" android:supportsRtl="true"
+        android:debuggable="${xrackFolderImportDebuggable}"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="dev.xrack.platform.XRackActivity"
+            android:exported="true" android:launchMode="singleTop"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection">
+            <meta-data android:name="android.app.lib_name" android:value="${xrackNativeLibrary}" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,21 +1,30 @@
+mod dialog;
 mod file_drop;
+mod web_view;
 
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
-    objects::{JByteArray, JObject, JObjectArray, JString, JValue},
+    objects::{JByteArray, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue},
     strings::JNIString,
-    sys::{JNIEnv, jobject},
+    sys::{JNIEnv, jboolean, jobject},
 };
-use std::{cell::RefCell, collections::BTreeMap, ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+};
 use xrack_interpreter::{Instance, RecordRowEdit, load_mlir_file};
 use xrack_platform_winit::{
-    EmbeddedAppearance, EmbeddedPoint, EmbeddedPointer, EmbeddedPresent, EmbeddedRect,
-    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
+    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedPoint, EmbeddedPointer, EmbeddedPresent,
+    EmbeddedRect, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
     MobileEmbeddedView, MobileSurfaceTarget, android_embedded_action_request,
+    android_sampled_font_scale,
 };
 use xrack_runtime::{
-    ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, LocaleContext, RecordList, RecordValue,
-    Value,
+    Color, ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, Length, LocaleContext, RecordList,
+    RecordValue, Value,
 };
 
 #[link(name = "android")]
@@ -32,6 +41,7 @@ struct Registry {
 struct AndroidView {
     component: Instance,
     view: RefCell<Option<MobileEmbeddedView>>,
+    submitted_frames: Cell<i64>,
 }
 
 thread_local! {
@@ -62,7 +72,7 @@ fn with_view<T>(
     run(&state.component, &mut view)
 }
 
-fn jni_result<T>(env: &mut Env<'_>, result: Result<T>) -> jni::errors::Result<T> {
+pub(super) fn jni_result<T>(env: &mut Env<'_>, result: Result<T>) -> jni::errors::Result<T> {
     match result {
         Ok(value) => Ok(value),
         Err(error) => {
@@ -128,6 +138,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeOpen<'loca
                     Rc::new(AndroidView {
                         component: instance,
                         view: RefCell::new(None),
+                        submitted_frames: Cell::new(0),
                     }),
                 );
                 Ok(id)
@@ -247,6 +258,34 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeResize(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePauseFrameAnimations(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+) {
+    let _ = with_view(token, |_, view| {
+        if let Some(view) = view {
+            view.input().pause_frame_animations();
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeTrimRenderCaches(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+) {
+    let _ = with_view(token, |_, view| {
+        if let Some(view) = view {
+            view.input().trim_render_caches();
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeDetach(
     _: EnvUnowned<'_>,
     _: JObject<'_>,
@@ -293,11 +332,12 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeGeometry<'
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAppearance(
-    mut env: EnvUnowned<'_>,
-    _: JObject<'_>,
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAppearance<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
     token: i64,
     text_scale: f32,
+    font_sizes: JFloatArray<'local>,
     dark: bool,
     right_to_left: bool,
     increased_contrast: bool,
@@ -305,11 +345,12 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAppearance
     reduce_motion: bool,
 ) {
     env.with_env(|env| {
+        let font_scale = android_sampled_font_scale(env, &font_sizes);
         jni_result(
             env,
             with_view(token, |_, view| {
                 if let Some(view) = view {
-                    view.input().set_appearance(EmbeddedAppearance {
+                    let appearance = EmbeddedAppearance {
                         color_scheme: if dark {
                             ColorScheme::Dark
                         } else {
@@ -325,7 +366,13 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAppearance
                         bold_text,
                         reduce_motion,
                         ..EmbeddedAppearance::default()
-                    })?;
+                    };
+                    if let Some(scale) = font_scale {
+                        view.input()
+                            .set_appearance_with_font_scale(appearance, scale);
+                    } else {
+                        view.input().set_appearance(appearance)?;
+                    }
                 }
                 Ok(())
             }),
@@ -344,10 +391,20 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeClose(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSubmittedFrameCount(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+) -> i64 {
+    state(token).map_or(0, |view| view.submitted_frames.get())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresent(
     mut env: EnvUnowned<'_>,
     _: JObject<'_>,
     token: i64,
+    force: jboolean,
 ) -> i64 {
     env.with_env(|env| {
         jni_result(
@@ -356,17 +413,24 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresent(
                 let Some(view) = view else {
                     return Ok(-1);
                 };
-                let status = view.present()?;
+                let status = view.present_display_frame(force)?;
+                if status.is_some()
+                    && let Ok(host) = state(token)
+                {
+                    let submitted = view.input().submitted_frame_count();
+                    host.submitted_frames
+                        .set(submitted.min(i64::MAX as u64) as i64);
+                }
                 if let Some(error) = component.take_error() {
                     return Err(error.to_string());
                 }
                 match status {
-                    EmbeddedPresent::Retry | EmbeddedPresent::Lost => return Ok(16),
-                    EmbeddedPresent::Occluded => return Ok(-1),
-                    EmbeddedPresent::Presented => {}
+                    Some(EmbeddedPresent::Retry | EmbeddedPresent::Lost) => return Ok(0),
+                    Some(EmbeddedPresent::Occluded) => return Ok(-1),
+                    Some(EmbeddedPresent::Presented) | None => {}
                 }
-                Ok(view.input().next_frame_delay().map_or(-1, |delay| {
-                    delay.as_millis().clamp(1, i64::MAX as u128) as i64
+                Ok(view.input().next_display_frame_delay().map_or(-1, |delay| {
+                    delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64
                 }))
             }),
         )
@@ -620,10 +684,14 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
         let [anchor, caret] = editor.selection;
         let anchor = jni_result(env, i32::try_from(anchor).map_err(|e| e.to_string()))?;
         let caret = jni_result(env, i32::try_from(caret).map_err(|e| e.to_string()))?;
+        let return_key = editor.return_key_code();
+        let field_navigation = editor.navigation_flags();
+        let purpose = editor.purpose_code();
+        let assistance = editor.assistance.native_code();
         let text = env.new_string(editor.text)?;
         let result = env.new_object(
             jni_str!("dev/xrack/platform/XRackEditorState"),
-            jni_sig!("(JLjava/lang/String;IIIZ)V"),
+            jni_sig!("(JLjava/lang/String;IIIZIIII)V"),
             &[
                 JValue::Long(editor.session as i64),
                 JValue::Object(text.as_ref()),
@@ -631,6 +699,10 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
                 JValue::Int(caret),
                 JValue::Int(editor.keyboard as i32),
                 JValue::Bool(editor.multiline),
+                JValue::Int(return_key.into()),
+                JValue::Int(field_navigation.into()),
+                JValue::Int(purpose.into()),
+                JValue::Int(assistance.into()),
             ],
         )?;
         Ok(result.into_raw())
@@ -639,15 +711,84 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeCanHandleBack(
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAutofillFields<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'_>,
+    token: i64,
+) -> jobject {
+    env.with_env(|env| -> jni::errors::Result<jobject> {
+        let fields = jni_result(
+            env,
+            with_view(token, |_, view| {
+                Ok(view
+                    .as_mut()
+                    .map_or_else(Vec::new, |view| view.input().autofill_fields()))
+            }),
+        )?;
+        Ok(xrack_platform_winit::android_autofill_fields(env, &fields)?.into_raw())
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAutofillText<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    id: i32,
+    text: JString<'local>,
+) -> bool {
+    env.with_env(|env| {
+        let text = text.try_to_string(env)?;
+        jni_result(
+            env,
+            with_view(token, |_, view| {
+                Ok(view
+                    .as_mut()
+                    .is_some_and(|view| view.input().autofill_text(id, &text)))
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeBackMode(
     _: EnvUnowned<'_>,
     _: JObject<'_>,
     token: i64,
-) -> bool {
+) -> i32 {
     with_view(token, |_, view| {
-        Ok(view.as_ref().is_some_and(|view| view.can_handle_back()))
+        Ok(view.as_mut().map_or(0, |view| view.input().back_mode()))
     })
-    .unwrap_or(false)
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeBackGesture(
+    mut env: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    phase: i32,
+) {
+    env.with_env(|env| {
+        jni_result(
+            env,
+            with_view(token, |_, view| {
+                if let Some(view) = view {
+                    let input = view.input();
+                    match phase {
+                        0 => input.begin_back_gesture(),
+                        1 => input.cancel_back_gesture(),
+                        2 => input.commit_back_gesture(),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[unsafe(no_mangle)]
@@ -783,6 +924,30 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeText<'loca
                     marked: (marked_start >= 0)
                         .then_some([marked_start as usize, marked_end as usize]),
                 }))
+            }),
+        )
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditorAction(
+    mut env: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    session: i64,
+    action: i32,
+) -> bool {
+    let Some(action) = EmbeddedEditorAction::from_code(action as u32) else {
+        return false;
+    };
+    env.with_env(|env| {
+        jni_result(
+            env,
+            with_view(token, |_, view| {
+                Ok(view
+                    .as_mut()
+                    .is_some_and(|view| view.input().native_editor_action(session as u64, action)))
             }),
         )
     })
@@ -1043,6 +1208,60 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelRow<'
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    name: JString<'local>,
+    index: i32,
+) -> JLongArray<'local> {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let name = name.try_to_string(env)?;
+        let result = state(token).and_then(|state| {
+            let index = usize::try_from(index).map_err(|_| "negative XRack model index")?;
+            state
+                .component
+                .record_model_row_key(&name, index)
+                .map_err(|error| error.to_string())
+        });
+        let key = jni_result(env, result)?.into_parts();
+        let output = env.new_long_array(3)?;
+        output.set_region(env, 0, &key.map(|part| part as i64))?;
+        Ok(output)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelIndexOfKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    name: JString<'local>,
+    model: i64,
+    row: i64,
+    scope: i64,
+) -> i32 {
+    env.with_env(|env| {
+        let name = name.try_to_string(env)?;
+        let key = xrack_runtime::RowKey::from_parts([model as u64, row as u64, scope as u64]);
+        let result = state(token).and_then(|state| {
+            let index = state
+                .component
+                .record_model_row_index(&name, key)
+                .map_err(|error| error.to_string())?;
+            index
+                .map(i32::try_from)
+                .transpose()
+                .map(|index| index.unwrap_or(-1))
+                .map_err(|error| error.to_string())
+        });
+        jni_result(env, result)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeModelEdit<'local>(
     mut env: EnvUnowned<'local>,
     _: JObject<'local>,
@@ -1149,6 +1368,16 @@ fn to_java<'local>(env: &mut Env<'local>, value: &Value) -> jni::errors::Result<
             )?
             .l(),
         Value::String(value) => Ok(env.new_string(value)?.into()),
+        Value::Length(Length(pixels)) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackNativeLength"),
+            jni_sig!("(D)V"),
+            &[JValue::Double(*pixels)],
+        ),
+        Value::Color(Color(rgba)) => env.new_object(
+            jni_str!("dev/xrack/platform/XRackNativeColor"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(*rgba as i32)],
+        ),
         Value::Record(record) => {
             let fields = record.fields();
             let length =
@@ -1274,6 +1503,18 @@ fn from_java(env: &mut Env<'_>, value: JObject<'_>) -> jni::errors::Result<Value
             env.call_method(&value, jni_str!("booleanValue"), jni_sig!("()Z"), &[])?
                 .z()?,
         ));
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeLength"))? {
+        let pixels = env
+            .call_method(&value, jni_str!("getPixels"), jni_sig!("()D"), &[])?
+            .d()?;
+        return Ok(Value::Length(Length(pixels)));
+    }
+    if env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeColor"))? {
+        let rgba = env
+            .call_method(&value, jni_str!("getRgba"), jni_sig!("()I"), &[])?
+            .i()?;
+        return Ok(Value::Color(Color(rgba as u32)));
     }
     let record = env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeRecord"))?;
     if record || env.is_instance_of(&value, jni_str!("dev/xrack/platform/XRackNativeList"))? {

@@ -12,6 +12,8 @@ mod material_shader;
 mod particle_shape;
 mod scene_effect;
 mod scene_plan;
+mod tile_atlas;
+mod tiled_xml;
 pub mod visual;
 
 pub use assets::{
@@ -26,9 +28,11 @@ pub use localization::{
 };
 pub use scene_plan::ScenePlan;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
+pub use tile_atlas::pack_tile_atlas;
+pub use tiled_xml::normalize_tiled_xml;
 use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{Image, ImageAsset, ImageFormat, NineSlice, StyledText, VectorSegment};
 pub use xrack_scene_import::{install_mesh_importer, pack_mesh_image};
@@ -275,25 +279,89 @@ pub enum PrepareMlirError {
     Resources(String),
 }
 
-/// Parse XR dialect text and validate its translations before optimization.
+pub struct PreparedSourceResources {
+    pub catalog: Option<EmbeddedTranslations>,
+    pub inputs: BTreeSet<PathBuf>,
+}
+
+/// Parse XR dialect text and resolve its compile-time resources before optimization.
 pub fn prepare_mlir(
     source: &str,
     filename: &Path,
-) -> Result<(Module, ResolvedTranslations), PrepareMlirError> {
+) -> Result<(Module, PreparedSourceResources), PrepareMlirError> {
     let module = Module::parse(source).map_err(PrepareMlirError::Mlir)?;
     prepare_module(module, filename, None, &BTreeMap::new())
 }
 
-/// Validate translations before optimization can remove unused calls.
+/// Resolve compile-time resources before optimization can remove unused calls.
 pub fn prepare_module(
     module: Module,
     filename: &Path,
     declared_assets: Option<&[PathBuf]>,
     buffers: &BTreeMap<PathBuf, String>,
-) -> Result<(Module, ResolvedTranslations), PrepareMlirError> {
+) -> Result<(Module, PreparedSourceResources), PrepareMlirError> {
     module.verify().map_err(PrepareMlirError::Mlir)?;
-    let translations = resolve_translations(&module, filename, declared_assets, buffers)
+    let ResolvedTranslations {
+        catalog,
+        mut inputs,
+    } = resolve_translations(&module, filename, declared_assets, buffers)
         .map_err(PrepareMlirError::Resources)?;
+    let (module, text_inputs) = embed_text_assets(module, filename, declared_assets, buffers)
+        .map_err(PrepareMlirError::Resources)?;
+    inputs.extend(text_inputs);
     let module = module.optimize().map_err(PrepareMlirError::Mlir)?;
-    Ok((module, translations))
+    Ok((module, PreparedSourceResources { catalog, inputs }))
+}
+
+/// Resolve and track text sources before the optimizer can discard unused expressions.
+pub fn embed_text_assets(
+    module: Module,
+    filename: &Path,
+    declared_assets: Option<&[PathBuf]>,
+    buffers: &BTreeMap<PathBuf, String>,
+) -> Result<(Module, BTreeSet<PathBuf>), String> {
+    let base = filename.parent().unwrap_or_else(|| Path::new("."));
+    let mut declared = None;
+    let mut inputs = BTreeSet::new();
+    let mut contents = BTreeMap::<PathBuf, String>::new();
+    let module = module.embed_text_files(|op| {
+        let url = op.attr("value")?;
+        let mut load = || {
+            if declared.is_none() {
+                declared = Some(assets::declared_paths(declared_assets)?);
+            }
+            let path = assets::asset_path(
+                base,
+                assets::local_path(url)?,
+                declared.as_ref().and_then(Option::as_ref),
+                "text asset",
+            )?;
+            inputs.insert(path.clone());
+            if let Some(text) = contents.get(&path) {
+                return Ok::<_, String>(text.clone());
+            }
+            let text = if let Some(buffer) = buffers.get(&path) {
+                if buffer.len() as u64 > xrack_assets::MAX_ASSET_BYTES {
+                    return Err("text asset exceeds 16 MiB".into());
+                }
+                buffer.clone()
+            } else {
+                String::from_utf8(assets::read_asset(&path, "text asset")?)
+                    .map_err(|_| "text asset must be UTF-8".to_owned())?
+            };
+            contents.insert(path, text.clone());
+            Ok(text)
+        };
+        load().map_err(|error| {
+            let span = op.span();
+            let source = op
+                .source_file()
+                .unwrap_or_else(|| filename.to_str().unwrap_or("<source>"));
+            format!(
+                "{source}:{}:{}: text asset {url:?}: {error}",
+                span.line, span.column
+            )
+        })
+    })?;
+    Ok((module, inputs))
 }

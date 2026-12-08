@@ -2,11 +2,18 @@ use crate::{
     Renderer, Snapshot,
     preview::{ClipboardRequest, PointerContact, PreviewScene},
 };
-use std::{collections::BTreeMap, time::Duration};
-use xrack_layout::{EditAction, Interaction, Point, PreparedFrame, Rect, Size, Target};
+use std::{
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+    time::Duration,
+};
+use xrack_layout::{
+    AutofillField, AutofillForm, EditAction, Interaction, Point, PreparedFrame, Rect, Size, Target,
+};
 use xrack_runtime::{
-    ColorScheme, Component, ControlAction, KeyEvent, LayoutDirection, PointerEvent, RangeAction,
-    TextCommand, WheelEvent,
+    ColorScheme, Component, ControlAction, InputPurpose, InputType, ItemKind, KeyEvent,
+    KeyboardAssistance, LayoutDirection, Node, PointerEvent, RangeAction, ReturnKey, TextCommand,
+    WheelEvent,
 };
 
 /// Mouse events in logical coordinates relative to the embedded viewport.
@@ -103,6 +110,21 @@ pub enum EmbeddedKeyboard {
     Tel = 7,
 }
 
+impl EmbeddedKeyboard {
+    pub(crate) fn for_node(node: &Node) -> Self {
+        match (node.kind, node.input_type()) {
+            (ItemKind::SpinBox, _) | (_, InputType::Number) => Self::Number,
+            (ItemKind::DoubleSpinBox, _) | (_, InputType::Decimal) => Self::Decimal,
+            (_, InputType::Password) => Self::Password,
+            (ItemKind::SearchField, _) | (_, InputType::Search) => Self::Search,
+            (_, InputType::Email) => Self::Email,
+            (_, InputType::Url) => Self::Url,
+            (_, InputType::Tel) => Self::Tel,
+            (_, InputType::Text) => Self::Text,
+        }
+    }
+}
+
 /// The committed value and UTF-16 selection for the active native editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddedEditor {
@@ -111,6 +133,53 @@ pub struct EmbeddedEditor {
     pub selection: [usize; 2],
     pub keyboard: EmbeddedKeyboard,
     pub multiline: bool,
+    pub return_key: ReturnKey,
+    pub field_navigation: Option<[bool; 2]>,
+    pub purpose: InputPurpose,
+    pub assistance: KeyboardAssistance,
+}
+
+impl EmbeddedEditor {
+    #[doc(hidden)]
+    pub fn purpose_code(&self) -> u8 {
+        self.purpose as u8
+    }
+
+    #[doc(hidden)]
+    pub fn return_key_code(&self) -> u8 {
+        match self.return_key {
+            ReturnKey::Auto => 0,
+            ReturnKey::Next => 1,
+            ReturnKey::Done => 2,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn navigation_flags(&self) -> u8 {
+        self.field_navigation.map_or(0, |[previous, next]| {
+            4 | u8::from(previous) | (u8::from(next) << 1)
+        })
+    }
+}
+
+/// An action delivered by the native input method for an active editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmbeddedEditorAction {
+    Submit,
+    PreviousField,
+    NextField,
+}
+
+impl EmbeddedEditorAction {
+    #[doc(hidden)]
+    pub fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Submit,
+            1 => Self::PreviousField,
+            2 => Self::NextField,
+            _ => return None,
+        })
+    }
 }
 
 /// A native buffer update. Marked text is displayed as preedit until committed.
@@ -164,7 +233,18 @@ pub struct EmbeddedView {
     editor: Option<(Target, EmbeddedKeyboard, bool)>,
     editor_session: u64,
     native_preedit: Option<String>,
+    autofill: AutofillForm,
     touches: BTreeMap<u64, bool>,
+    presented: Option<PresentedFrame>,
+    submitted_frames: u64,
+}
+
+struct PresentedFrame {
+    scene: Weak<Node>,
+    generation: u64,
+    hovered: Option<Target>,
+    pressed: Option<Target>,
+    focused: Option<Target>,
 }
 
 impl EmbeddedView {
@@ -182,7 +262,10 @@ impl EmbeddedView {
             editor: None,
             editor_session: 0,
             native_preedit: None,
+            autofill: AutofillForm::default(),
             touches: BTreeMap::new(),
+            presented: None,
+            submitted_frames: 0,
         };
         view.resize(pixels, scale)?;
         Ok(view)
@@ -200,11 +283,28 @@ impl EmbeddedView {
         if !width.is_finite() || !height.is_finite() {
             return Err("invalid embedded logical size".into());
         }
+        self.invalidate_presentation();
         self.pixels = pixels;
         self.scale = scale;
         self.scene.set_embedded_viewport(Size::new(width, height));
         self.scene.advance(&mut self.renderer);
         Ok(())
+    }
+
+    /// Release regenerable renderer caches while retaining this view and its input state.
+    pub fn trim_render_caches(&mut self) {
+        self.invalidate_presentation();
+        self.renderer.trim_render_caches();
+    }
+
+    #[doc(hidden)]
+    pub fn invalidate_presentation(&mut self) {
+        self.presented = None;
+    }
+
+    #[doc(hidden)]
+    pub fn submitted_frame_count(&self) -> u64 {
+        self.submitted_frames
     }
 
     pub fn pixel_size(&self) -> [u32; 2] {
@@ -213,14 +313,23 @@ impl EmbeddedView {
 
     /// Apply platform preferences before preparing the next frame.
     pub fn set_appearance(&mut self, appearance: EmbeddedAppearance) -> Result<(), String> {
-        if !appearance.text_scale.is_finite() || appearance.text_scale <= 0.0 {
-            return Err("invalid embedded text scale".into());
-        }
+        let scale = xrack_layout::FontScale::linear(appearance.text_scale)
+            .ok_or("invalid embedded text scale")?;
+        self.set_appearance_with_font_scale(appearance, scale);
+        Ok(())
+    }
+
+    /// Apply preferences with the host's size-dependent font scale.
+    pub fn set_appearance_with_font_scale(
+        &mut self,
+        appearance: EmbeddedAppearance,
+        scale: xrack_layout::FontScale,
+    ) {
         self.renderer
             .set_system_color_scheme(appearance.color_scheme);
         self.renderer
             .set_system_increased_contrast(appearance.increased_contrast);
-        self.renderer.set_text_scale(appearance.text_scale);
+        self.renderer.set_font_scale(scale);
         self.renderer.set_system_bold_text(appearance.bold_text);
         self.renderer
             .set_system_switch_labels(appearance.switch_labels);
@@ -231,7 +340,6 @@ impl EmbeddedView {
         self.scene
             .set_system_layout_direction(appearance.layout_direction);
         self.scene.set_reduce_motion(appearance.reduce_motion);
-        Ok(())
     }
 
     /// Supply logical insets in left, top, right, bottom order and a view-local keyboard rectangle.
@@ -293,35 +401,87 @@ impl EmbeddedView {
 
     /// Draw and present directly to a configured surface on this view's device.
     pub fn present(&mut self, surface: &wgpu::Surface<'_>) -> Result<EmbeddedPresent, String> {
+        self.present_display_frame(surface, true)
+            .map(|result| result.unwrap_or(EmbeddedPresent::Presented))
+    }
+
+    fn can_reuse_presentation(&self) -> bool {
+        let (Some(previous), Some((frame, input, _))) = (&self.presented, self.frame_context())
+        else {
+            return false;
+        };
+        previous.generation == frame.generation()
+            && previous.scene.as_ptr() == Rc::as_ptr(frame.scene())
+            && previous.hovered == input.hovered
+            && previous.pressed == input.pressed
+            && previous.focused == input.focused
+            && !self.renderer.needs_redraw()
+            && self.scene.embedded_presentation_is_idle()
+    }
+
+    /// Advance a display callback on the current surface. Returns `None`
+    /// when leaving the current presentation in place. Host redraws force an update.
+    #[doc(hidden)]
+    pub fn present_display_frame(
+        &mut self,
+        surface: &wgpu::Surface<'_>,
+        force: bool,
+    ) -> Result<Option<EmbeddedPresent>, String> {
+        let sampled = !force
+            && self.scene.embedded_frame_animations_active()
+            && self.can_reuse_presentation();
+        if sampled {
+            self.scene.advance(&mut self.renderer);
+            if self.can_reuse_presentation() {
+                return Ok(None);
+            }
+        }
+        self.invalidate_presentation();
         let (frame, suboptimal) = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Timeout => return Ok(EmbeddedPresent::Retry),
-            wgpu::CurrentSurfaceTexture::Occluded => return Ok(EmbeddedPresent::Occluded),
+            wgpu::CurrentSurfaceTexture::Timeout => return Ok(Some(EmbeddedPresent::Retry)),
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(Some(EmbeddedPresent::Occluded)),
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.configure_surface(surface)?;
-                return Ok(EmbeddedPresent::Retry);
+                return Ok(Some(EmbeddedPresent::Retry));
             }
-            wgpu::CurrentSurfaceTexture::Lost => return Ok(EmbeddedPresent::Lost),
+            wgpu::CurrentSurfaceTexture::Lost => return Ok(Some(EmbeddedPresent::Lost)),
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err("native embedded surface validation failed".into());
             }
         };
-        self.draw(&frame.texture)?;
+        self.draw_surface_frame(&frame.texture, !sampled)?;
         self.renderer.queue.present(frame);
+        self.submitted_frames = self.submitted_frames.saturating_add(1);
         if suboptimal {
             self.configure_surface(surface)?;
-            return Ok(EmbeddedPresent::Retry);
+            return Ok(Some(EmbeddedPresent::Retry));
         }
-        Ok(EmbeddedPresent::Presented)
+        self.presented = self
+            .frame_context()
+            .map(|(frame, input, _)| PresentedFrame {
+                scene: Rc::downgrade(frame.scene()),
+                generation: frame.generation(),
+                hovered: input.hovered.clone(),
+                pressed: input.pressed.clone(),
+                focused: input.focused.clone(),
+            });
+        Ok(Some(EmbeddedPresent::Presented))
     }
 
     /// Draw into a texture created on the renderer's device, at the current pixel size.
     pub fn draw(&mut self, target: &wgpu::Texture) -> Result<(), String> {
+        self.draw_surface_frame(target, true)
+    }
+
+    fn draw_surface_frame(&mut self, target: &wgpu::Texture, advance: bool) -> Result<(), String> {
         if [target.width(), target.height()] != self.pixels {
             return Err("embedded texture dimensions must match the view".into());
         }
-        self.scene.advance(&mut self.renderer);
+        if advance {
+            self.scene.advance(&mut self.renderer);
+        }
         self.scene
             .draw_embedded(&mut self.renderer, target, self.scale)
     }
@@ -430,6 +590,36 @@ impl EmbeddedView {
         self.scene.can_handle_back()
     }
 
+    #[doc(hidden)]
+    pub fn back_mode(&self) -> i32 {
+        self.scene.back_mode()
+    }
+
+    /// Capture the prepared Back target at the beginning of a system gesture.
+    pub fn begin_back_gesture(&mut self) {
+        self.scene.begin_back_gesture();
+    }
+
+    /// The eligible leading edge for an app-defined Back gesture.
+    pub fn edge_back_direction(&self) -> Option<LayoutDirection> {
+        self.scene.edge_back_direction()
+    }
+
+    /// Update the current page's visual offset, in logical pixels of finger travel.
+    pub fn update_back_gesture(&mut self, displacement: f32) -> bool {
+        self.scene.update_back_gesture(displacement)
+    }
+
+    /// Release the gesture without dispatching a Back action.
+    pub fn cancel_back_gesture(&mut self) {
+        self.scene.cancel_back_gesture();
+    }
+
+    /// Dispatch Back only if the captured target is still current.
+    pub fn commit_back_gesture(&mut self) {
+        self.scene.commit_back_gesture(&mut self.renderer);
+    }
+
     /// Handle one system Back, or return false for the host to continue its navigation.
     pub fn handle_back(&mut self) -> bool {
         self.scene.handle_back(&mut self.renderer)
@@ -439,6 +629,7 @@ impl EmbeddedView {
         let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
         self.scene.set_window_active(focused);
         if !focused {
+            self.scene.cancel_back_gesture();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             self.scene.suspend_embedded_playback();
             self.touches.clear();
@@ -500,6 +691,51 @@ impl EmbeddedView {
         accepted
     }
 
+    /// Apply a keyboard action only to the editor session that supplied its traits.
+    pub fn native_editor_action(&mut self, session: u64, action: EmbeddedEditorAction) -> bool {
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        self.scene.refresh_native_editor(&mut self.renderer);
+        if !self
+            .editor()
+            .is_some_and(|editor| editor.session == session)
+            || self.native_preedit.is_some()
+        {
+            return false;
+        }
+        self.scene.native_editor_action(&mut self.renderer, action)
+    }
+
+    /// The currently eligible native autofill fields and their live values.
+    #[doc(hidden)]
+    pub fn autofill_fields(&mut self) -> Vec<AutofillField> {
+        if !self.scene.window_status().active {
+            return Vec::new();
+        }
+        self.scene.refresh_native_editor(&mut self.renderer);
+        let Some(frame) = self.scene.prepared_frame() else {
+            return Vec::new();
+        };
+        self.autofill
+            .fields(self.scene.interaction(), frame.scene(), frame.layout())
+    }
+
+    /// Use the original field identity and recheck it after earlier edits in the batch.
+    #[doc(hidden)]
+    pub fn autofill_text(&mut self, id: i32, value: &str) -> bool {
+        self.scene.refresh_native_editor(&mut self.renderer);
+        let Some(frame) = self.scene.prepared_frame() else {
+            return false;
+        };
+        let Some(target) =
+            self.autofill
+                .resolve(id, self.scene.interaction(), frame.scene(), frame.layout())
+        else {
+            return false;
+        };
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        self.scene.autofill_text(&target, value)
+    }
+
     fn discard_native_preedit(&mut self) {
         if self.native_preedit.take().is_some() {
             self.scene.clear_native_preedit();
@@ -537,6 +773,29 @@ impl EmbeddedView {
 
     pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
         self.scene.take_clipboard_request()
+    }
+
+    #[doc(hidden)]
+    pub fn begin_native_dialog(&mut self) -> Option<xrack_runtime::NativeDialogPresentation> {
+        self.scene.begin_native_dialog()
+    }
+
+    #[doc(hidden)]
+    pub fn native_dialog_is_current(&mut self, id: u64) -> bool {
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        self.scene.refresh_native_dialogs(&mut self.renderer);
+        self.scene.native_dialog_is_current(id)
+    }
+
+    #[doc(hidden)]
+    pub fn finish_native_dialog(
+        &mut self,
+        id: u64,
+        result: xrack_runtime::NativeDialogResult,
+    ) -> bool {
+        let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        self.scene.refresh_native_dialogs(&mut self.renderer);
+        self.scene.finish_native_dialog(id, result)
     }
 
     pub fn finish_clipboard(&mut self, id: u64, success: bool, text: &str) -> bool {
@@ -584,6 +843,22 @@ impl EmbeddedView {
 
     pub fn next_frame_delay(&self) -> Option<Duration> {
         self.scene.next_frame_delay()
+    }
+
+    /// Use display-frame sampling when the host schedules drawing through vsync.
+    #[doc(hidden)]
+    pub fn set_display_synchronized_scroll(&mut self, enabled: bool) {
+        self.scene.set_display_synchronized_scroll(enabled);
+    }
+
+    /// Stop scrolling and exclude hidden time from the next animation delta.
+    pub fn pause_frame_animations(&mut self) {
+        self.scene.pause_frame_animations();
+    }
+
+    /// Delay before requesting a display callback. Zero means the next refresh.
+    pub fn next_display_frame_delay(&self) -> Option<Duration> {
+        self.scene.next_display_frame_delay()
     }
 
     pub fn accessibility_action(

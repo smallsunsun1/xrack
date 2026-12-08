@@ -1,0 +1,139 @@
+export struct LadderRegion3D {
+    id: string, origin: point3d, height: float, top-exit: point3d, grab-radius: float,
+}
+
+export enum LadderState3D { Free, Aligning, Climbing, Leaving }
+
+export component LadderMotion3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> character: 0;
+    in property <[LadderRegion3D]> ladders;
+    in property <float> body-height: 1.4;
+    in property <float> climb-speed: 2.1;
+    in property <float> approach-speed: 2.6;
+    in property <float> exit-speed: 2.8;
+
+    out property <LadderState3D> state: LadderState3D::Free;
+    out property <bool> active <- root.state != LadderState3D::Free;
+    out property <string> ladder-id <- root.active ? root.selected.id : "";
+    out property <bool> obstructed <- root.active && (Physics3D.character-hit-wall(root.engaged-world, root.engaged-character)
+        || Physics3D.character-hit-ceiling(root.engaged-world, root.engaged-character));
+
+    private property <physicsworld3d> engaged-world;
+    private property <int> engaged-character: 0;
+    private property <LadderRegion3D> selected;
+    private property <LadderRegion3D> empty;
+    private property <LadderRegion3D> closest;
+    private property <float> closest-distance: 0;
+    private property <bool> released: false;
+
+    visible: false;
+
+    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    pure function horizontal(from: point3d, to: point3d) -> float { Math.hypot(from.x - to.x, from.z - to.z) }
+
+    pure function feet() -> point3d {
+        let pose = Physics3D.position(root.world, root.character);
+        Point3D.new(pose.x, pose.y - root.body-height / 2, pose.z)
+    }
+
+    pure function valid-region(region: LadderRegion3D) -> bool {
+        region.id != "" && root.positive(region.height) && root.positive(region.grab-radius)
+            && Math.is-finite(region.origin.x) && Math.is-finite(region.origin.z)
+            && Math.is-finite(region.origin.y + region.height) && Math.is-finite(region.top-exit.x)
+            && Math.is-finite(region.top-exit.z)
+    }
+
+    callback choose(at: point3d, axis: float) -> LadderRegion3D => {
+        root.closest = root.empty;
+        for region in root.ladders {
+            let distance = root.horizontal(at, region.origin);
+            let bottom = region.origin.y;
+            let top = bottom + region.height;
+            if root.valid-region(region) && distance <= region.grab-radius && at.y >= bottom - 0.04 && at.y <= top + 0.04
+                && (axis > 0 && at.y < top - 0.04 || axis < 0 && at.y > bottom + 0.04)
+                && (root.closest.id == "" || distance < root.closest-distance) {
+                root.closest = region;
+                root.closest-distance = distance;
+            }
+        }
+        root.closest
+    }
+
+    callback release() => {
+        if root.active {
+            if Physics3D.character-climbing(root.engaged-world, root.engaged-character) {
+                Physics3D.set-character-climbing(root.engaged-world, root.engaged-character, false);
+            }
+            root.state = LadderState3D::Free;
+            root.selected = root.empty;
+            root.engaged-character = 0;
+            root.released = true;
+        }
+    }
+
+    callback steer(at: point3d, to: point3d, speed: float, seconds: float) => {
+        let distance = root.horizontal(at, to);
+        let scale = distance > 0 ? Math.min(speed, distance / seconds) / distance : 0;
+        Physics3D.set-character-movement(root.world, root.character,
+            Vector3D.new((to.x - at.x) * scale, 0, (to.z - at.z) * scale));
+    }
+
+    callback climb(at: point3d, axis: float, seconds: float) => {
+        let bottom = root.selected.origin.y;
+        let top = bottom + root.selected.height;
+        if axis > 0 && at.y >= top - 0.003 {
+            root.state = LadderState3D::Leaving;
+            root.steer(at, root.selected.top-exit, root.exit-speed, seconds);
+        } else if axis < 0 && at.y <= bottom + 0.025 {
+            root.release();
+        } else {
+            let step = Math.clamp(axis * root.climb-speed * seconds, bottom - at.y, top - at.y);
+            let velocity = axis == 0 ? 0 : step / seconds;
+            Physics3D.set-character-movement(root.world, root.character, Vector3D.new(0, velocity, 0));
+        }
+    }
+
+    callback move-on-ladder(at: point3d, axis: float, seconds: float) => {
+        if root.state == LadderState3D::Leaving && axis < 0 { root.state = LadderState3D::Aligning; }
+        if root.state == LadderState3D::Aligning {
+            if root.horizontal(at, root.selected.origin) <= 0.020 { root.state = LadderState3D::Climbing; }
+            else { root.steer(at, root.selected.origin, root.approach-speed, seconds); }
+        }
+        if root.state == LadderState3D::Climbing { root.climb(at, axis, seconds); }
+        else if root.state == LadderState3D::Leaving && axis >= 0 {
+            if root.horizontal(at, root.selected.top-exit) <= 0.018 { root.release(); }
+            else { root.steer(at, root.selected.top-exit, root.exit-speed, seconds); }
+        }
+    }
+
+    callback prepare(axis: float, seconds: float) -> bool => {
+        if root.active {
+            let index = Model.index-of(root.ladders, "id", root.selected.id);
+            let current = Model.at(root.ladders, index, root.empty);
+            if root.engaged-character != root.character || root.engaged-world != root.world
+                || current != root.selected || !Physics3D.character-climbing(root.engaged-world, root.engaged-character) {
+                root.release();
+            }
+        }
+        let configured = root.character > 0 && root.positive(root.body-height) && root.positive(root.climb-speed)
+            && root.positive(root.approach-speed) && root.positive(root.exit-speed);
+        if !configured { root.release(); }
+        else if Math.is-finite(axis) && root.positive(seconds) {
+            let input = Math.clamp(axis, -1, 1);
+            let at = root.feet();
+            if input == 0 { root.released = false; }
+            if !root.active && !root.released && input != 0 {
+                let region = root.choose(at, input);
+                if region.id != "" && Physics3D.set-character-climbing(root.world, root.character, true) {
+                    root.selected = region;
+                    root.engaged-world = root.world;
+                    root.engaged-character = root.character;
+                    root.state = LadderState3D::Aligning;
+                }
+            }
+            if root.active { root.move-on-ladder(at, input, seconds); }
+        }
+        root.active
+    }
+}

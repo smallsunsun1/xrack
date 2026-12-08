@@ -18,6 +18,14 @@ use xrack_runtime::LayoutDirection;
 const LEADING_EDGE_WIDTH: f64 = 20.0;
 const COMMIT_DISTANCE: f64 = 64.0;
 
+pub(crate) enum Gesture {
+    Move {
+        request: AccessibilityEscape,
+        displacement: f32,
+    },
+    End(Option<AccessibilityEscape>),
+}
+
 struct BackTargetState {
     events: WindowEvents,
     direction: Cell<LayoutDirection>,
@@ -30,6 +38,13 @@ impl BackTargetState {
         match self.direction.get() {
             LayoutDirection::LeftToRight => x,
             LayoutDirection::RightToLeft => -x,
+        }
+    }
+
+    fn cancel(&self) {
+        if self.active.take().is_some() {
+            self.events
+                .post(UserEvent::IosBackGesture(Gesture::End(None)));
         }
     }
 }
@@ -93,16 +108,27 @@ declare_class!(
         fn back_changed(&self, gesture: &UIPanGestureRecognizer) {
             let state = self.ivars();
             match gesture.state() {
+                UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                    if let Some(request) = state.active.borrow().as_ref().filter(|request| matches!(
+                        request,
+                        AccessibilityEscape::Control { action: xrack_runtime::ControlAction::StackBack { .. }, .. }
+                    )) {
+                        let x = gesture.translationInView(None).x;
+                        let displacement = state.toward_content(x).max(0.0).copysign(x);
+                        state.events.post(UserEvent::IosBackGesture(Gesture::Move {
+                            request: request.clone(), displacement: displacement as f32,
+                        }));
+                    }
+                }
                 UIGestureRecognizerState::Ended => {
                     let Some(request) = state.active.take() else { return };
                     let translation = gesture.translationInView(None);
                     let forward = state.toward_content(translation.x);
-                    if forward >= COMMIT_DISTANCE && forward >= 1.25 * translation.y.abs() {
-                        state.events.post(UserEvent::IosBackRequested(request));
-                    }
+                    let commit = forward >= COMMIT_DISTANCE && forward >= 1.25 * translation.y.abs();
+                    state.events.post(UserEvent::IosBackGesture(Gesture::End(commit.then_some(request))));
                 }
                 UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
-                    state.active.take();
+                    state.cancel();
                 }
                 _ => {}
             }
@@ -145,12 +171,17 @@ impl EdgeBack {
     pub(crate) fn prepare(&self, direction: LayoutDirection, request: Option<AccessibilityEscape>) {
         let state = self.target.ivars();
         let enabled = request.is_some();
+        let target_changed = state
+            .active
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| request.as_ref() != Some(active));
         state.available.replace(request);
         // SAFETY: Window geometry is published on the UIKit main thread.
         unsafe {
-            if state.direction.replace(direction) != direction {
+            if state.direction.replace(direction) != direction || target_changed {
+                state.cancel();
                 self.gesture.setEnabled(false);
-                state.active.take();
             }
             if self.gesture.isEnabled() != enabled {
                 self.gesture.setEnabled(enabled);

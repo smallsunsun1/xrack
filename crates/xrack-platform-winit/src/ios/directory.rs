@@ -8,7 +8,7 @@ use objc2_foundation::{
 use std::{
     cell::{Cell, RefCell},
     fs::File,
-    io,
+    io::{self, Write},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Component, Path, PathBuf},
     ptr::NonNull,
@@ -45,18 +45,28 @@ fn application_directory(directory: NSSearchPathDirectory, error: &str) -> Resul
 }
 
 /// A directory granted by the iOS Files picker.
+#[derive(Clone)]
 pub struct IosDirectory {
     url: Retained<NSURL>,
+    writable: bool,
 }
 
 impl IosDirectory {
     pub(crate) fn new(url: Retained<NSURL>) -> Result<Self, &'static str> {
+        Self::with_mode(url, false)
+    }
+
+    pub(crate) fn with_mode(url: Retained<NSURL>, writable: bool) -> Result<Self, &'static str> {
         // SAFETY: UIKit supplied an immutable URL for the selected directory.
         if unsafe { url.isFileURL() } {
-            Ok(Self { url })
+            Ok(Self { url, writable })
         } else {
             Err("The picker returned an invalid directory URL.")
         }
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.writable
     }
 
     /// Create an opaque iOS bookmark that the application can keep in private storage.
@@ -82,6 +92,15 @@ impl IosDirectory {
     /// Call from a worker thread. Resolution does not display a chooser. A stale
     /// bookmark or unavailable directory requires the user to choose the folder again.
     pub fn from_bookmark(data: &[u8]) -> io::Result<Self> {
+        Self::restore(data, false)
+    }
+
+    /// Restore a directory for writing from an app-private bookmark on a worker thread.
+    pub fn from_writable_bookmark(data: &[u8]) -> io::Result<Self> {
+        Self::restore(data, true)
+    }
+
+    fn restore(data: &[u8], writable: bool) -> io::Result<Self> {
         autoreleasepool(|_| {
             let data = NSData::with_bytes(data);
             let mut stale = Bool::NO;
@@ -100,17 +119,29 @@ impl IosDirectory {
                     "The folder bookmark is stale",
                 ));
             }
-            let directory = Self::new(url)
+            let directory = Self::with_mode(url, writable)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             directory.with_read_access("", |path| {
-                if path.metadata()?.is_dir() {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
+                if !path.metadata()?.is_dir() {
+                    return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "The bookmark does not refer to a directory",
-                    ))
+                    ));
                 }
+                if writable {
+                    let path = NSString::from_str(
+                        path.to_str()
+                            .ok_or_else(|| io::Error::other("The folder path is not UTF-8"))?,
+                    );
+                    // SAFETY: The path is borrowed only for the query, under the active security scope.
+                    if !unsafe { NSFileManager::defaultManager().isWritableFileAtPath(&path) } {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "Files does not grant write access to this folder",
+                        ));
+                    }
+                }
+                Ok(())
             })?;
             Ok(directory)
         })
@@ -126,9 +157,79 @@ impl IosDirectory {
         relative: impl AsRef<Path>,
         read: impl FnOnce(&Path) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.coordinate_item(relative.as_ref(), Coordination::Read, read)
+    }
+
+    /// Create a directory at a relative path with an existing parent. Call on a worker thread.
+    pub fn create_directory(&self, relative: impl AsRef<Path>) -> io::Result<()> {
+        self.create_item(relative.as_ref(), |path| std::fs::create_dir(path))
+    }
+
+    /// Save a new file in the selected directory without overwriting an existing item.
+    /// Call from a worker thread while the document provider performs the I/O.
+    pub fn create_file(&self, relative: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
+        self.create_item(relative.as_ref(), |path| {
+            let parent = path
+                .parent()
+                .ok_or_else(|| io::Error::other("The file has no parent directory"))?;
+            let mut staged = tempfile::Builder::new()
+                .prefix(".xrack-save-")
+                .tempfile_in(parent)?;
+            staged.write_all(contents)?;
+            staged.as_file().sync_all()?;
+            staged
+                .persist_noclobber(path)
+                .map_err(|error| error.error)?;
+            Ok(())
+        })
+    }
+
+    fn create_item(
+        &self,
+        relative: &Path,
+        create: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The folder has no write grant.",
+            ));
+        }
+        let name = relative
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty() && !name.contains(['\\', '\0']))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Specify a file or folder name")
+            })?;
+        let parent = relative.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a relative directory item",
+            )
+        })?;
+        self.coordinate_item(parent, Coordination::Write, |path| {
+            let root = local_path(&self.url)?.canonicalize()?;
+            let directory = path.canonicalize()?;
+            if !directory.starts_with(&root) || !directory.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The destination is outside the selected directory",
+                ));
+            }
+            create(&directory.join(name))
+        })
+    }
+
+    fn coordinate_item<T>(
+        &self,
+        relative: &Path,
+        coordination: Coordination,
+        access: impl FnOnce(&Path) -> io::Result<T>,
+    ) -> io::Result<T> {
         autoreleasepool(|_| {
             let mut url = self.url.clone();
-            for part in relative.as_ref().components() {
+            for part in relative.components() {
                 let part = match part {
                     Component::CurDir => continue,
                     Component::Normal(part) => part.to_str(),
@@ -146,12 +247,7 @@ impl IosDirectory {
             }
 
             let _scope = self.require_access()?;
-            coordinated_access(&url, Coordination::Read, |url| {
-                // SAFETY: The supplied URL is valid for the synchronous accessor.
-                let path = unsafe { url.path() }
-                    .ok_or_else(|| io::Error::other("Files supplied no local path"))?;
-                read(&PathBuf::from(path.to_string()))
-            })
+            coordinated_access(&url, coordination, |url| access(&local_path(url)?))
         })
     }
 
@@ -226,6 +322,13 @@ impl IosDirectory {
             })
         })
     }
+}
+
+fn local_path(url: &NSURL) -> io::Result<PathBuf> {
+    // SAFETY: The retained or coordinator-borrowed URL is valid for this synchronous query.
+    unsafe { url.path() }
+        .map(|path| PathBuf::from(path.to_string()))
+        .ok_or_else(|| io::Error::other("Files supplied no local path"))
 }
 
 fn publish_copy(directory: &Path, source: &Path, mut copy: NamedTempFile) -> io::Result<()> {

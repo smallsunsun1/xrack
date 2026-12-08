@@ -78,6 +78,10 @@ pub struct MobileEmbeddedView {
     #[cfg(target_os = "ios")]
     ios_file_drop: Option<crate::ios::embedded_file_drop::EmbeddedFileDrop>,
     #[cfg(target_os = "ios")]
+    ios_dialogs: Option<crate::ios::embedded_dialog::EmbeddedDialogs>,
+    #[cfg(target_os = "ios")]
+    imported_folders: Vec<tempfile::TempDir>,
+    #[cfg(target_os = "ios")]
     dropped_files: Vec<std::sync::Arc<tempfile::TempDir>>,
     #[cfg(target_os = "android")]
     android_drop: Option<AndroidDrop>,
@@ -100,13 +104,18 @@ impl MobileEmbeddedView {
         let surface = unsafe { instance.create_surface_unsafe(target.wgpu()) }
             .map_err(|error| error.to_string())?;
         let renderer = pollster::block_on(Renderer::new(instance, Some(&surface)))?;
-        let view = EmbeddedView::new(component, renderer, pixels, scale)?;
+        let mut view = EmbeddedView::new(component, renderer, pixels, scale)?;
+        view.set_display_synchronized_scroll(true);
         view.configure_surface(&surface)?;
         Ok(Self {
             #[cfg(target_os = "ios")]
             ios_accessibility: None,
             #[cfg(target_os = "ios")]
             ios_file_drop: None,
+            #[cfg(target_os = "ios")]
+            ios_dialogs: None,
+            #[cfg(target_os = "ios")]
+            imported_folders: Vec::new(),
             #[cfg(target_os = "ios")]
             dropped_files: Vec::new(),
             #[cfg(target_os = "android")]
@@ -121,6 +130,7 @@ impl MobileEmbeddedView {
         // SAFETY: The target remains valid and is moved into the attachment.
         let surface = unsafe { self.view.create_surface(target.wgpu()) }?;
         self.view.configure_surface(&surface)?;
+        self.view.invalidate_presentation();
         self.attachment = Some(Attachment { surface, target });
         Ok(())
     }
@@ -130,6 +140,9 @@ impl MobileEmbeddedView {
         {
             self.ios_accessibility = None;
             self.ios_file_drop = None;
+            if let Some(dialogs) = self.ios_dialogs.take() {
+                dialogs.cancel(&mut self.view);
+            }
         }
         #[cfg(target_os = "android")]
         {
@@ -139,6 +152,8 @@ impl MobileEmbeddedView {
         self.reset_accessibility();
         self.attachment = None;
         self.view.set_focused(false);
+        self.view.pause_frame_animations();
+        self.view.trim_render_caches();
     }
 
     pub fn resize(&mut self, pixels: [u32; 2], scale: f32) -> Result<(), String> {
@@ -153,6 +168,18 @@ impl MobileEmbeddedView {
     }
 
     pub fn present(&mut self) -> Result<EmbeddedPresent, String> {
+        self.present_display_frame(true)
+            .map(|result| result.unwrap_or(EmbeddedPresent::Presented))
+    }
+
+    pub fn present_display_frame(
+        &mut self,
+        force: bool,
+    ) -> Result<Option<EmbeddedPresent>, String> {
+        #[cfg(target_os = "ios")]
+        if let Some(dialogs) = &mut self.ios_dialogs {
+            dialogs.dispatch(&mut self.view, &mut self.imported_folders);
+        }
         #[cfg(target_os = "ios")]
         if let Some(bridge) = &self.ios_file_drop {
             bridge.dispatch(&mut self.view, &mut self.dropped_files);
@@ -164,9 +191,15 @@ impl MobileEmbeddedView {
             }
         }
         let Some(attachment) = &self.attachment else {
-            return Ok(EmbeddedPresent::Occluded);
+            return Ok(Some(EmbeddedPresent::Occluded));
         };
-        let status = self.view.present(&attachment.surface)?;
+        let status = self
+            .view
+            .present_display_frame(&attachment.surface, force)?;
+        #[cfg(target_os = "ios")]
+        if let Some(dialogs) = &mut self.ios_dialogs {
+            dialogs.schedule(&mut self.view);
+        }
         #[cfg(target_os = "ios")]
         if let Some(bridge) = &mut self.ios_file_drop {
             bridge.sync(&self.view);
@@ -178,14 +211,26 @@ impl MobileEmbeddedView {
         {
             adapter.publish(tree);
         }
-        if matches!(status, EmbeddedPresent::Lost)
+        if matches!(status, Some(EmbeddedPresent::Lost))
             && let Some(Attachment { surface, target }) = self.attachment.take()
         {
             drop(surface);
             self.attach(target)?;
-            return Ok(EmbeddedPresent::Retry);
+            return Ok(Some(EmbeddedPresent::Retry));
         }
         Ok(status)
+    }
+
+    pub fn web_view_bounds(&self, anchor: &str) -> Option<crate::EmbeddedRect> {
+        self.attachment.as_ref()?;
+        let (frame, input, _) = self.view.frame_context()?;
+        crate::web_view::embedded_anchor_bounds(frame.scene(), frame.layout(), input, anchor)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn web_view_placement(&self, anchor: &str) -> Option<[i32; 4]> {
+        self.web_view_bounds(anchor)
+            .map(|bounds| crate::web_view::pixel_bounds(bounds, f64::from(self.view.scale())))
     }
 
     pub fn can_handle_back(&self) -> bool {
@@ -349,5 +394,25 @@ impl MobileEmbeddedView {
         bridge.sync(&self.view);
         self.ios_file_drop = Some(bridge);
         Ok(())
+    }
+
+    /// Present native dialogs from the UIKit view's own controller.
+    ///
+    /// # Safety
+    /// `host` must point to a live UIView on its owning main thread.
+    #[cfg(target_os = "ios")]
+    pub unsafe fn attach_ios_dialog_host(
+        &mut self,
+        host: NonNull<c_void>,
+        wake: impl Fn() + 'static,
+    ) {
+        if let Some(dialogs) = self.ios_dialogs.take() {
+            dialogs.cancel(&mut self.view);
+        }
+        // SAFETY: The caller supplies a live UIKit view for the duration of setup.
+        let view = unsafe { host.cast::<objc2_ui_kit::UIView>().as_ref() };
+        self.ios_dialogs = Some(crate::ios::embedded_dialog::EmbeddedDialogs::new(
+            view, wake,
+        ));
     }
 }

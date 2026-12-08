@@ -119,6 +119,14 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 独立 Rust 应用默认使用系统提供的应用语言偏好。Fluent 语言包按偏好顺序协商，数字格式使用首选语言的地区规则。需要在组件初始化时读取翻译时，使用 `MyApp::new_with_locale(desktop.locale_context()?)`。应用内的语言选择使用 `Desktop::set_locale`，再用 `Desktop::follow_system_locale` 恢复系统偏好。Android 可在当前 Activity 中更新语言，前提是清单处理 `locale|layoutDirection`。在默认 Android Manifest 中可用 `android_locale_config = "@xml/app_locales"` 注册应用语言，并通过 `android_resources` 提供 XML。iOS 根据系统和应用声明的语言偏好选择语言。[移动语言示例](../examples/mobile-localization/README.md)
 
+## 独立窗口的动画调度
+
+Android 和 iOS 的独立窗口通过系统刷新回调推进连续动画和绘制。延迟开始的动画和画面和视图尺寸未变化时，帧回调可以继续推进动画时钟。系统请求重绘或画面变化时，独立窗口会提交新帧。普通定时器仍按各自的截止时间唤醒。应用退到后台时会暂停待处理的刷新，回来后重新建立帧动画的时间基准。惯性滚动、边界回弹、滑动翻页和选择轮吸附也会在显示刷新时按实际经过的时间采样。可以用帧采样示例检查绘制前回调，并试用松手后的惯性滚动。[帧采样示例](../examples/mobile-frame-pacing/README.md)
+
+## 移动端内存压力
+
+独立应用收到 Android 的内存裁剪回调或 iOS 的内存警告时，会回收可以重建的渲染缓存，包括图片纹理、复用的图层、字形遮罩和临时绘制目标。进入后台时也会回收这些缓存。组件属性、业务数据和当前编辑不因这次回收而重置，下一次绘制按需重建资源。应用进程被系统结束时，由[应用会话恢复](../examples/mobile-session/README.md)保存业务状态。[Android 内存回调](https://developer.android.com/reference/android/content/ComponentCallbacks2) · [UIKit 内存警告](https://developer.apple.com/documentation/uikit/responding-to-memory-warnings)
+
 ## 接入系统功能
 
 需要打开系统面板或申请授权时，在界面回调中用 `spawn_local` 等待 `DesktopWindow` 的异步接口。系统面板关闭后，可以在同一个任务中更新界面状态。
@@ -128,15 +136,18 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 | 恢复被系统重建的应用会话和导航位置 | [会话恢复示例](../examples/mobile-session/README.md) |
 | 保存并恢复离线草稿，用私有缓存暂存导出副本 | [离线笔记示例](../examples/mobile-notebook/README.md) |
 | 保存刷新令牌，在退出登录时清除本地凭据 | [移动端凭据存储](desktop.md#移动端凭据存储) |
+| 自动填充登录信息、联系人和收货地址 | [移动端自动填充示例](../examples/mobile-autofill/) |
 | 打开敏感页面前让系统验证设备所有者 | [设备认证示例](../examples/mobile-authentication/README.md) |
 | 拍照、从相册多选、保存照片 | [相机与相册示例](../examples/mobile-camera/README.md) |
 | 从系统「打开方式」接收文档 | [接收文档示例](../examples/mobile-documents/README.md) |
 | 从分屏中的其他应用拖入文件 | [系统文件拖放示例](../examples/mobile-file-drop/README.md) |
 | 读取文件、记住目录、导出或分享文件 | [文件与分享接口](desktop.md#ios-文件与相册) |
+| 用 `.xr` 的 `FileDialog` 导入项目目录和其中的相对路径资源 | [Android 目录导入](../examples/android/README.md#声明式目录导入) · [iOS 目录导入](../examples/ios/README.md#声明式目录导入) |
 | 播放点击、确认和提示音 | [移动 SoundEffect 示例](../examples/sound_effect/MOBILE.md) |
 | 播放本地视频和 HTTPS HLS、暂停和拖动进度 | [移动 MediaPlayer 示例](../examples/video/MOBILE.md) |
 | 申请麦克风权限、接入语音输入 | [移动端语音输入](desktop.md#移动端语音输入) · [权限示例](../examples/mobile-permissions/README.md) |
 | 打开浏览器、其他应用或当前应用的系统设置 | [外部链接和设置接口](desktop.md#打开外部链接和应用设置) |
+| 进入播放页时请求横屏，退出时恢复系统旋转策略 | [屏幕方向示例](../examples/mobile-orientation/README.md) |
 | 切换系统栏图标明暗和沉浸模式 | [系统栏示例](../examples/mobile-system-bars/README.md) |
 | 显示离线状态，在按流量计费时调整同步策略 | [网络状态示例](../examples/mobile-network/README.md) |
 | 在导航、阅读或播放期间保持屏幕常亮 | [屏幕常亮接口](desktop.md#移动端屏幕常亮) |

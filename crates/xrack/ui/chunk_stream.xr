@@ -1,0 +1,195 @@
+import { CheckpointCodec, CheckpointField, CheckpointSnapshot } from "checkpoints.xr";
+
+export enum ChunkFocus { Planar(point2d), Spatial(point3d) }
+export struct ChunkCoordinate { column: int, row: int }
+export struct ChunkTicket { key: string, coordinate: ChunkCoordinate, ticket: int }
+export struct ChunkPlan {
+    accepted: bool, requests: [ChunkTicket], cancelled: [ChunkTicket], evicted: [ChunkTicket],
+}
+
+struct ChunkPosition { column: float, row: float }
+
+export component GameChunkStream inherits Rectangle {
+    in property <length> planar-size: 100px;
+    in property <float> spatial-size: 4;
+    in property <int> load-radius: 1;
+    in property <int> retain-radius: 2;
+    in property <int> request-budget: 2;
+    in property <int> max-pending: 4;
+
+    out property <ChunkCoordinate> center;
+    out property <[ChunkTicket]> pending;
+    out property <[ChunkTicket]> loaded;
+    out property <[CheckpointSnapshot]> checkpoints;
+
+    private property <ChunkTicket> missing: ChunkTicket {
+        key: "", coordinate: ChunkCoordinate { column: 0, row: 0 }, ticket: 0,
+    };
+    private property <CheckpointSnapshot> no-checkpoint;
+    private property <int> last-ticket: 0;
+    private property <[ChunkTicket]> requests;
+    private property <[ChunkTicket]> cancelled;
+    private property <[ChunkTicket]> evicted;
+    private property <[CheckpointField]> fields;
+    private property <[CheckpointSnapshot]> restoring;
+    private property <bool> valid-restore: false;
+
+    visible: false;
+    checkpoint-codec := CheckpointCodec {}
+
+    pure callback can-request(coordinate: ChunkCoordinate) -> bool => { true }
+
+    pure function key(coordinate: ChunkCoordinate) -> string {
+        "" + coordinate.column + ":" + coordinate.row
+    }
+
+    pure function distance(a: ChunkCoordinate, b: ChunkCoordinate) -> int {
+        Math.max(Math.abs(a.column - b.column), Math.abs(a.row - b.row))
+    }
+
+    pure function position(focus: ChunkFocus) -> ChunkPosition {
+        match focus {
+            Planar(point) => ChunkPosition { column: point.x / root.planar-size, row: point.y / root.planar-size },
+            Spatial(point) => ChunkPosition { column: point.x / root.spatial-size, row: point.z / root.spatial-size },
+        }
+    }
+
+    pure function resident(key: string) -> ChunkTicket {
+        Model.at(root.loaded, Model.index-of(root.loaded, "key", key), root.missing)
+    }
+
+    pure function checkpoint(key: string) -> CheckpointSnapshot {
+        Model.at(root.checkpoints, Model.index-of(root.checkpoints, "id", key), root.no-checkpoint)
+    }
+
+    pure function valid-focus(position: ChunkPosition) -> bool {
+        Math.is-finite(root.planar-size / 1px) && root.planar-size > 0px
+            && Math.is-finite(root.spatial-size) && root.spatial-size > 0
+            && root.load-radius >= 0 && root.load-radius <= root.retain-radius && root.retain-radius <= 6
+            && Math.abs(position.column) <= 2147483647 && Math.abs(position.row) <= 2147483647
+            && root.request-budget >= 0 && root.max-pending >= 0
+    }
+
+    pure function valid-key(id: string) -> bool {
+        let parts = Strings.split(id, ":");
+        let column = Strings.to-int(Model.at(parts, 0, ""), 2147483654);
+        let row = Strings.to-int(Model.at(parts, 1, ""), 2147483654);
+        Model.count(parts) == 2 && column >= -2147483653 && column <= 2147483653
+            && row >= -2147483653 && row <= 2147483653
+            && id == root.key(ChunkCoordinate { column: column, row: row })
+    }
+
+    callback plan(focus: ChunkFocus) -> ChunkPlan => {
+        let position = root.position(focus);
+        let accepted = root.valid-focus(position);
+        if accepted {
+            root.center = ChunkCoordinate { column: Math.floor(position.column), row: Math.floor(position.row) };
+            let queued = Model.count(root.pending);
+            for offset in queued {
+                let index = queued - offset - 1;
+                let work = Model.at(root.pending, index, root.missing);
+                if root.distance(root.center, work.coordinate) > root.load-radius {
+                    Model.append(root.cancelled, work);
+                    Model.remove(root.pending, index);
+                }
+            }
+            let loaded = Model.count(root.loaded);
+            for offset in loaded {
+                let index = loaded - offset - 1;
+                let area = Model.at(root.loaded, index, root.missing);
+                if root.distance(root.center, area.coordinate) > root.retain-radius {
+                    Model.append(root.evicted, area);
+                    Model.remove(root.loaded, index);
+                }
+            }
+
+            let budget = Math.max(0, Math.min(root.request-budget, root.max-pending - Model.count(root.pending)));
+            if budget > 0 {
+                // Scan concentric square rings so the focus chunk is requested first.
+                for ring in root.load-radius + 1 {
+                    for row in ring * 2 + 1 {
+                        for column in ring * 2 + 1 {
+                            let dx = column - ring;
+                            let dy = row - ring;
+                            if Math.max(Math.abs(dx), Math.abs(dy)) == ring && Model.count(root.requests) < budget
+                                && root.last-ticket < 9223372036854775807 {
+                                let coordinate = ChunkCoordinate { column: root.center.column + dx, row: root.center.row + dy };
+                                let key = root.key(coordinate);
+                                if Model.index-of(root.pending, "key", key) < 0 && Model.index-of(root.loaded, "key", key) < 0
+                                    && root.can-request(coordinate) {
+                                    root.last-ticket += 1;
+                                    let work = ChunkTicket { key: key, coordinate: coordinate, ticket: root.last-ticket };
+                                    Model.append(root.pending, work);
+                                    Model.append(root.requests, work);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let delta = ChunkPlan { accepted: accepted, requests: root.requests, cancelled: root.cancelled, evicted: root.evicted };
+        root.requests = [];
+        root.cancelled = [];
+        root.evicted = [];
+        delta
+    }
+
+    callback complete(request: ChunkTicket, available: bool) -> bool => {
+        let index = Model.index-of(root.pending, "key", request.key);
+        let pending = Model.at(root.pending, index, root.missing);
+        let accepted = request.ticket > 0 && request.ticket == pending.ticket && request.coordinate == pending.coordinate;
+        if accepted {
+            Model.remove(root.pending, index);
+            if available { Model.append(root.loaded, pending); }
+        }
+        accepted
+    }
+
+    callback remember(chunk: ChunkTicket, value: CheckpointSnapshot) -> bool => {
+        let current = root.resident(chunk.key);
+        let accepted = chunk.ticket > 0 && chunk.ticket == current.ticket && chunk.coordinate == current.coordinate
+            && value.id == chunk.key && Model.count(value.fields) <= 64 && checkpoint-codec.accepts(value, false);
+        if accepted {
+            for field in value.fields { Model.append(root.fields, field); }
+            let snapshot = CheckpointSnapshot { fields: root.fields, ..value };
+            let index = Model.index-of(root.checkpoints, "id", value.id);
+            if index >= 0 { Model.set(root.checkpoints, index, snapshot); }
+            else { Model.append(root.checkpoints, snapshot); }
+        }
+        root.fields = [];
+        accepted
+    }
+
+    callback restore(checkpoints: [CheckpointSnapshot], focus: ChunkFocus) -> ChunkPlan => {
+        let focus-position = root.position(focus);
+        root.valid-restore = root.valid-focus(focus-position);
+        if root.valid-restore {
+            for snapshot[index] in checkpoints {
+                if root.valid-restore {
+                    root.valid-restore = root.valid-key(snapshot.id) && Model.count(snapshot.fields) <= 64
+                        && Model.index-of(checkpoints, "id", snapshot.id) == index && checkpoint-codec.accepts(snapshot, false);
+                    if root.valid-restore {
+                        for field in snapshot.fields { Model.append(root.fields, field); }
+                        Model.append(root.restoring, CheckpointSnapshot { fields: root.fields, ..snapshot });
+                        root.fields = [];
+                    }
+                }
+            }
+        }
+        let cancelled = root.pending;
+        let evicted = root.loaded;
+        let accepted = root.valid-restore;
+        if accepted {
+            root.checkpoints = root.restoring;
+            // Tickets remain monotonic so callbacks from the old world cannot be accepted.
+            root.pending = [];
+            root.loaded = [];
+            root.center = ChunkCoordinate { column: Math.floor(focus-position.column), row: Math.floor(focus-position.row) };
+        }
+        root.restoring = [];
+        let empty: [ChunkTicket] = [];
+        ChunkPlan { accepted: accepted, requests: empty,
+            cancelled: accepted ? cancelled : empty, evicted: accepted ? evicted : empty }
+    }
+}

@@ -1,0 +1,31 @@
+export component DirectoryConsumer inherits Window {
+    width <- 390px;
+    height <- 520px;
+    in property <bool> busy: false;
+    in property <bool> opened: false;
+    in property <bool> remembered: false;
+    in property <string> status: "Ready to choose a folder";
+    callback choose-folder;
+    callback choose-writable-folder;
+    callback restore-folder;
+    callback read-note;
+    callback read-limited;
+    callback save-report;
+    callback read-report;
+    callback forget-folder;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- root.status; wrap <- word-wrap; }
+        choose := Button { text <- "Remember folder"; enabled <- !root.busy; clicked => { root.choose-folder(); } }
+        choose-writable := Button { text <- "Remember writable folder"; enabled <- !root.busy; clicked => { root.choose-writable-folder(); } }
+        restore := Button { text <- "Restore folder"; enabled <- root.remembered && !root.busy; clicked => { root.restore-folder(); } }
+        read := Button { text <- "Read nested note"; enabled <- root.opened && !root.busy; clicked => { root.read-note(); } }
+        limited := Button { text <- "Read with 1 byte limit"; enabled <- root.opened && !root.busy; clicked => { root.read-limited(); } }
+        save := Button { text <- "Save report"; enabled <- root.opened && !root.busy; clicked => { root.save-report(); } }
+        saved := Button { text <- "Read saved report"; enabled <- root.opened && !root.busy; clicked => { root.read-report(); } }
+        forget := Button { text <- "Forget folder"; enabled <- root.remembered && !root.busy; clicked => { root.forget-folder(); } }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

@@ -1,0 +1,242 @@
+import { GameCampaign, GameLevel } from "campaign.xr";
+import { CheckpointSnapshot, CheckpointSpawn, GameCheckpoint } from "checkpoints.xr";
+import { EquipmentItem, EquipmentResult, EquipmentSelection, EquipmentSlot } from "equipment.xr";
+import { LootDrawMode, LootEntry, LootRoll } from "game_loot.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { InventoryItem, InventoryResult, InventoryStack } from "inventory.xr";
+import { GameObjectives, ObjectiveDefinition, ObjectiveProgress, ObjectiveResult } from "objectives.xr";
+import { GamePlayerProfile, ProfileLoadResult } from "player_profile.xr";
+
+export enum RunLoadResult { Applied, Malformed, CampaignRejected, ObjectivesRejected, ProfileRejected, CheckpointRejected, Busy }
+
+struct RunRules {
+    levels: [GameLevel], objectives: [ObjectiveDefinition],
+    catalog: [InventoryItem], capacity: int, slots: [EquipmentSlot], items: [EquipmentItem],
+}
+
+component RunCheckpointCodec inherits Rectangle {
+    private property <[string]> staging;
+    visible: false;
+
+    callback encode(level: string, state: [string]) -> [string] => {
+        root.staging = [];
+        if !Model.is-empty(state) {
+            Model.append(root.staging, level);
+            for token in state { Model.append(root.staging, token); }
+        }
+        let encoded = root.staging;
+        root.staging = [];
+        encoded
+    }
+
+    callback payload(envelope: [string]) -> [string] => {
+        root.staging = [];
+        for token[index] in envelope {
+            if index > 0 { Model.append(root.staging, token); }
+        }
+        let payload = root.staging;
+        root.staging = [];
+        payload
+    }
+}
+
+export component GameRun inherits Rectangle {
+    in property <[GameLevel]> levels;
+    in property <[ObjectiveDefinition]> objectives;
+    in property <[InventoryItem]> catalog;
+    in property <int> capacity: 8;
+    in property <[EquipmentSlot]> slots;
+    in property <[EquipmentItem]> items;
+    in property <[LootEntry]> loot-entries;
+    in property <LootDrawMode> loot-mode: LootDrawMode::WithReplacement;
+    in property <int> loot-stream: 0;
+
+    out property <GameLevel> level <- campaign.level;
+    out property <int> ticket <- campaign.ticket;
+    out property <bool> cleared <- campaign.cleared;
+    out property <bool> can-advance <- campaign.can-advance;
+    out property <bool> finished <- campaign.finished;
+    out property <int> completed-levels <- campaign.completed-count;
+    out property <int> completed-objectives <- tasks.completed-count;
+    out property <int> slots-used <- player.slots-used;
+    out property <int> loot-state <- player.loot-state;
+    out property <string> checkpoint-id <- anchor.active-id;
+    out property <CheckpointSpawn> checkpoint-spawn <- anchor.spawn;
+
+    private property <bool> busy: false;
+    private property <bool> frozen: false;
+    private property <RunRules> rules;
+    private property <RunRules> empty-rules;
+    private property <LootRoll> unavailable-roll;
+    private property <RunLoadResult> result: RunLoadResult::Malformed;
+
+    visible: false;
+
+    campaign := GameCampaign { levels <- root.frozen ? root.rules.levels : root.levels; }
+    tasks := GameObjectives { objectives <- root.frozen ? root.rules.objectives : root.objectives; }
+    player := GamePlayerProfile {
+        catalog <- root.frozen ? root.rules.catalog : root.catalog;
+        capacity <- root.frozen ? root.rules.capacity : root.capacity;
+        slots <- root.frozen ? root.rules.slots : root.slots;
+        items <- root.frozen ? root.rules.items : root.items;
+        loot-entries <- root.loot-entries;
+        loot-mode <- root.loot-mode;
+        loot-stream <- root.loot-stream;
+        allows(slot, item) => { root.allows(slot, item) }
+    }
+    anchor := GameCheckpoint {}
+    codec := GameSaveCodec {}
+    checkpoints := RunCheckpointCodec {}
+
+    pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
+    callback entered(level: GameLevel, ticket: int);
+    callback restored(level: GameLevel, ticket: int);
+
+    pure function unlocked(id: string) -> bool { campaign.unlocked(id) }
+    pure function progress(id: string) -> ObjectiveProgress { tasks.progress(id) }
+    pure function quantity(id: string) -> int { player.quantity(id) }
+    pure function equipped(slot: string) -> string { player.equipped(slot) }
+    pure function stat(id: string, base: float) -> float { player.stat(id, base) }
+
+    callback freeze-rules() => {
+        root.rules = RunRules {
+            levels: root.levels, objectives: root.objectives,
+            catalog: root.catalog, capacity: root.capacity, slots: root.slots, items: root.items,
+        };
+        root.frozen = true;
+    }
+
+    callback release-rules() => {
+        root.frozen = false;
+        root.rules = root.empty-rules;
+    }
+
+    callback start(seed: int) -> bool => {
+        let ready = !root.busy;
+        if ready {
+            root.busy = true;
+            root.freeze-rules();
+        }
+        let initial = ready ? player.fresh-state(seed) : [];
+        let accepted = ready && campaign.can-start() && tasks.can-restore([])
+            && player.can-load-state(initial) == ProfileLoadResult::Applied;
+        if ready {
+            if accepted {
+                campaign.start();
+                tasks.begin();
+                player.load-state(initial);
+                anchor.clear();
+            }
+            root.release-rules();
+            root.busy = false;
+            if accepted { root.entered(root.level, root.ticket); }
+        }
+        accepted
+    }
+
+    callback finish-entry(previous: string, accepted: bool) -> bool => {
+        if accepted {
+            if root.level.id != previous { anchor.clear(); }
+            root.entered(root.level, root.ticket);
+        }
+        accepted
+    }
+
+    callback advance() -> bool => {
+        let previous = root.level.id;
+        let accepted = !root.busy && campaign.advance();
+        root.finish-entry(previous, accepted)
+    }
+
+    callback retry() -> bool => {
+        let previous = root.level.id;
+        let accepted = !root.busy && campaign.retry();
+        root.finish-entry(previous, accepted)
+    }
+
+    callback play(id: string) -> bool => {
+        let previous = root.level.id;
+        let accepted = !root.busy && campaign.play(id);
+        root.finish-entry(previous, accepted)
+    }
+
+    callback complete(ticket: int) -> bool => { !root.busy && campaign.complete(ticket) }
+
+    callback record-objective(ticket: int, id: string, key: string, amount: int) -> ObjectiveResult => {
+        !root.busy && root.level.id != "" && ticket == root.ticket
+            ? tasks.record(tasks.ticket, id, key, amount) : ObjectiveResult::Stale
+    }
+
+    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+        !root.busy && root.level.id != "" ? player.exchange(costs, rewards) : InventoryResult::Invalid
+    }
+
+    callback equip(slot: string, item: string) -> EquipmentResult => {
+        !root.busy && root.level.id != "" ? player.equip(slot, item) : EquipmentResult::Busy
+    }
+
+    callback unequip(slot: string) -> EquipmentResult => {
+        !root.busy && root.level.id != "" ? player.unequip(slot) : EquipmentResult::Busy
+    }
+
+    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+        !root.busy && root.level.id != "" ? player.apply-loadout(selections) : EquipmentResult::Busy
+    }
+
+    callback roll-loot(draws: int) -> LootRoll => {
+        !root.busy && root.level.id != "" ? player.roll-loot(draws) : root.unavailable-roll
+    }
+
+    callback capture-checkpoint(ticket: int, snapshot: CheckpointSnapshot) -> bool => {
+        !root.busy && root.level.id != "" && ticket == root.ticket && anchor.capture(snapshot)
+    }
+
+    callback checkpoint() -> CheckpointSnapshot => { anchor.snapshot() }
+
+    callback save-state() -> [string] => {
+        root.level.id == "" ? [] : codec.encode([
+            GameSaveSection { id: "campaign", tokens: campaign.save-state() },
+            GameSaveSection { id: "objectives", tokens: codec.encode-objectives(tasks.snapshot()) },
+            GameSaveSection { id: "player", tokens: player.save-state() },
+            GameSaveSection { id: "checkpoint", tokens: checkpoints.encode(root.level.id, anchor.save-state()) },
+        ])
+    }
+
+    callback load-state(tokens: [string]) -> RunLoadResult => {
+        let ready = !root.busy;
+        if ready {
+            root.busy = true;
+            root.result = RunLoadResult::Malformed;
+            let bundle = codec.decode(tokens);
+            if bundle.valid && Model.count(bundle.sections) == 4 {
+                let stage = codec.section(bundle, "campaign");
+                let journal = codec.section(bundle, "objectives");
+                let profile = codec.section(bundle, "player");
+                let position = codec.section(bundle, "checkpoint");
+                if stage.id != "" && journal.id != "" && profile.id != "" && position.id != "" {
+                    let events = codec.decode-objectives(journal.tokens);
+                    let spawn = checkpoints.payload(position.tokens);
+                    let stage-id = Model.at(stage.tokens, 1, "");
+                    root.freeze-rules();
+                    root.result = !campaign.can-load-state(stage.tokens) ? RunLoadResult::CampaignRejected
+                        : !events.valid || !tasks.can-restore(events.events) ? RunLoadResult::ObjectivesRejected
+                        : player.can-load-state(profile.tokens) != ProfileLoadResult::Applied ? RunLoadResult::ProfileRejected
+                        : !Model.is-empty(position.tokens) && (Model.at(position.tokens, 0, "") != stage-id
+                            || !anchor.can-load-state(spawn)) ? RunLoadResult::CheckpointRejected : RunLoadResult::Applied;
+                    // Input rules are frozen across validation and commit. Owned children have no external listeners.
+                    if root.result == RunLoadResult::Applied {
+                        campaign.load-state(stage.tokens);
+                        tasks.restore(events.events);
+                        player.load-state(profile.tokens);
+                        anchor.clear();
+                        if !Model.is-empty(spawn) { anchor.load-state(spawn); }
+                    }
+                    root.release-rules();
+                    if root.result == RunLoadResult::Applied { root.restored(root.level, root.ticket); }
+                }
+            }
+            root.busy = false;
+        }
+        ready ? root.result : RunLoadResult::Busy
+    }
+}

@@ -31,7 +31,7 @@ pub(crate) const ELEMENTS: &str = "DynamicContainer Action ActionGroup AnimatedI
 
 pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited body-contact entered-trigger-body exited-trigger-body shape-hit area-entered area-exited object-added object-removed step mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested gamepad-changed closed collapsed deactivated wheel pointer-event hit-test
     column-moved current-cell-changed current-row-changed discarded drag-finished drag-started dropped edited editing-finished entered exited expanded failed files-dropped files-entered files-failed finished focus-changed-event focus-gained focus-lost focus-within-changed help-requested key-pressed key-released leave-requested link-activated month-changed opened position-changed pressed rejected released refresh-requested removed reset resized row-moved search-triggered selected selection-changed
-    double-clicked ended flicked moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved page-moved toggled triggered updated value-selected expanded-changed";
+    double-clicked ended exported flicked moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved page-moved toggled triggered updated value-selected expanded-changed";
 
 pub(crate) use xrack_ir::builtin_properties::builtin_property_names as property_names;
 
@@ -95,6 +95,12 @@ pub(crate) const FUNCTIONS: &[BuiltinFunction] = &[
         parameters: &["path: string literal"],
         result: Some("instancetable3d"),
         documentation: "Loads a Qt Quick 3D XML InstanceTable or QtIR .bin file relative to the source. Negative scale can mirror an instance. Bind the result to a model row's instance-table field. The value exposes loaded and count, and the row may limit rendering with instance-count-override. The same table can drive a read-only ListView or for loop.",
+    },
+    BuiltinFunction {
+        name: "@text-file",
+        parameters: &["path: string literal"],
+        result: Some("string"),
+        documentation: "Embeds a UTF-8 text asset relative to the declaring .xr file, including its line endings. Declare the file in xr_ui_library(assets = [...]). The compiled UI can use it after the original file is moved.",
     },
     BuiltinFunction {
         name: "@particle-shape-url",

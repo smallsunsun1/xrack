@@ -14,8 +14,9 @@ use objc2_foundation::{
     NSUserActivityTypeBrowsingWeb,
 };
 use objc2_ui_kit::{
-    UIApplication, UIApplicationOpenSettingsURLString, UIOpenURLContext, UIScene,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+    UIApplication, UIApplicationOpenNotificationSettingsURLString,
+    UIApplicationOpenSettingsURLString, UIOpenURLContext, UIScene, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -97,6 +98,9 @@ async fn open_external_target(target: mobile_navigation::Target) -> Result<bool,
             mobile_navigation::Target::Url(url) => NSURL::URLWithString(&NSString::from_str(&url)),
             mobile_navigation::Target::AppSettings => {
                 NSURL::URLWithString(UIApplicationOpenSettingsURLString)
+            }
+            mobile_navigation::Target::NotificationSettings => {
+                NSURL::URLWithString(UIApplicationOpenNotificationSettingsURLString)
             }
         }
     }

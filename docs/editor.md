@@ -65,6 +65,34 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 `Instance::string_model`、`record_model` 和 `touch_points_model` 返回共享模型。宿主可以通过 `RecordList::from_model` 包装已有的记录模型，再用 `Instance::set` 绑定到可写属性，保留模型和行身份。
 
+### 在预览里打开游戏复现文件
+
+打开 [Drift Replay](../examples/beacon-relay/drift-replay.xr) 的实时预览。用工具栏的 **Open Replay…** 选择原生游戏导出的 `.replay.json`，载入后在游戏里点击 **Step** 或 **Play**。如果回放在某一步出现差异，可以直接看游戏报告的字段、预期值和实际值。用 **Save Replay…** 可以把当前录制导出到本地文件。
+
+组件声明 `callback import-replay(tokens: [string]) -> bool` 和 `callback export-replay() -> [string]` 后，主解释器预览会显示对应的文件按钮。扩展负责选择、读写以及检查 1 MiB 文件上限，再把 JSON 字符串数组交给组件。组件可以用 `GameReplayArchiveCodec` 校验格式与状态，导入时仅在通过校验后提交新回放。
+
+### 在预览里打开游戏存档
+
+[Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) 支持通过 **Open Game Save…** 和 **Save Game…** 读取或保存 `.save.json`。关闭预览后重新打开存档，可以恢复玩家位置和舱门状态。工具栏按组件的 `import-save(tokens: [string]) -> bool` 和 `export-save() -> [string]` 回调显示对应操作。文件使用带 1 MiB 上限的 JSON 字符串数组。 [分区存档用法](controls.md#分区世界存档-chunkworldsavecodec)
+
+### 在预览里编辑和保存关卡
+
+打开 [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) 的实时预览。用 **Open Stage…** 打开 `.xrstage`，拖动地图修改墙体，点 **Go to supply** 试跑，再用 **Save Stage…** 写入关卡文件。如果选中的文件在 VS Code 里有未保存的文本，打开时会使用那份草稿。保存到同一文件前，需要先处理编辑器里的未保存改动。
+
+在关卡中可以切换 **Floor art** 和 **Canopy** 分别绘制角色下方和上方的装饰，**Brush** 挑选帧或擦除，**Rotate** 和 **Mirror brush** 调整方向。保存时装饰一并写入 `.xrstage`。直接打开文件也可以编辑，VS Code 会高亮地形符号、标记、图层标题和图块方向。 [装饰层格式](controls.md#2d-关卡装饰层)
+
+主解释器预览根据入口组件的 `import-stage(contents: string) -> bool` 和 `export-stage() -> string` 回调显示对应操作。VS Code 文件选择器决定读写位置，组件接收或返回最多 1 MiB 的 UTF-8 文本。Marker Workshop 用 `TileStageCodec` 校验导入，再让 2D 地图、3D 场景和碰撞一起刷新。桌面应用可以用 **Open…** 或 `--stage PATH` 打开同一文件。 [关卡格式](controls.md#文本关卡对象-tilestagecodec-与-tilestage3d)
+
+### 导入 Tiled 地图
+
+在命令面板运行 **XRack: Import Tiled Stage…**，选择 `.tmx`、`.tmj` 或 Tiled JSON 地图及输出父目录。导入器创建一个新的 `-xrack` 目录，写入 `stage.xr`、`stage.xrstage` 和图集，打开生成的 `.xr` 并启动预览。点击地图上的可行走格或 **Go to exit** 试玩。命令行也可以用 `node crates/xrack-lsp/vscode/tiled-stage.js MAP.tmx OUTPUT_DIRECTORY`。
+
+当前支持最多 4096 格的有限正交地图。TMX 图层可以用 CSV、XML 图块或 base64，JSON 图层可以用数组或 base64。base64 可用 gzip 或 zlib 压缩。命名为 `Collision` 或带有 `xr_role=collision` 的图层用非空格表示墙。通过 `xr_plane=above` 将装饰画在角色前方。图块的翻转和旋转会按 Tiled 的 GID 规则转换。 [Tiled TMX 地图格式](https://doc.mapeditor.org/en/stable/reference/tmx-map-format/) · [Tiled JSON 地图格式](https://doc.mapeditor.org/en/stable/reference/json-map-format/) · [Tiled 全局图块 ID](https://doc.mapeditor.org/en/stable/reference/global-tile-ids/)
+
+同一图层可以使用多个 PNG 图集，包括外部 `.tsx` 和 `.tsj`。外部图集声明中的图片路径相对于该声明文件。导入器把用到的等尺寸图块打成一张紧凑图集，并重新编号，保留原图层和方向。VS Code 使用随插件附带的 `xrackc`。用 Node 命令行导入原生 XML 地图、原生 XML 图集或需要合并多张图集的地图时，可以用 `XRACKC` 指向编译器。 [原生 TMX 样例](../examples/beacon-relay/tiled-native.tmx) · [多图集 JSON 样例](../examples/beacon-relay/tiled-multi.tmj)
+
+用点对象标出 `entry`、`exit`、`spawn`、`pickup`、`trigger` 或 `waypoint`。拾取与触发标记保留名称和可选的 `tag` 属性。入口或出口省略时，导入器选择一对可连通的空地。VS Code 会采用当前地图的未保存草稿，并保留已有的输出目录。 [示例 Tiled 地图](../examples/beacon-relay/tiled-stage.tmj)
+
 ### 逐句调试 .xr
 
 更新 XRack 扩展和预览宿主后，打开 [计数器](../examples/counter/counter.xr)，在「加一」按钮的 `clicked` 语句所在行设置编辑器断点。运行 **XRack: Debug Preview**，在预览里点击「加一」。调试器会停在赋值前，**Variables** 里的 **Cached component properties** 会显示当前的 `count`。

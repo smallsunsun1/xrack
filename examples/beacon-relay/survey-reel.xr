@@ -1,0 +1,159 @@
+import { CameraSequenceCurve, CameraSequenceKey, CameraSequencePose, GameCameraSequence }
+    from "../../crates/xrack/ui/camera_sequence.xr";
+
+component SurveyBeacon inherits Rectangle {
+    in property <color> accent: #b5f4cc;
+    in property <string> code;
+    width: 48px; height: 48px; border-radius: 24px;
+    background: #1e3941; border-color <- root.accent; border-width: 2px;
+    Text {
+        width: 100%; height: 100%; text <- root.code; color <- root.accent;
+        vertical-alignment: center; horizontal-alignment: center;
+    }
+}
+
+export component SurveyReel inherits Window {
+    title: "XRack · Survey Reel";
+    width: 804px; height: 436px; background: #101c24;
+
+    in-out property <bool> automatic: true;
+    in-out property <bool> pause-at-ridge: false;
+    in-out property <bool> cancel-at-ridge: false;
+    in-out property <[CameraSequenceKey]> shots: [
+        CameraSequenceKey { tick: 0, pose: root.dock, curve: CameraSequenceCurve::Cut, cue: "Dock" },
+        CameraSequenceKey { tick: 30, pose: root.ridge, curve: CameraSequenceCurve::Linear, cue: "Ridge" },
+        CameraSequenceKey { tick: 60, pose: root.tower, curve: CameraSequenceCurve::Cut, cue: "Tower" },
+        CameraSequenceKey { tick: 100, pose: root.overlook, curve: CameraSequenceCurve::Smooth, cue: "Overlook" },
+    ];
+
+    private property <CameraSequencePose> dock <- root.shot(140px, 180px, 1.5, 0, Point3D.new(-5, 3, 9), Point3D.new(-3, 0, 1), 45);
+    private property <CameraSequencePose> ridge <- root.shot(320px, 135px, 2.0, 0, Point3D.new(0, 3.5, 7), Point3D.new(0, 0, 0), 55);
+    private property <CameraSequencePose> tower <- root.shot(506px, 93px, 1.8, -10, Point3D.new(7, 4, 6), Point3D.new(3, 0.8, -1), 45);
+    private property <CameraSequencePose> overlook <- root.shot(320px, 145px, 1.0, 0, Point3D.new(1, 9, 12), Point3D.new(0, 0, 0), 50);
+    private property <CameraSequencePose> player-view <- root.shot(320px + root.player * 25px, 145px, 1.08, 0,
+        Point3D.new(root.player * 0.45, 7, 13), Point3D.new(root.player * 0.45, 0, 0), 47);
+    private property <CameraSequencePose> view <- reel.active ? reel.pose : root.player-view;
+    out property <bool> playing <- reel.active;
+    out property <bool> paused <- reel.paused;
+    out property <int> tick <- reel.tick;
+    out property <float> progress <- reel.progress;
+    out property <length> map-x <- root.view.center.x;
+    out property <float> eye-x <- root.view.position.x;
+    out property <float> film-zoom <- reel.pose.zoom;
+    out property <float> film-rotation <- reel.pose.rotation;
+    out property <float> lens <- root.view.field-of-view;
+    out property <float> orientation-y <- root.view.orientation.y;
+    out property <int> player: 0;
+    out property <string> cues: "";
+    out property <string> last-cue: "";
+    out property <string> result: "Ready";
+
+    pure function shot(x: length, y: length, zoom: float, rotation: float, eye: point3d, target: point3d, lens: float) -> CameraSequencePose {
+        CameraSequencePose { center: Point2D.new(x, y), zoom: zoom, rotation: rotation,
+            position: eye, orientation: Quaternion3D.look-at(eye, target), field-of-view: lens }
+    }
+
+    callback play() -> bool;
+    play => {
+        reel.start(root.shots)
+    }
+
+    callback advance(ticks: int);
+    advance(ticks) => { reel.advance(ticks); }
+
+    callback move() -> bool;
+    move => {
+        if !reel.active { root.player = (root.player + 1) % 5; }
+        !reel.active
+    }
+
+    reel := GameCameraSequence {
+        cue(name, at) => {
+            root.last-cue = name;
+            if at == 0 { root.cues = ""; root.result = "Ready"; }
+            root.cues = root.cues + name + " ";
+            if name == "Ridge" {
+                if root.cancel-at-ridge { reel.cancel(); }
+                else if root.pause-at-ridge { reel.pause(); }
+            }
+        }
+        ended(reason) => {
+            root.result = match reason { Completed => "Completed", Skipped => "Skipped", Cancelled => "Cancelled" };
+        }
+    }
+
+    reel-clock := GameClock {
+        running <- root.automatic && reel.active && !reel.paused;
+        steps-per-second: 20;
+        max-steps-per-frame: 8;
+        step(delta, elapsed, clock-tick) => { reel.advance(1); }
+    }
+
+    Text { x: 22px; y: 17px; text: "Survey Reel"; font-size: 28px; color: #f0f9f7; }
+    Text {
+        x: 22px; y: 55px; text: "2D MAP"; font-size: 12px; color: #99bbbf;
+    }
+    Text {
+        x: 411px; y: 55px; text: "3D SCENE"; font-size: 12px; color: #99bbbf;
+    }
+
+    map := Camera2D {
+        x: 22px; y: 77px; width: 371px; height: 254px;
+        background: #172f37;
+        center <- root.view.center;
+        zoom <- root.view.zoom;
+        rotation <- root.view.rotation;
+        for line in 18: Rectangle { x <- line * 36px; y: 0px; width: 1px; height: 292px; background: #2d4950; }
+        for line in 9: Rectangle { x: 0px; y <- line * 36px; width: 648px; height: 1px; background: #2d4950; }
+        Rectangle { x: 85px; y: 110px; width: 465px; height: 98px; border-radius: 48px; background: #294e49; }
+        Rectangle { x: 140px; y: 93px; width: 366px; height: 7px; background: #6fa69a; }
+        Rectangle { x: 140px; y: 93px; width: 7px; height: 88px; background: #6fa69a; }
+        Rectangle { x: 320px; y: 93px; width: 7px; height: 43px; background: #6fa69a; }
+        SurveyBeacon { x: 116px; y: 156px; code: "D"; }
+        SurveyBeacon { x: 296px; y: 111px; code: "R"; accent: #f5d688; }
+        SurveyBeacon { x: 482px; y: 69px; code: "T"; accent: #8edee7; }
+        Rectangle {
+            x <- 284px + root.player * 25px; y: 178px; width: 18px; height: 10px;
+            border-radius: 4px; background: #fff2dc;
+        }
+    }
+
+    terrain := SceneView3D {
+        x: 411px; y: 77px; width: 371px; height: 254px;
+        camera: "survey-camera"; scene-background: #172f37;
+        survey-camera := Camera3D {
+            position <- root.view.position;
+            orientation <- root.view.orientation;
+            field-of-view <- root.view.field-of-view;
+        }
+        Light3D {
+            kind: "directional"; intensity: 2.4;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.75, -0.61));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.45, 0); scale: Vector3D.new(12, 0.7, 6); color: #39695f; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.04, 0.8); scale: Vector3D.new(9, 0.09, 1.4); color: #729a91; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-3, 0.4, 1); scale: Vector3D.new(1.5, 0.9, 1.35); color: #b5f4cc; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.35, 0); scale: Vector3D.new(1.5, 0.8, 1.2); color: #f5d688; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(3, 1.25, -1); scale: Vector3D.new(1, 2.6, 1); color: #8edee7; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(3, 2.7, -1); scale: Vector3D.new(0.45, 0.45, 0.45); color: #d1f8fb; }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.player * 0.45, 0.22, 1.2);
+            scale: Vector3D.new(0.65, 0.4, 0.45); color: #fff2dc;
+        }
+    }
+
+    Rectangle {
+        x: 22px; y: 343px; width: 760px; height: 3px; background: #29434c;
+        Rectangle { width <- 760px * root.progress; height: 3px; background: #83e7bc; }
+    }
+    status := Text {
+        x: 22px; y: 356px; width: 458px; height: 20px; color: #cce9e5;
+        text <- (root.playing ? (root.paused ? "Paused" : root.last-cue) : "Player camera · " + root.result)
+            + " / tick " + root.tick;
+    }
+    play-button := Button { x: 22px; y: 384px; width: 112px; height: 38px; text: "Play reel"; enabled <- !root.playing; clicked => { root.play(); } }
+    pause-button := Button { x: 142px; y: 384px; width: 112px; height: 38px; text <- root.paused ? "Resume" : "Pause"; enabled <- root.playing; clicked => { if root.paused { reel.resume(); } else { reel.pause(); } } }
+    skip-button := Button { x: 262px; y: 384px; width: 112px; height: 38px; text: "Skip"; enabled <- root.playing; clicked => { reel.skip(); } }
+    cancel-button := Button { x: 382px; y: 384px; width: 112px; height: 38px; text: "Cancel"; enabled <- root.playing; clicked => { reel.cancel(); } }
+    move-button := Button { x: 628px; y: 384px; width: 154px; height: 38px; text: "Move rover"; enabled <- !root.playing; clicked => { root.move(); } }
+}

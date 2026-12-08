@@ -22,13 +22,24 @@ class XRackOpenedDocuments private constructor(
         suspend fun copyFromIntent(context: Context, intent: Intent, maxTotalBytes: Long): XRackOpenedDocuments =
             copyFromUris(context, readUris(intent), maxTotalBytes)
 
-        internal suspend fun copyFromUris(context: Context, uris: List<Uri>, maxTotalBytes: Long): XRackOpenedDocuments {
+        internal suspend fun copyFromUris(
+            context: Context, uris: List<Uri>, maxTotalBytes: Long, prepareFile: (File) -> File = { it },
+        ): XRackOpenedDocuments = copy(context) { staging ->
+            copyInto(context, uris, staging, maxTotalBytes).map(prepareFile)
+        }
+
+        internal suspend fun copyFromFolders(context: Context, folders: List<String>): XRackOpenedDocuments =
+            copy(context) { staging ->
+                XRackDocumentDirectory.copyAuthorizedFolders(context, folders.toTypedArray(), staging).map(::File)
+            }
+
+        private suspend fun copy(context: Context, prepare: (File) -> List<File>): XRackOpenedDocuments {
             var directory: File? = null
             try {
                 return withContext(Dispatchers.IO) {
                     val staging = Files.createTempDirectory(context.cacheDir.toPath(), "xrack-open-").toFile()
                     directory = staging
-                    XRackOpenedDocuments(staging, copyInto(context, uris, staging, maxTotalBytes))
+                    XRackOpenedDocuments(staging, prepare(staging))
                 }
             } catch (failure: Exception) {
                 withContext(Dispatchers.IO + NonCancellable) { directory?.deleteRecursively() }

@@ -36,6 +36,37 @@ fn visual_slots(module: &Module) -> usize {
 }
 
 #[test]
+fn game_clock_scale_requires_a_float_binding_in_mlir() {
+    let module = raw(
+        r#"export component Demo inherits Window {
+            clock := GameClock { running: true; time-scale: 0.5; }
+        }"#,
+        "game-clock-scale.xr",
+    );
+    let valid = module.optimize().unwrap().to_mlir();
+    assert!(valid.contains(r#"name = "time-scale""#));
+    assert!(
+        Module::parse(&valid)
+            .and_then(|module| module.verify())
+            .is_ok()
+    );
+
+    let invalid = valid
+        .replace(r#"name = "time-scale""#, r#"name = "other-scale""#)
+        .replace(r#"name = "running""#, r#"name = "time-scale""#)
+        .replace(r#"name = "other-scale""#, r#"name = "running""#);
+    let error = Module::parse(&invalid)
+        .and_then(|module| module.verify())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("incorrect property type or name for"),
+        "{error}"
+    );
+}
+
+#[test]
 fn verified_bytecode_handoff_preserves_optimized_visual_plan_and_locations() {
     let source = r#"
         export component Demo inherits Window {

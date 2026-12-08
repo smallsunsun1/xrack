@@ -1,0 +1,81 @@
+import { EquipmentItem, EquipmentResult, EquipmentSelection, EquipmentSlot, GameEquipment } from "../../crates/xrack/ui/equipment.xr";
+import { GameInventory, InventoryItem, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+import { EffectModifier, EffectSpec, EffectStacking, GameEffects } from "../../crates/xrack/ui/status_effects.xr";
+
+export component EquipmentProbe inherits Window {
+    in-out property <bool> blue-locked: false;
+    in-out property <float> red-add: 2;
+    out property <string> left <- gear.equipped("left");
+    out property <string> right <- gear.equipped("right");
+    out property <int> slots <- bag.slots-used;
+    out property <int> gear-count <- gear.equipped-count;
+    out property <int> red <- bag.quantity("red");
+    out property <int> blue <- bag.quantity("blue");
+    out property <float> power <- gear.stat("power", 10);
+    out property <float> boosted <- effects.stat-with("power", 10, gear.modifier("power"));
+    out property <int> bag-events: 0;
+    out property <int> gear-events: 0;
+    out property <string> observed-left: "";
+    out property <int> observed-stock: 0;
+    out property <string> status: "";
+
+    bag := GameInventory {
+        capacity: 2;
+        catalog: [InventoryItem { id: "red", stack-limit: 1 }, InventoryItem { id: "blue", stack-limit: 1 },
+            InventoryItem { id: "cargo", stack-limit: 1 }, InventoryItem { id: "plate", stack-limit: 1 }];
+        changed => { root.bag-events += 1; }
+    }
+
+    gear := GameEquipment {
+        slots: [EquipmentSlot { id: "left", kind: "socket" }, EquipmentSlot { id: "right", kind: "socket" }];
+        items <- [
+            EquipmentItem { id: "red", kind: "socket",
+                modifiers: [EffectModifier { stat: "power", add: root.red-add, multiplier: 1 }] },
+            EquipmentItem { id: "blue", kind: "socket",
+                modifiers: [EffectModifier { stat: "power", add: 1, multiplier: 1.5 }] },
+            EquipmentItem { id: "plate", kind: "shield", modifiers: [] },
+        ];
+        allows(slot, item) => { item.id != "blue" || !root.blue-locked }
+        exchange(costs, rewards) => { bag.exchange(costs, rewards) }
+        changed => {
+            root.gear-events += 1;
+            root.observed-left = gear.equipped("left");
+            root.observed-stock = bag.quantity("blue");
+        }
+    }
+
+    effects := GameEffects {
+        definitions: [EffectSpec { id: "surge", duration: 4, interval: 0, pulse: 0,
+            stacking: EffectStacking::Ignore, max-stacks: 1,
+            modifiers: [EffectModifier { stat: "power", add: 2, multiplier: 2 }] }];
+    }
+
+    pure function label(result: EquipmentResult) -> string {
+        match result {
+            Applied => "applied", Unchanged => "unchanged", UnknownSlot => "slot", UnknownItem => "item",
+            Incompatible => "incompatible", Locked => "locked", Invalid => "invalid",
+            MissingItems => "missing", NoSpace => "full", Busy => "busy",
+        }
+    }
+
+    callback start() => {
+        bag.restore([InventoryStack { id: "red", count: 1 }, InventoryStack { id: "blue", count: 1 }]);
+        root.bag-events = 0;
+        root.gear-events = 0;
+    }
+    callback fill() => { bag.add("cargo", 2); }
+    callback surge() => { effects.apply("surge"); }
+    callback empty-pack() => { bag.restore([]); }
+    callback equip(slot: string, item: string) => { root.status = root.label(gear.equip(slot, item)); }
+    callback swap() => {
+        root.status = root.label(gear.apply-loadout([
+            EquipmentSelection { slot: "left", item: "blue" }, EquipmentSelection { slot: "right", item: "red" },
+        ]));
+    }
+    callback duplicate() => {
+        root.status = root.label(gear.apply-loadout([
+            EquipmentSelection { slot: "left", item: "blue" }, EquipmentSelection { slot: "left", item: "red" },
+        ]));
+    }
+    callback clear-loadout() => { root.status = root.label(gear.apply-loadout([])); }
+}

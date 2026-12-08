@@ -78,6 +78,7 @@ impl Instance {
                 || Ok(option!("title", String)),
                 || Ok(option!("directory", String)),
                 || Ok(option!("file-name", String)),
+                || Ok(option!("export-source", String)),
                 || match self.binding_value(element, "name-filters")? {
                     Some(Value::StringModel(model)) => Ok(model.snapshot()),
                     Some(Value::StringList(filters)) => Ok(filters),
@@ -133,6 +134,7 @@ impl Instance {
                     NativeDialogEvent::FilesSelected(paths) => {
                         self.handler(element, "accepted", &[Value::StringModel(paths)])?
                     }
+                    NativeDialogEvent::FileExported => self.handler(element, "exported", &[])?,
                     NativeDialogEvent::FileCanceled => self.handler(element, "canceled", &[])?,
                     NativeDialogEvent::MessageAccepted => self.handler(element, "accepted", &[])?,
                     NativeDialogEvent::MessageRejected => self.handler(element, "rejected", &[])?,

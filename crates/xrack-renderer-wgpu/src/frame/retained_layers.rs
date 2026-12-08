@@ -1399,6 +1399,12 @@ impl RetainedLayers {
         });
     }
 
+    pub(crate) fn trim(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        self.clear_images(canvas);
+        self.capture = None;
+        self.capture_rectangles = Default::default();
+    }
+
     pub(crate) fn clear_images(&mut self, canvas: &mut Canvas<WGPURenderer>) {
         self.window_clip_masks.clear();
         self.clear_opacity_atlas(canvas);

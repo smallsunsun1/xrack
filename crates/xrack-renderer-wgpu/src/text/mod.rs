@@ -22,8 +22,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use xrack_layout::{
-    LabelMeasurements, LabelPlan, LabelStyle, LayoutNode, Point, Rect, Size, StyledTextLayout,
-    TextAlignment, TextAreaLayout, TextMeasurer, VisualTextLine, text_editor_viewport,
+    FontScale, LabelMeasurements, LabelPlan, LabelStyle, LayoutNode, Point, Rect, Size,
+    StyledTextLayout, TextAlignment, TextAreaLayout, TextMeasurer, VisualTextLine,
+    text_editor_viewport,
 };
 use xrack_painter::{
     Align, Baseline, Canvas, Color, ErrorKind, FillRule, FontId, Paint, Path, TextContext,
@@ -1637,7 +1638,7 @@ pub(crate) struct CanvasFonts {
     weight: u16,
     italic: bool,
     size: Option<f32>,
-    scale: f32,
+    scale: FontScale,
     bold: bool,
 }
 
@@ -1645,12 +1646,12 @@ impl CanvasFonts {
     pub(crate) fn apply(self, renderer: &mut crate::Renderer, window: &mut Node) {
         let (scale, bold) = self.text_settings();
         self.apply_to_window(window);
-        renderer.set_text_scale(scale);
+        renderer.set_font_scale(scale);
         renderer.set_system_bold_text(bold);
     }
 
-    pub(crate) fn text_settings(&self) -> (f32, bool) {
-        (self.scale, self.bold)
+    pub(crate) fn text_settings(&self) -> (FontScale, bool) {
+        (self.scale.clone(), self.bold)
     }
 
     pub(crate) fn replay_text(&self, live: &TextSystem) -> TextSystem {
@@ -1661,7 +1662,7 @@ impl CanvasFonts {
         self.clone().apply_to_window(&mut style);
         text.set_window(&style);
         let (scale, bold) = self.text_settings();
-        text.set_text_scale(scale);
+        text.set_font_scale(scale);
         text.set_system_bold_text(bold);
         text
     }
@@ -2004,7 +2005,7 @@ pub struct TextSystem {
     default_weight: u16,
     default_italic: bool,
     default_size: Option<f32>,
-    text_scale: f32,
+    font_scale: FontScale,
     system_bold_text: bool,
     typography: Rc<()>,
     intrinsic_measurements: xrack_layout::IntrinsicMeasurements,
@@ -2216,7 +2217,7 @@ impl TextSystem {
             default_weight: 400,
             default_italic: false,
             default_size: None,
-            text_scale: 1.0,
+            font_scale: FontScale::default(),
             system_bold_text: false,
             typography: Rc::new(()),
             intrinsic_measurements: Default::default(),
@@ -2241,11 +2242,11 @@ impl TextSystem {
         }
     }
 
-    pub(super) fn set_text_scale(&mut self, scale: f32) -> bool {
-        if !scale.is_finite() || scale <= 0.0 || self.text_scale == scale {
+    pub(super) fn set_font_scale(&mut self, scale: FontScale) -> bool {
+        if self.font_scale == scale {
             return false;
         }
-        self.text_scale = scale;
+        self.font_scale = scale;
         self.invalidate_intrinsic_measurements();
         self.edit_layout.get_mut().take();
         self.edit_line.get_mut().take();
@@ -2574,12 +2575,14 @@ impl TextSystem {
             &self.default_family,
             self.effective_weight(self.default_weight),
             self.default_italic,
-            Some(self.default_size.unwrap_or(xrack_layout::DEFAULT_FONT_SIZE) * self.text_scale),
+            Some(self.font_scale.scale(f64::from(
+                self.default_size.unwrap_or(xrack_layout::DEFAULT_FONT_SIZE),
+            )) as f32),
         )
     }
 
-    pub(crate) fn canvas_text_settings(&self) -> (f32, bool) {
-        (self.text_scale, self.system_bold_text)
+    pub(crate) fn canvas_text_settings(&self) -> (FontScale, bool) {
+        (self.font_scale.clone(), self.system_bold_text)
     }
 
     pub(crate) fn canvas_fonts(&self) -> CanvasFonts {
@@ -2589,7 +2592,7 @@ impl TextSystem {
             weight: self.default_weight,
             italic: self.default_italic,
             size: self.default_size,
-            scale: self.text_scale,
+            scale: self.font_scale.clone(),
             bold: self.system_bold_text,
         }
     }
@@ -3178,7 +3181,11 @@ impl TextMeasurer for TextSystem {
     }
 
     fn text_scale(&self) -> f32 {
-        self.text_scale
+        self.font_scale.body_ratio()
+    }
+
+    fn font_scale(&self) -> FontScale {
+        self.font_scale.clone()
     }
 
     fn layout_styled_text(&mut self, node: &Node, available: Size) -> Option<StyledTextLayout> {
@@ -3285,7 +3292,7 @@ impl TextMeasurer for TextSystem {
             .font_size()
             .or(self.default_size)
             .unwrap_or(xrack_layout::DEFAULT_FONT_SIZE);
-        (size * self.text_scale).clamp(1.0, 512.0)
+        self.font_scale.layout_size(size)
     }
 
     fn font_ascent(&mut self, node: &Node, size: f32) -> f32 {

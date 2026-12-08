@@ -1,0 +1,33 @@
+import { PlatformNavigator2D, PlatformPlanState2D, PlatformRoute2D } from "../../crates/xrack/ui/platform_navigation.xr";
+
+export component PlatformPlanningProbe inherits Rectangle {
+    in-out property <int> revision: 0;
+    out property <bool> planning <- nav.planning;
+    out property <bool> ready <- nav.plan-state == PlatformPlanState2D::Ready;
+    out property <bool> invalidated <- nav.plan-state == PlatformPlanState2D::Invalidated;
+    out property <bool> found: false;
+    out property <int> leg-count: 0;
+    out property <length> last-x: 0px;
+    private property <[int]> tiles: [
+        -1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,
+         1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+    private property <point2d> origin: Point2D.new(12px, 59px);
+
+    nav := PlatformNavigator2D { tiles <- root.tiles; map-columns: 8; world-revision <- root.revision; }
+
+    callback begin(x: length) -> int => { nav.begin-plan(root.origin, Point2D.new(x, 59px)) }
+    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
+    callback cancel(ticket: int) -> bool => { nav.cancel-plan(ticket) }
+    callback edit(tile: int, value: int) => { Model.set(root.tiles, tile, value); }
+    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
+    callback solve(x: length) => { root.observe(nav.plan(root.origin, Point2D.new(x, 59px))); }
+    callback observe(route: PlatformRoute2D) => {
+        root.found = route.found;
+        root.leg-count = Model.count(route.legs);
+        root.last-x = route.start.x;
+        for leg in route.legs { root.last-x = leg.destination.x; }
+    }
+}

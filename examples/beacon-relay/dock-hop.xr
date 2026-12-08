@@ -7,6 +7,7 @@ export component DockHop inherits Window {
     in property <bool> realtime: true;
     in property <bool> ferry-motion: true;
     in-out property <bool> buffer-enabled: true;
+    in-out property <bool> platform-inertia: false;
     in property <float> buffer-seconds: 0.35;
     in property <float> coyote-seconds: 0.12;
     out property <point2d> position <- actor.position;
@@ -79,6 +80,10 @@ export component DockHop inherits Window {
         text <- !root.started ? "Ready" : root.support != "" ? "On the ferry" : root.grounded ? "On a dock" : "Airborne";
         color: #adcde4; horizontal-alignment: right;
     }
+    platform-inertia-toggle := CheckBox {
+        x: 214px; y: 18px; width: 142px; height: 28px;
+        text: "Platform inertia"; checked <-> root.platform-inertia;
+    }
 
     board := Rectangle {
         x: 20px; y: 60px; width: 592px; height: 251px;
@@ -100,6 +105,7 @@ export component DockHop inherits Window {
             tiles <- root.tiles; map-columns: 14; tile-width: 42px; tile-height: 36px;
             body-width: 22px; body-height: 24px; speed: 181px; gravity: 900px; jump-speed: 323px;
             moving-platforms <- [ferry.surface]; position: Point2D.new(166px, 132px);
+            inherit-platform-velocity <- root.platform-inertia;
             jump-buffer-seconds <- root.buffer-enabled ? root.buffer-seconds : 0;
             coyote-seconds <- root.coyote-seconds;
             jumped => { root.message = "Jumped"; }

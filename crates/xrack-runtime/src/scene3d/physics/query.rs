@@ -344,7 +344,6 @@ impl PhysicsWorld3D {
         state.query_changed.track();
         let mut simulation = state.state.try_borrow_mut().ok()?;
         simulation.prepare_query_bvh();
-        let world = &simulation.world;
         let accepts = |_, collider: &Collider| {
             collider.is_enabled() && (collider.collision_groups().memberships.bits() & mask != 0)
         };
@@ -356,20 +355,25 @@ impl PhysicsWorld3D {
         if !include_sensors {
             filter = filter.exclude_sensors();
         }
+        Some(query(simulation.query_pipeline(filter)))
+    }
+}
+
+impl Simulation {
+    pub(super) fn query_pipeline<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
+        let world = &self.world;
         let mut pipeline = world.broad_phase.as_query_pipeline(
             world.narrow_phase.query_dispatcher(),
             &world.bodies,
             &world.colliders,
             filter,
         );
-        if let Some(bvh) = &simulation.query_bvh {
+        if let Some(bvh) = &self.query_bvh {
             pipeline.bvh = bvh;
         }
-        Some(query(pipeline))
+        pipeline
     }
-}
 
-impl Simulation {
     pub(super) fn invalidate_query_bvh(&mut self) {
         self.query_changed = true;
         self.query_bvh_dirty = true;

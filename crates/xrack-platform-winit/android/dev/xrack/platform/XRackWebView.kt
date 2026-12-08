@@ -1,5 +1,6 @@
 package dev.xrack.platform
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.Gravity
@@ -11,7 +12,11 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import java.util.UUID
 
-internal class XRackWebView(activity: XRackActivity, token: Long, origin: String) : WebView(activity) {
+internal class XRackWebView(
+    context: Context,
+    origin: String,
+    private val onMessage: (String) -> Unit,
+) : WebView(context) {
     companion object {
         private val installBridge = """
             window.addEventListener('message', function xrackMessagePort(event) {
@@ -29,6 +34,7 @@ internal class XRackWebView(activity: XRackActivity, token: Long, origin: String
     private var port: WebMessagePort? = null
     private var navigation = 0
     private var disposed = false
+    private var bounds: List<Int>? = null
 
     init {
         visibility = GONE
@@ -57,7 +63,7 @@ internal class XRackWebView(activity: XRackActivity, token: Long, origin: String
                         override fun onMessage(source: WebMessagePort, message: WebMessage) {
                             val text = message.data
                             if (port == incoming && !disposed && text != null && text.length <= 64 * 1024) {
-                                activity.webViewEvent(token, 2, text)
+                                onMessage(text)
                             }
                         }
                     })
@@ -68,7 +74,9 @@ internal class XRackWebView(activity: XRackActivity, token: Long, origin: String
     }
 
     fun place(x: Int, y: Int, width: Int, height: Int, visible: Boolean) {
-        if (visible) {
+        val next = listOf(x, y, width, height)
+        if (visible && bounds != next) {
+            bounds = next
             layoutParams = FrameLayout.LayoutParams(
                 width.coerceAtLeast(1), height.coerceAtLeast(1), Gravity.TOP or Gravity.LEFT,
             ).apply {

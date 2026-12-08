@@ -6,9 +6,12 @@ import android.text.Editable
 import android.text.InputType
 import android.text.Selection
 import android.text.SpannableStringBuilder
+import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewStructure
 import android.view.WindowInsets
+import android.view.autofill.AutofillValue
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -22,16 +25,28 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     private var serial = 0L
     private var inputType = 0
     private var action = 0
+    private var sensitive = false
     private var active = false
     private var originalSelection = ""
     private var systemToken = 0L
     private var geometryToken = 0L
     private var imeTop = Int.MIN_VALUE
     private val systemInsets = Rect(-1, -1, -1, -1)
+    private var autofillFields = emptyArray<XRackAutofillField>()
+    private val autofillBridge = XRackAutofill(this, true, { autofillFields }) { changes ->
+        if (systemToken != 0L && isShown) {
+            activity.autofillText(
+                systemToken,
+                IntArray(changes.size) { changes[it].first },
+                Array(changes.size) { changes[it].second },
+            )
+        }
+    }
 
     init {
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
         viewTreeObserver.addOnGlobalLayoutListener { publishWindowInsets(rootWindowInsets) }
     }
 
@@ -41,6 +56,10 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     }
 
     fun watchInsets(token: Long) {
+        if (systemToken != token) {
+            autofillBridge.reset()
+            autofillFields = emptyArray()
+        }
         systemToken = token
         publishWindowInsets(rootWindowInsets)
     }
@@ -86,7 +105,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
 
     fun sync(
         newToken: Long, newEpoch: Long, acknowledged: Long, text: String,
-        start: Int, end: Int, type: Int, imeAction: Int, enabled: Boolean,
+        start: Int, end: Int, type: Int, imeAction: Int, assistance: Int, privateText: Boolean, enabled: Boolean,
     ) {
         if (newToken < token || (newToken == token && newEpoch < epoch)) return
         val changed = token != newToken || epoch != newEpoch
@@ -102,11 +121,13 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
             return
         }
         if (!changed && (acknowledged != serial || composing())) return
-        val restart = changed || inputType != type || action != imeAction
+        val assistedType = xrackAssistedInputType(type, assistance)
+        val restart = changed || inputType != assistedType || action != imeAction || sensitive != privateText
         token = newToken
         epoch = newEpoch
-        inputType = type
+        inputType = assistedType
         action = imeAction
+        sensitive = privateText
         active = true
         if (changed) {
             serial = 0
@@ -130,10 +151,25 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
 
     override fun onCheckIsTextEditor() = active
 
+    fun syncAutofill(fields: Array<XRackAutofillField>) {
+        autofillFields = fields
+        autofillBridge.sync(fields.any(XRackAutofillField::focused))
+    }
+
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        super.onProvideAutofillVirtualStructure(structure, flags)
+        autofillBridge.provide(structure)
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        autofillBridge.apply(values)
+    }
+
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!active) return null
         info.inputType = inputType
         info.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        if (sensitive) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         info.initialSelStart = Selection.getSelectionStart(value)
         info.initialSelEnd = Selection.getSelectionEnd(value)
         return Connection(epoch)

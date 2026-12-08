@@ -1,7 +1,30 @@
 use super::directory::with_activity;
 use crate::local_notification::{Operation, Request};
+use crate::{MobileNotificationSettings, ReminderChannel};
 use android_activity::AndroidApp;
 use jni::{jni_sig, jni_str, objects::JValue};
+
+pub(crate) fn settings(app: &AndroidApp) -> Result<MobileNotificationSettings, String> {
+    let packed = with_activity(app, |env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("readNotificationSettings"),
+            jni_sig!("()I"),
+            &[],
+        )?
+        .i()
+    })?;
+    let reminder_channel = match packed >> 1 {
+        0 => ReminderChannel::NotCreated,
+        1 => ReminderChannel::Enabled,
+        2 => ReminderChannel::Blocked,
+        _ => return Err("Android returned an unknown reminder channel state.".into()),
+    };
+    Ok(MobileNotificationSettings::Android {
+        app_enabled: packed & 1 != 0,
+        reminder_channel,
+    })
+}
 
 pub(crate) async fn present(request: Request, app: AndroidApp) {
     if request.reply.is_closed() {

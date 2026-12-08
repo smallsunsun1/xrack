@@ -22,8 +22,13 @@ class Device:
         ).strip()
 
     def find(self, *labels: str) -> tuple[int, int]:
+        return self.find_label(*labels)[1]
+
+    def find_label(
+        self, *labels: str, timeout: float = 25.0, require_enabled: bool = True
+    ) -> tuple[str, tuple[int, int]]:
         expected = {label.casefold() for label in labels}
-        deadline = time.monotonic() + 25
+        deadline = time.monotonic() + timeout
         last_labels: list[str] = []
         while time.monotonic() < deadline:
             result = self.call("shell", "uiautomator", "dump", self.dump)
@@ -33,18 +38,27 @@ class Device:
             root = ET.fromstring(self.call("exec-out", "cat", self.dump))
             last_labels = []
             for element in root.iter("node"):
-                label = element.get("text") or element.get("content-desc") or ""
-                if label:
-                    last_labels.append(label)
-                if label.casefold() in expected and element.get("enabled") == "true":
+                alternatives = [
+                    value
+                    for value in (element.get("text"), element.get("content-desc"))
+                    if value
+                ]
+                last_labels.extend(alternatives)
+                label = next(
+                    (value for value in alternatives if value.casefold() in expected),
+                    None,
+                )
+                if label is not None and (
+                    not require_enabled or element.get("enabled") == "true"
+                ):
                     left, top, right, bottom = map(
                         int, re.findall(r"\d+", element.attrib["bounds"])
                     )
                     if right > left and bottom > top:
                         print(f"PASS Android {label}", flush=True)
-                        return ((left + right) // 2, (top + bottom) // 2)
+                        return label, ((left + right) // 2, (top + bottom) // 2)
         raise AssertionError(f"Missing {labels!r}; visible labels: {last_labels!r}")
 
-    def tap(self, *labels: str) -> None:
-        x, y = self.find(*labels)
+    def tap(self, *labels: str, require_enabled: bool = True) -> None:
+        _, (x, y) = self.find_label(*labels, require_enabled=require_enabled)
         self.call("shell", "input", "tap", str(x), str(y))

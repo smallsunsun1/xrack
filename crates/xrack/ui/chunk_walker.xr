@@ -1,0 +1,144 @@
+import { ChunkCoordinate, ChunkTicket } from "chunk_stream.xr";
+
+struct ChunkEdge {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float, color: color,
+}
+
+export component ChunkWalker3D inherits Rectangle {
+    in property <scenemodel3d> terrain;
+    in property <float> chunk-size: 4;
+    in property <float> lowest-y: -8;
+    in property <float> highest-y: 8;
+    in property <float> radius: 0.20;
+    in property <float> segment-height: 0.40;
+    in property <float> step-height: 0.16;
+    in property <float> snap-distance: 0.30;
+    in property <float> max-slope: 45;
+
+    out property <point3d> center;
+    out property <bool> active: false;
+    out property <bool> waiting: false;
+    out property <bool> grounded <- root.motion.grounded;
+    out property <bool> terrain-blocked <- root.motion.hit-wall && !root.waiting;
+    out property <int> edge-count <- Model.count(root.edges);
+    out property <scenemodel3d> collision-scene <- Scene3D.combine(root.terrain, root.boundary);
+
+    private property <[ChunkTicket]> residents;
+    private property <[ChunkTicket]> checked;
+    private property <[ChunkEdge]> edges;
+    private property <[ChunkEdge]> staged-edges;
+    private property <bool> valid-chunks: false;
+    private property <float> prepared-size: 0;
+    private property <float> prepared-lowest: 0;
+    private property <float> prepared-highest: 0;
+    private property <walkresult3d> motion;
+    private property <walkresult3d> no-motion;
+    private property <scenemodel3d> boundary <- Scene3D.prepare(root.edges);
+    private property <string> edge-prefix: "chunk-frontier:";
+
+    visible: false;
+
+    pure function key(column: int, row: int) -> string { "" + column + ":" + row }
+
+    pure function valid-grid() -> bool {
+        Math.is-finite(root.chunk-size) && root.chunk-size > 0
+            && Math.is-finite(root.highest-y - root.lowest-y) && root.highest-y > root.lowest-y
+    }
+
+    pure function contains(point: point3d) -> bool {
+        let x = point.x / root.prepared-size;
+        let z = point.z / root.prepared-size;
+        let half-height = root.radius + root.segment-height / 2;
+        root.prepared-size > 0 && Math.abs(x) <= 2147483647 && Math.abs(z) <= 2147483647
+            && point.y - half-height >= root.prepared-lowest && point.y + half-height <= root.prepared-highest
+            && Model.index-of(root.residents, "key", root.key(Math.floor(x), Math.floor(z))) >= 0
+    }
+
+    callback prepare(chunks: [ChunkTicket]) -> bool => {
+        root.valid-chunks = root.valid-grid() && Model.count(chunks) <= 4096;
+        if root.valid-chunks {
+            for chunk[index] in chunks {
+                let column = chunk.coordinate.column;
+                let row = chunk.coordinate.row;
+                if root.valid-chunks {
+                    if chunk.ticket <= 0 || column < -2147483654 || column > 2147483654
+                        || row < -2147483654 || row > 2147483654
+                        || chunk.key != root.key(column, row) || Model.index-of(chunks, "key", chunk.key) != index {
+                        root.valid-chunks = false;
+                    } else { Model.append(root.checked, chunk); }
+                }
+            }
+        }
+        if root.valid-chunks {
+            let size = root.chunk-size;
+            let wall = size * 0.004;
+            let height = root.highest-y - root.lowest-y;
+            for chunk in root.checked {
+                let x = chunk.coordinate.column;
+                let z = chunk.coordinate.row;
+                for side in 4 {
+                    let dx = side == 0 ? -1 : side == 1 ? 1 : 0;
+                    let dz = side == 2 ? -1 : side == 3 ? 1 : 0;
+                    if Model.index-of(chunks, "key", root.key(x + dx, z + dz)) < 0 {
+                        Model.append(root.staged-edges, ChunkEdge {
+                            id: root.edge-prefix + chunk.key + "/" + side, mesh: "primitive:box",
+                            x: (x + 0.5 + 0.5 * dx) * size,
+                            y: root.lowest-y + height / 2, z: (z + 0.5 + 0.5 * dz) * size,
+                            scale-x: dx == 0 ? size + wall : wall,
+                            scale-y: height, scale-z: dz == 0 ? size + wall : wall,
+                            yaw: 0, pitch: 0, roll: 0, color: #fff,
+                        });
+                    }
+                }
+            }
+            root.residents = root.checked;
+            root.edges = root.staged-edges;
+            root.prepared-size = root.chunk-size;
+            root.prepared-lowest = root.lowest-y;
+            root.prepared-highest = root.highest-y;
+            if root.active && !root.contains(root.center) { root.active = false; }
+        }
+        root.checked = [];
+        root.staged-edges = [];
+        root.valid-chunks
+    }
+
+    callback warp(point: point3d) -> bool => {
+        let accepted = root.contains(point) && root.radius > 0 && root.segment-height >= 0
+            && Model.is-empty(Scene3D.capsule-overlap(root.collision-scene, point, root.radius, root.segment-height));
+        if accepted {
+            root.center = point;
+            root.active = true;
+            root.waiting = false;
+            root.motion = root.no-motion;
+        }
+        accepted
+    }
+
+    callback settle() -> bool => {
+        let position = root.center;
+        let hit = Scene3D.capsule-cast(root.collision-scene, position, Vector3D.new(0, -1, 0),
+            root.snap-distance, root.radius, root.segment-height);
+        let valid = root.active && hit.valid && hit.normal.y >= Math.cos(Math.to-radians(root.max-slope));
+        let drop = Math.max(0, hit.distance - root.radius * 0.0001);
+        valid && (drop == 0 || root.warp(Point3D.new(position.x, position.y - drop, position.z)))
+    }
+
+    callback walk(dx: float, dz: float) -> bool => {
+        let valid = root.active && root.contains(root.center) && Math.is-finite(dx) && Math.is-finite(dz)
+            && root.radius > 0 && root.segment-height >= 0;
+        if valid {
+            let result = Scene3D.capsule-walk-with-contacts(root.collision-scene, root.center, Vector3D.new(dx, 0, dz),
+                root.radius, root.segment-height, root.step-height, root.snap-distance, root.max-slope);
+            let resident = root.contains(result.position);
+            root.motion = result;
+            root.waiting = !resident;
+            if resident { root.center = result.position; }
+            for hit in result.contacts {
+                if Strings.contains(hit.object-id, root.edge-prefix) { root.waiting = true; }
+            }
+        }
+        valid
+    }
+}

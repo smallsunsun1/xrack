@@ -1,11 +1,16 @@
 package dev.xrack.platform
 
+import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.graphics.PointF
 import android.graphics.Rect
+import android.os.Build
 import android.os.Looper
 import android.util.AttributeSet
+import android.util.SparseArray
 import android.view.Choreographer
 import android.view.DragEvent
 import android.view.KeyCharacterMap
@@ -16,9 +21,12 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewStructure
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.autofill.AutofillValue
 import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
 import java.io.File
 import java.lang.ref.WeakReference
 
@@ -38,10 +46,26 @@ class XRackSurfaceView @JvmOverloads constructor(
     var onBackAvailabilityChanged: ((Boolean) -> Unit)? = null
     var canHandleBack: Boolean = false
         private set
+    private var backMode = 0
+    private var systemBack: XRackSystemBack? = null
 
     private var handle = 0L
     private var surfaceAttached = false
-    private var framePending = false
+    private var frameDeadline: Long? = null
+    private var forceNextPresentation = true
+
+    /** Drawables submitted since [open]. Timer callbacks can run between submissions. */
+    val submittedFrameCount: Long
+        get() {
+            checkUiThread()
+            return if (handle == 0L) 0 else nativeSubmittedFrameCount(handle)
+        }
+    private val webViews = mutableListOf<XRackAnchoredWebView>()
+    private val nativeDialogs = XRackNativeDialogs(
+        context, { handle }, ::nativeTakeDialog, ::nativeDialogIsCurrent, ::nativeFinishDialog, { scheduleFrame() },
+    )
+    private val screenAwakeRequests = mutableSetOf<Any>()
+    private var previousKeepScreenOn: Boolean? = null
     private val droppedFiles = mutableListOf<XRackOpenedDocuments>()
     private val fileDrop = XRackFileDrop(
         context,
@@ -83,10 +107,13 @@ class XRackSurfaceView @JvmOverloads constructor(
             scheduleFrame()
             Pair(handled, nativeEditor(token))
         } else Pair(false, null)
-    }, {
-        val handled = nativeKey(handle, "Enter", "", 0, pressed = true, repeat = false)
-        scheduleFrame()
-        handled
+    }, { session, action ->
+        val token = handle
+        val handled = nativeEditorAction(token, session, action)
+        if (token == handle) {
+            scheduleFrame()
+            Pair(handled, nativeEditor(token))
+        } else Pair(false, null)
     }, { showSoftInputOnFocus })
     private val textEditing = XRackTextEditing(this, { token, x, y ->
         if (surfaceAttached && token == handle) nativeBeginTextMenu(token, x / density, y / density)?.also {
@@ -114,28 +141,45 @@ class XRackSurfaceView @JvmOverloads constructor(
             return true
         }
     })
+    private val autofillBridge = XRackAutofill(this, false, {
+        if (surfaceAttached && isShown && handle != 0L) nativeAutofillFields(handle) else emptyArray()
+    }, { changes ->
+        val token = handle
+        for ((id, value) in changes) {
+            if (!surfaceAttached || !isShown || token == 0L || token != handle) break
+            if (nativeAutofillText(token, id, value)) scheduleFrame()
+        }
+    })
     private val frameCallback = Choreographer.FrameCallback {
-        framePending = false
+        frameDeadline = null
         if (surfaceAttached && isShown && windowVisibility == View.VISIBLE) {
             val token = handle
+            val force = forceNextPresentation
+            forceNextPresentation = false
             val delay = try {
                 syncContentGeometry(token)
                 syncAppearance(token)
-                nativePresent(token).also {
+                nativePresent(token, force).also {
                     if (handle != token || !surfaceAttached) return@FrameCallback
                     lastRenderError = null
                     if (accessibility.active) nativePublishAccessibility(token)
-                    if (hasWindowFocus()) editor.sync(nativeEditor(token))
+                    if (hasWindowFocus()) {
+                        val state = nativeEditor(token)
+                        editor.sync(state)
+                        autofillBridge.sync(state?.offersAutofill == true)
+                    }
                     textEditing.reconcile { nativeTextMenuIsCurrent(token, it) }
                     nativeTakeTextMenu(token)?.let { textEditing.present(token, it) }
                     syncClipboard(token)
-                    if (handle == token && surfaceAttached) publishBackAvailability(nativeCanHandleBack(token))
+                    if (handle == token && surfaceAttached) synchronizeWebViews(token)
+                    if (handle == token && surfaceAttached) publishBackMode(nativeBackMode(token))
+                    if (handle == token && surfaceAttached) nativeDialogs.synchronize(hasWindowFocus())
                 }
             } catch (error: IllegalStateException) {
                 report(error)
                 -1L
             }
-            if (delay >= 0) scheduleFrame(delay)
+            if (delay >= 0) scheduleFrame(delay, force = false)
         }
     }
 
@@ -143,6 +187,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         holder.addCallback(this)
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_YES
     }
 
     /** Keep the module and its adjacent resources available until [close]. */
@@ -151,7 +196,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         checkUiThread()
         System.loadLibrary("xrack_mobile_runtime")
         val next = nativeOpen(module.absolutePath, exportedComponent, restoring, preferredLocaleTags(context))
-        close()
+        closeComponent()
         handle = next
         val frame = holder.surfaceFrame
         if (holder.surface.isValid && frame.width() > 0 && frame.height() > 0) {
@@ -159,10 +204,63 @@ class XRackSurfaceView @JvmOverloads constructor(
         }
     }
 
+    /** Mount a webpage over a named rectangle. This view must be a direct child of a FrameLayout. */
+    fun attachWebView(anchor: String, url: String, enableMessages: Boolean = false): XRackAnchoredWebView {
+        checkUiThread()
+        openHandle()
+        require(anchor.isNotBlank()) { "WebView requires a named layout anchor." }
+        check(parent is FrameLayout) { "Place XRackSurfaceView directly inside a FrameLayout to attach a WebView." }
+        val origin = webOrigin(url)
+        return XRackAnchoredWebView(this, anchor, url, origin.takeIf { enableMessages }).also {
+            webViews.add(it)
+            scheduleFrame()
+        }
+    }
+
+    internal fun webOrigin(url: String): String = nativeWebOrigin(url)
+
+    internal fun webMessageScript(origin: String, text: String): String = nativeWebMessageScript(origin, text)
+
+    internal fun scheduleWebFrame() = scheduleFrame()
+
+    internal fun removeWebView(view: XRackAnchoredWebView) { webViews.remove(view) }
+
+    private fun synchronizeWebViews(token: Long) {
+        webViews.forEach { view -> view.synchronize(nativeWebPlacement(token, view.anchor)) }
+    }
+
     /** Override the interface language. Passing null switches back to the app's system languages. */
     fun setLocale(locale: String?) {
         nativeSetLocale(openHandle(), locale)
         scheduleFrame()
+    }
+
+    /** Keep the screen awake while this view is shown. Acquire on the main thread after [open]. */
+    fun keepScreenAwake(): XRackScreenAwakeRequest {
+        checkUiThread()
+        openHandle()
+        if (screenAwakeRequests.isEmpty()) {
+            previousKeepScreenOn = keepScreenOn
+        }
+        val token = Any()
+        screenAwakeRequests.add(token)
+        updateScreenAwake()
+        val owner = WeakReference(this)
+        return XRackScreenAwakeRequest { owner.get()?.releaseScreenAwake(token) }
+    }
+
+    private fun releaseScreenAwake(token: Any) {
+        if (screenAwakeRequests.remove(token) && screenAwakeRequests.isEmpty()) clearScreenAwakeRequests()
+    }
+
+    private fun clearScreenAwakeRequests() {
+        screenAwakeRequests.clear()
+        previousKeepScreenOn?.let { keepScreenOn = it }
+        previousKeepScreenOn = null
+    }
+
+    private fun updateScreenAwake(active: Boolean = isAttachedToWindow && isShown && hasWindowFocus()) {
+        previousKeepScreenOn?.let { keepScreenOn = it || active }
     }
 
     /** Save the named public writable properties for a future view or Activity. */
@@ -224,6 +322,17 @@ class XRackSurfaceView @JvmOverloads constructor(
         return nativeValue(nativeModelRow(token, property, index)) as XRackValue.Record
     }
 
+    internal fun modelKey(token: Long, property: String, index: Int): XRackRowKey {
+        checkModel(token)
+        val parts = nativeModelKey(token, property, index)
+        return XRackRowKey(parts[0], parts[1], parts[2])
+    }
+
+    internal fun modelIndexOf(token: Long, property: String, key: XRackRowKey): Int? {
+        checkModel(token)
+        return nativeModelIndexOfKey(token, property, key.model, key.row, key.scope).takeIf { it >= 0 }
+    }
+
     internal fun modelEdit(token: Long, property: String, operation: Int, index: Int, destination: Int,
                            row: XRackValue.Record?) {
         checkModel(token)
@@ -240,7 +349,26 @@ class XRackSurfaceView @JvmOverloads constructor(
         return handled
     }
 
-    private fun publishBackAvailability(next: Boolean) {
+    /** Connect API 33+ system Back to the view, including the predictive gesture on API 34+. */
+    fun installSystemBack(activity: Activity, onUnhandled: () -> Unit) {
+        checkUiThread()
+        if (Build.VERSION.SDK_INT < 33) return
+        systemBack?.close()
+        systemBack = XRackSystemBack(activity, { this }) { phase ->
+            if (phase == XRackSystemBack.PRESSED) {
+                if (!handleBack()) onUnhandled()
+            } else if (handle != 0L) {
+                nativeBackGesture(handle, phase)
+                if (phase == XRackSystemBack.COMMITTED) scheduleFrame()
+            }
+        }.also { it.update(backMode) }
+    }
+
+    private fun publishBackMode(mode: Int) {
+        val next = mode != 0 && surfaceAttached && hasWindowFocus() && isShown
+        backMode = if (next) mode else 0
+        if (!surfaceAttached || !hasWindowFocus() || !isShown) systemBack?.suspendBack()
+        else systemBack?.update(backMode)
         if (canHandleBack == next) return
         canHandleBack = next
         onBackAvailabilityChanged?.invoke(next)
@@ -249,6 +377,15 @@ class XRackSurfaceView @JvmOverloads constructor(
     /** Discards the component. Ordinary surface recreation keeps its state. */
     override fun close() {
         checkUiThread()
+        systemBack?.close()
+        systemBack = null
+        closeComponent()
+    }
+
+    private fun closeComponent() {
+        nativeDialogs.close()
+        webViews.toList().forEach(XRackAnchoredWebView::close)
+        clearScreenAwakeRequests()
         detachSurface()
         if (handle != 0L) {
             nativeClose(handle)
@@ -270,8 +407,23 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = detachSurface()
 
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onConfigurationChanged(configuration: Configuration) = Unit
+
+        override fun onTrimMemory(level: Int) {
+            if (shouldTrimRenderCaches(level)) onLowMemory()
+        }
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onLowMemory() {
+            if (handle != 0L) nativeTrimRenderCaches(handle)
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        context.applicationContext.registerComponentCallbacks(memoryCallbacks)
+        updateScreenAwake()
         accessibility.attach()
         appearance.attach()
         viewTreeObserver.addOnGlobalLayoutListener(geometryListener)
@@ -279,6 +431,9 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        nativeDialogs.cancel()
+        context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
+        updateScreenAwake(active = false)
         if (viewTreeObserver.isAlive) viewTreeObserver.removeOnGlobalLayoutListener(geometryListener)
         accessibility.detach()
         appearance.detach()
@@ -300,19 +455,33 @@ class XRackSurfaceView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == View.VISIBLE) invalidateGeometry() else {
+            webViews.forEach(XRackAnchoredWebView::suspend)
             cancelFrame()
             discardWindowTouches()
-            publishBackAvailability(false)
+            publishBackMode(0)
         }
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == View.VISIBLE) invalidateGeometry() else publishBackAvailability(false)
+        if (visibility == View.VISIBLE) invalidateGeometry() else publishBackMode(0)
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        updateScreenAwake(active = isVisible && hasWindowFocus())
+        if (isVisible) {
+            scheduleFrame()
+        } else {
+            cancelFrame()
+            if (handle != 0L) nativePauseFrameAnimations(handle)
+            webViews.forEach(XRackAnchoredWebView::suspend)
+        }
     }
 
     override fun onWindowFocusChanged(focused: Boolean) {
         super.onWindowFocusChanged(focused)
+        updateScreenAwake(active = focused && isShown)
         if (handle != 0L) nativeFocus(handle, focused)
         if (focused) {
             replayWindowTouches()
@@ -324,7 +493,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             finishTouchStream()
             textEditing.dismiss()
             editor.sync(null)
-            publishBackAvailability(false)
+            publishBackMode(0)
         }
     }
 
@@ -542,6 +711,15 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     override fun onCheckIsTextEditor() = surfaceAttached && hasWindowFocus() && editor.active
 
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        super.onProvideAutofillVirtualStructure(structure, flags)
+        autofillBridge.provide(structure)
+    }
+
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        autofillBridge.apply(values)
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo) =
         if (onCheckIsTextEditor()) editor.connection(outAttrs) else null
 
@@ -585,8 +763,10 @@ class XRackSurfaceView @JvmOverloads constructor(
         if (!appearanceDirty) return
         val next = appearance.sample()
         nativeSystemLocales(token, preferredLocaleTags(context))
-        nativeAppearance(token, next.textScale, next.dark, next.rightToLeft, next.increasedContrast,
-            next.boldText, next.reduceMotion)
+        nativeAppearance(
+            token, next.textScale, appearance.sampleFontSizes(), next.dark, next.rightToLeft,
+            next.increasedContrast, next.boldText, next.reduceMotion,
+        )
         appearanceDirty = false
     }
 
@@ -601,11 +781,13 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     private fun detachSurface() {
+        webViews.forEach(XRackAnchoredWebView::suspend)
         fileDrop.detach()
         discardWindowTouches()
         clearHardwareKeys()
         cancelFrame()
         textEditing.dismiss()
+        autofillBridge.reset()
         if (surfaceAttached) {
             nativeDetach(handle)
             accessibility.publish(-1, IntArray(0), FloatArray(0), emptyArray())
@@ -615,7 +797,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         appearanceDirty = true
         editor.sync(null)
         finishTouchStream()
-        publishBackAvailability(false)
+        publishBackMode(0)
     }
 
     private fun syncClipboard(token: Long) {
@@ -625,16 +807,23 @@ class XRackSurfaceView @JvmOverloads constructor(
         nativeFinishClipboard(token, request.id, text != null, text.orEmpty())
     }
 
-    private fun scheduleFrame(delay: Long = 0) {
+    private fun scheduleFrame(delay: Long = 0, force: Boolean = true) {
         if (!surfaceAttached || !isShown || windowVisibility != View.VISIBLE) return
+        forceNextPresentation = forceNextPresentation || force
+        val now = SystemClock.uptimeMillis()
+        val wait = delay.coerceAtMost(Long.MAX_VALUE - now)
+        val deadline = now + wait
+        if (frameDeadline?.let { it <= deadline } == true) return
         cancelFrame()
-        framePending = true
-        Choreographer.getInstance().postFrameCallbackDelayed(frameCallback, delay)
+        frameDeadline = deadline
+        val choreographer = Choreographer.getInstance()
+        if (wait == 0L) choreographer.postFrameCallback(frameCallback)
+        else choreographer.postFrameCallbackDelayed(frameCallback, wait)
     }
 
     private fun cancelFrame() {
-        if (framePending) Choreographer.getInstance().removeFrameCallback(frameCallback)
-        framePending = false
+        if (frameDeadline != null) Choreographer.getInstance().removeFrameCallback(frameCallback)
+        frameDeadline = null
     }
 
     private fun openHandle(): Long {
@@ -643,10 +832,13 @@ class XRackSurfaceView @JvmOverloads constructor(
         return handle
     }
 
-    private fun checkUiThread() = check(Looper.myLooper() == Looper.getMainLooper()) {
+    internal fun checkUiThread() = check(Looper.myLooper() == Looper.getMainLooper()) {
         "Use XRackSurfaceView on the Android main thread."
     }
 
+    private external fun nativeWebOrigin(url: String): String
+    private external fun nativeWebMessageScript(origin: String, text: String): String
+    private external fun nativeWebPlacement(handle: Long, anchor: String): IntArray?
     private external fun nativeOpen(path: String, component: String, restoring: ByteArray?, preferredLocales: String): Long
     private external fun nativeSetLocale(handle: Long, locale: String?)
     private external fun nativeSystemLocales(handle: Long, preferredLocales: String)
@@ -655,15 +847,23 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)
     private external fun nativeGeometry(handle: Long, left: Float, top: Float, right: Float, bottom: Float,
                                         keyboardX: Float, keyboardY: Float, keyboardWidth: Float, keyboardHeight: Float)
-    private external fun nativeAppearance(handle: Long, textScale: Float, dark: Boolean, rightToLeft: Boolean,
-                                          increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean)
+    private external fun nativeAppearance(
+        handle: Long, textScale: Float, fontSizes: FloatArray?, dark: Boolean, rightToLeft: Boolean,
+        increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean,
+    )
+    private external fun nativePauseFrameAnimations(handle: Long)
+    private external fun nativeTakeDialog(handle: Long): XRackDialogRequest?
+    private external fun nativeDialogIsCurrent(handle: Long, id: Long): Boolean
+    private external fun nativeFinishDialog(handle: Long, id: Long, code: Int, files: Array<String>, error: String): Boolean
+    private external fun nativeTrimRenderCaches(handle: Long)
     private external fun nativeDetach(handle: Long)
     private external fun nativeClose(handle: Long)
     private external fun nativeHasFileDropTargets(handle: Long): Boolean
     private external fun nativeOfferFileDrop(handle: Long, sequence: Long, x: Float, y: Float, drop: Boolean): Boolean
     private external fun nativeLeaveFileDrop(handle: Long, sequence: Long)
     private external fun nativeFinishFileDrop(handle: Long, sequence: Long, paths: Array<String>, error: String?): Boolean
-    private external fun nativePresent(handle: Long): Long
+    private external fun nativePresent(handle: Long, force: Boolean): Long
+    private external fun nativeSubmittedFrameCount(handle: Long): Long
     private external fun nativeContact(handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean)
     private external fun nativeCancelContacts(handle: Long)
     private external fun nativeBeginTextMenu(handle: Long, x: Float, y: Float): XRackTextMenu?
@@ -673,15 +873,19 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeDismissTextMenu(handle: Long, session: Long)
     private external fun nativeTakeClipboard(handle: Long): XRackClipboardRequest?
     private external fun nativeFinishClipboard(handle: Long, id: Long, success: Boolean, text: String)
-    private external fun nativeCanHandleBack(handle: Long): Boolean
+    private external fun nativeBackMode(handle: Long): Int
+    private external fun nativeBackGesture(handle: Long, phase: Int)
     private external fun nativeHandleBack(handle: Long): Boolean
     private external fun nativeFocus(handle: Long, focused: Boolean)
     private external fun nativeResetAccessibility(handle: Long)
     private external fun nativePublishAccessibility(handle: Long)
     private external fun nativeAccessibilityAction(handle: Long, id: Int, code: Int, value: String?, progress: Float): Boolean
     private external fun nativeEditor(handle: Long): XRackEditorState?
+    private external fun nativeAutofillFields(handle: Long): Array<XRackAutofillField>
+    private external fun nativeAutofillText(handle: Long, id: Int, text: String): Boolean
     private external fun nativeText(handle: Long, session: Long, expected: String, text: String,
                                     anchor: Int, caret: Int, markedStart: Int, markedEnd: Int): Boolean
+    private external fun nativeEditorAction(handle: Long, session: Long, action: Int): Boolean
     private external fun nativeKey(handle: Long, key: String, text: String, modifiers: Int,
                                    pressed: Boolean, repeat: Boolean): Boolean
     private external fun nativeCancelKeys(handle: Long)
@@ -691,6 +895,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeOn(handle: Long, name: String, callback: XRackHostCallback)
     private external fun nativeModelCount(handle: Long, property: String): Int
     private external fun nativeModelRow(handle: Long, property: String, index: Int): Any
+    private external fun nativeModelKey(handle: Long, property: String, index: Int): LongArray
+    private external fun nativeModelIndexOfKey(handle: Long, property: String, model: Long, row: Long, scope: Long): Int
     private external fun nativeModelEdit(handle: Long, property: String, operation: Int, index: Int,
                                          destination: Int, row: Any?)
 }
@@ -702,6 +908,8 @@ class XRackRecordModel internal constructor(view: XRackSurfaceView, private val 
 
     fun count() = view().modelCount(token, property)
     fun row(index: Int) = view().modelRow(token, property, index)
+    fun key(index: Int) = view().modelKey(token, property, index)
+    fun indexOf(key: XRackRowKey) = view().modelIndexOf(token, property, key)
 
     fun append(row: XRackValue.Record) = insert(count(), row)
     fun insert(index: Int, row: XRackValue.Record) = view().modelEdit(token, property, 0, index, 0, row)

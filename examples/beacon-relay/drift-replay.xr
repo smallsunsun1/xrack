@@ -1,0 +1,302 @@
+import { CheckpointField, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
+import { CommandReplayMode, GameCommand, GameCommandReplay, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+import { GameReplayArchive, GameReplayArchiveCodec } from "../../crates/xrack/ui/replay_archive.xr";
+import { GameRandom } from "../../crates/xrack/ui/game_random.xr";
+import { GameReplayAudit, ReplayAuditMode, ReplayAuditSample, ReplayDifference, ReplayDifferenceKind } from "../../crates/xrack/ui/replay_audit.xr";
+
+struct DriftStart { valid: bool, seed: int, slot: int }
+
+export component DriftReplay inherits Window {
+    title: "XRack · Drift Replay"; width: 780px; height: 506px; background: #111e2d;
+
+    in-out property <bool> inject-drift: false;
+    in-out property <int> route-seed: 23;
+    in-out property <int> route-slot: 0;
+    out property <string> file-status: "";
+    out property <bool> active <- audit.mode == ReplayAuditMode::Checking;
+    out property <int> tick: 0;
+    out property <int> samples <- audit.sample-count;
+    out property <int> matched <- audit.matched;
+    out property <int> mismatch-tick <- audit.difference.tick;
+    out property <string> mismatch-key <- audit.difference.key;
+    out property <string> expected-text <- root.describe(audit.difference.expected);
+    out property <string> actual-text <- root.describe(audit.difference.actual);
+    out property <int> notices: 0;
+    out property <int> charge: 0;
+    out property <int> rng <- random.snapshot();
+    out property <float> position-x <- root.pose.x;
+    out property <string> status <- match audit.mode {
+        Idle => "Ready to record", Recording => "Route recorded", Checking => "Checking replay",
+        Passed => "Replay matched", Diverged => "Divergence detected",
+    };
+
+    private property <float> interval: 0.1;
+    private property <physicsworld3d> world;
+    private property <int> body: 0;
+    private property <int> throttle: 0;
+    private property <[string]> initial;
+    private property <[string]> local-file;
+    private property <ReplayAuditSample> no-sample;
+    private property <ReplayDifference> no-difference;
+    private property <bool> known-commands: false;
+    private property <int> seed: 23;
+    private property <point3d> origin: Point3D.new(-1.6, 0.25, 0);
+    private property <point3d> pose: Point3D.new(-1.6, 0.25, 0);
+    private property <point3d> expected-pose <- root.expected-position(audit.difference.expected);
+    private property <bool> show-expected <- root.mismatch-key == "rover.position";
+    private property <bool> playing: false;
+    private property <int> end-tick: 8;
+
+    random := GameRandom { stream: 3; }
+    archive := GameReplayArchiveCodec {}
+    tape := GameCommandReplay { context: "drift-replay/1"; steps-per-second: 10; }
+    audit := GameReplayAudit {
+        diverged(difference) => { root.notices += 1; root.playing = false; }
+    }
+    clock := GameClock {
+        running <- root.playing && root.active;
+        steps-per-second: 10;
+        step(delta, elapsed, tick) => { root.step-replay(); }
+    }
+
+    pure function expected-position(value: CheckpointValue) -> point3d {
+        match value {
+            Position3D(point) => point,
+            Missing => root.origin, Flag(_) => root.origin, Count(_) => root.origin,
+            Number(_) => root.origin, Text(_) => root.origin, Position2D(_) => root.origin,
+        }
+    }
+
+    pure function describe(value: CheckpointValue) -> string {
+        match value {
+            Missing => "—", Flag(flag) => flag ? "true" : "false",
+            Count(count) => Strings.format("{}", count),
+            Number(number) => Strings.format("{}", number),
+            Text(text) => text,
+            Position2D(point) => Strings.format("({}, {})", point.x / 1px, point.y / 1px),
+            Position3D(point) => Strings.format("x = {}", Math.round(point.x * 100) / 100.0),
+        }
+    }
+
+    pure function at-slot(slot: int) -> point3d { Point3D.new(-1.6 + slot * 0.18, 0.25, 0) }
+
+    pure function read-start(tokens: [string]) -> DriftStart {
+        let seed = Model.at(tokens, 1, "");
+        let slot = Model.at(tokens, 2, "");
+        let lane = Strings.to-int(slot, 0);
+        DriftStart {
+            valid: Model.count(tokens) == 3 && Model.at(tokens, 0, "") == "drift-start-1"
+                && Strings.is-int(seed) && Strings.is-int(slot) && lane >= -2 && lane <= 2,
+            seed: Strings.to-int(seed, 0), slot: lane,
+        }
+    }
+
+    pure function state-fields(pose: point3d, charge: int, rng: int) -> [CheckpointField] {
+        [
+            CheckpointField { key: "rover.position", value: CheckpointValue::Position3D(pose) },
+            CheckpointField { key: "charge", value: CheckpointValue::Count(charge) },
+            CheckpointField { key: "random-state", value: CheckpointValue::Count(rng) },
+        ]
+    }
+
+    pure function fields() -> [CheckpointField] { root.state-fields(root.pose, root.charge, root.rng) }
+
+    callback reset-world() => {
+        root.playing = false;
+        root.world = Physics3D.new(Vector3D.new(0, 0, 0), root.interval);
+        root.body = Physics3D.add-sphere(root.world, root.origin, 0.22, 1, 0, 0);
+        root.pose = root.origin;
+        root.tick = 0;
+        root.throttle = 0;
+        root.charge = 0;
+        random.reset(root.seed);
+    }
+
+    callback simulate(drift: bool) => {
+        let speed = root.throttle * 0.58 + (drift ? 4.0 : 0.0);
+        Physics3D.set-linear-velocity(root.world, root.body, Vector3D.new(speed, 0, 0));
+        Physics3D.step(root.world);
+        root.pose = Physics3D.position(root.world, root.body);
+        root.charge += 1 + random.index(3);
+        root.tick += 1;
+    }
+
+    callback record-route() => {
+        let slot = Math.clamp(root.route-slot, -2, 2);
+        root.seed = root.route-seed;
+        root.origin = root.at-slot(slot);
+        root.initial = ["drift-start-1", Strings.format("{}", root.seed), Strings.format("{}", slot)];
+        root.reset-world();
+        tape.record();
+        audit.record();
+        audit.capture(0, root.fields());
+        for index in root.end-tick {
+            if index == 0 || index == 4 || index == 7 {
+                let drive = index == 0 ? 3 : index == 4 ? 6 : 1;
+                tape.submit(GameCommand { name: "throttle", value: GameCommandValue::Index(drive) });
+                root.throttle = drive;
+            }
+            root.simulate(false);
+            tape.record-tick();
+            audit.capture(root.tick, root.fields());
+        }
+        tape.stop();
+    }
+
+    callback start-replay() -> bool => {
+        let accepted = tape.play() && audit.check();
+        if accepted {
+            root.reset-world();
+            tape.pause();
+            audit.verify(0, root.fields());
+        }
+        accepted
+    }
+
+    callback export-replay() -> [string] => {
+        tape.can-play ? archive.encode(GameReplayArchive {
+            initial: root.initial, tape: tape.snapshot(), samples: audit.snapshot(),
+        }) : []
+    }
+
+    callback compatible(tape: GameCommandTape) -> bool => {
+        root.known-commands = tape.ticks == root.end-tick;
+        for batch in tape.batches {
+            if batch.tick >= tape.ticks { root.known-commands = false; }
+            for command in batch.commands {
+                let correct = match command.value {
+                    Index(value) => value >= 0 && value <= 8,
+                    None => false, Text(_) => false, At2D(_) => false, At3D(_) => false,
+                };
+                if command.name != "throttle" || !correct { root.known-commands = false; }
+            }
+        }
+        root.known-commands
+    }
+
+    callback import-replay(tokens: [string]) -> bool => {
+        let decoded = archive.decode(tokens);
+        let report = decoded.archive;
+        let start = root.read-start(report.initial);
+        let origin = root.at-slot(start.slot);
+        let baseline = Model.at(report.samples, 0, root.no-sample);
+        let expected = root.state-fields(origin, 0, random.seeded-state(start.seed));
+        let accepted = decoded.valid && start.valid && tape.can-load(report.tape)
+            && root.compatible(report.tape) && audit.can-load(report.samples);
+        let difference = accepted ? audit.compare(baseline, expected) : root.no-difference;
+        let ready = accepted && difference.kind == ReplayDifferenceKind::None;
+        if ready {
+            tape.load(report.tape);
+            audit.load(report.samples);
+            root.seed = start.seed;
+            root.origin = origin;
+            root.initial = report.initial;
+            root.local-file = [];
+            for token in tokens { Model.append(root.local-file, token); }
+            root.start-replay();
+        }
+        root.file-status = ready ? "Replay file loaded" : "Replay file rejected";
+        ready
+    }
+
+    callback store-file(tokens: [string]) -> bool => { true }
+    callback read-file() -> [string] => { root.local-file }
+
+    callback save-file() -> bool => {
+        let tokens = root.export-replay();
+        let accepted = !Model.is-empty(tokens) && root.store-file(tokens);
+        if accepted { root.local-file = tokens; }
+        root.file-status = accepted ? "Replay file saved" : "Replay file unavailable";
+        accepted
+    }
+
+    callback load-file() -> bool => { root.import-replay(root.read-file()) }
+
+    callback step-replay() => {
+        if root.active {
+            let frame = tape.step();
+            for command in frame.commands {
+                if command.name == "throttle" {
+                    root.throttle = match command.value {
+                        Index(value) => value, None => root.throttle, Text(_) => root.throttle,
+                        At2D(_) => root.throttle, At3D(_) => root.throttle,
+                    };
+                }
+            }
+            if frame.simulate {
+                root.simulate(root.inject-drift && root.tick == 2);
+                audit.verify(root.tick, root.fields());
+            }
+            if tape.mode == CommandReplayMode::Finished {
+                audit.finish(root.tick);
+                root.playing = false;
+            }
+        }
+    }
+
+    Text { x: 23px; y: 13px; width: 483px; height: 45px; color: #e9f6ff; font-size: 30px; text: "Drift Replay"; }
+    status-label := Text { x: 522px; y: 25px; width: 234px; height: 24px;
+        horizontal-alignment: right; color <- root.mismatch-key == "" ? #a3dbc9 : #ffd093; font-size: 16px;
+        text <- root.status; }
+
+    Rectangle {
+        x: 23px; y: 75px; width: 345px; height: 242px; border-radius: 10px; background: #254255;
+        Text { x: 16px; y: 14px; color: #a6c9da; text: "2D / TELEMETRY"; }
+        Rectangle { x: 27px; y: 101px; width: 292px; height: 5px; background: #7292a0; }
+        for mark in 8: Rectangle { x: 27px + mark * 41px; y: 94px; width: 3px; height: 20px; background: #507286; }
+        Rectangle {
+            visible <- root.show-expected;
+            x <- 48px + (root.expected-pose.x + 1.6) * 73px; y: 89px;
+            width: 29px; height: 29px; border-radius: 15px; border-width: 2px; border-color: #a0e9cf;
+        }
+        Rectangle {
+            x <- 48px + (root.pose.x + 1.6) * 73px; y: 89px; width: 29px; height: 29px; border-radius: 15px;
+            background <- root.mismatch-key == "" ? #a0e9cf : #ffbd81;
+        }
+        Text { x: 17px; y: 150px; color: #e0eff8;
+            text <- Strings.format("Tick {}  /  {}      Charge {}", root.tick, root.end-tick, root.charge); }
+        Text { x: 17px; y: 187px; color: #acc9d7;
+            text <- Strings.format("Matched {} / {}", root.matched, root.samples); }
+    }
+    SceneView3D {
+        x: 392px; y: 75px; width: 365px; height: 242px; camera: "eye";
+        scene-background: #253950; scene-tone-map: none; ambient-intensity: 0.84;
+        eye := Camera3D {
+            position: Point3D.new(3.4, 3.7, 6.5); look-at-point: Point3D.new(0, 0.2, 0); orthographic-height: 3.45;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.8, -0.35)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.1, 0);
+            scale: Vector3D.new(4.5, 0.2, 1.9); color: #486d81; }
+        Model3D {
+            mesh: "primitive:sphere"; visible <- root.show-expected; position <- root.expected-pose;
+            scale: Vector3D.new(0.4, 0.4, 0.4); color: #a0e9cf; opacity: 0.63;
+        }
+        Model3D { mesh: "primitive:sphere"; position <- root.pose;
+            scale: Vector3D.new(0.44, 0.44, 0.44); color <- root.mismatch-key == "" ? #8fe8cc : #ffae72; }
+    }
+    Text { x: 408px; y: 89px; color: #aacddd; text: "3D / SIMULATION"; }
+
+    difference-label := Text {
+        x: 23px; y: 335px; width: 735px; height: 28px; color: #edcb9f; font-size: 16px;
+        text <- root.mismatch-key == "" ? "Replay verifies position, charge and the next random state."
+            : Strings.format("Tick {} · {} · Expected {} · Actual {}", root.mismatch-tick, root.mismatch-key,
+                root.expected-text, root.actual-text);
+    }
+    record-button := Button { x: 23px; y: 391px; width: 136px; height: 39px;
+        text: "Record route"; clicked => { root.record-route(); } }
+    replay-button := Button { x: 171px; y: 391px; width: 151px; height: 39px;
+        text: "Replay from start"; enabled <- tape.can-play; clicked => { root.start-replay(); } }
+    step-button := Button { x: 334px; y: 391px; width: 74px; height: 39px;
+        text: "Step"; enabled <- root.active && !root.playing; clicked => { root.step-replay(); } }
+    play-button := Button { x: 420px; y: 391px; width: 100px; height: 39px;
+        text <- root.playing ? "Pause" : "Play"; enabled <- root.active; clicked => { root.playing = !root.playing; } }
+    drift-button := Button { x: 602px; y: 391px; width: 155px; height: 39px;
+        text <- root.inject-drift ? "Drift enabled" : "Inject drift"; clicked => { root.inject-drift = !root.inject-drift; } }
+    save-file-button := Button { x: 23px; y: 447px; width: 136px; height: 35px;
+        text: "Save replay"; enabled <- tape.can-play; clicked => { root.save-file(); } }
+    load-file-button := Button { x: 171px; y: 447px; width: 151px; height: 35px;
+        text: "Load replay"; clicked => { root.load-file(); } }
+    file-label := Text { x: 336px; y: 451px; width: 420px; height: 26px;
+        color: #add3df; text <- root.file-status; }
+
+}

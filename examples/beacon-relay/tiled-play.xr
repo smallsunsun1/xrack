@@ -1,0 +1,43 @@
+import { TileStagePlayer } from "../../crates/xrack/ui/stage_player.xr";
+
+export component ImportedStage inherits TileStagePlayer {
+    stage-text: @text-file("tiled-stage.xrstage");
+    tile-aspect: 16.0 / 16.0;
+    art-atlas: @image-url("rover-atlas.png");
+    atlas-columns: 2; atlas-rows: 2;
+    atlas-spacing: 0; atlas-margin: 0;
+    atlas-clip-width: 32; atlas-clip-height: 32;
+}
+
+export component ImportedMultiStage inherits TileStagePlayer {
+    stage-text: @text-file("tiled-multi.xrstage");
+    tile-aspect: 16.0 / 16.0;
+    art-atlas: @image-url("tiled-multi-atlas.png");
+    atlas-columns: 2; atlas-rows: 2;
+    atlas-spacing: 0; atlas-margin: 0;
+    atlas-clip-width: 32; atlas-clip-height: 32;
+}
+
+export component ImportedWeightedStage inherits ImportedMultiStage {
+    title: "XRack · Tiled Stage Terrain";
+    out property <bool> upper-hazard: false;
+    cost-revision <- root.upper-hazard ? 1 : 0;
+    travel-costs <- root.upper-hazard
+        ? [1, 1, 1, 1, 1, 1, 1,
+           1, 1, 8, 8, 8, 1, 1,
+           1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1]
+        : [1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1,
+           1, 1, 8, 8, 8, 1, 1,
+           1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1];
+
+    callback switch-terrain() => { root.upper-hazard = !root.upper-hazard; }
+    terrain-button := Button {
+        x: 186px; y: 432px; width: 220px; height: 36px;
+        text: "Move terrain hazard";
+        clicked => { root.switch-terrain(); }
+    }
+}

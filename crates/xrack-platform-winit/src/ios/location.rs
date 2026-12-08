@@ -1,12 +1,12 @@
 use crate::{
-    LocationFix, PermissionStatus,
+    LocationAuthorization, LocationFix, PermissionStatus,
     ios::{native_dialog::ModalQueue, permissions::has_usage_description},
     location::{LocationSample, LocationSink},
     native_dialog::until_canceled,
     permission::{Operation, Request},
 };
 use objc2::{
-    ClassType, DeclaredClass, declare_class, msg_send_id,
+    ClassType, DeclaredClass, declare_class, msg_send, msg_send_id,
     mutability::MainThreadOnly,
     rc::Retained,
     runtime::{NSObject, NSObjectProtocol, ProtocolObject},
@@ -145,6 +145,24 @@ fn authorization_status(manager: &CLLocationManager) -> Result<PermissionStatus,
             status.0
         )),
     }
+}
+
+pub(crate) fn authorization() -> Result<LocationAuthorization, String> {
+    let (_, manager) = location_manager()?;
+    Ok(match authorization_status(&manager)? {
+        PermissionStatus::Undetermined => LocationAuthorization::Undetermined,
+        PermissionStatus::Restricted => LocationAuthorization::Restricted,
+        PermissionStatus::Denied => LocationAuthorization::Denied,
+        PermissionStatus::Granted => {
+            // SAFETY: Core Location exposes CLAccuracyAuthorization as an NSInteger.
+            let accuracy: isize = unsafe { msg_send![&*manager, accuracyAuthorization] };
+            if accuracy == 0 {
+                LocationAuthorization::Precise
+            } else {
+                LocationAuthorization::Approximate
+            }
+        }
+    })
 }
 
 struct Session {

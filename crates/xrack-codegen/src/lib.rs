@@ -5123,6 +5123,10 @@ impl<'a> Generator<'a> {
                 quote!(#name.clone())
             }
             "xr.instance_table_url" => quote!(__xr_instance_table(#value)),
+            "xr.text_file" => {
+                let text = op.attr("contents")?;
+                quote!(::std::string::String::from(#text))
+            }
             "xr.material_shader_url" => {
                 let key = xrack_runtime::material_shader::resource_key(value);
                 quote!(::std::string::String::from(#key))
@@ -6389,13 +6393,36 @@ impl<'a> Generator<'a> {
                     (TileCellIndex, [tiles, columns, width, height, point]) => {
                         quote!(::xrack_runtime::tile_cell_index(::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height], #point))
                     }
+                    (
+                        kind @ (TileVisibilityPath | TileVisibleCells),
+                        [tiles, columns, width, height, source, radius, blocking],
+                    ) => {
+                        let function = if kind == TileVisibilityPath {
+                            quote!(::xrack_runtime::tile_visibility_path)
+                        } else {
+                            quote!(::xrack_runtime::tile_visible_cells)
+                        };
+                        quote!(#function(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
+                            #source, #radius, ::xrack_runtime::TileCells::Model(&(#blocking)),
+                        ))
+                    }
+                    (TileFogTexture, [states, columns, hidden, remembered]) => {
+                        quote!(::xrack_runtime::tile_fog_texture(
+                            ::xrack_runtime::TileCells::Model(&(#states)), #columns, #hidden, #remembered,
+                        ))
+                    }
                     (TileFindPath, [tiles, columns, start, goal, blocking, optional @ ..])
-                        if optional.len() <= 1 =>
+                        if optional.len() <= 2 =>
                     {
                         let diagonal = optional.first().cloned().unwrap_or_else(|| quote!(false));
-                        quote!(::xrack_runtime::find_tile_path(
+                        let costs = optional.get(1).map_or_else(
+                            || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                            |costs| quote!(::xrack_runtime::TileCells::Model(&(#costs))),
+                        );
+                        quote!(::xrack_runtime::find_tile_path_with_costs(
                             ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, #start, #goal,
-                            ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal,
+                            ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal, #costs,
                         ))
                     }
                     (
@@ -6695,6 +6722,29 @@ impl<'a> Generator<'a> {
                         let objects = query_model(model, false)?;
                         let layers = optional_layers(layers);
                         quote!(::xrack_runtime::scene3d::capsule_cast(&#objects, #origin, #direction, #distance, #radius, #height, #layers))
+                    }
+                    (
+                        CapsuleSupports3D,
+                        [
+                            model,
+                            origin,
+                            depth,
+                            radius,
+                            height,
+                            slope,
+                            limit,
+                            layers @ ..,
+                        ],
+                    ) => {
+                        let objects = query_model(model, false)?;
+                        let layers = optional_layers(layers);
+                        quote!(::xrack_runtime::scene3d::capsule_supports(
+                            &#objects, #origin,
+                            ::xrack_runtime::scene3d::CapsuleSupportOptions {
+                                depth: #depth, radius: #radius, segment_height: #height, max_slope: #slope, limit: #limit,
+                            },
+                            #layers,
+                        ))
                     }
                     (CapsuleOverlap3D, [model, center, radius, height, layers @ ..]) => {
                         let objects = query_model(model, false)?;
@@ -18156,6 +18206,7 @@ impl<'a> Generator<'a> {
                 )?;
                 let directory = string("directory")?;
                 let file_name = string("file-name")?;
+                let export_source = string("export-source")?;
                 let name_filters = self.binding_value_or(
                     dialog,
                     "name-filters",
@@ -18164,15 +18215,17 @@ impl<'a> Generator<'a> {
                 let accepted =
                     self.typed_event(dialog, "accepted", &quote!(paths.into_snapshot()))?;
                 let canceled = self.typed_event_values(dialog, "canceled", &[])?;
+                let exported = self.typed_event_values(dialog, "exported", &[])?;
                 (
                     quote!(::xrack_runtime::NativeDialogOptions::File(
                         ::xrack_runtime::FileDialogOptions::read_bindings(
-                            || #mode, || #title, || #directory, || #file_name, || (#name_filters).snapshot(),
+                            || #mode, || #title, || #directory, || #file_name, || #export_source, || (#name_filters).snapshot(),
                         ),
                     )),
                     quote!(::core::option::Option::Some(&self.__state.#selection)),
                     quote! {
                         NativeDialogEvent::FilesSelected(paths) => { #accepted }
+                        NativeDialogEvent::FileExported => { #exported }
                         NativeDialogEvent::FileCanceled => { #canceled }
                     },
                 )
@@ -18288,8 +18341,13 @@ impl<'a> Generator<'a> {
                         "max-steps-per-frame",
                         quote!(::xrack_runtime::TimerConfig::DEFAULT_GAME_MAX_STEPS),
                     )?;
+                    let scale = self.binding_value_or(
+                        timer,
+                        "time-scale",
+                        quote!(::xrack_runtime::TimerConfig::DEFAULT_GAME_TIME_SCALE),
+                    )?;
                     (
-                        quote!(::xrack_runtime::TimerConfig::fixed_step(#rate, #limit)),
+                        quote!(::xrack_runtime::TimerConfig::scaled_fixed_step(#rate, #limit, #scale)),
                         "step",
                     )
                 } else {

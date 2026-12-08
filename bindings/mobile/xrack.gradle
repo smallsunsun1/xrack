@@ -2,6 +2,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.file.ArchiveOperations
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.*
 import org.gradle.process.ExecOperations
@@ -99,8 +100,12 @@ abstract class CompileXrackUI extends DefaultTask {
     @Input abstract Property<String> getCompilerName()
     @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getSourceDirectory()
     @Input abstract Property<String> getEntry()
+    @Input abstract Property<String> getKotlinPackage()
+    @InputFile @Optional @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getComposeSources()
     @OutputDirectory abstract DirectoryProperty getAssets()
+    @OutputDirectory abstract DirectoryProperty getGeneratedKotlin()
     @Inject abstract ExecOperations getExecOperations()
+    @Inject abstract ArchiveOperations getArchiveOperations()
     @Inject abstract FileSystemOperations getFileSystemOperations()
 
     @TaskAction void compile() {
@@ -113,12 +118,28 @@ abstract class CompileXrackUI extends DefaultTask {
         execOperations.exec {
             executable compilerHome.file("bin/${compilerName.get()}").get().asFile
             args input, '--emit', 'runtime-bundle', '--bundle-root', source, '-o', output
+            if (!kotlinPackage.get().isEmpty()) {
+                args '--mobile-bindings', 'kotlin', '--kotlin-package', kotlinPackage.get()
+            }
         }
         fileSystemOperations.sync {
             from(output) {
-                exclude '.xrack-runtime-bundle'
+                exclude '.xrack-runtime-bundle', 'XRackUI.kt'
             }
             into new File(assets.get().asFile, 'xrack')
+        }
+        fileSystemOperations.sync {
+            from(output) { include 'XRackUI.kt' }
+            if (composeSources.isPresent()) {
+                def sources = archiveOperations.zipTree(composeSources.get().asFile).matching {
+                    include 'dev/xrack/platform/compose/XRackContent.kt'
+                }
+                if (sources.files.size() != 1) {
+                    throw new GradleException('The selected XRack SDK sources do not include XRackContent for Compose')
+                }
+                from(sources)
+            }
+            into generatedKotlin.get().asFile
         }
     }
 }
@@ -132,12 +153,37 @@ def downloadXrackc = tasks.register('downloadXrackc', DownloadXrackCompiler) {
     installation.set(layout.buildDirectory.dir(xrackVersion.map { "xrack/compiler/${it}" }))
 }
 
+def xrackKotlinPackage = providers.gradleProperty('xrackKotlinPackage').orElse('')
+def xrackCompose = providers.gradleProperty('xrackCompose').map { it.toBoolean() }.orElse(false)
+def composeSourceArchive = xrackCompose.get()
+    ? configurations.detachedConfiguration(dependencies.create(
+        "io.github.smallsunsun1:xrack-mobile:${xrackVersion.get()}:sources@jar"))
+    : null
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def compile = tasks.register("compile${variant.name.capitalize()}Xrack", CompileXrackUI) {
+        kotlinPackage.set(xrackKotlinPackage)
+        if (composeSourceArchive != null) {
+            composeSources.set(layout.file(composeSourceArchive.elements.map { files -> files.iterator().next().asFile }))
+        }
+        generatedKotlin.convention(layout.buildDirectory.dir("generated/xrack/${variant.name}/kotlin"))
         compilerHome.set(downloadXrackc.flatMap { it.installation })
         compilerName.set(hostExecutable)
         sourceDirectory.set(layout.projectDirectory.dir('src/main/xr'))
         entry.set(providers.gradleProperty('xrackEntry').orElse('main.xr'))
     }
     variant.sources.assets.addGeneratedSourceDirectory(compile, CompileXrackUI::getAssets)
+    if (xrackCompose.get() || !xrackKotlinPackage.get().isEmpty()) {
+        def kotlinSources = variant.sources.kotlin
+        if (kotlinSources == null) {
+            throw new GradleException('XRack generated Kotlin sources require Kotlin in the Android application')
+        }
+        kotlinSources.addGeneratedSourceDirectory(compile, CompileXrackUI::getGeneratedKotlin)
+        if (plugins.hasPlugin('org.jetbrains.kotlin.android')) {
+            // The standalone Kotlin plugin does not use the variant's Kotlin source model.
+            def compileKotlin = "compile${variant.name.capitalize()}Kotlin"
+            tasks.matching { it.name == compileKotlin }.configureEach {
+                source(compile.flatMap { it.generatedKotlin })
+            }
+        }
+    }
 }

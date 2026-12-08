@@ -1,5 +1,9 @@
 <resources>
     <string name="xrack_dialog_yes">Yes</string>
+    <string name="xrack_folder_batch_title">Selected folders</string>
+    <string name="xrack_folder_batch_count">Selected folders: %1$d</string>
+    <string name="xrack_folder_batch_import">Import selected folders</string>
+    <string name="xrack_folder_batch_add">Add another folder</string>
     <string name="xrack_dialog_no">No</string>
     <string name="xrack_mixed">Partially checked</string>
     <string name="xrack_expanded">Expanded</string>

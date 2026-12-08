@@ -1,4 +1,8 @@
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -12,6 +16,7 @@ xr_mobile_application(
     name = "camera",
     src = "app.rs",
     android_application_id = "dev.xrack.mobile_camera",
+    android_manifest = "AndroidManifest.xml",
     display_name = "XRack Camera",
     ios_bundle_id = "dev.xrack.mobile-camera",
     ios_infoplists = ["Info.plist"],
@@ -43,4 +48,49 @@ rust_test(
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
     ],
+)
+
+py_test(
+    name = "android_gallery_test",
+    size = "medium",
+    srcs = ["android_gallery_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)
+
+objc_library(
+    name = "ios_gallery_test_src",
+    testonly = True,
+    srcs = ["ios_gallery_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+py_binary(
+    name = "seed_ios_gallery",
+    srcs = ["seed_ios_gallery.py"],
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+ios_xctestrun_runner(
+    name = "ios_gallery_runner",
+    pre_action = ":seed_ios_gallery",
+    reuse_simulator = False,
+    tags = ["manual"],
+)
+
+ios_ui_test(
+    name = "ios_gallery_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = ":ios_gallery_runner",
+    tags = ["local", "manual"],
+    test_host = ":ios_camera",
+    deps = [":ios_gallery_test_src"],
 )

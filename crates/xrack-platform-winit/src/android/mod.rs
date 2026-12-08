@@ -2,6 +2,8 @@
 pub(super) mod accessibility;
 #[cfg(target_os = "android")]
 pub(super) mod application;
+#[cfg(target_os = "android")]
+pub(super) mod autofill;
 #[cfg(test)]
 mod back_tests;
 #[cfg(target_os = "android")]

@@ -1,7 +1,8 @@
 use reminders_ui::RemindersDemo;
 use std::{rc::Rc, time::Duration};
 use xrack_platform_winit::{
-    Desktop, LocalNotification, MobilePermission, PermissionStatus, spawn_local,
+    Desktop, LocalNotification, MobileNotificationSettings, MobilePermission,
+    NotificationPreference, PermissionStatus, ReminderChannel, spawn_local,
 };
 
 const ID: &str = "plant-watering";
@@ -21,6 +22,33 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let weak = ui.as_weak();
     let window = desktop.open(ui)?;
     let mut ui = weak.upgrade().ok_or("The reminders window was released.")?;
+    let mut settings = window.observe_notification_settings()?;
+    let settings_ui = weak.clone();
+    spawn_local(async move {
+        while let Some(result) = settings.next().await {
+            let Some(mut ui) = settings_ui.upgrade() else {
+                break;
+            };
+            match result {
+                Ok(settings) => ui.set_settings_detail(settings_detail(settings)),
+                Err(error) => ui.set_status(error),
+            }
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    let settings_window = window.clone();
+    let settings_ui = weak.clone();
+    ui.on_open_notification_settings(move || {
+        let window = settings_window.clone();
+        let weak = settings_ui.clone();
+        let _ = spawn_local(async move {
+            if let Err(error) = window.open_notification_settings().await
+                && let Some(mut ui) = weak.upgrade()
+            {
+                ui.set_status(error);
+            }
+        });
+    });
     let route_ui = weak.clone();
     desktop.on_open_url(move |url| {
         if url == ROUTE
@@ -92,4 +120,28 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     });
     ui.on_cancel_reminder(move || perform(Action::Cancel));
     Ok(())
+}
+
+fn settings_detail(settings: MobileNotificationSettings) -> String {
+    match settings {
+        MobileNotificationSettings::Android {
+            app_enabled,
+            reminder_channel,
+        } => {
+            let app = if app_enabled { "on" } else { "off" };
+            let channel = match reminder_channel {
+                ReminderChannel::NotCreated => "not created",
+                ReminderChannel::Enabled => "enabled",
+                ReminderChannel::Blocked => "blocked",
+            };
+            format!("Application notifications {app} · Reminder channel {channel}")
+        }
+        MobileNotificationSettings::Ios { sounds, .. } => {
+            if sounds == NotificationPreference::Enabled {
+                "Notification sounds on".into()
+            } else {
+                "Notification sounds off".into()
+            }
+        }
+    }
 }

@@ -1,6 +1,6 @@
 use camera_ui::CameraDemo;
 use std::{cell::RefCell, rc::Rc};
-use xrack_platform_winit::{CapturedPhoto, Desktop, PhotoSelection, spawn_local};
+use xrack_platform_winit::{CapturedPhoto, Desktop, DesktopWindow, PhotoSelection, spawn_local};
 
 xrack_platform_winit::mobile_main!(setup);
 
@@ -13,6 +13,11 @@ enum Source {
 enum Photos {
     Captured(CapturedPhoto),
     Selected(PhotoSelection),
+}
+
+enum Destination {
+    Files,
+    Library,
 }
 
 fn setup(desktop: &Desktop) -> Result<(), String> {
@@ -83,7 +88,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     ui.on_take_photo(move || take(Source::Camera));
     ui.on_choose_photos(move || acquire(Source::Picker));
 
-    ui.on_save_photo(move || {
+    let save = Rc::new(move |destination| {
         let (Some(mut ui), Some(photo)) = (weak.upgrade(), current.borrow().clone()) else {
             return;
         };
@@ -94,24 +99,52 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 Photos::Captured(capture) => vec![capture.path().to_owned()],
                 Photos::Selected(selection) => selection.paths().to_vec(),
             };
-            let multiple = paths.len() > 1;
-            let result = match paths.as_slice() {
-                [path] => window.export_file(path).await,
-                _ => window.export_files(paths).await,
+            let status = match destination {
+                Destination::Files => save_to_files(&window, paths).await,
+                Destination::Library => save_to_library(&window, &paths).await,
             };
             drop(photo);
             let Some(mut ui) = weak.upgrade() else { return };
-            ui.set_status(match result {
-                Ok(true) if multiple => "Photos saved".into(),
-                Ok(true) => "Photo saved".into(),
-                Ok(false) => "Save canceled".into(),
-                Err(error) => error,
-            });
+            ui.set_status(status);
             ui.set_busy(false);
         }) {
             ui.set_status(error.to_string());
             ui.set_busy(false);
         }
     });
+    let files = save.clone();
+    ui.on_save_photo(move || files(Destination::Files));
+    ui.on_save_to_photos(move || save(Destination::Library));
     Ok(())
+}
+
+async fn save_to_files(window: &DesktopWindow, paths: Vec<std::path::PathBuf>) -> String {
+    let multiple = paths.len() > 1;
+    let result = match paths.as_slice() {
+        [path] => window.export_file(path).await,
+        _ => window.export_files(paths).await,
+    };
+    match result {
+        Ok(true) if multiple => "Photos saved".into(),
+        Ok(true) => "Photo saved".into(),
+        Ok(false) => "Save canceled".into(),
+        Err(error) => error,
+    }
+}
+
+async fn save_to_library(window: &DesktopWindow, paths: &[std::path::PathBuf]) -> String {
+    for (saved, path) in paths.iter().enumerate() {
+        if let Err(error) = window.save_photo_to_library(path).await {
+            return if saved == 0 {
+                error
+            } else {
+                format!("Saved {saved} of {} photos to Photos. {error}", paths.len())
+            };
+        }
+    }
+    if paths.len() == 1 {
+        "Photo saved to Photos".into()
+    } else {
+        format!("{} photos saved to Photos", paths.len())
+    }
 }

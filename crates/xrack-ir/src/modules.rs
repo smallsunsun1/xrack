@@ -802,6 +802,7 @@ fn rewrite_expr(
         | MaterialShaderUrl(spelling)
         | SkyShaderUrl(spelling)
         | ParticleShapeUrl(spelling)
+        | TextFile(spelling)
         | InstanceTableUrl(spelling)
         | SlicedImageUrl { path: spelling, .. } => rebase_asset(spelling, prefix),
         TextureUrl { path: spelling, .. } => {

@@ -1,6 +1,6 @@
 # XRack 移动端系统外观
 
-这个独立 Rust 应用复用 SDK 示例的 `AppearanceConsumer`。系统字体大小会影响文字测量。切换应用语言为阿拉伯语后，**System direction** 从右侧开始排列，**Explicit left to right** 保留从左侧排列。系统禁用动画时，点 **Change width** 后色条直接到达最终宽度。
+这个独立 Rust 应用复用 SDK 示例的 `AppearanceConsumer`。在 Android 14 和更新版本上放大系统字体，可以比较 **Small type** 和 **Large type** 的不同放大比例。切换应用语言为阿拉伯语后，**System direction** 从右侧开始排列，**Explicit left to right** 保留从左侧排列。系统禁用动画时，点 **Change width** 后色条直接到达最终宽度。
 
 ## Android
 

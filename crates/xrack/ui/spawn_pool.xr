@@ -1,0 +1,130 @@
+export struct GameSpawnHandle { slot: int, ticket: int }
+export struct GameSpawnPose { center: point2d, position: point3d, orientation: quaternion3d }
+export struct GameSpawnRequest { kind: string, pose: GameSpawnPose, lifetime: int }
+export struct GameSpawnSlot {
+    slot: int, ticket: int, kind: string, active: bool, deadline: int,
+    center: point2d, position: point3d, orientation: quaternion3d,
+}
+
+export component GameSpawnPool inherits Rectangle {
+    out property <[GameSpawnSlot]> slots;
+    out property <int> capacity <- Model.count(root.slots);
+    out property <int> available <- Model.count(root.free);
+    out property <int> active-count <- root.capacity - root.available;
+    out property <int> tick: 0;
+
+    private property <[int]> free;
+    private property <[GameSpawnHandle]> expired;
+    private property <int> last-ticket: 0;
+    private property <int> next-deadline: 0;
+    private property <int> largest-tick: 9223372036854775807;
+    private property <GameSpawnHandle> invalid: GameSpawnHandle { slot: -1, ticket: 0 };
+    private property <GameSpawnSlot> vacant: GameSpawnSlot {
+        slot: -1, ticket: 0, kind: "", active: false, deadline: 0,
+        center: Point2D.new(0px, 0px), position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(),
+    };
+
+    visible: false;
+
+    pure function valid-pose(pose: GameSpawnPose) -> bool {
+        Math.is-finite(pose.center.x / 1px) && Math.is-finite(pose.center.y / 1px)
+            && Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y) && Math.is-finite(pose.position.z)
+    }
+
+    pure function get(handle: GameSpawnHandle) -> GameSpawnSlot {
+        let row = Model.at(root.slots, handle.slot, root.vacant);
+        row.active && row.ticket == handle.ticket ? row : root.vacant
+    }
+
+    callback reserve(capacity: int) -> bool;
+    reserve(capacity) => {
+        let current = root.capacity;
+        let accepted = capacity >= current && capacity <= 2048;
+        if accepted {
+            for offset in capacity - current {
+                Model.append(root.slots, GameSpawnSlot { slot: current + offset, ..root.vacant });
+                Model.append(root.free, capacity - offset - 1);
+            }
+        }
+        accepted
+    }
+
+    callback spawn(request: GameSpawnRequest) -> GameSpawnHandle;
+    spawn(request) => {
+        let free-index = root.available - 1;
+        let slot = Model.at(root.free, free-index, -1);
+        let accepted = slot >= 0 && request.kind != "" && request.lifetime >= 0
+            && request.lifetime <= root.largest-tick - root.tick && root.last-ticket < root.largest-tick
+            && root.valid-pose(request.pose);
+        if accepted {
+            Model.remove(root.free, free-index);
+            root.last-ticket += 1;
+            let deadline = request.lifetime == 0 ? 0 : root.tick + request.lifetime;
+            Model.set(root.slots, slot, GameSpawnSlot {
+                slot: slot, ticket: root.last-ticket, kind: request.kind, active: true, deadline: deadline,
+                center: request.pose.center, position: request.pose.position, orientation: request.pose.orientation,
+            });
+            if deadline > 0 && (root.next-deadline == 0 || deadline < root.next-deadline) { root.next-deadline = deadline; }
+        }
+        accepted ? GameSpawnHandle { slot: slot, ticket: root.last-ticket } : root.invalid
+    }
+
+    callback move(handle: GameSpawnHandle, pose: GameSpawnPose) -> bool;
+    move(handle, pose) => {
+        let prior = root.get(handle);
+        let accepted = prior.active && root.valid-pose(pose);
+        if accepted {
+            Model.set(root.slots, handle.slot, GameSpawnSlot {
+                center: pose.center, position: pose.position, orientation: pose.orientation, ..prior
+            });
+        }
+        accepted
+    }
+
+    callback release(handle: GameSpawnHandle) -> bool;
+    release(handle) => {
+        let prior = root.get(handle);
+        if prior.active {
+            Model.set(root.slots, handle.slot, GameSpawnSlot { slot: handle.slot, ..root.vacant });
+            Model.append(root.free, handle.slot);
+        }
+        prior.active
+    }
+
+    callback advance(ticks: int) -> [GameSpawnHandle];
+    advance(ticks) => {
+        if ticks > 0 {
+            root.tick += Math.min(ticks, root.largest-tick - root.tick);
+        }
+        let due = ticks > 0 && root.next-deadline > 0 && root.next-deadline <= root.tick;
+        if due {
+            root.next-deadline = 0;
+            for index in root.capacity {
+                let row = Model.at(root.slots, index, root.vacant);
+                if row.active && row.deadline > 0 {
+                    if row.deadline <= root.tick {
+                        let handle = GameSpawnHandle { slot: row.slot, ticket: row.ticket };
+                        root.release(handle);
+                        Model.append(root.expired, handle);
+                    } else if root.next-deadline == 0 || row.deadline < root.next-deadline {
+                        root.next-deadline = row.deadline;
+                    }
+                }
+            }
+        }
+        let batch = root.expired;
+        if due { root.expired = []; }
+        batch
+    }
+
+    callback clear() -> int;
+    clear => {
+        let count = root.active-count;
+        for index in root.capacity {
+            let row = Model.at(root.slots, index, root.vacant);
+            if row.active { root.release(GameSpawnHandle { slot: row.slot, ticket: row.ticket }); }
+        }
+        root.next-deadline = 0;
+        count
+    }
+}

@@ -1,0 +1,128 @@
+import { EncounterActor, EncounterPhase, EncounterPosition, EncounterRetirement, EncounterSpawn, EncounterSpawnPlan, EncounterWave, GameEncounter } from "encounter.xr";
+import { TileMarkerKind, TileStagePlacement } from "tile_stage.xr";
+
+export struct StageSpawn { marker: string, kind: string, time: float }
+export struct StageWave { id: string, title: string, delay: float, spawns: [StageSpawn] }
+export struct StageEncounterActor {
+    id: string, ticket: int, wave: string, kind: string, marker: string,
+    cell: int, map: point2d, world: point3d,
+}
+
+export component GameStageEncounter inherits Rectangle {
+    in property <[StageWave]> waves;
+    in property <int> max-alive: 16;
+    in property <bool> one-per-marker: true;
+
+    out property <[StageEncounterActor]> actors <- Model.filter(root.live, "id", "");
+    out property <int> ticket <- director.ticket;
+    out property <EncounterPhase> phase <- director.phase;
+    out property <int> alive-count <- director.alive-count;
+    out property <int> pending-count <- director.pending-count;
+    out property <bool> spawn-blocked <- director.spawn-blocked;
+
+    private property <[StageEncounterActor]> live;
+    private property <StageEncounterActor> absent-actor;
+    private property <TileStagePlacement> absent-placement;
+    private property <[string]> sites;
+    private property <[string]> drafting-sites;
+    private property <[EncounterWave]> schedule;
+    private property <[EncounterWave]> drafting-waves;
+    private property <[EncounterSpawn]> drafting-spawns;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure callback placement(id: string) -> TileStagePlacement => { root.absent-placement }
+    pure callback can-spawn(kind: string, spawn: TileStagePlacement) -> bool => { true }
+
+    callback spawned(actor: StageEncounterActor);
+    callback retired(actor: StageEncounterActor, reason: EncounterRetirement);
+    callback wave-cleared(wave: string, ticket: int);
+    callback stopped(ticket: int, actors: [StageEncounterActor]);
+
+    pure function valid-site(id: string, site: TileStagePlacement) -> bool {
+        id != "" && site.found && site.marker.id == id && site.marker.kind == TileMarkerKind::Spawn
+            && site.marker.cell >= 0 && Math.is-finite(site.map.x / 1px) && Math.is-finite(site.map.y / 1px)
+            && Math.is-finite(site.world.x) && Math.is-finite(site.world.y) && Math.is-finite(site.world.z)
+    }
+
+    director := GameEncounter {
+        waves <- root.schedule;
+        max-alive <- root.max-alive;
+        prepare-spawn(spawn, index) => {
+            let id = Model.at(root.sites, index, "");
+            let site = root.placement(id);
+            let ready = root.valid-site(id, site)
+                && (!root.one-per-marker || Model.index-of(root.live, "marker", id) < 0)
+                && root.can-spawn(spawn.kind, site);
+            EncounterSpawnPlan { ready: ready, position: EncounterPosition::At3D(site.world) }
+        }
+        spawned(actor) => {
+            let marker = Model.at(root.sites, director.schedule-cursor - 1, "");
+            let site = root.placement(marker);
+            let placed = StageEncounterActor { id: actor.id, ticket: actor.ticket, wave: actor.wave, kind: actor.kind,
+                marker: marker, cell: site.marker.cell, map: site.map, world: site.world };
+            Model.append(root.live, placed);
+            root.spawned(placed);
+        }
+        retired(actor, reason) => {
+            let row = Model.index-of(root.live, "id", actor.id);
+            let placed = Model.at(root.live, row, root.absent-actor);
+            if row >= 0 {
+                Model.remove(root.live, row);
+                root.retired(placed, reason);
+            }
+        }
+        wave-cleared(wave, ticket) => { root.wave-cleared(wave, ticket); }
+        stopped(ticket, actors) => {
+            let retired = root.actors;
+            root.live = [];
+            root.sites = [];
+            root.schedule = [];
+            root.stopped(ticket, retired);
+        }
+    }
+
+    callback start() -> bool => {
+        let ready = root.phase == EncounterPhase::Idle || root.phase == EncounterPhase::Completed;
+        if ready {
+            root.valid = true;
+            root.drafting-sites = [];
+            root.drafting-waves = [];
+            for wave in root.waves {
+                root.drafting-spawns = [];
+                for spawn in wave.spawns {
+                    if root.valid {
+                        let site = root.placement(spawn.marker);
+                        let kind = spawn.kind == "" ? site.marker.tag : spawn.kind;
+                        root.valid = root.valid-site(spawn.marker, site) && kind != "";
+                        if root.valid {
+                            Model.append(root.drafting-sites, spawn.marker);
+                            Model.append(root.drafting-spawns, EncounterSpawn {
+                                kind: kind, time: spawn.time, position: EncounterPosition::At3D(site.world),
+                            });
+                        }
+                    }
+                }
+                if root.valid {
+                    Model.append(root.drafting-waves, EncounterWave {
+                        id: wave.id, title: wave.title, delay: wave.delay, spawns: root.drafting-spawns,
+                    });
+                }
+            }
+            if root.valid {
+                root.schedule = root.drafting-waves;
+                root.valid = director.start();
+                if root.valid { root.sites = root.drafting-sites; }
+            }
+            root.drafting-spawns = [];
+            root.drafting-waves = [];
+            root.drafting-sites = [];
+        }
+        ready && root.valid
+    }
+
+    callback advance(seconds: float) => { director.advance(seconds); }
+    callback retire(ticket: int, id: string, reason: EncounterRetirement) -> bool => { director.retire(ticket, id, reason) }
+    callback cancel(ticket: int) -> bool => { director.cancel(ticket) }
+}

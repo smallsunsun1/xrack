@@ -1,6 +1,6 @@
 use super::directory::with_activity;
 use crate::{
-    LocationFix,
+    LocationAuthorization, LocationFix,
     location::{LocationSample, LocationSink},
 };
 use android_activity::AndroidApp;
@@ -27,6 +27,21 @@ enum Reply {
 }
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
 static PENDING: LazyLock<Mutex<HashMap<i64, Reply>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn authorization(app: &AndroidApp) -> Result<LocationAuthorization, String> {
+    use super::native_dialog::runtime_permission_status;
+    if runtime_permission_status(app, "android.permission.ACCESS_FINE_LOCATION")? == 1 {
+        return Ok(LocationAuthorization::Precise);
+    }
+    let coarse = "android.permission.ACCESS_COARSE_LOCATION";
+    match runtime_permission_status(app, coarse)? {
+        1 => Ok(LocationAuthorization::Approximate),
+        0 | 2 => Ok(LocationAuthorization::Denied),
+        _ => Err(format!(
+            "Declare {coarse} in the application's AndroidManifest.xml."
+        )),
+    }
+}
 
 pub(crate) async fn current(app: AndroidApp) -> Result<LocationFix, String> {
     let (send, receive) = oneshot::channel();

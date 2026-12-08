@@ -13,6 +13,17 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let mut ui = weak
         .upgrade()
         .ok_or("The permissions window was released.")?;
+    for permission in [MobilePermission::Camera, MobilePermission::Microphone] {
+        let mut updates = window.observe_permission(permission)?;
+        let weak = weak.clone();
+        spawn_local(async move {
+            while let Some(result) = updates.next().await {
+                let Some(mut ui) = weak.upgrade() else { break };
+                apply_status(&mut ui, permission, result);
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    }
     let permission_ui = weak.clone();
     let permission_window = window.clone();
     let operation = Rc::new(move |request: Option<MobilePermission>| {
@@ -38,18 +49,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                     window.permission_status(permission).await
                 };
                 let Some(mut ui) = weak.upgrade() else { return };
-                match result {
-                    Ok(status) => match permission {
-                        MobilePermission::Camera => {
-                            ui.set_camera_access(status_label(status).into())
-                        }
-                        MobilePermission::Microphone => {
-                            ui.set_microphone_access(status_label(status).into())
-                        }
-                        MobilePermission::Location | MobilePermission::Notifications => {}
-                    },
-                    Err(error) => ui.set_error(error),
-                }
+                apply_status(&mut ui, permission, result);
             }
             if let Some(mut ui) = weak.upgrade() {
                 ui.set_busy(false);
@@ -99,6 +99,21 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     ui.on_open_settings(move || open_settings(true));
     ui.on_open_help(move || open(false));
     Ok(())
+}
+
+fn apply_status(
+    ui: &mut PermissionsDemo,
+    permission: MobilePermission,
+    result: Result<PermissionStatus, String>,
+) {
+    match result {
+        Ok(status) => match permission {
+            MobilePermission::Camera => ui.set_camera_access(status_label(status).into()),
+            MobilePermission::Microphone => ui.set_microphone_access(status_label(status).into()),
+            MobilePermission::Location | MobilePermission::Notifications => {}
+        },
+        Err(error) => ui.set_error(error),
+    }
 }
 
 fn status_label(status: PermissionStatus) -> &'static str {

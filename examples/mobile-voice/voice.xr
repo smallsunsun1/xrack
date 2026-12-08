@@ -1,7 +1,7 @@
 export component VoiceDemo inherits Window {
     title <- "XRack Voice";
     width <- 390px;
-    height <- 460px;
+    height <- 550px;
     color-scheme <- light;
     accent-color <- #247566;
     background <- #f0f5f3;
@@ -12,6 +12,9 @@ export component VoiceDemo inherits Window {
     in property <string> status: "Ready";
     callback start-input;
     callback stop-input;
+    in property <bool> loopback: false;
+    in property <string> playback-status: "Playback idle";
+    callback start-loopback;
 
     VerticalLayout {
         padding <- 24px;
@@ -30,6 +33,13 @@ export component VoiceDemo inherits Window {
             min-height <- 44px;
             enabled <- !root.active;
             clicked => { root.start-input(); }
+        }
+        output-value := Label { text <- root.playback-status; wrap <- word-wrap; }
+        loopback-start := Button {
+            text <- "Start local loopback";
+            min-height <- 44px;
+            enabled <- root.active && !root.loopback;
+            clicked => { root.start-loopback(); }
         }
         stop := Button {
             text <- "Stop microphone";

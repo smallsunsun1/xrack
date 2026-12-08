@@ -1,4 +1,4 @@
-import { SpringArm3D } from "../../crates/xrack/ui/game3d.xr";
+import { FollowCamera3D } from "../../crates/xrack/ui/game3d.xr";
 
 struct OutpostKey { action: string, key: string }
 struct OutpostFinish { unlit: bool }
@@ -15,16 +15,23 @@ export component RelayOutpost inherits Window {
     private property <int> player: 0;
     private property <int> relay: 0;
     private property <float> yaw: 0;
-    private property <float> sine <- Math.sin(Math.to-radians(root.yaw));
-    private property <float> cosine <- Math.cos(Math.to-radians(root.yaw));
+    private property <float> pitch: 25;
+    private property <bool> dragging: false;
+    private property <int> look-contact: 0;
+    private property <point2d> last-look;
     private property <int> jump-presses: 0;
+    private property <int> shoulder-presses: 0;
     private property <vector3d> zero: Vector3D.new(0, 0, 0);
     in-out property <bool> avoidance: true;
+    in-out property <bool> left-shoulder: false;
     out property <bool> won: false;
     out property <bool> blocked <- arm.blocked;
     out property <float> camera-length <- arm.arm-length;
+    out property <bool> recovering <- arm.recovering;
+    out property <float> camera-yaw <- arm.view-yaw;
+    out property <float> camera-shoulder <- arm.view-shoulder;
+    out property <point3d> eye <- arm.eye-position;
     out property <point3d> position <- root.player > 0 ? Physics3D.position(root.world, root.player) : root.start;
-    private property <point3d> aim <- Point3D.new(root.position.x, root.position.y + 0.54, root.position.z);
 
     callback reset();
     reset() => {
@@ -34,41 +41,54 @@ export component RelayOutpost inherits Window {
         root.relay = Physics3D.add-box-trigger(root.world, root.relay-center, Vector3D.new(0.86, 1.3, 1.2), root.zero);
         root.player = Physics3D.add-character(root.world, root.start, 0.28, 0.84);
         root.yaw = 0;
+        root.pitch = 25;
+        root.dragging = false;
         root.jump-presses = keys.action-press-count("jump");
+        root.shoulder-presses = keys.action-press-count("shoulder");
         root.won = false;
+        arm.snap();
     }
 
     game := GameClock {
-        running <- !root.won;
+        running <- !root.won || arm.recovering;
         step(delta, elapsed, tick) => {
-            if root.player == 0 || root.position.y < -4 { root.reset(); }
-            let yaw = root.yaw + 100 * delta * keys.action-axis("orbit-left", "orbit-right");
-            root.yaw = yaw - 360.0 * Math.floor(yaw / 360.0);
-            let strafe = keys.action-axis("left", "right");
-            let forward = keys.action-axis("back", "forward");
-            let travel = Vector3D.normalized(Vector3D.new(strafe * root.cosine - forward * root.sine,
-                0, -strafe * root.sine - forward * root.cosine));
-            Physics3D.set-character-movement(root.world, root.player, Vector3D.new(2.8 * travel.x, 0, 2.8 * travel.z));
-            let presses = keys.action-press-count("jump");
-            if presses != root.jump-presses {
-                root.jump-presses = presses;
-                Physics3D.jump-character(root.world, root.player, 3.2);
-            }
-            if Physics3D.step(root.world) {
-                for body in Physics3D.trigger-entered(root.world, root.relay) {
-                    if body == root.player { root.won = true; }
+            if !root.won {
+                if root.player == 0 || root.position.y < -4 { root.reset(); }
+                root.yaw += 100 * delta * keys.action-axis("orbit-left", "orbit-right");
+                let strafe = keys.action-axis("left", "right");
+                let forward = keys.action-axis("back", "forward");
+                let view = arm.planar-forward;
+                let travel = Vector3D.normalized(Vector3D.new(forward * view.x - strafe * view.z,
+                    0, forward * view.z + strafe * view.x));
+                Physics3D.set-character-movement(root.world, root.player, Vector3D.new(2.8 * travel.x, 0, 2.8 * travel.z));
+                let presses = keys.action-press-count("jump");
+                if presses != root.jump-presses {
+                    root.jump-presses = presses;
+                    Physics3D.jump-character(root.world, root.player, 3.2);
+                }
+                let swaps = keys.action-press-count("shoulder");
+                if swaps != root.shoulder-presses {
+                    root.left-shoulder = !root.left-shoulder;
+                    root.shoulder-presses = swaps;
+                }
+                if Physics3D.step(root.world) {
+                    for body in Physics3D.trigger-entered(root.world, root.relay) {
+                        if body == root.player { root.won = true; }
+                    }
                 }
             }
+            arm.advance(delta);
         }
     }
 
-    arm := SpringArm3D {
+    arm := FollowCamera3D {
         world <- root.world;
-        pivot <- root.aim;
-        desired-eye <- Point3D.new(root.aim.x + 5.5 * root.sine, root.aim.y + 2.6, root.aim.z + 5.5 * root.cosine);
+        target <- root.position; target-height: 0.54;
+        yaw <- root.yaw; pitch <- root.pitch; distance: 6.1;
+        shoulder <- root.left-shoulder ? -0.45 : 0.45;
         ignore-body <- root.player;
         radius: 0.23;
-        enabled <- root.avoidance;
+        avoidance <- root.avoidance;
     }
 
     keys := FocusScope {
@@ -83,23 +103,24 @@ export component RelayOutpost inherits Window {
             OutpostKey { action: "jump", key: "Space" },
             OutpostKey { action: "jump", key: " " },
             OutpostKey { action: "orbit-left", key: "q" }, OutpostKey { action: "orbit-right", key: "e" },
+            OutpostKey { action: "shoulder", key: "c" },
         ];
         Text { x: 22px; y: 11px; width: 500px; height: 36px; text: "Relay Outpost"; color: #f2fbfa; font-size: 28px; }
         Text { x: 465px; y: 17px; width: 234px; height: 28px; text: "Follow the line to the relay →"; color: #a1b8c2; horizontal-alignment: right; }
         status := Text {
             x: 22px; y: 51px; width: 676px; height: 23px; color: #b1deda;
-            text <- (root.won ? "Relay reached" : (root.blocked ? "Camera tucked in" : "Camera clear"))
+            text <- (root.won ? "Relay reached" : root.blocked ? "Camera tucked in" : root.recovering ? "Camera recovering" : "Camera clear")
                 + "    ·    Arm " + Math.round(root.camera-length * 100) / 100.0 + " m";
         }
 
         view := SceneView3D {
             x: 22px; y: 81px; width: 676px; height: 308px;
-            camera: "eye";
+            camera: "view-eye";
             scene-background: #203d54;
             scene-tone-map: none;
             ambient-intensity: 0.74;
             multisampling: true;
-            eye := Camera3D {
+            view-eye := Camera3D {
                 position <- arm.eye-position;
                 orientation <- arm.eye-orientation;
                 field-of-view: 64;
@@ -163,13 +184,35 @@ export component RelayOutpost inherits Window {
         viewport-input := TouchArea {
             x: 22px; y: 81px; width: 676px; height: 308px;
             clicked => { keys.focus(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && !root.dragging {
+                    root.dragging = true;
+                    root.look-contact = event.touch-finger-id;
+                    root.last-look = Point2D.new(event.x, event.y);
+                    keys.focus();
+                } else if root.dragging && event.touch-finger-id == root.look-contact {
+                    if event.kind == PointerEventKind.move {
+                        root.yaw -= (event.x - root.last-look.x) / 1px * 0.28;
+                        root.pitch = Math.clamp(root.pitch + (event.y - root.last-look.y) / 1px * 0.28, -65, 75);
+                        root.last-look = Point2D.new(event.x, event.y);
+                        if root.won { arm.snap(); }
+                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        root.dragging = false;
+                    }
+                }
+            }
         }
 
-        Text { x: 22px; y: 410px; width: 480px; height: 32px; text: "WASD / arrows move    Q / E orbit    Space jumps"; color: #a1b8c2; }
+        Text { x: 22px; y: 410px; width: 342px; height: 32px; text: "WASD move · Drag to orbit · Space jumps"; color: #a1b8c2; }
+        shoulder-button := Button {
+            x: 365px; y: 405px; width: 106px; height: 40px;
+            text <- root.left-shoulder ? "Shoulder L" : "Shoulder R";
+            clicked => { root.left-shoulder = !root.left-shoulder; if root.won { arm.snap(); } keys.focus(); }
+        }
         avoidance-button := Button {
             x: 478px; y: 405px; width: 130px; height: 40px;
             text <- root.avoidance ? "Avoid walls" : "Full arm";
-            clicked => { root.avoidance = !root.avoidance; keys.focus(); }
+            clicked => { root.avoidance = !root.avoidance; arm.snap(); keys.focus(); }
         }
         reset-button := Button {
             x: 616px; y: 405px; width: 82px; height: 40px; text: "Reset";

@@ -1,0 +1,161 @@
+import { GameLevel } from "../../crates/xrack/ui/campaign.xr";
+import { GameRun } from "../../crates/xrack/ui/game_run.xr";
+import { GameSceneTransition, SceneTransitionPhase, SceneTransitionResult } from "../../crates/xrack/ui/scene_transition.xr";
+
+component DockRoom inherits Rectangle {
+    private property <int> charges: 0;
+    callback charged(count: int);
+    background: #254957;
+
+    Text { x: 18px; y: 14px; text: "2D  /  RECOVERY DOCK"; color: #a8d5d9; }
+    Rectangle { x: 58px; y: 82px; width: 545px; height: 4px; background: #6c929e; }
+    for cell in 4: Rectangle {
+        x: 78px + cell * 140px; y: 57px; width: 56px; height: 57px; border-radius: 12px;
+        background <- cell < root.charges ? #a6ead0 : #537381;
+    }
+    charge-panel := Button {
+        x: 18px; y: 146px; width: 150px; height: 39px; text: "Charge relay";
+        clicked => { root.charges += 1; root.charged(root.charges); }
+    }
+}
+
+component RidgeRoom inherits Rectangle {
+    private property <int> signals: 0;
+    callback signalled(count: int);
+    SceneView3D {
+        anchor-fill: parent;
+        scene-background: #25384f; ambient-intensity: 0.8; scene-tone-map: none; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(3.4, 2.7, 6); look-at-point: Point3D.new(0, 0.45, 0); orthographic-height: 2.7;
+        }
+        Light3D { kind: "directional"; intensity: 1.7; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.4)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.09, 0); scale: Vector3D.new(4.4, 0.18, 2); color: #54788d; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.7, 0.47, 0);
+            scale: Vector3D.new(0.72, 0.94, 0.72); color: #7193ac; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(0.7, 1.13, 0);
+            scale: Vector3D.new(0.45, 0.45, 0.45); color <- root.signals % 2 == 0 ? #91cadf : #f4bb85; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.92, 0.24, 0.3);
+            scale: Vector3D.new(0.76, 0.48, 0.55); color: #92d5bd; }
+    }
+    Text { x: 18px; y: 14px; text: "3D  /  RIDGE STATION"; color: #b7d3e6; }
+    signal-panel := Button {
+        x: 18px; y: 146px; width: 150px; height: 39px; text: "Pulse beacon";
+        clicked => { root.signals += 1; root.signalled(root.signals); }
+    }
+}
+
+export component FadeRelay inherits Window {
+    title: "XRack · Fade Relay"; width: 710px; height: 403px; background: #142031;
+
+    in property <bool> automatic: true;
+    out property <bool> busy <- change.busy;
+    out property <float> opacity-level <- change.curtain-opacity;
+    out property <string> phase-name <- match change.phase {
+        Idle => "Idle", Covering => "Covering", Loading => "Loading", Revealing => "Revealing",
+    };
+    out property <string> room <- route.level.id;
+    out property <int> room-ticket <- route.ticket;
+    out property <int> transitions: 0;
+    out property <int> load-requests: 0;
+    out property <int> scene-commits: 0;
+    out property <int> docks: 0;
+    out property <int> ridges: 0;
+    out property <int> dock-charge: 0;
+    out property <int> ridge-signal: 0;
+    out property <string> last-result: "";
+    out property <bool> held-under-cover: true;
+
+    private property <string> pending: "";
+    private property <int> pending-ticket: 0;
+
+    route := GameRun {
+        levels: [GameLevel { id: "dock", title: "Recovery dock" },
+                 GameLevel { id: "ridge", title: "Ridge station" }];
+    }
+
+    callback go(target: string) -> int => { target == root.room ? 0 : change.request(target) }
+    callback tick(seconds: float) => { change.advance(seconds); }
+    callback cancel(ticket: int) -> bool => { change.cancel(ticket) }
+    callback missing(ticket: int) -> bool => { change.fail(ticket) }
+    callback confirm(ticket: int) -> bool => { change.ready(ticket) }
+
+    callback set-active(target: string) -> bool => {
+        if target == "dock" {
+            if root.room == "" { route.start(33) } else { route.play("dock") }
+        } else {
+            target == "ridge" && route.complete(route.ticket) && route.advance()
+        }
+    }
+
+    Text { x: 24px; y: 15px; width: 470px; height: 45px; text: "Fade Relay"; color: #ecf9ff; font-size: 31px; }
+    room-label := Text {
+        x: 440px; y: 28px; width: 246px; height: 24px; horizontal-alignment: right;
+        text <- root.room == "" ? "Awaiting entry" : route.level.title; color: #addbdc;
+    }
+
+    change := GameSceneTransition {
+        x: 24px; y: 75px; width: 662px; height: 213px;
+        automatic <- root.automatic; cover-seconds: 0.32; reveal-seconds: 0.34; load-timeout: 1.4;
+        covered(target, ticket) => {
+            root.held-under-cover = root.held-under-cover && change.curtain-opacity == 1;
+            root.pending = target;
+            root.pending-ticket = ticket;
+            root.load-requests += 1;
+        }
+        commit(target, ticket) => {
+            root.scene-commits += 1;
+            root.held-under-cover = root.held-under-cover && change.curtain-opacity == 1;
+            root.set-active(target)
+        }
+        settled(target, ticket, result) => {
+            root.pending = "";
+            root.pending-ticket = 0;
+            root.last-result = match result { Shown => "Scene ready", Failed => "Scene rejected",
+                TimedOut => "Load timed out", Cancelled => "Load cancelled" };
+        }
+        finished(target, ticket, result) => {
+            root.transitions += 1;
+            if root.room == "dock" { dock.focus(); }
+            if root.room == "ridge" { ridge.focus(); }
+        }
+
+        dock := Loader {
+            anchor-fill: parent;
+            asynchronous: true;
+            active <- root.room == "dock" || root.pending == "dock";
+            visible <- root.room == "dock" || root.pending == "dock";
+            loaded => {
+                root.docks += 1;
+                root.dock-charge = 0;
+                if root.pending == "dock" { change.ready(root.pending-ticket); }
+            }
+            dock-room := DockRoom { charged(count) => { root.dock-charge = count; } }
+        }
+        ridge := Loader {
+            anchor-fill: parent;
+            asynchronous: true;
+            active <- root.room == "ridge" || root.pending == "ridge";
+            visible <- root.room == "ridge" || root.pending == "ridge";
+            loaded => {
+                root.ridges += 1;
+                root.ridge-signal = 0;
+                if root.pending == "ridge" { change.ready(root.pending-ticket); }
+            }
+            ridge-room := RidgeRoom { signalled(count) => { root.ridge-signal = count; } }
+        }
+    }
+
+    status-label := Text {
+        x: 24px; y: 299px; width: 662px; height: 26px; color: #afd0dc; font-size: 15px;
+        text <- Strings.format("{}  ·  Dock charges {}  ·  Tower signals {}", root.busy ? root.phase-name
+            : root.last-result == "" ? "Enter the dock to begin" : root.last-result, root.dock-charge, root.ridge-signal);
+    }
+    dock-button := Button { x: 24px; y: 346px; width: 127px; height: 36px; text: "Enter dock";
+        enabled <- !root.busy && root.room != "dock"; clicked => { root.go("dock"); } }
+    ridge-button := Button { x: 162px; y: 346px; width: 128px; height: 36px; text: "Enter ridge";
+        enabled <- !root.busy && root.room == "dock"; clicked => { root.go("ridge"); } }
+    missing-button := Button { x: 302px; y: 346px; width: 126px; height: 36px; text: "Try missing";
+        enabled <- !root.busy && root.room != ""; clicked => { root.go("missing"); } }
+    cancel-button := Button { x: 440px; y: 346px; width: 126px; height: 36px; text: "Cancel";
+        enabled <- root.busy; clicked => { root.cancel(change.ticket); } }
+}

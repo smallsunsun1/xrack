@@ -26,24 +26,47 @@ def host_aar(
     *,
     authentication_exported: bool = False,
     picker_exported: bool = False,
+    camera_exported: bool = False,
     share_exported: bool = False,
     reminders_exported: bool = False,
 ) -> None:
     jar = BytesIO()
     with ZipFile(jar, "w") as classes:
         for name in (
+            "XRackAppLinks",
+            "XRackApplicationLifecycle",
             "XRackActivity",
+            "XRackAnchoredWebView",
             "XRackAuthenticationActivity",
+            "XRackCamera",
+            "XRackCameraProvider",
+            "XRackCapturedPhoto",
+            "XRackCredentialStore",
             "XRackDeviceAuthentication",
+            "XRackDocumentDirectory",
             "XRackDocumentPicker",
+            "XRackImageClipboard",
             "XRackLocalNotifications",
+            "XRackLocationClient",
+            "XRackMediaPermissions",
             "XRackNotifications",
+            "XRackPhotoLibrary",
             "XRackPhotoPicker",
+            "XRackScreenAwakeRequest",
             "XRackPickerActivity",
             "XRackSdk",
             "XRackShareSheet",
             "XRackShareSheetReceiver",
             "XRackSurfaceView",
+            "XRackRowKey",
+            "XRackReadOnlyRecordModel",
+            "XRackMutableRecordModel",
+            "XRackVoiceCapture",
+            "XRackVoicePlayback",
+            "XRackColor",
+            "XRackLength",
+            "XRackNativeColor",
+            "XRackNativeLength",
         ):
             classes.writestr(f"dev/xrack/platform/{name}.class", b"class")
     exported = str(authentication_exported).lower()
@@ -55,6 +78,8 @@ def host_aar(
             f'android:exported="{exported}"/>'
             '<activity android:name="dev.xrack.platform.XRackPickerActivity" '
             f'android:exported="{str(picker_exported).lower()}"/>'
+            '<provider android:name="dev.xrack.platform.XRackCameraProvider" '
+            f'android:exported="{str(camera_exported).lower()}" android:grantUriPermissions="true"/>'
             '<receiver android:name="dev.xrack.platform.XRackShareSheetReceiver" '
             f'android:exported="{str(share_exported).lower()}"/>'
             '<receiver android:name="dev.xrack.platform.XRackNotifications" '
@@ -64,6 +89,16 @@ def host_aar(
 
 
 class AndroidPackageTests(TestCase):
+    def test_camera_provider_must_be_private(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.aar"
+            arm = root / "arm.so"
+            host_aar(host, camera_exported=True)
+            arm.write_bytes(elf_header(183))
+            with self.assertRaisesRegex(ValueError, "private XRack camera provider"):
+                assemble_aar(host, [arm], root / "xrack.aar")
+
     def test_universal_aar_preserves_both_runtimes(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -142,7 +177,9 @@ class AndroidPackageTests(TestCase):
             arm = root / "arm.so"
             host_aar(host, reminders_exported=True)
             arm.write_bytes(elf_header(183))
-            with self.assertRaisesRegex(ValueError, "private XRack local notification receiver"):
+            with self.assertRaisesRegex(
+                ValueError, "private XRack local notification receiver"
+            ):
                 assemble_aar(host, [arm], root / "xrack.aar")
 
 

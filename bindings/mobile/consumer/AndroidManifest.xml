@@ -1,12 +1,42 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.xrack.sdk.consumer">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
-    <application android:label="XRack SDK Consumer" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
+    <application android:usesCleartextTraffic="true" android:label="XRack SDK Consumer" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
+        <service android:name=".FixtureAutofillService" android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE" android:label="XRack Autofill Fixture">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService"/>
+            </intent-filter>
+        </service>
+        <activity android:name=".AppLinksActivity" android:exported="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="xrack-sdk-links" android:host="orders"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".ApplicationLifecycleActivity" android:exported="true"/>
+        <activity android:name=".WebViewActivity" android:exported="true"/>
+        <activity android:name=".CameraActivity" android:exported="true"/>
+        <activity android:name=".DirectoryActivity" android:exported="true"/>
+        <activity android:name=".LiveStatusActivity" android:exported="true"/>
+        <activity android:name=".ImageClipboardActivity" android:exported="true"/>
+        <activity android:name=".PhotoLibraryActivity" android:exported="true"/>
+        <activity android:name=".RecordModelsActivity" android:exported="true"/>
+        <activity android:name=".ScreenAwakeActivity" android:exported="true"/>
+        <activity android:name=".VisualValuesActivity" android:exported="true"/>
+        <activity android:name=".VoiceCaptureActivity" android:exported="true"/>
         <activity android:name=".EmbeddedActivity" android:exported="true" android:enableOnBackInvokedCallback="true"
             android:configChanges="uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"/>
+        <activity android:name=".OrientationActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

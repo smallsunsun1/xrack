@@ -2629,6 +2629,12 @@ fn fractional_interior_flick_keeps_inertia_without_elastic_residue() {
 
 #[test]
 fn elastic_drag_bubbles_first_and_rebounds_on_the_outer_viewport() {
+    for synchronized in [false, true] {
+        check_nested_edge_rebound(synchronized);
+    }
+}
+
+fn check_nested_edge_rebound(synchronized: bool) {
     use std::time::{Duration, Instant};
     use xrack_runtime::{FlickBoundsBehavior, ViewportHandle};
 
@@ -2660,6 +2666,7 @@ fn elastic_drag_bubbles_first_and_rebounds_on_the_outer_viewport() {
     let viewport = Size::new(240.0, 160.0);
     let frame = layout(&root, viewport, &mut Text);
     let mut input = Interaction::default();
+    input.set_display_synchronized_scroll(synchronized);
     let now = Instant::now();
     let start = Point { x: 50.0, y: 65.0 };
     let end = Point { x: 50.0, y: -25.0 };
@@ -2682,6 +2689,15 @@ fn elastic_drag_bubbles_first_and_rebounds_on_the_outer_viewport() {
     input.end_scroll_gesture(&root, &frame, reverse, now + Duration::from_millis(35));
     assert!(outer.rebounding() && outer.moving() && !outer.flicking());
     assert!(!inner.moving());
+    let first_display_frame = now + Duration::from_millis(35) + Duration::from_nanos(8_333_333);
+    assert_eq!(
+        input.advance_scroll_motion(&root, &frame, first_display_frame),
+        synchronized
+    );
+    if synchronized {
+        assert!(outer.vertical_overshoot().0 < remaining);
+        assert!(!input.advance_scroll_motion(&root, &frame, first_display_frame));
+    }
     assert!(input.advance_scroll_motion(&root, &frame, now + Duration::from_millis(100)));
     assert!(outer.vertical_overshoot().0 < remaining);
     let held = outer.vertical_overshoot();

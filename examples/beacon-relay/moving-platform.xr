@@ -1,7 +1,9 @@
 import { MovingPlatform2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
 
 export component MovingPlatformProbe inherits Window {
+    in-out property <bool> platform-inertia: false;
     out property <point2d> position <- actor.position;
+    out property <vector2d> velocity <- actor.velocity;
     out property <string> support <- actor.supporting-platform;
     out property <bool> grounded <- actor.on-floor;
     out property <bool> wall <- actor.hit-wall;
@@ -27,6 +29,9 @@ export component MovingPlatformProbe inherits Window {
     place(at) => { actor.teleport(at); }
     callback step(float, bool);
     step(seconds, jump) => { actor.step(seconds, 0, jump); }
+    callback step-with-input(seconds: float, horizontal: float, jump: bool) => {
+        actor.step(seconds, horizontal, jump);
+    }
     callback drop();
     drop() => { root.drop-accepted = actor.drop-through(); }
 
@@ -37,6 +42,7 @@ export component MovingPlatformProbe inherits Window {
         tiles <- root.tiles; map-columns: 8; tile-width: 20px; tile-height: 20px;
         body-width: 10px; body-height: 10px;
         moving-platforms <- [primary.surface, lower.surface];
+        inherit-platform-velocity <- root.platform-inertia;
         landed(cell) => { root.landed-cell = cell; }
     }
 }

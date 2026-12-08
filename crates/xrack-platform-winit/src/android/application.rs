@@ -80,8 +80,16 @@ impl Registration {
                         open_documents as *mut std::ffi::c_void,
                     )
                 };
-                // SAFETY: Both callbacks point to functions with the declared descriptors.
-                unsafe { env.register_native_methods(&class, &[callback, open_documents])? };
+                // SAFETY: The callback matches XRackActivity's private instance method.
+                let trim = unsafe {
+                    NativeMethod::from_raw_parts(
+                        jni_str!("trimXrackRenderCaches"),
+                        jni_str!("(J)V"),
+                        trim_render_caches as *mut std::ffi::c_void,
+                    )
+                };
+                // SAFETY: The callbacks use the declared descriptors.
+                unsafe { env.register_native_methods(&class, &[callback, open_documents, trim])? };
                 env.call_method(
                     activity,
                     jni_str!("mountApplicationEvents"),
@@ -108,6 +116,16 @@ impl Drop for Registration {
             hosts.remove(&self.token);
         }
         let _ = self.call_activity(None);
+    }
+}
+
+extern "system" fn trim_render_caches(_: EnvUnowned<'_>, _: JObject<'_>, token: i64) {
+    let host = HOSTS
+        .lock()
+        .ok()
+        .and_then(|hosts| hosts.get(&token).cloned());
+    if let Some(host) = host {
+        let _ = host.send_event(DesktopEvent::TrimRenderCaches);
     }
 }
 

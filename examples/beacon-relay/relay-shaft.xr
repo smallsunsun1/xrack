@@ -1,0 +1,151 @@
+import { Ladder2D, TileCharacter2D, TouchActionButton2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct ShaftKey { action: string, key: string }
+
+export component RelayShaft inherits Window {
+    title: "XRack · Relay Shaft";
+    width: 824px; height: 468px; background: #14242b;
+
+    in-out property <bool> automatic: true;
+    out property <point2d> position <- worker.position;
+    out property <vector2d> velocity <- worker.velocity;
+    out property <string> climbing <- worker.climbing-ladder;
+    out property <bool> on-floor <- worker.on-floor;
+    out property <bool> hit-ceiling <- worker.hit-ceiling;
+    out property <int> jumps <- worker.jump-count;
+    out property <bool> hatch-open: false;
+    out property <bool> won: false;
+
+    private property <point2d> spawn: Point2D.new(72px, 251px);
+    private property <int> jump-sequence: 0;
+    private property <[int]> tiles: [
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 2, 2, 2, 2, 2, 2, 2, 2, 2,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 1, 1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    callback toggle-hatch() -> bool => {
+        let p = worker.position;
+        let half-x = worker.body-width / 2;
+        let half-y = worker.body-height / 2;
+        let occupied = p.x + half-x > 360px && p.x - half-x < 408px
+            && p.y + half-y > 96px && p.y - half-y < 120px;
+        let allowed = !root.hatch-open || !occupied;
+        if allowed {
+            root.hatch-open = !root.hatch-open;
+            Model.set(root.tiles, 111, root.hatch-open ? -1 : 1);
+            Model.set(root.tiles, 112, root.hatch-open ? -1 : 1);
+        }
+        allowed
+    }
+
+    callback reset() => {
+        worker.teleport(root.spawn);
+        if root.hatch-open { root.toggle-hatch(); }
+        root.won = false;
+        left.reset(); right.reset(); up.reset(); down.reset(); jump-button.reset();
+        root.jump-sequence = keys.action-press-count("jump") + jump-button.press-count;
+        keys.focus();
+    }
+
+    callback advance(delta: float, horizontal: float, vertical: float, jump: bool) => {
+        if !root.won { worker.step-axis(delta, horizontal, vertical, jump); }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && !root.won;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => {
+            let sequence = keys.action-press-count("jump") + jump-button.press-count;
+            let horizontal = keys.action-axis("left", "right") + (right.held ? 1 : 0) - (left.held ? 1 : 0);
+            let vertical = keys.action-axis("up", "down") + (down.held ? 1 : 0) - (up.held ? 1 : 0);
+            root.advance(delta, horizontal, vertical, sequence != root.jump-sequence);
+            root.jump-sequence = sequence;
+        }
+    }
+
+    // The focus scope accepts both key controls and the independent onscreen buttons.
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- restart;
+        game-enabled <- !root.won;
+        game-actions: [
+            ShaftKey { action: "left", key: "ArrowLeft" }, ShaftKey { action: "right", key: "ArrowRight" },
+            ShaftKey { action: "up", key: "ArrowUp" }, ShaftKey { action: "down", key: "ArrowDown" },
+            ShaftKey { action: "jump", key: "Space" },
+        ];
+
+        Text { x: 24px; y: 16px; text: "Relay Shaft"; font-size: 28px; color: #ebf7f6; }
+        Text { x: 24px; y: 57px; text: "Reach the relay above the hatch."; font-size: 15px; color: #adc6c9; }
+        yard := Camera2D {
+            x: 24px; y: 88px; width: 576px; height: 288px; background: #203b46;
+            center: Point2D.new(288px, 144px);
+            TileMap2D {
+                source: @image-url("ledge-terrain.png"); frame-columns: 3;
+                map-columns: 24; tile-width: 24px; tile-height: 24px; tiles <- root.tiles;
+            }
+            first := Ladder2D { ladder-id: "lower"; position: Point2D.new(181px, 168px); }
+            main := Ladder2D { ladder-id: "shaft"; position: Point2D.new(380px, 72px); ladder-height: 192px; }
+            Rectangle {
+                x: 360px; y: 96px; width: 48px; height: 24px;
+                background: #a46a44; border-color: #ffc181; border-width: 2px; visible <- !root.hatch-open;
+            }
+            Rectangle {
+                x: 508px; y: 41px; width: 22px; height: 31px; border-radius: 5px;
+                background <- root.won ? #8deebd : #ffc282;
+            }
+            relay := Area2D {
+                x: 508px; y: 41px; width: 22px; height: 31px; monitorable: false;
+                area-entered(tag, handle) => { if tag == "runner" { root.won = true; } }
+            }
+            worker := TileCharacter2D {
+                position: root.spawn; tiles <- root.tiles; one-way: [2];
+                map-columns: 24; tile-width: 24px; tile-height: 24px;
+                ladders <- [first.region, main.region];
+                Rectangle {
+                    width: 20px; height: 26px; border-radius: 5px; border-color: #e4fff4; border-width: 1px;
+                    background <- worker.climbing ? #f4b86f : #75d0c0;
+                    Rectangle { x: 5px; y: 6px; width: 10px; height: 5px; border-radius: 2px; background: #243e49; }
+                }
+                Area2D { width: 20px; height: 26px; area-tag: "runner"; monitoring: false; }
+            }
+        }
+        yard-input := TouchArea { x: 24px; y: 88px; width: 576px; height: 288px; clicked => { keys.focus(); } }
+        status := Text {
+            x: 24px; y: 399px; width: 560px; height: 36px; color: #d9edeb; font-size: 16px;
+            text <- root.won ? "Relay restored" : root.hit-ceiling && root.climbing != "" ? "Hatch blocks the ladder"
+                : root.climbing == "lower" ? "On the lower ladder" : root.climbing == "shaft" ? "On the shaft ladder"
+                : root.on-floor ? (root.position.y < 80px ? "Upper deck" : root.position.y < 175px ? "Middle deck" : "Ground deck")
+                : "Airborne";
+        }
+        left := TouchActionButton2D { x: 620px; y: 148px; diameter: 48px; label: "←"; enabled <- !root.won;
+            released(cancelled) => { if !cancelled { keys.focus(); } }
+        }
+        right := TouchActionButton2D { x: 730px; y: 148px; diameter: 48px; label: "→"; enabled <- !root.won;
+            released(cancelled) => { if !cancelled { keys.focus(); } }
+        }
+        up := TouchActionButton2D { x: 675px; y: 94px; diameter: 48px; label: "↑"; enabled <- !root.won;
+            released(cancelled) => { if !cancelled { keys.focus(); } }
+        }
+        down := TouchActionButton2D { x: 675px; y: 202px; diameter: 48px; label: "↓"; enabled <- !root.won;
+            released(cancelled) => { if !cancelled { keys.focus(); } }
+        }
+        jump-button := TouchActionButton2D { x: 668px; y: 269px; diameter: 62px; label: "Jump"; enabled <- !root.won;
+            released(cancelled) => { if !cancelled { keys.focus(); } }
+        }
+        hatch := Button {
+            x: 621px; y: 345px; width: 178px; height: 38px;
+            text <- root.hatch-open ? "Close hatch" : "Open hatch";
+            clicked => { root.toggle-hatch(); keys.focus(); }
+        }
+        restart := Button { x: 621px; y: 398px; width: 178px; height: 38px; text: "Reset"; clicked => { root.reset(); } }
+    }
+}

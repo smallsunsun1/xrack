@@ -1,0 +1,239 @@
+export enum CircuitRule { Input, All, Any, Not, AtLeast(int), Hold(int), Latch }
+export enum CircuitBuild { Applied, Size, DuplicateId, InvalidRule, InvalidLink, Cycle }
+export struct CircuitNode { id: string, rule: CircuitRule, inputs: [string] }
+export struct CircuitSignal { id: string, active: bool }
+export struct CircuitStep { accepted: bool, edges: [CircuitSignal] }
+
+struct CircuitLink { id: string, index: int }
+struct CircuitPlan { id: string, rule: CircuitRule, inputs: [CircuitLink] }
+struct CircuitVisit { index: int, next: int }
+
+export component GameCircuit inherits Rectangle {
+    out property <[CircuitSignal]> outputs;
+    out property <int> tick: 0;
+    out property <bool> ready <- Model.count(root.plans) > 0;
+
+    private property <[CircuitPlan]> plans;
+    private property <[int]> order;
+    private property <[int]> elapsed;
+    private property <[int]> readings;
+    private property <[CircuitSignal]> edges;
+    private property <[CircuitPlan]> draft;
+    private property <[CircuitLink]> links;
+    private property <[int]> sorted;
+    private property <[int]> marks;
+    private property <[CircuitVisit]> path;
+    private property <int> next-root: 0;
+    private property <int> edge-count: 0;
+    private property <int> true-inputs: 0;
+    private property <CircuitBuild> build: CircuitBuild::Applied;
+    private property <bool> accepted: false;
+    private property <CircuitPlan> missing-plan;
+    private property <CircuitVisit> missing-visit;
+    private property <CircuitLink> missing-link: CircuitLink { id: "", index: -1 };
+    private property <CircuitSignal> missing-signal: CircuitSignal { id: "", active: false };
+
+    visible: false;
+
+    pure function valid-rule(rule: CircuitRule, count: int) -> bool {
+        match rule {
+            Input => count == 0, All => count > 0, Any => count > 0, Not => count == 1,
+            AtLeast(minimum) => minimum > 0 && minimum <= count,
+            Hold(ticks) => count == 1 && ticks > 0,
+            Latch => count == 2,
+        }
+    }
+
+    pure function signal(index: int) -> bool {
+        let item = Model.at(root.outputs, index, root.missing-signal);
+        item.active
+    }
+
+    pure function link-on(plan: CircuitPlan, slot: int) -> bool {
+        let link = Model.at(plan.inputs, slot, root.missing-link);
+        root.signal(link.index)
+    }
+
+    pure function active(id: string) -> bool {
+        root.signal(Model.index-of(root.plans, "id", id))
+    }
+
+    callback configure(nodes: [CircuitNode]) -> CircuitBuild => {
+        let count = Model.count(nodes);
+        root.build = count < 1 || count > 256 ? CircuitBuild::Size : CircuitBuild::Applied;
+        root.edge-count = 0;
+        root.next-root = 0;
+        if root.build == CircuitBuild::Applied {
+            for node in nodes {
+                if root.build == CircuitBuild::Applied {
+                    let links = Model.count(node.inputs);
+                    if node.id == "" || Model.index-of(root.draft, "id", node.id) >= 0 { root.build = CircuitBuild::DuplicateId; }
+                    else if links > 32 { root.build = CircuitBuild::Size; }
+                    else if !root.valid-rule(node.rule, links) { root.build = CircuitBuild::InvalidRule; }
+                    else {
+                        Model.append(root.draft, CircuitPlan { id: node.id, rule: node.rule, inputs: [] });
+                        Model.append(root.marks, 0);
+                        root.edge-count += links;
+                    }
+                }
+            }
+        }
+        if root.build == CircuitBuild::Applied {
+            for node[index] in nodes {
+                root.links = [];
+                for name in node.inputs {
+                    if root.build == CircuitBuild::Applied {
+                        let input = Model.index-of(root.draft, "id", name);
+                        if input < 0 || Model.index-of(root.links, "id", name) >= 0 { root.build = CircuitBuild::InvalidLink; }
+                        else { Model.append(root.links, CircuitLink { id: name, index: input }); }
+                    }
+                }
+                Model.set(root.draft, index, CircuitPlan { id: node.id, rule: node.rule, inputs: root.links });
+            }
+        }
+        if root.build == CircuitBuild::Applied {
+            // The walk consumes each root, each edge and each completed node at most once.
+            for _ in count * 2 + root.edge-count {
+                if root.build == CircuitBuild::Applied {
+                    let top = Model.count(root.path) - 1;
+                    if top < 0 {
+                        let index = root.next-root;
+                        if index < count {
+                            if Model.at(root.marks, index, 2) == 0 {
+                                Model.set(root.marks, index, 1);
+                                Model.append(root.path, CircuitVisit { index: index, next: 0 });
+                            }
+                            root.next-root += 1;
+                        }
+                    } else {
+                        let visit = Model.at(root.path, top, root.missing-visit);
+                        let plan = Model.at(root.draft, visit.index, root.missing-plan);
+                        if visit.next == Model.count(plan.inputs) {
+                            Model.set(root.marks, visit.index, 2);
+                            Model.append(root.sorted, visit.index);
+                            Model.remove(root.path, top);
+                        } else {
+                            let link = Model.at(plan.inputs, visit.next, root.missing-link);
+                            let color = Model.at(root.marks, link.index, 2);
+                            Model.set(root.path, top, CircuitVisit { index: visit.index, next: visit.next + 1 });
+                            if color == 1 { root.build = CircuitBuild::Cycle; }
+                            else if color == 0 {
+                                Model.set(root.marks, link.index, 1);
+                                Model.append(root.path, CircuitVisit { index: link.index, next: 0 });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.build == CircuitBuild::Applied {
+            root.plans = root.draft;
+            root.order = root.sorted;
+            root.outputs = [];
+            root.elapsed = [];
+            root.tick = 0;
+            for node in root.plans {
+                Model.append(root.outputs, CircuitSignal { id: node.id, active: false });
+                Model.append(root.elapsed, 0);
+            }
+        }
+        root.draft = [];
+        root.links = [];
+        root.sorted = [];
+        root.marks = [];
+        root.path = [];
+        root.build
+    }
+
+    callback step(inputs: [CircuitSignal]) -> CircuitStep => {
+        root.accepted = root.ready && Model.count(inputs) <= Model.count(root.plans);
+        if root.accepted {
+            for _ in root.plans { Model.append(root.readings, -1); }
+            for input in inputs {
+                let index = Model.index-of(root.plans, "id", input.id);
+                let plan = Model.at(root.plans, index, root.missing-plan);
+                if index < 0 || plan.rule != CircuitRule::Input || Model.at(root.readings, index, 0) >= 0 {
+                    root.accepted = false;
+                } else { Model.set(root.readings, index, input.active ? 1 : 0); }
+            }
+        }
+        if root.accepted {
+            if root.tick < 9223372036854775807 { root.tick += 1; }
+            for index in root.order {
+                let plan = Model.at(root.plans, index, root.missing-plan);
+                let previous = root.signal(index);
+                let first = root.link-on(plan, 0);
+                root.true-inputs = 0;
+                for link in plan.inputs {
+                    if root.signal(link.index) { root.true-inputs += 1; }
+                }
+                let ticks = match plan.rule {
+                    Hold(duration) => duration, Input => 0, All => 0, Any => 0, Not => 0, AtLeast(_) => 0, Latch => 0,
+                };
+                let held = Model.at(root.elapsed, index, 0);
+                let elapsed = !first || ticks == 0 ? 0 : held < ticks ? held + 1 : held;
+                let level = match plan.rule {
+                    Input => Model.at(root.readings, index, 0) == 1,
+                    All => root.true-inputs == Model.count(plan.inputs),
+                    Any => root.true-inputs > 0,
+                    Not => !first,
+                    AtLeast(minimum) => root.true-inputs >= minimum,
+                    Hold(duration) => elapsed >= duration,
+                    Latch => !root.link-on(plan, 1) && (first || previous),
+                };
+                if elapsed != held { Model.set(root.elapsed, index, elapsed); }
+                if level != previous {
+                    let signal = CircuitSignal { id: plan.id, active: level };
+                    Model.set(root.outputs, index, signal);
+                    Model.append(root.edges, signal);
+                }
+            }
+        }
+        let batch = CircuitStep { accepted: root.accepted, edges: root.edges };
+        root.edges = [];
+        root.readings = [];
+        batch
+    }
+}
+
+struct WeightedBody { key: string }
+
+export component PhysicsPressurePlate inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> sensor: 0;
+    in property <[int]> bodies;
+    in property <float> press-at: 1.0;
+    in property <float> release-at: 0.75;
+
+    out property <float> load: 0;
+    out property <int> occupant-count: 0;
+    out property <bool> pressed: false;
+
+    private property <[WeightedBody]> seen;
+    private property <float> sum: 0;
+
+    visible: false;
+
+    callback sample() -> bool => {
+        let valid = root.sensor > 0 && Math.is-finite(root.press-at) && Math.is-finite(root.release-at)
+            && root.press-at > root.release-at && root.release-at >= 0;
+        root.sum = 0;
+        if valid {
+            for body in root.bodies {
+                if body > 0 && Physics3D.trigger-overlaps(root.world, root.sensor, body) {
+                    let weight = Physics3D.mass(root.world, body);
+                    let key = "" + body;
+                    if weight > 0 && Math.is-finite(weight) && Model.index-of(root.seen, "key", key) < 0 {
+                        Model.append(root.seen, WeightedBody { key: key });
+                        root.sum += weight;
+                    }
+                }
+            }
+        }
+        root.load = root.sum;
+        root.occupant-count = Model.count(root.seen);
+        root.seen = [];
+        root.pressed = valid && (root.pressed ? root.load > root.release-at : root.load >= root.press-at);
+        root.pressed
+    }
+}

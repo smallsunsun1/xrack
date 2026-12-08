@@ -124,10 +124,9 @@ export component GameCommandReplay inherits Rectangle {
         result
     }
 
-    callback load(tape: GameCommandTape) -> bool => {
+    callback can-load(tape: GameCommandTape) -> bool => {
         root.valid = tape.context == root.context && tape.rate == root.rate && tape.ticks >= 0
             && tape.ticks <= root.tick-capacity && (tape.ticks > 0 || Model.count(tape.batches) > 0);
-        root.staged = [];
         root.staging-count = 0;
         root.last-tick = -1;
         for batch in tape.batches {
@@ -143,13 +142,22 @@ export component GameCommandReplay inherits Rectangle {
                 if root.valid {
                     root.last-tick = batch.tick;
                     root.staging-count += count;
-                    Model.append(root.staged, GameCommandBatch { commands: root.copy-commands(batch.commands), ..batch });
                 }
             }
         }
-        if root.valid {
+        root.valid
+    }
+
+    callback load(tape: GameCommandTape) -> bool => {
+        let accepted = root.can-load(tape);
+        if accepted {
+            root.staged = [];
+            for batch in tape.batches {
+                Model.append(root.staged, GameCommandBatch { commands: root.copy-commands(batch.commands), ..batch });
+            }
             root.stop();
             root.batches = root.staged;
+            root.staged = [];
             root.total-ticks = tape.ticks;
             root.command-count = root.staging-count;
             root.recorded-context = tape.context;
@@ -157,8 +165,7 @@ export component GameCommandReplay inherits Rectangle {
             root.full = false;
             root.interrupted = false;
         }
-        root.staged = [];
-        root.valid
+        accepted
     }
 
     callback play() -> bool => {

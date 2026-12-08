@@ -17,6 +17,8 @@ STANDALONE_PACKAGE = "dev.xrack.mobile_appearance"
 EMBEDDED_PACKAGE = "dev.xrack.sdk.consumer"
 INHERITED = "System direction"
 EXPLICIT = "Explicit left to right"
+SMALL_TYPE = "Small type"
+LARGE_TYPE = "Large type"
 
 
 def bounds(device: Device) -> dict[str, Box]:
@@ -104,7 +106,10 @@ def verify(
             "shell", "am", "start", "-W", "-n", f"{package}/{activity}", *extras
         )
         initial = wait_for_layout(
-            device, lambda frames: "Change width" in frames and INHERITED in frames
+            device,
+            lambda frames: (
+                {"Change width", INHERITED, SMALL_TYPE, LARGE_TYPE} <= frames.keys()
+            ),
         )
         pid = device.call("shell", "pidof", package)
 
@@ -122,16 +127,22 @@ def verify(
                 f"Expected an animated expansion: {collapsed=}, {first=}, {expanded=}"
             )
 
-        device.call("shell", "settings", "put", "system", "font_scale", "1.5")
+        device.call("shell", "settings", "put", "system", "font_scale", "2.0")
         scaled = wait_for_layout(
             device,
             lambda frames: (
                 "Reset width" in frames
-                and INHERITED in frames
+                and {INHERITED, SMALL_TYPE, LARGE_TYPE} <= frames.keys()
                 and font_width(frames[INHERITED])
                 >= font_width(initial[INHERITED]) * 1.15
             ),
         )
+        small_ratio = font_width(scaled[SMALL_TYPE]) / font_width(initial[SMALL_TYPE])
+        large_ratio = font_width(scaled[LARGE_TYPE]) / font_width(initial[LARGE_TYPE])
+        if small_ratio < 1.65 or large_ratio < 0.95 or small_ratio - large_ratio < 0.30:
+            raise AssertionError(
+                f"Expected Android nonlinear scaling: {small_ratio=:.2f}, {large_ratio=:.2f}"
+            )
         set_locale(device, package, "ar")
         mirrored = wait_for_layout(
             device,
@@ -157,12 +168,28 @@ def verify(
                 f"Reduced motion still animated the bar: {switched=}, {collapsed=}"
             )
         wait_for_layout(device, lambda frames: "Change width" in frames)
+        device.call("shell", "settings", "put", "system", "font_scale", "1.0")
+        wait_for_layout(
+            device,
+            lambda frames: (
+                {SMALL_TYPE, LARGE_TYPE} <= frames.keys()
+                and abs(
+                    font_width(frames[SMALL_TYPE]) - font_width(initial[SMALL_TYPE])
+                )
+                <= 2
+                and abs(
+                    font_width(frames[LARGE_TYPE]) - font_width(initial[LARGE_TYPE])
+                )
+                <= 2
+            ),
+        )
         if device.call("shell", "pidof", package) != pid:
             raise AssertionError(
                 f"{package} restarted while applying system preferences"
             )
         print(
-            f"PASS {package}: label width {font_width(initial[INHERITED])}"
+            f"PASS {package}: 12sp ×{small_ratio:.2f}, 30sp ×{large_ratio:.2f},"
+            f" body width {font_width(initial[INHERITED])}"
             f" → {font_width(scaled[INHERITED])} px, start x {scaled[INHERITED][0]}"
             f" → {mirrored[INHERITED][0]} px, animated bar {collapsed} → {first}"
             f" → {expanded} px, immediate collapse to {switched} px"

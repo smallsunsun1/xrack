@@ -1,4 +1,7 @@
 //! The C ABI behind the generated XRack C++ API. Values never expose Rust layout.
+#[cfg(target_os = "ios")]
+mod ios_voice;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -446,6 +449,8 @@ pub unsafe extern "C" fn xrack_value_kind(value: *const Handle<Value>) -> i32 {
             | Value::IntList(_)
             | Value::IntModel(_)
             | Value::RecordList(_) => 6,
+            Value::Length(_) => 7,
+            Value::Color(_) => 8,
             value => scalar_kind(value),
         })
     })
@@ -718,6 +723,53 @@ pub unsafe extern "C" fn xrack_record_model_row(
             .row(index)
             .ok_or("XRack model index out of bounds")?;
         Ok(Handle::new(Value::Record(row)))
+    })
+}
+
+#[repr(C)]
+pub struct ModelRowKey {
+    model: u64,
+    row: u64,
+    scope: u64,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_model_key(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    index: usize,
+    out: *mut ModelRowKey,
+) -> i32 {
+    ffi(-1, || {
+        let instance = unsafe { handle(component)? }.clone();
+        let [model, row, scope] = instance
+            .record_model_row_key(unsafe { text(name)? }, index)
+            .map_err(|error| error.to_string())?
+            .into_parts();
+        unsafe { write(out, ModelRowKey { model, row, scope }) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_record_model_index_of_key(
+    component: *const Handle<Instance>,
+    name: Bytes,
+    key: ModelRowKey,
+    out: *mut usize,
+) -> i32 {
+    ffi(-1, || {
+        let instance = unsafe { handle(component)? }.clone();
+        let key = xrack_runtime::RowKey::from_parts([key.model, key.row, key.scope]);
+        match instance
+            .record_model_row_index(unsafe { text(name)? }, key)
+            .map_err(|error| error.to_string())?
+        {
+            Some(index) => {
+                unsafe { write(out, index)? };
+                Ok(1)
+            }
+            None => Ok(0),
+        }
     })
 }
 

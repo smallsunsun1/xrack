@@ -1,0 +1,186 @@
+import { BodyPose2D, PhysicsJoint2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct BayShape { shape: string, position: point3d, size: vector3d }
+struct BayBody { id: string, body-kind: string, position: point3d, rotation: vector3d, shapes: [BayShape], mass: float }
+struct BayJoint { id: string, joint-kind: string, first: string, second: string, first-anchor: point3d, second-anchor: point3d }
+
+export component OverloadBay inherits Window {
+    title: "XRack · Overload Bay"; width: 760px; height: 456px; background: #111c2b;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready: false;
+    out property <bool> flat-broken: false;
+    out property <bool> depth-broken: false;
+    out property <int> flat-events: 0;
+    out property <int> depth-events: 0;
+    out property <float> flat-load: 0;
+    out property <float> depth-load: 0;
+    out property <int> authored-handle <- Physics3D.joint-by-id(root.world, "latch");
+    out property <point2d> flat-position <- root.flat-pose.position;
+    out property <point3d> depth-position <- Physics3D.position(root.world, root.panel);
+    out property <bool> synced: false;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -5.2, 0), 1.0 / 120.0);
+    private property <PhysicsJoint2D> flat-joint;
+    private property <int> flat-panel: 0;
+    private property <int> panel: 0;
+    private property <int> depth-joint: 0;
+    private property <BodyPose2D> flat-pose <- flat.pose(root.flat-panel);
+    private property <vector3d> depth-angles <- Physics3D.rotation(root.world, root.panel);
+    private property <point3d> mount: Point3D.new(-1.2, 1.4, 0);
+    private property <point3d> panel-start: Point3D.new(0, 1.4, 0);
+
+    flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 520px); steps-per-second: 120; }
+
+    pure function body(id: string, kind: string, center: point3d, size: vector3d) -> BayBody {
+        BayBody {
+            id: id, body-kind: kind, position: center, rotation: Vector3D.new(0, 0, 0), mass: 1,
+            shapes: [BayShape { shape: "box", position: Point3D.new(0, 0, 0), size: size }],
+        }
+    }
+
+    callback sync-rig() => {
+        root.synced = Physics3D.sync-scene(root.world, [
+            root.body("mount", "fixed", root.mount, Vector3D.new(0.28, 0.28, 0.5)),
+            root.body("panel", "dynamic", root.panel-start, Vector3D.new(1.45, 0.28, 0.72)),
+            root.body("floor", "fixed", Point3D.new(0, -0.1, 0), Vector3D.new(5, 0.2, 2.8)),
+        ], [
+            BayJoint {
+                id: "latch", joint-kind: "fixed", first: "mount", second: "panel",
+                first-anchor: Point3D.new(0, 0, 0), second-anchor: Point3D.new(-1.2, 0, 0),
+            },
+        ]);
+        if root.synced {
+            root.panel = Physics3D.body-by-id(root.world, "panel");
+            let joint = Physics3D.joint-by-id(root.world, "latch");
+            if joint > 0 && joint != root.depth-joint {
+                root.depth-joint = joint;
+                Physics3D.set-joint-break-impulse(root.world, joint, 1, 0);
+            }
+        }
+    }
+
+    callback start() => {
+        flat.clear();
+        Physics3D.clear(root.world);
+        root.flat-broken = false;
+        root.depth-broken = false;
+        root.flat-events = 0;
+        root.depth-events = 0;
+        root.flat-load = 0;
+        root.depth-load = 0;
+        root.depth-joint = 0;
+        root.automatic = false;
+
+        let mount = flat.add-box(Point2D.new(58px, 72px), Vector2D.new(16px, 30px), 0, 0, 0);
+        root.flat-panel = flat.add-box(Point2D.new(138px, 72px), Vector2D.new(80px, 25px), 1, 0.2, 0);
+        flat.add-box(Point2D.new(165px, 167px), Vector2D.new(250px, 8px), 0, 0.2, 0);
+        root.flat-joint = flat.add-fixed-joint(mount, root.flat-panel, Point2D.new(58px, 72px));
+        let armed = flat.set-joint-break-impulse(root.flat-joint, 1, 0);
+        root.sync-rig();
+        root.ready = armed && root.synced && root.depth-joint > 0;
+    }
+
+    callback push(force: float) => {
+        if root.ready && Math.is-finite(force) && force >= 0 {
+            if !root.flat-broken { flat.force(root.flat-panel, Vector2D.new(force * 100px, 0px)); }
+            if !root.depth-broken { Physics3D.apply-force(root.world, root.panel, Vector3D.new(force, 0, 0)); }
+        }
+    }
+
+    callback step(count: int) => {
+        if root.ready {
+            for _ in Math.clamp(count, 0, 480) {
+                flat.step();
+                Physics3D.step(root.world);
+                if !root.flat-broken {
+                    root.flat-load = Math.max(root.flat-load, flat.joint-linear-impulse(root.flat-joint));
+                    if flat.joint-broken(root.flat-joint) {
+                        root.flat-broken = true;
+                        root.flat-events += Model.count(flat.broken-joints());
+                    }
+                }
+                if !root.depth-broken {
+                    root.depth-load = Math.max(root.depth-load, Physics3D.joint-linear-impulse(root.world, root.depth-joint));
+                    if Physics3D.joint-broken(root.world, root.depth-joint) {
+                        root.depth-broken = true;
+                        root.depth-events += Model.count(Physics3D.broken-joints(root.world));
+                    }
+                }
+            }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 120; running <- root.automatic && root.ready;
+        step(delta, elapsed, tick) => { root.step(1); }
+    }
+
+    Text { x: 20px; y: 10px; width: 480px; height: 39px; text: "Overload Bay"; font-size: 29px; color: #ecf6ff; }
+    Text {
+        x: 20px; y: 52px; width: 720px; height: 25px; font-size: 13px; color: #afc8db;
+        text: "Load the latches, then overload them. The panels keep their physics after detaching.";
+    }
+    state-label := Text {
+        x: 482px; y: 16px; width: 258px; height: 27px; horizontal-alignment: right; font-size: 15px;
+        text <- !root.ready ? "Awaiting rig" : root.flat-broken && root.depth-broken ? "Latches released" : "Latches armed";
+        color <- root.flat-broken && root.depth-broken ? #f4bb93 : #87dfc3;
+    }
+    Rectangle {
+        x: 20px; y: 85px; width: 350px; height: 246px; border-radius: 9px; background: #20394e;
+        Text { x: 13px; y: 9px; text: "2D / FIXED LATCH"; color: #accadb; font-size: 13px; }
+        Rectangle {
+            x: 14px; y: 34px; width: 316px; height: 192px; border-radius: 7px; background: #1a3043;
+            Rectangle { x: 50px; y: 37px; width: 16px; height: 35px; background: #587b8e; }
+            Rectangle { x: 56px; y: 62px; width: 52px; height: 4px; border-radius: 2px; background: #edc28a;
+                visible <- root.ready && !root.flat-broken; }
+            Rectangle { x: 40px; y: 163px; width: 250px; height: 8px; background: #58768a; border-radius: 3px; }
+            Rectangle {
+                x <- root.flat-position.x - 40px; y <- root.flat-position.y - 12.5px;
+                width: 80px; height: 25px; border-radius: 5px; visible <- root.ready;
+                background <- root.flat-broken ? #e6a276 : #86d9c2;
+                Rectangle { x: 11px; y: 7px; width: 58px; height: 11px; border-radius: 3px; background: #416471; }
+            }
+        }
+    }
+    SceneView3D {
+        x: 390px; y: 85px; width: 350px; height: 246px; camera: "eye"; scene-background: #20394e;
+        scene-tone-map: none; ambient-intensity: 0.84;
+        eye := Camera3D {
+            position: Point3D.new(2.35, 3.45, 5.45); look-at-point: Point3D.new(0, 0.75, 0);
+            orthographic-height: 4.0;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.44, -0.9, -0.26));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.1, 0); scale: Vector3D.new(5, 0.2, 2.8); color: #426679; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-1.2, 0.7, 0); scale: Vector3D.new(0.22, 1.4, 0.45); color: #668b9e; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.96, 1.4, 0); scale: Vector3D.new(0.53, 0.12, 0.25);
+            color: #edc28a; visible <- root.ready && !root.depth-broken; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.depth-position; scale: Vector3D.new(1.45, 0.28, 0.72);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(root.depth-angles.y, root.depth-angles.x, root.depth-angles.z));
+            color <- root.depth-broken ? #e6a276 : #86d9c2; visible <- root.ready;
+        }
+    }
+    Text { x: 403px; y: 94px; text: "3D / AUTHORED LATCH"; color: #accadb; font-size: 13px; }
+    events-label := Text {
+        x: 20px; y: 342px; width: 720px; height: 26px; color: #b2cbdc; font-size: 15px;
+        text <- Strings.format("2D breaks {}   ·   3D breaks {}   ·   3D height {}",
+            root.flat-events, root.depth-events, Math.round(root.depth-position.y * 100) / 100.0);
+    }
+
+    build-button := Button { x: 20px; y: 391px; width: 107px; height: 39px; text <- root.ready ? "Reset" : "Build rig";
+        clicked => { root.start(); } }
+    tap-button := Button { x: 137px; y: 391px; width: 77px; height: 39px; text: "Load";
+        enabled <- root.ready && (!root.flat-broken || !root.depth-broken); clicked => { root.push(160); } }
+    overload-button := Button { x: 224px; y: 391px; width: 117px; height: 39px; text: "Overload";
+        enabled <- root.ready && (!root.flat-broken || !root.depth-broken); clicked => { root.push(1200); } }
+    step-button := Button { x: 351px; y: 391px; width: 80px; height: 39px; text: "Step";
+        enabled <- root.ready && !root.automatic; clicked => { root.step(24); } }
+    sync-button := Button { x: 441px; y: 391px; width: 105px; height: 39px; text: "Sync 3D";
+        enabled <- root.ready; clicked => { root.sync-rig(); } }
+    clock-button := Button { x: 556px; y: 391px; width: 113px; height: 39px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.ready; clicked => { root.automatic = !root.automatic; } }
+}

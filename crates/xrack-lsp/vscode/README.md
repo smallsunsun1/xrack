@@ -59,6 +59,22 @@ Drag a visible X, Y, or Z handle to move the selected model in its parent's coor
 
 For static mesh references, **Reveal asset** locates the file in Explorer. **Replace mesh…** opens a file picker and updates the selected record. Import options are retained. Inherited mesh references are overridden on the selected record.
 
+### Game replay files
+
+Open `examples/beacon-relay/drift-replay.xr` in Live Preview. Choose **Open Replay…** to load a `.replay.json` file recorded by the native game, then use **Step** or **Play** in the game. **Save Replay…** writes a replay that the native game can open.
+
+The interpreter preview shows these controls when the root component exposes `import-replay(tokens: [string]) -> bool` or `export-replay() -> [string]`. The file is a JSON string array up to 1 MiB. The component checks the game-specific replay data before applying it.
+
+Open `examples/beacon-relay/outpost-traverse.xr` to try **Save Game…** and **Open Game Save…**. These controls use the component's `export-save() -> [string]` and `import-save(tokens: [string]) -> bool` callbacks. The example restores the player position and hatch state after the destination sector loads.
+
+### Stage files
+
+Open `examples/beacon-relay/marker-workshop.xr` in Live Preview. Use **Open Stage…** to load an `.xrstage` file, edit the map, and choose **Save Stage…**. The native Marker Workshop can open the same file. If the selected file has unsaved editor changes, opening uses the draft and saving requires you to resolve the changes first.
+
+The root component exposes `import-stage(contents: string) -> bool` and `export-stage() -> string`. VS Code chooses the path and handles UTF-8 text up to 1 MiB, while the component validates and applies the level.
+
+Use **XRack: Import Tiled Stage…** to turn a finite orthogonal `.tmx` or `.tmj` map into a playable `.xr` entry, `.xrstage` asset, and PNG atlas. The command opens the generated entry in Live Preview. A `Collision` tile layer supplies walls, and point objects supply stage markers. Artwork layers can mix equal-size tiles from multiple PNG atlases, including external `.tsx` and `.tsj` tilesets. The importer packs the referenced tiles into one atlas and keeps their orientations and layer order. [Tiled TMX map format](https://doc.mapeditor.org/en/stable/reference/tmx-map-format/) · [Tiled JSON map format](https://doc.mapeditor.org/en/stable/reference/json-map-format/)
+
 ## Source debugging
 
 Set a breakpoint on a statement in a `.xr` callback or function, then run **XRack: Debug Preview**. Interact with the preview to reach the breakpoint. Use **Step Over**, **Step Into**, and **Step Out** in the VS Code debug toolbar. The **Call Stack** links to XR source, and **Variables** shows locals and cached properties for the innermost call. Restart the debug session after editing the source.

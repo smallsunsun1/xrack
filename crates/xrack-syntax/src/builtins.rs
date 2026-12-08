@@ -2061,6 +2061,9 @@ operations!(GeometryFunction {
     TextureRgba8 => "texture-rgba8",
     TileCell => "tile-cell",
     TileCellIndex => "tile-cell-index",
+    TileVisibilityPath => "tile-visibility-path",
+    TileVisibleCells => "tile-visible-cells",
+    TileFogTexture => "tile-fog-texture",
     TileFindPath => "tile-find-path",
     FindNavigationPath3D => "find-navigation-path-3d",
     NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
@@ -2114,6 +2117,7 @@ operations!(GeometryFunction {
     ClosestPointOn3D => "closest-point-on-3d",
     SphereCast3D => "sphere-cast-3d",
     CapsuleCast3D => "capsule-cast-3d",
+    CapsuleSupports3D => "capsule-supports-3d",
     SphereOverlap3D => "sphere-overlap-3d",
     CapsuleOverlap3D => "capsule-overlap-3d",
     CapsuleTriggerOverlap3D => "capsule-trigger-overlap-3d",
@@ -2172,6 +2176,7 @@ impl GeometryFunction {
             Self::PathTransform
             | Self::PathArc
             | Self::PathTangentArc
+            | Self::TileVisibilityPath
             | Self::CanvasTextOutline
             | Self::CanvasDataUrl
             | Self::CanvasImageUrl => Type::String,
@@ -2202,6 +2207,7 @@ impl GeometryFunction {
             Self::MeshNodeIndices3D
             | Self::GridIndices3D
             | Self::TileFindPath
+            | Self::TileVisibleCells
             | Self::FindNavigationPath3D => Type::IntList,
             Self::MeshMaterialSlots3D
             | Self::MaterialMapNames3D
@@ -2223,6 +2229,7 @@ impl GeometryFunction {
             | Self::CanvasReadViewportPixels
             | Self::CanvasImageData
             | Self::TextureTransparent
+            | Self::TileFogTexture
             | Self::CanvasPutImageRegion => Type::TextureData2D,
             Self::TexturePixel => Type::Color,
             Self::TextureRgbaBytes => Type::IntList,
@@ -2294,6 +2301,7 @@ impl GeometryFunction {
             | Self::RayHitAll3D
             | Self::SphereOverlap3D
             | Self::CapsuleOverlap3D
+            | Self::CapsuleSupports3D
             | Self::CapsuleTriggerOverlap3D
             | Self::CapsuleTriggerCrossings3D
             | Self::HitSubset3D
@@ -2377,6 +2385,7 @@ impl GeometryFunction {
                 | Self::SphereSlide3D
                 | Self::SphereWalk3D
                 | Self::CapsuleCast3D
+                | Self::CapsuleSupports3D
                 | Self::CapsuleOverlap3D
                 | Self::CapsuleTriggerOverlap3D
                 | Self::CapsuleTriggerCrossings3D
@@ -2500,7 +2509,12 @@ operations!(PhysicsFunction {
     SetCharacterMovement => "set-character-movement",
     SetCharacterGravity => "set-character-gravity",
     SetCharacterMidAirControl => "set-character-mid-air-control",
+    SetCharacterInheritPlatformVelocity => "set-character-inherit-platform-velocity",
+    SetCharacterShape => "set-character-shape",
+    SetCharacterClimbing => "set-character-climbing",
+    CharacterClimbing => "character-climbing",
     SetCharacterOptions => "set-character-options",
+    SetCharacterWallOptions => "set-character-wall-options",
     JumpCharacter => "jump-character",
     RequestCharacterJump => "request-character-jump",
     TeleportCharacter => "teleport-character",
@@ -2510,6 +2524,9 @@ operations!(PhysicsFunction {
     CharacterCollisions => "character-collisions",
     CharacterSupport => "character-support",
     CharacterJumpCount => "character-jump-count",
+    CharacterWallNormal => "character-wall-normal",
+    CharacterWallSliding => "character-wall-sliding",
+    CharacterWallJumpCount => "character-wall-jump-count",
     SetCharacterHitReports => "set-character-hit-reports",
     CharacterHits => "character-hits",
     RayCast => "ray-cast",
@@ -2543,6 +2560,7 @@ impl PhysicsFunction {
             | Self::CharacterCollisions
             | Self::CharacterSupport
             | Self::CharacterJumpCount
+            | Self::CharacterWallJumpCount
             | Self::TriggerCount
             | Self::StepCount
             | Self::Advance
@@ -2584,6 +2602,7 @@ impl PhysicsFunction {
             | Self::InertiaColumn
             | Self::InterpolatedRotation
             | Self::Gravity
+            | Self::CharacterWallNormal
             | Self::CharacterGravity => Type::Vector3D,
             Self::TriggerOverlaps
             | Self::SyncBodies
@@ -2642,11 +2661,17 @@ impl PhysicsFunction {
             | Self::SetCharacterMovement
             | Self::SetCharacterGravity
             | Self::SetCharacterMidAirControl
+            | Self::SetCharacterInheritPlatformVelocity
+            | Self::SetCharacterShape
+            | Self::SetCharacterClimbing
+            | Self::CharacterClimbing
             | Self::SetCharacterOptions
+            | Self::SetCharacterWallOptions
             | Self::JumpCharacter
             | Self::RequestCharacterJump
             | Self::TeleportCharacter
             | Self::CharacterGrounded
+            | Self::CharacterWallSliding
             | Self::CharacterHitWall
             | Self::CharacterHitCeiling
             | Self::Remove
@@ -2695,7 +2720,11 @@ impl PhysicsFunction {
                 | Self::SetCharacterMovement
                 | Self::SetCharacterGravity
                 | Self::SetCharacterMidAirControl
+                | Self::SetCharacterInheritPlatformVelocity
+                | Self::SetCharacterShape
+                | Self::SetCharacterClimbing
                 | Self::SetCharacterOptions
+                | Self::SetCharacterWallOptions
                 | Self::JumpCharacter
                 | Self::RequestCharacterJump
                 | Self::TeleportCharacter
@@ -4433,6 +4462,7 @@ pub const MESH_LOADER_OUTPUTS: &[(&str, Type)] = &[
     ("world-bounds", Type::Bounds3D),
     ("status", Type::String),
     ("error", Type::String),
+    ("request-revision", Type::Int),
 ];
 
 pub const LOADER_OUTPUTS: &[(&str, Type)] = &[
@@ -4552,6 +4582,10 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "movement",
     "gravity",
     "mid-air-control",
+    "inherit-platform-velocity",
+    "wall-slide-speed",
+    "wall-jump-speed",
+    "wall-jump-lock-seconds",
     "step-height",
     "snap-distance",
     "max-slope",
@@ -4817,9 +4851,18 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
             return Some(match name {
                 "position" => Type::Point3D,
                 "movement" | "gravity" => Type::Vector3D,
-                "visible" | "mid-air-control" | "report-hits" => Type::Bool,
-                "radius" | "segment-height" | "step-height" | "snap-distance" | "max-slope"
-                | "push-mass" => Type::Float,
+                "visible" | "mid-air-control" | "inherit-platform-velocity" | "report-hits" => {
+                    Type::Bool
+                }
+                "radius"
+                | "segment-height"
+                | "step-height"
+                | "snap-distance"
+                | "max-slope"
+                | "push-mass"
+                | "wall-slide-speed"
+                | "wall-jump-speed"
+                | "wall-jump-lock-seconds" => Type::Float,
                 _ => return None,
             });
         }
@@ -5578,6 +5621,9 @@ const fn geometry(
         GeometryFunction::TextureRgba8 => ("TextureData2D", "rgba8", "texturedata2d"),
         GeometryFunction::TileCell => ("Tiles2D", "cell", "int"),
         GeometryFunction::TileCellIndex => ("Tiles2D", "cell-index", "int"),
+        GeometryFunction::TileVisibilityPath => ("Tiles2D", "visibility-path", "string"),
+        GeometryFunction::TileVisibleCells => ("Tiles2D", "visible-cells", "[int]"),
+        GeometryFunction::TileFogTexture => ("Tiles2D", "fog-texture", "texturedata2d"),
         GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
         GeometryFunction::NearestReachableWaypoint3D => {
@@ -5639,6 +5685,7 @@ const fn geometry(
         GeometryFunction::ClosestPointOn3D => ("Scene3D", "closest-point-on", "hit3d"),
         GeometryFunction::SphereCast3D => ("Scene3D", "sphere-cast", "hit3d"),
         GeometryFunction::CapsuleCast3D => ("Scene3D", "capsule-cast", "hit3d"),
+        GeometryFunction::CapsuleSupports3D => ("Scene3D", "capsule-supports", "[hit3d]"),
         GeometryFunction::SphereOverlap3D => ("Scene3D", "sphere-overlap", "[hit3d]"),
         GeometryFunction::CapsuleOverlap3D => ("Scene3D", "capsule-overlap", "[hit3d]"),
         GeometryFunction::CapsuleTriggerOverlap3D => {
@@ -5978,6 +6025,16 @@ const WORLD_CAPSULE_OVERLAP: &[Parameter] = &[
     Parameter::with_type("center: point3d", &Type::Point3D),
     SPHERE_RADIUS,
     Parameter::with_type("segment-height: float", &Type::Float),
+    LAYER_MASK,
+];
+const WORLD_CAPSULE_SUPPORTS: &[Parameter] = &[
+    WORLD_RAY[0],
+    WORLD_RAY[1],
+    Parameter::with_type("depth: float", &Type::Float),
+    SPHERE_RADIUS,
+    WORLD_CAPSULE_OVERLAP[3],
+    Parameter::with_type("max-slope: float", &Type::Float),
+    Parameter::with_type("limit: int", &Type::Int),
     LAYER_MASK,
 ];
 const WORLD_TRIGGER_PATH: &[Parameter] = &[
@@ -6378,17 +6435,17 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("linear-limit: float", &Type::Float),
             Parameter::with_type("angular-limit: float", &Type::Float),
         ],
-        "Detach a joint after a fixed step whose solver impulse exceeds either limit. Zero disables that limit.",
+        "Detach a joint when the impulse written back at the end of a fixed step exceeds either limit. Zero disables that limit.",
     ),
     physics(
         PhysicsFunction::JointLinearImpulse,
         &[PHYSICS_WORLD, PHYSICS_JOINT],
-        "Read the linear impulse magnitude, including the load at a break reported in the latest batch.",
+        "Read the last linear solver impulse written back, including the load at a break in the latest batch.",
     ),
     physics(
         PhysicsFunction::JointAngularImpulse,
         &[PHYSICS_WORLD, PHYSICS_JOINT],
-        "Read the angular impulse magnitude, including the load at a break reported in the latest batch.",
+        "Read the last angular solver impulse written back, including the load at a break in the latest batch.",
     ),
     physics(
         PhysicsFunction::JointBroken,
@@ -6849,6 +6906,39 @@ pub const FUNCTIONS: &[Function] = &[
         "Choose whether to accept new movement input while airborne. This is enabled by default.",
     ),
     physics(
+        PhysicsFunction::SetCharacterInheritPlatformVelocity,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("enabled: bool", &Type::Bool),
+        ],
+        "Keep the horizontal and upward velocity of a moving kinematic platform when leaving it. Disabled by default. Landing clears the inherited velocity.",
+    ),
+    physics(
+        PhysicsFunction::SetCharacterClimbing,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("enabled: bool", &Type::Bool),
+        ],
+        "Control a character with collision-constrained climbing velocity. Leaving restores the configured gravity and ground movement.",
+    ),
+    physics(
+        PhysicsFunction::CharacterClimbing,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Returns whether the character is in climbing mode.",
+    ),
+    physics(
+        PhysicsFunction::SetCharacterShape,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("radius: float", &Type::Float),
+            Parameter::with_type("segment-height: float", &Type::Float),
+        ],
+        "Resize a capsule character in place, keeping its feet at the same height. Returns false if the new shape is obstructed.",
+    ),
+    physics(
         PhysicsFunction::SetCharacterOptions,
         &[
             PHYSICS_WORLD,
@@ -6861,13 +6951,24 @@ pub const FUNCTIONS: &[Function] = &[
         "Set stair height, ground snap distance, maximum climb angle in degrees and effective pushing mass.",
     ),
     physics(
+        PhysicsFunction::SetCharacterWallOptions,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("slide-speed: float", &Type::Float),
+            Parameter::with_type("jump-speed: float", &Type::Float),
+            Parameter::with_type("lock-seconds: float", &Type::Float),
+        ],
+        "Configure airborne wall descent speed, horizontal wall jump speed, and the movement input lock in simulated seconds. Zero speed disables the corresponding action.",
+    ),
+    physics(
         PhysicsFunction::JumpCharacter,
         &[
             PHYSICS_WORLD,
             PHYSICS_BODY,
             Parameter::with_type("speed: float", &Type::Float),
         ],
-        "Start a jump along world Y when the character is grounded.",
+        "Start a jump along world Y from support, or jump away from a wall when wall jump is enabled.",
     ),
     physics(
         PhysicsFunction::RequestCharacterJump,
@@ -6878,7 +6979,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("buffer-seconds: float", &Type::Float),
             Parameter::with_type("coyote-seconds: float", &Type::Float),
         ],
-        "Jump immediately from support or shortly after leaving it. An airborne request may wait for the next landing within its simulated time buffer.",
+        "Jump immediately from support, within the grace window, or from a valid wall when enabled. A buffered request can wait for ground or an eligible wall.",
     ),
     physics(
         PhysicsFunction::TeleportCharacter,
@@ -6914,6 +7015,21 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::CharacterJumpCount,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Count actual jump launches since creation or teleportation, including jumps released from the buffer.",
+    ),
+    physics(
+        PhysicsFunction::CharacterWallNormal,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Read the horizontal outward normal of the last verified airborne wall contact. Returns zero without a wall contact.",
+    ),
+    physics(
+        PhysicsFunction::CharacterWallSliding,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Returns whether the character is pressing into a wall and using the configured descent limit.",
+    ),
+    physics(
+        PhysicsFunction::CharacterWallJumpCount,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Count jumps launched from walls since character creation or teleportation.",
     ),
     physics(
         PhysicsFunction::SetCharacterHitReports,
@@ -7608,6 +7724,42 @@ pub const FUNCTIONS: &[Function] = &[
         "Converts map-local logical pixels to a row-major cell index, or −1 for empty or out-of-map cells.",
     ),
     geometry(
+        GeometryFunction::TileVisibilityPath,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("source: point2d", &Type::Point2D),
+            Parameter::with_type("radius: length", &Type::Length),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+        ],
+        "Build a closed SVG path for the part of a map visible from a point. Tiles in blocking cast shadows. The square query extent is clipped to the map. An opaque origin or a region exceeding 4096 cells or 128 cells on either side returns an empty path.",
+    ),
+    geometry(
+        GeometryFunction::TileVisibleCells,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("source: point2d", &Type::Point2D),
+            Parameter::with_type("radius: length", &Type::Length),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+        ],
+        "List cells visible within a map-local radius, in row-major order. A ray can reveal its first opaque cell. The source cell is included when valid. Query limits match visibility-path.",
+    ),
+    geometry(
+        GeometryFunction::TileFogTexture,
+        &[
+            Parameter::with_type("states: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("hidden: color", &Type::Color),
+            Parameter::with_type("remembered: color", &Type::Color),
+        ],
+        "Create a fog texture with one texel per cell. State 0 uses the hidden color, 1 the remembered color and 2 is clear. Missing cells use the hidden color.",
+    ),
+    geometry(
         GeometryFunction::TileFindPath,
         &[
             Parameter::with_type("tiles: [int]", &Type::IntList),
@@ -7616,8 +7768,9 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("goal: int", &Type::Int),
             Parameter::with_type("blocking: [int]", &Type::IntList),
             Parameter::optional("diagonal?: bool", &Type::Bool),
+            Parameter::optional("costs?: [int]", &Type::IntList),
         ],
-        "Finds a minimum-cost route between row-major cell indices. Includes both endpoints, or returns an empty list if no route exists. Diagonal movement is off by default and requires both neighboring cells to be clear.",
+        "Finds a minimum-cost route between row-major cell indices, including both endpoints. Diagonal movement is optional and requires both neighboring cells to be clear. Supply one positive cost multiplier per cell to weight the cost of entering it. Empty costs use unit weights. An invalid cost grid or unreachable goal returns an empty list.",
     ),
     geometry(
         GeometryFunction::TileMoveBox,
@@ -7810,6 +7963,11 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::CapsuleCast3D,
         WORLD_CAPSULE_CAST,
         "Sweeps a upright world-space capsule along a nonzero direction and returns the first contact. Distance is center travel; position is the contact on the collider.",
+    ),
+    geometry(
+        GeometryFunction::CapsuleSupports3D,
+        WORLD_CAPSULE_SUPPORTS,
+        "Finds standable capsule centers below an origin, highest first, including under decks. Each hit's distance measures the downward displacement to the standing center.",
     ),
     geometry(
         GeometryFunction::CapsuleOverlap3D,

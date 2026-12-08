@@ -26,6 +26,8 @@ winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 unicode-segmentation.workspace = true
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["sync"] }
 url = "=2.5.8"
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
@@ -33,8 +35,6 @@ arboard = { version = "=3.7.0", default-features = false, features = ["wayland-d
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "=0.6.1", features = ["native-activity"] }
 jni = { version = "=0.22.4", default-features = false }
-tempfile = "=3.27.0"
-tokio = { version = "=1.54.1", features = ["sync"] }
 winit = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -43,12 +43,11 @@ block2 = "=0.5.1"
 core-foundation = "=0.10.1"
 objc2 = "=0.5.3"
 objc2-core-location = { version = "=0.2.2", default-features = false, features = ["CLError", "CLErrorDomain", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
-objc2-foundation = { version = "=0.2.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSFileCoordinator", "NSFileManager", "NSFormatter", "NSItemProvider", "NSLocale", "NSPathUtilities", "NSProgress", "NSURL", "NSNotification", "NSNumberFormatter", "NSObject", "NSOperation", "NSProcessInfo", "NSSet", "NSString", "NSThread", "NSUndoManager", "NSUserActivity", "NSValue", "block2"] }
-objc2-ui-kit = { version = "=0.2.2", default-features = false, features = ["NSItemProvider_UIKitAdditions", "UIAccessibility", "UIAccessibilityCustomAction", "UIAccessibilityContainer", "UIAction", "UIActivity", "UIActivityViewController", "UIAlertController", "UIApplication", "UIBarButtonItem", "UIBarItem", "UIBezierPath", "UIColor", "UIColorPickerViewController", "UIFeedbackGenerator", "UIControl", "UIContentSizeCategory", "UIDocumentPickerViewController", "UIDragInteraction", "UIDragItem", "UIDragPreview", "UIDragSession", "UIDropInteraction", "UIInteraction", "UIEditMenuInteraction", "UIEvent", "UIFontMetrics", "UIGeometry", "UIGestureRecognizer", "UIGestureRecognizerSubclass", "UIHoverGestureRecognizer", "UIHoverStyle", "UIImpactFeedbackGenerator", "UIInterface", "UIKey", "UIKeyConstants", "UICommand", "UIPress", "UIPressesEvent", "UIKeyboardLayoutGuide", "UILabel", "UILayoutGuide", "UILongPressGestureRecognizer", "UIMenu", "UIMenuElement", "UINotificationFeedbackGenerator", "UIOpenURLContext", "UIPanGestureRecognizer", "UIPasteboard", "UIPinchGestureRecognizer", "UIPointerAccessory", "UIPointerInteraction", "UIPointerRegion", "UIPointerStyle", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIRotationGestureRecognizer", "UIScene", "UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIScrollView", "UISelectionFeedbackGenerator", "UITextField", "UITextInput", "UITextInputTraits", "UITextView", "UIToolbar", "UITouch", "UITrackingLayoutGuide", "UITraitCollection", "UIView", "UIViewController", "UIViewControllerTransitionCoordinator", "UIWindow", "UIWindowScene", "block2", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { version = "=0.2.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSFileCoordinator", "NSFileManager", "NSFormatter", "NSItemProvider", "NSLocale", "NSPathUtilities", "NSProgress", "NSRunLoop", "NSURL", "NSNotification", "NSNumberFormatter", "NSObject", "NSOperation", "NSProcessInfo", "NSSet", "NSString", "NSThread", "NSUndoManager", "NSUserActivity", "NSValue", "block2"] }
+objc2-ui-kit = { version = "=0.2.2", default-features = false, features = ["NSItemProvider_UIKitAdditions", "UIAccessibility", "UIAccessibilityCustomAction", "UIAccessibilityContainer", "UIAction", "UIActivity", "UIActivityViewController", "UIAlertController", "UIApplication", "UIBarButtonItem", "UIBarItem", "UIBezierPath", "UIColor", "UIColorPickerViewController", "UIFeedbackGenerator", "UIControl", "UIContentSizeCategory", "UIDocumentPickerViewController", "UIDragInteraction", "UIDragItem", "UIDragPreview", "UIDragSession", "UIDropInteraction", "UIInteraction", "UIEditMenuInteraction", "UIEvent", "UIFontMetrics", "UIGeometry", "UIGestureRecognizer", "UIGestureRecognizerSubclass", "UIHoverGestureRecognizer", "UIHoverStyle", "UIImpactFeedbackGenerator", "UIInterface", "UIKey", "UIKeyConstants", "UICommand", "UIPress", "UIPressesEvent", "UIKeyboardLayoutGuide", "UILabel", "UILayoutGuide", "UILongPressGestureRecognizer", "UIMenu", "UIMenuElement", "UINotificationFeedbackGenerator", "UIOpenURLContext", "UIPanGestureRecognizer", "UIPasteboard", "UIPinchGestureRecognizer", "UIPointerAccessory", "UIPointerInteraction", "UIPointerRegion", "UIPointerStyle", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIRotationGestureRecognizer", "UIScene", "UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIScrollView", "UISelectionFeedbackGenerator", "UITextField", "UITextInput", "UITextInputTraits", "UITextView", "UIToolbar", "UITouch", "UITrackingLayoutGuide", "UITraitCollection", "UIView", "UIViewController", "UIViewControllerTransitionCoordinator", "UIWindow", "UIWindowScene", "UIOrientation", "UIWindowSceneGeometryPreferences", "UIWindowSceneGeometryPreferencesIOS", "block2", "objc2-uniform-type-identifiers"] }
+objc2-quartz-core = { version = "=0.2.2", default-features = false, features = ["CADisplayLink", "std"] }
 objc2-uniform-type-identifiers = { version = "=0.2.2", default-features = false, features = ["UTCoreTypes", "UTType"] }
 security-framework-sys = "=2.17.0"
-tempfile = "=3.27.0"
-tokio = { version = "=1.54.1", features = ["sync"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 rfd = "=0.18.0"
@@ -61,7 +60,6 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-lite = "=2.6.1"
-tokio = { version = "=1.54.1", features = ["sync"] }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

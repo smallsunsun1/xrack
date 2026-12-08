@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, ops::Range};
 use crate::{Length, Node, Point2D, Value, VecModel, Vector2D};
 
 mod navigation;
-pub use navigation::{find_tile_path, tile_cell_index};
+mod visibility;
+pub use navigation::{find_tile_path, find_tile_path_with_costs, tile_cell_index};
+pub use visibility::{tile_fog_texture, tile_visibility_path, tile_visible_cells};
 
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -89,7 +91,11 @@ impl<'a> TileGrid<'a> {
     }
 
     pub fn for_node(node: &'a Node) -> Option<Self> {
-        let cells = match node.properties.get("tiles")? {
+        Self::for_node_property(node, "tiles")
+    }
+
+    pub fn for_node_property(node: &'a Node, property: &str) -> Option<Self> {
+        let cells = match node.properties.get(property)? {
             Value::IntList(cells) => TileCells::Slice(cells),
             Value::IntModel(cells) => TileCells::Model(cells),
             _ => return None,

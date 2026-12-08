@@ -12,6 +12,90 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn mobile_bindings_follow_the_host_interface_and_bundle_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, path::PathBuf};
+    use xrack_compiler::{MobileBindings, pack_runtime_bundle_with_bindings};
+
+    let work = std::env::var_os("TEST_TMPDIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join(format!("xrack-mobile-bindings-{}", std::process::id()));
+    let source = work.join("UI");
+    let entry = source.join("main.xr");
+    let output = work.join("bundle");
+    fs::create_dir_all(&source)?;
+    fs::write(
+        &entry,
+        r#"
+        export struct Entry { caption: string, tags: [string] }
+        export enum Status { Empty, Ready(Entry) }
+        export component App inherits Window {
+            in-out property <[Entry]> rows: [];
+            out property <[Entry]> visible-rows <- root.rows;
+            in-out property <Status> state: Status::Empty;
+            in-out property <length> gutter: 12.5px;
+            in-out property <color> highlight: #fa332280;
+            out property <int> count <- Model.count(root.rows);
+            pure callback echo(Entry) -> Entry;
+            echo(value) => { value }
+        }
+        "#,
+    )?;
+    pack_runtime_bundle_with_bindings(
+        &entry,
+        None,
+        &output,
+        None,
+        None,
+        Some(&MobileBindings::Swift),
+    )?;
+    let swift = fs::read_to_string(output.join("XRackUI.swift"))?;
+    assert!(swift.contains("public func getCount() throws -> Swift.Int64"));
+    assert!(!swift.contains("func setCount("));
+    assert!(swift.contains("getGutter() throws -> XRackLength"));
+    assert!(swift.contains("getHighlight() throws -> XRackColor"));
+    assert!(swift.contains("public func setRows(_ value: [XRackUI.Entry])"));
+    assert!(swift.contains("modelRows() throws -> XRackMutableRecordModel<XRackUI.Entry>"));
+    assert!(swift.contains("modelVisibleRows() throws -> XRackReadOnlyRecordModel<XRackUI.Entry>"));
+    assert!(swift.contains("case ready(value0: XRackUI.Entry)"));
+    assert!(swift.contains(
+        "public func onEcho(_ handler: @escaping (XRackUI.Entry) throws -> XRackUI.Entry)"
+    ));
+    assert!(output.join("ui.mlir").is_file());
+    assert!(output.join("ui.json").is_file());
+
+    let kotlin = MobileBindings::Kotlin("dev.xrack.testing".into());
+    pack_runtime_bundle_with_bindings(&entry, None, &output, None, None, Some(&kotlin))?;
+    let source = fs::read_to_string(output.join("XRackUI.kt"))?;
+    assert!(source.contains("package dev.xrack.testing"));
+    assert!(source.contains("public fun getCount(): kotlin.Long"));
+    assert!(!source.contains("fun setCount("));
+    assert!(source.contains("getGutter(): dev.xrack.platform.XRackLength"));
+    assert!(source.contains("getHighlight(): dev.xrack.platform.XRackColor"));
+    assert!(source.contains("public fun setRows(value: kotlin.collections.List<XRackUI.Entry>)"));
+    assert!(source.contains("public data class Ready(public val value0: XRackUI.Entry)"));
+    assert!(
+        source.contains("modelRows(): dev.xrack.platform.XRackMutableRecordModel<XRackUI.Entry>")
+    );
+    assert!(source.contains(
+        "modelVisibleRows(): dev.xrack.platform.XRackReadOnlyRecordModel<XRackUI.Entry>"
+    ));
+    assert!(!output.join("XRackUI.swift").exists());
+
+    let invalid = MobileBindings::Kotlin("not.a-valid.package".into());
+    let result =
+        pack_runtime_bundle_with_bindings(&entry, None, &output, None, None, Some(&invalid));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("invalid Kotlin package name")
+    );
+    assert_eq!(fs::read_to_string(output.join("XRackUI.kt"))?, source);
+    Ok(())
+}
+
+#[test]
 fn runtime_bundle_relocates_imported_assets_and_replaces_previous_outputs()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, path::PathBuf};
@@ -4960,6 +5044,75 @@ fn window_and_control_fonts_keep_typed_bindings_through_mlir() {
 }
 
 #[test]
+fn text_assets_are_source_relative_tracked_and_embedded() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::{collections::BTreeMap, fs, path::PathBuf};
+    use xrack_compiler::{compile_with_inputs, prepare_mlir_preview, prepare_preview};
+
+    let root = std::env::var_os("TEST_TMPDIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join(format!("xrack-text-assets-{}", std::process::id()));
+    let imported = root.join("shared");
+    fs::create_dir_all(&imported)?;
+    let entry = root.join("app.xr");
+    let source =
+        r#"import { MapText } from "shared/maps.xr"; export component App inherits MapText {}"#;
+    let asset = imported.join("courtyard.xrstage");
+    let original = "起点\r\n\"goal\"\r\n";
+    fs::write(&asset, original)?;
+    fs::write(
+        imported.join("maps.xr"),
+        r#"export component MapText inherits Window {
+            out property <string> level-text: @text-file("courtyard.xrstage");
+        }"#,
+    )?;
+    let filename = entry.to_str().ok_or("entry must be UTF-8")?;
+    let asset = asset.canonicalize()?;
+    let (_, inputs) =
+        compile_with_inputs(source, filename, None, Some(std::slice::from_ref(&asset)))?;
+    assert!(inputs.contains(&asset));
+    let undeclared = compile_with_inputs(source, filename, None, Some(&[])).unwrap_err();
+    assert!(
+        undeclared
+            .to_string()
+            .contains("not declared in xr_ui_library")
+    );
+
+    let preview = prepare_preview(source, filename, BTreeMap::new())?;
+    let overridden = prepare_preview(
+        source,
+        filename,
+        BTreeMap::from([(asset.clone(), "Unsaved courtyard\n".into())]),
+    )?;
+    fn has_text(module: &mlir::Module, expected: &str) -> bool {
+        fn check(op: mlir::OperationRef<'_>, expected: &str) -> bool {
+            (op.name() == "xr.text_file" && op.attribute("contents") == Some(expected))
+                || op.children().any(|child| check(child, expected))
+        }
+        module.operations().any(|op| check(op, expected))
+    }
+    assert!(has_text(&preview.module, original));
+    assert!(overridden.inputs.contains(&asset));
+    assert!(has_text(&overridden.module, "Unsaved courtyard\n"));
+    let document = xrack_compiler::parse_document(source, filename, None)?;
+    let lowered = xrack_compiler::lower(&document, filename)?;
+    assert!(has_text(&lowered, original));
+
+    fs::write(&asset, [0xff])?;
+    let invalid = prepare_preview(source, filename, BTreeMap::new())
+        .err()
+        .ok_or("invalid UTF-8 accepted")?;
+    assert!(invalid.to_string().contains("maps.xr:"));
+    assert!(invalid.to_string().contains("text asset must be UTF-8"));
+    fs::remove_file(&asset)?;
+    let exported = preview.module.to_mlir();
+    let restored = prepare_mlir_preview(&exported, filename)?;
+    assert!(has_text(&restored.module, original));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn translation_catalogs_validate_imported_calls_and_track_build_inputs() {
     use std::{fs, path::PathBuf};
     use xrack_compiler::{compile_with_inputs, export_mlir, parse_document, prepare_mlir_preview};
@@ -6796,12 +6949,20 @@ fn file_dialog_open_and_result_signatures_are_verified() {
                 name-filters <- ["Text files (*.txt)"];
                 accepted(files) => { root.paths = files; }
             }
+            export-dialog := FileDialog {
+                mode <- save-file;
+                export-source <- "/tmp/draft.txt";
+                exported => { root.paths = []; }
+            }
         }
     "#;
     let compiled = compile(source, "files.xr").unwrap();
     assert!(compiled.mlir.contains("xr.native_dialog_open"));
     assert!(compiled.mlir.contains("!xr.filedialogmode"));
     assert!(compiled.rust.to_string().contains("NativeDialogSlot"));
+    assert!(compiled.rust.to_string().contains("FileExported"));
+    assert!(compiled.mlir.contains("export-source"));
+    assert!(compiled.mlir.contains("exported"));
     let raw = lower(source, "files.xr");
     assert!(mlir::process(&raw.replace("xr.native_dialog_open", "xr.file_dialog_open")).is_ok());
     let wrong_owner = raw.replace("owner = \"picker\"", "owner = \"root\"");
@@ -6816,6 +6977,8 @@ fn file_dialog_open_and_result_signatures_are_verified() {
             .unwrap_err()
             .contains("FileDialog requires accepted([string])")
     );
+    let bad_export = source.replace("exported =>", "exported(output) =>");
+    assert!(compile(&bad_export, "files.xr").is_err());
     let pure = source.replace("callback choose;", "pure callback choose;");
     assert!(
         compile(&pure, "files.xr")
@@ -7692,6 +7855,20 @@ fn input_purpose_has_a_typed_binding_and_a_verified_mlir_enum() {
             LineEdit { input-type <- password; input-purpose <- new-password; }
             ComboBox { editable <- true; input-purpose <- one-time-code; }
             LineEdit { input-purpose <- root.fallback; }
+            LineEdit { input-type <- email; input-purpose <- email; }
+            LineEdit { input-type <- tel; input-purpose <- tel; }
+            LineEdit { input-purpose <- name; }
+            LineEdit { input-purpose <- given-name; }
+            LineEdit { input-purpose <- middle-name; }
+            LineEdit { input-purpose <- family-name; }
+            LineEdit { input-purpose <- street-address; }
+            LineEdit { input-purpose <- address-line1; }
+            LineEdit { input-purpose <- address-line2; }
+            LineEdit { input-purpose <- address-city; }
+            LineEdit { input-purpose <- address-region; }
+            LineEdit { input-purpose <- address-sublocality; }
+            LineEdit { input-purpose <- postal-code; }
+            ComboBox { editable <- true; input-purpose <- country-name; }
         }
     "#;
     let compilation = compile(source, "input-purpose.xr").unwrap();
@@ -7702,6 +7879,20 @@ fn input_purpose_has_a_typed_binding_and_a_verified_mlir_enum() {
         "NewPassword",
         "OneTimeCode",
         "Auto",
+        "Email",
+        "Tel",
+        "Name",
+        "GivenName",
+        "MiddleName",
+        "FamilyName",
+        "StreetAddress",
+        "AddressLine1",
+        "AddressLine2",
+        "AddressCity",
+        "AddressRegion",
+        "AddressSublocality",
+        "PostalCode",
+        "CountryName",
     ] {
         assert!(
             compilation

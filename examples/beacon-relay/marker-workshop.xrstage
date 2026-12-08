@@ -1,0 +1,10 @@
+# # # # # # #
+# . . . . . #
+S . . . . . G
+# . . . . . #
+# # # # # # #
+[markers]
+spawn hero 1 2
+pickup cell-pack 3 2 battery
+trigger relay 5 2 arrival
+waypoint north 3 1

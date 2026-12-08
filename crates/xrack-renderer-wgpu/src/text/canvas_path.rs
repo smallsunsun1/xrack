@@ -6,6 +6,7 @@ use std::{borrow::Cow, fmt::Write, rc::Rc};
 use ttf_parser::{GlyphId, OutlineBuilder, Tag};
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
+use xrack_layout::FontScale;
 use xrack_painter::{
     Align, Baseline, Canvas, Color, FontId, Paint, Path, PositionedGlyph, TextMetrics,
     renderer::WGPURenderer,
@@ -483,7 +484,7 @@ struct CanvasTextFonts {
     default_family: String,
     default_weight: u16,
     default_size: Option<f32>,
-    text_scale: f32,
+    font_scale: FontScale,
     system_bold_text: bool,
 }
 
@@ -494,7 +495,7 @@ impl TextSystem {
             default_family: self.default_family.clone(),
             default_weight: self.default_weight,
             default_size: self.default_size,
-            text_scale: self.text_scale,
+            font_scale: self.font_scale.clone(),
             system_bold_text: self.system_bold_text,
         }
     }
@@ -554,7 +555,7 @@ impl TextSystem {
         };
         let mut styled = self.font_context().apply_canvas_paint(
             request,
-            size * f64::from(self.text_scale),
+            self.font_scale.scale(size),
             device_scale,
             paint,
             self.system_bold_text,
@@ -699,7 +700,7 @@ impl CanvasTextFonts {
         };
         self.context.apply_canvas_paint(
             request,
-            size * f64::from(self.text_scale),
+            self.font_scale.scale(size),
             1.0,
             Paint::color(Color::white()),
             self.system_bold_text,

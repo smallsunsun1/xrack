@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use camera_2d_ui::Camera2DProbe;
+use camera_2d_ui::{Camera2DProbe, RepeatedCamera2DProbe};
 use follow_camera_ui::FollowCameraProbe;
 use xrack_layout::Point;
 use xrack_renderer_wgpu::{RenderDevice, Renderer, preview::PreviewScene};
@@ -103,6 +103,61 @@ fn camera_projection_matches_pixels_clipping_and_clicks_in_both_backends()
         dynamic.get("source-point")?,
         Value::Point2D(point(-2.0, -2.0))
     );
+    assert_eq!(dynamic.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn camera_projects_repeated_world_items_after_relocating_their_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("camera-2d.xr"),
+        "camera-2d.xr",
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("RepeatedCamera2DProbe")?;
+    let native = RepeatedCamera2DProbe::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut native = weak.upgrade().ok_or("repeated camera fixture detached")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot_gpu = Renderer::with_device(device.clone())?;
+    let mut interp_gpu = Renderer::with_device(device)?;
+
+    let before = aot.render(&mut aot_gpu)?;
+    assert_eq!(before, interpreted.render(&mut interp_gpu)?);
+    expect_pixel(before, 68, 48, [255, 0, 0, 255])?;
+    expect_pixel(before, 68, 60, [255, 0, 0, 255])?;
+    expect_pixel(before, 110, 48, [0, 255, 0, 255])?;
+    expect_pixel(before, 114, 48, [0, 0, 0, 255])?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 68.0, y: 70.0 });
+        scene.click(Point { x: 114.0, y: 70.0 });
+    }
+    assert_eq!(native.get_clicks(), 1);
+    assert_eq!(dynamic.get("clicks")?, Value::Int(1));
+
+    let x = Length(-32768.0);
+    let y = Length(14400.0);
+    native.invoke_jump(x, y);
+    dynamic.invoke("jump", &[x.into(), y.into()])?;
+    let after = aot.render(&mut aot_gpu)?;
+    assert_eq!(after, interpreted.render(&mut interp_gpu)?);
+    expect_pixel(after, 68, 48, [0, 0, 255, 255])?;
+    expect_pixel(after, 68, 60, [0, 0, 255, 255])?;
+    expect_pixel(after, 110, 48, [0, 255, 0, 255])?;
+    expect_pixel(after, 114, 48, [0, 0, 0, 255])?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 68.0, y: 70.0 });
+        scene.click(Point { x: 114.0, y: 70.0 });
+    }
+    assert_eq!(native.get_clicks(), 2);
+    assert_eq!(dynamic.get("clicks")?, Value::Int(2));
     assert_eq!(dynamic.take_error(), None);
     Ok(())
 }

@@ -48,7 +48,7 @@ class XRackNotifications : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "XRackReminders"
-        private const val CHANNEL = "xrack.reminders"
+        internal const val CHANNEL = "xrack.reminders"
         private const val ACTION = "dev.xrack.platform.LOCAL_NOTIFICATION"
         private const val IMMUTABLE = PendingIntent.FLAG_IMMUTABLE
         private val recordsLock = Any()
@@ -65,10 +65,14 @@ class XRackNotifications : BroadcastReceiver() {
             schedule(activity, request, hostActivation = true)
         }
 
-        internal fun enabledForHost(context: Context): Boolean {
+        internal fun settingsForHost(context: Context): XRackLocalNotifications.Settings {
             val manager = notifications(context)
-            return manager.areNotificationsEnabled() &&
-                manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+            val channel = when (manager.getNotificationChannel(CHANNEL)?.importance) {
+                null -> XRackLocalNotifications.ReminderChannel.NOT_CREATED
+                NotificationManager.IMPORTANCE_NONE -> XRackLocalNotifications.ReminderChannel.BLOCKED
+                else -> XRackLocalNotifications.ReminderChannel.ENABLED
+            }
+            return XRackLocalNotifications.Settings(manager.areNotificationsEnabled(), channel)
         }
 
         private fun schedule(

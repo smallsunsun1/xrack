@@ -540,7 +540,7 @@ fn geometry(
     }
     let style = popup_style(node);
     let font_size = typography.size(node, 14.0);
-    let metrics = PopupMetrics::new(style, font_size, typography.scale);
+    let metrics = PopupMetrics::new(style, font_size, typography.scale());
     let dimension = |name, reference| {
         style
             .and_then(|style| style.relative_length(name, reference))
@@ -552,7 +552,7 @@ fn geometry(
     let desired =
         (metrics.row_height * len as f32 + 2.0 * metrics.vertical_padding(limit)).min(limit);
     let width = dimension("width", anchor.width)
-        .unwrap_or_else(|| anchor.width.max(96.0) * typography.scale.max(1.0))
+        .unwrap_or_else(|| anchor.width.max(96.0) * typography.scale().max(1.0))
         .min(viewport.width);
     let aligned_x = if direction == LayoutDirection::RightToLeft {
         anchor.x + anchor.width - width

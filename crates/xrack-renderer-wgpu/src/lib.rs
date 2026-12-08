@@ -21,9 +21,9 @@ use text::{cell_glyphs, glyph_masks, label_glyphs, retained_text, styled_ink, st
 mod embedded;
 pub mod preview;
 pub use embedded::{
-    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedKeyboard, EmbeddedPointer,
-    EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
-    EmbeddedView,
+    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedEditorAction,
+    EmbeddedKeyboard, EmbeddedPointer, EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit,
+    EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
 };
 mod preview_pointer;
 mod scene3d;
@@ -838,7 +838,12 @@ impl Renderer {
     /// Apply the platform's preferred text scale to measurement and drawing.
     /// Returns whether cached layouts need to be prepared again.
     pub fn set_text_scale(&mut self, scale: f32) -> bool {
-        if !self.text.set_text_scale(scale) {
+        xrack_layout::FontScale::linear(scale).is_some_and(|scale| self.set_font_scale(scale))
+    }
+
+    /// Apply platform font scaling to measurement and drawing, including sampled curves.
+    pub fn set_font_scale(&mut self, scale: xrack_layout::FontScale) -> bool {
+        if !self.text.set_font_scale(scale) {
             return false;
         }
         self.invalidate_text_layout();
@@ -853,6 +858,25 @@ impl Renderer {
         }
         self.invalidate_text_layout();
         true
+    }
+
+    /// Release render resources that can be regenerated on the next draw.
+    /// Call between frames, on the thread that owns this renderer. In-flight
+    /// submissions keep GPU resources alive until the device completes them.
+    pub fn trim_render_caches(&mut self) {
+        self.submit_opacity_atlas();
+        self.retained_layers.trim(&mut self.canvas);
+        self.images.trim(&mut self.canvas);
+        self.scroll_images = Default::default();
+        self.canvas_tiles.trim(&mut self.canvas);
+        self.glyph_masks.discard_texture(&mut self.canvas);
+        self.geometry_cache.trim();
+        self.row_layouts = Default::default();
+        self.transient_textures = Default::default();
+        self.window_damage.trim();
+        self.offscreen_alias = None;
+        // WGPU releases completed work without waiting on submissions.
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
     fn invalidate_text_layout(&mut self) {
@@ -1407,6 +1431,7 @@ impl Renderer {
         self.text.begin_label_frame();
         self.inline_target = (frame.damage.is_none()
             && capture_damage.is_none()
+            && !frame.input.has_system_back_offset()
             && matches!(item_paint(scene), ItemPaint::Window)
             && scene.opacity() == 1.0
             && !layout.has_ancestor_clip_chain()
@@ -3577,7 +3602,13 @@ impl Renderer {
         let thumb_index = thumb.map(|(index, _, _)| index);
         let offset = slide
             .map(|slide| slide.displacement(bounds, slide.incoming_offset()))
-            .or(swipe_offset);
+            .or(swipe_offset)
+            .or_else(|| {
+                frame
+                    .input
+                    .system_back_offset(path)
+                    .map(|x| Point { x, y: 0.0 })
+            });
         let cull_clipped_children = matches!(
             paint,
             ItemPaint::Container(ContainerPaint::Vertical)

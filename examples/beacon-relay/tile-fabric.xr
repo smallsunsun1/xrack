@@ -1,0 +1,222 @@
+import { TileLevelCodec, TileLevelIssue } from "../../crates/xrack/ui/tile_level.xr";
+import { TileWorld3D, TileWorldResult } from "../../crates/xrack/ui/tile_world3d.xr";
+import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
+import { TileLight2D } from "../../crates/xrack/ui/tile_lighting.xr";
+import { TileExploration2D, TileFog2D, TileSight2D, TileSightSource2D } from "../../crates/xrack/ui/tile_exploration.xr";
+
+export component TileFabric inherits Window {
+    width: 780px; height: 469px; title: "XRack · Tile Fabric"; background: #122030;
+
+    in-out property <bool> lighting: false;
+    out property <bool> fog-enabled: false;
+    out property <int> revision <- yard.revision;
+    out property <int> route-length <- Model.count(yard.route);
+    out property <int> wall-count <- yard.wall-count;
+    out property <int> gate-body <- yard.body-at(17);
+    out property <int> border-body <- yard.body-at(0);
+    out property <int> neighbor-body <- yard.body-at(5);
+    out property <int> ray-body: 0;
+    out property <int> rover: 0;
+    out property <float> rover-x <- root.pose.x;
+    out property <int> changes: 0;
+    out property <bool> gate-blocked <- yard.body-at(17) > 0;
+    out property <bool> beacon-visible <- Canvas2D.is-point-in-path(lamp.visibility-path, root.beacon.x, root.beacon.y, false);
+    out property <string> beacon-sight <- match exploration.state-at(18) {
+        Hidden => "Unexplored", Remembered => "Remembered", Visible => "In view",
+    };
+    out property <bool> camera-visible <- exploration.state-at(12) == TileSight2D::Visible;
+    out property <string> status: "Load the yard map";
+
+    private property <point3d> pose <- root.rover > 0 ? Physics3D.position(yard.world, root.rover) : Point3D.new(-2, 0.22, 0);
+    private property <length> tile-size: 41px;
+    private property <point2d> beacon: Point2D.new(184.5px, 102.5px);
+    private property <bool> collision-debug: false;
+    private property <string> map-text:
+        "# # # # # # #\n# . . . . . #\nS . . . . . G\n# . . . . . #\n# # # # # # #";
+
+    codec := TileLevelCodec {}
+    yard := TileWorld3D {
+        origin: Point3D.new(-3.5, 0, -2.5);
+        occupant-groups: 2;
+        changed(revision) => { root.changes += 1; }
+    }
+    lamp := TileLight2D {
+        tiles <- yard.level.cells; map-columns <- yard.level.columns;
+        tile-width <- root.tile-size; tile-height <- root.tile-size;
+        center <- Point2D.new((root.pose.x + 3.5) * root.tile-size, (root.pose.z + 2.5) * root.tile-size);
+        radius: 176px;
+    }
+    fixed-lamp := TileLight2D {
+        tiles <- yard.level.cells; map-columns <- yard.level.columns;
+        tile-width <- root.tile-size; tile-height <- root.tile-size;
+        center: Point2D.new(61.5px, 61.5px); radius: 74px; strength: 0.67;
+    }
+    exploration := TileExploration2D {
+        map-key: "tile-fabric-yard";
+        tiles <- yard.level.cells; map-columns <- yard.level.columns;
+        tile-width <- root.tile-size; tile-height <- root.tile-size;
+    }
+
+    callback sample-fog() => {
+        if root.fog-enabled && root.rover > 0 {
+            exploration.observe([
+                TileSightSource2D { position: lamp.center, radius: 146px },
+                TileSightSource2D { position: Point2D.new(225.5px, 61.5px), radius: 28px },
+            ]);
+        }
+    }
+    callback set-fog(enabled: bool) => {
+        root.fog-enabled = enabled;
+        if enabled { root.sample-fog(); }
+        else { exploration.observe([]); }
+    }
+    callback save-exploration() -> [string] => { exploration.save-state() }
+    callback load-exploration(tokens: [string]) -> bool => { exploration.load-state(tokens) }
+
+    callback setup() => {
+        if root.rover == 0 {
+            let doc = codec.decode(root.map-text);
+            if doc.issue == TileLevelIssue::Valid && yard.apply(doc.level) == TileWorldResult::Applied {
+                let place = yard.cell-center(15);
+                root.rover = Physics3D.add-sphere(yard.world, Point3D.new(place.x, 0.22, place.z), 0.22, 1, 0, 0);
+                Physics3D.set-collision-filter(yard.world, root.rover, 1, 0);
+                root.status = "Yard ready";
+                root.sample-fog();
+            }
+        }
+    }
+
+    callback edit(index: int, blocked: bool) => {
+        root.status = match yard.set-wall(index, blocked) {
+            Applied => blocked ? "Wall added" : "Wall removed",
+            Unchanged => "Tile already set", InvalidMap => "Invalid tile",
+            InvalidGeometry => "Invalid coordinates", RouteBlocked => "Route must stay open",
+            Occupied => "Rover occupies this tile", PhysicsRejected => "Collision creation failed", Busy => "Map edit busy",
+        };
+        root.sample-fog();
+    }
+
+    callback probe(index: int) => {
+        if root.revision > 0 {
+            let place = yard.cell-center(index);
+            let hit = Physics3D.ray-cast(yard.world, Point3D.new(place.x, 2, place.z),
+                Vector3D.new(0, -1, 0), 4, 1, 0, false);
+            root.ray-body = hit.body;
+        }
+    }
+
+    callback move-rover() => {
+        if root.rover > 0 {
+            Physics3D.set-linear-velocity(yard.world, root.rover, Vector3D.new(1.5, 0, 0));
+            for _ in 8 { Physics3D.step(yard.world); }
+            root.status = "Rover moved in the same world";
+            root.sample-fog();
+        }
+    }
+
+    Text { x: 24px; y: 14px; width: 480px; height: 46px; color: #f1f8fa; font-size: 31px; text: "Tile Fabric"; }
+    status-label := Text { x: 483px; y: 24px; width: 273px; height: 32px; horizontal-alignment: right;
+        text <- root.status; color: #a5e1ce; font-size: 16px; }
+
+    Rectangle {
+        x: 24px; y: 77px; width: 350px; height: 241px; background: #294353; border-radius: 10px;
+        Text { x: 14px; y: 10px; color: #afd6e3; text: "2D / TILES AND ROUTE"; }
+        map := TileMap2D {
+            x: 31px; y: 30px; width: 287px; height: 205px; source: @image-url("terrain-atlas.png");
+            frame-columns: 2; map-columns <- yard.level.columns;
+            tile-width <- root.tile-size; tile-height <- root.tile-size; tiles <- yard.level.cells;
+        }
+        for tile in yard.route: Rectangle {
+            x <- 47px + (tile % 7) * root.tile-size; y <- 46px + (tile / 7) * root.tile-size;
+            width: 9px; height: 9px; border-radius: 5px; background: #91ddbf;
+        }
+        Rectangle {
+            x <- 44px + (root.pose.x + 3) * root.tile-size; y <- 44px + (root.pose.z + 2) * root.tile-size;
+            width: 15px; height: 15px; border-radius: 8px; background: #ffba83;
+            visible <- root.rover > 0;
+        }
+        Rectangle {
+            x <- 31px + root.beacon.x - 5px; y <- 30px + root.beacon.y - 5px;
+            width: 10px; height: 10px; border-radius: 3px;
+            background: #f6cf89; visible <- (root.lighting || root.fog-enabled) && root.rover > 0;
+        }
+        Rectangle {
+            x: 252.5px; y: 87.5px; width: 8px; height: 8px;
+            border-radius: 2px; background: #87cbff; visible <- root.fog-enabled;
+        }
+        if root.lighting && root.rover > 0: night := Canvas {
+            x: 31px; y: 30px; width: 287px; height: 205px;
+            commands <- [
+                Canvas2D.rectangle(0px, 0px, 287px, 205px, #070d1eda),
+                lamp.cutout, fixed-lamp.cutout,
+            ];
+        }
+        if root.fog-enabled && root.rover > 0: fog-layer := TileFog2D {
+            x: 31px; y: 30px; width: 287px; height: 205px;
+            states <- exploration.states; map-columns <- yard.level.columns;
+            tile-width <- root.tile-size; tile-height <- root.tile-size;
+        }
+        picker := TouchArea {
+            x: 31px; y: 30px; width: 287px; height: 205px; enabled <- root.rover > 0;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.inside {
+                    let index = Tiles2D.cell-index(yard.level.cells, yard.level.columns, root.tile-size, root.tile-size,
+                        Point2D.new(event.x, event.y));
+                    root.edit(index, Model.at(yard.level.cells, index, -1) == 0);
+                }
+            }
+        }
+    }
+    view := SceneView3D {
+        x: 400px; y: 77px; width: 356px; height: 241px; camera: "eye";
+        scene-background: #294353; scene-tone-map: none; ambient-intensity: 0.83;
+        model <- yard.scene;
+        physics-world <- yard.world; physics-debug <- root.collision-debug;
+        eye := Camera3D {
+            position: Point3D.new(4.7, 6.8, 7.4); look-at-point: Point3D.new(0, 0.25, 0); orthographic-height: 6.1;
+        }
+        Light3D { kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.25)); }
+        Model3D { mesh: "primitive:sphere"; position <- root.pose; scale: Vector3D.new(0.44, 0.44, 0.44);
+            color: #ffba83; visible <- root.rover > 0; }
+    }
+    Text { x: 415px; y: 88px; color: #afd6e3; text: "3D / MERGED STATIC WALLS"; }
+
+    summary-label := Text {
+        x: 24px; y: 339px; width: 424px; height: 26px; color: #bbd0df; font-size: 15px;
+        text <- Strings.format("Revision {}   ·   Route {} cells   ·   Wall bodies {}   ·   Gate {}",
+            root.revision, root.route-length, root.wall-count, root.gate-blocked ? "closed" : "open");
+    }
+    beacon-status := Text {
+        x: 24px; y: 367px; width: 280px; height: 22px; color: #9cdcca; font-size: 14px;
+        visible <- root.lighting && root.rover > 0;
+        text <- root.beacon-visible ? "Beacon visible" : "Beacon in shadow";
+    }
+    sight-status := Text {
+        x: 315px; y: 367px; width: 276px; height: 22px; color: #9cdcca; font-size: 14px;
+        visible <- root.fog-enabled && root.rover > 0;
+        text <- Strings.format("Beacon · {}", root.beacon-sight);
+    }
+    fog-button := Button {
+        x: 467px; y: 337px; width: 140px; height: 33px;
+        text <- root.fog-enabled ? "Turn off fog" : "Turn on fog";
+        enabled <- root.rover > 0; clicked => { root.set-fog(!root.fog-enabled); }
+    }
+    lighting-button := Button {
+        x: 616px; y: 337px; width: 140px; height: 33px;
+        text <- root.lighting ? "Turn off lights" : "Turn on lights";
+        enabled <- root.rover > 0; clicked => { root.lighting = !root.lighting; }
+    }
+    setup-button := Button { x: 24px; y: 397px; width: 105px; height: 37px;
+        text: "Load map"; enabled <- root.rover == 0; clicked => { root.setup(); } }
+    gate-button := Button { x: 142px; y: 397px; width: 136px; height: 37px;
+        text <- root.gate-blocked ? "Open gate" : "Close gate"; enabled <- root.rover > 0;
+        clicked => { root.edit(17, !root.gate-blocked); } }
+    occupied-button := Button { x: 291px; y: 397px; width: 151px; height: 37px;
+        text: "Try occupied tile"; enabled <- root.rover > 0; clicked => { root.edit(15, true); } }
+    move-button := Button { x: 455px; y: 397px; width: 119px; height: 37px;
+        text: "Move rover"; enabled <- root.rover > 0; clicked => { root.move-rover(); } }
+    debug-button := Button { x: 587px; y: 397px; width: 169px; height: 37px;
+        text <- root.collision-debug ? "Hide hitboxes" : "Show hitboxes"; enabled <- root.rover > 0;
+        clicked => { root.collision-debug = !root.collision-debug; } }
+}

@@ -1,5 +1,7 @@
 export struct GameLevel { id: string, title: string }
 
+struct CampaignState { valid: bool, index: int, completed: int, cleared: bool }
+
 component CampaignCatalog inherits Rectangle {
     private property <[GameLevel]> staging;
     private property <bool> matching: false;
@@ -20,22 +22,29 @@ component CampaignCatalog inherits Rectangle {
         result
     }
 
-    callback matches-prefix(levels: [GameLevel], state: [string], count: int) -> bool => {
+    callback matches-prefix(levels: [GameLevel], state: [string], offset: int, count: int) -> bool => {
         root.matching = count >= 0 && count <= Model.count(levels);
         if root.matching {
             for row in count {
                 let level = Model.at(levels, row, root.missing);
-                if level.id != Model.at(state, row + 2, "") { root.matching = false; }
+                if level.id != Model.at(state, offset + row, "") { root.matching = false; }
             }
         }
         root.matching
     }
 
-    callback accepts(levels: [GameLevel], state: [string], version: string) -> bool => {
-        let id = Model.at(state, 1, "");
-        let row = Model.index-of(levels, "id", id);
-        let completed = Model.count(state) - 2;
-        Model.at(state, 0, "") == version && row >= 0 && row <= completed && root.matches-prefix(levels, state, completed)
+    callback decode(levels: [GameLevel], state: [string]) -> CampaignState => {
+        let version = Model.at(state, 0, "");
+        let modern = version == "xrack-campaign-2";
+        let attempt = Model.at(state, 2, "");
+        let cleared = modern && attempt == "cleared";
+        let offset = modern ? 3 : 2;
+        let index = Model.index-of(levels, "id", Model.at(state, 1, ""));
+        let completed = Model.count(state) - offset;
+        let valid = (modern ? cleared || attempt == "active" : version == "xrack-campaign-1")
+            && index >= 0 && index <= completed && (!cleared || index < completed)
+            && root.matches-prefix(levels, state, offset, completed);
+        CampaignState { valid: valid, index: index, completed: completed, cleared: cleared }
     }
 }
 
@@ -54,7 +63,6 @@ export component GameCampaign inherits Rectangle {
     private property <[GameLevel]> catalog;
     private property <[string]> save-entries;
     private property <GameLevel> missing;
-    private property <string> version: "xrack-campaign-1";
 
     visible: false;
 
@@ -79,6 +87,8 @@ export component GameCampaign inherits Rectangle {
         }
         accepted
     }
+
+    callback can-start() -> bool => { !Model.is-empty(codec.copy-levels(root.levels)) }
 
     callback start() -> bool => {
         let next = codec.copy-levels(root.levels);
@@ -111,8 +121,9 @@ export component GameCampaign inherits Rectangle {
     callback save-state() -> [string] => {
         root.save-entries = [];
         if root.index >= 0 {
-            Model.append(root.save-entries, root.version);
+            Model.append(root.save-entries, "xrack-campaign-2");
             Model.append(root.save-entries, root.level.id);
+            Model.append(root.save-entries, root.cleared ? "cleared" : "active");
             for row in root.completed-count {
                 let level = Model.at(root.catalog, row, root.missing);
                 Model.append(root.save-entries, level.id);
@@ -124,18 +135,21 @@ export component GameCampaign inherits Rectangle {
     }
 
     callback can-load-state(state: [string]) -> bool => {
-        let levels = codec.copy-levels(root.levels);
-        codec.accepts(levels, state, root.version)
+        let decoded = codec.decode(codec.copy-levels(root.levels), state);
+        decoded.valid
     }
 
     callback load-state(state: [string]) -> bool => {
         let levels = codec.copy-levels(root.levels);
-        let accepted = codec.accepts(levels, state, root.version);
-        if accepted {
+        let decoded = codec.decode(levels, state);
+        if decoded.valid {
             root.catalog = levels;
-            root.completed-count = Model.count(state) - 2;
-            root.play(Model.at(state, 1, ""));
+            root.completed-count = decoded.completed;
+            root.index = decoded.index;
+            root.cleared = decoded.cleared;
+            root.ticket += 1;
+            root.entered(root.level, root.ticket);
         }
-        accepted
+        decoded.valid
     }
 }

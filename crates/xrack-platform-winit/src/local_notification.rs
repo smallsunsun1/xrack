@@ -1,5 +1,63 @@
 use std::time::Duration;
 
+/// State of the channel that XRack uses for Android reminders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReminderChannel {
+    NotCreated,
+    Enabled,
+    Blocked,
+}
+
+/// The presentation preference reported by iOS for one notification feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationPreference {
+    Unsupported,
+    Disabled,
+    Enabled,
+}
+
+/// The authorization reported by iOS, including quiet and temporary grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationAuthorization {
+    Undetermined,
+    Denied,
+    Authorized,
+    Provisional,
+    Ephemeral,
+}
+
+/// Notification controls available for the current Android or iOS application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobileNotificationSettings {
+    Android {
+        app_enabled: bool,
+        reminder_channel: ReminderChannel,
+    },
+    Ios {
+        authorization: NotificationAuthorization,
+        alerts: NotificationPreference,
+        sounds: NotificationPreference,
+        badges: NotificationPreference,
+    },
+}
+
+impl MobileNotificationSettings {
+    pub fn reminders_enabled(self) -> bool {
+        match self {
+            Self::Android {
+                app_enabled,
+                reminder_channel,
+            } => app_enabled && reminder_channel != ReminderChannel::Blocked,
+            Self::Ios { authorization, .. } => matches!(
+                authorization,
+                NotificationAuthorization::Authorized
+                    | NotificationAuthorization::Provisional
+                    | NotificationAuthorization::Ephemeral
+            ),
+        }
+    }
+}
+
 /// A reminder delivered by the mobile operating system, including while the app is offscreen.
 #[derive(Clone, Debug)]
 pub struct LocalNotification {

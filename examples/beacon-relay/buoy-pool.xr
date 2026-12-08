@@ -1,0 +1,151 @@
+import { GameSpawnHandle, GameSpawnPool, GameSpawnPose, GameSpawnRequest, GameSpawnSlot }
+    from "../../crates/xrack/ui/spawn_pool.xr";
+
+struct BuoyPart {
+    id: string, parent: string, mesh: string, color: color,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float,
+}
+
+export component BuoyPool inherits Window {
+    title: "XRack · Buoy Pool";
+    width: 768px; height: 438px; background: #12232c;
+
+    in-out property <bool> automatic: true;
+    out property <[GameSpawnSlot]> slots <- pool.slots;
+    out property <int> active-count <- pool.active-count;
+    out property <int> capacity <- pool.capacity;
+    out property <int> clock <- pool.tick;
+    out property <int> expired: 0;
+    out property <GameSpawnHandle> latest <- root.current;
+    out property <bool> selected <- root.current-buoy.active;
+    out property <string> message: "Reserve slots to start the survey.";
+    out property <scenemodel3d> buoys <- Scene3D.repeat-rows(root.buoy-kit, pool.slots);
+    private property <GameSpawnHandle> current: GameSpawnHandle { slot: -1, ticket: 0 };
+    private property <GameSpawnSlot> current-buoy <- pool.get(root.current);
+    private property <scenemodel3d> buoy-kit <- Scene3D.fragment([
+        BuoyPart { id: "body", parent: "", mesh: "primitive:box", color: #48b3a3,
+            x: 0, y: 0.11, z: 0, scale-x: 0.78, scale-y: 0.24, scale-z: 0.65, yaw: 0, pitch: 0, roll: 0 },
+        BuoyPart { id: "lamp", parent: "", mesh: "primitive:sphere", color: #ffd18f,
+            x: 0, y: 0.36, z: 0, scale-x: 0.36, scale-y: 0.36, scale-z: 0.36, yaw: 0, pitch: 0, roll: 0 },
+    ]);
+
+    pool := GameSpawnPool {}
+
+    pure function pose(x: float, z: float) -> GameSpawnPose {
+        GameSpawnPose { center: Point2D.new(170px + x * 39px, 122px + z * 39px), position: Point3D.new(x, 0, z),
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), x * 10) }
+    }
+
+    callback reserve(count: int) -> bool;
+    reserve(count) => {
+        let accepted = pool.reserve(count);
+        if accepted { root.message = "Slots reserved."; }
+        accepted
+    }
+
+    callback deploy(kind: string, x: float, z: float, lifetime: int) -> bool;
+    deploy(kind, x, z, lifetime) => {
+        let handle = pool.spawn(GameSpawnRequest { kind: kind, pose: root.pose(x, z), lifetime: lifetime });
+        if handle.ticket > 0 {
+            root.current = handle;
+            root.message = "Deployed slot " + handle.slot + " · ticket " + handle.ticket;
+        } else { root.message = "Cannot deploy another buoy."; }
+        handle.ticket > 0
+    }
+
+    callback tow(slot: int, ticket: int, x: float, z: float) -> bool;
+    tow(slot, ticket, x, z) => {
+        pool.move(GameSpawnHandle { slot: slot, ticket: ticket }, root.pose(x, z))
+    }
+
+    callback recover(slot: int, ticket: int) -> bool;
+    recover(slot, ticket) => {
+        let accepted = pool.release(GameSpawnHandle { slot: slot, ticket: ticket });
+        if accepted { root.message = "Recovered slot " + slot; }
+        accepted
+    }
+
+    callback advance(ticks: int);
+    advance(ticks) => {
+        let expired = pool.advance(ticks);
+        let count = Model.count(expired);
+        if count > 0 {
+            root.expired += count;
+            root.message = "Expired " + count + " · reclaimed " + root.expired;
+        }
+    }
+
+    callback recall() -> int;
+    recall => { pool.clear() }
+
+    expiry-clock := GameClock {
+        running <- root.automatic && pool.active-count > 0;
+        steps-per-second: 20;
+        max-steps-per-frame: 8;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+
+    Text { x: 22px; y: 18px; text: "Buoy Pool"; font-size: 28px; color: #f0f9f7; }
+    Text { x: 22px; y: 57px; text: "2D SENSOR MAP"; font-size: 12px; color: #a4c8c8; }
+    Text { x: 393px; y: 57px; text: "3D SURVEY"; font-size: 12px; color: #a4c8c8; }
+
+    map := Camera2D {
+        x: 22px; y: 79px; width: 353px; height: 250px; background: #1d3d46;
+        center: Point2D.new(170px, 122px);
+        for line in 12: Rectangle { x <- line * 34px; y: -8px; width: 1px; height: 274px; background: #3a5860; }
+        for line in 9: Rectangle { x: -8px; y <- line * 34px; width: 364px; height: 1px; background: #3a5860; }
+        for buoy in pool.slots: Rectangle {
+            x <- buoy.center.x - 16px; y <- buoy.center.y - 16px;
+            width: 32px; height: 32px; border-radius: 16px;
+            border-color: #ffd18f; border-width: 2px;
+            background: #348d83; visible <- buoy.active;
+            Text {
+                width: 100%; height: 100%; color: #fff2da;
+                horizontal-alignment: center; vertical-alignment: center; text <- "" + (buoy.slot + 1);
+            }
+        }
+    }
+
+    water := SceneView3D {
+        x: 393px; y: 79px; width: 353px; height: 250px; scene-background: #1d3d46;
+        camera: "eye"; model <- root.buoys;
+        eye := Camera3D { position: Point3D.new(1, 5.3, 8); look-at-point: Point3D.new(0, 0, 0); field-of-view: 44; }
+        Light3D {
+            kind: "directional"; intensity: 2.2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.75, -0.61));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.20, 0);
+            color: #487d81; scale: Vector3D.new(8, 0.28, 4.6);
+        }
+    }
+
+    status := Text {
+        x: 22px; y: 347px; width: 725px; height: 23px; color: #cce9e5;
+        text <- root.active-count + " / " + root.capacity + " active · " + root.message;
+    }
+    reserve-button := Button {
+        x: 22px; y: 386px; width: 119px; height: 38px; text: "Reserve 4";
+        enabled <- root.capacity < 4; clicked => { root.reserve(4); }
+    }
+    deploy-button := Button {
+        x: 149px; y: 386px; width: 120px; height: 38px; text: "Deploy buoy";
+        enabled <- pool.available > 0;
+        clicked => { root.deploy("survey", -2.5 + root.active-count * 1.65, 0, 120); }
+    }
+    tow-button := Button {
+        x: 277px; y: 386px; width: 120px; height: 38px; text: "Tow buoy";
+        enabled <- root.selected;
+        clicked => { let buoy = pool.get(root.current); root.tow(buoy.slot, buoy.ticket, buoy.position.x, -1.6); }
+    }
+    recover-button := Button {
+        x: 405px; y: 386px; width: 138px; height: 38px; text: "Recover buoy";
+        enabled <- root.selected; clicked => { root.recover(root.latest.slot, root.latest.ticket); }
+    }
+    clear-button := Button {
+        x: 624px; y: 386px; width: 122px; height: 38px; text: "Recall all";
+        enabled <- root.active-count > 0;
+        clicked => { let recalled = root.recall(); root.message = "Recalled " + recalled; }
+    }
+}

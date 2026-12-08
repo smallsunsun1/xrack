@@ -1,0 +1,43 @@
+export struct Order {
+    title: string,
+    accent: color,
+}
+
+component RecordModelRow inherits Rectangle {
+    in property <Order> order-item;
+    private property <int> clicks: 0;
+    height <- 44px;
+
+    tap := Button {
+        width <- 350px;
+        height <- 44px;
+        text <- root.order-item.title + ": " + root.clicks;
+        clicked => { root.clicks += 1; }
+    }
+}
+
+export component RecordModelsConsumer inherits Window {
+    width <- 390px;
+    height <- 440px;
+    color-scheme <- light;
+
+    in-out property <[Order]> orders: [
+        Order { title: "First", accent: #334455 },
+        Order { title: "Second", accent: #6158ab },
+    ];
+    out property <[Order]> order-view <- root.orders;
+    in property <string> model-status: "Typed model ready";
+
+    callback apply-edits;
+    callback replace-model;
+
+    VerticalLayout {
+        padding <- 18px;
+        spacing <- 10px;
+        Label { text <- root.model-status; }
+        apply := Button { text <- "Apply typed edits"; clicked => { root.apply-edits(); } }
+        replace := Button { text <- "Replace entire model"; clicked => { root.replace-model(); } }
+        for order in root.orders: RecordModelRow { order-item <- order; }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

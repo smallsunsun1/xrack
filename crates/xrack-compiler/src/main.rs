@@ -5,9 +5,9 @@ use clap::{Parser, ValueEnum};
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use std::{fs, io, path::PathBuf, process::ExitCode};
 use xrack_compiler::{
-    CompilerError, anchor_warning_messages, check_document, compile_cargo_with_warnings,
-    export_mlir, export_mlir_to, generate_document, generate_live_document, mlir, parse,
-    parse_document, semantic,
+    CompilerError, MobileBindings, anchor_warning_messages, check_document,
+    compile_cargo_with_warnings, export_mlir, export_mlir_to, generate_document,
+    generate_live_document, mlir, parse, parse_document, semantic,
 };
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -18,6 +18,10 @@ enum Emit {
     RustLive,
     /// Describe public host properties, callbacks, and custom types as JSON.
     Interface,
+    /// Generate a typed API for the Kotlin mobile SDK.
+    Kotlin,
+    /// Generate a typed API for the Swift mobile SDK.
+    Swift,
     /// Print verified, optimized MLIR for loading at runtime.
     Mlir,
     /// Package the UI library, source inputs and runtime artifacts into a new directory.
@@ -28,6 +32,10 @@ enum Emit {
     Lightmaps,
     /// Rebuild a lightmap atlas and module from a samples.xrlm file.
     LightmapsFromSamples,
+    /// Pack selected PNG tile regions into one atlas from a JSON manifest.
+    TileAtlas,
+    /// Read a native Tiled map or tileset as stage importer JSON.
+    TiledXml,
     /// Print the lowered MLIR before native verification and optimization.
     MlirRaw,
     /// Report source-linked paint, binding and row cache decisions as JSON.
@@ -44,6 +52,21 @@ enum Emit {
     UiTest,
     /// Generate a Rust test with a compiled component for the same scenario.
     UiTestRust,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum MobileLanguage {
+    Kotlin,
+    Swift,
+}
+
+impl MobileLanguage {
+    fn bindings(self, package: Option<&str>) -> MobileBindings {
+        match self {
+            Self::Kotlin => MobileBindings::Kotlin(package.unwrap_or("dev.xrack.generated").into()),
+            Self::Swift => MobileBindings::Swift,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -75,6 +98,14 @@ struct Args {
     /// Source and resource tree to package with --emit runtime-bundle. Defaults to the entry directory.
     #[arg(long, value_name = "DIRECTORY")]
     bundle_root: Option<PathBuf>,
+
+    /// Include typed host sources in a runtime bundle.
+    #[arg(long, value_enum)]
+    mobile_bindings: Option<MobileLanguage>,
+
+    /// Package for generated Kotlin sources.
+    #[arg(long)]
+    kotlin_package: Option<String>,
 
     /// Generate Rust and print Cargo rebuild directives for sources and assets.
     #[arg(long, requires = "output", conflicts_with_all = ["emit", "check"])]
@@ -110,9 +141,42 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if matches!(args.emit, Emit::TiledXml) {
+        let json = xrack_resources::normalize_tiled_xml(std::path::Path::new(&args.input))
+            .map_err(CompilerError::Resources)?;
+        return if args.check {
+            Ok(())
+        } else {
+            write_output(args.output, json)
+        };
+    }
+    if matches!(args.emit, Emit::TileAtlas) {
+        let png = xrack_resources::pack_tile_atlas(std::path::Path::new(&args.input))
+            .map_err(CompilerError::Resources)?;
+        if args.check {
+            return Ok(());
+        }
+        let path = args.output.ok_or_else(|| {
+            CompilerError::Resources("--emit tile-atlas requires an output PNG file (-o)".into())
+        })?;
+        return fs::write(&path, png).map_err(|source| CompilerError::Io { path, source });
+    }
     if args.bundle_root.is_some() && !matches!(args.emit, Emit::RuntimeBundle) {
         return Err(CompilerError::Resources(
             "--bundle-root requires --emit runtime-bundle".into(),
+        ));
+    }
+    if args.mobile_bindings.is_some() && !matches!(args.emit, Emit::RuntimeBundle) {
+        return Err(CompilerError::Resources(
+            "--mobile-bindings requires --emit runtime-bundle".into(),
+        ));
+    }
+    if args.kotlin_package.is_some()
+        && !(matches!(args.emit, Emit::Kotlin)
+            || matches!(args.mobile_bindings, Some(MobileLanguage::Kotlin)))
+    {
+        return Err(CompilerError::Resources(
+            "--kotlin-package requires Kotlin output".into(),
         ));
     }
     if matches!(args.emit, Emit::UiTest | Emit::UiTestRust) {
@@ -208,12 +272,16 @@ fn run(args: Args) -> Result<(), CompilerError> {
         let output = args.output.as_deref().ok_or_else(|| {
             CompilerError::Resources("--emit runtime-bundle requires --output DIRECTORY".into())
         })?;
-        xrack_compiler::pack_runtime_bundle(
+        let bindings = args
+            .mobile_bindings
+            .map(|language| language.bindings(args.kotlin_package.as_deref()));
+        xrack_compiler::pack_runtime_bundle_with_bindings(
             std::path::Path::new(&args.input),
             args.bundle_root.as_deref(),
             output,
             sources,
             assets,
+            bindings.as_ref(),
         )?;
         return Ok(());
     }
@@ -290,6 +358,8 @@ fn run(args: Args) -> Result<(), CompilerError> {
         | Emit::RuntimeBundle
         | Emit::Lightmaps
         | Emit::LightmapsFromSamples
+        | Emit::TileAtlas
+        | Emit::TiledXml
         | Emit::UiTest
         | Emit::UiTestRust => {
             unreachable!("handled before emitting text")
@@ -298,11 +368,23 @@ fn run(args: Args) -> Result<(), CompilerError> {
             let tokens = generate_document(&doc, &args.input, assets)?;
             rust_source(tokens)
         }
-        Emit::Interface => {
+        Emit::Interface | Emit::Swift | Emit::Kotlin => {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =
                 xrack_compiler::host_interface(&module).map_err(CompilerError::Resources)?;
-            serde_json::to_string_pretty(&schema)?
+            match args.emit {
+                Emit::Swift | Emit::Kotlin => {
+                    let language = if matches!(args.emit, Emit::Swift) {
+                        MobileLanguage::Swift
+                    } else {
+                        MobileLanguage::Kotlin
+                    };
+                    let bindings = language.bindings(args.kotlin_package.as_deref());
+                    xrack_compiler::generate_mobile_bindings(&schema, &bindings)
+                        .map_err(CompilerError::Resources)?
+                }
+                _ => serde_json::to_string_pretty(&schema)?,
+            }
         }
         Emit::RustLive => rust_source(generate_live_document(&doc, &args.input, assets)?),
     };

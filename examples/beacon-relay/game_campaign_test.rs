@@ -152,7 +152,7 @@ fn saved_progress_resumes_with_a_new_attempt_and_failed_load_keeps_the_current_l
     action!(native, interpreted, invoke_advance, "advance", true);
     let previous = native.get_ticket();
     let state = native.invoke_save();
-    assert_eq!(state, ["xrack-campaign-1", "b", "a"]);
+    assert_eq!(state, ["xrack-campaign-2", "b", "active", "a"]);
     assert_eq!(interpreted.invoke("save", &[])?, Some(state.clone().into()));
 
     native.set_repeat_id(true);
@@ -168,7 +168,7 @@ fn saved_progress_resumes_with_a_new_attempt_and_failed_load_keeps_the_current_l
     native.set_repeat_id(false);
     interpreted.set("repeat-id", false.into())?;
 
-    for (index, bad) in [(0, "bad-version"), (1, "c"), (2, "b")] {
+    for (index, bad) in [(0, "bad-version"), (1, "c"), (2, "cleared"), (3, "b")] {
         let mut broken = state.clone();
         broken[index] = bad.into();
         assert!(!native.invoke_load(broken.clone().into()));
@@ -207,6 +207,19 @@ fn saved_progress_resumes_with_a_new_attempt_and_failed_load_keeps_the_current_l
         (resumed.get_level().as_str(), resumed.get_completed()),
         ("b", 1)
     );
+    check(&resumed, &resumed_interpreter)?;
+
+    let legacy = vec!["xrack-campaign-1".into(), "a".into(), "a".into()];
+    assert!(resumed.invoke_load(legacy.clone().into()));
+    assert_eq!(
+        resumed_interpreter.invoke("load", &[Value::StringList(legacy)])?,
+        Some(true.into())
+    );
+    assert_eq!(
+        (resumed.get_level().as_str(), resumed.get_completed()),
+        ("a", 1)
+    );
+    assert!(!resumed.get_cleared());
     check(&resumed, &resumed_interpreter)
 }
 

@@ -1,0 +1,221 @@
+import { GameRandom } from "game_random.xr";
+import { InventoryResult, InventoryStack } from "inventory.xr";
+
+export enum LootOutcome { Nothing, Item(string, int, int) }
+export enum LootDrawMode { WithReplacement, WithoutReplacement }
+export enum LootResult { InvalidTable, InvalidDraws, Overflow, Rolled }
+export enum LootClaim { Stale, Busy, Invalid, NoSpace, Claimed }
+
+export struct LootEntry { weight: int, outcome: LootOutcome }
+export struct LootRoll { result: LootResult, rewards: [InventoryStack], draws: int, empty: int }
+
+component LootRoller inherits Rectangle {
+    in property <[LootEntry]> entries;
+    in property <LootDrawMode> mode: LootDrawMode::WithReplacement;
+    in property <int> stream: 0;
+
+    private property <[LootEntry]> pool;
+    private property <LootEntry> missing;
+    private property <[InventoryStack]> rewards;
+    private property <[InventoryStack]> no-rewards;
+    private property <InventoryStack> missing-stack;
+    private property <LootResult> result: LootResult::InvalidTable;
+    private property <int> weight: 0;
+    private property <int> remainder: 0;
+    private property <int> selected: -1;
+    private property <int> empty: 0;
+
+    visible: false;
+
+    random := GameRandom { stream <- root.stream; }
+
+    callback reset(seed: int) => { random.reset(seed); }
+    pure function snapshot() -> int { random.snapshot() }
+    callback restore(state: int) -> bool => { random.restore(state) }
+
+    pure function valid(outcome: LootOutcome) -> bool {
+        match outcome {
+            Nothing => true,
+            Item(id, minimum, maximum) => id != "" && minimum > 0 && maximum >= minimum
+                && maximum - minimum < 2147483648,
+        }
+    }
+
+    callback prepare() => {
+        root.pool = [];
+        root.weight = 0;
+        root.result = LootResult::Rolled;
+        for entry in root.entries {
+            if root.result == LootResult::Rolled {
+                if entry.weight < 0 || entry.weight > 2147483648 - root.weight || !root.valid(entry.outcome) {
+                    root.result = LootResult::InvalidTable;
+                } else if entry.weight > 0 {
+                    Model.append(root.pool, entry);
+                    root.weight += entry.weight;
+                }
+            }
+        }
+        if root.weight == 0 { root.result = LootResult::InvalidTable; }
+    }
+
+    callback receive(id: string, count: int) => {
+        let row = Model.index-of(root.rewards, "id", id);
+        let prior = Model.at(root.rewards, row, root.missing-stack);
+        if count > 9223372036854775807 - prior.count {
+            root.result = LootResult::Overflow;
+        } else if row >= 0 {
+            Model.set(root.rewards, row, InventoryStack { id: id, count: prior.count + count });
+        } else {
+            Model.append(root.rewards, InventoryStack { id: id, count: count });
+        }
+    }
+
+    callback draw(without: bool) => {
+        root.remainder = random.index(root.weight);
+        root.selected = -1;
+        for entry[index] in root.pool {
+            if root.selected < 0 {
+                root.remainder -= entry.weight;
+                if root.remainder < 0 { root.selected = index; }
+            }
+        }
+        let picked = Model.at(root.pool, root.selected, root.missing);
+        let stack = match picked.outcome {
+            Nothing => root.missing-stack,
+            Item(id, minimum, maximum) => InventoryStack {
+                id: id, count: minimum + (maximum == minimum ? 0 : random.index(maximum - minimum + 1)),
+            },
+        };
+        if stack.id == "" { root.empty += 1; }
+        else { root.receive(stack.id, stack.count); }
+        if without {
+            Model.remove(root.pool, root.selected);
+            root.weight -= picked.weight;
+        }
+    }
+
+    callback roll(draws: int) -> LootRoll => {
+        let without = root.mode == LootDrawMode::WithoutReplacement;
+        root.rewards = [];
+        root.empty = 0;
+        root.prepare();
+        if root.result == LootResult::Rolled {
+            if draws < 1 || draws > 256 || (without && draws > Model.count(root.pool)) {
+                root.result = LootResult::InvalidDraws;
+            } else {
+                let before = random.snapshot();
+                for _ in draws {
+                    if root.result == LootResult::Rolled { root.draw(without); }
+                }
+                if root.result != LootResult::Rolled { random.restore(before); }
+            }
+        }
+        let accepted = root.result == LootResult::Rolled;
+        let outcome = LootRoll {
+            result: root.result, rewards: accepted ? root.rewards : root.no-rewards,
+            draws: accepted ? draws : 0, empty: accepted ? root.empty : 0,
+        };
+        root.pool = [];
+        root.rewards = [];
+        outcome
+    }
+}
+
+export component GameLootTable inherits Rectangle {
+    in property <[LootEntry]> entries;
+    in property <LootDrawMode> mode: LootDrawMode::WithReplacement;
+    in property <int> stream: 0;
+
+    visible: false;
+
+    roller := LootRoller { entries <- root.entries; mode <- root.mode; stream <- root.stream; }
+
+    callback reset(seed: int) => { roller.reset(seed); }
+    pure function snapshot() -> int { roller.snapshot() }
+    callback restore(state: int) -> bool => { roller.restore(state) }
+    callback roll(draws: int) -> LootRoll => { roller.roll(draws) }
+}
+
+component LootPickupController inherits Rectangle {
+    out property <int> ticket: 0;
+    out property <[InventoryStack]> rewards <- Model.filter(root.pending, "id", "");
+    out property <bool> available <- root.ticket > 0;
+
+    private property <[InventoryStack]> pending;
+    private property <[InventoryStack]> staged;
+    private property <int> sequence: 0;
+    private property <bool> busy: false;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    callback receive(rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
+    callback claimed(ticket: int, rewards: [InventoryStack]);
+
+    callback publish(rewards: [InventoryStack]) -> int => {
+        let ready = !root.busy && !root.available && root.sequence < 9223372036854775807;
+        if ready {
+            root.valid = !Model.is-empty(rewards);
+            root.staged = [];
+            for row in rewards {
+                if row.id == "" || row.count <= 0 { root.valid = false; }
+                if root.valid { Model.append(root.staged, row); }
+            }
+            if root.valid {
+                root.sequence += 1;
+                root.pending = root.staged;
+                root.ticket = root.sequence;
+            }
+            root.staged = [];
+        }
+        ready && root.valid ? root.ticket : 0
+    }
+
+    callback complete(ticket: int) -> LootClaim => {
+        root.busy = true;
+        let payload = root.pending;
+        let result = root.receive(payload);
+        if result == InventoryResult::Applied {
+            root.pending = [];
+            root.ticket = 0;
+            root.claimed(ticket, payload);
+        }
+        root.busy = false;
+        match result {
+            Applied => LootClaim::Claimed,
+            NoSpace => LootClaim::NoSpace,
+            MissingItems => LootClaim::Invalid, Invalid => LootClaim::Invalid,
+        }
+    }
+
+    callback claim(ticket: int) -> LootClaim => {
+        root.busy ? LootClaim::Busy : !root.available || ticket != root.ticket
+            ? LootClaim::Stale : root.complete(ticket)
+    }
+
+    callback clear() => {
+        if !root.busy {
+            root.pending = [];
+            root.ticket = 0;
+        }
+    }
+}
+
+export component GameLootPickup inherits Rectangle {
+    out property <int> ticket <- pickup.ticket;
+    out property <[InventoryStack]> rewards <- pickup.rewards;
+    out property <bool> available <- pickup.available;
+
+    visible: false;
+
+    pickup := LootPickupController {
+        receive(rewards) => { root.receive(rewards) }
+        claimed(ticket, rewards) => { root.claimed(ticket, rewards); }
+    }
+
+    callback receive(rewards: [InventoryStack]) -> InventoryResult => { InventoryResult::Invalid }
+    callback claimed(ticket: int, rewards: [InventoryStack]);
+    callback publish(rewards: [InventoryStack]) -> int => { pickup.publish(rewards) }
+    callback claim(ticket: int) -> LootClaim => { pickup.claim(ticket) }
+    callback clear() => { pickup.clear(); }
+}

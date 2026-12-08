@@ -5,9 +5,10 @@ use xrack_runtime::Component;
 use xrack_testing::{Size, UiDriver};
 
 fn exercise<C: Component>(component: C, apply_frame: impl FnOnce(&mut C)) {
-    let mut ui = UiDriver::headless(component, Size::new(390.0, 460.0));
+    let mut ui = UiDriver::headless(component, Size::new(390.0, 550.0));
     assert!(ui.node("start").boolean("enabled", true));
     assert!(!ui.node("stop").boolean("enabled", true));
+    assert!(!ui.node("loopback-start").boolean("enabled", true));
     ui.click("start");
     ui.update(apply_frame);
     assert!(!ui.node("start").boolean("enabled", true));
@@ -15,18 +16,22 @@ fn exercise<C: Component>(component: C, apply_frame: impl FnOnce(&mut C)) {
     assert_eq!(ui.node("status-value").text("text"), Some("Receiving PCM"));
     assert_eq!(ui.node("packet-value").text("text"), Some("PCM frames: 5"));
     assert_eq!(ui.node("level-value").text("text"), Some("Peak level: 25%"));
+    assert!(ui.node("loopback-start").boolean("enabled", true));
+    ui.click("loopback-start");
     ui.click("stop");
 }
 
 #[test]
 fn meter_and_capture_controls_match_in_both_backends() -> Result<(), Box<dyn std::error::Error>> {
     let actions = Rc::new(RefCell::new(Vec::new()));
-    let expected = ["start-input", "stop-input"];
+    let expected = ["start-input", "start-loopback", "stop-input"];
     let mut aot = VoiceDemo::new();
     let start = actions.clone();
     let stop = actions.clone();
+    let playback = actions.clone();
     aot.on_start_input(move || start.borrow_mut().push("start-input"));
     aot.on_stop_input(move || stop.borrow_mut().push("stop-input"));
+    aot.on_start_loopback(move || playback.borrow_mut().push("start-loopback"));
     exercise(aot, |app| {
         app.set_active(true);
         app.set_packet_count(5);

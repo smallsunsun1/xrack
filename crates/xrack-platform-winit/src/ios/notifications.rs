@@ -1,5 +1,6 @@
 use super::native_dialog::ModalQueue;
 use crate::{
+    MobileNotificationSettings, NotificationAuthorization, NotificationPreference,
     PermissionStatus, desktop::DesktopEvent, local_notification, native_dialog::until_canceled,
     permission,
 };
@@ -32,19 +33,61 @@ fn center() -> Retained<AnyObject> {
 }
 
 async fn authorization_status(center: &AnyObject) -> Result<PermissionStatus, String> {
+    read_settings(center, |settings| {
+        Ok(match authorization(settings)? {
+            NotificationAuthorization::Undetermined => PermissionStatus::Undetermined,
+            NotificationAuthorization::Denied => PermissionStatus::Denied,
+            _ => PermissionStatus::Granted,
+        })
+    })
+    .await
+}
+
+pub(crate) async fn settings() -> Result<MobileNotificationSettings, String> {
+    read_settings(&center(), |settings| {
+        let authorization = authorization(settings)?;
+        let preference = |value: isize| match value {
+            1 => NotificationPreference::Disabled,
+            2 => NotificationPreference::Enabled,
+            _ => NotificationPreference::Unsupported,
+        };
+        // SAFETY: These selectors are UNNotificationSetting scalar properties.
+        Ok(unsafe {
+            MobileNotificationSettings::Ios {
+                authorization,
+                alerts: preference(msg_send![settings, alertSetting]),
+                sounds: preference(msg_send![settings, soundSetting]),
+                badges: preference(msg_send![settings, badgeSetting]),
+            }
+        })
+    })
+    .await
+}
+
+fn authorization(settings: &AnyObject) -> Result<NotificationAuthorization, String> {
+    // SAFETY: The object is a live UNNotificationSettings from UserNotifications.
+    let status: isize = unsafe { msg_send![settings, authorizationStatus] };
+    match status {
+        0 => Ok(NotificationAuthorization::Undetermined),
+        1 => Ok(NotificationAuthorization::Denied),
+        2 => Ok(NotificationAuthorization::Authorized),
+        3 => Ok(NotificationAuthorization::Provisional),
+        4 => Ok(NotificationAuthorization::Ephemeral),
+        _ => Err(format!(
+            "Unexpected iOS notification authorization status {status}."
+        )),
+    }
+}
+
+async fn read_settings<T: Send + 'static>(
+    center: &AnyObject,
+    read: fn(&AnyObject) -> Result<T, String>,
+) -> Result<T, String> {
     let (reply, result) = oneshot::channel();
     let reply = Mutex::new(Some(reply));
     let completion = RcBlock::new(move |settings: NonNull<AnyObject>| {
         // SAFETY: UserNotifications keeps the UNNotificationSettings valid during this callback.
-        let status: isize = unsafe { msg_send![settings.as_ref(), authorizationStatus] };
-        let status = match status {
-            0 => Ok(PermissionStatus::Undetermined),
-            1 => Ok(PermissionStatus::Denied),
-            2..=4 => Ok(PermissionStatus::Granted),
-            _ => Err(format!(
-                "Unexpected iOS notification authorization status {status}."
-            )),
-        };
+        let status = read(unsafe { settings.as_ref() });
         if let Ok(mut reply) = reply.lock()
             && let Some(reply) = reply.take()
         {

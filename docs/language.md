@@ -379,6 +379,12 @@ clicked => {
 
 生成的 Rust 和解释器都向 `xrack::ui` 发出带组件名、文件和行列号的 `tracing` 事件。VS Code 实时预览把所有等级写到 **XRack Preview** 输出面板。独立 Rust 应用通过自己的 `tracing` subscriber 接收和过滤这些事件。
 
+## 文本资源
+
+`@text-file("levels/relay.xrstage")` 返回 UTF-8 文件内容，类型为 `string`，保留换行。路径相对于写下表达式的 `.xr` 文件，导入组件时也遵循同一规则。Bazel 在 `xr_ui_library` 的 `assets` 中声明文件，Cargo 构建会跟踪文件变化。编译器会把内容嵌入 Rust AOT 和导出的 MLIR，发布后的程序可以直接读取内嵌字符串。
+
+在 VS Code 内可补全路径并跳到文本文件。Marker Workshop 用文本资源加载初始关卡，再用 `TileStageCodec` 校验图块和标记。 [关卡示例](../examples/beacon-relay/marker-workshop.xr)
+
 ## 界面翻译
 
 在入口 `.xr` 文件中用 `translations` 声明 Fluent 语言包清单，用 `@tr` 绑定整句文案。入口文件及其导入的组件共享该清单。参数可传字符串、整数和浮点数，Fluent 按当前语言处理占位符和复数。

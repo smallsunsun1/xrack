@@ -59,6 +59,7 @@ struct LoadedScene {
 struct State {
     input: RefCell<Option<Input>>,
     job: RefCell<Option<Arc<()>>>,
+    request_revision: Property<i64>,
     output: Property<Output>,
     instances: Property<InstanceTable3D>,
 }
@@ -99,6 +100,7 @@ impl MeshLoader3D {
         }
         self.0.job.take();
         self.0.input.replace(input.clone());
+        let request_revision = input.as_ref().map_or(0, |request| request.revision);
         let output = match input {
             None => Output::Empty,
             Some(input) => match self.submit(input) {
@@ -107,6 +109,7 @@ impl MeshLoader3D {
             },
         };
         self.0.output.set_if_changed(output);
+        self.0.request_revision.set_if_changed(request_revision);
     }
 
     pub fn asset(&self) -> MeshAsset3D {
@@ -201,6 +204,11 @@ impl MeshLoader3D {
         .into()
     }
 
+    /// The revision of the input currently configured on this loader.
+    pub fn request_revision(&self) -> i64 {
+        self.0.request_revision.get(i64::default)
+    }
+
     pub fn error(&self) -> String {
         match self.0.output.get(Output::default) {
             Output::Failed(error) => error,
@@ -216,6 +224,7 @@ impl MeshLoader3D {
             return None;
         };
         let copy = Self::default();
+        copy.0.request_revision.set(input.revision);
         copy.0.input.replace(Some(input));
         copy.0.output.set(output);
         if let Some(instances) = self.0.instances.cached_value() {

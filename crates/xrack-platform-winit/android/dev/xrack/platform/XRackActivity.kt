@@ -3,9 +3,7 @@ package dev.xrack.platform
 import android.Manifest
 import android.app.NativeActivity
 import android.app.PendingIntent
-import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
-import android.content.ClipData
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
@@ -14,28 +12,26 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.MediaStore
-import android.provider.Settings
 import android.util.LongSparseArray
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.autofill.AutofillManager
 import android.widget.FrameLayout
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.lifecycleScope
 import java.util.ArrayDeque
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 open class XRackActivity : NativeActivity(), LifecycleOwner {
     companion object {
         private const val PICK_FILES = 24171
         private const val REQUEST_PERMISSION = 24172
         private const val TAKE_PHOTO = 24173
-        private const val CAMERA_GRANTS =
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         private var shareBridgeReady = false
 
         @JvmStatic
@@ -49,18 +45,24 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private var pickingDocuments = false
     private var requestingPermission = false
     private var cancelAuthentication: (() -> Unit)? = null
-    private val location = XRackLocation(this)
+    private val location = XRackLocation(this) { token, fix, error ->
+        finishXrackLocation(token, fix?.latitude ?: 0.0, fix?.longitude ?: 0.0,
+            fix?.accuracy?.toDouble() ?: 0.0, fix?.time ?: 0, error)
+    }
     private var cameraOutput: Uri? = null
     private var shareCallback: PendingIntent? = null
     private var textInput: XRackTextInput? = null
+    private var screenPrivacy: XRackScreenPrivacyRequest? = null
     private var accessibility: XRackAccessibility? = null
     private var systemToken = 0L
     private var appearance: XRackAppearanceObserver? = null
     private var lastAppearance: XRackSystemAppearance? = null
-    private var removeBackCallback: (() -> Unit)? = null
+    private var systemBack: XRackSystemBack? = null
+    private var systemBackMode = 0
     private var applicationToken = 0L
     private var addedScreenAwakeFlag = false
     private var systemBars: XRackSystemBars? = null
+    private val orientations = XRackScreenOrientationController(this)
     private val pendingApplicationIntents = ArrayDeque<Intent>()
     private var acceptsDocuments = false
     private val webViews = LongSparseArray<XRackWebView>()
@@ -69,6 +71,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private var fileDropView: View? = null
 
     external fun webViewEvent(token: Long, kind: Int, message: String)
+    private external fun trimXrackRenderCaches(token: Long)
     private external fun openUrl(token: Long, url: String): Boolean
     private external fun openDocuments(token: Long, intent: Intent): Boolean
     private external fun fileDropCanStart(token: Long): Boolean
@@ -82,10 +85,11 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
         start: Int, end: Int, anchorStart: Int, anchorEnd: Int,
     )
+    external fun autofillText(token: Long, ids: IntArray, values: Array<String>)
     external fun windowInsets(token: Long, imeTop: Int, left: Int, top: Int, right: Int, bottom: Int)
-    private external fun systemBack(token: Long)
+    private external fun systemBackGesture(token: Long, phase: Int)
     private external fun systemAppearance(
-        token: Long, textScale: Float, dark: Boolean, rightToLeft: Boolean,
+        token: Long, textScale: Float, fontSizes: FloatArray?, dark: Boolean, rightToLeft: Boolean,
         increasedContrast: Boolean, boldText: Boolean, reduceMotion: Boolean,
     )
     external fun accessibilityEnabled(token: Long, enabled: Boolean)
@@ -135,8 +139,16 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     override fun onPause() {
         location.setForeground(false)
+        systemBack?.suspendBack()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (applicationToken != 0L && shouldTrimRenderCaches(level)) {
+            trimXrackRenderCaches(applicationToken)
+        }
     }
 
     override fun onStop() {
@@ -145,6 +157,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        screenPrivacy?.close()
+        screenPrivacy = null
         removeFileDrops()
         removeSystemEvents()
         location.cancelAll("The Android activity is closing.")
@@ -187,6 +201,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         XRackOpenedDocuments.copyInto(this, intent, java.io.File(directory), maxTotalBytes)
             .map { it.absolutePath }.toTypedArray()
 
+    private fun copyXrackFolders(locations: Array<String>, directory: String): Array<String> =
+        XRackDocumentDirectory.copyAuthorizedFolders(this, locations, File(directory))
+
     private fun xrackPreferredLocaleTags(): String = preferredLocaleTags(this)
 
     private fun startXrackNetworkWatch(token: Long): XRackNetworkMonitor =
@@ -219,6 +236,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    private fun setXrackScreenOrientation(value: Int) {
+        val orientation = XRackScreenOrientation.entries.getOrNull(value) ?: return
+        runOnUiThread {
+            if (!isDestroyed) orientations.set(orientation)
+        }
+    }
+
     private fun setXrackSystemBars(statusVisible: Boolean, navigationVisible: Boolean, style: Int) {
         val content = XRackSystemBarContent.entries.getOrNull(style) ?: return
         runOnUiThread {
@@ -245,6 +269,18 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    private fun setXrackScreenPrivacy(enabled: Boolean) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            if (enabled) {
+                if (screenPrivacy == null) screenPrivacy = XRackScreenPrivacy.protect(window)
+            } else {
+                screenPrivacy?.close()
+                screenPrivacy = null
+            }
+        }
+    }
+
     private fun performXrackHapticFeedback(code: Int) {
         val feedback = XRackHapticFeedback.entries.firstOrNull { it.code == code } ?: return
         runOnUiThread {
@@ -259,7 +295,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
                 return@runOnUiThread
             }
             try {
-                val child = XRackWebView(this, token, origin)
+                val child = XRackWebView(this, origin) { text ->
+                    webViewEvent(token, 2, text)
+                }
                 webViews.put(token, child)
                 addContentView(child, FrameLayout.LayoutParams(1, 1))
                 child.loadUrl(url)
@@ -336,10 +374,19 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     private fun syncTextInput(
         token: Long, epoch: Long, serial: Long, value: String, start: Int, end: Int,
-        type: Int, action: Int, active: Boolean,
+        type: Int, action: Int, assistance: Int, sensitive: Boolean, active: Boolean,
     ) {
         runOnUiThread {
-            if (!isDestroyed) ensureTextInput().sync(token, epoch, serial, value, start, end, type, action, active)
+            if (!isDestroyed) ensureTextInput().sync(token, epoch, serial, value, start, end, type, action, assistance, sensitive, active)
+        }
+    }
+
+    private fun autofillEnabled(): Boolean =
+        getSystemService(AutofillManager::class.java)?.isEnabled == true
+
+    private fun syncAutofill(token: Long, fields: Array<XRackAutofillField>) {
+        runOnUiThread {
+            if (token == systemToken && !isDestroyed) textInput?.syncAutofill(fields)
         }
     }
 
@@ -353,8 +400,19 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             }
             lastAppearance = null
             publishAppearance()
-            if (Build.VERSION.SDK_INT >= 36 && applicationInfo.targetSdkVersion >= 36 && removeBackCallback == null) {
-                removeBackCallback = PredictiveBack.register(this)
+            if (Build.VERSION.SDK_INT >= 33 && applicationInfo.targetSdkVersion >= 33 && systemBack == null) {
+                systemBack = XRackSystemBack(this, { null }) { phase ->
+                    systemBackGesture(systemToken, phase)
+                }
+            }
+        }
+    }
+
+    private fun syncSystemBack(token: Long, mode: Int) {
+        runOnUiThread {
+            if (token == systemToken && !isDestroyed) {
+                systemBackMode = mode
+                if (hasWindowFocus()) systemBack?.update(mode)
             }
         }
     }
@@ -380,8 +438,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         appearance?.detach()
         appearance = null
         lastAppearance = null
-        removeBackCallback?.invoke()
-        removeBackCallback = null
+        systemBack?.close()
+        systemBack = null
+        systemBackMode = 0
     }
 
     private fun mountFileDrops(token: Long) {
@@ -423,20 +482,12 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun publishAppearance() {
         val token = systemToken
         if (token == 0L) return
-        val next = appearance?.sample() ?: return
+        val observer = appearance ?: return
+        val next = observer.sample()
         if (next == lastAppearance) return
         lastAppearance = next
-        systemAppearance(token, next.textScale, next.dark, next.rightToLeft,
+        systemAppearance(token, next.textScale, observer.sampleFontSizes(), next.dark, next.rightToLeft,
             next.increasedContrast, next.boldText, next.reduceMotion)
-    }
-
-    private object PredictiveBack {
-        fun register(activity: XRackActivity): () -> Unit {
-            val dispatcher = activity.onBackInvokedDispatcher
-            val callback = OnBackInvokedCallback { activity.systemBack(activity.systemToken) }
-            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            return { dispatcher.unregisterOnBackInvokedCallback(callback) }
-        }
     }
 
     private fun startDialog(token: Long, launch: () -> Unit) {
@@ -450,19 +501,14 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
-    private fun launchExternalTarget(token: Long, url: String?) {
+    private fun launchExternalTarget(token: Long, url: String?, notificationSettings: Boolean) {
         startDialog(token) {
-            val target = if (url == null) {
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+            val opened = when {
+                notificationSettings -> XRackLocalNotifications.openSettings(this)
+                url == null -> XRackAppLinks.launch(this, XRackAppLinks.settingsIntent(this))
+                else -> XRackAppLinks.launch(this, XRackAppLinks.externalIntent(Uri.parse(url)))
             }
-            try {
-                startActivity(target)
-                complete(token, 2, "")
-            } catch (_: ActivityNotFoundException) {
-                complete(token, 0, "")
-            }
+            complete(token, if (opened) 2 else 0, "")
         }
     }
 
@@ -474,6 +520,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    private fun createDirectoryItem(location: String, name: String, mimeType: String, data: ByteArray?): String =
+        XRackDocumentDirectory.createAuthorizedItem(this, location, name, mimeType, data)
+
+    private fun checkPersistedDirectory(location: String, writable: Boolean) {
+        XRackDocumentDirectory.checkPersistedDirectory(this, location, writable)
+    }
+
     @Suppress("DEPRECATION")
     private fun showPhotoPicker(token: Long, limit: Int) {
         startDialog(token) {
@@ -482,31 +535,52 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun showCamera(token: Long, directory: String) {
         startDialog(token) {
             val output = XRackCameraProvider.output(this, directory)
             cameraOutput = output
-            val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, output)
-                .addFlags(CAMERA_GRANTS)
-            camera.clipData = ClipData.newRawUri("photo", output)
-            try { startActivityForResult(camera, TAKE_PHOTO) }
-            catch (_: ActivityNotFoundException) { complete(token, -1, "No system camera app is available.") }
+            if (!XRackCameraProvider.launch(this, TAKE_PHOTO, output)) {
+                complete(token, -1, "No system camera app is available.")
+            }
         }
     }
 
-    @Suppress("DEPRECATION")
+    private fun savePhotoToLibrary(token: Long, path: String) {
+        startDialog(token) {
+            lifecycleScope.launch {
+                try {
+                    XRackPhotoLibrary.saveImage(this@XRackActivity, File(path))
+                    complete(token, 2, "")
+                } catch (failure: CancellationException) {
+                    complete(token, 0, "")
+                    throw failure
+                } catch (failure: Exception) {
+                    complete(token, -1, failure.message ?: "Android could not save the photo.")
+                }
+            }
+        }
+    }
+
     private fun runtimePermissionStatus(permission: String): Int {
         val notifications = permission == "android.permission.POST_NOTIFICATIONS"
         if (notifications && Build.VERSION.SDK_INT < 33) return if (XRackNotifications.enabled(this)) 1 else 2
-        val declared = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
-        if (declared == null || permission !in declared) return -1
+        if (!XRackMediaPermissions.isDeclared(this, permission)) return -1
         if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return 0
         return if (notifications && !XRackNotifications.enabled(this)) 2 else 1
     }
 
     private fun scheduleLocalNotification(id: String, title: String, body: String, route: String, delay: Long) {
         XRackNotifications.schedule(this, id, title, body, route, delay)
+    }
+
+    private fun readNotificationSettings(): Int {
+        val settings = XRackLocalNotifications.settings(this)
+        val channel = when (settings.reminderChannel) {
+            XRackLocalNotifications.ReminderChannel.NOT_CREATED -> 0
+            XRackLocalNotifications.ReminderChannel.ENABLED -> 1
+            XRackLocalNotifications.ReminderChannel.BLOCKED -> 2
+        }
+        return (channel shl 1) or if (settings.appEnabled) 1 else 0
     }
 
     private fun cancelLocalNotification(id: String) {
@@ -590,6 +664,17 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    private fun showFolderBatchDialog(token: Long, count: Int) {
+        startDialog(token) {
+            if (!launchMessage(
+                    token, getString(R.string.xrack_folder_batch_title), getString(R.string.xrack_folder_batch_count, count),
+                    MessageListener(token), R.string.xrack_folder_batch_import, R.string.xrack_folder_batch_add,
+                )) {
+                complete(token, -1, "The Android folder import request was closed.")
+            }
+        }
+    }
+
     private fun startShareChooser(chooser: Intent, callback: PendingIntent) {
         shareBridgeReady = true
         shareCallback = callback
@@ -608,6 +693,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         if (hasFocus) {
             publishAppearance()
             systemBars?.applyTo(window)
+            systemBack?.update(systemBackMode)
+        } else {
+            systemBack?.suspendBack()
         }
         if (shareCallback != null && shareFocusChanged(pending, hasFocus)) complete(pending, 0, "")
     }
@@ -645,7 +733,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         val cancelAuthentication = cancelAuthentication
         this.cancelAuthentication = null
         cancelAuthentication?.invoke()
-        cameraOutput?.let { revokeUriPermission(it, CAMERA_GRANTS) }
+        cameraOutput?.let { revokeUriPermission(it, XRackCameraProvider.GRANTS) }
         cameraOutput = null
         shareCallback?.cancel()
         shareCallback = null

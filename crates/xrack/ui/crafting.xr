@@ -1,0 +1,124 @@
+import { InventoryResult, InventoryStack } from "inventory.xr";
+
+export enum CraftResult { Ready, Crafted, UnknownRecipe, Locked, Invalid, MissingItems, NoSpace, Busy }
+
+export struct CraftRecipe { id: string, ingredients: [InventoryStack], tools: [InventoryStack], products: [InventoryStack] }
+export struct CraftQuote {
+    id: string, batches: int, costs: [InventoryStack], tools: [InventoryStack], rewards: [InventoryStack], result: CraftResult,
+}
+
+component CraftingPlanner inherits Rectangle {
+    in property <[CraftRecipe]> recipes;
+
+    private property <CraftRecipe> missing;
+    private property <[InventoryStack]> staged-costs;
+    private property <[InventoryStack]> staged-rewards;
+    private property <[InventoryStack]> staged-tools;
+    private property <[InventoryStack]> no-stacks;
+    private property <bool> valid: false;
+    private property <bool> busy: false;
+
+    visible: false;
+
+    pure callback unlocked(id: string) -> bool => { true }
+    callback inspect(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
+        InventoryResult::Invalid
+    }
+    callback exchange(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
+        InventoryResult::Invalid
+    }
+    callback crafted(receipt: CraftQuote);
+
+    pure function scaled(row: InventoryStack, batches: int) -> bool {
+        row.id != "" && row.count > 0 && row.count <= 9223372036854775807 / batches
+    }
+
+    pure function outcome(result: InventoryResult, apply: bool) -> CraftResult {
+        match result {
+            Applied => apply ? CraftResult::Crafted : CraftResult::Ready,
+            Invalid => CraftResult::Invalid,
+            MissingItems => CraftResult::MissingItems,
+            NoSpace => CraftResult::NoSpace,
+        }
+    }
+
+    callback stage(recipe: CraftRecipe, batches: int) => {
+        root.staged-costs = [];
+        root.staged-rewards = [];
+        root.staged-tools = [];
+        root.valid = !Model.is-empty(recipe.products);
+        for row in recipe.ingredients {
+            if !root.scaled(row, batches) { root.valid = false; }
+            if root.valid { Model.append(root.staged-costs, InventoryStack { id: row.id, count: row.count * batches }); }
+        }
+        for row in recipe.products {
+            if !root.scaled(row, batches) { root.valid = false; }
+            if root.valid { Model.append(root.staged-rewards, InventoryStack { id: row.id, count: row.count * batches }); }
+        }
+        for row in recipe.tools {
+            if !root.scaled(row, 1) || Model.index-of(root.staged-tools, "id", row.id) >= 0 { root.valid = false; }
+            if root.valid { Model.append(root.staged-tools, row); }
+        }
+    }
+
+    callback submit(recipe: CraftRecipe, batches: int, apply: bool) -> CraftQuote => {
+        root.busy = true;
+        root.stage(recipe, batches);
+        let costs = root.staged-costs;
+        let rewards = root.staged-rewards;
+        let tools = root.staged-tools;
+        let result = !root.valid ? CraftResult::Invalid
+            : root.outcome(apply ? root.exchange(costs, rewards, tools) : root.inspect(costs, rewards, tools), apply);
+        let quote = CraftQuote {
+            id: recipe.id, batches: batches, costs: root.valid ? costs : root.no-stacks,
+            rewards: root.valid ? rewards : root.no-stacks, tools: root.valid ? tools : root.no-stacks, result: result,
+        };
+        root.staged-costs = [];
+        root.staged-rewards = [];
+        root.staged-tools = [];
+        if result == CraftResult::Crafted { root.crafted(quote); }
+        root.busy = false;
+        quote
+    }
+
+    callback process(id: string, batches: int, apply: bool) -> CraftQuote => {
+        let matches = Model.lookup(root.recipes, "id", id);
+        let count = Model.count(matches);
+        let recipe = Model.at(matches, 0, root.missing);
+        let result = root.busy ? CraftResult::Busy
+            : id == "" || batches <= 0 || count > 1 ? CraftResult::Invalid
+            : count == 0 ? CraftResult::UnknownRecipe
+            : !root.unlocked(id) ? CraftResult::Locked : CraftResult::Ready;
+        result == CraftResult::Ready ? root.submit(recipe, batches, apply)
+            : CraftQuote { id: id, batches: batches, costs: [], rewards: [], tools: [], result: result }
+    }
+
+    callback quote(id: string, batches: int) -> CraftQuote => { root.process(id, batches, false) }
+    callback craft(id: string, batches: int) -> CraftQuote => { root.process(id, batches, true) }
+}
+
+export component GameCrafting inherits Rectangle {
+    in property <[CraftRecipe]> recipes;
+
+    visible: false;
+
+    planner := CraftingPlanner {
+        recipes <- root.recipes;
+        unlocked(id) => { root.unlocked(id) }
+        inspect(costs, rewards, tools) => { root.inspect(costs, rewards, tools) }
+        exchange(costs, rewards, tools) => { root.exchange(costs, rewards, tools) }
+        crafted(receipt) => { root.crafted(receipt); }
+    }
+
+    pure callback unlocked(id: string) -> bool => { true }
+    callback inspect(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
+        InventoryResult::Invalid
+    }
+    callback exchange(costs: [InventoryStack], rewards: [InventoryStack], tools: [InventoryStack]) -> InventoryResult => {
+        InventoryResult::Invalid
+    }
+    callback crafted(receipt: CraftQuote);
+
+    callback quote(id: string, batches: int) -> CraftQuote => { planner.quote(id, batches) }
+    callback craft(id: string, batches: int) -> CraftQuote => { planner.craft(id, batches) }
+}

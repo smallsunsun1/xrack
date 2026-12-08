@@ -1,6 +1,7 @@
 import AVFAudio
 import ConsumerUI
 import ImageIO
+import SwiftUI
 import UIKit
 import XRackMobile
 import UniformTypeIdentifiers
@@ -71,6 +72,224 @@ private func audioInterruptionFixture(component: XRackComponent) -> UIViewContro
     return host
 }
 
+@MainActor
+private final class ScreenAwakeFixture: UIViewController {
+    private let primary: XRackView
+    private let secondary: XRackView
+    private var first: XRackScreenAwakeRequest?
+    private var extra: XRackScreenAwakeRequest?
+    private var other: XRackScreenAwakeRequest?
+    private let timer = UILabel()
+    private let background = UILabel()
+
+    init(primary: XRackComponent, secondary: XRackComponent) {
+        self.primary = XRackView(component: primary)
+        self.secondary = XRackView(component: secondary)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let panels = UIStackView(arrangedSubviews: [primary, secondary])
+        panels.distribution = .fillEqually
+        panels.heightAnchor.constraint(equalToConstant: 160).isActive = true
+        let controls = UIStackView()
+        controls.axis = .vertical
+        func button(_ title: String, _ handler: @escaping @MainActor () -> Void) {
+            let button = UIButton(type: .system)
+            button.setTitle(title, for: .normal)
+            button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+            controls.addArrangedSubview(button)
+        }
+        button("Hold primary") { [weak self] in
+            if let self, self.first == nil { self.first = self.primary.keepScreenAwake() }
+        }
+        button("Hold extra") { [weak self] in
+            if let self, self.extra == nil { self.extra = self.primary.keepScreenAwake() }
+        }
+        button("Hold secondary") { [weak self] in
+            if let self, self.other == nil { self.other = self.secondary.keepScreenAwake() }
+        }
+        button("Release primary") { [weak self] in
+            self?.first?.cancel()
+            self?.first = nil
+        }
+        button("Release extra") { [weak self] in
+            self?.extra?.cancel()
+            self?.extra = nil
+        }
+        button("Release secondary") { [weak self] in
+            self?.other?.cancel()
+            self?.other = nil
+        }
+        button("Toggle primary attachment") { [weak self, weak panels] in
+            guard let self, let panels else { return }
+            if self.primary.superview == nil { panels.insertArrangedSubview(self.primary, at: 0) }
+            else { self.primary.removeFromSuperview() }
+        }
+        button("Toggle host awake flag") { [weak self] in
+            guard let self, self.first == nil, self.extra == nil, self.other == nil else { return }
+            UIApplication.shared.isIdleTimerDisabled.toggle()
+        }
+        button("Drop primary request") { [weak self] in self?.first = nil }
+        button("Read idle timer") { [weak self] in
+            self?.timer.text = UIApplication.shared.isIdleTimerDisabled ? "Idle timer disabled" : "Idle timer enabled"
+        }
+        controls.addArrangedSubview(timer)
+        controls.addArrangedSubview(background)
+        controls.addArrangedSubview(panels)
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(controls)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            controls.topAnchor.constraint(equalTo: safe.topAnchor),
+            controls.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            controls.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(recordBackground(_:)),
+            name: UIScene.didEnterBackgroundNotification, object: nil)
+    }
+
+    @objc private func recordBackground(_ notification: Notification) {
+        guard let scene = view.window?.windowScene, notification.object as? UIScene === scene else { return }
+        background.text = UIApplication.shared.isIdleTimerDisabled
+            ? "Background idle timer disabled" : "Background idle timer enabled"
+    }
+}
+
+@MainActor
+private final class CompositionLifecycle: ObservableObject {
+    @Published private(set) var summary = "Mounts: 0, releases: 0"
+    private var mounts = 0
+    private var releases = 0
+
+    func mount() {
+        mounts += 1
+        publish()
+    }
+
+    func release() {
+        releases += 1
+        publish()
+    }
+
+    private func publish() {
+        let summary = "Mounts: \(mounts), releases: \(releases)"
+        DispatchQueue.main.async { self.summary = summary }
+    }
+}
+
+@MainActor
+private struct SwiftUICompositionFixture: View {
+    let first: XRackComponent
+    let second: XRackComponent
+    @StateObject private var lifecycle = CompositionLifecycle()
+    @State private var alternateLabel = false
+    @State private var alternateComponent = false
+    @State private var shown = true
+
+    private var component: XRackComponent { alternateComponent ? second : first }
+
+    var body: some View {
+        VStack {
+            Text(lifecycle.summary)
+            Button("Update host label") { alternateLabel.toggle() }
+            Button("Replace XRack component") { alternateComponent.toggle() }
+            Button("Toggle XRack view") { shown.toggle() }
+            if shown {
+                XRackContent(component, onMount: { _ in
+                    lifecycle.mount()
+                    return { lifecycle.release() }
+                }).frame(height: 210)
+            }
+        }
+        .onChange(of: alternateLabel) {
+            let label = alternateLabel ? "Host label B" : "Host label A"
+            try? first.set("host-label", to: .string(label))
+            try? second.set("host-label", to: .string(label))
+        }
+    }
+}
+
+@MainActor
+private struct SwiftUIAwakeFixture: View {
+    let component: XRackComponent
+    @State private var awake = false
+    @State private var shown = true
+    @State private var timer = ""
+
+    var body: some View {
+        VStack {
+            Button("Toggle SwiftUI request") { awake.toggle() }
+            Button("Toggle SwiftUI view") { shown.toggle() }
+            Button("Read idle timer") {
+                timer = UIApplication.shared.isIdleTimerDisabled ? "Idle timer disabled" : "Idle timer enabled"
+            }
+            Text(timer)
+            if shown {
+                XRackContent(component, keepsScreenAwake: awake).frame(height: 220)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class ScreenPrivacyFixture: UIViewController {
+    private let screen: XRackView
+    private let status = UILabel()
+
+    init(component: XRackComponent) {
+        screen = XRackView(component: component)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let capture = UIButton(type: .system)
+        capture.setTitle("Simulate screen capture", for: .normal)
+        capture.addAction(UIAction { [weak screen, weak capture] _ in
+            guard let screen else { return }
+            let active = screen.traitCollection.sceneCaptureState == .active
+            screen.traitOverrides.sceneCaptureState = active ? .inactive : .active
+            capture?.setTitle(active ? "Simulate screen capture" : "End simulated capture", for: .normal)
+        }, for: .touchUpInside)
+        let panels = UIStackView(arrangedSubviews: [status, capture, screen])
+        panels.axis = .vertical
+        panels.translatesAutoresizingMaskIntoConstraints = false
+        screen.heightAnchor.constraint(equalToConstant: 280).isActive = true
+        view.addSubview(panels)
+        NSLayoutConstraint.activate([
+            panels.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            panels.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            panels.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+        ])
+        do {
+            try screen.component.on("privacy-changed") { [weak screen] _, arguments in
+                if case let .bool(enabled)? = arguments.first {
+                    try screen?.setScreenPrivacyEnabled(enabled)
+                }
+                return nil
+            }
+        } catch { status.text = error.localizedDescription }
+        NotificationCenter.default.addObserver(self, selector: #selector(recordBackground(_:)),
+            name: UIScene.didEnterBackgroundNotification, object: nil)
+    }
+
+    @objc private func recordBackground(_ notification: Notification) {
+        guard let scene = view.window?.windowScene, notification.object as? UIScene === scene else { return }
+        let covered = screen.subviews.contains { $0.accessibilityIdentifier == "xrack-screen-privacy" && !$0.isHidden }
+        status.text = covered ? "Private screen covered in background" : "Private screen exposed in background"
+    }
+}
+
 @main
 final class ConsumerApp: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     fileprivate static let remindersFixture =
@@ -126,7 +345,27 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var shareTask: Task<Void, Never>?
     private var fileTask: Task<Void, Never>?
     private var pickedDocuments: XRackOpenedDocuments?
+    private var pastedClipboardImage: XRackOpenedDocuments?
+    private var webOverlay: XRackAnchoredWebView?
+    private var webUpdates: Task<Void, Never>?
+    private var voiceCapture: XRackVoiceCapture?
+    private var voicePlayback: XRackVoicePlayback?
+    private var voiceTask: Task<Void, Never>?
+    private var applicationLifecycle: XRackApplicationLifecycle?
+    private var applicationLifecycleUpdates: Task<Void, Never>?
+    private var mediaPermissionObservation: XRackMediaPermissions.Observation?
+    private var mediaPermissionUpdates: Task<Void, Never>?
     private var reminderTask: Task<Void, Never>?
+    private var credentialTask: Task<Void, Never>?
+    private var locationTask: Task<Void, Never>?
+    private var locationAuthorization: XRackSceneObservation<XRackLocationClient.Authorization>?
+    private var locationAuthorizationUpdates: Task<Void, Never>?
+    private var reminderSettings: XRackSceneObservation<XRackLocalNotifications.Settings>?
+    private var reminderSettingsUpdates: Task<Void, Never>?
+    private weak var appLinksComponent: XRackComponent?
+    private var cameraPhoto: XRackCapturedPhoto?
+    private var mediaTask: Task<Void, Never>?
+    private var selectedDirectory: XRackDocumentDirectory?
     private var documentSender: UIDocumentInteractionController?
     private weak var restorationStatus: UILabel?
     private var awaitingRestoration = false
@@ -150,6 +389,9 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let workspace { session.userInfo = [Self.workspaceKey: workspace] }
         configure(window, saved: saved)
         window.makeKeyAndVisible()
+        if appLinksComponent != nil {
+            XRackAppLinks.incomingURLs(from: options).forEach(receiveAppLink)
+        }
         if let response = options.notificationResponse,
            let activation = XRackLocalNotifications.activation(from: response) {
             (UIApplication.shared.delegate as? ConsumerApp)?.openReminder(activation)
@@ -157,7 +399,26 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        mediaPermissionUpdates?.cancel()
+        mediaPermissionObservation?.cancel()
+        webUpdates?.cancel()
+        webOverlay?.close()
+        voicePlayback?.stop()
+        voiceCapture?.stop()
+        voiceTask?.cancel()
+        applicationLifecycle?.cancel()
+        applicationLifecycleUpdates?.cancel()
+        selectedDirectory = nil
+        mediaTask?.cancel()
+        cameraPhoto = nil
+        appLinksComponent = nil
+        locationTask?.cancel()
+        credentialTask?.cancel()
         reminderTask?.cancel()
+        reminderSettingsUpdates?.cancel()
+        reminderSettings?.cancel()
+        locationAuthorizationUpdates?.cancel()
+        locationAuthorization?.cancel()
         fileTask?.cancel()
         pickedDocuments = nil
         shareTask?.cancel()
@@ -172,6 +433,17 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         // Once the user can interact, a late activity must not replace live edits.
         awaitingRestoration = false
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        guard appLinksComponent != nil else { return }
+        XRackAppLinks.incomingURLs(from: contexts).forEach(receiveAppLink)
+    }
+
+    func scene(_ scene: UIScene, continue activity: NSUserActivity) {
+        if appLinksComponent != nil, let url = XRackAppLinks.incomingURL(from: activity) {
+            receiveAppLink(url)
+        }
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -240,6 +512,80 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--permission-observation"), let scene = window.windowScene {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "PermissionObservationConsumer")
+                let xrack = XRackView(component: component)
+                xrack.heightAnchor.constraint(equalToConstant: 216).isActive = true
+                content.addArrangedSubview(xrack)
+                try component.on("open-settings") { _, _ in
+                    Task { @MainActor in _ = await XRackAppLinks.openAppSettings() }
+                    return nil
+                }
+                func label(_ value: XRackMediaPermissions.Status) -> String {
+                    switch value {
+                        case .notDetermined: "Undetermined"
+                        case .restricted: "Restricted"
+                        case .denied: "Denied"
+                        case .granted: "Granted"
+                    }
+                }
+                try component.on("request-microphone") { [weak component] _, _ in
+                    Task { @MainActor in
+                        if let value = try? await XRackMediaPermissions.request(.microphone) {
+                            try? component?.set("microphone-status", to: .string(label(value)))
+                        }
+                    }
+                    return nil
+                }
+                let observation = try XRackMediaPermissions.observe(.microphone, in: scene)
+                mediaPermissionObservation = observation
+                mediaPermissionUpdates = Task { @MainActor [weak component] in
+                    for await value in observation.updates {
+                        guard let component else { break }
+                        try? component.set("microphone-status", to: .string(label(value)))
+                    }
+                }
+                return
+            }
+            if arguments.contains("--screen-privacy") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "ScreenPrivacyConsumer")
+                window.rootViewController = ScreenPrivacyFixture(component: component)
+                return
+            }
+            if Bundle.main.object(forInfoDictionaryKey: "XRackDirectoryFixture") as? Bool == true {
+                try showDirectory(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--screen-awake") || arguments.contains("--screen-awake-swiftui") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "Consumer")
+                if arguments.contains("--screen-awake-swiftui") {
+                    window.rootViewController = UIHostingController(rootView: SwiftUIAwakeFixture(component: component))
+                } else {
+                    let secondary = try XRackComponent(module: module, interface: interface, exportedName: "Consumer")
+                    window.rootViewController = ScreenAwakeFixture(primary: component, secondary: secondary)
+                }
+                return
+            }
+            if Bundle.main.object(forInfoDictionaryKey: "XRackPhotoLibraryFixture") as? Bool == true {
+                try showPhotoLibrary(in: window, module: module, interface: interface)
+                return
+            }
+            if Bundle.main.object(forInfoDictionaryKey: "XRackCameraFixture") as? Bool == true {
+                try showCamera(in: window, module: module, interface: interface)
+                return
+            }
+            if Bundle.main.object(forInfoDictionaryKey: "XRackAppLinksFixture") as? Bool == true {
+                try showAppLinks(in: window, module: module, interface: interface)
+                return
+            }
+            if Bundle.main.object(forInfoDictionaryKey: "XRackLocationFixture") as? Bool == true {
+                try showLocation(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--credentials") {
+                try showCredentials(in: window, module: module, interface: interface)
+                return
+            }
             if ConsumerApp.remindersFixture {
                 try showLocalNotifications(in: window, module: module, interface: interface)
                 return
@@ -254,6 +600,34 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             if arguments.contains("--photo-picker") {
                 try showPhotoPicker(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--application-lifecycle") {
+                try showApplicationLifecycle(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--live-status") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "LiveStatusConsumer")
+                window.rootViewController = XRackViewController(component: component)
+                return
+            }
+            if arguments.contains("--composition-host") {
+                let first = try XRackComponent(module: module, interface: interface, exportedName: "CompositionHost")
+                let second = try XRackComponent(module: module, interface: interface, exportedName: "CompositionHost")
+                window.rootViewController = UIHostingController(rootView: SwiftUICompositionFixture(first: first, second: second))
+                return
+            }
+            if let flag = arguments.firstIndex(of: "--sdk-web-view"), arguments.indices.contains(flag + 1),
+               let url = URL(string: arguments[flag + 1]) {
+                try showAnchoredWebView(in: window, module: module, interface: interface, url: url)
+                return
+            }
+            if arguments.contains("--voice-capture") {
+                try showVoiceCapture(in: window, module: module, interface: interface)
+                return
+            }
+            if arguments.contains("--image-clipboard") {
+                try showImageClipboard(in: window, module: module, interface: interface)
                 return
             }
             if arguments.contains("--file-drop") {
@@ -272,6 +646,68 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 } else {
                     window.rootViewController = XRackViewController(component: component)
                 }
+                return
+            }
+            if arguments.contains("--frame-pacing") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "FramePacingConsumer")
+                let controller = XRackViewController(component: component)
+                try component.set("observe-submissions", to: .bool(true))
+                try component.on("read-submissions") { [weak controller] _, _ in
+                    .int(controller?.xrackView.submittedFrameCount ?? 0)
+                }
+                window.rootViewController = controller
+                return
+            }
+            if arguments.contains("--native-dialogs") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "NativeDialogConsumer")
+                let source = FileManager.default.temporaryDirectory.appendingPathComponent("xrack-report-source.txt")
+                try "XRack export report 巡检".write(to: source, atomically: true, encoding: .utf8)
+                try component.set("export-source", to: .string(source.path))
+                try component.on("describe-paths") { _, values in
+                    guard case .list(_, let items)? = values.first else { return nil }
+                    let contents = try items.compactMap { item -> String? in
+                        guard case .string(let path) = item else { return nil }
+                        let url = URL(fileURLWithPath: path)
+                        let directory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                        let source = directory ? url.appendingPathComponent("notes/field-note.txt") : url
+                        return try String(contentsOf: source, encoding: .utf8)
+                    }
+                    return .string(contents.joined(separator: " | "))
+                }
+                window.rootViewController = XRackViewController(component: component)
+                return
+            }
+            if arguments.contains("--render-memory-warning") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "OrientationConsumer")
+                try component.on("orientation-policy") { _, _ in
+                    // UIKit delivers this notification on the main thread, between draws.
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification,
+                                                        object: UIApplication.shared)
+                    }
+                    return nil
+                }
+                window.rootViewController = XRackViewController(component: component)
+                return
+            }
+            if arguments.contains("--screen-orientation") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "OrientationConsumer")
+                let controller = XRackViewController(component: component)
+                try component.on("orientation-policy") { [weak controller] _, arguments in
+                    guard case .int(let policy) = arguments.first else { return nil }
+                    let orientation: XRackScreenOrientation
+                    switch policy {
+                    case 0: orientation = .system
+                    case 1: orientation = .portrait
+                    case 2: orientation = .landscape
+                    default: return nil
+                    }
+                    controller?.setScreenOrientation(orientation) { error in
+                        NSLog("XRack orientation request rejected: %@", error.localizedDescription)
+                    }
+                    return nil
+                }
+                window.rootViewController = controller
                 return
             }
             if arguments.contains("--system-bars") {
@@ -310,30 +746,36 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                                   module: module, interface: interface, saved: Self.payload(saved))
                 return
             }
-            if arguments.contains("--back") {
-                try showNavigation(in: window, module: module, interface: interface)
+            if arguments.contains("--back") || arguments.contains("--edge-back") {
+                try showNavigation(in: window, module: module, interface: interface,
+                                   edgeBack: arguments.contains("--edge-back"))
                 return
             }
             let appearance = arguments.contains("--appearance")
             let haptics = arguments.contains("--haptics")
             let keyboard = arguments.contains("--keyboard")
+            let keyboardForm = arguments.contains("--keyboard-form")
+            let contactAutofill = arguments.contains("--contact-autofill")
+            let autofillForm = arguments.contains("--autofill-form") || contactAutofill
             let gestures = arguments.contains("--gestures")
             let geometry = arguments.contains("--geometry")
             let padded = arguments.contains("--geometry-safe-host")
             let textMenuOnly = arguments.contains("--edit-menu")
             let savedState = Self.payload(saved)
-            let hasRequestedDemo = haptics || appearance || keyboard || geometry || gestures || textMenuOnly || arguments.contains("--consumer")
+            let hasRequestedDemo = haptics || appearance || keyboard || keyboardForm || autofillForm || geometry || gestures || textMenuOnly || arguments.contains("--consumer")
             if arguments.contains("--restore-state") || (savedState != nil && !hasRequestedDemo) {
                 try showRestoration(in: content, status: status, module: module, interface: interface, saved: savedState)
                 return
             }
-            let exportedName = switch (haptics, appearance, keyboard, geometry, gestures, textMenuOnly) {
-                case (true, _, _, _, _, _): "HapticConsumer"
-                case (_, true, _, _, _, _): "AppearanceConsumer"
-                case (_, _, true, _, _, _): "HardwareKeyboardConsumer"
-                case (_, _, _, true, _, _): "GeometryConsumer"
-                case (_, _, _, _, true, _): "GestureConsumer"
-                case (_, _, _, _, _, true): "TextMenuConsumer"
+            let exportedName = switch (haptics, appearance, keyboard, geometry, gestures, textMenuOnly, keyboardForm, autofillForm) {
+                case (true, _, _, _, _, _, _, _): "HapticConsumer"
+                case (_, true, _, _, _, _, _, _): "AppearanceConsumer"
+                case (_, _, true, _, _, _, _, _): "HardwareKeyboardConsumer"
+                case (_, _, _, true, _, _, _, _): "GeometryConsumer"
+                case (_, _, _, _, true, _, _, _): "GestureConsumer"
+                case (_, _, _, _, _, true, _, _): "TextMenuConsumer"
+                case (_, _, _, _, _, _, true, _): "KeyboardFormConsumer"
+                case (_, _, _, _, _, _, _, true): contactAutofill ? "ContactAutofillConsumer" : "AutofillConsumer"
                 default: "Consumer"
             }
             let component = try XRackComponent(module: module, interface: interface,
@@ -364,7 +806,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 addGeometryTestViews(to: host.view)
                 return
             }
-            let height = view.heightAnchor.constraint(equalToConstant: 300)
+            let height = view.heightAnchor.constraint(equalToConstant: contactAutofill ? 400 : 300)
             height.isActive = true
             view.onFirstFrame = {
                 status.text = "XRack rendered in UIKit"
@@ -383,6 +825,79 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     view.semanticContentAttribute = alternate ? .forceRightToLeft : .forceLeftToRight
                 }, for: .touchUpInside)
                 content.addArrangedSubview(change)
+                return
+            }
+            if keyboardForm {
+                let fill = UIButton(type: .system)
+                fill.setTitle("Enter valid contact", for: .normal)
+                fill.addAction(UIAction { [weak view] _ in
+                    view?.subviews.compactMap { $0 as? UITextView }
+                        .first(where: \.isFirstResponder)?.insertText("Mei")
+                }, for: .touchUpInside)
+                content.addArrangedSubview(fill)
+                let controls = UIStackView()
+                controls.distribution = .fillEqually
+                func addProbe(_ title: String, run: @escaping @MainActor (UITextView) -> Void) {
+                    let button = UIButton(type: .system)
+                    button.setTitle(title, for: .normal)
+                    button.addAction(UIAction { [weak view] _ in
+                        if let editor = view?.subviews.compactMap({ $0 as? UITextView }).first(where: \.isFirstResponder) {
+                            run(editor)
+                        }
+                    }, for: .touchUpInside)
+                    controls.addArrangedSubview(button)
+                }
+                addProbe("Begin preedit") { [weak view] editor in
+                    editor.setMarkedText("Mei", selectedRange: NSRange(location: 3, length: 0))
+                    do {
+                        try component.set("identifier-mode", to: .bool(true))
+                        view?.requestFrame()
+                    } catch { status.text = error.localizedDescription }
+                }
+                addProbe("Read keyboard") { editor in
+                    switch (editor.autocapitalizationType, editor.autocorrectionType, editor.spellCheckingType) {
+                        case (.words, .yes, .yes):
+                            status.text = editor.markedTextRange == nil ? "Prose keyboard" : "Prose keyboard composing"
+                        case (.allCharacters, .no, .no):
+                            status.text = editor.markedTextRange == nil ? "Identifier keyboard" : "Identifier keyboard composing"
+                        default: status.text = "Unexpected keyboard traits"
+                    }
+                }
+                addProbe("Commit preedit") { $0.unmarkText() }
+                content.addArrangedSubview(controls)
+                return
+            }
+            if autofillForm {
+                let probe = UIButton(type: .system)
+                probe.setTitle("Read input purpose", for: .normal)
+                probe.addAction(UIAction { [weak view] _ in
+                    let editor = view?.subviews.compactMap { $0 as? UITextView }.first(where: \.isFirstResponder)
+                    if contactAutofill {
+                        status.text = "UIKit purpose: \(editor?.textContentType?.rawValue ?? "unavailable")"
+                        return
+                    }
+                    status.text = switch editor?.textContentType {
+                        case .username: "UIKit purpose: username"
+                        case .password where editor?.isSecureTextEntry == true: "UIKit purpose: secure password"
+                        case .newPassword where editor?.isSecureTextEntry == true: "UIKit purpose: new secure password"
+                        case .oneTimeCode where editor?.autocorrectionType == .no: "UIKit purpose: one-time code"
+                        default: "UIKit purpose: unavailable"
+                    }
+                }, for: .touchUpInside)
+                if contactAutofill {
+                    content.insertArrangedSubview(probe, at: 0)
+                    return
+                }
+                content.addArrangedSubview(probe)
+                let createPassword = UIButton(type: .system)
+                createPassword.setTitle("Use new password purpose", for: .normal)
+                createPassword.addAction(UIAction { [weak view] _ in
+                    do {
+                        try component.set("new-password", to: .bool(true))
+                        view?.requestFrame()
+                    } catch { status.text = error.localizedDescription }
+                }, for: .touchUpInside)
+                content.addArrangedSubview(createPassword)
                 return
             }
             if haptics || keyboard || gestures || textMenuOnly { return }
@@ -683,6 +1198,370 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         networkMonitor = nil
     }
 
+    private func showDirectory(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "DirectoryConsumer")
+        let controller = XRackViewController(component: component)
+        let key = "xrack-fixture-folder-bookmark"
+        try component.set("remembered", to: .bool(UserDefaults.standard.data(forKey: key) != nil))
+        let writableKey = "xrack-fixture-folder-writable"
+        for (callback, writable) in [("choose-folder", false), ("choose-writable-folder", true)] {
+            try component.on(callback) { [weak self, weak controller] owner, _ in
+                try self?.runMediaOperation(on: owner, status: "status") { [weak self, weak controller, weak owner] in
+                    guard let controller else { return "No folder presenter" }
+                    guard let directory = try await XRackDocumentPicker.pickDirectory(from: controller, writable: writable) else {
+                        return "Folder selection canceled"
+                    }
+                    let bookmark = try await directory.bookmarkData()
+                    UserDefaults.standard.set(bookmark, forKey: key)
+                    UserDefaults.standard.set(directory.isWritable, forKey: writableKey)
+                    self?.selectedDirectory = directory
+                    try owner?.set("remembered", to: .bool(true))
+                    try owner?.set("opened", to: .bool(true))
+                    return "Folder remembered"
+                }
+                return nil
+            }
+        }
+        try component.on("restore-folder") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "status") { [weak self, weak owner] in
+                guard let bookmark = UserDefaults.standard.data(forKey: key) else { return "No folder remembered" }
+                let writable = UserDefaults.standard.bool(forKey: writableKey)
+                self?.selectedDirectory = try await XRackDocumentDirectory.restore(bookmark, writable: writable)
+                try owner?.set("opened", to: .bool(true))
+                return "Folder restored"
+            }
+            return nil
+        }
+        let reads = [("read-note", 4096), ("read-limited", 1)]
+        for (callback, limit) in reads {
+            try component.on(callback) { [weak self] owner, _ in
+                try self?.runMediaOperation(on: owner, status: "status") { [weak self] in
+                    guard let directory = self?.selectedDirectory,
+                          let notes = try await directory.entries().first(where: { $0.isDirectory && $0.name == "notes" }),
+                          let note = try await notes.entries().first(where: { !$0.isDirectory && $0.name == "field-note.txt" })
+                    else { return "The nested test note is missing" }
+                    let bytes = try await note.read(maxBytes: limit)
+                    return String(decoding: bytes, as: UTF8.self)
+                }
+                return nil
+            }
+        }
+        try component.on("save-report") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "status") { [weak self] in
+                guard let destination = self?.selectedDirectory else { return "No folder opened" }
+                let exports: XRackDocumentDirectory.Entry
+                if let existing = try await destination.entries().first(where: { $0.name == "exports" }) {
+                    exports = existing
+                } else {
+                    exports = try await destination.createDirectory(named: "exports")
+                }
+                let data = Data("Saved report in authorized directory".utf8)
+                _ = try await exports.createFile(named: "report.txt", contents: data)
+                return "Report saved"
+            }
+            return nil
+        }
+        try component.on("read-report") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "status") { [weak self] in
+                guard let directory = self?.selectedDirectory,
+                      let exports = try await directory.entries().first(where: { $0.name == "exports" }),
+                      let report = try await exports.entries().first(where: { $0.name == "report.txt" })
+                else { return "The saved report is missing" }
+                let bytes = try await report.read(maxBytes: 4096)
+                return String(decoding: bytes, as: UTF8.self)
+            }
+            return nil
+        }
+        try component.on("forget-folder") { [weak self] owner, _ in
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: writableKey)
+            self?.selectedDirectory = nil
+            try owner.set("remembered", to: .bool(false))
+            try owner.set("opened", to: .bool(false))
+            try owner.set("status", to: .string("Folder forgotten"))
+            return nil
+        }
+        window.rootViewController = controller
+    }
+
+    private func showPhotoLibrary(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "PhotoLibraryConsumer")
+        let controller = XRackViewController(component: component)
+        try component.on("save-image") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "status") { [weak owner] in
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let size = CGSize(width: 37, height: 23)
+                let png = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+                    UIColor.systemTeal.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+                let source = FileManager.default.temporaryDirectory.appendingPathComponent("xrack-export-\(UUID()).png")
+                try png.write(to: source, options: .atomic)
+                defer { try? FileManager.default.removeItem(at: source) }
+                _ = try await XRackPhotoLibrary.saveImage(source)
+                try owner?.set("saved", to: .bool(true))
+                return "Image saved to Photos"
+            }
+            return nil
+        }
+        try component.on("check-image") { [weak self, weak controller] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "status") { [weak controller] in
+                guard let controller else { return "Gallery check unavailable" }
+                guard let photos = try await XRackPhotoPicker.pickImages(from: controller),
+                      let file = photos.files.first else { return "Gallery check canceled" }
+                guard let image = UIImage(contentsOfFile: file.path)?.cgImage,
+                      image.width == 37, image.height == 23 else {
+                    return "The selected image differs from the exported image"
+                }
+                return "Gallery copy verified"
+            }
+            return nil
+        }
+        window.rootViewController = controller
+    }
+
+    private func showCamera(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "CameraConsumer")
+        let controller = XRackViewController(component: component)
+        let captures: [(String, UInt64)] = [("capture", 64 * 1024 * 1024), ("capture-with-limit", 1)]
+        for (callback, limit) in captures {
+            try component.on(callback) { [weak self, weak controller] owner, _ in
+                try self?.runMediaOperation(on: owner, status: "status") { [weak self, weak controller, weak owner] in
+                    guard let controller else { throw XRackCamera.Error.inactivePresenter }
+                    guard let photo = try await XRackCamera.capturePhoto(from: controller, maxBytes: limit) else {
+                        return "Capture canceled"
+                    }
+                    self?.cameraPhoto = photo
+                    try owner?.set("has-photo", to: .bool(true))
+                    return "Photo captured"
+                }
+                return nil
+            }
+        }
+        try component.on("release") { [weak self] owner, _ in
+            let file = self?.cameraPhoto?.file
+            self?.cameraPhoto = nil
+            try owner.set("has-photo", to: .bool(false))
+            let gone = file.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
+            try owner.set("status", to: .string(gone ? "Photo released" : "Photo cleanup failed"))
+            return nil
+        }
+        try component.on("request-microphone") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "microphone-status") {
+                let granted = try await XRackMediaPermissions.request(.microphone) == .granted
+                return granted ? "Microphone access granted" : "Microphone access denied"
+            }
+            return nil
+        }
+        window.rootViewController = controller
+    }
+
+    private func runMediaOperation(
+        on component: XRackComponent, status: String, _ operation: @escaping @MainActor () async throws -> String
+    ) throws {
+        guard mediaTask == nil else { return }
+        try component.set("busy", to: .bool(true))
+        mediaTask = Task { [weak self, weak component] in
+            defer {
+                self?.mediaTask = nil
+                try? component?.set("busy", to: .bool(false))
+            }
+            do {
+                let result = try await operation()
+                guard !Task.isCancelled else { return }
+                try component?.set(status, to: .string(result))
+            } catch {
+                guard !Task.isCancelled else { return }
+                try? component?.set(status, to: .string(error.localizedDescription))
+            }
+        }
+    }
+
+    private func showAppLinks(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "AppLinksConsumer")
+        let targets: [(String, () async throws -> Bool)] = [
+            ("open-browser", { try await XRackAppLinks.openExternalURL("http://127.0.0.1:9/") }),
+            ("open-settings", { await XRackAppLinks.openAppSettings() }),
+            ("open-unhandled", { try await XRackAppLinks.openExternalURL("xrack-unhandled-link://test") }),
+            ("open-blocked", { try await XRackAppLinks.openExternalURL("file:///xrack-test") }),
+        ]
+        for (callback, launch) in targets {
+            try component.on(callback) { owner, _ in
+                try owner.set("busy", to: .bool(true))
+                Task { [weak owner] in
+                    let status: String
+                    do {
+                        status = try await launch() ? "System accepted the request" : "No app could open the link"
+                    } catch {
+                        status = "Link was rejected"
+                    }
+                    try? owner?.set("status", to: .string(status))
+                    try? owner?.set("busy", to: .bool(false))
+                }
+                return nil
+            }
+        }
+        appLinksComponent = component
+        window.rootViewController = XRackViewController(component: component)
+    }
+
+    private func receiveAppLink(_ url: URL) {
+        guard let component = appLinksComponent,
+              url.scheme == "xrack-sdk-links", url.host() == "orders",
+              url.pathComponents.count == 2, let order = Int(url.lastPathComponent)
+        else { return }
+        let note = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "note" })?.value ?? ""
+        do {
+            let count = try component.int("deliveries")
+            try component.set("route", to: .string("Order \(order): \(note)"))
+            try component.setInt("deliveries", to: count + 1)
+        } catch {
+            NSLog("Could not apply demo route: %@", error.localizedDescription)
+        }
+    }
+
+    private func showLocation(in window: UIWindow, module: URL, interface: URL) throws {
+        guard let scene = window.windowScene else { throw XRackLocationClient.Error.inactiveScene }
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "LocationDemo")
+        let client = XRackLocationClient(scene: scene)
+        let observation = client.observeAuthorization()
+        locationAuthorization = observation
+        locationAuthorizationUpdates = Task { @MainActor [weak component] in
+            for await authorization in observation.updates {
+                guard let component else { break }
+                let detail = switch authorization {
+                    case .precise: "Location accuracy: Precise"
+                    case .approximate: "Location accuracy: Approximate"
+                    default: "Location accuracy: Unavailable"
+                }
+                try? component.set("permission-detail", to: .string(detail))
+                try? component.set("allowed", to: .bool(authorization == .precise || authorization == .approximate))
+            }
+        }
+        try component.on("open-location-settings") { _, _ in
+            Task { @MainActor in _ = await XRackAppLinks.openAppSettings() }
+            return nil
+        }
+        try component.on("check-access") { [weak self] owner, _ in
+            try self?.runLocation(on: owner, tracking: false) { [weak owner] in
+                let authorization = try await client.requestAuthorization()
+                let allowed = authorization == .approximate || authorization == .precise
+                try owner?.set("allowed", to: .bool(allowed))
+                return allowed ? "Location access granted" : "Location access is unavailable"
+            }
+            return nil
+        }
+        try component.on("get-location") { [weak self] owner, _ in
+            try self?.runLocation(on: owner, tracking: false) { [weak owner] in
+                let fix = try await client.current()
+                try Self.showFix(fix, on: owner)
+                return "Location received"
+            }
+            return nil
+        }
+        try component.on("toggle-tracking") { [weak self] owner, _ in
+            guard let self else { return nil }
+            if let task = self.locationTask {
+                task.cancel()
+                try owner.set("status", to: .string("Location tracking stopped"))
+            } else {
+                try owner.set("status", to: .string("Tracking location"))
+                try self.runLocation(on: owner, tracking: true) { [weak owner] in
+                    for try await fix in try client.updates() {
+                        try Task.checkCancellation()
+                        try Self.showFix(fix, on: owner)
+                    }
+                    return "Location tracking stopped"
+                }
+            }
+            return nil
+        }
+        window.rootViewController = XRackViewController(component: component)
+    }
+
+    private static func showFix(_ fix: XRackLocationClient.Fix, on component: XRackComponent?) throws {
+        let coordinates = String(format: "%.6f, %.6f", fix.latitude, fix.longitude)
+        let accuracy = String(format: "Horizontal accuracy %.1f m", fix.horizontalAccuracyMeters)
+        try component?.set("coordinates", to: .string(coordinates))
+        try component?.set("accuracy", to: .string(accuracy))
+    }
+
+    private func runLocation(
+        on component: XRackComponent, tracking: Bool, _ operation: @escaping @MainActor () async throws -> String
+    ) throws {
+        guard locationTask == nil else { return }
+        let flag = tracking ? "tracking" : "busy"
+        try component.set(flag, to: .bool(true))
+        locationTask = Task { [weak self, weak component] in
+            defer {
+                self?.locationTask = nil
+                try? component?.set(flag, to: .bool(false))
+            }
+            do {
+                let status = try await operation()
+                guard !Task.isCancelled else { return }
+                try component?.set("status", to: .string(status))
+            } catch {
+                guard !Task.isCancelled else { return }
+                try? component?.set("status", to: .string(error.localizedDescription))
+            }
+        }
+    }
+
+    private func showCredentials(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "CredentialsDemo")
+        let store = XRackCredentialStore()
+        let name = "sample-session"
+        let sample = Data()
+        let replacement = Data([0x79, 0, 0xfe])
+        let actions: [(String, () async throws -> String)] = [
+            ("save-sample", {
+                try await store.write(name, value: sample)
+                return "Sample saved"
+            }),
+            ("replace-sample", {
+                try await store.write(name, value: replacement)
+                return "Replacement saved"
+            }),
+            ("read-credential", {
+                switch try await store.read(name) {
+                case nil: return "No credential saved"
+                case sample: return "Sample credential found"
+                case replacement: return "Replacement credential found"
+                default: return "Stored credential differs from the sample"
+                }
+            }),
+            ("remove-credential", {
+                try await store.remove(name)
+                return "Credential removed"
+            }),
+        ]
+        for (callback, operation) in actions {
+            try component.on(callback) { [weak self] owner, _ in
+                guard let self, self.credentialTask == nil else { return nil }
+                try owner.set("busy", to: .bool(true))
+                self.credentialTask = Task { [weak self, weak owner] in
+                    defer {
+                        self?.credentialTask = nil
+                        try? owner?.set("busy", to: .bool(false))
+                    }
+                    do {
+                        let status = try await operation()
+                        guard !Task.isCancelled else { return }
+                        try owner?.set("status", to: .string(status))
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        try? owner?.set("status", to: .string(error.localizedDescription))
+                    }
+                }
+                return nil
+            }
+        }
+        window.rootViewController = XRackViewController(component: component)
+    }
+
     private func showLocalNotifications(in window: UIWindow, module: URL, interface: URL) throws {
         let component = try XRackComponent(
             module: module, interface: interface, exportedName: "LocalNotificationsConsumer"
@@ -693,6 +1572,23 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         if let activation = app?.reminderActivation { app?.onReminderActivation?(activation) }
         window.rootViewController = XRackViewController(component: component)
+        if let scene = window.windowScene {
+            let observation = XRackLocalNotifications.observeSettings(in: scene)
+            reminderSettings = observation
+            reminderSettingsUpdates = Task { @MainActor [weak component] in
+                for await settings in observation.updates {
+                    guard let component else { break }
+                    try? component.set("authorized", to: .bool(settings.remindersEnabled))
+                    try? component.set("settings-detail", to: .string(
+                        settings.sounds == .enabled ? "Notification sounds on" : "Notification sounds off"
+                    ))
+                }
+            }
+        }
+        try component.on("open-notification-settings") { _, _ in
+            Task { @MainActor in _ = await XRackLocalNotifications.openSettings() }
+            return nil
+        }
 
         try component.on("authorize") { [weak self] owner, _ in
             self?.submitReminderOperation(on: owner) { [weak owner] in
@@ -736,8 +1632,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private static func updateReminderAuthorization(on component: XRackComponent?) async throws -> String {
-        let status = await XRackLocalNotifications.authorizationStatus()
-        let enabled = [.authorized, .provisional, .ephemeral].contains(status)
+        let settings = await XRackLocalNotifications.settings()
+        let enabled = settings.remindersEnabled
         try component?.set("authorized", to: .bool(enabled))
         return enabled ? "Reminders enabled" : "Permission required"
     }
@@ -890,6 +1786,227 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             texts.append(text)
         }
         return texts
+    }
+
+    private func showApplicationLifecycle(in window: UIWindow, module: URL, interface: URL) throws {
+        guard let scene = window.windowScene else {
+            throw NSError(
+                domain: "XRackConsumer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected a window scene."]
+            )
+        }
+        let component = try XRackComponent(
+            module: module, interface: interface, exportedName: "ApplicationLifecycleConsumer"
+        )
+        window.rootViewController = XRackViewController(component: component)
+        let observer = XRackApplicationLifecycle(scene: scene)
+        applicationLifecycle = observer
+        try component.on("check-initial-state") { [weak scene] owner, _ in
+            guard let scene else { return nil }
+            let lateObserver = XRackApplicationLifecycle(scene: scene)
+            defer { lateObserver.cancel() }
+            try owner.set("initial-observation", to: .string("Initial state: \(lateObserver.state.rawValue.capitalized)"))
+            return nil
+        }
+        applicationLifecycleUpdates = Task { [weak component] in
+            var activations: Int64 = 0
+            for await state in observer.updates {
+                guard let component else { return }
+                try? component.set("application-state", to: .string(state.rawValue.capitalized))
+                switch state {
+                case .active:
+                    activations += 1
+                    try? component.set("activations", to: .int(activations))
+                case .inactive:
+                    if activations > 0 { try? component.set("observed-inactive", to: .bool(true)) }
+                case .background:
+                    if activations > 0 { try? component.set("observed-background", to: .bool(true)) }
+                }
+            }
+        }
+    }
+
+    private func showAnchoredWebView(in window: UIWindow, module: URL, interface: URL, url: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "AnchoredWebConsumer")
+        let controller = XRackViewController(component: component)
+        window.rootViewController = controller
+        let web = try controller.xrackView.attachWebView(anchor: "portal", url: url, enableMessages: true)
+        webOverlay = web
+        try component.on("send-to-web") { [weak web] _, _ in
+            try web?.postMessage("你好 🌐")
+            return nil
+        }
+        try component.on("close-web") { [weak self] owner, _ in
+            self?.webUpdates?.cancel()
+            self?.webOverlay?.close()
+            self?.webOverlay = nil
+            try owner.set("portal-visible", to: .bool(false))
+            try owner.set("web-status", to: .string("Webpage closed"))
+            return nil
+        }
+        webUpdates = Task { [weak web, weak component] in
+            var visible = false
+            while !Task.isCancelled {
+                guard let web, let component else { return }
+                if web.isVisible != visible {
+                    visible = web.isVisible
+                    try? component.set("portal-visible", to: .bool(visible))
+                }
+                if let message = try? web.takeMessage() {
+                    try? component.set("web-status", to: .string(message))
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func showVoiceCapture(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "VoiceDemo")
+        window.rootViewController = XRackViewController(component: component)
+        try component.on("start-input") { [weak self, weak window] owner, _ in
+            guard let self, let scene = window?.windowScene, self.voiceTask == nil else { return nil }
+            self.voiceTask = Task { [weak self, weak owner] in
+                defer {
+                    self?.voicePlayback?.stop()
+                    self?.voicePlayback = nil
+                    self?.voiceCapture?.stop()
+                    self?.voiceCapture = nil
+                    self?.voiceTask = nil
+                    try? owner?.set("active", to: .bool(false))
+                    try? owner?.set("loopback", to: .bool(false))
+                    try? owner?.set("playback-status", to: .string("Playback stopped"))
+                }
+                do {
+                    let before = try XRackMediaPermissions.status(.microphone)
+                    if before != .granted {
+                        let granted = try await XRackMediaPermissions.request(.microphone) == .granted
+                        try owner?.set("status", to: .string(granted ? "Tap Start microphone" : "Microphone access is unavailable"))
+                        return
+                    }
+                    let capture = try XRackVoiceCapture.start(in: scene)
+                    self?.voiceCapture = capture
+                    try owner?.set("active", to: .bool(true))
+                    try owner?.set("status", to: .string("Opening microphone"))
+                    try owner?.set("packet-count", to: .int(0))
+                    try owner?.set("playback-status", to: .string("Playback idle"))
+                    var count: Int64 = 0
+                    var reportedPlayback = false
+                    while let frame = try await capture.nextFrame() {
+                        guard let owner else { return }
+                        count += 1
+                        if let playback = self?.voicePlayback {
+                            _ = try playback.enqueue(frame)
+                            if !reportedPlayback, try playback.playedSamples() > 0 {
+                                reportedPlayback = true
+                                try owner.set("playback-status", to: .string("Playing PCM"))
+                            }
+                        }
+                        if count == 1 || count.isMultiple(of: 10) {
+                            let peak = frame.samples.reduce(Float.zero) { max($0, abs($1)) }
+                            try owner.set("status", to: .string("Receiving PCM"))
+                            try owner.set("packet-count", to: .int(count))
+                            try owner.set("input-level", to: .int(Int64((min(peak, 1) * 100).rounded())))
+                        }
+                    }
+                    try owner?.set("status", to: .string("Stopped"))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    try? owner?.set("status", to: .string(error.localizedDescription))
+                }
+            }
+            return nil
+        }
+        try component.on("start-loopback") { [weak self, weak window] owner, _ in
+            guard let self, let scene = window?.windowScene, self.voiceCapture != nil, self.voicePlayback == nil else {
+                return nil
+            }
+            do {
+                self.voicePlayback = try XRackVoicePlayback.start(in: scene)
+                try owner.set("loopback", to: .bool(true))
+                try owner.set("playback-status", to: .string("Opening playback"))
+            } catch {
+                try owner.set("playback-status", to: .string(error.localizedDescription))
+            }
+            return nil
+        }
+        try component.on("stop-input") { [weak self] _, _ in
+            self?.voicePlayback?.stop()
+            self?.voiceCapture?.stop()
+            return nil
+        }
+    }
+
+    private func showImageClipboard(in window: UIWindow, module: URL, interface: URL) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "ImageClipboardConsumer")
+        let controller = UIViewController()
+        let paste = ImagePasteView()
+        let surface = XRackView(component: component)
+        let stack = UIStackView(arrangedSubviews: [paste, surface])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.backgroundColor = .systemBackground
+        controller.view.addSubview(stack)
+        let safe = controller.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: safe.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+        ])
+        try component.on("copy-image") { [weak self] owner, _ in
+            try self?.runMediaOperation(on: owner, status: "clipboard-status") {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let size = CGSize(width: 37, height: 23)
+                let bytes = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+                    UIColor.systemGreen.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-\(UUID().uuidString).png")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try bytes.write(to: file)
+                try await XRackImageClipboard.copy(file)
+                return "Image copied"
+            }
+            return nil
+        }
+        paste.receive = { [weak self, weak component] providers in
+            guard let self, let component else { return }
+            try? self.runMediaOperation(on: component, status: "clipboard-status") { [weak self, weak component] in
+                guard let batch = try await XRackImageClipboard.paste(from: providers), let image = batch.files.first else {
+                    return "Clipboard has no image"
+                }
+                self?.pastedClipboardImage = batch
+                try component?.set("image-path", to: .string(image.path))
+                _ = try component?.invoke("load-preview")
+                return "Image pasted"
+            }
+        }
+        window.rootViewController = controller
+    }
+
+    @MainActor private final class ImagePasteView: UIView {
+        var receive: (([NSItemProvider]) -> Void)?
+
+        init() {
+            super.init(frame: .zero)
+            pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.image.identifier])
+            let control = UIPasteControl(configuration: UIPasteControl.Configuration())
+            control.target = self
+            control.accessibilityIdentifier = "Paste clipboard image"
+            control.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(control)
+            NSLayoutConstraint.activate([
+                heightAnchor.constraint(equalToConstant: 52),
+                control.centerXAnchor.constraint(equalTo: centerXAnchor),
+                control.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func paste(itemProviders: [NSItemProvider]) { receive?(itemProviders) }
     }
 
     private func showPhotoPicker(in window: UIWindow, module: URL, interface: URL) throws {
@@ -1156,21 +2273,24 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         content.addArrangedSubview(view)
     }
 
-    private func showNavigation(in window: UIWindow, module: URL, interface: URL) throws {
+    private func showNavigation(in window: UIWindow, module: URL, interface: URL, edgeBack: Bool) throws {
         let home = UIViewController()
         home.title = "Native navigation home"
         home.view.backgroundColor = .systemBackground
 
         let component = try XRackComponent(module: module, interface: interface, exportedName: "BackConsumer")
         let surface = XRackView(component: component)
+        surface.edgeBackEnabled = edgeBack
         let screen = UIViewController()
         screen.title = "XRack navigation"
         screen.view = surface
-        screen.navigationItem.hidesBackButton = true
-        screen.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "Native Back", primaryAction: UIAction { [weak screen, weak surface] _ in
-                if surface?.handleBack() != true { screen?.navigationController?.popViewController(animated: true) }
-            })
+        if !edgeBack {
+            screen.navigationItem.hidesBackButton = true
+            screen.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                title: "Native Back", primaryAction: UIAction { [weak screen, weak surface] _ in
+                    if surface?.handleBack() != true { screen?.navigationController?.popViewController(animated: true) }
+                })
+        }
         screen.navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: "Escape probe", primaryAction: UIAction { [weak surface] _ in
                 _ = surface?.accessibilityPerformEscape()

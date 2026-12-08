@@ -488,7 +488,7 @@ struct SceneStyle {
     theme: Palette,
     font_context: Rc<()>,
     font_style: (u16, bool, Option<f32>),
-    text_scale: f32,
+    font_scale: xrack_layout::FontScale,
     generation: u64,
 }
 
@@ -497,7 +497,7 @@ impl PartialEq for SceneStyle {
         self.theme == other.theme
             && Rc::ptr_eq(&self.font_context, &other.font_context)
             && self.font_style == other.font_style
-            && self.text_scale == other.text_scale
+            && self.font_scale == other.font_scale
             && self.generation == other.generation
     }
 }
@@ -534,7 +534,7 @@ impl Scene {
             theme: frame.theme,
             font_context: renderer.text.context_key().clone(),
             font_style: (weight, italic, size),
-            text_scale: renderer.text.text_scale(),
+            font_scale: renderer.text.font_scale(),
             generation: renderer.scene_generation,
         };
         let layout_key = frame.prepared_layout.cloned();
@@ -3160,6 +3160,13 @@ mod damage_cost_tests {
 }
 
 impl WindowDamageState {
+    pub(crate) fn trim(&mut self) {
+        *self = Self {
+            forced: self.forced,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn invalidate_scene_sources(&mut self) {
         self.previous = None;
         self.invalidate();
@@ -3564,6 +3571,11 @@ impl Renderer {
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
     ) -> Result<WindowDamage, String> {
+        if frame.input.has_system_back_offset() {
+            self.window_damage.invalidate_scene_sources();
+            self.paint_frame(scene, layout, target, frame)?;
+            return Ok(WindowDamage::Full);
+        }
         // Require a conservative savings margin for each window size.
         // CPU savings are the signal so the UI thread never waits for GPU timing.
         let pixels = u64::from(target.width()) * u64::from(target.height());

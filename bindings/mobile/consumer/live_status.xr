@@ -1,0 +1,38 @@
+export component LiveStatusConsumer inherits Window {
+    width <- 390px;
+    height <- 440px;
+    color-scheme <- light;
+
+    in-out property <string> sync-status: "Sync pending";
+    in-out property <string> connection-status: "Connection ready";
+    in-out property <string> plain-status: "Regular status";
+
+    VerticalLayout {
+        padding <- 18px;
+        spacing <- 10px;
+        sync-label := Label { text <- root.sync-status; accessible-live <- polite; }
+        connection-label := Label {
+            text <- root.connection-status;
+            accessible-heading-level <- 2;
+            accessible-live <- assertive;
+        }
+        plain-label := Label { text <- root.plain-status; }
+        sync := Button {
+            text <- "Update sync status";
+            clicked => { root.sync-status = "Sync complete"; }
+        }
+        connection := Button {
+            text <- "Update connection status";
+            clicked => { root.connection-status = "Connection lost"; }
+        }
+        plain := Button {
+            text <- "Update regular status";
+            clicked => { root.plain-status = "Regular status updated"; }
+        }
+        clear := Button {
+            text <- "Clear sync status";
+            clicked => { root.sync-status = ""; }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

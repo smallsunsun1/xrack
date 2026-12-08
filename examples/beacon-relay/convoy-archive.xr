@@ -1,0 +1,203 @@
+import { EquipmentItem, EquipmentResult, EquipmentSlot } from "../../crates/xrack/ui/equipment.xr";
+import { LootEntry, LootOutcome, LootResult } from "../../crates/xrack/ui/game_loot.xr";
+import { InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+import { GamePlayerProfile, ProfileLoadResult } from "../../crates/xrack/ui/player_profile.xr";
+import { EffectModifier } from "../../crates/xrack/ui/status_effects.xr";
+
+export component ConvoyArchive inherits Window {
+    title: "XRack · Convoy Archive"; width: 770px; height: 450px; background: #121d2b;
+
+    out property <bool> ready: false;
+    out property <bool> can-load <- !Model.is-empty(root.memory-save);
+    out property <string> motor <- player.equipped("motor");
+    out property <float> speed <- player.stat("speed", 2);
+    out property <int> crystal <- player.quantity("crystal");
+    out property <int> fiber <- player.quantity("fiber");
+    out property <int> boost <- player.quantity("boost");
+    out property <int> starter <- player.quantity("starter");
+    out property <int> slots <- player.slots-used;
+    out property <int> rng <- player.loot-state;
+    out property <int> changes: 0;
+    out property <string> observed-motor: "";
+    out property <int> observed-rng: 0;
+    out property <string> last-draw: "";
+    out property <int> draw-quantity: 0;
+    out property <string> status: "Awaiting convoy";
+
+    private property <[string]> initial;
+    private property <[string]> memory-save;
+    private property <[string]> damaged;
+    private property <InventoryStack> no-reward;
+    private property <color> motor-color <- root.motor == "boost" ? #efb07f : #8adcc4;
+
+    player := GamePlayerProfile {
+        capacity: 8;
+        catalog: [InventoryItem { id: "starter", stack-limit: 1 }, InventoryItem { id: "boost", stack-limit: 1 },
+            InventoryItem { id: "crystal", stack-limit: 4 }, InventoryItem { id: "fiber", stack-limit: 4 }];
+        slots: [EquipmentSlot { id: "motor", kind: "drive" }];
+        items: [
+            EquipmentItem { id: "starter", kind: "drive",
+                modifiers: [EffectModifier { stat: "speed", add: 0.5, multiplier: 1 }] },
+            EquipmentItem { id: "boost", kind: "drive",
+                modifiers: [EffectModifier { stat: "speed", add: 1, multiplier: 1.5 }] },
+        ];
+        loot-entries: [
+            LootEntry { weight: 3, outcome: LootOutcome::Item("crystal", 1, 3) },
+            LootEntry { weight: 2, outcome: LootOutcome::Item("fiber", 2, 2) },
+        ];
+        changed => {
+            root.changes += 1;
+            root.observed-motor = player.equipped("motor");
+            root.observed-rng = player.loot-state;
+        }
+    }
+
+    callback setup() => {
+        if Model.is-empty(root.initial) { root.initial = player.save-state(); }
+        root.ready = player.load-state(root.initial) == ProfileLoadResult::Applied
+            && player.exchange([], [InventoryStack { id: "starter", count: 1 },
+                InventoryStack { id: "boost", count: 1 }]) == InventoryResult::Applied
+            && player.equip("motor", "starter") == EquipmentResult::Applied;
+        if root.ready { player.seed-loot(7); }
+        root.changes = 0;
+        root.last-draw = "";
+        root.draw-quantity = 0;
+        root.status = root.ready ? "Convoy ready" : "Setup failed";
+    }
+
+    callback draw() => {
+        if root.ready {
+            let roll = player.roll-loot(1);
+            if roll.result == LootResult::Rolled {
+                let prize = Model.at(roll.rewards, 0, root.no-reward);
+                if player.exchange([], roll.rewards) == InventoryResult::Applied {
+                    root.last-draw = prize.id;
+                    root.draw-quantity = prize.count;
+                    root.status = "Supply loaded";
+                } else { root.status = "Pack full"; }
+            }
+        }
+    }
+
+    callback swap-motor() => {
+        if root.ready {
+            let applied = player.equip("motor", root.motor == "boost" ? "starter" : "boost");
+            root.status = applied == EquipmentResult::Applied ? "Motor swapped" : "Motor unavailable";
+        }
+    }
+
+    callback store-save(tokens: [string]) -> bool => { true }
+    callback read-save() -> [string] => { root.memory-save }
+
+    callback save-game() -> bool => {
+        let saved = player.save-state();
+        let accepted = root.ready && !Model.is-empty(saved) && root.store-save(saved);
+        if accepted { root.memory-save = saved; }
+        root.status = accepted ? "Convoy saved" : "Save unavailable";
+        accepted
+    }
+
+    callback load(tokens: [string]) -> ProfileLoadResult => {
+        let result = player.load-state(tokens);
+        if result == ProfileLoadResult::Applied {
+            root.ready = true;
+            root.last-draw = "";
+            root.draw-quantity = 0;
+        }
+        root.status = match result {
+            Applied => "Convoy restored", Malformed => "Save rejected",
+            InventoryRejected => "Inventory rejected", EquipmentRejected => "Loadout rejected", Busy => "Convoy busy",
+        };
+        result
+    }
+
+    callback continue-game() -> bool => {
+        let saved = root.read-save();
+        let accepted = root.load(saved) == ProfileLoadResult::Applied;
+        if accepted { root.memory-save = saved; }
+        accepted
+    }
+
+    callback try-bad-save() => {
+        if root.can-load {
+            root.damaged = [];
+            for token in root.memory-save { Model.append(root.damaged, token); }
+            Model.set(root.damaged, Model.count(root.damaged) - 1, "4294967296");
+            root.load(root.damaged);
+            root.damaged = [];
+        }
+    }
+
+    Text { x: 20px; y: 10px; width: 480px; height: 39px; text: "Convoy Archive"; font-size: 29px; color: #edf6ff; }
+    Text {
+        x: 20px; y: 53px; width: 730px; height: 24px; font-size: 13px; color: #aecadb;
+        text: "Save the convoy, swap its motor and draw supplies. Loading reproduces the next draw.";
+    }
+    state-label := Text {
+        x: 507px; y: 17px; width: 243px; height: 28px; font-size: 16px; horizontal-alignment: right;
+        color <- root.motor-color; text <- root.status;
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 354px; height: 235px; border-radius: 8px; background: #223b4f;
+        Text { x: 14px; y: 9px; font-size: 13px; color: #aec9de; text: "2D / CARGO MANIFEST"; }
+        Rectangle {
+            x: 20px; y: 41px; width: 149px; height: 60px; border-radius: 6px; background: #2d4e63;
+            Text { x: 13px; y: 20px; color: #dbeaf5; text <- Strings.format("Crystal     {}", root.crystal); }
+        }
+        Rectangle {
+            x: 180px; y: 41px; width: 149px; height: 60px; border-radius: 6px; background: #2d4e63;
+            Text { x: 13px; y: 20px; color: #dbeaf5; text <- Strings.format("Fiber     {}", root.fiber); }
+        }
+        Rectangle {
+            x: 20px; y: 112px; width: 149px; height: 60px; border-radius: 6px; background: #334f63;
+            Text { x: 13px; y: 20px; color: #dbeaf5; text <- Strings.format("Starter     {}", root.starter); }
+        }
+        Rectangle {
+            x: 180px; y: 112px; width: 149px; height: 60px; border-radius: 6px; background: #334f63;
+            Text { x: 13px; y: 20px; color: #dbeaf5; text <- Strings.format("Boost     {}", root.boost); }
+        }
+        Text { x: 21px; y: 189px; color: #aecadb; text <- Strings.format("Pack slots {} / 8", root.slots); }
+    }
+
+    SceneView3D {
+        x: 396px; y: 86px; width: 354px; height: 235px; camera: "eye";
+        scene-background: #223b4f; scene-tone-map: none; ambient-intensity: 0.83;
+        eye := Camera3D {
+            position: Point3D.new(3.3, 3.85, 4.6); look-at-point: Point3D.new(0, 0.45, 0); orthographic-height: 3.7;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.44, -0.88, -0.32));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0); scale: Vector3D.new(4.0, 0.24, 2.55); color: #43697b; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.36, 0.3, 0);
+            scale: Vector3D.new(1.28, 0.54, 0.83); color: #678da6; visible <- root.ready; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.61, 0.67, 0);
+            scale <- root.motor == "boost" ? Vector3D.new(0.64, 0.28, 0.56) : Vector3D.new(0.43, 0.17, 0.39);
+            color <- root.motor-color; visible <- root.ready && root.motor != ""; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.92, 0.19, 0.1);
+            scale: Vector3D.new(0.65, 0.37, 0.62); color <- root.last-draw == "crystal" ? #81d5c4 : #c6aecf;
+            visible <- root.last-draw != ""; }
+    }
+    Text { x: 409px; y: 95px; font-size: 13px; color: #aec9de; text: "3D / CONVOY RIG"; }
+    stats-label := Text {
+        x: 20px; y: 336px; width: 730px; height: 26px; font-size: 15px; color: #afcada;
+        text <- Strings.format("Motor {} · Speed {}     |     Last draw {}     |     Cargo updates {}",
+            root.motor == "" ? "—" : root.motor, root.speed,
+            root.last-draw == "" ? "—" : Strings.format("{} ×{}", root.last-draw, root.draw-quantity), root.changes);
+    }
+
+    setup-button := Button { x: 20px; y: 389px; width: 108px; height: 38px;
+        text <- root.ready ? "Reset" : "Build convoy"; clicked => { root.setup(); } }
+    save-button := Button { x: 138px; y: 389px; width: 90px; height: 38px; text: "Save";
+        enabled <- root.ready; clicked => { root.save-game(); } }
+    load-button := Button { x: 238px; y: 389px; width: 88px; height: 38px; text: "Load";
+        enabled <- root.can-load; clicked => { root.continue-game(); } }
+    swap-button := Button { x: 336px; y: 389px; width: 120px; height: 38px; text: "Swap motor";
+        enabled <- root.ready; clicked => { root.swap-motor(); } }
+    draw-button := Button { x: 466px; y: 389px; width: 118px; height: 38px; text: "Draw supply";
+        enabled <- root.ready; clicked => { root.draw(); } }
+    bad-button := Button { x: 594px; y: 389px; width: 130px; height: 38px; text: "Try bad save";
+        enabled <- root.can-load; clicked => { root.try-bad-save(); } }
+}

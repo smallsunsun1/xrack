@@ -1,0 +1,95 @@
+import { CheckpointField, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
+import { GameReplayAudit, ReplayAuditMode, ReplayAuditSample, ReplayDifferenceKind } from "../../crates/xrack/ui/replay_audit.xr";
+
+import { GameCommand, GameCommandBatch, GameCommandTape, GameCommandValue } from "../../crates/xrack/ui/command_replay.xr";
+import { GameReplayArchive, GameReplayArchiveCodec } from "../../crates/xrack/ui/replay_archive.xr";
+
+export component ReplayAuditProbe inherits Window {
+    out property <int> matched <- audit.matched;
+    out property <int> count <- audit.sample-count;
+    out property <int> fault-tick <- audit.difference.tick;
+    out property <string> key <- audit.difference.key;
+    out property <bool> passed <- audit.mode == ReplayAuditMode::Passed;
+    out property <int> notices: 0;
+    out property <string> fault <- match audit.difference.kind {
+        None => "none", InvalidTick => "invalid tick", SkippedSample => "skipped sample",
+        InvalidFields => "invalid fields", MissingField => "missing field", ChangedField => "changed field",
+        ExtraField => "extra field",
+    };
+
+    private property <[CheckpointField]> working;
+    private property <ReplayAuditSample> absent-sample;
+
+    files := GameReplayArchiveCodec {}
+
+    audit := GameReplayAudit { sample-capacity: 2; diverged(difference) => { root.notices += 1; } }
+
+    pure function energy(count: int) -> CheckpointField {
+        CheckpointField { key: "charge", value: CheckpointValue::Count(count) }
+    }
+
+    pure function ready() -> CheckpointField {
+        CheckpointField { key: "open", value: CheckpointValue::Flag(true) }
+    }
+
+    pure function grid(count: int) -> CheckpointField {
+        CheckpointField { key: "grid.cell", value: CheckpointValue::Position2D(Point2D.new(count * 1px, 2px)) }
+    }
+
+    callback prepare() -> bool => {
+        audit.record();
+        root.working = [root.energy(1), root.ready(), root.grid(1)];
+        let before-zero = audit.capture(1, root.working);
+        let initial = audit.capture(0, root.working);
+        Model.set(root.working, 0, root.energy(3));
+        Model.set(root.working, 2, root.grid(3));
+        let second = audit.capture(2, root.working);
+        let too-many = audit.capture(3, root.working);
+        let saved = audit.snapshot();
+        audit.record();
+        let loaded = audit.load(saved);
+        Model.set(root.working, 0, root.energy(99));
+        !before-zero && initial && second && !too-many && loaded && audit.check()
+    }
+
+    callback bad-load() -> bool => {
+        let first = ReplayAuditSample { tick: 0, fields: [root.energy(90)] };
+        audit.load([first, first])
+    }
+
+    callback verify(tick: int, count: int, kind: string) -> bool => {
+        let field = root.energy(count);
+        let valid = root.ready();
+        let cell = root.grid(kind == "moved" ? count + 1 : count);
+        let extra = CheckpointField { key: "extra", value: CheckpointValue::Text("ignored?") };
+        let fields = kind == "missing" ? [field, cell] : kind == "extra" ? [field, valid, cell, extra]
+            : kind == "duplicate" ? [valid, field, cell, field] : [cell, valid, field];
+        audit.verify(tick, fields)
+    }
+
+    callback finish(tick: int) -> bool => { audit.finish(tick) }
+
+    callback terminal-archive(boundary: int) -> bool => {
+        let fields = [
+            root.energy(3), root.ready(), root.grid(1),
+            CheckpointField { key: "position", value: CheckpointValue::Position3D(Point3D.new(0.125, 0.25, -2)) },
+            CheckpointField { key: "speed", value: CheckpointValue::Number(0.125) },
+            CheckpointField { key: "label", value: CheckpointValue::Text("晶体\n%") },
+        ];
+        let tape = GameCommandTape { context: "terminal", rate: 10, ticks: 2, batches: [
+            GameCommandBatch { tick: 2, commands: [
+                GameCommand { name: "note", value: GameCommandValue::Text("结尾\n%") },
+            ] },
+        ] };
+        let tokens = files.encode(GameReplayArchive { initial: ["stage/1", "初始\n%"], tape: tape, samples: [
+            ReplayAuditSample { tick: 0, fields: fields },
+            ReplayAuditSample { tick: boundary, fields: fields },
+        ] });
+        let report = files.decode(tokens);
+        let sample = Model.at(report.archive.samples, 1, root.absent-sample);
+        let difference = audit.compare(sample, fields);
+        report.valid && difference.kind == ReplayDifferenceKind::None
+            && Model.at(report.archive.initial, 1, "") == "初始\n%"
+            && files.final-boundary(report.archive.tape) == boundary
+    }
+}

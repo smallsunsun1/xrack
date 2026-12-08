@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" orientation="orthogonal" renderorder="right-down" width="7" height="5" tilewidth="16" tileheight="16" infinite="0">
+ <tileset firstgid="1" source="tilesets/rover.tsx"/>
+ <tileset firstgid="5" name="terrain" tilewidth="16" tileheight="16" tilecount="2" columns="2">
+  <image source="terrain-atlas.png" width="32" height="16"/>
+ </tileset>
+ <layer id="1" name="Collision" width="7" height="5">
+  <data encoding="csv">
+1,1,1,1,1,1,1,
+1,0,0,0,0,0,1,
+0,0,0,0,0,0,0,
+1,0,0,0,0,0,1,
+1,1,1,1,1,1,1
+  </data>
+ </layer>
+ <layer id="2" name="decals" width="7" height="5">
+  <data encoding="csv">
+0,0,0,0,0,0,0,
+0,0,0,2684354561,1342177286,0,0,
+0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,
+0,0,0,0,0,0,0
+  </data>
+ </layer>
+ <layer id="3" name="canopy" width="7" height="5">
+  <properties><property name="xr_plane">above</property></properties>
+  <data encoding="base64" compression="gzip">
+H4sIAAAAAAAAE2NgoBwwMzA8oIIxDADOMglbjAAAAA==
+  </data>
+ </layer>
+ <objectgroup id="4" name="Markers">
+  <object id="1" name="entry" type="entry" x="8" y="40"><point/></object>
+  <object id="2" name="exit" type="exit" x="104" y="40"><point/></object>
+  <object id="3" name="cell-pack" type="pickup" x="56" y="40">
+   <properties><property name="tag" value="battery"/></properties>
+   <point/>
+  </object>
+  <object id="4" name="relay" class="trigger" x="88" y="40"><point/></object>
+ </objectgroup>
+</map>

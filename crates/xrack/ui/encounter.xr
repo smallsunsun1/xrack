@@ -3,6 +3,7 @@ export enum EncounterPosition { At2D(point2d), At3D(point3d) }
 export enum EncounterRetirement { Defeated, Despawned }
 
 export struct EncounterSpawn { kind: string, time: float, position: EncounterPosition }
+export struct EncounterSpawnPlan { ready: bool, position: EncounterPosition }
 export struct EncounterWave { id: string, title: string, delay: float, spawns: [EncounterSpawn] }
 export struct EncounterActor {
     id: string, ticket: int, wave: string, kind: string, position: EncounterPosition,
@@ -22,6 +23,8 @@ export component GameEncounter inherits Rectangle {
     out property <string> wave-title <- root.round.title;
     out property <int> alive-count <- Model.count(root.live-actors);
     out property <int> pending-count <- root.round.end - root.next;
+    out property <int> schedule-cursor <- root.next;
+    out property <bool> spawn-blocked: false;
     out property <float> delay-left <- Math.max(0, -root.elapsed);
     out property <EncounterPhase> phase <- root.ticket == 0 ? EncounterPhase::Idle
         : root.wave-index >= root.wave-count ? EncounterPhase::Completed
@@ -46,6 +49,9 @@ export component GameEncounter inherits Rectangle {
 
     visible: false;
 
+    pure callback prepare-spawn(spawn: EncounterSpawn, index: int) -> EncounterSpawnPlan => {
+        EncounterSpawnPlan { ready: true, position: spawn.position }
+    }
     callback spawned(actor: EncounterActor);
     callback retired(actor: EncounterActor, reason: EncounterRetirement);
     callback wave-cleared(wave: string, ticket: int);
@@ -96,6 +102,7 @@ export component GameEncounter inherits Rectangle {
                 root.wave-index = 0;
                 root.next = 0;
                 root.elapsed = -root.round.delay;
+                root.spawn-blocked = false;
             }
             root.staged-rounds = [];
             root.staged-spawns = [];
@@ -107,6 +114,7 @@ export component GameEncounter inherits Rectangle {
         if (root.phase == EncounterPhase::Intermission || root.phase == EncounterPhase::Spawning)
             && seconds >= 0 && Math.is-finite(seconds) {
             let ticket = root.ticket;
+            root.spawn-blocked = false;
             let wave = root.wave-index;
             let round = root.round;
             root.elapsed = Math.min(round.last-time, root.elapsed + seconds);
@@ -114,17 +122,20 @@ export component GameEncounter inherits Rectangle {
             let first = Model.at(root.schedule, root.next, root.missing-spawn);
             if root.elapsed >= 0 && limit > 0 && first.time <= root.elapsed {
                 for _ in limit {
-                    if root.ticket == ticket && root.wave-index == wave && root.next < round.end
+                    if root.ticket == ticket && root.wave-index == wave && !root.spawn-blocked && root.next < round.end
                         && root.alive-count < root.max-alive {
                         let spawn = Model.at(root.schedule, root.next, root.missing-spawn);
                         if spawn.time <= root.elapsed {
-                            let actor = EncounterActor {
-                                id: Strings.format("{}:{}", ticket, root.next + 1), ticket: ticket, wave: round.id,
-                                kind: spawn.kind, position: spawn.position,
-                            };
-                            Model.append(root.live-actors, actor);
-                            root.next += 1;
-                            root.spawned(actor);
+                            let plan = root.prepare-spawn(spawn, root.next);
+                            if plan.ready && root.valid-position(plan.position) {
+                                let actor = EncounterActor {
+                                    id: Strings.format("{}:{}", ticket, root.next + 1), ticket: ticket, wave: round.id,
+                                    kind: spawn.kind, position: plan.position,
+                                };
+                                Model.append(root.live-actors, actor);
+                                root.next += 1;
+                                root.spawned(actor);
+                            } else { root.spawn-blocked = true; }
                         }
                     }
                 }
@@ -160,6 +171,7 @@ export component GameEncounter inherits Rectangle {
             root.wave-index = -1;
             root.next = 0;
             root.elapsed = 0;
+            root.spawn-blocked = false;
             root.stopped(ticket, actors);
         }
         accepted

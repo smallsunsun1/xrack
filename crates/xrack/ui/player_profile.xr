@@ -1,0 +1,222 @@
+import { EquipmentItem, EquipmentResult, EquipmentSelection, EquipmentSlot, GameEquipment } from "equipment.xr";
+import { GameLootTable, LootDrawMode, LootEntry, LootRoll } from "game_loot.xr";
+import { GameRandom } from "game_random.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "inventory.xr";
+import { EffectModifier } from "status_effects.xr";
+
+export enum ProfileLoadResult { Applied, Malformed, InventoryRejected, EquipmentRejected, Busy }
+
+struct ProfileState { inventory: [InventoryStack], loadout: [EquipmentSelection], loot-state: int }
+struct ProfileDecode { valid: bool, state: ProfileState }
+
+component ProfileCodec inherits Rectangle {
+    private property <[string]> gear-tokens;
+    private property <[EquipmentSelection]> gear;
+    private property <string> slot;
+    private property <bool> valid: false;
+    private property <ProfileState> empty;
+
+    visible: false;
+
+    codec := GameSaveCodec {}
+
+    callback encode(state: ProfileState) -> [string] => {
+        root.gear-tokens = ["equipment-1"];
+        for row in state.loadout {
+            Model.append(root.gear-tokens, row.slot);
+            Model.append(root.gear-tokens, row.item);
+        }
+        let tokens = codec.encode([
+            GameSaveSection { id: "inventory", tokens: codec.encode-inventory(state.inventory) },
+            GameSaveSection { id: "equipment", tokens: root.gear-tokens },
+            GameSaveSection { id: "loot", tokens: ["loot-rng-1", Strings.format("{}", state.loot-state)] },
+        ]);
+        root.gear-tokens = [];
+        tokens
+    }
+
+    callback decode(tokens: [string]) -> ProfileDecode => {
+        let bundle = codec.decode(tokens);
+        let inventory = codec.section(bundle, "inventory");
+        let equipment = codec.section(bundle, "equipment");
+        let loot = codec.section(bundle, "loot");
+        let items = codec.decode-inventory(inventory.tokens);
+        let loot-state = Strings.to-int(Model.at(loot.tokens, 1, ""), -1);
+        let equipment-size = Model.count(equipment.tokens);
+        root.valid = bundle.valid && Model.count(bundle.sections) == 3 && items.valid
+            && equipment-size > 0 && equipment-size % 2 == 1 && Model.at(equipment.tokens, 0, "") == "equipment-1"
+            && Model.count(loot.tokens) == 2 && Model.at(loot.tokens, 0, "") == "loot-rng-1"
+            && loot-state >= 0 && loot-state < 4294967296;
+        root.gear = [];
+        root.slot = "";
+        if root.valid {
+            for token[index] in equipment.tokens {
+                if index > 0 {
+                    if index % 2 == 1 { root.slot = token; }
+                    else if root.slot == "" || token == "" { root.valid = false; }
+                    else { Model.append(root.gear, EquipmentSelection { slot: root.slot, item: token }); }
+                }
+            }
+        }
+        let state = ProfileState { inventory: items.stacks, loadout: root.gear, loot-state: loot-state };
+        let decoded = ProfileDecode { valid: root.valid, state: root.valid ? state : root.empty };
+        root.gear = [];
+        decoded
+    }
+}
+
+export component GamePlayerProfile inherits Rectangle {
+    in property <[InventoryItem]> catalog;
+    in property <int> capacity: 8;
+    in property <[EquipmentSlot]> slots;
+    in property <[EquipmentItem]> items;
+    in property <[LootEntry]> loot-entries;
+    in property <LootDrawMode> loot-mode: LootDrawMode::WithReplacement;
+    in property <int> loot-stream: 0;
+
+    out property <int> slots-used <- bag.slots-used;
+    out property <int> equipped-count <- gear.equipped-count;
+    out property <int> loot-state <- loot.snapshot();
+
+    private property <bool> busy: false;
+    private property <bool> loading: false;
+    private property <[InventoryItem]> frozen-catalog;
+    private property <int> frozen-capacity;
+    private property <[EquipmentSlot]> frozen-slots;
+    private property <[EquipmentItem]> frozen-items;
+    private property <InventoryItem> absent-item;
+    private property <LootRoll> unavailable-roll;
+    private property <ProfileLoadResult> result: ProfileLoadResult::Malformed;
+    private property <bool> known: false;
+
+    visible: false;
+
+    bag := GameInventory {
+        catalog <- root.loading ? root.frozen-catalog : root.catalog;
+        capacity <- root.loading ? root.frozen-capacity : root.capacity;
+    }
+
+    gear := GameEquipment {
+        slots <- root.loading ? root.frozen-slots : root.slots;
+        items <- root.loading ? root.frozen-items : root.items;
+        allows(slot, item) => { root.allows(slot, item) }
+        exchange(costs, rewards) => { bag.exchange(costs, rewards) }
+    }
+
+    loot := GameLootTable { entries <- root.loot-entries; mode <- root.loot-mode; stream <- root.loot-stream; }
+    codec := ProfileCodec {}
+    seed := GameRandom { stream <- root.loot-stream; }
+
+    pure callback allows(slot: EquipmentSlot, item: EquipmentItem) -> bool => { true }
+    callback changed();
+
+    pure function quantity(id: string) -> int { bag.quantity(id) }
+    pure function equipped(slot: string) -> string { gear.equipped(slot) }
+    pure function stat(id: string, base: float) -> float { gear.stat(id, base) }
+    pure function modifier(id: string) -> EffectModifier { gear.modifier(id) }
+
+    callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
+        let ready = !root.busy;
+        if ready { root.busy = true; }
+        let result = ready ? bag.exchange(costs, rewards) : InventoryResult::Invalid;
+        if ready {
+            if result == InventoryResult::Applied && (!Model.is-empty(costs) || !Model.is-empty(rewards)) { root.changed(); }
+            root.busy = false;
+        }
+        result
+    }
+
+    callback equip(slot: string, id: string) -> EquipmentResult => {
+        let ready = !root.busy;
+        if ready { root.busy = true; }
+        let result = ready ? gear.equip(slot, id) : EquipmentResult::Busy;
+        if ready {
+            if result == EquipmentResult::Applied { root.changed(); }
+            root.busy = false;
+        }
+        result
+    }
+
+    callback unequip(slot: string) -> EquipmentResult => {
+        let ready = !root.busy;
+        if ready { root.busy = true; }
+        let result = ready ? gear.unequip(slot) : EquipmentResult::Busy;
+        if ready {
+            if result == EquipmentResult::Applied { root.changed(); }
+            root.busy = false;
+        }
+        result
+    }
+
+    callback apply-loadout(selections: [EquipmentSelection]) -> EquipmentResult => {
+        let ready = !root.busy;
+        if ready { root.busy = true; }
+        let result = ready ? gear.apply-loadout(selections) : EquipmentResult::Busy;
+        if ready {
+            if result == EquipmentResult::Applied { root.changed(); }
+            root.busy = false;
+        }
+        result
+    }
+
+    callback seed-loot(seed: int) => { if !root.busy { loot.reset(seed); } }
+    callback roll-loot(draws: int) -> LootRoll => { root.busy ? root.unavailable-roll : loot.roll(draws) }
+
+    callback fresh-state(initial-seed: int) -> [string] => {
+        codec.encode(ProfileState { inventory: [], loadout: [], loot-state: seed.seeded-state(initial-seed) })
+    }
+
+    callback save-state() -> [string] => {
+        codec.encode(ProfileState { inventory: bag.snapshot(), loadout: gear.snapshot(), loot-state: loot.snapshot() })
+    }
+
+    callback known-loadout(selections: [EquipmentSelection]) -> bool => {
+        root.known = true;
+        for gear in selections {
+            let matches = Model.lookup(root.frozen-catalog, "id", gear.item);
+            let item = Model.at(matches, 0, root.absent-item);
+            if Model.count(matches) != 1 || item.stack-limit <= 0 { root.known = false; }
+        }
+        root.known
+    }
+
+    callback can-load-state(tokens: [string]) -> ProfileLoadResult => { root.read-state(tokens, false) }
+    callback load-state(tokens: [string]) -> ProfileLoadResult => { root.read-state(tokens, true) }
+
+    callback read-state(tokens: [string], publish: bool) -> ProfileLoadResult => {
+        let ready = !root.busy;
+        if ready {
+            root.busy = true;
+            root.result = ProfileLoadResult::Malformed;
+            let decoded = codec.decode(tokens);
+            if decoded.valid {
+                root.frozen-catalog = root.catalog;
+                root.frozen-capacity = root.capacity;
+                root.frozen-slots = root.slots;
+                root.frozen-items = root.items;
+                root.loading = true;
+                let state = decoded.state;
+                let inventory = bag.can-restore(state.inventory);
+                let equipment = gear.can-restore-loadout(state.loadout);
+                root.result = inventory != InventoryResult::Applied ? ProfileLoadResult::InventoryRejected
+                    : equipment != EquipmentResult::Applied || !root.known-loadout(state.loadout)
+                        ? ProfileLoadResult::EquipmentRejected : ProfileLoadResult::Applied;
+                // Every restore uses the same configuration as its validation.
+                // Both child components are private and have no external change listeners.
+                if publish && root.result == ProfileLoadResult::Applied {
+                    bag.restore(state.inventory);
+                    gear.restore-loadout(state.loadout);
+                    loot.restore(state.loot-state);
+                }
+                root.loading = false;
+                root.frozen-catalog = [];
+                root.frozen-slots = [];
+                root.frozen-items = [];
+                if publish && root.result == ProfileLoadResult::Applied { root.changed(); }
+            }
+            root.busy = false;
+        }
+        ready ? root.result : ProfileLoadResult::Busy
+    }
+}

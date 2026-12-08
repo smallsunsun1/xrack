@@ -1,0 +1,169 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { PhysicsGrab2D, PhysicsGrab3D, PhysicsGrabResult } from "../../crates/xrack/ui/physics_grab.xr";
+
+export component CargoGrip inherits Window {
+    title: "XRack · Cargo Grip";
+    width: 792px; height: 442px; background: #14242b;
+
+    in-out property <bool> automatic: true;
+    out property <int> flat-body: 0;
+    out property <int> spatial-body: 0;
+    out property <float> flat-x <- root.flat-position.x / 100px;
+    out property <float> flat-z <- root.flat-position.y / 100px;
+    out property <float> space-x <- root.space-position.x;
+    out property <float> space-z <- root.space-position.z;
+    out property <float> flat-angle <- root.flat-pose.angle;
+    out property <float> space-angle <- root.space-rotation.x;
+    out property <bool> gripping <- planar.active && spatial.active;
+    out property <int> flat-ticket <- planar.ticket;
+    out property <int> space-ticket <- spatial.ticket;
+    out property <string> result: "Set up the yard.";
+
+    private property <physicsworld3d> simulation: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <point2d> target: Point2D.new(-210px, 0px);
+    private property <point2d> flat-position <- root.flat-pose.position;
+    private property <BodyPose2D> flat-pose <- flat.pose(root.flat-body);
+    private property <point3d> space-position <- Physics3D.position(root.simulation, root.spatial-body);
+    private property <vector3d> space-rotation <- Physics3D.rotation(root.simulation, root.spatial-body);
+    private property <bool> moving <- Math.abs(root.flat-speed.x / 1px) + Math.abs(root.flat-speed.y / 1px) > 1
+        || Math.abs(root.space-speed.x) + Math.abs(root.space-speed.z) > 0.01;
+    private property <vector2d> flat-speed <- flat.velocity(root.flat-body);
+    private property <vector3d> space-speed <- Physics3D.velocity(root.simulation, root.spatial-body);
+
+    flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    planar := PhysicsGrab2D { world <- flat.physics-world; max-reach: 600px; }
+    spatial := PhysicsGrab3D { world <- root.simulation; max-reach: 6; }
+
+    callback prepare() => {
+        planar.release(planar.ticket);
+        spatial.release(spatial.ticket);
+        flat.clear();
+        flat.add-box(Point2D.new(0px, 0px), Vector2D.new(66px, 164px), 0, 0.4, 0);
+        root.flat-body = flat.add-box(Point2D.new(-210px, 0px), Vector2D.new(62px, 62px), 1.5, 0.4, 0);
+        root.replace-spatial-world();
+        root.result = "Cargo ready on both sides.";
+    }
+
+    callback replace-spatial-world() => {
+        root.simulation = Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+        Physics3D.add-box(root.simulation, Point3D.new(0, 0.39, 0), Vector3D.new(0.66, 0.78, 1.64), 0, 0.4, 0);
+        root.spatial-body = Physics3D.add-box(root.simulation, Point3D.new(-2.1, 0.32, 0), Vector3D.new(0.62, 0.64, 0.62), 1.5, 0.4, 0);
+        Physics3D.set-axis-locks(root.simulation, root.spatial-body, 2, 5);
+    }
+
+    callback grab(x-offset: float, lateral-offset: float) -> bool => {
+        let flat-handle = planar.grab(root.flat-body,
+            Point2D.new(root.flat-position.x + x-offset * 100px, root.flat-position.y + lateral-offset * 100px));
+        let space-handle = flat-handle > 0 ? spatial.grab(root.spatial-body,
+            Point3D.new(root.space-position.x + x-offset, root.space-position.y, root.space-position.z + lateral-offset)) : 0;
+        if flat-handle > 0 && space-handle == 0 { planar.release(flat-handle); }
+        let accepted = flat-handle > 0 && space-handle > 0;
+        if accepted {
+            root.target = planar.grip-point;
+            root.result = "Gripped. Choose a waypoint or click the map.";
+        }
+        accepted
+    }
+
+    callback aim(x: float, z: float) => {
+        if root.gripping { root.target = Point2D.new(x * 100px, z * 100px); }
+    }
+
+    callback release(flat-ticket: int, space-ticket: int) -> bool => {
+        let accepted = root.gripping && flat-ticket == planar.ticket && space-ticket == spatial.ticket;
+        if accepted {
+            planar.release(flat-ticket);
+            spatial.release(space-ticket);
+            root.result = "Released. Momentum stays with the cargo.";
+        }
+        accepted
+    }
+
+    pure function status(result: PhysicsGrabResult) -> string {
+        match result {
+            Driven => "Pulling", AlreadyDriven => "Already driven", Stale => "Stale grip",
+            Invalid => "Invalid pull", Lost => "Cargo no longer in this world", OutOfReach => "Grip broke out of reach",
+        }
+    }
+
+    callback tick() => {
+        if root.gripping {
+            let planar-result = planar.advance(planar.ticket, root.target, 1.0 / 60);
+            let spatial-result = spatial.advance(spatial.ticket,
+                Point3D.new(root.target.x / 100px, 0.32, root.target.y / 100px), 1.0 / 60);
+            if !root.gripping {
+                planar.release(planar.ticket);
+                spatial.release(spatial.ticket);
+                root.result = root.status(planar-result == PhysicsGrabResult::Driven ? spatial-result : planar-result);
+            }
+        }
+        flat.step();
+        Physics3D.step(root.simulation);
+    }
+
+    cargo-clock := GameClock {
+        running <- root.automatic && (root.gripping || root.moving);
+        steps-per-second: 60; max-steps-per-frame: 8;
+        step(delta, elapsed, tick) => { root.tick(); }
+    }
+
+    Text { x: 22px; y: 16px; text: "Cargo Grip"; color: #f2fafa; font-size: 28px; }
+    Text { x: 22px; y: 57px; text: "2D PHYSICS"; color: #aed2cf; font-size: 12px; }
+    Text { x: 406px; y: 57px; text: "3D PHYSICS"; color: #aed2cf; font-size: 12px; }
+
+    Rectangle {
+        x: 22px; y: 79px; width: 364px; height: 248px; background: #25444a; border-radius: 8px; clip: true;
+        for line in 12: Rectangle { x <- 12px + line * 31px; y: 0px; width: 1px; height: 248px; background: #395961; }
+        for line in 9: Rectangle { x: 0px; y <- line * 31px; width: 364px; height: 1px; background: #395961; }
+        Rectangle { x: 164px; y: 80px; width: 36px; height: 88px; border-radius: 4px; background: #73898a; visible <- root.flat-body > 0; }
+        Rectangle { x: 274px; y: 103px; width: 43px; height: 42px; border-width: 2px; border-color: #7ecaaf; border-radius: 5px; }
+        Rectangle {
+            x <- 165px + root.flat-position.x * 0.54; y <- 107px + root.flat-position.y * 0.54;
+            width: 34px; height: 34px; border-radius: 5px; background: #e5ad69;
+            border-color: #ffe0a2; border-width: 2px;
+            transform <- Transform2D.rotation(root.flat-angle);
+            visible <- root.flat-body > 0;
+        }
+        Rectangle {
+            x <- 177px + root.target.x * 0.54; y <- 119px + root.target.y * 0.54;
+            width: 10px; height: 10px; border-radius: 5px; background: #89e0c7; visible <- root.gripping;
+        }
+        pick := TouchArea {
+            width: 100%; height: 100%; enabled <- root.gripping; cursor-shape: crosshair;
+            clicked => { root.aim((self.mouse-x - 182px) / 54px, (self.mouse-y - 124px) / 54px); }
+        }
+    }
+
+    yard := SceneView3D {
+        x: 406px; y: 79px; width: 364px; height: 248px;
+        scene-background: #25444a; camera: "eye"; ambient-intensity: 0.8;
+        eye := Camera3D { position: Point3D.new(1.1, 6.5, 7.4); look-at-point: Point3D.new(0, 0, 0); orthographic-height: 5.3; }
+        Light3D { kind: "directional"; intensity: 1.8;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.75, -0.60)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.18, 0); scale: Vector3D.new(7, 0.35, 4.5); color: #46666a; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.39, 0); scale: Vector3D.new(0.66, 0.78, 1.64); color: #9bb1ad; visible <- root.spatial-body > 0; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(2.1, 0.02, 0); scale: Vector3D.new(0.78, 0.06, 0.78); color: #7ecaaf; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.space-position; scale: Vector3D.new(0.62, 0.64, 0.62);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(root.space-rotation.y, root.space-rotation.x, root.space-rotation.z));
+            color: #e5ad69; visible <- root.spatial-body > 0;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.target.x / 100px, 0.14, root.target.y / 100px);
+            scale: Vector3D.new(0.18, 0.18, 0.18); color: #89e0c7; visible <- root.gripping;
+        }
+    }
+
+    status := Text {
+        x: 22px; y: 343px; width: 748px; height: 25px; color: #c2e0dd;
+        text <- Strings.format("{} · 2D ({}, {}) · 3D ({}, {})", root.result,
+            Math.round(root.flat-x * 10) / 10.0, Math.round(root.flat-z * 10) / 10.0,
+            Math.round(root.space-x * 10) / 10.0, Math.round(root.space-z * 10) / 10.0);
+    }
+    prepare-button := Button { x: 22px; y: 387px; width: 106px; height: 38px; text: "Set up"; clicked => { root.prepare(); } }
+    grip-button := Button { x: 136px; y: 387px; width: 110px; height: 38px; text: "Grip cargo"; enabled <- root.flat-body > 0 && !root.gripping; clicked => { root.grab(0, 0); } }
+    dock-button := Button { x: 254px; y: 387px; width: 111px; height: 38px; text: "Pull to dock"; enabled <- root.gripping; clicked => { root.aim(2.1, 0); } }
+    bypass-button := Button { x: 373px; y: 387px; width: 116px; height: 38px; text: "Via bypass"; enabled <- root.gripping; clicked => { root.aim(-1.8, -1.55); } }
+    cross-button := Button { x: 497px; y: 387px; width: 121px; height: 38px; text: "Cross yard"; enabled <- root.gripping; clicked => { root.aim(2.1, -1.55); } }
+    release-button := Button { x: 646px; y: 387px; width: 124px; height: 38px; text: "Release"; enabled <- root.gripping; clicked => { root.release(root.flat-ticket, root.space-ticket); } }
+}

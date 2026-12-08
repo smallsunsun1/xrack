@@ -1,0 +1,149 @@
+import { Canvas, Canvas2D } from "canvas.xr";
+
+export enum TileSight2D { Hidden, Remembered, Visible }
+export struct TileSightSource2D { position: point2d, radius: length }
+
+export component TileExploration2D inherits Rectangle {
+    in property <string> map-key: "stage";
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+
+    out property <[int]> states <- root.active ? root.memory : root.empty;
+    out property <int> explored-count <- root.active ? root.seen : 0;
+
+    private property <int> size <- Model.count(root.tiles);
+    private property <bool> valid-map <- root.map-key != "" && root.size > 0 && root.size <= 65536
+        && root.map-columns > 0 && root.map-columns <= 4096
+        && (root.size + root.map-columns - 1) / root.map-columns <= 4096
+        && (root.size + root.map-columns - 1) / root.map-columns * root.map-columns <= 65536;
+    private property <string> active-key;
+    private property <int> active-columns;
+    private property <bool> active <- root.valid-map && root.active-key == root.map-key
+        && root.active-columns == root.map-columns && Model.count(root.memory) == root.size;
+    private property <[int]> memory;
+    private property <[int]> marks;
+    private property <[int]> previous;
+    private property <[int]> next;
+    private property <[int]> empty;
+    private property <int> seen;
+    private property <[string]> saved;
+    private property <[int]> restoring;
+    private property <bool> accepted;
+    private property <int> preceding-cell;
+
+    visible: false;
+
+    pure function state-at(cell: int) -> TileSight2D {
+        let state = Model.at(root.states, cell, 0);
+        state == 2 ? TileSight2D::Visible : state == 1 ? TileSight2D::Remembered : TileSight2D::Hidden
+    }
+
+    callback reset() -> bool => {
+        if root.valid-map {
+            root.memory = [];
+            root.marks = [];
+            root.previous = [];
+            root.next = [];
+            root.seen = 0;
+            for cell in root.size {
+                Model.append(root.memory, 0);
+                Model.append(root.marks, 0);
+            }
+            root.active-key = root.map-key;
+            root.active-columns = root.map-columns;
+        }
+        root.valid-map
+    }
+
+    callback observe(sources: [TileSightSource2D]) -> bool => {
+        let ready = root.valid-map && Model.count(sources) <= 16;
+        if ready {
+            if !root.active { root.reset(); }
+            root.next = [];
+            for source in sources {
+                for cell in Tiles2D.visible-cells(root.tiles, root.map-columns,
+                    root.tile-width, root.tile-height, source.position, source.radius, root.blocking) {
+                    if Model.at(root.marks, cell, 0) == 0 {
+                        Model.set(root.marks, cell, 1);
+                        Model.append(root.next, cell);
+                        let old = Model.at(root.memory, cell, 0);
+                        if old == 0 { root.seen += 1; }
+                        if old != 2 { Model.set(root.memory, cell, 2); }
+                    }
+                }
+            }
+            for cell in root.previous {
+                if Model.at(root.marks, cell, 0) == 0 { Model.set(root.memory, cell, 1); }
+            }
+            for cell in root.next { Model.set(root.marks, cell, 0); }
+            root.previous = root.next;
+            root.next = [];
+        }
+        ready
+    }
+
+    callback save-state() -> [string] => {
+        root.saved = [];
+        if root.valid-map {
+            root.saved = ["tile-exploration-1", root.map-key, Strings.format("{}", root.map-columns), Strings.format("{}", root.size)];
+            for state[cell] in root.states {
+                if state != 0 { Model.append(root.saved, Strings.format("{}", cell)); }
+            }
+        }
+        let tokens = root.saved;
+        root.saved = [];
+        tokens
+    }
+
+    callback load-state(tokens: [string]) -> bool => {
+        let length = Model.count(tokens);
+        root.accepted = root.valid-map && length >= 4 && length - 4 <= root.size
+            && Model.at(tokens, 0, "") == "tile-exploration-1" && Model.at(tokens, 1, "") == root.map-key
+            && Strings.to-int(Model.at(tokens, 2, ""), -1) == root.map-columns
+            && Strings.to-int(Model.at(tokens, 3, ""), -1) == root.size;
+        root.restoring = [];
+        root.preceding-cell = -1;
+        if root.accepted {
+            for row in length - 4 {
+                if root.accepted {
+                    let cell = Strings.to-int(Model.at(tokens, row + 4, ""), -1);
+                    root.accepted = cell > root.preceding-cell && cell < root.size;
+                    if root.accepted {
+                        Model.append(root.restoring, cell);
+                        root.preceding-cell = cell;
+                    }
+                }
+            }
+        }
+        if root.accepted {
+            root.reset();
+            for cell in root.restoring { Model.set(root.memory, cell, 1); }
+            root.seen = Model.count(root.restoring);
+        }
+        root.restoring = [];
+        root.accepted
+    }
+}
+
+export component TileFog2D inherits Rectangle {
+    in property <[int]> states;
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <color> hidden-color: #070b14;
+    in property <color> remembered-color: #0d192ab3;
+    out property <texturedata2d> mask <- Tiles2D.fog-texture(root.states, root.map-columns,
+        root.hidden-color, root.remembered-color);
+
+    width <- root.mask.width * root.tile-width;
+    height <- root.mask.height * root.tile-height;
+
+    fog := Canvas {
+        width: 100%; height: 100%;
+        commands <- [Canvas2D.image-sampling(Canvas2D.image-data(root.mask, 0px, 0px,
+            root.mask.width * root.tile-width, root.mask.height * root.tile-height), pixelated)];
+    }
+}

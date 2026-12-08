@@ -5,6 +5,7 @@ load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(["file_drop.xr"], visibility = ["//examples/mobile-file-drop:__pkg__"])
+exports_files(["directory.xr"], visibility = ["//examples/mobile-directory:__pkg__"])
 
 aar_import(
     name = "published_sdk",
@@ -18,6 +19,33 @@ aar_import(
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
     ],
+)
+
+genrule(
+    name = "app_links_module",
+    srcs = ["app_links.xr"],
+    outs = ["assets/app-links.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "application_lifecycle_module",
+    srcs = ["application_lifecycle.xr"],
+    outs = ["assets/application-lifecycle.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "camera_module",
+    srcs = ["camera.xr"],
+    outs = ["assets/camera.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
 )
 
 genrule(
@@ -39,9 +67,36 @@ genrule(
 )
 
 genrule(
+    name = "credentials_module",
+    srcs = ["//examples/mobile-credentials:credentials.xr"],
+    outs = ["assets/credentials.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "location_module",
+    srcs = ["//examples/mobile-location:location.xr"],
+    outs = ["assets/location.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
     name = "file_drop_module",
     srcs = ["file_drop.xr"],
     outs = ["assets/file-drop.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "photo_library_module",
+    srcs = ["photo_library.xr"],
+    outs = ["assets/photo-library.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
@@ -52,6 +107,31 @@ genrule(
     srcs = ["photo_picker.xr"],
     outs = ["assets/photo-picker.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "directory_module",
+    srcs = ["directory.xr"],
+    outs = ["assets/directory.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "image_clipboard_module",
+    srcs = [
+        "image_clipboard.xr",
+        "//crates/xrack:ui/canvas.xr",
+    ],
+    outs = ["assets/image-clipboard.mlir"],
+    cmd = '''
+        canvas="$(location //crates/xrack:ui/canvas.xr)"
+        XRACK_IMPORT_PATH="$${canvas%/xrack/ui/canvas.xr}" \
+            $(location //crates/xrack-compiler:xrackc) --emit mlir $(location image_clipboard.xr) -o $@
+    ''',
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
 )
@@ -78,7 +158,8 @@ genrule(
     name = "local_notifications_module",
     srcs = ["local_notifications.xr"],
     outs = ["assets/local-notifications.mlir"],
-    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location local_notifications.xr) -o $@",
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
 )
 
@@ -181,9 +262,93 @@ genrule(
     tools = ["//crates/xrack-compiler:xrackc"],
 )
 
+genrule(
+    name = "voice_capture_module",
+    srcs = ["//examples/mobile-voice:voice.xr"],
+    outs = ["assets/voice-capture.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "web_view_module",
+    srcs = ["web_view.xr"],
+    outs = ["assets/web-view.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "visual_values_kotlin",
+    srcs = ["visual_values.xr"],
+    outs = ["visual_values/XRackUI.kt"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit kotlin " +
+          "--kotlin-package dev.xrack.sdk.consumer.visual $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "visual_values_module",
+    srcs = ["visual_values.xr"],
+    outs = ["assets/visual-values.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "record_models_kotlin",
+    srcs = ["record_models.xr"],
+    outs = ["record_models/XRackUI.kt"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit kotlin " +
+          "--kotlin-package dev.xrack.sdk.consumer.records $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "record_models_module",
+    srcs = ["record_models.xr"],
+    outs = ["assets/record-models.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "live_status_module",
+    srcs = ["live_status.xr"],
+    outs = ["assets/live-status.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
 kt_android_library(
     name = "consumer",
-    srcs = ["EmbeddedActivity.kt", "MainActivity.kt"],
+    srcs = [
+        "AppLinksActivity.kt",
+        "ApplicationLifecycleActivity.kt",
+        "CameraActivity.kt",
+        "DirectoryActivity.kt",
+        "EmbeddedActivity.kt",
+        "FixtureAutofillService.kt",
+        "ImageClipboardActivity.kt",
+        "LiveStatusActivity.kt",
+        "LocationFixture.kt",
+        "MainActivity.kt",
+        "VisualValuesActivity.kt",
+        "VoiceCaptureActivity.kt",
+        "WebViewActivity.kt",
+        ":record_models_kotlin",
+        ":visual_values_kotlin",
+        "PhotoLibraryActivity.kt",
+        "RecordModelsActivity.kt",
+        "ScreenAwakeActivity.kt",
+    ],
     manifest = "AndroidManifest.xml",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
@@ -193,16 +358,29 @@ kt_android_library(
 android_binary(
     name = "android_sdk_consumer",
     assets = [
+        ":app_links_module",
+        ":application_lifecycle_module",
         ":authentication_module",
+        ":camera_module",
         ":compiled_module",
+        ":credentials_module",
+        ":directory_module",
         ":document_picker_module",
         ":file_drop_module",
-        ":localization_module",
+        ":image_clipboard_module",
+        ":live_status_module",
         ":local_notifications_module",
+        ":localization_module",
+        ":location_module",
         ":media_player_module",
+        ":photo_library_module",
         ":photo_picker_module",
+        ":record_models_module",
         ":share_sheet_module",
         ":sound_effect_module",
+        ":visual_values_module",
+        ":voice_capture_module",
+        ":web_view_module",
     ],
     assets_dir = "assets",
     manifest = "AndroidManifest.xml",
@@ -217,12 +395,37 @@ xr_ui_library(
     src = "consumer.xr",
     visibility = [
         "//examples/mobile-appearance:__pkg__",
+        "//examples/mobile-autofill:__pkg__",
+        "//examples/mobile-back:__pkg__",
         "//examples/mobile-documents:__pkg__",
         "//examples/mobile-feedback:__pkg__",
+        "//examples/mobile-frame-pacing:__pkg__",
         "//examples/mobile-network:__pkg__",
+        "//examples/mobile-orientation:__pkg__",
+        "//examples/mobile-screen-privacy:__pkg__",
         "//examples/mobile-session:__pkg__",
         "//examples/mobile-system-bars:__pkg__",
     ],
+)
+
+xr_ui_library(
+    name = "web_view_aot",
+    src = "web_view.xr",
+)
+
+xr_ui_library(
+    name = "visual_values_aot",
+    src = "visual_values.xr",
+)
+
+xr_ui_library(
+    name = "record_models_aot",
+    src = "record_models.xr",
+)
+
+xr_ui_library(
+    name = "live_status_aot",
+    src = "live_status.xr",
 )
 
 rust_test(
@@ -231,25 +434,57 @@ rust_test(
     data = [
         ":compiled_module",
         ":localization_module",
+        ":live_status_module",
+        ":record_models_module",
+        ":visual_values_module",
+        ":web_view_module",
     ],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":consumer_aot",
+        "@crates//:accesskit",
+        ":live_status_aot",
         ":localized_aot",
+        ":record_models_aot",
+        ":visual_values_aot",
+        ":web_view_aot",
         "//bindings/mobile:saved_state",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 
+xr_ui_library(
+    name = "composition_host_aot",
+    src = "composition_host.xr",
+)
+
+rust_test(
+    name = "composition_host_parity_test",
+    srcs = ["composition_host_parity_test.rs"],
+    compile_data = ["composition_host.xr"],
+    edition = "2024",
+    deps = [
+        ":composition_host_aot",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 py_test(
     name = "embedded_android_ui_test",
-    size = "small",
+    size = "medium",
     srcs = ["embedded_android_ui_test.py"],
     args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
-    data = ["@androidsdk//:platform-tools/adb"],
+    data = [
+        "//bindings/mobile:web_view_test_pages",
+        "@androidsdk//:platform-tools/adb",
+    ],
     main = "embedded_android_ui_test.py",
     python_version = "3.11",
     tags = ["external", "local", "manual"],

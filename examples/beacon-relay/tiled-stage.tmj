@@ -1,0 +1,195 @@
+{
+  "type": "map",
+  "orientation": "orthogonal",
+  "renderorder": "right-down",
+  "infinite": false,
+  "width": 7,
+  "height": 5,
+  "tilewidth": 16,
+  "tileheight": 16,
+  "version": "1.10",
+  "tilesets": [
+    {
+      "firstgid": 1,
+      "source": "tiled-stage.tsj"
+    }
+  ],
+  "layers": [
+    {
+      "type": "tilelayer",
+      "id": 1,
+      "name": "Collision",
+      "width": 7,
+      "height": 5,
+      "x": 0,
+      "y": 0,
+      "opacity": 1,
+      "visible": true,
+      "data": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "type": "tilelayer",
+      "id": 2,
+      "name": "decals",
+      "width": 7,
+      "height": 5,
+      "x": 0,
+      "y": 0,
+      "opacity": 1,
+      "visible": true,
+      "data": "H4sIAAAAAAAC/2NgIA4wMjAsYGJgCGCgIQAABG1HsowAAAA=",
+      "encoding": "base64",
+      "compression": "gzip"
+    },
+    {
+      "type": "tilelayer",
+      "id": 3,
+      "name": "canopy",
+      "width": 7,
+      "height": 5,
+      "x": 0,
+      "y": 0,
+      "opacity": 1,
+      "visible": true,
+      "data": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3758096387,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "properties": [
+        {
+          "name": "xr_plane",
+          "type": "string",
+          "value": "above"
+        }
+      ]
+    },
+    {
+      "type": "objectgroup",
+      "name": "Markers",
+      "id": 4,
+      "visible": true,
+      "objects": [
+        {
+          "id": 1,
+          "name": "entry",
+          "class": "entry",
+          "point": true,
+          "x": 8,
+          "y": 40,
+          "width": 0,
+          "height": 0,
+          "visible": true
+        },
+        {
+          "id": 2,
+          "name": "exit",
+          "class": "exit",
+          "point": true,
+          "x": 104,
+          "y": 40,
+          "width": 0,
+          "height": 0,
+          "visible": true
+        },
+        {
+          "id": 3,
+          "name": "cell-pack",
+          "class": "pickup",
+          "point": true,
+          "x": 56,
+          "y": 40,
+          "width": 0,
+          "height": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "tag",
+              "type": "string",
+              "value": "battery"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "relay",
+          "class": "trigger",
+          "point": true,
+          "x": 88,
+          "y": 40,
+          "width": 0,
+          "height": 0,
+          "visible": true
+        }
+      ]
+    }
+  ]
+}

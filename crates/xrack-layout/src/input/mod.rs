@@ -1,5 +1,6 @@
 use crate::item::menu::{MenuHeaderAction, MenuRole, menu_item, role as menu_role};
 use xrack_runtime::ItemKind;
+pub(crate) mod autofill;
 mod contact_grab;
 pub(crate) mod drag;
 pub(crate) mod edit;
@@ -40,7 +41,10 @@ use crate::{
     overscroll::Overscroll,
     range::{RangePointerAction, RangePointerMotion, RangePointerSample, has_range_pointer},
     scroll_bar::snap_fraction,
-    scroll_gesture::{DRAG_THRESHOLD, DragMotion, FlingMotion, PanDevice, SCROLL_FRAME_INTERVAL},
+    scroll_gesture::{
+        DRAG_THRESHOLD, DragMotion, FlingMotion, PanDevice, SCROLL_FRAME_INTERVAL,
+        scroll_sample_due,
+    },
     shortcut::PendingShortcut,
     split::axis_point,
     swipe_delegate::SwipeDrag,
@@ -996,19 +1000,22 @@ struct SwipePageMotion {
 }
 
 impl SwipePageMotion {
-    fn settle(&mut self, now: Instant) {
+    fn settle(&mut self, now: Instant, interval: Duration) {
         self.settling.get_or_insert((now, self.fraction));
-        self.wake.get_or_insert(now + SCROLL_FRAME_INTERVAL);
+        self.wake.get_or_insert(now + interval);
     }
 
-    fn advance(&mut self, now: Instant) -> bool {
+    fn advance(&mut self, now: Instant, interval: Duration) -> bool {
+        if interval.is_zero() && self.wake.is_some_and(|wake| now <= wake) {
+            return false;
+        }
         let Some((start, from)) = self.settling else {
             return false;
         };
         let elapsed = now.saturating_duration_since(start);
         let remaining = (1.0 - elapsed.as_secs_f32() / self.duration.as_secs_f32()).max(0.0);
         self.fraction = from * remaining.powi(3);
-        self.wake = (elapsed < self.duration).then(|| now + SCROLL_FRAME_INTERVAL);
+        self.wake = (elapsed < self.duration).then(|| now + interval);
         true
     }
 
@@ -1219,6 +1226,7 @@ pub struct Interaction {
     scroll_bar_press: Option<ScrollBarPress>,
     scroll_gesture: Option<ScrollGesture>,
     scroll_keyboard_dismissal: bool,
+    display_synchronized_scroll: bool,
     swipe_events: Vec<SwipeDelivery>,
     tumbler_wheel: Option<TumblerWheel>,
     tumbler_flick: Option<TumblerFlick>,
@@ -1228,6 +1236,7 @@ pub struct Interaction {
     overscroll: Overscroll,
     floating_keyboard: Option<Rect>,
     keyboard_avoidance: Option<(Vec<usize>, f32)>,
+    system_back_offset: Option<(Vec<usize>, f32)>,
     key_pressed: Option<(ActivationKey, Target)>,
     key_standard_button: Option<StandardButtonKind>,
     delay_hold: Option<DelayHold>,
@@ -2435,6 +2444,38 @@ fn sibling_menu(
 }
 
 impl Interaction {
+    #[doc(hidden)]
+    pub fn set_system_back_offset(&mut self, offset: Option<(Vec<usize>, f32)>) -> bool {
+        if self.system_back_offset == offset {
+            return false;
+        }
+        self.system_back_offset = offset;
+        true
+    }
+
+    /// Move only the stack's painted contents while the system holds a Back gesture.
+    #[doc(hidden)]
+    pub fn follow_system_back(&mut self, path: &[usize], displacement: f32) -> bool {
+        if !displacement.is_finite() || self.reduce_motion() {
+            return self.set_system_back_offset(None);
+        }
+        let offset = (displacement * 0.18).clamp(-28.0, 28.0);
+        self.set_system_back_offset((offset != 0.0).then(|| (path.to_vec(), offset)))
+    }
+
+    #[doc(hidden)]
+    pub fn system_back_offset(&self, path: &[usize]) -> Option<f32> {
+        self.system_back_offset
+            .as_ref()
+            .filter(|(stack, _)| stack == path)
+            .map(|(_, x)| *x)
+    }
+
+    #[doc(hidden)]
+    pub fn has_system_back_offset(&self) -> bool {
+        self.system_back_offset.is_some()
+    }
+
     pub fn begin_pointer_sequence(
         &self,
         scene: &Node,
@@ -6489,7 +6530,7 @@ impl Interaction {
             let target = drag.target.clone();
             if !self.reduce_motion {
                 let velocity = gesture.motion.measured_release_velocity(now);
-                match drag.settle(scene, layout, velocity, now) {
+                match drag.settle(scene, layout, velocity, now, self.scroll_frame_interval()) {
                     Ok(flick) => {
                         self.set_focus(Some(target));
                         self.tumbler_flick = Some(flick);
@@ -6599,7 +6640,8 @@ impl Interaction {
                 *axis &= !elastic;
             }
         }
-        let rebounded = self.overscroll.return_to_bounds(now, None);
+        let interval = self.scroll_frame_interval();
+        let rebounded = self.overscroll.return_to_bounds(now, None, interval);
         self.scroll_fling = gesture.motion.finish(now, axes).map(|motion| ScrollFling {
             route: gesture.route,
             motion,
@@ -6626,12 +6668,13 @@ impl Interaction {
         layout: &LayoutNode,
         now: Instant,
     ) -> bool {
-        let rebounded = self.overscroll.advance(now);
+        let interval = self.scroll_frame_interval();
+        let rebounded = self.overscroll.advance(now, interval);
         let tab_scroll = self.advance_tab_drag_scroll(scene, layout, now);
         let swipe_scroll = self
             .swipe_page_motion
             .as_mut()
-            .is_some_and(|motion| motion.advance(now));
+            .is_some_and(|motion| motion.advance(now, interval));
         if swipe_scroll
             && self
                 .swipe_page_motion
@@ -6692,7 +6735,8 @@ impl Interaction {
             self.viewport_motion.clear();
             return false;
         }
-        let Some(delta) = fling.motion.step(now) else {
+        let interval = self.scroll_frame_interval();
+        let Some(delta) = fling.motion.step(now, interval) else {
             self.viewport_motion.clear();
             return false;
         };
@@ -6701,7 +6745,7 @@ impl Interaction {
             return false;
         }
         let (moved, mut owners) = self.scroll_captured(scene, layout, &fling.route, delta, true);
-        self.overscroll.return_to_bounds(now, None);
+        self.overscroll.return_to_bounds(now, None, interval);
         let continuing = moved.map(|axis| axis.bounded && !axis.elastic);
         let axes = if fling.transformed {
             [continuing.contains(&true) && !moved.iter().any(|axis| axis.elastic); 2]
@@ -6795,12 +6839,13 @@ impl Interaction {
                 ..ScrollGestureEnd::default()
             };
         }
-        if now < flick.wake && !self.reduce_motion {
+        let interval = self.scroll_frame_interval();
+        if !self.reduce_motion && !scroll_sample_due(now, flick.wake, interval) {
             self.tumbler_flick = Some(flick);
             return ScrollGestureEnd::default();
         }
         // A preference change settles the last displayed offset immediately.
-        let control = if self.reduce_motion || flick.advance(now) {
+        let control = if self.reduce_motion || flick.advance(now, interval) {
             flick.drag.finish(scene, layout)
         } else {
             self.tumbler_flick = Some(flick);
@@ -6810,6 +6855,20 @@ impl Interaction {
             scrolled: true,
             control,
             tap: false,
+        }
+    }
+
+    /// Sample kinetic scrolling and settling at the host's display refreshes.
+    #[doc(hidden)]
+    pub fn set_display_synchronized_scroll(&mut self, enabled: bool) {
+        self.display_synchronized_scroll = enabled;
+    }
+
+    fn scroll_frame_interval(&self) -> Duration {
+        if self.display_synchronized_scroll {
+            Duration::ZERO
+        } else {
+            SCROLL_FRAME_INTERVAL
         }
     }
 
@@ -6829,7 +6888,7 @@ impl Interaction {
     pub fn scroll_motion_deadline(&self) -> Option<Instant> {
         self.scroll_fling
             .as_ref()
-            .map(|fling| fling.motion.deadline())
+            .map(|fling| fling.motion.deadline(self.scroll_frame_interval()))
             .into_iter()
             .chain(self.overscroll.deadline())
             .chain(
@@ -7218,6 +7277,12 @@ impl Interaction {
     #[doc(hidden)]
     pub fn set_reduce_motion(&mut self, reduced: bool) {
         self.reduce_motion = reduced;
+        if reduced {
+            self.system_back_offset = None;
+        }
+        if reduced {
+            self.system_back_offset = None;
+        }
         if reduced
             && self
                 .swipe_page_motion
@@ -7244,14 +7309,23 @@ impl Interaction {
             self.swipe_commit = None;
             return self.swipe_page_motion.take().is_some();
         }
+        let interval = self.scroll_frame_interval();
         if let Some(motion) = &mut self.swipe_page_motion {
-            motion.settle(now);
+            motion.settle(now, interval);
         }
         false
     }
 
     pub fn cancel_scroll_gesture(&mut self) {
         self.cancel_scroll_gesture_with_wheel(false);
+    }
+
+    /// End scrolling and any retained page preview before hiding the surface.
+    #[doc(hidden)]
+    pub fn suspend_scroll_motion(&mut self) {
+        self.cancel_scroll_gesture();
+        self.swipe_page_motion = None;
+        self.swipe_commit = None;
     }
 
     /// End pointer capture while navigating or confirming the active picker.
@@ -7319,8 +7393,9 @@ impl Interaction {
     }
 
     pub(crate) fn return_viewport_to_bounds(&mut self, target: &ViewportHandle) -> bool {
+        let interval = self.scroll_frame_interval();
         self.overscroll
-            .return_to_bounds(Instant::now(), Some(target))
+            .return_to_bounds(Instant::now(), Some(target), interval)
     }
 
     pub(crate) fn cancel_viewport_flick(&mut self, target: &ViewportHandle) -> bool {
@@ -8224,6 +8299,33 @@ impl Interaction {
         self.apply_text_edit(scene, action, source, now, |target, text| {
             component.edit_at(scene, &target.path, text)
         })
+    }
+
+    /// Apply a fill to its original field without moving the user's focus.
+    #[doc(hidden)]
+    pub fn autofill_text(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        layout: &LayoutNode,
+        target: &Target,
+        value: &str,
+    ) -> bool {
+        let focused = self.focused.as_ref() == Some(target);
+        if !self.allows_popup(layout, &target.path)
+            || !valid(target, scene, layout)
+            || focused && self.editor.as_ref().is_some_and(TextEdit::is_composing)
+        {
+            return false;
+        }
+        self.apply_text_edit_at(
+            scene,
+            target,
+            EditAction::ReplaceAll(value),
+            EditSource::Atomic,
+            Instant::now(),
+            |target, text| component.edit_at(scene, &target.path, text),
+        )
     }
 
     fn apply_text_edit(
@@ -13127,7 +13229,7 @@ impl Interaction {
                         view,
                         cells.columns,
                         item.layout_direction,
-                        layout.popup_typography().scale,
+                        layout.popup_typography().scale(),
                     ),
                 ))
             })
@@ -13562,6 +13664,28 @@ impl Interaction {
             targets[..index].iter().rev().find(editable).cloned(),
             targets[index + 1..].iter().find(editable).cloned(),
         ]
+    }
+
+    /// Focusable fields in the active form, in tab order.
+    #[doc(hidden)]
+    pub fn autofill_targets(&self, scene: &Node, layout: &LayoutNode) -> Vec<Target> {
+        if self.menu_open() {
+            return Vec::new();
+        }
+        let scope = self
+            .focused_popup(layout)
+            .or_else(|| self.active_dialog(layout))
+            .unwrap_or_default();
+        focus_targets(scene, layout, scope)
+            .into_iter()
+            .filter(|target| {
+                target.node_in(scene).is_some_and(|node| {
+                    !node.text_read_only()
+                        && (matches!(node.kind, ItemKind::TextInput | ItemKind::LineEdit)
+                            || combo_editable(node))
+                })
+            })
+            .collect()
     }
 
     /// Move to the next editor and report whether its scroll position changed.

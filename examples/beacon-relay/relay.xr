@@ -28,6 +28,8 @@ export component BeaconRelay inherits Window {
     in-out property <int> direction-x: 0;
     in-out property <int> direction-y: 0;
     in-out property <int> rate: 60;
+    in-out property <float> speed: 1;
+    in-out property <bool> paused: false;
     in-out property <bool> follow-camera: false;
     out property <float> player-x: 1.0;
     out property <float> player-y: 2.0;
@@ -114,6 +116,7 @@ export component BeaconRelay inherits Window {
         root.beacons = 0;
         root.tick = 0;
         root.elapsed = 0.0;
+        root.paused = false;
         root.brake-presses = keys.action-press-count("brake");
         simulation.restart();
     }
@@ -122,6 +125,7 @@ export component BeaconRelay inherits Window {
         running <-> root.playing;
         steps-per-second <- root.rate;
         max-steps-per-frame: 4;
+        time-scale <- root.paused ? 0 : root.speed;
         step(delta, elapsed, tick) => {
             root.tick = tick;
             root.elapsed = elapsed;
@@ -157,7 +161,7 @@ export component BeaconRelay inherits Window {
     keys := FocusScope {
         width: 800px; height: 460px;
         initial-focus <- begin;
-        game-enabled <- root.playing;
+        game-enabled <- root.playing && !root.paused;
         game-actions: [
             GameKey { action: "north", key: "ArrowUp" }, GameKey { action: "north", key: "w" },
             GameKey { action: "south", key: "ArrowDown" }, GameKey { action: "south", key: "s" },
@@ -167,9 +171,15 @@ export component BeaconRelay inherits Window {
         ];
 
         Text { x: 24px; y: 18px; width: 600px; height: 32px; text: "Beacon Relay"; color: #f2f7ff; font-size: 24px; }
+        speed-mode := Button {
+            x: 641px; y: 22px; width: 135px; height: 35px;
+            text <- root.speed == 0.5 ? "Speed 0.5×" : root.speed == 2 ? "Speed 2×" : "Speed 1×";
+            clicked => { root.speed = root.speed == 1 ? 0.5 : root.speed == 0.5 ? 2 : 1; }
+        }
         status := Text {
             x: 24px; y: 55px; width: 748px; height: 24px; color: #a3bacf;
-            text <- "Beacons " + root.beacons + " / 3    ·    Tick " + root.tick;
+            text <- "Beacons " + root.beacons + " / 3    ·    Tick " + root.tick
+                + (root.paused ? "    ·    Paused" : "");
         }
         board := Rectangle {
             x: 24px; y: 92px; width: 364px; height: 258px;
@@ -274,10 +284,11 @@ export component BeaconRelay inherits Window {
         east := DirectionButton { x: 285px; y: 369px; width: 103px; height: 35px; caption: "East"; dx: 1; steer(x, y) => { root.steer(x, y); } }
         begin := Button {
             x: 412px; y: 369px; width: 114px; height: 35px;
-            text <- root.playing ? "Pause" : "Resume";
+            text <- root.paused || !root.playing ? "Resume" : "Pause";
             enabled <- root.beacons < 3;
             clicked => {
-                if root.playing { simulation.stop(); } else { simulation.start(); }
+                if root.playing { root.paused = !root.paused; }
+                else { root.paused = false; simulation.start(); }
             }
         }
         restart := Button { x: 535px; y: 369px; width: 111px; height: 35px; text: "Restart"; clicked => { root.reset(); } }

@@ -1636,8 +1636,7 @@ where
             }
         }
 
-        // Detect if this path fill is in fact just an unclipped image copy
-
+        // Detect if this path fill is in fact just an unclipped image copy.
         if let (Some(path_rect), Some(scissor_rect), true, true) = (
             path_cache.path_fill_is_rect(),
             clip.scissor
@@ -1648,23 +1647,20 @@ where
             // blits through the normal masked path.
             !self.clip_active() && clip.shape.is_none() && clip.mask.is_none(),
         ) {
-            if scissor_rect.contains_rect(&path_rect) {
-                self.render_unclipped_image_blit(&path_rect, &paint_transform, &paint_flavor);
-                return;
-            }
-
-            // A cropped blit rasterizes at pixel centers. Keep the scissor
-            // on the draw when its Canvas edges cover only part of a pixel.
-            if !self.device_pixel_coverage
-                || [
-                    scissor_rect.x,
-                    scissor_rect.y,
-                    scissor_rect.x + scissor_rect.w,
-                    scissor_rect.y + scissor_rect.h,
-                ]
-                .into_iter()
-                .all(|edge| edge.fract() == 0.0)
-            {
+            // Device-space scissors can be translation-only at any scale. A
+            // cropped blit drops the fractional edge that the shader would
+            // blend. Keep pixel-center clipping for the legacy 1x painter.
+            let legacy_pixel_center_clip =
+                !self.device_pixel_coverage && self.device_px_ratio <= 1.0;
+            let aligned = [
+                scissor_rect.x,
+                scissor_rect.y,
+                scissor_rect.x + scissor_rect.w,
+                scissor_rect.y + scissor_rect.h,
+            ]
+            .into_iter()
+            .all(|edge| edge.fract() == 0.0);
+            if legacy_pixel_center_clip || aligned {
                 if let Some(intersection) = path_rect.intersection(&scissor_rect) {
                     self.render_unclipped_image_blit(
                         &intersection,
@@ -2467,36 +2463,13 @@ where
     /// using a custom font rasterizer/layout.
     pub fn draw_glyph_commands(&mut self, draw_commands: GlyphDrawCommands, paint: &Paint) {
         let transform = self.state().transform;
-        let create_vertices = |quads: &Vec<text::Quad>| {
-            let mut verts = Vec::with_capacity(quads.len() * 6);
-
-            for quad in quads {
-                let left = quad.x0;
-                let right = quad.x1;
-                let top = quad.y0;
-                let bottom = quad.y1;
-
-                let (p0, p1) = transform.transform_point(left, top);
-                let (p2, p3) = transform.transform_point(right, top);
-                let (p4, p5) = transform.transform_point(right, bottom);
-                let (p6, p7) = transform.transform_point(left, bottom);
-
-                verts.push(Vertex::new(p0, p1, quad.s0, quad.t0));
-                verts.push(Vertex::new(p4, p5, quad.s1, quad.t1));
-                verts.push(Vertex::new(p2, p3, quad.s1, quad.t0));
-                verts.push(Vertex::new(p0, p1, quad.s0, quad.t0));
-                verts.push(Vertex::new(p6, p7, quad.s0, quad.t1));
-                verts.push(Vertex::new(p4, p5, quad.s1, quad.t1));
-            }
-            verts
-        };
 
         // Apply global alpha
         let mut paint_flavor = paint.flavor.clone();
         paint_flavor.mul_alpha(self.state().alpha);
 
         for cmd in draw_commands.alpha_glyphs {
-            let verts = create_vertices(&cmd.quads);
+            let verts = Self::quad_vertices(&cmd.quads, &[], transform);
 
             self.render_triangles(
                 &verts,
@@ -2507,7 +2480,7 @@ where
         }
 
         for cmd in draw_commands.color_glyphs {
-            let verts = create_vertices(&cmd.quads);
+            let verts = Self::quad_vertices(&cmd.quads, &[], transform);
 
             self.render_triangles(
                 &verts,
@@ -2516,6 +2489,50 @@ where
                 GlyphTexture::ColorTexture(cmd.image_id),
             );
         }
+    }
+
+    /// Draw image quads sharing one texture. A swapped quad samples its horizontal
+    /// texture coordinate along Y and its vertical coordinate along X. Missing
+    /// entries in `swapped` use the ordinary texture axes.
+    pub fn draw_image_quads(&mut self, image: ImageId, quads: &[text::Quad], swapped: &[bool]) {
+        let transform = self.state().transform;
+        let verts = Self::quad_vertices(quads, swapped, transform);
+        let mut paint = Paint::color(Color::white()).flavor;
+        paint.mul_alpha(self.state().alpha);
+        self.render_triangles(
+            &verts,
+            &transform,
+            &paint,
+            GlyphTexture::ColorTexture(image),
+        );
+    }
+
+    fn quad_vertices(
+        quads: &[text::Quad],
+        swapped: &[bool],
+        transform: Transform2D,
+    ) -> Vec<Vertex> {
+        let mut verts = Vec::with_capacity(quads.len() * 6);
+        for (quad, swap) in quads
+            .iter()
+            .zip(swapped.iter().copied().chain(std::iter::repeat(false)))
+        {
+            let (tl_x, tl_y) = transform.transform_point(quad.x0, quad.y0);
+            let (tr_x, tr_y) = transform.transform_point(quad.x1, quad.y0);
+            let (br_x, br_y) = transform.transform_point(quad.x1, quad.y1);
+            let (bl_x, bl_y) = transform.transform_point(quad.x0, quad.y1);
+            let (top_right_uv, bottom_left_uv) = if swap {
+                ([quad.s0, quad.t1], [quad.s1, quad.t0])
+            } else {
+                ([quad.s1, quad.t0], [quad.s0, quad.t1])
+            };
+            let tl = Vertex::new(tl_x, tl_y, quad.s0, quad.t0);
+            let tr = Vertex::new(tr_x, tr_y, top_right_uv[0], top_right_uv[1]);
+            let br = Vertex::new(br_x, br_y, quad.s1, quad.t1);
+            let bl = Vertex::new(bl_x, bl_y, bottom_left_uv[0], bottom_left_uv[1]);
+            verts.extend_from_slice(&[tl, br, tr, tl, bl, br]);
+        }
+        verts
     }
 
     // Private

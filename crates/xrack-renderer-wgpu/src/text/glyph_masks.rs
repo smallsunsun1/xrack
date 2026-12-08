@@ -249,7 +249,7 @@ impl GlyphMasks {
         success
     }
 
-    fn discard_texture(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+    pub(crate) fn discard_texture(&mut self, canvas: &mut Canvas<WGPURenderer>) {
         if let Some(texture) = self.texture.take() {
             canvas.delete_image(texture.image);
         }

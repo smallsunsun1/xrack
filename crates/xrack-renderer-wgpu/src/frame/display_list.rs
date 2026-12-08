@@ -12,7 +12,7 @@ use crate::{
 use std::{cell::OnceCell, rc::Rc};
 use xrack_layout::item::{ContainerPaint, ItemPaint, PartPaint, paint as item_paint};
 use xrack_layout::{LayoutNode, RoundedClip, Size, TextMeasurer};
-use xrack_painter::{DrawCommand, FontId, GlyphDrawCommands, ImageId, PositionedGlyph, Quad};
+use xrack_painter::{FontId, ImageId, PositionedGlyph, Quad};
 use xrack_runtime::{Color as UiColor, LayoutDirection, Node, Orientation};
 
 const MAX_OCCLUDERS: usize = 4;
@@ -3039,16 +3039,19 @@ impl Renderer {
     }
 
     pub(crate) fn draw_image_batch(&mut self, image_id: ImageId, quads: Vec<Quad>) {
+        self.draw_image_batch_with_uv_axes(image_id, &quads, &[]);
+    }
+
+    pub(crate) fn draw_image_batch_with_uv_axes(
+        &mut self,
+        image_id: ImageId,
+        quads: &[Quad],
+        swapped: &[bool],
+    ) {
         xrack_runtime::update_profile::quad_batch(quads.len());
         self.display_batch_stats.image_batches += 1;
         self.display_batch_stats.images += quads.len() as u64;
-        self.canvas.draw_glyph_commands(
-            GlyphDrawCommands {
-                color_glyphs: vec![DrawCommand { image_id, quads }],
-                ..Default::default()
-            },
-            &Paint::color(xrack_painter::Color::white()),
-        );
+        self.canvas.draw_image_quads(image_id, quads, swapped);
     }
 
     fn draw_glyph_batch(

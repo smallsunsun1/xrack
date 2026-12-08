@@ -9,6 +9,13 @@ load("//bazel:mobile_app.bzl", _IOS_LINKOPTS = "XRACK_IOS_LINKOPTS")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(glob(["*.mobileprovision"], allow_empty = True), visibility = ["//visibility:private"])
+exports_files(
+    ["accessibility_test_support.h"],
+    visibility = [
+        "//examples/mobile-autofill:__pkg__",
+        "//examples/mobile-orientation:__pkg__",
+    ],
+)
 
 filegroup(name = "no_provisioning_profile")
 

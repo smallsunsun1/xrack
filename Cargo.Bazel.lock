@@ -1,5 +1,5 @@
 {
-  "checksum": "5373db36fd1742baf75b59362b0337de5ebd04182ba13410b316a90503fffee7",
+  "checksum": "4b09a31fca32bb2c0afa180f661fc9a79789a0a330202161ad20bc4b2e5be5f1",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -14655,6 +14655,7 @@
             "NSPathUtilities",
             "NSProcessInfo",
             "NSRange",
+            "NSRunLoop",
             "NSSet",
             "NSString",
             "NSThread",
@@ -14675,7 +14676,6 @@
               "NSException",
               "NSFileWrapper",
               "NSKeyValueObserving",
-              "NSRunLoop",
               "NSScriptCommand",
               "NSScriptStandardSuiteCommands",
               "NSZone"
@@ -14707,7 +14707,6 @@
               "NSException",
               "NSFileWrapper",
               "NSKeyValueObserving",
-              "NSRunLoop",
               "NSScriptCommand",
               "NSScriptStandardSuiteCommands",
               "NSZone"
@@ -15099,6 +15098,11 @@
     },
     "objc2-quartz-core 0.2.2": {
       "common_attrs": {
+        "crate_features": [
+          "CADisplayLink",
+          "alloc",
+          "std"
+        ],
         "deps": [
           {
             "id": "objc2 0.5.3",
@@ -15324,6 +15328,8 @@
           "UIViewControllerTransitionCoordinator",
           "UIWindow",
           "UIWindowScene",
+          "UIWindowSceneGeometryPreferences",
+          "UIWindowSceneGeometryPreferencesIOS",
           "alloc",
           "bitflags",
           "block2",
@@ -31723,6 +31729,14 @@
               "target": "pollster"
             },
             {
+              "id": "tempfile 3.27.0",
+              "target": "tempfile"
+            },
+            {
+              "id": "tokio 1.54.1",
+              "target": "tokio"
+            },
+            {
               "id": "unicode-segmentation 1.13.3",
               "target": "unicode_segmentation"
             },
@@ -31760,14 +31774,6 @@
               {
                 "id": "jni 0.22.4",
                 "target": "jni"
-              },
-              {
-                "id": "tempfile 3.27.0",
-                "target": "tempfile"
-              },
-              {
-                "id": "tokio 1.54.1",
-                "target": "tokio"
               }
             ],
             "cfg(target_os = \"ios\")": [
@@ -31796,6 +31802,10 @@
                 "target": "objc2_foundation"
               },
               {
+                "id": "objc2-quartz-core 0.2.2",
+                "target": "objc2_quartz_core"
+              },
+              {
                 "id": "objc2-ui-kit 0.2.2",
                 "target": "objc2_ui_kit"
               },
@@ -31806,24 +31816,12 @@
               {
                 "id": "security-framework-sys 2.17.0",
                 "target": "security_framework_sys"
-              },
-              {
-                "id": "tempfile 3.27.0",
-                "target": "tempfile"
-              },
-              {
-                "id": "tokio 1.54.1",
-                "target": "tokio"
               }
             ],
             "cfg(target_os = \"linux\")": [
               {
                 "id": "futures-lite 2.6.1",
                 "target": "futures_lite"
-              },
-              {
-                "id": "tokio 1.54.1",
-                "target": "tokio"
               },
               {
                 "id": "zbus 5.19.0",
@@ -34147,6 +34145,7 @@
     "objc2-foundation 0.2.2",
     "objc2-foundation 0.3.2",
     "objc2-image-io 0.3.2",
+    "objc2-quartz-core 0.2.2",
     "objc2-ui-kit 0.2.2",
     "objc2-uniform-type-identifiers 0.2.2",
     "openjp2 0.7.2",

@@ -44,6 +44,8 @@ pub use image::{
     ImageAtlas, ImagePlacement, ImagePresentation, ImageRegion, fitted_rect, tile_extent,
 };
 #[doc(hidden)]
+pub use input::autofill::{AutofillField, AutofillForm, AutofillKind};
+#[doc(hidden)]
 pub use input::scale_rotate_gestures;
 pub use input::{
     ActivationKey, ControlInput, Interaction, NavigationKey, RangeInput, ScrollBarUpdate,
@@ -95,6 +97,7 @@ pub use styled_text::{
 pub use swipe_delegate::SwipeDelegateGeometry;
 pub use swipe_gesture::SwipeDelivery;
 pub use table::{TableGeometry, table_heading_font_size};
+pub use text::font_scale::FontScale;
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};
 #[doc(hidden)]
 pub use text_area::is_basic_han_text;
@@ -162,6 +165,11 @@ pub trait TextMeasurer {
     #[doc(hidden)]
     fn text_scale(&self) -> f32 {
         1.0
+    }
+
+    #[doc(hidden)]
+    fn font_scale(&self) -> FontScale {
+        FontScale::linear(self.text_scale()).unwrap_or_default()
     }
 
     fn font_size(&self, node: &Node) -> f32 {
@@ -991,7 +999,7 @@ impl LayoutNode {
     pub(crate) fn popup_typography(&self) -> popup::PopupTypography {
         self.overlay_index()
             .map_or_else(popup::PopupTypography::default, |index| {
-                index.popup_typography
+                index.popup_typography.clone()
             })
     }
 
@@ -3182,6 +3190,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         ))
         .then_some(camera_projection)
         .flatten();
+        // Repeat paint paths skip the synthetic container. Project the rows
+        // against the camera's clip rather than projecting the container box.
+        let repeat_group = node.is_repeat_group();
+        let (camera_projection, repeat_projection) = if repeat_group {
+            (None, camera_projection)
+        } else {
+            (camera_projection, None)
+        };
         let (clip, transform) = frame_projection::apply(
             node,
             bounds,
@@ -3267,8 +3283,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             None
         };
         let pane = item_layout == ItemLayout::Pane;
-        let overflow =
-            (node.kind == ItemKind::Rectangle || flickable || pane) && !node.boolean("clip", true);
+        // A repeat wrapper does not introduce a viewport inside its parent.
+        let overflow = repeat_group
+            || (node.kind == ItemKind::Rectangle || flickable || pane)
+                && !node.boolean("clip", true);
         let clipping = ((node.kind == ItemKind::Rectangle || pane) && node.boolean("clip", false))
             .then(|| RoundedClip::content_box(node, bounds));
         let child_shape = clipping.filter(|shape| shape.radii.iter().any(|radius| *radius > 0.0));
@@ -3693,7 +3711,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         .map(|value| value as f32),
                 )
             })
-            .filter(|transform| !transform.is_identity());
+            .filter(|transform| !transform.is_identity())
+            .or(repeat_projection);
         let child_clip = scroll_area.map_or(child_clip, |area| child_clip.intersect(area));
         let mut placements = placements.into_iter();
         let mut scroll_rects = scroll_rects.as_ref().map(ScrollPlacement::rects);

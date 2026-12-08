@@ -12,9 +12,11 @@ export component LocationDemo inherits Window {
     in property <string> status: "Location access is unchecked";
     in property <string> coordinates: "";
     in property <string> accuracy: "";
+    in property <string> permission-detail: "";
     callback check-access;
     callback get-location;
     callback toggle-tracking;
+    callback open-location-settings;
 
     VerticalLayout {
         padding <- 24px;
@@ -38,6 +40,10 @@ export component LocationDemo inherits Window {
             visible <- root.accuracy != "";
             wrap <- word-wrap;
         }
+        Label {
+            text <- root.permission-detail;
+            visible <- root.permission-detail != "";
+        }
         access := Button {
             text <- "Request location access";
             enabled <- !root.busy && !root.tracking;
@@ -55,6 +61,12 @@ export component LocationDemo inherits Window {
             enabled <- root.allowed && !root.busy;
             min-height <- 44px;
             clicked => { root.toggle-tracking(); }
+        }
+        settings := Button {
+            text <- "Open location settings";
+            visible <- root.permission-detail != "";
+            min-height <- 44px;
+            clicked => { root.open-location-settings(); }
         }
     }
 }

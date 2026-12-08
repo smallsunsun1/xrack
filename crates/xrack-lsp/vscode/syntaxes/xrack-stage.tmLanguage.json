@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "XRack Stage",
+  "scopeName": "source.xrack-stage",
+  "patterns": [
+    { "include": "#layers" },
+    { "include": "#markers" },
+    { "include": "#terrain" }
+  ],
+  "repository": {
+    "layers": {
+      "name": "meta.layer.xrack-stage",
+      "begin": "^[ \\t]*(\\[)(layer)[ \\t]+([^\\s\\[\\]]+)[ \\t]+(below|above)(\\])[ \\t]*$",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.section.begin.xrack-stage" },
+        "2": { "name": "keyword.control.layer.xrack-stage" },
+        "3": { "name": "entity.name.section.xrack-stage" },
+        "4": { "name": "storage.modifier.layer.xrack-stage" },
+        "5": { "name": "punctuation.definition.section.end.xrack-stage" }
+      },
+      "end": "(?=^[ \\t]*\\[)",
+      "patterns": [
+        { "match": "(?<!\\S)(?:\\.|-1)(?!\\S)", "name": "constant.language.transparent.xrack-stage" },
+        {
+          "match": "(?<!\\S)(\\d+)(?:(@)([0-7]))?(?!\\S)",
+          "captures": {
+            "1": { "name": "constant.numeric.frame.xrack-stage" },
+            "2": { "name": "punctuation.separator.transform.xrack-stage" },
+            "3": { "name": "constant.numeric.transform.xrack-stage" }
+          }
+        }
+      ]
+    },
+    "markers": {
+      "name": "meta.markers.xrack-stage",
+      "begin": "^[ \\t]*(\\[)(markers)(\\])[ \\t]*$",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.section.begin.xrack-stage" },
+        "2": { "name": "entity.name.section.xrack-stage" },
+        "3": { "name": "punctuation.definition.section.end.xrack-stage" }
+      },
+      "end": "(?=^[ \\t]*\\[)",
+      "patterns": [
+        {
+          "match": "^[ \\t]*(spawn|pickup|trigger|waypoint)[ \\t]+(\\S+)[ \\t]+(\\d+)[ \\t]+(\\d+)(?:[ \\t]+(\\S+))?[ \\t]*$",
+          "captures": {
+            "1": { "name": "storage.type.marker.xrack-stage" },
+            "2": { "name": "entity.name.label.xrack-stage" },
+            "3": { "name": "constant.numeric.column.xrack-stage" },
+            "4": { "name": "constant.numeric.row.xrack-stage" },
+            "5": { "name": "string.unquoted.tag.xrack-stage" }
+          }
+        }
+      ]
+    },
+    "terrain": {
+      "patterns": [
+        { "match": "(?<!\\S)[SG](?!\\S)", "name": "constant.language.stage-anchor.xrack-stage" },
+        { "match": "(?<!\\S)#(?!\\S)", "name": "constant.character.wall.xrack-stage" },
+        { "match": "(?<!\\S)\\.(?!\\S)", "name": "constant.character.floor.xrack-stage" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,220 @@
+import { TileMarkerKind, TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue, TileStageLayerPlane, TileStageLayerView2D } from "tile_stage.xr";
+import { TileStageNavigator3D, TileStageTravelState3D } from "stage_navigation.xr";
+import { GameStageObjects, StageActorCell, StageObjectEventKind } from "stage_objects.xr";
+
+export component TileStagePlayer inherits Window {
+    title: "XRack · Tiled Stage";
+    width: 824px; height: 487px; background: #10212b;
+    in property <string> stage-text;
+    in property <image> art-atlas;
+    in property <float> tile-aspect: 1;
+    in property <int> atlas-columns: 1;
+    in property <int> atlas-rows: 1;
+    in property <int> atlas-spacing: 0;
+    in property <int> atlas-margin: 0;
+    in property <int> atlas-clip-width: 0;
+    in property <int> atlas-clip-height: 0;
+    in property <[int]> travel-costs;
+    in property <int> cost-revision: 0;
+
+    out property <int> revision <- yard.revision;
+    out property <[int]> route <- navigator.route;
+    out property <int> actor-cell <- root.character > 0 ? yard.world-cell(root.feet) : -1;
+    out property <int> destination: -1;
+    out property <int> pickups <- objects.taken-count;
+    out property <string> last-marker: "";
+    out property <bool> reached-exit: false;
+    out property <bool> walking: false;
+    out property <string> status: "Loading stage";
+
+    private property <bool> initialized: false;
+    private property <int> character: 0;
+    private property <point3d> actor <- Physics3D.position(yard.world, root.character);
+    private property <point3d> feet <- Point3D.new(root.actor.x, root.actor.y - 0.43, root.actor.z);
+    private property <point2d> actor-map <- yard.map-position(root.actor);
+    private property <int> columns <- Math.max(1, yard.stage.level.columns);
+    private property <int> rows <- Math.max(1, Model.count(yard.stage.level.cells) / root.columns);
+    private property <float> aspect <- Math.is-finite(root.tile-aspect) ? Math.clamp(root.tile-aspect, 0.01, 100) : 1;
+    private property <length> tile-height <- Math.min(52px, Math.min(344px / root.columns / root.aspect, 242px / root.rows));
+    private property <length> tile-width <- root.tile-height * root.aspect;
+    private property <vector3d> stationary: Vector3D.new(0, 0, 0);
+
+    codec := TileStageCodec {}
+    yard := TileStage3D { tile-width <- root.tile-width; tile-height <- root.tile-height; }
+    navigator := TileStageNavigator3D {
+        level <- yard.stage.level; revision <- yard.terrain-revision; destination <- root.destination;
+        travel-costs <- root.travel-costs; cost-revision <- root.cost-revision;
+        cell-at(feet) => { yard.world-cell(feet) }
+        cell-center(cell) => { yard.world-center(cell) }
+    }
+    objects := GameStageObjects {
+        stage <- yard.stage;
+        event(change) => {
+            if change.kind == StageObjectEventKind::Entered || change.kind == StageObjectEventKind::PickedUp {
+                root.last-marker = change.marker.id;
+            }
+        }
+    }
+    clock := GameClock {
+        running <- !root.initialized || root.walking;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => {
+            if !root.initialized { root.load-stage(); }
+            else { root.advance(); }
+        }
+    }
+
+    callback load-stage() -> bool => { root.import-stage(root.stage-text) }
+    callback export-stage() -> string => { codec.encode-with-layers(yard.stage, yard.layers) }
+
+    callback import-stage(contents: string) -> bool => {
+        root.initialized = true;
+        let document = codec.decode(contents);
+        let accepted = document.issue == TileStageIssue::Valid
+            && yard.apply-with-layers(document.stage, document.layers) == TileStageEdit::Applied;
+        if accepted {
+            root.stop();
+            let entry = yard.world-center(yard.stage.level.entrance);
+            let spawn = Point3D.new(entry.x, entry.y + 0.435, entry.z);
+            if root.character > 0 { Physics3D.teleport-character(yard.world, root.character, spawn); }
+            else { root.character = Physics3D.add-character(yard.world, spawn, 0.22, 0.42); }
+            Physics3D.step(yard.world);
+            objects.reset();
+            root.destination = -1;
+            root.reached-exit = false;
+            root.last-marker = "";
+            root.status = "Ready to play";
+        } else {
+            root.status = document.line > 0 ? Strings.format("Stage line {} rejected", document.line) : "Invalid stage";
+        }
+        accepted
+    }
+
+    callback stop() => {
+        root.walking = false;
+        navigator.stop();
+        if root.character > 0 { Physics3D.set-character-movement(yard.world, root.character, root.stationary); }
+    }
+
+    callback go(cell: int) -> bool => {
+        let ready = root.character > 0 && Physics3D.character-grounded(yard.world, root.character)
+            && Model.at(yard.stage.level.cells, cell, -1) == 0;
+        if ready {
+            root.destination = cell;
+            root.walking = navigator.start(root.feet);
+            root.status = root.walking ? "Walking" : "No route";
+        }
+        ready && root.walking
+    }
+
+    callback go-to-exit() -> bool => { root.go(yard.stage.level.exit) }
+
+    callback advance() => {
+        if root.walking {
+            let motion = navigator.ground-steer(root.feet, 1.0 / 60);
+            Physics3D.set-character-movement(yard.world, root.character, motion);
+            if Physics3D.step(yard.world) {
+                navigator.observe-ground(root.feet);
+                if root.actor-cell >= 0 && Physics3D.character-grounded(yard.world, root.character) {
+                    objects.sample([StageActorCell { id: "player", cell: root.actor-cell }]);
+                }
+                if navigator.state == TileStageTravelState3D::Arrived {
+                    root.reached-exit = root.actor-cell == yard.stage.level.exit;
+                    root.status = root.reached-exit ? "Exit reached" : "Arrived";
+                    root.stop();
+                } else if navigator.state == TileStageTravelState3D::Unreachable
+                    || Physics3D.character-hit-wall(yard.world, root.character) {
+                    root.status = "Route blocked";
+                    root.stop();
+                }
+            }
+        }
+    }
+
+    Text { x: 24px; y: 15px; font-size: 30px; color: #edf8f7; text: "Tiled Stage"; }
+    status-label := Text {
+        x: 421px; y: 29px; width: 379px; height: 28px; horizontal-alignment: right;
+        text <- root.status; color: #a9dfc9; font-size: 17px;
+    }
+    Rectangle {
+        x: 24px; y: 76px; width: 380px; height: 300px; border-radius: 12px; background: #1e3847;
+        Text { x: 16px; y: 10px; color: #aad0d8; text: "2D / TILE LAYERS"; }
+        map := Rectangle {
+            x: 16px; y: 38px; width: 344px; height: 242px; clip: true; background: #162935;
+            TileStageLayerView2D {
+                layers <- yard.layers; source <- root.art-atlas;
+                map-columns <- root.columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+                frame-columns <- root.atlas-columns; frame-rows <- root.atlas-rows;
+                frame-spacing-x <- root.atlas-spacing; frame-spacing-y <- root.atlas-spacing;
+                source-clip-x <- root.atlas-margin; source-clip-y <- root.atlas-margin;
+                source-clip-width <- root.atlas-clip-width; source-clip-height <- root.atlas-clip-height;
+            }
+            for tile[cell] in yard.stage.level.cells: Rectangle {
+                visible <- tile == 1;
+                x <- (cell % root.columns) * root.tile-width; y <- (cell / root.columns) * root.tile-height;
+                width <- root.tile-width; height <- root.tile-height;
+                border-width: 1px; border-color: #678b96; background: #3557649f;
+            }
+            for cost[cell] in root.travel-costs: Rectangle {
+                visible <- cost > 1 && Model.at(yard.stage.level.cells, cell, -1) == 0;
+                x <- (cell % root.columns) * root.tile-width; y <- (cell / root.columns) * root.tile-height;
+                width <- root.tile-width; height <- root.tile-height;
+                border-width: 1px; border-color: #f3b66d; background: #c9803641;
+            }
+            for cell in root.route: Rectangle {
+                visible <- !Model.is-empty(root.travel-costs);
+                x <- (cell % root.columns + 0.5) * root.tile-width - 3px;
+                y <- (cell / root.columns + 0.5) * root.tile-height - 3px;
+                width: 6px; height: 6px; border-radius: 3px; background: #60ddb4;
+            }
+            for marker in yard.stage.markers: Rectangle {
+                visible <- marker.kind != TileMarkerKind::Pickup || !objects.picked-up(marker.id, marker.tag);
+                x <- (marker.cell % root.columns + 0.5) * root.tile-width - 4px;
+                y <- (marker.cell / root.columns + 0.5) * root.tile-height - 4px;
+                width: 8px; height: 8px; border-radius: 4px;
+                background <- marker.kind == TileMarkerKind::Pickup ? #ffce8f : #a0d9e4;
+            }
+            Rectangle {
+                visible <- root.actor-cell >= 0;
+                x <- root.actor-map.x - 7px; y <- root.actor-map.y - 7px;
+                width: 14px; height: 14px; border-radius: 7px; background: #effdff;
+            }
+            TileStageLayerView2D {
+                layers <- yard.layers; plane: TileStageLayerPlane::Above; source <- root.art-atlas;
+                map-columns <- root.columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+                frame-columns <- root.atlas-columns; frame-rows <- root.atlas-rows;
+                frame-spacing-x <- root.atlas-spacing; frame-spacing-y <- root.atlas-spacing;
+                source-clip-x <- root.atlas-margin; source-clip-y <- root.atlas-margin;
+                source-clip-width <- root.atlas-clip-width; source-clip-height <- root.atlas-clip-height;
+            }
+            map-input := TouchArea {
+                width: 344px; height: 242px;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.inside {
+                        root.go(yard.map-cell(Point2D.new(event.x, event.y)));
+                    }
+                }
+            }
+        }
+    }
+    SceneView3D {
+        x: 422px; y: 76px; width: 378px; height: 300px;
+        model <- yard.scene;
+        camera-fit <- Scene3D.bounds(yard.scene);
+        camera-yaw: -28; camera-pitch: 56;
+        scene-background: #25434f; ambient-intensity: 0.82;
+        Light3D { kind: "directional"; intensity: 1.4; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.65, -0.7, -0.25)); }
+        Model3D {
+            visible <- root.character > 0;
+            mesh: "primitive:sphere"; position <- root.actor;
+            scale: Vector3D.new(0.42, 0.42, 0.42); color: #c9f7ec;
+        }
+    }
+    Text { x: 438px; y: 86px; color: #aad0d8; text: "3D / COLLISION WORLD"; }
+    Text { x: 24px; y: 393px; font-size: 15px; color: #abd0d7;
+        text <- Strings.format("Cell {}   ·   Pickups {}", root.actor-cell, root.pickups); }
+    reload-button := Button { x: 24px; y: 432px; width: 142px; height: 36px; text: "Reload stage";
+        clicked => { root.load-stage(); } }
+    exit-button := Button { x: 629px; y: 432px; width: 171px; height: 36px; text: "Go to exit";
+        enabled <- root.character > 0; clicked => { root.go-to-exit(); } }
+}

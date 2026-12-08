@@ -3,6 +3,7 @@ use crate::{
     scene::canvas::CanvasFrameDeliveryScope,
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fmt,
     rc::Rc,
@@ -45,12 +46,18 @@ enum TimerSchedule {
     Fixed {
         rate: u32,
         max_steps: u32,
+        scale: u32,
     },
 }
+
+// Keep substep arithmetic integral so the accumulated fraction does not drift.
+const GAME_SCALE_ONE: u32 = 1 << 16;
+const FIXED_STEP_DENOMINATOR: u128 = 1_000_000_000 * GAME_SCALE_ONE as u128;
 
 impl TimerConfig {
     pub const DEFAULT_GAME_RATE: i64 = 60;
     pub const DEFAULT_GAME_MAX_STEPS: i64 = 4;
+    pub const DEFAULT_GAME_TIME_SCALE: f64 = 1.0;
 
     pub fn new(milliseconds: i64, repeat: bool, triggered_on_start: bool) -> Option<Self> {
         (milliseconds > 0).then(|| {
@@ -71,10 +78,44 @@ impl TimerConfig {
     }
 
     pub fn fixed_step(steps_per_second: i64, max_steps_per_frame: i64) -> Self {
+        Self::scaled_fixed_step(
+            steps_per_second,
+            max_steps_per_frame,
+            Self::DEFAULT_GAME_TIME_SCALE,
+        )
+    }
+
+    pub fn scaled_fixed_step(
+        steps_per_second: i64,
+        max_steps_per_frame: i64,
+        time_scale: f64,
+    ) -> Self {
+        let scale = if time_scale.is_finite() {
+            (time_scale.clamp(0.0, 64.0) * f64::from(GAME_SCALE_ONE)).round() as u32
+        } else {
+            0
+        };
         Self(TimerSchedule::Fixed {
             rate: steps_per_second.clamp(1, 1000) as u32,
             max_steps: max_steps_per_frame.clamp(1, 64) as u32,
+            scale,
         })
+    }
+
+    fn preserves_fixed_clock(self, next: Self) -> bool {
+        match (self.0, next.0) {
+            (
+                TimerSchedule::Fixed {
+                    rate, max_steps, ..
+                },
+                TimerSchedule::Fixed {
+                    rate: next_rate,
+                    max_steps: next_max_steps,
+                    ..
+                },
+            ) => rate == next_rate && max_steps == next_max_steps,
+            _ => false,
+        }
     }
 
     pub fn try_read<E>(
@@ -299,6 +340,7 @@ impl TimerRegistration {
             completed: false,
             frame: Some(frame),
             canvas_frame_cutoff: Some(cutoff),
+            fixed_tick: None,
         }
     }
 }
@@ -342,6 +384,7 @@ pub struct TimerDelivery {
     completed: bool,
     frame: Option<FrameTick>,
     canvas_frame_cutoff: Option<i64>,
+    fixed_tick: Option<Rc<Cell<i64>>>,
 }
 
 impl TimerDelivery {
@@ -349,12 +392,16 @@ impl TimerDelivery {
         let _canvas_frame = self
             .canvas_frame_cutoff
             .map(CanvasFrameDeliveryScope::enter);
-        (self.registration.deliver)(TimerTick {
+        let fired = (self.registration.deliver)(TimerTick {
             config: self.registration.config,
             revision: self.registration.revision,
             completed: self.completed,
             frame: self.frame,
-        })
+        });
+        if fired && let (Some(tick), Some(frame)) = (self.fixed_tick, self.frame) {
+            tick.set(frame.current_frame);
+        }
+        fired
     }
 }
 
@@ -369,7 +416,8 @@ struct FrameClock {
     last: Option<Instant>,
     elapsed: Duration,
     index: i64,
-    fixed_fraction: u32,
+    fixed_fraction: u64,
+    fixed_tick: Option<Rc<Cell<i64>>>,
 }
 
 impl FrameClock {
@@ -395,28 +443,41 @@ impl FrameClock {
         })
     }
 
+    fn rescale(&mut self) {
+        self.last = None;
+        // A new scale starts a new delivery batch without resetting game time.
+        if let Some(tick) = &self.fixed_tick {
+            self.fixed_tick = Some(Rc::new(Cell::new(tick.get())));
+        }
+    }
+
     fn fixed_steps(
         &mut self,
         now: Instant,
         rate: u32,
         max_steps: u32,
-    ) -> impl Iterator<Item = FrameTick> + use<> {
-        const NANOS_PER_SECOND: u128 = 1_000_000_000;
-        let steps = self.delta(now).map_or(0, |delta| {
-            // Keep an exact fractional step across frames, even at rates such as 60 Hz.
-            let elapsed = delta.as_nanos() * u128::from(rate) + u128::from(self.fixed_fraction);
-            self.fixed_fraction = (elapsed % NANOS_PER_SECOND) as u32;
-            (elapsed / NANOS_PER_SECOND).min(u128::from(max_steps)) as u32
-        });
-        let first = self.index;
-        self.index = self.index.saturating_add(i64::from(steps));
+        scale: u32,
+    ) -> impl Iterator<Item = (FrameTick, Rc<Cell<i64>>)> + use<> {
+        let steps = if scale == 0 {
+            0
+        } else {
+            self.delta(now).map_or(0, |delta| {
+                let elapsed = delta.as_nanos() * u128::from(rate) * u128::from(scale)
+                    + u128::from(self.fixed_fraction);
+                self.fixed_fraction = (elapsed % FIXED_STEP_DENOMINATOR) as u64;
+                (elapsed / FIXED_STEP_DENOMINATOR).min(u128::from(max_steps)) as u32
+            })
+        };
+        let delivered = self.fixed_tick.get_or_insert_with(Rc::default).clone();
+        let first = delivered.get();
         (1..=steps).map(move |offset| {
             let tick = first.saturating_add(i64::from(offset));
-            FrameTick {
+            let frame = FrameTick {
                 frame_time: 1.0 / f64::from(rate),
                 elapsed_time: tick as f64 / f64::from(rate),
                 current_frame: tick,
-            }
+            };
+            (frame, delivered.clone())
         })
     }
 }
@@ -449,10 +510,24 @@ impl TimerQueue {
                 ..
             } = registration.config.0
             else {
-                let clock = previous_frames
-                    .remove(&registration.key)
-                    .filter(|old| old.registration == *registration)
-                    .map_or_else(FrameClock::default, |old| old.clock);
+                let clock = previous_frames.remove(&registration.key).map_or_else(
+                    FrameClock::default,
+                    |old| {
+                        let mut clock = old.clock;
+                        if old.registration != *registration {
+                            if old.registration.revision != registration.revision
+                                || !old
+                                    .registration
+                                    .config
+                                    .preserves_fixed_clock(registration.config)
+                            {
+                                return FrameClock::default();
+                            }
+                            clock.rescale();
+                        }
+                        clock
+                    },
+                );
                 self.frames.insert(
                     registration.key,
                     FrameEntry {
@@ -489,7 +564,12 @@ impl TimerQueue {
     }
 
     pub fn has_frame_animations(&self) -> bool {
-        !self.frames.is_empty()
+        self.frames.values().any(|entry| {
+            !matches!(
+                entry.registration.config.0,
+                TimerSchedule::Fixed { scale: 0, .. }
+            )
+        })
     }
 
     /// Capture the frame's eligible registrations before invoking handlers.
@@ -498,12 +578,17 @@ impl TimerQueue {
         let mut deliveries = Vec::new();
         for entry in self.frames.values_mut() {
             match entry.registration.config.0 {
-                TimerSchedule::Fixed { rate, max_steps } => deliveries.extend(
-                    entry
-                        .clock
-                        .fixed_steps(now, rate, max_steps)
-                        .map(|step| entry.registration.frame_tick_delivery(step, cutoff)),
-                ),
+                TimerSchedule::Fixed {
+                    rate,
+                    max_steps,
+                    scale,
+                } => deliveries.extend(entry.clock.fixed_steps(now, rate, max_steps, scale).map(
+                    |(step, tick)| {
+                        let mut delivery = entry.registration.frame_tick_delivery(step, cutoff);
+                        delivery.fixed_tick = Some(tick);
+                        delivery
+                    },
+                )),
                 _ => {
                     if let Some(frame) = entry.clock.sample(now) {
                         deliveries.extend(entry.registration.frame_delivery_at(frame, cutoff));
@@ -518,7 +603,16 @@ impl TimerQueue {
     pub fn frame_delivery_is_current(&self, delivery: &TimerDelivery) -> bool {
         self.frames
             .get(&delivery.registration.key)
-            .is_some_and(|entry| entry.registration == delivery.registration)
+            .is_some_and(|entry| {
+                entry.registration == delivery.registration
+                    && delivery.fixed_tick.as_ref().is_none_or(|tick| {
+                        entry
+                            .clock
+                            .fixed_tick
+                            .as_ref()
+                            .is_some_and(|active| Rc::ptr_eq(active, tick))
+                    })
+            })
     }
 
     /// Suspend frame timing while the host has no visible drawable.
@@ -559,6 +653,7 @@ impl TimerQueue {
             completed,
             frame: None,
             canvas_frame_cutoff: None,
+            fixed_tick: None,
         })
     }
 }
@@ -635,6 +730,80 @@ mod tests {
         assert_eq!(last.get().unwrap().current_frame, 1);
         queue.sync(restored, [&timed]);
         assert!(!queue.has_frame_animations());
+    }
+
+    #[test]
+    fn fixed_clock_keeps_delivered_ticks_and_fraction_when_paused_or_rescaled() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let slot = TimerSlot::frame();
+        let ticks = Rc::new(RefCell::new(Vec::new()));
+        let register = |scale| {
+            let ticks = ticks.clone();
+            slot.register(TimerConfig::scaled_fixed_step(10, 4, scale), move |tick| {
+                let frame = tick.frame.unwrap();
+                ticks
+                    .borrow_mut()
+                    .push((frame.current_frame, frame.frame_time));
+                true
+            })
+        };
+        let mut queue = TimerQueue::default();
+        queue.sync(at(0), [&register(1.0)]);
+        assert!(queue.frame_deliveries(at(0)).is_empty());
+
+        let mut batch = queue.frame_deliveries(at(350)).into_iter();
+        assert_eq!(batch.len(), 3);
+        assert!(batch.next().unwrap().fire());
+
+        queue.sync(at(350), [&register(0.0)]);
+        assert!(!queue.has_frame_animations());
+        assert!(queue.frame_deliveries(at(2000)).is_empty());
+        queue.sync(at(2500), [&register(1.0)]);
+        assert!(queue.has_frame_animations());
+        for pending in batch {
+            assert!(!queue.frame_delivery_is_current(&pending));
+        }
+        assert!(queue.frame_deliveries(at(2500)).is_empty());
+        assert!(queue.frame_deliveries(at(2550)).pop().unwrap().fire());
+
+        queue.sync(at(2550), [&register(2.0)]);
+        assert!(queue.frame_deliveries(at(2550)).is_empty());
+        for step in queue.frame_deliveries(at(2650)) {
+            assert!(step.fire());
+        }
+        assert_eq!(&*ticks.borrow(), &[(1, 0.1), (2, 0.1), (3, 0.1), (4, 0.1)]);
+    }
+
+    #[test]
+    fn paused_game_clock_does_not_suspend_animation_time() {
+        let wall = TimerSlot::frame();
+        let game = TimerSlot::frame();
+        let always = wall.register(TimerConfig::frame(), |tick| tick.frame.is_some());
+        let paused = game.register(TimerConfig::scaled_fixed_step(60, 4, 0.0), |_| {
+            panic!("paused game clock delivered a tick")
+        });
+        let now = Instant::now();
+        let mut queue = TimerQueue::default();
+        queue.sync(now, [&paused, &always]);
+        assert!(queue.has_frame_animations());
+        for frame in [now, now + Duration::from_secs(60)] {
+            let samples = queue.frame_deliveries(frame);
+            assert_eq!(samples.len(), 1);
+            assert!(samples.into_iter().next().unwrap().fire());
+        }
+        assert_eq!(
+            TimerConfig::fixed_step(60, 4),
+            TimerConfig::scaled_fixed_step(60, 4, 1.0)
+        );
+        assert_eq!(
+            TimerConfig::scaled_fixed_step(60, 4, -2.0),
+            TimerConfig::scaled_fixed_step(60, 4, f64::NAN)
+        );
+        assert_eq!(
+            TimerConfig::scaled_fixed_step(60, 4, 99.0),
+            TimerConfig::scaled_fixed_step(60, 4, 64.0)
+        );
     }
 
     #[test]

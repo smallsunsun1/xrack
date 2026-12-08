@@ -1,0 +1,198 @@
+import { CheckpointData, CheckpointField, CheckpointValue } from "checkpoints.xr";
+
+export enum ReplayAuditMode { Idle, Recording, Checking, Passed, Diverged }
+export enum ReplayDifferenceKind { None, InvalidTick, SkippedSample, InvalidFields, MissingField, ChangedField, ExtraField }
+export struct ReplayAuditSample { tick: int, fields: [CheckpointField] }
+export struct ReplayDifference {
+    kind: ReplayDifferenceKind, tick: int, key: string, expected: CheckpointValue, actual: CheckpointValue,
+}
+
+export component GameReplayAudit inherits Rectangle {
+    in property <int> sample-capacity: 4096;
+    in property <int> field-capacity: 128;
+
+    out property <ReplayAuditMode> mode: ReplayAuditMode::Idle;
+    out property <int> sample-count <- Model.count(root.expected);
+    out property <int> matched: 0;
+    out property <int> checked-tick: -1;
+    out property <ReplayDifference> difference;
+
+    private property <[ReplayAuditSample]> expected;
+    private property <[ReplayAuditSample]> staging;
+    private property <[CheckpointField]> copying;
+    private property <ReplayAuditSample> missing-sample;
+    private property <CheckpointField> missing-field;
+    private property <ReplayDifference> no-difference;
+    private property <bool> valid: false;
+    private property <bool> valid-list: false;
+    private property <int> prior: -1;
+    private property <ReplayDifference> first;
+
+    visible: false;
+
+    callback diverged(difference: ReplayDifference);
+
+    callback valid-fields(fields: [CheckpointField]) -> bool => {
+        let count = Model.count(fields);
+        root.valid = count > 0 && count <= root.field-capacity;
+        if root.valid {
+            for field[index] in fields {
+                if field.key == "" || Model.index-of(fields, "key", field.key) != index
+                    || !CheckpointData.valid-value(field.value) { root.valid = false; }
+            }
+        }
+        root.valid
+    }
+
+    callback copy-fields(fields: [CheckpointField]) -> [CheckpointField] => {
+        root.copying = [];
+        for field in fields { Model.append(root.copying, field); }
+        let copy = root.copying;
+        root.copying = [];
+        copy
+    }
+
+    callback reset-check() => {
+        root.matched = 0;
+        root.checked-tick = -1;
+        root.difference = root.no-difference;
+    }
+
+    callback record() => {
+        root.expected = [];
+        root.reset-check();
+        root.mode = ReplayAuditMode::Recording;
+    }
+
+    callback capture(tick: int, fields: [CheckpointField]) -> bool => {
+        let last = Model.at(root.expected, root.sample-count - 1, root.missing-sample);
+        let ordered = root.sample-count == 0 ? tick == 0 : tick > last.tick;
+        let accepted = root.mode == ReplayAuditMode::Recording && root.sample-count < root.sample-capacity
+            && ordered && root.valid-fields(fields);
+        if accepted {
+            Model.append(root.expected, ReplayAuditSample { tick: tick, fields: root.copy-fields(fields) });
+        }
+        accepted
+    }
+
+    callback snapshot() -> [ReplayAuditSample] => {
+        root.staging = [];
+        for sample in root.expected {
+            Model.append(root.staging, ReplayAuditSample { fields: root.copy-fields(sample.fields), ..sample });
+        }
+        let copy = root.staging;
+        root.staging = [];
+        copy
+    }
+
+    callback can-load(samples: [ReplayAuditSample]) -> bool => {
+        let count = Model.count(samples);
+        root.valid-list = count > 0 && count <= root.sample-capacity;
+        root.prior = -1;
+        if root.valid-list {
+            for sample[index] in samples {
+                if root.valid-list {
+                    root.valid-list = (index == 0 ? sample.tick == 0 : sample.tick > root.prior)
+                        && root.valid-fields(sample.fields);
+                    if root.valid-list { root.prior = sample.tick; }
+                }
+            }
+        }
+        root.valid-list
+    }
+
+    callback load(samples: [ReplayAuditSample]) -> bool => {
+        let accepted = root.can-load(samples);
+        if accepted {
+            root.staging = [];
+            for sample in samples {
+                Model.append(root.staging, ReplayAuditSample { fields: root.copy-fields(sample.fields), ..sample });
+            }
+            root.expected = root.staging;
+            root.staging = [];
+            root.reset-check();
+            root.mode = ReplayAuditMode::Idle;
+        }
+        accepted
+    }
+
+    callback check() -> bool => {
+        let accepted = root.sample-count > 0;
+        if accepted {
+            root.reset-check();
+            root.mode = ReplayAuditMode::Checking;
+        }
+        accepted
+    }
+
+    pure function progress-issue(kind: ReplayDifferenceKind, tick: int) -> ReplayDifference {
+        ReplayDifference { kind: kind, tick: tick, key: "", expected: CheckpointValue::Missing,
+            actual: CheckpointValue::Missing }
+    }
+
+    callback report(failure: ReplayDifference) => {
+        root.difference = failure;
+        root.mode = ReplayAuditMode::Diverged;
+        root.diverged(failure);
+    }
+
+    callback compare(sample: ReplayAuditSample, actual: [CheckpointField]) -> ReplayDifference => {
+        root.first = root.no-difference;
+        for expected in sample.fields {
+            if root.first.kind == ReplayDifferenceKind::None {
+                let observed = Model.at(actual, Model.index-of(actual, "key", expected.key), root.missing-field);
+                if observed.key == "" || observed.value != expected.value {
+                    root.first = ReplayDifference {
+                        kind: observed.key == "" ? ReplayDifferenceKind::MissingField : ReplayDifferenceKind::ChangedField,
+                        tick: sample.tick, key: expected.key, expected: expected.value, actual: observed.value,
+                    };
+                }
+            }
+        }
+        if root.first.kind == ReplayDifferenceKind::None {
+            for field in actual {
+                if root.first.kind == ReplayDifferenceKind::None && Model.index-of(sample.fields, "key", field.key) < 0 {
+                    root.first = ReplayDifference {
+                        kind: ReplayDifferenceKind::ExtraField, tick: sample.tick, key: field.key,
+                        expected: CheckpointValue::Missing, actual: field.value,
+                    };
+                }
+            }
+        }
+        root.first
+    }
+
+    callback verify(tick: int, fields: [CheckpointField]) -> bool => {
+        let active = root.mode == ReplayAuditMode::Checking;
+        let checkpoint = Model.at(root.expected, root.matched, root.missing-sample);
+        let comparable = active && tick > root.checked-tick && root.matched < root.sample-count
+            && tick <= checkpoint.tick;
+        let compare = comparable && tick == checkpoint.tick;
+        let valid = !compare || root.valid-fields(fields);
+        let result = active && !comparable
+            ? (tick <= root.checked-tick || root.matched == root.sample-count
+                ? root.progress-issue(ReplayDifferenceKind::InvalidTick, tick)
+                : root.progress-issue(ReplayDifferenceKind::SkippedSample, checkpoint.tick))
+            : !valid ? root.progress-issue(ReplayDifferenceKind::InvalidFields, tick)
+            : compare ? root.compare(checkpoint, fields) : root.no-difference;
+        let accepted = comparable && result.kind == ReplayDifferenceKind::None;
+        if accepted {
+            root.checked-tick = tick;
+            if compare { root.matched += 1; }
+        } else if active { root.report(result); }
+        accepted
+    }
+
+    callback finish(tick: int) -> bool => {
+        let active = root.mode == ReplayAuditMode::Checking;
+        let next = Model.at(root.expected, root.matched, root.missing-sample);
+        let complete = root.matched == root.sample-count;
+        let accepted = active && complete && tick == root.checked-tick;
+        if accepted { root.mode = ReplayAuditMode::Passed; }
+        else if active {
+            root.report(complete ? root.progress-issue(ReplayDifferenceKind::InvalidTick, tick)
+                : root.progress-issue(ReplayDifferenceKind::SkippedSample, next.tick));
+        }
+        accepted
+    }
+}

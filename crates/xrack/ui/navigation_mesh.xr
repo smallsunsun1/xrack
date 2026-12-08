@@ -550,6 +550,8 @@ export component NavigationMesh3D inherits Rectangle {
 
 component MeshPathStepper3D inherits Rectangle {
     in property <float> speed: 2;
+    in property <float> reach-radius: 0.08;
+    in property <float> reach-height: 0.18;
     out property <point3d> position;
     out property <bool> arrived <- root.next > 0 && root.next >= Model.count(root.path);
     out property <int> next: 0;
@@ -568,6 +570,7 @@ component MeshPathStepper3D inherits Rectangle {
     private property <int> staged-arrival: 0;
     private property <bool> valid: false;
     private property <float> budget: 0;
+    private property <vector3d> stationary: Vector3D.new(0, 0, 0);
 
     visible: false;
 
@@ -632,15 +635,66 @@ component MeshPathStepper3D inherits Rectangle {
         needed
     }
 
-    callback complete-transfer(ticket: int) -> bool => {
+    callback arrive-from-transfer(ticket: int, actual: point3d) -> bool => {
         let accepted = root.waiting && ticket == root.traversal.ticket;
         if accepted {
-            root.position = root.traversal.transfer.to;
+            root.position = actual;
             root.next += 1;
             root.next-transfer += 1;
             root.traversal = root.idle;
         }
         accepted
+    }
+
+    callback complete-transfer(ticket: int) -> bool => { root.arrive-from-transfer(ticket, root.traversal.transfer.to) }
+
+    pure function near(actual: point3d, goal: point3d) -> bool {
+        let radius = Math.is-finite(root.reach-radius) && root.reach-radius > 0 ? root.reach-radius : 0.08;
+        let height = Math.is-finite(root.reach-height) && root.reach-height > 0 ? root.reach-height : 0.18;
+        MeshMath3D.finite(actual) && Math.hypot(actual.x - goal.x, actual.z - goal.z) <= radius
+            && Math.abs(actual.y - goal.y) <= height
+    }
+
+    callback follow-ground(route: NavigationRoute3D, actual: point3d) -> bool => {
+        let first = Model.at(route.points, 0, root.missing);
+        let accepted = route.found && root.near(actual, first.position) && root.follow(route.points, route.transfers);
+        if accepted { root.position = actual; }
+        accepted
+    }
+
+    callback complete-ground-transfer(ticket: int, actual: point3d) -> bool => {
+        root.near(actual, root.traversal.transfer.to) && root.arrive-from-transfer(ticket, actual)
+    }
+
+    callback observe-ground(actual: point3d) => {
+        if root.next > 0 && MeshMath3D.finite(actual) {
+            root.position = actual;
+            if !root.waiting && !root.arrived {
+                let transfer = Model.at(root.transfers, root.next-transfer, root.missing-transfer);
+                if transfer.id == "" || transfer.arrival != root.next {
+                    let goal = Model.at(root.path, root.next, root.missing);
+                    if root.near(actual, goal.position) { root.next += 1; }
+                }
+                if transfer.id != "" && transfer.arrival == root.next && root.near(actual, transfer.from) {
+                    root.request-transfer();
+                }
+            }
+        }
+    }
+
+    callback ground-steer(actual: point3d, seconds: float) -> vector3d => {
+        root.observe-ground(actual);
+        let active = root.next > 0 && !root.arrived && !root.waiting && MeshMath3D.finite(actual)
+            && seconds > 0 && Math.is-finite(seconds) && root.speed > 0 && Math.is-finite(root.speed);
+        let goal = Model.at(root.path, root.next, root.missing);
+        let transfer = Model.at(root.transfers, root.next-transfer, root.missing-transfer);
+        let target = transfer.id != "" && transfer.arrival == root.next ? transfer.from : goal.position;
+        let dx = target.x - actual.x;
+        let dz = target.z - actual.z;
+        let distance = Math.hypot(dx, dz);
+        let moving = active && distance > 0 && Math.is-finite(distance);
+        let speed = moving ? Math.min(root.speed, distance / seconds) : 0;
+        moving ? Vector3D.new(dx / distance * speed, 0, dz / distance * speed) : root.stationary
     }
 
     callback cancel-transfer(ticket: int) -> bool => {
@@ -699,4 +753,30 @@ export component NavigationPathFollower3D inherits Rectangle {
     callback cancel-transfer(ticket: int) -> bool => { follower.cancel-transfer(ticket) }
     callback stop() => { follower.stop(); }
     callback advance(seconds: float) => { follower.advance(seconds); }
+}
+
+export component NavigationGroundFollower3D inherits Rectangle {
+    in property <float> speed: 2;
+    in property <float> reach-radius: 0.08;
+    in property <float> reach-height: 0.18;
+    out property <point3d> position <- follower.position;
+    out property <bool> arrived <- follower.arrived;
+    out property <int> next <- follower.next;
+    out property <bool> waiting <- follower.waiting;
+    out property <NavigationTraversal3D> traversal <- follower.traversal;
+
+    visible: false;
+
+    follower := MeshPathStepper3D {
+        speed <- root.speed; reach-radius <- root.reach-radius; reach-height <- root.reach-height;
+        transfer-requested(request) => { root.transfer-requested(request); }
+    }
+
+    callback transfer-requested(request: NavigationTraversal3D);
+    callback follow-route(route: NavigationRoute3D, actual: point3d) -> bool => { follower.follow-ground(route, actual) }
+    callback ground-steer(actual: point3d, seconds: float) -> vector3d => { follower.ground-steer(actual, seconds) }
+    callback observe-ground(actual: point3d) => { follower.observe-ground(actual); }
+    callback complete-transfer(ticket: int, actual: point3d) -> bool => { follower.complete-ground-transfer(ticket, actual) }
+    callback cancel-transfer(ticket: int) -> bool => { follower.cancel-transfer(ticket) }
+    callback stop() => { follower.stop(); }
 }

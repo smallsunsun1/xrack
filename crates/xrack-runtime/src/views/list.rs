@@ -132,6 +132,18 @@ impl ViewIndex {
 }
 
 impl RowKey {
+    /// Transport an identity through a native host binding.
+    #[doc(hidden)]
+    pub fn into_parts(self) -> [u64; 3] {
+        [self.model, self.row, self.scope]
+    }
+
+    /// Reconstruct an identity previously returned by this runtime.
+    #[doc(hidden)]
+    pub fn from_parts([model, row, scope]: [u64; 3]) -> Self {
+        Self { model, row, scope }
+    }
+
     pub(crate) fn in_view(self, scope: u64) -> Self {
         Self { scope, ..self }
     }

@@ -1,0 +1,147 @@
+import { CheckpointFieldCodec } from "checkpoints.xr";
+import { GameCommandBatch, GameCommandCodec, GameCommandReplay, GameCommandTape } from "command_replay.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { GameReplayAudit, ReplayAuditSample } from "replay_audit.xr";
+
+export struct GameReplayArchive {
+    initial: [string], tape: GameCommandTape, samples: [ReplayAuditSample],
+}
+export struct ReplayArchiveDocument { valid: bool, archive: GameReplayArchive }
+
+export component GameReplayArchiveCodec inherits Rectangle {
+    in property <int> token-capacity: 131072;
+    in property <int> text-capacity: 1048576;
+    in property <int> command-capacity: 16384;
+    in property <int> tick-capacity: 360000;
+    in property <int> sample-capacity: 4096;
+    in property <int> field-capacity: 128;
+
+    private property <[string]> writing;
+    private property <[ReplayAuditSample]> reading;
+    private property <GameReplayArchive> empty;
+    private property <GameCommandBatch> absent-batch;
+    private property <ReplayAuditSample> absent-sample;
+    private property <int> offset: 0;
+    private property <int> remaining: 0;
+    private property <bool> well-sized: false;
+    private property <bool> ordered: false;
+    private property <string> command-context;
+    private property <int> command-rate: 0;
+
+    visible: false;
+
+    bundle := GameSaveCodec {}
+    fields := CheckpointFieldCodec {}
+    commands := GameCommandCodec {
+        command-capacity <- root.command-capacity;
+        tick-capacity <- root.tick-capacity;
+        text-capacity <- root.text-capacity;
+    }
+    tape-check := GameCommandReplay {
+        context <- root.command-context;
+        steps-per-second <- root.command-rate;
+        command-capacity <- root.command-capacity;
+        tick-capacity <- root.tick-capacity;
+    }
+    samples-check := GameReplayAudit {
+        sample-capacity <- root.sample-capacity;
+        field-capacity <- root.field-capacity;
+    }
+
+    pure function final-boundary(tape: GameCommandTape) -> int {
+        let tail = Model.at(tape.batches, Model.count(tape.batches) - 1, root.absent-batch);
+        // An optional terminal command-only frame does not increment the game tick.
+        tape.ticks < 9223372036854775807 && Model.count(tape.batches) > 0 && tail.tick == tape.ticks
+            ? tape.ticks + 1 : tape.ticks
+    }
+
+    callback fits(tokens: [string]) -> bool => {
+        root.remaining = root.text-capacity;
+        root.well-sized = root.remaining >= 0 && Model.count(tokens) <= root.token-capacity;
+        if root.well-sized {
+            for token in tokens {
+                if root.well-sized {
+                    root.remaining -= Strings.character-count(token);
+                    if root.remaining < 0 { root.well-sized = false; }
+                }
+            }
+        }
+        root.well-sized
+    }
+
+    callback encode-samples(samples: [ReplayAuditSample]) -> [string] => {
+        root.writing = ["replay-samples-1", Strings.format("{}", Model.count(samples))];
+        for sample in samples {
+            Model.append(root.writing, Strings.format("{}", sample.tick));
+            Model.append(root.writing, Strings.format("{}", Model.count(sample.fields)));
+            for token in fields.encode(sample.fields) { Model.append(root.writing, token); }
+        }
+        let tokens = root.writing;
+        root.writing = [];
+        tokens
+    }
+
+    callback decode-samples(tokens: [string]) -> [ReplayAuditSample] => {
+        let length = Model.count(tokens);
+        let count = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        root.ordered = Model.at(tokens, 0, "") == "replay-samples-1" && count > 0
+            && count <= root.sample-capacity && count <= (length - 2) / 7;
+        root.reading = [];
+        root.offset = 2;
+        if root.ordered {
+            for _ in count {
+                if root.ordered {
+                    let tick = Strings.to-int(Model.at(tokens, root.offset, ""), -1);
+                    let fields-count = Strings.to-int(Model.at(tokens, root.offset + 1, ""), -1);
+                    root.offset += 2;
+                    root.ordered = tick >= 0 && fields-count > 0 && fields-count <= root.field-capacity
+                        && fields-count <= (length - root.offset) / 5;
+                    if root.ordered {
+                        let sample = ReplayAuditSample { tick: tick, fields: fields.decode(tokens, root.offset, fields-count) };
+                        Model.append(root.reading, sample);
+                        root.offset += fields-count * 5;
+                    }
+                }
+            }
+        }
+        let samples = root.ordered && root.offset == length ? root.reading : root.empty.samples;
+        root.reading = [];
+        samples
+    }
+
+    callback valid-samples(tape: GameCommandTape, samples: [ReplayAuditSample]) -> bool => {
+        let last = Model.at(samples, Model.count(samples) - 1, root.absent-sample);
+        tape.ticks < 9223372036854775807 && last.tick == root.final-boundary(tape) && samples-check.can-load(samples)
+    }
+
+    callback encode(archive: GameReplayArchive) -> [string] => {
+        root.command-context = archive.tape.context;
+        root.command-rate = archive.tape.rate;
+        let accepted = !Model.is-empty(archive.initial) && root.fits(archive.initial)
+            && tape-check.can-load(archive.tape) && root.valid-samples(archive.tape, archive.samples);
+        let command-text = accepted ? commands.encode(archive.tape) : "";
+        let tokens = command-text == "" ? [] : bundle.encode([
+            GameSaveSection { id: "replay-archive", tokens: ["1"] },
+            GameSaveSection { id: "initial", tokens: archive.initial },
+            GameSaveSection { id: "commands", tokens: [command-text] },
+            GameSaveSection { id: "samples", tokens: root.encode-samples(archive.samples) },
+        ]);
+        root.fits(tokens) ? tokens : []
+    }
+
+    callback decode(tokens: [string]) -> ReplayArchiveDocument => {
+        let envelope = bundle.decode(root.fits(tokens) ? tokens : []);
+        let revision = bundle.section(envelope, "replay-archive");
+        let initial = bundle.section(envelope, "initial");
+        let journal = bundle.section(envelope, "commands");
+        let snapshots = bundle.section(envelope, "samples");
+        let accepted = envelope.valid && Model.count(envelope.sections) == 4
+            && Model.count(revision.tokens) == 1 && Model.at(revision.tokens, 0, "") == "1"
+            && !Model.is-empty(initial.tokens) && Model.count(journal.tokens) == 1 && !Model.is-empty(snapshots.tokens);
+        let tape = commands.decode(accepted ? Model.at(journal.tokens, 0, "") : "");
+        let samples = tape.valid ? root.decode-samples(snapshots.tokens) : root.empty.samples;
+        let valid = tape.valid && root.valid-samples(tape.tape, samples);
+        let archive = valid ? GameReplayArchive { initial: initial.tokens, tape: tape.tape, samples: samples } : root.empty;
+        ReplayArchiveDocument { valid: valid, archive: archive }
+    }
+}

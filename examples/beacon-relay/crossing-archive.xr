@@ -1,0 +1,215 @@
+import { GameLevel } from "../../crates/xrack/ui/campaign.xr";
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
+import { EquipmentItem, EquipmentSlot } from "../../crates/xrack/ui/equipment.xr";
+import { LootEntry, LootOutcome, LootResult } from "../../crates/xrack/ui/game_loot.xr";
+import { GameRun, RunLoadResult } from "../../crates/xrack/ui/game_run.xr";
+import { InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+import { ObjectiveDefinition, ObjectiveResult } from "../../crates/xrack/ui/objectives.xr";
+import { EffectModifier } from "../../crates/xrack/ui/status_effects.xr";
+
+export component CrossingArchive inherits Window {
+    title: "XRack · Crossing Archive"; width: 760px; height: 472px; background: #131f2c;
+
+    out property <string> stage <- expedition.level.id;
+    out property <int> ticket <- expedition.ticket;
+    out property <bool> cleared <- expedition.cleared;
+    out property <bool> can-advance <- expedition.can-advance;
+    out property <int> journal <- expedition.completed-objectives;
+    out property <int> cells <- expedition.quantity("cell");
+    out property <int> rng <- expedition.loot-state;
+    out property <string> drive <- expedition.equipped("drive");
+    out property <string> checkpoint <- expedition.checkpoint-id;
+    out property <int> entered: 0;
+    out property <int> restored: 0;
+    out property <bool> coherent: false;
+    out property <float> station: 0;
+    out property <string> status: "Start the relay expedition.";
+
+    private property <[string]> saved;
+    private property <[string]> damaged;
+    private property <bool> surveyed: false;
+    private property <bool> aboard <- root.stage == "tower";
+
+    expedition := GameRun {
+        levels: [
+            GameLevel { id: "dock", title: "Recovery dock" },
+            GameLevel { id: "tower", title: "Signal tower" },
+        ];
+        objectives: [
+            ObjectiveDefinition { id: "recover", title: "Recover the dock coil", target: 1, requires: [] },
+            ObjectiveDefinition { id: "transmit", title: "Transmit at the tower", target: 1, requires: ["recover"] },
+        ];
+        catalog: [InventoryItem { id: "coil", stack-limit: 1 }, InventoryItem { id: "cell", stack-limit: 8 }];
+        slots: [EquipmentSlot { id: "drive", kind: "motor" }];
+        items: [EquipmentItem { id: "coil", kind: "motor",
+            modifiers: [EffectModifier { stat: "signal", add: 2, multiplier: 1 }] }];
+        loot-entries: [LootEntry { weight: 1, outcome: LootOutcome::Item("cell", 1, 3) }];
+        entered(level, ticket) => {
+            root.entered += 1;
+            root.station = 0;
+            root.surveyed = false;
+        }
+        restored(level, ticket) => {
+            root.restored += 1;
+            let mark = expedition.checkpoint();
+            root.station = match mark.spawn { At2D(point) => point.x / 1px, At3D(point) => point.x, Unset => 0 };
+            root.surveyed = CheckpointData.flag(mark, "surveyed", false);
+            root.coherent = expedition.level.id == level.id && expedition.ticket == ticket
+                && expedition.checkpoint-id == mark.id
+                && (mark.id == "" || (expedition.equipped("drive") == "coil" && expedition.completed-objectives >= 1));
+        }
+    }
+
+    callback begin() => {
+        if expedition.start(17) { root.status = "Move to the dock cache."; }
+    }
+
+    callback travel() => {
+        if root.stage != "" {
+            root.station = root.station == 2 ? 0 : root.station + 1;
+            root.status = root.aboard ? "Platform position updated" : "Dock position updated";
+        }
+    }
+
+    callback progress-run() => {
+        if root.stage == "dock" && root.station == 2 && !root.cleared {
+            if expedition.exchange([], [InventoryStack { id: "coil", count: 1 }]) == InventoryResult::Applied {
+                expedition.equip("drive", "coil");
+                expedition.record-objective(root.ticket, "recover", "dock/coil", 1);
+                expedition.complete(root.ticket);
+                root.capture();
+                root.status = "Coil installed. Tower unlocked.";
+            }
+        } else if root.aboard && root.station == 2 && !root.cleared {
+            let roll = expedition.roll-loot(1);
+            if roll.result == LootResult::Rolled && expedition.exchange([], roll.rewards) == InventoryResult::Applied {
+                expedition.record-objective(root.ticket, "transmit", "tower/signal", 1);
+                expedition.complete(root.ticket);
+                root.surveyed = true;
+                root.capture();
+                root.status = "Signal transmitted";
+            }
+        }
+    }
+
+    callback archive-action(ticket: int) -> bool => {
+        expedition.record-objective(ticket, "transmit", "tower/worker", 1) == ObjectiveResult::Recorded
+    }
+
+    callback capture() => {
+        if root.stage != "" {
+            let spawn = root.aboard ? CheckpointSpawn::At3D(Point3D.new(root.station, 0.35, 0))
+                : CheckpointSpawn::At2D(Point2D.new(root.station * 1px, 0px));
+            expedition.capture-checkpoint(root.ticket, CheckpointSnapshot {
+                id: root.aboard ? "tower-platform" : "dock-cache", spawn: spawn,
+                fields: [CheckpointField { key: "surveyed", value: CheckpointValue::Flag(root.surveyed) }],
+            });
+        }
+    }
+
+    callback next-stage() => {
+        if expedition.advance() { root.status = "Climb to the signal platform."; }
+    }
+
+    callback store-save(tokens: [string]) -> bool => { true }
+    callback read-save() -> [string] => { root.saved }
+
+    callback save-game() -> bool => {
+        let tokens = expedition.save-state();
+        let accepted = !Model.is-empty(tokens) && root.store-save(tokens);
+        if accepted { root.saved = tokens; }
+        root.status = accepted ? "Run saved" : Model.is-empty(tokens) ? "Start a run first" : "Save unavailable";
+        accepted
+    }
+
+    callback load(tokens: [string]) -> bool => {
+        let result = expedition.load-state(tokens);
+        root.status = match result {
+            Applied => "Stage and checkpoint restored",
+            Malformed => "Invalid save format",
+            CampaignRejected => "Stage rejected",
+            ObjectivesRejected => "Journal rejected",
+            ProfileRejected => "Player rejected",
+            CheckpointRejected => "Checkpoint rejected",
+            Busy => "Restore in progress",
+        };
+        result == RunLoadResult::Applied
+    }
+
+    callback continue-game() -> bool => {
+        let tokens = root.read-save();
+        let accepted = root.load(tokens);
+        if accepted { root.saved = tokens; }
+        accepted
+    }
+
+    callback try-bad-save() => {
+        root.damaged = [];
+        for token in root.saved {
+            Model.append(root.damaged, token == "dock-cache" || token == "tower-platform" ? "" : token);
+        }
+        root.load(root.damaged);
+        root.damaged = [];
+    }
+
+    Text { x: 24px; y: 13px; width: 530px; height: 43px; text: "Crossing Archive"; font-size: 31px; color: #edf7fb; }
+    stage-label := Text {
+        x: 486px; y: 29px; width: 250px; horizontal-alignment: right; font-size: 16px; color: #91dae1;
+        text <- root.stage == "" ? "Awaiting departure" : expedition.level.title;
+    }
+
+    Rectangle {
+        x: 24px; y: 72px; width: 712px; height: 254px; border-radius: 10px; background: #234254;
+        visible <- !root.aboard;
+        Text { x: 17px; y: 15px; color: #b6d8e0; text: "2D / DOCK ROUTE"; }
+        Rectangle { x: 99px; y: 121px; width: 524px; height: 4px; background: #82abb5; }
+        for stop in 3: Rectangle {
+            x: 96px + stop * 248px; y: 100px; width: 43px; height: 45px; border-radius: 8px;
+            background <- stop == 2 && !root.cleared ? #e3ae6a : #678f94;
+        }
+        Rectangle {
+            visible <- root.stage != ""; x <- 103px + root.station * 248px; y: 107px;
+            width: 29px; height: 31px; border-radius: 10px; background: #ebfbff;
+        }
+        Text { x: 85px; y: 170px; color: #d4e9eb; text: "Landing"; }
+        Text { x: 322px; y: 170px; color: #d4e9eb; text: "Crossing"; }
+        Text { x: 578px; y: 170px; color: #d4e9eb; text: "Coil cache"; }
+    }
+    SceneView3D {
+        x: 24px; y: 72px; width: 712px; height: 254px; camera: "eye"; visible <- root.aboard;
+        scene-background: #234254; ambient-intensity: 0.85; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(3.7, 3.3, 6.5); look-at-point: Point3D.new(1, 0.65, 0); orthographic-height: 3.5;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.47)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1, -0.1, 0); scale: Vector3D.new(4.4, 0.2, 2.25); color: #537584; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(2, 0.63, -0.61);
+            scale: Vector3D.new(0.7, 1.26, 0.6); color: #6792a7; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(2, 1.48, -0.61); scale: Vector3D.new(0.36, 0.36, 0.36);
+            color <- root.surveyed ? #93ffcc : #ebae75; }
+        Model3D { mesh: "primitive:sphere"; position <- Point3D.new(root.station, 0.24, 0.35);
+            scale: Vector3D.new(0.47, 0.47, 0.47); color: #dcf9ff; }
+    }
+    Text { x: 41px; y: 87px; color: #b6d8e0; text: "3D / TOWER PLATFORM"; visible <- root.aboard; }
+
+    status-label := Text { x: 24px; y: 335px; width: 712px; height: 24px; color: #bee7dc; text <- root.status; }
+    summary-label := Text {
+        x: 24px; y: 364px; width: 712px; height: 25px; color: #afc5d2;
+        text <- Strings.format("Position {}  ·  Objectives {} / 2  ·  Cells {}  ·  Checkpoint {}",
+            root.station, root.journal, root.cells, root.checkpoint == "" ? "—" : root.checkpoint);
+    }
+
+    start-button := Button { x: 24px; y: 414px; width: 91px; height: 35px; text: "New run"; clicked => { root.begin(); } }
+    travel-button := Button { x: 125px; y: 414px; width: 70px; height: 35px; text: "Move";
+        enabled <- root.stage != ""; clicked => { root.travel(); } }
+    progress-button := Button { x: 205px; y: 414px; width: 97px; height: 35px; text <- root.aboard ? "Transmit" : "Recover";
+        enabled <- root.stage != "" && root.station == 2 && !root.cleared; clicked => { root.progress-run(); } }
+    advance-button := Button { x: 312px; y: 414px; width: 106px; height: 35px; text: "Enter tower";
+        enabled <- root.can-advance; clicked => { root.next-stage(); } }
+    save-button := Button { x: 428px; y: 414px; width: 62px; height: 35px; text: "Save";
+        enabled <- root.stage != ""; clicked => { root.save-game(); } }
+    load-button := Button { x: 500px; y: 414px; width: 92px; height: 35px; text: "Continue";
+        enabled <- !Model.is-empty(root.saved); clicked => { root.continue-game(); } }
+    bad-button := Button { x: 602px; y: 414px; width: 134px; height: 35px; text: "Try bad save";
+        enabled <- !Model.is-empty(root.saved); clicked => { root.try-bad-save(); } }
+}

@@ -1,6 +1,6 @@
 //! Shape sweeps and trigger contacts against posed geometry.
 
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 use std::collections::BTreeSet;
 
 use crate::PhysicsDebugVertex;
@@ -44,6 +44,42 @@ impl SceneObject {
             return None;
         }
         self.shape_contact(sweep, max)
+    }
+
+    pub(crate) fn visit_support_distances(
+        &self,
+        sweep: ShapeSweep,
+        max: f64,
+        min_normal_y: f64,
+        mut visit: impl FnMut(f64),
+    ) {
+        if !self.collidable || self.trigger || sweep.span(max).entry(self.world_bounds()).is_none()
+        {
+            return;
+        }
+        let linear = self.transform.linear.cast::<f64>();
+        let origin = self.transform.origin.cast::<f64>();
+        let local = linear
+            .try_inverse()
+            .map(|inverse| (inverse, inverse * (sweep.origin - origin)));
+        let pose = self.vertex_deformation();
+        self.visit_sweep_triangles(
+            sweep,
+            max,
+            local,
+            !pose.moves_positions(),
+            |vertex, limit| {
+                let triangle = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
+                let world = triangle
+                    .map(|point| linear * Vector3::from(point.position.map(f64::from)) + origin);
+                if let Some((hit, false)) = cast_shape_triangle(sweep, world, false, limit)
+                    && hit.normal.y >= min_normal_y
+                {
+                    visit(hit.distance);
+                }
+                limit
+            },
+        );
     }
 
     pub(crate) fn trigger_contact(&self, sweep: ShapeSweep, max: f64) -> Option<MeshContact> {
@@ -173,59 +209,37 @@ impl SceneObject {
         });
         let pose = self.vertex_deformation();
         let mut best: Option<(usize, TriangleContact, [MeshVertex; 3], bool)> = None;
-        let mut inspect = |vertex: usize, closest: f64| {
-            let triangle = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
-            let world =
-                triangle.map(|p| linear * Vector3::from(p.position.map(f64::from)) + origin);
-            if let Some((contact, intersected)) = cast_shape_triangle(sweep, world, inside, closest)
-                && best
-                    .as_ref()
-                    .is_none_or(|(previous_vertex, previous, _, previous_inside)| {
-                        contact
-                            .distance
-                            .total_cmp(&previous.distance)
-                            .then_with(|| previous_inside.cmp(&intersected))
-                            .then(contact.initial_gap.total_cmp(&previous.initial_gap))
-                            .then(vertex.cmp(previous_vertex))
-                            .is_lt()
-                    })
-            {
-                let distance = contact.distance;
-                best = Some((vertex, contact, triangle, intersected));
-                distance
-            } else {
-                closest
-            }
-        };
-        let tree = (!inside && !pose.moves_positions())
-            .then(|| self.mesh.pick_tree())
-            .flatten();
-        if let (Some(tree), Some(inverse), Some(local_center)) = (tree, inverse, local_center) {
-            // Inverse-transforming a world sphere gives an ellipsoid. Its
-            // coordinate radii conservatively expand every mesh-space BVH node.
-            let span = BoundsSegment {
-                origin: local_center,
-                direction: inverse * sweep.direction,
-                min: 0.0,
-                max,
-                expansion: Vector3::from_fn(|axis, _| {
-                    inverse.row(axis).norm() * sweep.radius
-                        + inverse[(axis, 1)].abs() * sweep.half_segment
-                }),
-            };
-            tree.visit_expanded(span, |triangle, closest| {
-                inspect(triangle.vertex as usize, closest)
-            });
-        } else {
-            let mut closest = max;
-            for vertex in self
-                .mesh
-                .triangle_sections()
-                .flat_map(|(range, _)| range.step_by(3))
-            {
-                closest = inspect(vertex, closest);
-            }
-        }
+        self.visit_sweep_triangles(
+            sweep,
+            max,
+            inverse.zip(local_center),
+            !inside && !pose.moves_positions(),
+            |vertex, closest| {
+                let triangle = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
+                let world =
+                    triangle.map(|p| linear * Vector3::from(p.position.map(f64::from)) + origin);
+                if let Some((contact, intersected)) =
+                    cast_shape_triangle(sweep, world, inside, closest)
+                    && best.as_ref().is_none_or(
+                        |(previous_vertex, previous, _, previous_inside)| {
+                            contact
+                                .distance
+                                .total_cmp(&previous.distance)
+                                .then_with(|| previous_inside.cmp(&intersected))
+                                .then(contact.initial_gap.total_cmp(&previous.initial_gap))
+                                .then(vertex.cmp(previous_vertex))
+                                .is_lt()
+                        },
+                    )
+                {
+                    let distance = contact.distance;
+                    best = Some((vertex, contact, triangle, intersected));
+                    distance
+                } else {
+                    closest
+                }
+            },
+        );
         let (vertex, contact, triangle, inside) = best?;
         let local_position = triangle
             .iter()
@@ -255,5 +269,44 @@ impl SceneObject {
             uv,
             inside,
         })
+    }
+
+    fn visit_sweep_triangles(
+        &self,
+        sweep: ShapeSweep,
+        max: f64,
+        local: Option<(Matrix3<f64>, Vector3<f64>)>,
+        use_tree: bool,
+        mut visit: impl FnMut(usize, f64) -> f64,
+    ) {
+        if let Some((inverse, local_center)) = local
+            && use_tree
+            && let Some(tree) = self.mesh.pick_tree()
+        {
+            // Inverse-transforming a world sphere gives an ellipsoid. Its
+            // coordinate radii conservatively expand every mesh-space BVH node.
+            let span = BoundsSegment {
+                origin: local_center,
+                direction: inverse * sweep.direction,
+                min: 0.0,
+                max,
+                expansion: Vector3::from_fn(|axis, _| {
+                    inverse.row(axis).norm() * sweep.radius
+                        + inverse[(axis, 1)].abs() * sweep.half_segment
+                }),
+            };
+            tree.visit_expanded(span, |triangle, closest| {
+                visit(triangle.vertex as usize, closest)
+            });
+        } else {
+            let mut closest = max;
+            for vertex in self
+                .mesh
+                .triangle_sections()
+                .flat_map(|(range, _)| range.step_by(3))
+            {
+                closest = visit(vertex, closest);
+            }
+        }
     }
 }

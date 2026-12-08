@@ -1,0 +1,41 @@
+export component AnchoredWebConsumer inherits Window {
+    width <- 390px;
+    height <- 520px;
+    in property <string> web-status: "Waiting for webpage";
+    in property <bool> portal-visible: false;
+    callback send-to-web;
+    callback close-web;
+
+    VerticalLayout {
+        padding <- 18px;
+        spacing <- 9px;
+
+        Label { text <- root.web-status; }
+        Label { text <- root.portal-visible ? "Web view visible" : "Web view hidden"; }
+        send := Button {
+            text <- "Send to webpage";
+            clicked => { root.send-to-web(); }
+        }
+        actions := Button {
+            text <- "Open XRack popup";
+            clicked => { menu.show(); }
+            menu := PopupWindow {
+                width <- 210px;
+                height <- 105px;
+                modal <- false;
+                background <- #f0f5f3;
+                VerticalLayout {
+                    padding <- 10px;
+                    Label { text <- root.portal-visible ? "Popup over visible web" : "Popup hides web"; }
+                    dismiss := Button { text <- "Dismiss popup"; clicked => { menu.close(); } }
+                }
+            }
+        }
+        dismiss-web := Button { text <- "Close webpage"; clicked => { root.close-web(); } }
+        portal := Rectangle {
+            background <- #dfebe8;
+            min-height <- 110px;
+            vertical-stretch <- 1;
+        }
+    }
+}

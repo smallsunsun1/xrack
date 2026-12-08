@@ -42,3 +42,17 @@ export component TileMapProbe inherits Window {
         tiles: [0, -1, 1];
     }
 }
+
+export component TileTransformProbe inherits Window {
+    width: 72px; height: 36px; background: #000000;
+    in-out property <[int]> orientations: [0, 1, 2, 3, 4, 5, 6, 7];
+    callback mirror-first() => { Model.set(root.orientations, 0, 1); }
+
+    TileMap2D {
+        x: 4px; y: 4px; width: 58px;
+        source: @image-url("tile-transform-fixture.png");
+        map-columns: 4; tile-width: 16px; tile-height: 12px;
+        tiles: [0, 0, 0, 0, 0, 0, 0, 0];
+        tile-transforms <- root.orientations;
+    }
+}

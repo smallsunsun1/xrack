@@ -81,6 +81,274 @@ export component Consumer inherits Window {
     Label { x <- 24px; y <- 276px; text <- root.response; }
 }
 
+export component KeyboardFormConsumer inherits Window {
+    width <- 360px;
+    height <- 244px;
+    in-out property <bool> show-notes: false;
+    in-out property <bool> identifier-mode: false;
+    out property <string> submissions: "none";
+    private property <string> name: "";
+    private property <string> phone: "123";
+    private property <string> notes: "Notes";
+
+    Label { x <- 16px; y <- 8px; text <- "Submissions: " + root.submissions; }
+    contact := LineEdit {
+        x <- 16px; y <- 40px; width <- 280px; height <- 40px;
+        accessible-name <- "Contact name";
+        return-key <- next;
+        minimum-length <- 2;
+        keyboard-capitalization <- root.identifier-mode ? KeyboardCapitalization.characters : KeyboardCapitalization.words;
+        auto-correct <- !root.identifier-mode;
+        spell-check <- !root.identifier-mode;
+        text <-> root.name;
+        accepted => { root.submissions = root.name; }
+    }
+    LineEdit {
+        x <- 16px; y <- 84px; width <- 130px; height <- 40px;
+        accessible-name <- "Disabled field";
+        enabled <- false;
+    }
+    LineEdit {
+        x <- 166px; y <- 84px; width <- 130px; height <- 40px;
+        accessible-name <- "Read-only field";
+        read-only <- true;
+    }
+    telephone := LineEdit {
+        x <- 16px; y <- 128px; width <- 280px; height <- 40px;
+        accessible-name <- "Contact phone";
+        return-key <- next;
+        input-type <- tel;
+        text <-> root.phone;
+        accepted => { root.submissions += " / " + root.phone; }
+    }
+    TextArea {
+        x <- 16px; y <- 172px; width <- 280px; height <- 52px;
+        accessible-name <- "Contact notes";
+        visible <- root.show-notes;
+        keyboard-navigation <- true;
+        text <-> root.notes;
+    }
+}
+
+export component AutofillConsumer inherits Window {
+    width <- 360px;
+    height <- 244px;
+    private property <string> account: "";
+    private property <string> password: "";
+    private property <string> code: "";
+    in-out property <bool> show-code: true;
+    in-out property <bool> new-password: false;
+    out property <int> edit-count: 0;
+    out property <bool> login-filled <- root.account == "tester@example.invalid" && root.password == "Fixture-35!";
+    out property <bool> code-filled <- root.code == "123456";
+
+    Label {
+        x <- 16px; y <- 8px;
+        text <- root.login-filled && root.code-filled ? "Autofill complete" : "Waiting for autofill";
+    }
+    account-editor := LineEdit {
+        x <- 16px; y <- 40px; width <- 280px; height <- 40px;
+        accessible-name <- "Autofill account";
+        input-type <- email;
+        input-purpose <- username;
+        text <-> root.account;
+        edited => { root.edit-count += 1; }
+    }
+    password-editor := LineEdit {
+        x <- 16px; y <- 84px; width <- 280px; height <- 40px;
+        accessible-name <- "Autofill password";
+        input-type <- InputType.password;
+        input-purpose <- root.new-password ? InputPurpose.new-password : InputPurpose.current-password;
+        text <-> root.password;
+        edited => { root.edit-count += 1; }
+    }
+    code-editor := LineEdit {
+        x <- 16px; y <- 128px; width <- 280px; height <- 40px;
+        accessible-name <- "Autofill code";
+        visible <- root.show-code;
+        input-type <- number;
+        input-purpose <- one-time-code;
+        maximum-length <- 6;
+        text <-> root.code;
+        edited => { root.edit-count += 1; }
+    }
+    LineEdit {
+        x <- 16px; y <- 172px; width <- 280px; height <- 40px;
+        accessible-name <- "Read-only autofill field";
+        read-only <- true;
+        input-purpose <- username;
+        text: "uneditable";
+    }
+}
+
+export component ContactAutofillConsumer inherits Window {
+    title <- "Shipping details";
+    width <- 360px;
+    height <- 400px;
+    private property <string> full-name-value: "";
+    private property <string> given-value: "";
+    private property <string> middle-value: "";
+    private property <string> family-value: "";
+    private property <string> email-value: "";
+    private property <string> phone-value: "";
+    private property <string> street-value: "";
+    private property <string> line-one-value: "";
+    private property <string> line-two-value: "";
+    private property <string> city-value: "";
+    private property <string> region-value: "";
+    private property <string> district-value: "";
+    private property <string> postal-value: "";
+    private property <string> country-value: "";
+    out property <bool> filled <- root.full-name-value == "River Stone"
+        && root.given-value == "River" && root.middle-value == "Avery" && root.family-value == "Stone"
+        && root.email-value == "river@example.invalid" && root.phone-value == "+1 202 555 0147"
+        && root.street-value == "25 North Lane, Unit 3" && root.line-one-value == "25 North Lane"
+        && root.line-two-value == "Unit 3" && root.city-value == "Montréal"
+        && root.region-value == "Québec" && root.district-value == "Ville-Marie"
+        && root.postal-value == "H2X 1Y4" && root.country-value == "Canada";
+
+    Label {
+        x <- 16px; y <- 8px;
+        text <- root.filled ? "Shipping details filled" : "Waiting for shipping details";
+    }
+    full-name := LineEdit {
+        text <-> root.full-name-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 40px; input-purpose <- name;
+        accessible-name <- "Recipient name"; placeholder-text <- "Recipient name";
+    }
+    given := LineEdit {
+        text <-> root.given-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 40px; input-purpose <- given-name;
+        accessible-name <- "Given name"; placeholder-text <- "Given name";
+    }
+    middle := LineEdit {
+        text <-> root.middle-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 84px; input-purpose <- middle-name;
+        accessible-name <- "Middle name"; placeholder-text <- "Middle name";
+    }
+    family := LineEdit {
+        text <-> root.family-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 84px; input-purpose <- family-name;
+        accessible-name <- "Family name"; placeholder-text <- "Family name";
+    }
+    email := LineEdit {
+        text <-> root.email-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 128px; input-type <- email; input-purpose <- InputPurpose.email;
+        accessible-name <- "Contact email"; placeholder-text <- "Contact email";
+    }
+    phone := LineEdit {
+        text <-> root.phone-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 128px; input-type <- tel; input-purpose <- InputPurpose.tel;
+        accessible-name <- "Telephone"; placeholder-text <- "Telephone";
+    }
+    street := LineEdit {
+        text <-> root.street-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 172px; input-purpose <- street-address;
+        accessible-name <- "Complete street address"; placeholder-text <- "Street address";
+    }
+    line-one := LineEdit {
+        text <-> root.line-one-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 172px; input-purpose <- address-line1;
+        accessible-name <- "Street and number"; placeholder-text <- "Street and number";
+    }
+    line-two := LineEdit {
+        text <-> root.line-two-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 216px; input-purpose <- address-line2;
+        accessible-name <- "Unit or suite"; placeholder-text <- "Unit or suite";
+    }
+    city := LineEdit {
+        text <-> root.city-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 216px; input-purpose <- address-city;
+        accessible-name <- "City"; placeholder-text <- "City";
+    }
+    region := LineEdit {
+        text <-> root.region-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 260px; input-purpose <- address-region;
+        accessible-name <- "State or province"; placeholder-text <- "State or province";
+    }
+    district := LineEdit {
+        text <-> root.district-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 182px; y <- 260px; input-purpose <- address-sublocality;
+        accessible-name <- "District"; placeholder-text <- "District";
+    }
+    postal := LineEdit {
+        text <-> root.postal-value;
+        width <- 150px; height <- 38px; return-key <- next;
+        x <- 16px; y <- 304px; input-purpose <- postal-code;
+        accessible-name <- "Postal code"; placeholder-text <- "Postal code";
+    }
+    country := LineEdit {
+        text <-> root.country-value;
+        width <- 150px; height <- 38px;
+        x <- 182px; y <- 304px; input-purpose <- country-name;
+        return-key <- done;
+        accessible-name <- "Country"; placeholder-text <- "Country";
+    }
+    start := Button {
+        x <- 16px; y <- 350px; width <- 232px; height <- 38px;
+        text <- "Enter shipping details";
+        clicked => { full-name.focus(); }
+    }
+}
+
+export component ScreenPrivacyConsumer inherits Window {
+    width <- 360px;
+    height <- 280px;
+    out property <bool> privacy-enabled: false;
+    callback privacy-changed(bool);
+
+    Rectangle {
+        x <- 24px; y <- 20px;
+        width <- 232px; height <- 92px;
+        background <- #d62ec9;
+        accessible-name <- "Private screen sample";
+    }
+    privacy-toggle := Button {
+        x <- 24px; y <- 128px;
+        width <- 232px; height <- 48px;
+        text <- root.privacy-enabled ? "Disable screen privacy" : "Enable screen privacy";
+        clicked => {
+            root.privacy-enabled = !root.privacy-enabled;
+            root.privacy-changed(root.privacy-enabled);
+        }
+    }
+}
+
+export component PermissionObservationConsumer inherits Window {
+    width <- 360px;
+    height <- 216px;
+    in-out property <string> microphone-status: "Checking";
+    callback open-settings();
+    callback request-microphone();
+
+    Label {
+        x <- 24px; y <- 28px;
+        text <- "Observed microphone: " + root.microphone-status;
+    }
+    settings := Button {
+        x <- 24px; y <- 72px; width <- 232px; height <- 44px;
+        text <- "Open permission settings";
+        clicked => { root.open-settings(); }
+    }
+    microphone := Button {
+        x <- 24px; y <- 128px; width <- 232px; height <- 44px;
+        text <- "Request microphone access";
+        clicked => { root.request-microphone(); }
+    }
+}
+
 export component GestureConsumer inherits Window {
     title <- "XRack Touch Consumer";
     width <- 360px;
@@ -394,7 +662,7 @@ export component HardwareKeyboardConsumer inherits Window {
 
 export component AppearanceConsumer inherits Window {
     width <- 360px;
-    height <- 220px;
+    height <- 284px;
     in-out property <bool> fixed-light: false;
     in-out property <bool> expanded: false;
     color-scheme <- root.fixed-light ? ColorScheme.light : ColorScheme.system;
@@ -420,6 +688,14 @@ export component AppearanceConsumer inherits Window {
         x <- 12px; y <- 160px; width <- 160px; height <- 44px;
         text <- root.expanded ? "Reset width" : "Change width";
         clicked => { root.expanded = !root.expanded; }
+    }
+    HorizontalLayout {
+        x <- 12px; y <- 212px; width <- 336px; height <- 64px;
+        alignment <- start;
+        spacing <- 16px;
+        layout-direction <- LayoutDirection.left-to-right;
+        Label { text <- "Small type"; font-size <- 12px; }
+        Label { text <- "Large type"; font-size <- 30px; }
     }
 }
 
@@ -537,5 +813,190 @@ export component SystemBarsConsumer inherits Window {
             root.immersive = !root.immersive;
             root.system-bars(root.dark, root.immersive);
         }
+    }
+}
+
+export component OrientationConsumer inherits Window {
+    title <- "XRack Screen Orientation";
+    width <- 360px;
+    height <- 300px;
+    background <- #edf3fa;
+    in-out property <int> presses: 0;
+    callback orientation-policy(int);
+
+    VerticalLayout {
+        x <- 16px; y <- 16px; width <- 160px;
+        spacing <- 6px;
+        portrait := Button { text <- "Portrait"; clicked => { root.orientation-policy(1); } }
+        landscape := Button { text <- "Landscape"; clicked => { root.orientation-policy(2); } }
+        system := Button { text <- "System rotation"; clicked => { root.orientation-policy(0); } }
+    }
+
+    counter := Button {
+        anchor-right: parent.right; anchor-bottom: parent.bottom;
+        anchor-margin: 16px;
+        width <- 128px; height <- 42px;
+        text <- "Presses: " + root.presses;
+        clicked => { root.presses += 1; }
+    }
+}
+
+export component FramePacingConsumer inherits Window {
+    width <- 360px;
+    height <- 400px;
+    in property <bool> profile-enabled: false;
+    callback finish-capture();
+    in property <bool> observe-submissions: false;
+    callback read-submissions() -> int;
+    private property <int> initial-submissions: 0;
+    private property <int> sample-submissions: 0;
+    private property <bool> sampling: false;
+    private property <int> sample-number: 0;
+    private property <int> kinetic-frames: 0;
+    private property <string> status: "Ready to sample";
+
+    sample := FrameAnimation {
+        running <- root.sampling;
+        triggered(delta, elapsed, frame) => {
+            if elapsed >= 1.0 {
+                root.status = "Frame sample " + root.sample-number + ": " + frame;
+                if root.observe-submissions {
+                    root.sample-submissions = root.read-submissions() - root.initial-submissions;
+                }
+                root.sampling = false;
+            }
+        }
+    }
+
+    start := Button {
+        x <- 24px; y <- 24px; width <- 206px; height <- 44px;
+        enabled <- !root.sampling;
+        text <- "Start frame sample";
+        clicked => {
+            root.sample-number += 1;
+            if root.observe-submissions { root.initial-submissions = root.read-submissions(); }
+            root.status = "Sampling frames";
+            root.sampling = true;
+        }
+    }
+
+    Label { x <- 24px; y <- 84px; text <- root.status; }
+
+    scroll := Flickable {
+        x <- 24px; y <- 128px; width <- 296px; height <- 168px;
+        content-height <- 920px;
+        accessible-name <- "Flick sample";
+        bounds-behavior <- FlickBoundsBehavior.drag-and-overshoot-bounds;
+        flicked() => { if scroll.flicking { root.kinetic-frames += 1; } }
+
+        Rectangle { width <- 296px; height <- 920px; background <- #263752; }
+        for row in 12: Label {
+            x <- 16px; y <- 18px + row * 72px; height <- 32px;
+            text <- "Scroll row " + (row + 1);
+            color <- #f3f6ff;
+        }
+    }
+
+    Label {
+        x <- 24px; y <- 314px;
+        text <- scroll.moving ? "Scroll moving" : "Scroll settled " + Math.round(Math.abs(scroll.content-y / 1px));
+    }
+    Label { x <- 24px; y <- 344px; text <- "Kinetic frames: " + root.kinetic-frames; }
+    Label {
+        x <- 24px; y <- 380px;
+        visible <- root.observe-submissions;
+        text <- "Submissions before result: " + root.sample-submissions;
+    }
+    save := Button {
+        x <- 24px; y <- 380px; width <- 206px; height <- 44px;
+        visible <- root.profile-enabled;
+        text <- "Finish capture";
+        clicked => { root.finish-capture(); }
+    }
+}
+
+export component NativeDialogConsumer inherits Window {
+    title <- "Embedded system dialogs";
+    width <- 390px;
+    height <- 350px;
+    out property <string> replies: "Replies:";
+    out property <string> selection: "No documents imported";
+    out property <string> contents: "";
+    in property <string> export-source: "";
+    callback describe-paths([string]) -> string;
+
+    first := MessageDialog {
+        title <- "Save these changes?";
+        text <- "Choose whether the project should keep this edit.";
+        buttons <- yes-no-cancel;
+        finished(button) => {
+            root.replies = root.replies + (button == StandardButtonKind.yes ? " Yes" :
+                button == StandardButtonKind.no ? " No" : " Cancel");
+        }
+        failed(message) => { root.replies = message; }
+    }
+    second := MessageDialog {
+        title <- "Queued confirmation";
+        text <- "A second request waits for the first panel.";
+        finished(button) => {
+            root.replies = root.replies + (button == StandardButtonKind.ok ? " OK" : " Cancel");
+        }
+        failed(message) => { root.replies = message; }
+    }
+    documents := FileDialog {
+        title <- "Choose a text document";
+        name-filters <- ["Text documents (*.txt)"];
+        accepted(paths) => {
+            root.selection = "Imported documents: " + Model.count(paths);
+            root.contents = root.describe-paths(paths);
+        }
+        canceled => { root.selection = "Document selection canceled"; }
+        failed(message) => { root.selection = message; }
+    }
+    directories := FileDialog {
+        mode <- FileDialogMode.select-folders;
+        accepted(paths) => {
+            root.selection = "Imported directories: " + Model.count(paths);
+            root.contents = root.describe-paths(paths);
+        }
+        canceled => { root.selection = "Directory selection canceled"; }
+        failed(message) => { root.selection = message; }
+    }
+    report := FileDialog {
+        mode <- save-file;
+        title <- "Export report";
+        export-source <- root.export-source;
+        file-name <- "xrack-export-report.txt";
+        exported => { root.selection = "Report exported"; }
+        canceled => { root.selection = "Report export canceled"; }
+        failed(message) => { root.selection = message; }
+    }
+
+    queue := Button {
+        x <- 20px; y <- 20px; width <- 260px; height <- 44px;
+        text <- "Queue confirmations";
+        enabled <- !first.pending && !second.pending;
+        clicked => { first.open(); second.open(); }
+    }
+    file := Button {
+        x <- 20px; y <- 76px; width <- 260px; height <- 44px;
+        text <- "Choose document";
+        enabled <- !documents.pending;
+        clicked => { documents.open(); }
+    }
+    folders := Button {
+        x <- 20px; y <- 132px; width <- 260px; height <- 44px;
+        text <- "Choose directories";
+        enabled <- !directories.pending;
+        clicked => { directories.open(); }
+    }
+    Label { x <- 20px; y <- 190px; text <- root.replies; }
+    Label { x <- 20px; y <- 220px; text <- root.selection; }
+    Label { x <- 20px; y <- 250px; text <- root.contents; }
+    save := Button {
+        x <- 20px; y <- 284px; width <- 260px; height <- 44px;
+        text <- "Export report";
+        enabled <- !report.pending && root.export-source != "";
+        clicked => { report.open(); }
     }
 }

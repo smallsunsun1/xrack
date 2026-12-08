@@ -6,6 +6,7 @@ use android_activity::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ffi::{c_long, c_void},
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -48,6 +49,8 @@ pub(crate) enum AndroidEvent {
     Key(PhysicalKey, KeyEvent),
     ConfigurationChanged,
     ContentChanged,
+    RenderingPaused,
+    DisplayFrame,
 }
 
 pub(crate) trait ApplicationHandler<T> {
@@ -57,6 +60,7 @@ pub(crate) trait ApplicationHandler<T> {
     fn restore_initial_session_state(&mut self, bytes: Option<Vec<u8>>);
     fn resumed(&mut self, event_loop: &ActiveEventLoop);
     fn suspended(&mut self, event_loop: &ActiveEventLoop);
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop);
     fn exiting(&mut self, event_loop: &ActiveEventLoop);
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: T);
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent);
@@ -67,7 +71,52 @@ pub(crate) trait ApplicationHandler<T> {
 struct Signals {
     waker: AndroidAppWaker,
     redraw: AtomicBool,
+    display_frame: AtomicBool,
     focused: AtomicBool,
+}
+
+impl Signals {
+    fn request_redraw(&self) {
+        if !self.redraw.swap(true, Ordering::AcqRel) {
+            self.waker.wake();
+        }
+    }
+}
+
+// XRack supports Android API 26 and later. The original NDK callback is available
+// on this range and we only use its notification, without reading its timestamp.
+#[link(name = "android")]
+unsafe extern "C" {
+    fn AChoreographer_getInstance() -> *mut c_void;
+    fn AChoreographer_postFrameCallback(
+        choreographer: *mut c_void,
+        callback: extern "C" fn(c_long, *mut c_void),
+        data: *mut c_void,
+    );
+}
+
+#[derive(Default)]
+struct DisplayRequest {
+    posted: bool,
+    target: Option<Weak<Signals>>,
+}
+
+thread_local! {
+    // Android owns the callback and may drop it at Looper shutdown. Keep its
+    // weak window reference on the Looper thread so there is no FFI allocation.
+    static DISPLAY_REQUEST: RefCell<DisplayRequest> = const {
+        RefCell::new(DisplayRequest { posted: false, target: None })
+    };
+}
+
+extern "C" fn display_refresh(_: c_long, _: *mut c_void) {
+    if let Ok(Some(target)) = DISPLAY_REQUEST.try_with(|request| request.take().target)
+        && let Some(signals) = target.upgrade()
+    {
+        if !signals.display_frame.swap(true, Ordering::AcqRel) {
+            signals.waker.wake();
+        }
+    }
 }
 
 pub(crate) struct Window {
@@ -111,9 +160,36 @@ impl Window {
     }
 
     pub(crate) fn request_redraw(&self) {
-        if !self.signals.redraw.swap(true, Ordering::AcqRel) {
-            self.signals.waker.wake();
+        self.signals.request_redraw();
+    }
+
+    pub(crate) fn redraw_pending(&self) -> bool {
+        self.signals.redraw.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_display_frame(&self) -> bool {
+        // SAFETY: This method is called by the XRack event loop on the Activity's Looper thread.
+        let choreographer = unsafe { AChoreographer_getInstance() };
+        if choreographer.is_null() {
+            return false;
         }
+        let post = DISPLAY_REQUEST.with(|request| {
+            let mut request = request.borrow_mut();
+            request.target = Some(Arc::downgrade(&self.signals));
+            !std::mem::replace(&mut request.posted, true)
+        });
+        if post {
+            // SAFETY: The instance belongs to this thread. The callback uses
+            // thread-local state and does not dereference the null data pointer.
+            unsafe {
+                AChoreographer_postFrameCallback(
+                    choreographer,
+                    display_refresh,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        true
     }
 
     pub(crate) fn set_ime_allowed(&self, allowed: bool) {
@@ -216,6 +292,7 @@ impl<T> EventLoop<T> {
         let signals = Arc::new(Signals {
             waker: app.create_waker(),
             redraw: AtomicBool::new(false),
+            display_frame: AtomicBool::new(false),
             focused: AtomicBool::new(false),
         });
         Self {
@@ -273,12 +350,18 @@ impl<T> EventLoop<T> {
                             saver.store(&bytes);
                         }
                     }
-                    PollEvent::Main(MainEvent::Pause) => foreground = false,
+                    PollEvent::Main(MainEvent::Pause) => {
+                        foreground = false;
+                        DISPLAY_REQUEST.with(|request| request.borrow_mut().target = None);
+                        handler.android_event(active, AndroidEvent::RenderingPaused);
+                    }
                     PollEvent::Main(MainEvent::Stop) => visible = false,
                     PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+                        DISPLAY_REQUEST.with(|request| request.borrow_mut().target = None);
                         // Drop the GPU surface before the native-window callback returns.
                         handler.suspended(active);
                     }
+                    PollEvent::Main(MainEvent::LowMemory) => handler.memory_warning(active),
                     PollEvent::Main(MainEvent::Destroy) => {
                         foreground = false;
                         visible = false;
@@ -342,8 +425,13 @@ impl<T> EventLoop<T> {
                     }
                     delivered += 1;
                 }
-                if foreground && active.signals.redraw.swap(false, Ordering::AcqRel) {
-                    active.window_event(handler, WindowEvent::RedrawRequested);
+                let display_frame = active.signals.display_frame.swap(false, Ordering::AcqRel);
+                if foreground {
+                    if active.signals.redraw.swap(false, Ordering::AcqRel) {
+                        active.window_event(handler, WindowEvent::RedrawRequested);
+                    } else if display_frame {
+                        handler.android_event(active, AndroidEvent::DisplayFrame);
+                    }
                 }
                 handler.about_to_wait(active);
                 if delivered == MAX_DISPATCH_BATCH {

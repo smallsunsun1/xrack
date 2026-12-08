@@ -52,30 +52,10 @@ public final class XRackPhotoSelection: Sendable {
         for provider in providers {
             try Task.checkCancellation()
             guard remaining > 0 else { throw XRackError(message: "The photos exceed the requested byte limit.") }
-            guard let identifier = provider.registeredTypeIdentifiers.first(where: {
-                UTType($0)?.conforms(to: .image) == true
-            }) else {
+            guard let identifier = imageRepresentationType(provider) else {
                 throw XRackError(message: "The selected asset has no image representation.")
             }
-            let copy = PhotoProviderCopy()
-            let budget = remaining
-            let batch = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    guard copy.start(continuation) else { return }
-                    let progress = provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
-                        guard copy.wantsResult else { return }
-                        copy.finish(Result {
-                            if let error { throw error }
-                            guard let url else { throw XRackError(message: "The photo picker returned no file URL.") }
-                            // The provider can remove the URL when its callback returns.
-                            return try XRackOpenedDocuments.copyOnWorker([url], maxTotalBytes: budget)
-                        })
-                    }
-                    copy.setProgress(progress)
-                }
-            } onCancel: {
-                copy.cancel()
-            }
+            let batch = try await copyImageRepresentation(from: provider, type: identifier, maxBytes: remaining)
             guard let file = batch.files.first,
                   let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   let copied = UInt64(exactly: size), copied <= remaining else {
@@ -87,6 +67,35 @@ public final class XRackPhotoSelection: Sendable {
         try Task.checkCancellation()
         return XRackPhotoSelection(batches)
     }
+}
+
+@MainActor func imageRepresentationType(_ provider: NSItemProvider) -> String? {
+    provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+}
+
+@MainActor func copyImageRepresentation(
+    from provider: NSItemProvider, type: String, maxBytes: UInt64
+) async throws -> XRackOpenedDocuments {
+    let copy = ImageProviderCopy()
+    let batch = try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            guard copy.start(continuation) else { return }
+            let progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                guard copy.wantsResult else { return }
+                copy.finish(Result {
+                    if let error { throw error }
+                    guard let url else { throw XRackError(message: "The image provider returned no file URL.") }
+                    // The provider can remove the URL when its callback returns.
+                    return try XRackOpenedDocuments.copyOnWorker([url], maxTotalBytes: maxBytes)
+                })
+            }
+            copy.setProgress(progress)
+        }
+    } onCancel: {
+        copy.cancel()
+    }
+    try Task.checkCancellation()
+    return batch
 }
 
 @MainActor private final class PhotoPickerRequest: NSObject, PHPickerViewControllerDelegate {
@@ -133,7 +142,7 @@ public final class XRackPhotoSelection: Sendable {
 }
 
 /// Provider callbacks and task cancellation can complete on different threads.
-private final class PhotoProviderCopy: Sendable {
+private final class ImageProviderCopy: Sendable {
     private typealias Completion = CheckedContinuation<XRackOpenedDocuments, any Error>
     private struct State {
         var completion: Completion?

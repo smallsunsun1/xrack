@@ -2,6 +2,16 @@ use crate::{desktop::ApplicationState, native_dialog::until_canceled};
 use std::time::SystemTime;
 use tokio::sync::{oneshot, watch};
 
+/// The current foreground location grant and its precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationAuthorization {
+    Undetermined,
+    Denied,
+    Restricted,
+    Approximate,
+    Precise,
+}
+
 /// A geographic location fix reported by the platform.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocationFix {

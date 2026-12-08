@@ -1,4 +1,4 @@
-use crate::{LayoutNode, scroll_gesture::SCROLL_FRAME_INTERVAL};
+use crate::{LayoutNode, scroll_gesture::scroll_sample_due};
 use std::time::{Duration, Instant};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
@@ -251,7 +251,12 @@ impl Overscroll {
         true
     }
 
-    pub fn return_to_bounds(&mut self, now: Instant, target: Option<&ViewportHandle>) -> bool {
+    pub fn return_to_bounds(
+        &mut self,
+        now: Instant,
+        target: Option<&ViewportHandle>,
+        interval: Duration,
+    ) -> bool {
         let mut changed = false;
         for (axis, slot) in AXES.into_iter().zip(&mut self.axes) {
             let Some(lane) = slot.as_mut().filter(|lane| {
@@ -266,7 +271,7 @@ impl Overscroll {
             } else {
                 lane.rebound = Some(Rebound {
                     start: now,
-                    next: now + SCROLL_FRAME_INTERVAL,
+                    next: now + interval,
                     initial: lane.value,
                 });
                 lane.publish(axis, true);
@@ -283,13 +288,17 @@ impl Overscroll {
             .min()
     }
 
-    pub fn advance(&mut self, now: Instant) -> bool {
+    pub fn advance(&mut self, now: Instant, interval: Duration) -> bool {
         let mut changed = false;
         for (axis, slot) in AXES.into_iter().zip(&mut self.axes) {
             let Some(lane) = slot else {
                 continue;
             };
-            let Some(rebound) = lane.rebound.as_mut().filter(|rebound| now >= rebound.next) else {
+            let Some(rebound) = lane
+                .rebound
+                .as_mut()
+                .filter(|rebound| scroll_sample_due(now, rebound.next, interval))
+            else {
                 continue;
             };
             changed = true;
@@ -300,8 +309,7 @@ impl Overscroll {
             } else {
                 let remaining = 1.0 - elapsed.as_secs_f32() / lane.options.duration.as_secs_f32();
                 lane.value = rebound.initial * remaining.powi(3);
-                rebound.next =
-                    (now + SCROLL_FRAME_INTERVAL).min(rebound.start + lane.options.duration);
+                rebound.next = (now + interval).min(rebound.start + lane.options.duration);
                 lane.publish(axis, true);
             }
         }

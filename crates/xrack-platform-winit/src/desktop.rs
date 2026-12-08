@@ -65,6 +65,8 @@ pub(crate) enum DesktopEvent {
     Gamepad(macos_gamepad::Message),
     #[cfg(target_os = "ios")]
     ApplicationState(ApplicationState),
+    #[cfg(target_os = "android")]
+    TrimRenderCaches,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     OpenUrl(String),
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -256,6 +258,8 @@ pub(crate) trait HostedWindow {
         owner: Option<&Window>,
     ) -> Result<WindowId, String>;
     fn suspend(&mut self);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn trim_render_caches(&mut self);
     #[cfg(target_os = "ios")]
     fn set_ios_application_active(&mut self, active: bool);
     fn window_id(&self) -> Option<WindowId>;
@@ -679,6 +683,29 @@ impl DesktopWindow {
         })
     }
 
+    /// Set the orientation policy of this Android Activity or iOS scene.
+    /// `Ok` means the request was queued. The OS may retain its current
+    /// orientation, for example in multi-window mode.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn set_screen_orientation(
+        &self,
+        orientation: crate::ScreenOrientation,
+    ) -> Result<(), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::ScreenOrientation(orientation))
+        {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
+    }
+
     /// Set mobile system bar visibility and icon appearance for this window.
     /// Android allows temporarily revealing hidden bars with edge gestures.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -691,6 +718,26 @@ impl DesktopWindow {
         if commands
             .events(self.key)
             .post(UserEvent::MobileSystemBars(options))
+        {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
+    }
+
+    /// Apply the native screen privacy policy while this window displays sensitive content.
+    /// Android protects the window's captured pixels. iOS covers the view when its scene
+    /// resigns activity or indicates an active capture.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn set_screen_privacy_enabled(&self, enabled: bool) -> Result<(), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::ScreenPrivacy(enabled))
         {
             Ok(())
         } else {
@@ -726,6 +773,12 @@ impl DesktopWindow {
     /// Returns whether the system accepted the launch.
     pub async fn open_app_settings(&self) -> Result<bool, String> {
         self.mobile_navigation(crate::mobile_navigation::Target::AppSettings)
+            .await
+    }
+
+    /// Open this application's notification settings, or its reminder channel on Android.
+    pub async fn open_notification_settings(&self) -> Result<bool, String> {
+        self.mobile_navigation(crate::mobile_navigation::Target::NotificationSettings)
             .await
     }
 
@@ -765,8 +818,73 @@ impl DesktopWindow {
         &self,
         permission: crate::MobilePermission,
     ) -> Result<crate::PermissionStatus, String> {
-        self.permission_operation(permission, crate::permission::Operation::Request)
-            .await
+        let status = self
+            .permission_operation(permission, crate::permission::Operation::Request)
+            .await?;
+        self.refresh_permission_observers();
+        Ok(status)
+    }
+
+    /// Observe a configured permission without prompting the user.
+    /// The observation refreshes on window activation and after permission requests.
+    pub fn observe_permission(
+        &self,
+        permission: crate::MobilePermission,
+    ) -> Result<crate::PermissionUpdates, String> {
+        self.observe_setting(|updates| {
+            crate::permission::Observation::Permission(permission, updates)
+        })
+    }
+
+    pub async fn location_authorization(&self) -> Result<crate::LocationAuthorization, String> {
+        crate::permission::read(
+            &self.mobile_window_events()?,
+            UserEvent::LocationAuthorization,
+        )
+        .await
+    }
+
+    /// Observe foreground location permission and its precision without starting a location request.
+    pub fn observe_location_authorization(
+        &self,
+    ) -> Result<crate::MobileSettingsUpdates<crate::LocationAuthorization>, String> {
+        self.observe_setting(crate::permission::Observation::Location)
+    }
+
+    pub async fn notification_settings(&self) -> Result<crate::MobileNotificationSettings, String> {
+        crate::permission::read(
+            &self.mobile_window_events()?,
+            UserEvent::NotificationSettings,
+        )
+        .await
+    }
+
+    /// Observe notification permission and the platform's delivery settings.
+    pub fn observe_notification_settings(
+        &self,
+    ) -> Result<crate::MobileSettingsUpdates<crate::MobileNotificationSettings>, String> {
+        self.observe_setting(crate::permission::Observation::Notifications)
+    }
+
+    fn observe_setting<T>(
+        &self,
+        observe: impl FnOnce(crate::permission::Updates<T>) -> crate::permission::Observation,
+    ) -> Result<crate::MobileSettingsUpdates<T>, String> {
+        let events = self.mobile_window_events()?;
+        let (updates, receiver) = tokio::sync::watch::channel(None);
+        if !events.post(UserEvent::ObservePermission(observe(updates))) {
+            return Err("the XRack desktop is closed".into());
+        }
+        Ok(crate::MobileSettingsUpdates(receiver))
+    }
+
+    fn mobile_window_events(&self) -> Result<WindowEvents, String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        Ok(commands.events(self.key))
     }
 
     /// Ask the active mobile window to present system device-owner authentication.
@@ -820,6 +938,34 @@ impl DesktopWindow {
             .map_err(|_| "the window closed before the camera finished")?
     }
 
+    /// Save a local image to the mobile system photo library after a user action.
+    /// Keep the source file alive until the request completes. On iOS declare
+    /// `NSPhotoLibraryAddUsageDescription` in the application's Info.plist.
+    pub async fn save_photo_to_library(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let path = path.into();
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err("Provide an absolute local image path.".into());
+        }
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::SaveToPhotoLibrary(
+            crate::photo_library::Request { path, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the photo was saved")?
+    }
+
     /// Pick images with the mobile system picker. The selection owns app-local copies.
     /// The selection limit must be positive. Cancellation returns `Ok(None)`.
     pub async fn select_photos(
@@ -864,7 +1010,9 @@ impl DesktopWindow {
             return Err("Notification permission has not been granted.".into());
         }
         self.local_notification(crate::local_notification::Operation::Schedule(notification))
-            .await
+            .await?;
+        self.refresh_permission_observers();
+        Ok(())
     }
 
     /// Cancel pending delivery and remove any displayed notification with this ID.
@@ -922,17 +1070,13 @@ impl DesktopWindow {
             .upgrade()
             .ok_or("the XRack desktop is closed")?
             .events(self.key);
-        let (reply, result) = tokio::sync::oneshot::channel();
-        if !events.post(UserEvent::MobilePermission(crate::permission::Request {
-            permission,
-            operation,
-            reply,
-        })) {
-            return Err("the XRack desktop is closed".into());
+        crate::permission::run(&events, permission, operation).await
+    }
+
+    fn refresh_permission_observers(&self) {
+        if let Ok(events) = self.mobile_window_events() {
+            events.post(UserEvent::RefreshPermissions);
         }
-        result
-            .await
-            .map_err(|_| "the window closed before the permission operation finished")?
     }
 }
 
@@ -1046,6 +1190,18 @@ impl DesktopWindow {
     /// Let the user grant access to an existing directory through iOS Files.
     /// Returns `Ok(None)` if the selection is canceled.
     pub async fn select_directory(&self) -> Result<Option<crate::IosDirectory>, String> {
+        self.select_ios_directory(false).await
+    }
+
+    /// Select a directory where the application can create new files and folders.
+    pub async fn select_writable_directory(&self) -> Result<Option<crate::IosDirectory>, String> {
+        self.select_ios_directory(true).await
+    }
+
+    async fn select_ios_directory(
+        &self,
+        writable: bool,
+    ) -> Result<Option<crate::IosDirectory>, String> {
         let events = self
             .desktop
             .0
@@ -1054,7 +1210,7 @@ impl DesktopWindow {
             .events(self.key);
         let (reply, result) = tokio::sync::oneshot::channel();
         if !events.post(UserEvent::IosSelectDirectory(
-            crate::native_dialog::DirectoryRequest { reply },
+            crate::native_dialog::DirectoryRequest { reply, writable },
         )) {
             return Err("the XRack desktop is closed".into());
         }
@@ -1194,6 +1350,20 @@ impl DesktopWindow {
     /// Grant access to a directory through Android's system document picker.
     /// Returns `Ok(None)` when the user cancels.
     pub async fn select_directory(&self) -> Result<Option<crate::AndroidDirectory>, String> {
+        self.select_android_directory(false).await
+    }
+
+    /// Select a directory where the application can create new files and folders.
+    pub async fn select_writable_directory(
+        &self,
+    ) -> Result<Option<crate::AndroidDirectory>, String> {
+        self.select_android_directory(true).await
+    }
+
+    async fn select_android_directory(
+        &self,
+        writable: bool,
+    ) -> Result<Option<crate::AndroidDirectory>, String> {
         let events = self
             .desktop
             .0
@@ -1202,7 +1372,7 @@ impl DesktopWindow {
             .events(self.key);
         let (reply, result) = tokio::sync::oneshot::channel();
         if !events.post(UserEvent::AndroidSystem(
-            crate::native_dialog::AndroidSystemRequest::SelectDirectory { reply },
+            crate::native_dialog::AndroidSystemRequest::SelectDirectory { reply, writable },
         )) {
             return Err("the XRack desktop is closed".into());
         }
@@ -1505,12 +1675,22 @@ impl DesktopRuntime {
             })
         {
             self.sync_screen_awake();
+            if state == ApplicationState::Background {
+                self.trim_render_caches();
+            }
             let handler = self.commands.state_handler.borrow().clone();
             if let Some(handler) = handler {
                 let _scope = self.tasks.enter();
                 handler(state);
                 self.refresh_windows();
             }
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn trim_render_caches(&mut self) {
+        for window in self.windows.values_mut() {
+            window.trim_render_caches();
         }
     }
 
@@ -1852,6 +2032,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
         }
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        self.trim_render_caches();
+    }
+
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.resumed = false;
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1940,6 +2125,11 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                     }
                 }
                 self.publish_application_state(state);
+                return;
+            }
+            #[cfg(target_os = "android")]
+            DesktopEvent::TrimRenderCaches => {
+                self.trim_render_caches();
                 return;
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2121,13 +2311,19 @@ pub fn run_android(
     app: android_activity::AndroidApp,
     setup: impl FnOnce(&Desktop) -> Result<(), String>,
 ) -> Result<(), String> {
+    run_android_with_frame_profile(app, crate::FrameProfileOptions::default(), setup)
+}
+
+/// Run the Android Activity with explicit diagnostics for its windows.
+#[cfg(target_os = "android")]
+pub fn run_android_with_frame_profile(
+    app: android_activity::AndroidApp,
+    frame_profile: crate::FrameProfileOptions,
+    setup: impl FnOnce(&Desktop) -> Result<(), String>,
+) -> Result<(), String> {
     #[cfg(feature = "mobile_video")]
     crate::android::directory::with_activity(&app, crate::register_android_media_host)?;
-    run(
-        EventLoop::new(app),
-        crate::FrameProfileOptions::default(),
-        setup,
-    )
+    run(EventLoop::new(app), frame_profile, setup)
 }
 
 fn run(

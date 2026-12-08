@@ -1,0 +1,754 @@
+import { TileLevel, TileLevelCodec, TileLevelIssue } from "tile_level.xr";
+import { TileWorld3D, TileWorldResult } from "tile_world3d.xr";
+
+export enum TileMarkerKind { Spawn, Pickup, Trigger, Waypoint, Unknown }
+export enum TileStageIssue { Valid, TooLarge, InvalidMap, InvalidSection, InvalidMarker, UnknownKind, DuplicateId, InvalidCell, WallCell }
+export enum TileStageEdit { Applied, Unchanged, InvalidStage, UnknownMarker, InvalidCell, WallCell, MarkerOccupied, WorldRejected, Busy }
+export enum TileStageLayerPlane { Below, Above }
+
+export struct TileStageMarker { id: string, kind: TileMarkerKind, cell: int, tag: string }
+export struct TileStage { level: TileLevel, markers: [TileStageMarker] }
+export struct TileStageLayer { id: string, plane: TileStageLayerPlane, frames: [int], transforms: [int] }
+export struct TileStageLayerPaint { id: string, plane: TileStageLayerPlane, frame: int, cells: [int] }
+export struct TileStageLayerBrush { paint: TileStageLayerPaint, transform: int }
+export struct TileStageDocument {
+    issue: TileStageIssue, map-issue: TileLevelIssue, line: int, stage: TileStage, layers: [TileStageLayer],
+}
+export struct TileStagePlacement { found: bool, marker: TileStageMarker, map: point2d, world: point3d }
+export struct TileWallChange { cell: int, blocked: bool }
+export enum TileStageCommand {
+    Wall(TileWallChange), PutMarker(TileStageMarker), RemoveMarker(string),
+    PaintLayer(TileStageLayerPaint), PaintTransformedLayer(TileStageLayerBrush), RemoveLayer(string),
+}
+
+struct TileMarkerLine { text: string, line: int }
+struct TileStageLayerDocument { issue: TileStageIssue, line: int, layers: [TileStageLayer] }
+struct TileStageSnapshot { stage: TileStage, layers: [TileStageLayer] }
+struct TileStageHistoryEntry { before: TileStageSnapshot, after: TileStageSnapshot }
+
+component TileStageLayerCodec inherits Rectangle {
+    private property <[TileStageLayer]> layers;
+    private property <[TileStageLayer]> empty;
+    private property <[int]> frames;
+    private property <[int]> transforms;
+    private property <[int]> no-transforms;
+    private property <bool> has-transform: false;
+    private property <[string]> words;
+    private property <[string]> encoded;
+    private property <string> layer-id: "";
+    private property <TileStageLayerPlane> plane: TileStageLayerPlane::Below;
+    private property <int> header-line: 0;
+    private property <int> error-line: 0;
+    private property <TileStageIssue> issue: TileStageIssue::Valid;
+
+    visible: false;
+
+    pure function valid-id(id: string) -> bool {
+        id != "" && Strings.character-count(id) <= 64 && Strings.trim(id) == id
+            && !Strings.contains(id, " ") && !Strings.contains(id, "\t") && !Strings.contains(id, "\n")
+            && !Strings.contains(id, "\r") && !Strings.contains(id, "\u0000")
+            && !Strings.contains(id, "[") && !Strings.contains(id, "]")
+    }
+
+    pure function valid-frame(frame: int) -> bool { frame >= -1 && frame <= 4095 }
+    pure function valid-transform(frame: int, transform: int) -> bool {
+        transform >= 0 && transform <= 7 && (frame >= 0 || transform == 0)
+    }
+
+    callback validate(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue => {
+        let size = Model.count(level.cells);
+        root.issue = Model.count(layers) <= 8 ? TileStageIssue::Valid : TileStageIssue::TooLarge;
+        for layer[index] in layers {
+            if root.issue == TileStageIssue::Valid {
+                let transforms = Model.count(layer.transforms);
+                if !root.valid-id(layer.id) || Model.count(layer.frames) != size
+                    || (transforms != 0 && transforms != size) { root.issue = TileStageIssue::InvalidSection; }
+                else if Model.index-of(layers, "id", layer.id) != index { root.issue = TileStageIssue::DuplicateId; }
+                else {
+                    for frame[cell] in layer.frames {
+                        if !root.valid-frame(frame) || !root.valid-transform(frame, Model.at(layer.transforms, cell, 0)) {
+                            root.issue = TileStageIssue::InvalidCell;
+                        }
+                    }
+                }
+            }
+        }
+        root.issue
+    }
+
+    callback split-row(row: string, limit: int) => {
+        root.words = [];
+        for word in Strings.split(Strings.replace-all(row, "\t", " "), " ") {
+            if word != "" && Model.count(root.words) < limit { Model.append(root.words, word); }
+        }
+    }
+
+    callback finish-layer(size: int) => {
+        if root.layer-id != "" {
+            if Model.count(root.frames) == size {
+                Model.append(root.layers, TileStageLayer {
+                    id: root.layer-id, plane: root.plane, frames: root.frames,
+                    transforms: root.has-transform ? root.transforms : root.no-transforms,
+                });
+            } else {
+                root.issue = TileStageIssue::InvalidSection;
+                root.error-line = root.header-line;
+            }
+        }
+        root.frames = [];
+        root.transforms = [];
+        root.has-transform = false;
+        root.layer-id = "";
+    }
+
+    callback start-layer(line: TileMarkerLine) => {
+        root.split-row(line.text, 4);
+        let id = Model.at(root.words, 1, "");
+        let side = Model.at(root.words, 2, "");
+        root.issue = Model.count(root.words) != 3 || Model.at(root.words, 0, "") != "[layer"
+            || !root.valid-id(id) || (side != "below]" && side != "above]") ? TileStageIssue::InvalidSection
+            : Model.count(root.layers) >= 8 ? TileStageIssue::TooLarge
+            : Model.index-of(root.layers, "id", id) >= 0 ? TileStageIssue::DuplicateId
+            : TileStageIssue::Valid;
+        if root.issue == TileStageIssue::Valid {
+            root.layer-id = id;
+            root.plane = side == "below]" ? TileStageLayerPlane::Below : TileStageLayerPlane::Above;
+            root.header-line = line.line;
+        }
+    }
+
+    callback parse-row(text: string, columns: int, size: int) => {
+        root.split-row(text, columns + 1);
+        if root.layer-id == "" || Model.count(root.words) != columns || Model.count(root.frames) >= size {
+            root.issue = TileStageIssue::InvalidSection;
+        } else {
+            for word in root.words {
+                let parts = Strings.split(word, "@");
+                let count = Model.count(parts);
+                let tile = Model.at(parts, 0, "");
+                let frame = tile == "." ? -1 : Strings.to-int(tile, -2);
+                let transform = count == 1 ? 0 : Strings.to-int(Model.at(parts, 1, ""), -1);
+                if count > 2 || !root.valid-frame(frame) || !root.valid-transform(frame, transform) {
+                    root.issue = TileStageIssue::InvalidCell;
+                }
+                if root.issue == TileStageIssue::Valid {
+                    Model.append(root.frames, frame);
+                    Model.append(root.transforms, transform);
+                    if transform != 0 { root.has-transform = true; }
+                }
+            }
+        }
+    }
+
+    callback decode(level: TileLevel, lines: [TileMarkerLine]) -> TileStageLayerDocument => {
+        root.layers = [];
+        root.frames = [];
+        root.transforms = [];
+        root.has-transform = false;
+        root.layer-id = "";
+        root.error-line = 0;
+        root.issue = TileStageIssue::Valid;
+        let size = Model.count(level.cells);
+        for line in lines {
+            if root.issue == TileStageIssue::Valid {
+                if Strings.starts-with(line.text, "[layer") {
+                    root.finish-layer(size);
+                    if root.issue == TileStageIssue::Valid { root.start-layer(line); }
+                } else { root.parse-row(line.text, level.columns, size); }
+                if root.issue != TileStageIssue::Valid && root.error-line == 0 { root.error-line = line.line; }
+            }
+        }
+        if root.issue == TileStageIssue::Valid { root.finish-layer(size); }
+        let result = TileStageLayerDocument {
+            issue: root.issue, line: root.error-line, layers: root.issue == TileStageIssue::Valid ? root.layers : root.empty,
+        };
+        root.layers = [];
+        root.frames = [];
+        root.transforms = [];
+        root.words = [];
+        root.layer-id = "";
+        result
+    }
+
+    callback encode(level: TileLevel, layers: [TileStageLayer]) -> string => {
+        root.encoded = [];
+        for layer in layers {
+            let side = layer.plane == TileStageLayerPlane::Below ? "below" : "above";
+            Model.append(root.encoded, Strings.format("[layer {} {}]", layer.id, side));
+            for row in Model.count(level.cells) / level.columns {
+                root.words = [];
+                for column in level.columns {
+                    let cell = row * level.columns + column;
+                    let frame = Model.at(layer.frames, cell, -1);
+                    let transform = Model.at(layer.transforms, cell, 0);
+                    Model.append(root.words, frame < 0 ? "." : transform == 0 ? Strings.format("{}", frame)
+                        : Strings.format("{}@{}", frame, transform));
+                }
+                Model.append(root.encoded, Strings.join(root.words, " "));
+            }
+        }
+        let text = Strings.join(root.encoded, "\n");
+        root.encoded = [];
+        root.words = [];
+        text
+    }
+}
+
+export component TileStageCodec inherits Rectangle {
+    in property <int> cell-capacity: 4096;
+    in property <int> marker-capacity: 256;
+    in property <bool> require-route: true;
+
+    private property <int> cells-limit <- Math.clamp(root.cell-capacity, 1, 4096);
+    private property <int> markers-limit <- Math.clamp(root.marker-capacity, 0, 1024);
+    private property <[string]> map-lines;
+    private property <[TileMarkerLine]> marker-lines;
+    private property <[TileMarkerLine]> layer-lines;
+    private property <[TileMarkerLine]> empty-lines;
+    private property <[string]> tokens;
+    private property <[string]> encoded;
+    private property <[TileStageMarker]> markers;
+    private property <bool> reading-markers: false;
+    private property <bool> reading-layers: false;
+    private property <int> error-line: 0;
+    private property <TileStageIssue> issue: TileStageIssue::Valid;
+    private property <TileStage> empty;
+
+    visible: false;
+    terrain := TileLevelCodec { cell-capacity <- root.cells-limit; require-route <- root.require-route; }
+    art := TileStageLayerCodec {}
+
+    pure function kind(name: string) -> TileMarkerKind {
+        name == "spawn" ? TileMarkerKind::Spawn : name == "pickup" ? TileMarkerKind::Pickup
+            : name == "trigger" ? TileMarkerKind::Trigger : name == "waypoint" ? TileMarkerKind::Waypoint
+            : TileMarkerKind::Unknown
+    }
+
+    pure function spelling(kind: TileMarkerKind) -> string {
+        match kind { Spawn => "spawn", Pickup => "pickup", Trigger => "trigger", Waypoint => "waypoint", Unknown => "" }
+    }
+
+    pure function token(text: string) -> bool {
+        Strings.character-count(text) <= 64 && Strings.trim(text) == text
+            && !Strings.contains(text, " ") && !Strings.contains(text, "\t")
+            && !Strings.contains(text, "\n") && !Strings.contains(text, "\r") && !Strings.contains(text, "\u0000")
+    }
+
+    pure function issue-for(level: TileLevel, marker: TileStageMarker) -> TileStageIssue {
+        let cell = Model.at(level.cells, marker.cell, -1);
+        marker.id == "" || !root.token(marker.id) || !root.token(marker.tag) ? TileStageIssue::InvalidMarker
+            : marker.kind == TileMarkerKind::Unknown ? TileStageIssue::UnknownKind
+            : cell < 0 ? TileStageIssue::InvalidCell
+            : cell != 0 ? TileStageIssue::WallCell : TileStageIssue::Valid
+    }
+
+    callback validate-markers(stage: TileStage) -> TileStageIssue => {
+        root.issue = Model.count(stage.markers) <= root.markers-limit ? TileStageIssue::Valid : TileStageIssue::TooLarge;
+        if root.issue == TileStageIssue::Valid {
+            for marker[index] in stage.markers {
+                if root.issue == TileStageIssue::Valid {
+                    root.issue = root.issue-for(stage.level, marker);
+                    if root.issue == TileStageIssue::Valid && Model.index-of(stage.markers, "id", marker.id) != index {
+                        root.issue = TileStageIssue::DuplicateId;
+                    }
+                }
+            }
+        }
+        root.issue
+    }
+
+    callback parse-marker(line: string, level: TileLevel) => {
+        root.tokens = [];
+        for token in Strings.split(Strings.replace-all(line, "\t", " "), " ") {
+            if token != "" && Model.count(root.tokens) < 6 { Model.append(root.tokens, token); }
+        }
+        let count = Model.count(root.tokens);
+        let column = Strings.to-int(Model.at(root.tokens, 2, ""), -1);
+        let row = Strings.to-int(Model.at(root.tokens, 3, ""), -1);
+        let rows = Model.count(level.cells) / level.columns;
+        if count < 4 || count > 5 { root.issue = TileStageIssue::InvalidMarker; }
+        else if Model.count(root.markers) >= root.markers-limit { root.issue = TileStageIssue::TooLarge; }
+        else if column < 0 || column >= level.columns || row < 0 || row >= rows { root.issue = TileStageIssue::InvalidCell; }
+        else {
+            let marker = TileStageMarker { kind: root.kind(Model.at(root.tokens, 0, "")), id: Model.at(root.tokens, 1, ""),
+                cell: row * level.columns + column, tag: Model.at(root.tokens, 4, "") };
+            root.issue = root.issue-for(level, marker);
+            if root.issue == TileStageIssue::Valid {
+                if Model.index-of(root.markers, "id", marker.id) >= 0 { root.issue = TileStageIssue::DuplicateId; }
+                else { Model.append(root.markers, marker); }
+            }
+        }
+        root.tokens = [];
+    }
+
+    callback decode(text: string) -> TileStageDocument => {
+        root.map-lines = [];
+        root.marker-lines = [];
+        root.layer-lines = [];
+        root.markers = [];
+        root.reading-markers = false;
+        root.reading-layers = false;
+        root.error-line = 0;
+        root.issue = TileStageIssue::Valid;
+        if Strings.character-count(text) > root.cells-limit * 64 + root.markers-limit * 192 + 1024 {
+            root.issue = TileStageIssue::TooLarge;
+        } else {
+            for line[index] in Strings.split(Strings.replace-all(text, "\r\n", "\n"), "\n") {
+                let row = Strings.trim(line);
+                if root.issue == TileStageIssue::Valid {
+                    if root.reading-layers || Strings.starts-with(row, "[layer") {
+                        root.reading-layers = true;
+                        if row != "" { Model.append(root.layer-lines, TileMarkerLine { text: row, line: index + 1 }); }
+                    } else if row == "[markers]" {
+                        if root.reading-markers { root.issue = TileStageIssue::InvalidSection; root.error-line = index + 1; }
+                        root.reading-markers = true;
+                    } else if root.reading-markers {
+                        if row != "" {
+                            if Model.count(root.marker-lines) >= root.markers-limit {
+                                root.issue = TileStageIssue::TooLarge;
+                                root.error-line = index + 1;
+                            } else { Model.append(root.marker-lines, TileMarkerLine { text: row, line: index + 1 }); }
+                        }
+                    } else { Model.append(root.map-lines, row); }
+                }
+            }
+        }
+        let map = terrain.decode(Strings.join(root.map-lines, "\n"));
+        if root.issue == TileStageIssue::Valid {
+            if map.issue != TileLevelIssue::Valid { root.issue = TileStageIssue::InvalidMap; }
+            else {
+                for line in root.marker-lines {
+                    if root.issue == TileStageIssue::Valid {
+                        root.parse-marker(line.text, map.level);
+                        if root.issue != TileStageIssue::Valid { root.error-line = line.line; }
+                    }
+                }
+            }
+        }
+        let layer-data = art.decode(map.level, root.issue == TileStageIssue::Valid ? root.layer-lines : root.empty-lines);
+        if root.issue == TileStageIssue::Valid && layer-data.issue != TileStageIssue::Valid {
+            root.issue = layer-data.issue;
+            root.error-line = layer-data.line;
+        }
+        let document = TileStageDocument {
+            issue: root.issue, map-issue: map.issue, line: root.error-line,
+            stage: root.issue == TileStageIssue::Valid ? TileStage { level: map.level, markers: root.markers } : root.empty,
+            layers: layer-data.layers,
+        };
+        root.map-lines = [];
+        root.marker-lines = [];
+        root.layer-lines = [];
+        root.markers = [];
+        document
+    }
+
+    callback encode(stage: TileStage) -> string => {
+        let map = terrain.encode(stage.level);
+        let valid = map != "" && root.validate-markers(stage) == TileStageIssue::Valid;
+        root.encoded = [];
+        if valid {
+            Model.append(root.encoded, map);
+            if !Model.is-empty(stage.markers) { Model.append(root.encoded, "[markers]"); }
+            for marker in stage.markers {
+                let row = Strings.format("{} {} {} {}", root.spelling(marker.kind), marker.id,
+                    marker.cell % stage.level.columns, marker.cell / stage.level.columns);
+                Model.append(root.encoded, marker.tag == "" ? row : Strings.format("{} {}", row, marker.tag));
+            }
+        }
+        let text = Strings.join(root.encoded, "\n");
+        root.encoded = [];
+        text
+    }
+
+    callback validate-layers(level: TileLevel, layers: [TileStageLayer]) -> TileStageIssue => { art.validate(level, layers) }
+
+    callback encode-with-layers(stage: TileStage, layers: [TileStageLayer]) -> string => {
+        let map = root.encode(stage);
+        map == "" || art.validate(stage.level, layers) != TileStageIssue::Valid ? ""
+            : Model.is-empty(layers) ? map : map + "\n" + art.encode(stage.level, layers)
+    }
+}
+
+export component TileStageLayerView2D inherits Rectangle {
+    in property <[TileStageLayer]> layers;
+    in property <TileStageLayerPlane> plane: TileStageLayerPlane::Below;
+    in property <image> source;
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <int> frame-columns: 1;
+    in property <int> frame-rows: 1;
+    in property <int> frame-spacing-x: 0;
+    in property <int> frame-spacing-y: 0;
+    in property <int> source-clip-x: 0;
+    in property <int> source-clip-y: 0;
+    in property <int> source-clip-width: 0;
+    in property <int> source-clip-height: 0;
+
+    for layer in root.layers: TileMap2D {
+        visible <- layer.plane == root.plane;
+        source <- root.source; tiles <- layer.frames;
+        tile-transforms <- layer.transforms;
+        map-columns <- root.map-columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+        frame-columns <- root.frame-columns; frame-rows <- root.frame-rows;
+        frame-spacing-x <- root.frame-spacing-x; frame-spacing-y <- root.frame-spacing-y;
+        source-clip-x <- root.source-clip-x; source-clip-y <- root.source-clip-y;
+        source-clip-width <- root.source-clip-width > 0 ? root.source-clip-width : 2147483647;
+        source-clip-height <- root.source-clip-height > 0 ? root.source-clip-height : 2147483647;
+    }
+}
+
+export component TileStage3D inherits Rectangle {
+    in property <point3d> origin;
+    in property <float> cell-size: 1;
+    in property <float> wall-height: 0.8;
+    in property <bool> require-route: true;
+    in property <int> occupant-groups: 0;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <int> history-limit: 0;
+
+    out property <TileStage> stage <- TileStage { level: yard.level, markers: root.markers };
+    out property <[TileStageLayer]> layers;
+    out property <[int]> route <- yard.route;
+    out property <physicsworld3d> world <- yard.world;
+    out property <scenemodel3d> scene <- yard.scene;
+    out property <int> revision: 0;
+    out property <int> terrain-revision <- yard.revision;
+    out property <TileStageIssue> issue: TileStageIssue::Valid;
+    out property <TileWorldResult> wall-result: TileWorldResult::Unchanged;
+    out property <bool> can-undo <- root.history-limit > 0 && root.cursor > 0;
+    out property <bool> can-redo <- root.history-limit > 0 && root.cursor < Model.count(root.history);
+
+    private property <[TileStageMarker]> markers;
+    private property <TileStageMarker> missing;
+    private property <[TileStageHistoryEntry]> history;
+    private property <TileStageHistoryEntry> missing-edit;
+    private property <int> cursor: 0;
+    private property <[int]> draft-tiles;
+    private property <bool> draft-has-walls: false;
+    private property <[TileStageMarker]> draft-markers;
+    private property <[TileStageLayer]> empty-layers;
+    private property <[TileStageLayer]> draft-layers;
+    private property <TileStageLayer> missing-layer;
+    private property <[int]> layer-frames;
+    private property <[int]> layer-transforms;
+    private property <bool> draft-has-layers: false;
+    private property <bool> valid-layer-paint: false;
+    private property <TileStageEdit> draft-result: TileStageEdit::Unchanged;
+    private property <bool> differs: false;
+    private property <bool> marked: false;
+    private property <bool> busy: false;
+
+    visible: false;
+    yard := TileWorld3D {
+        origin <- root.origin; cell-size <- root.cell-size; wall-height <- root.wall-height;
+        require-route <- root.require-route; occupant-groups <- root.occupant-groups;
+    }
+    codec := TileStageCodec {}
+
+    callback changed(revision: int);
+
+    pure function map-center(cell: int) -> point2d {
+        let columns = Math.max(1, yard.level.columns);
+        cell >= 0 && cell < Model.count(yard.level.cells)
+            ? Point2D.new((cell % columns + 0.5) * root.tile-width, (cell / columns + 0.5) * root.tile-height)
+            : Point2D.new(0px, 0px)
+    }
+
+    pure function world-center(cell: int) -> point3d { yard.cell-center(cell) }
+    pure function world-cell(point: point3d) -> int { yard.cell-index(point) }
+    pure function map-position(point: point3d) -> point2d { yard.map-position(point, root.tile-width, root.tile-height) }
+    pure function body-at(cell: int) -> int { yard.body-at(cell) }
+
+    pure function map-cell(point: point2d) -> int {
+        Tiles2D.cell-index(yard.level.cells, yard.level.columns, root.tile-width, root.tile-height, point)
+    }
+
+    pure function placement(id: string) -> TileStagePlacement {
+        let marker = Model.at(root.markers, Model.index-of(root.markers, "id", id), root.missing);
+        TileStagePlacement { found: marker.id != "", marker: marker,
+            map: marker.id == "" ? Point2D.new(0px, 0px) : root.map-center(marker.cell),
+            world: marker.id == "" ? root.origin : root.world-center(marker.cell) }
+    }
+
+    callback commit() => {
+        root.revision += 1;
+        root.changed(root.revision);
+    }
+
+    callback apply(stage: TileStage) -> TileStageEdit => {
+        root.apply-with-layers(stage, root.empty-layers)
+    }
+
+    callback apply-with-layers(stage: TileStage, layers: [TileStageLayer]) -> TileStageEdit => {
+        let ready = !root.busy;
+        if ready { root.busy = true; }
+        let marker-issue = ready ? codec.validate-markers(stage) : root.issue;
+        let issue = ready && marker-issue == TileStageIssue::Valid ? codec.validate-layers(stage.level, layers) : marker-issue;
+        let wall = ready && issue == TileStageIssue::Valid ? yard.apply(stage.level) : root.wall-result;
+        let applied = ready && issue == TileStageIssue::Valid && wall == TileWorldResult::Applied;
+        if ready {
+            root.issue = issue;
+            root.wall-result = wall;
+            if applied {
+                root.draft-markers = [];
+                for marker in stage.markers { Model.append(root.draft-markers, marker); }
+                root.markers = root.draft-markers;
+                root.draft-markers = [];
+                root.draft-layers = [];
+                for layer in layers {
+                    root.layer-frames = [];
+                    root.layer-transforms = [];
+                    for frame in layer.frames { Model.append(root.layer-frames, frame); }
+                    for transform in layer.transforms { Model.append(root.layer-transforms, transform); }
+                    Model.append(root.draft-layers, TileStageLayer {
+                        frames: root.layer-frames, transforms: root.layer-transforms, ..layer,
+                    });
+                }
+                root.layers = root.draft-layers;
+                root.draft-layers = [];
+                root.layer-frames = [];
+                root.layer-transforms = [];
+                root.history = [];
+                root.cursor = 0;
+                root.commit();
+            }
+            root.busy = false;
+        }
+        !ready ? TileStageEdit::Busy : issue != TileStageIssue::Valid ? TileStageEdit::InvalidStage
+            : applied ? TileStageEdit::Applied : TileStageEdit::WorldRejected
+    }
+
+    callback move-marker(id: string, cell: int) -> TileStageEdit => {
+        let index = Model.index-of(root.markers, "id", id);
+        let prior = Model.at(root.markers, index, root.missing);
+        let tile = Model.at(yard.level.cells, cell, -1);
+        root.busy ? TileStageEdit::Busy : index < 0 ? TileStageEdit::UnknownMarker
+            : tile < 0 ? TileStageEdit::InvalidCell : tile != 0 ? TileStageEdit::WallCell
+            : prior.cell == cell ? TileStageEdit::Unchanged
+            : root.edit([TileStageCommand::PutMarker(TileStageMarker { cell: cell, ..prior })])
+    }
+
+    callback set-wall(cell: int, blocked: bool) -> TileStageEdit => {
+        root.edit([TileStageCommand::Wall(TileWallChange { cell: cell, blocked: blocked })])
+    }
+
+    callback marker-in(cell: int) -> bool => {
+        root.marked = false;
+        for marker in root.markers { if marker.cell == cell { root.marked = true; } }
+        root.marked
+    }
+
+    callback draft-wall(change: TileWallChange) -> TileStageEdit => {
+        let valid = change.cell >= 0 && change.cell < Model.count(yard.level.cells);
+        if valid {
+            if !root.draft-has-walls {
+                for tile in yard.level.cells { Model.append(root.draft-tiles, tile); }
+                root.draft-has-walls = true;
+            }
+            Model.set(root.draft-tiles, change.cell, change.blocked ? 1 : 0);
+        }
+        valid ? TileStageEdit::Applied : TileStageEdit::InvalidCell
+    }
+
+    callback draft-put(marker: TileStageMarker) -> TileStageEdit => {
+        let index = Model.index-of(root.draft-markers, "id", marker.id);
+        if index >= 0 { Model.set(root.draft-markers, index, marker); }
+        else { Model.append(root.draft-markers, marker); }
+        TileStageEdit::Applied
+    }
+
+    callback draft-remove(id: string) -> TileStageEdit => {
+        let index = Model.index-of(root.draft-markers, "id", id);
+        if index >= 0 { Model.remove(root.draft-markers, index); }
+        index >= 0 ? TileStageEdit::Applied : TileStageEdit::UnknownMarker
+    }
+
+    callback stage-layers() => {
+        if !root.draft-has-layers {
+            for layer in root.layers { Model.append(root.draft-layers, layer); }
+            root.draft-has-layers = true;
+        }
+    }
+
+    callback draft-paint(change: TileStageLayerPaint, transform: int) -> TileStageEdit => {
+        let size = Model.count(yard.level.cells);
+        root.valid-layer-paint = size > 0 && Model.count(change.cells) <= size
+            && change.frame >= -1 && change.frame <= 4095 && transform >= 0 && transform <= 7;
+        for cell in change.cells {
+            if cell < 0 || cell >= size { root.valid-layer-paint = false; }
+        }
+        if root.valid-layer-paint && !Model.is-empty(change.cells) {
+            root.stage-layers();
+            let index = Model.index-of(root.draft-layers, "id", change.id);
+            let layer = Model.at(root.draft-layers, index, root.missing-layer);
+            if index >= 0 || change.frame >= 0 {
+                let with-transforms = !Model.is-empty(layer.transforms) || (change.frame >= 0 && transform != 0);
+                root.layer-frames = [];
+                root.layer-transforms = [];
+                for cell in size {
+                    Model.append(root.layer-frames, Model.at(layer.frames, cell, -1));
+                    if with-transforms { Model.append(root.layer-transforms, Model.at(layer.transforms, cell, 0)); }
+                }
+                for cell in change.cells {
+                    Model.set(root.layer-frames, cell, change.frame);
+                    if with-transforms { Model.set(root.layer-transforms, cell, change.frame >= 0 ? transform : 0); }
+                }
+                let painted = TileStageLayer {
+                    id: change.id, plane: change.plane, frames: root.layer-frames, transforms: root.layer-transforms,
+                };
+                if index >= 0 { Model.set(root.draft-layers, index, painted); }
+                else { Model.append(root.draft-layers, painted); }
+                root.layer-frames = [];
+                root.layer-transforms = [];
+            }
+        }
+        root.valid-layer-paint ? TileStageEdit::Applied : TileStageEdit::InvalidCell
+    }
+
+    callback draft-remove-layer(id: string) -> TileStageEdit => {
+        root.stage-layers();
+        let index = Model.index-of(root.draft-layers, "id", id);
+        if index >= 0 { Model.remove(root.draft-layers, index); }
+        TileStageEdit::Applied
+    }
+
+    callback tiles-differ(tiles: [int]) -> bool => {
+        root.differs = Model.count(tiles) != Model.count(yard.level.cells);
+        for tile[index] in tiles {
+            if tile != Model.at(yard.level.cells, index, -1) { root.differs = true; }
+        }
+        root.differs
+    }
+
+    callback markers-differ(rows: [TileStageMarker]) -> bool => {
+        root.differs = Model.count(rows) != Model.count(root.markers);
+        for marker[index] in rows {
+            if marker != Model.at(root.markers, index, root.missing) { root.differs = true; }
+        }
+        root.differs
+    }
+
+    callback layers-differ(layers: [TileStageLayer]) -> bool => {
+        root.differs = Model.count(layers) != Model.count(root.layers);
+        for layer[index] in layers {
+            if !root.differs {
+                let previous = Model.at(root.layers, index, root.missing-layer);
+                root.differs = previous.id != layer.id || previous.plane != layer.plane
+                    || Model.count(previous.frames) != Model.count(layer.frames);
+                for frame[cell] in layer.frames {
+                    if frame != Model.at(previous.frames, cell, -2)
+                        || Model.at(layer.transforms, cell, 0) != Model.at(previous.transforms, cell, 0) {
+                        root.differs = true;
+                    }
+                }
+            }
+        }
+        root.differs
+    }
+
+    callback publish-edit(snapshot: TileStageSnapshot, check-tiles: bool, check-layers: bool) -> TileStageEdit => {
+        let stage = snapshot.stage;
+        let marker-issue = codec.validate-markers(stage);
+        root.issue = check-layers && marker-issue == TileStageIssue::Valid
+            ? codec.validate-layers(stage.level, snapshot.layers) : marker-issue;
+        let tiles-changed = check-tiles && root.issue == TileStageIssue::Valid && root.tiles-differ(stage.level.cells);
+        let markers-changed = root.issue == TileStageIssue::Valid && root.markers-differ(stage.markers);
+        let layers-changed = check-layers && root.issue == TileStageIssue::Valid && root.layers-differ(snapshot.layers);
+        if check-tiles && root.issue == TileStageIssue::Valid {
+            root.wall-result = tiles-changed ? yard.replace-tiles(stage.level.cells) : TileWorldResult::Unchanged;
+        }
+        let accepted = root.issue == TileStageIssue::Valid
+            && (!tiles-changed || root.wall-result == TileWorldResult::Applied);
+        let changed = accepted && (tiles-changed || markers-changed || layers-changed);
+        // Edits replace the model. History entries keep the previous stage snapshot.
+        if accepted && markers-changed { root.markers = stage.markers; }
+        if accepted && layers-changed { root.layers = snapshot.layers; }
+        root.issue == TileStageIssue::WallCell ? TileStageEdit::MarkerOccupied
+            : root.issue != TileStageIssue::Valid ? TileStageEdit::InvalidStage
+            : !accepted ? TileStageEdit::WorldRejected
+            : changed ? TileStageEdit::Applied : TileStageEdit::Unchanged
+    }
+
+    callback record-edit(before: TileStageSnapshot) => {
+        let limit = Math.clamp(root.history-limit, 0, 64);
+        if limit == 0 {
+            root.history = [];
+            root.cursor = 0;
+        } else {
+            for _ in Model.count(root.history) - root.cursor { Model.remove(root.history, root.cursor); }
+            Model.append(root.history, TileStageHistoryEntry {
+                before: before, after: TileStageSnapshot { stage: root.stage, layers: root.layers },
+            });
+            for _ in Math.max(0, Model.count(root.history) - limit) { Model.remove(root.history, 0); }
+            root.cursor = Model.count(root.history);
+        }
+    }
+
+    callback edit(commands: [TileStageCommand]) -> TileStageEdit => {
+        let available = !root.busy;
+        let count = Model.count(commands);
+        let ready = available && count > 0 && count <= 8192;
+        if ready {
+            root.busy = true;
+            let before = TileStageSnapshot { stage: root.stage, layers: root.layers };
+            root.draft-tiles = [];
+            root.draft-has-walls = false;
+            root.draft-has-layers = false;
+            root.draft-layers = [];
+            root.draft-markers = [];
+            for marker in before.stage.markers { Model.append(root.draft-markers, marker); }
+            root.draft-result = TileStageEdit::Applied;
+            for command in commands {
+                if root.draft-result == TileStageEdit::Applied {
+                    root.draft-result = match command {
+                        Wall(change) => root.draft-wall(change),
+                        PutMarker(marker) => root.draft-put(marker),
+                        RemoveMarker(id) => root.draft-remove(id),
+                        PaintLayer(change) => root.draft-paint(change, 0),
+                        PaintTransformedLayer(brush) => root.draft-paint(brush.paint, brush.transform),
+                        RemoveLayer(id) => root.draft-remove-layer(id),
+                    };
+                }
+            }
+            if root.draft-result == TileStageEdit::Applied {
+                let tiles = root.draft-has-walls ? root.draft-tiles : before.stage.level.cells;
+                root.draft-result = root.publish-edit(TileStageSnapshot {
+                    stage: TileStage { level: TileLevel { cells: tiles, ..before.stage.level }, markers: root.draft-markers },
+                    layers: root.draft-has-layers ? root.draft-layers : before.layers,
+                }, root.draft-has-walls, root.draft-has-layers);
+            }
+            root.draft-tiles = [];
+            root.draft-markers = [];
+            root.draft-layers = [];
+            if root.draft-result == TileStageEdit::Applied {
+                root.record-edit(before);
+                root.commit();
+            }
+            root.busy = false;
+        }
+        !available ? TileStageEdit::Busy : count == 0 ? TileStageEdit::Unchanged
+            : !ready ? TileStageEdit::InvalidStage : root.draft-result
+    }
+
+    callback restore-edit(forward: bool) -> TileStageEdit => {
+        let available = !root.busy;
+        let ready = available && (forward ? root.can-redo : root.can-undo);
+        if ready {
+            root.busy = true;
+            let index = forward ? root.cursor : root.cursor - 1;
+            let entry = Model.at(root.history, index, root.missing-edit);
+            root.draft-result = root.publish-edit(forward ? entry.after : entry.before, true, true);
+            if root.draft-result == TileStageEdit::Applied {
+                root.cursor = forward ? index + 1 : index;
+                root.commit();
+            }
+            root.busy = false;
+        }
+        !available ? TileStageEdit::Busy : !ready ? TileStageEdit::Unchanged : root.draft-result
+    }
+
+    callback undo() -> TileStageEdit => { root.restore-edit(false) }
+    callback redo() -> TileStageEdit => { root.restore-edit(true) }
+}

@@ -8,8 +8,9 @@ mod share;
 use crate::{
     DeviceAuthentication, MobilePermission, PermissionStatus, device_authentication,
     mobile_navigation,
-    native_dialog::until_canceled,
+    native_dialog::{ExportSnapshot, until_canceled},
     permission::{Operation, Request},
+    photo_library,
 };
 use android_activity::AndroidApp;
 pub(crate) use camera::capture_photo;
@@ -30,7 +31,8 @@ use std::{
 };
 use tokio::sync::oneshot;
 use xrack_runtime::{
-    FileDialogMode, MessageButtons, NativeDialogOptions, NativeDialogResult, StandardButtonKind,
+    FileDialogMode, MessageButtons, NativeDialogOptions, NativeDialogPresentation,
+    NativeDialogResult, StandardButtonKind,
 };
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
@@ -56,6 +58,7 @@ enum DialogKind {
     Permission,
     Authentication,
     Camera,
+    SavePhoto,
     ExternalTarget,
 }
 
@@ -63,11 +66,13 @@ enum Dialog<'a> {
     Document(Picker, &'a str, &'a [String]),
     Photos(i32),
     Message(MessageButtons, &'a str, &'a str),
+    FolderBatch(i32),
     ShareText(&'a str),
     ShareFiles(&'a share::FileIntent),
     Permission(&'a str),
     Authentication(&'a str),
     Camera(&'a str),
+    SavePhoto(&'a str),
     ExternalTarget(&'a mobile_navigation::Target),
 }
 
@@ -77,10 +82,12 @@ impl Dialog<'_> {
             Self::Document(picker, ..) => DialogKind::Document(*picker),
             Self::Photos(_) => DialogKind::Photos,
             Self::Message(buttons, ..) => DialogKind::Message(*buttons),
+            Self::FolderBatch(_) => DialogKind::Message(MessageButtons::YesNoCancel),
             Self::ShareText(_) | Self::ShareFiles(_) => DialogKind::Share,
             Self::Permission(_) => DialogKind::Permission,
             Self::Authentication(_) => DialogKind::Authentication,
             Self::Camera(_) => DialogKind::Camera,
+            Self::SavePhoto(_) => DialogKind::SavePhoto,
             Self::ExternalTarget(_) => DialogKind::ExternalTarget,
         }
     }
@@ -146,7 +153,7 @@ pub(crate) async fn authenticate_device(
     let _ = request.reply.send(result);
 }
 
-fn runtime_permission_status(app: &AndroidApp, name: &str) -> Result<i32, String> {
+pub(super) fn runtime_permission_status(app: &AndroidApp, name: &str) -> Result<i32, String> {
     crate::android::directory::with_activity(app, |env, activity| {
         let name = env.new_string(name)?;
         env.call_method(
@@ -168,6 +175,38 @@ async fn request_runtime_permission(
         NativeDialogResult::Button(StandardButtonKind::No) => Ok(PermissionStatus::Denied),
         NativeDialogResult::Failed(error) => Err(error),
         _ => Err("The Android permission request was interrupted.".into()),
+    }
+}
+
+pub(crate) async fn save_to_photo_library(mut request: photo_library::Request, app: AndroidApp) {
+    let save = async {
+        let path = request
+            .path
+            .to_str()
+            .ok_or("The image path is not valid UTF-8.")?;
+        if AndroidApp::sdk_version() < 29 {
+            let name = "android.permission.WRITE_EXTERNAL_STORAGE";
+            let granted = match runtime_permission_status(&app, name)? {
+                1 => PermissionStatus::Granted,
+                0 => request_runtime_permission(&app, name).await?,
+                _ => {
+                    return Err(format!(
+                        "Declare {name} in the application's AndroidManifest.xml."
+                    ));
+                }
+            };
+            if granted != PermissionStatus::Granted {
+                return Err("Photo library access denied.".into());
+            }
+        }
+        match open(&app, Dialog::SavePhoto(path)).await?.result {
+            NativeDialogResult::Button(StandardButtonKind::Ok) => Ok(()),
+            NativeDialogResult::Failed(error) => Err(error),
+            _ => Err("Android did not finish saving the photo.".into()),
+        }
+    };
+    if let Some(result) = until_canceled(request.reply.closed(), save).await {
+        let _ = request.reply.send(result);
     }
 }
 
@@ -224,6 +263,7 @@ pub(crate) enum SystemRequest {
     },
     SelectDirectory {
         reply: oneshot::Sender<Result<Option<crate::AndroidDirectory>, String>>,
+        writable: bool,
     },
 }
 
@@ -247,9 +287,11 @@ impl SystemRequest {
                 let result = export_files(app, paths, &reply).await;
                 let _ = reply.send(result);
             }
-            Self::SelectDirectory { reply } => {
-                let result = select_directory(&app, false).await.map(|entry| {
-                    entry.map(|(uri, _active)| crate::AndroidDirectory::new(app, uri))
+            Self::SelectDirectory { reply, writable } => {
+                let result = select_directory(&app, writable).await.map(|entry| {
+                    entry.map(|(uri, _active)| {
+                        crate::AndroidDirectory::with_mode(app, uri, writable)
+                    })
                 });
                 let _ = reply.send(result);
             }
@@ -350,8 +392,23 @@ fn export_source(path: &Path) -> Result<&str, String> {
 }
 
 async fn export_file(app: AndroidApp, path: &Path) -> Result<bool, String> {
-    let source = export_source(path)?;
+    export_source(path)?;
     let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("The export source has no file name.")?;
+    let cache = crate::android::directory::application_cache_dir(&app)?;
+    let snapshot = ExportSnapshot::new(path, name, Some(cache)).await?;
+    export_picked_file(app, snapshot, None).await
+}
+
+async fn export_picked_file(
+    app: AndroidApp,
+    snapshot: ExportSnapshot,
+    request: Option<&NativeDialogPresentation>,
+) -> Result<bool, String> {
+    let name = snapshot
+        .path()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("The export source has no file name.")?;
@@ -363,12 +420,16 @@ async fn export_file(app: AndroidApp, path: &Path) -> Result<bool, String> {
                 .into_iter()
                 .next()
                 .ok_or("The export returned no document.")?;
-            let source = source.to_owned();
+            let canceled = request.is_some_and(NativeDialogPresentation::is_abandoned);
             file_worker(panel.active, move || {
-                documents::export_file(&app, &source, &destination)
+                if canceled {
+                    documents::discard_export(&app, &destination);
+                    return Ok(false);
+                }
+                documents::export_file(&app, export_source(snapshot.path())?, &destination)
+                    .map(|()| true)
             })
-            .await?;
-            Ok(true)
+            .await
         }
         NativeDialogResult::Failed(error) => Err(error),
         _ => Err("The export returned an unexpected result.".into()),
@@ -423,11 +484,110 @@ impl Drop for Pending<'_> {
 
 pub(crate) async fn present(
     app: &AndroidApp,
-    options: &NativeDialogOptions,
+    request: &NativeDialogPresentation,
 ) -> AndroidDialogResult {
-    match show(app, options).await {
+    let result = match request.options.as_ref() {
+        NativeDialogOptions::File(options) => match options.export_request() {
+            Ok(Some((source, name))) => export_dialog_file(app, request, source, name)
+                .await
+                .map(AndroidDialogResult::Ready),
+            Ok(None)
+                if matches!(
+                    options.mode,
+                    FileDialogMode::SelectFolder | FileDialogMode::SelectFolders
+                ) =>
+            {
+                import_folders(app, request, options.mode == FileDialogMode::SelectFolders).await
+            }
+            Ok(None) => show(app, request.options.as_ref()).await,
+            Err(error) => Err(error.to_owned()),
+        },
+        options => show(app, options).await,
+    };
+    match result {
         Ok(result) => result,
         Err(error) => AndroidDialogResult::Ready(NativeDialogResult::Failed(error)),
+    }
+}
+
+async fn export_dialog_file(
+    app: &AndroidApp,
+    request: &NativeDialogPresentation,
+    source: &Path,
+    name: &str,
+) -> Result<NativeDialogResult, String> {
+    let cache = crate::android::directory::application_cache_dir(app)?;
+    let Some(snapshot) = until_canceled(
+        request.wait_until_abandoned(),
+        ExportSnapshot::new(source, name, Some(cache)),
+    )
+    .await
+    else {
+        return Ok(NativeDialogResult::Abandoned);
+    };
+    let snapshot = snapshot?;
+    export_picked_file(app.clone(), snapshot, Some(request))
+        .await
+        .map(|saved| {
+            if saved {
+                NativeDialogResult::Exported
+            } else {
+                NativeDialogResult::Canceled
+            }
+        })
+}
+
+async fn import_folders(
+    app: &AndroidApp,
+    request: &NativeDialogPresentation,
+    multiple: bool,
+) -> Result<AndroidDialogResult, String> {
+    let mut active = ActivePanel::begin(app)?;
+    let mut chosen = Vec::new();
+    loop {
+        let panel = open_panel(
+            app,
+            active,
+            Dialog::Document(Picker::Directory { writable: false }, "", &[]),
+        )
+        .await?;
+        if request.is_abandoned() {
+            return Ok(AndroidDialogResult::Ready(NativeDialogResult::Abandoned));
+        }
+        let NativeDialogResult::Files(uris) = panel.result else {
+            return Ok(AndroidDialogResult::Ready(panel.result));
+        };
+        for uri in uris {
+            if !chosen.contains(&uri) {
+                chosen.push(uri);
+            }
+        }
+        active = panel.active;
+        if !multiple {
+            break;
+        }
+        if chosen.len() > 32 {
+            return Err("Choose at most 32 folders per import.".into());
+        }
+        let panel = open_panel(app, active, Dialog::FolderBatch(chosen.len() as i32)).await?;
+        if request.is_abandoned() {
+            return Ok(AndroidDialogResult::Ready(NativeDialogResult::Abandoned));
+        }
+        active = panel.active;
+        match panel.result {
+            NativeDialogResult::Button(StandardButtonKind::Yes) => break,
+            NativeDialogResult::Button(StandardButtonKind::No) => {}
+            NativeDialogResult::Button(StandardButtonKind::Cancel) => {
+                return Ok(AndroidDialogResult::Ready(NativeDialogResult::Canceled));
+            }
+            result => return Ok(AndroidDialogResult::Ready(result)),
+        }
+    }
+    let app = app.clone();
+    let copy = file_worker(active, move || documents::import_folders(&app, &chosen));
+    match until_canceled(request.wait_until_abandoned(), copy).await {
+        Some(result) => result.map(AndroidDialogResult::Imported),
+        None => Ok(AndroidDialogResult::Ready(NativeDialogResult::Abandoned)),
     }
 }
 
@@ -440,7 +600,7 @@ async fn show(
             let multiple = match options.mode {
                 FileDialogMode::OpenFile => false,
                 FileDialogMode::OpenFiles => true,
-                _ => return Err("The Android file picker currently supports opening files.".into()),
+                _ => return Err("Use the Android export API to save an existing file.".into()),
             };
             let mut extensions = options
                 .filters()?
@@ -562,6 +722,16 @@ async fn open_panel(
                     ],
                 )?;
             }
+            Dialog::FolderBatch(count) => {
+                // SAFETY: These callback ABIs match the methods declared by XRackActivity.
+                unsafe { env.register_native_methods(&class, &message::native_methods())? };
+                env.call_method(
+                    activity,
+                    jni_str!("showFolderBatchDialog"),
+                    jni_sig!("(JI)V"),
+                    &[JValue::Long(token), JValue::Int(count)],
+                )?;
+            }
             Dialog::ShareText(text) => {
                 let target = share::text_intent(env, text)?;
                 share::show(env, activity, &class, token, target.as_ref())?;
@@ -596,18 +766,34 @@ async fn open_panel(
                     &[JValue::Long(token), JValue::Object(directory.as_ref())],
                 )?;
             }
+            Dialog::SavePhoto(path) => {
+                let path = env.new_string(path)?;
+                env.call_method(
+                    activity,
+                    jni_str!("savePhotoToLibrary"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(token), JValue::Object(path.as_ref())],
+                )?;
+            }
             Dialog::ExternalTarget(target) => {
+                let notification_settings =
+                    matches!(target, mobile_navigation::Target::NotificationSettings);
                 let url = match target {
                     mobile_navigation::Target::Url(url) => Some(env.new_string(url)?),
-                    mobile_navigation::Target::AppSettings => None,
+                    mobile_navigation::Target::AppSettings
+                    | mobile_navigation::Target::NotificationSettings => None,
                 };
                 let null = JObject::null();
                 let url: &JObject<'_> = url.as_ref().map_or(&null, AsRef::as_ref);
                 env.call_method(
                     activity,
                     jni_str!("launchExternalTarget"),
-                    jni_sig!("(JLjava/lang/String;)V"),
-                    &[JValue::Long(token), JValue::Object(url)],
+                    jni_sig!("(JLjava/lang/String;Z)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Object(url),
+                        JValue::Bool(notification_settings),
+                    ],
                 )?;
             }
         }
@@ -666,22 +852,46 @@ extern "system" fn finish_document_picker<'local>(
     const RESULT_OK: i32 = -1;
     env.with_env(|env| -> jni::errors::Result<()> {
         let pending = PENDING.lock().ok().and_then(|mut pending| {
-            let accepts_clip_data = match pending.get(&token)?.kind {
-                DialogKind::Photos | DialogKind::Document(Picker::Open { .. }) => true,
-                DialogKind::Document(_) => false,
-                _ => return None,
-            };
-            pending
-                .remove(&token)
-                .map(|reply| (accepts_clip_data, reply.send))
+            matches!(
+                pending.get(&token)?.kind,
+                DialogKind::Photos | DialogKind::Document(_)
+            )
+            .then(|| pending.remove(&token))
+            .flatten()
         });
-        if let Some((accepts_clip_data, send)) = pending {
+        if let Some(PendingReply { kind, send, .. }) = pending {
             let value = if result != RESULT_OK || data.is_null() {
                 NativeDialogResult::Canceled
             } else {
-                match documents::selected_uris(env, &data, accepts_clip_data) {
-                    Ok(uris) if uris.is_empty() => NativeDialogResult::Canceled,
-                    Ok(uris) => NativeDialogResult::Files(uris),
+                let accepts_clip_data = matches!(
+                    kind,
+                    DialogKind::Photos | DialogKind::Document(Picker::Open { .. })
+                );
+                let selection = (|| {
+                    if matches!(
+                        kind,
+                        DialogKind::Document(Picker::Directory { writable: true })
+                    ) {
+                        const READ_WRITE: i32 = 3;
+                        let flags = env
+                            .call_method(&data, jni_str!("getFlags"), jni_sig!("()I"), &[])?
+                            .i()?;
+                        if flags & READ_WRITE != READ_WRITE {
+                            return Ok(NativeDialogResult::Failed(
+                                "The picker did not grant write access to the selected folder."
+                                    .into(),
+                            ));
+                        }
+                    }
+                    let items = documents::selected_uris(env, &data, accepts_clip_data)?;
+                    Ok::<_, jni::errors::Error>(if items.is_empty() {
+                        NativeDialogResult::Canceled
+                    } else {
+                        NativeDialogResult::Files(items)
+                    })
+                })();
+                match selection {
+                    Ok(result) => result,
                     Err(error) => NativeDialogResult::Failed(error.to_string()),
                 }
             };

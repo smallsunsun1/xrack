@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{LocaleContext, RecordList, RecordValue, Value};
+use xrack_runtime::{Color, Length, LocaleContext, RecordList, RecordValue, Value};
 
 type Result<T> = std::result::Result<T, String>;
 const VERSION: u32 = 1;
@@ -22,6 +22,8 @@ enum SavedValue {
     Bool(bool),
     Int(i64),
     FloatBits(u64),
+    LengthBits(u64),
+    Color(u32),
     String(String),
     IntList(Vec<i64>),
     StringList(Vec<String>),
@@ -67,6 +69,8 @@ impl SavedValue {
             Value::Bool(value) => Self::Bool(*value),
             Value::Int(value) => Self::Int(*value),
             Value::Float(value) => Self::FloatBits(value.to_bits()),
+            Value::Length(Length(pixels)) => Self::LengthBits(pixels.to_bits()),
+            Value::Color(Color(rgba)) => Self::Color(*rgba),
             Value::String(value) => Self::String(value.clone()),
             Value::IntList(values) => Self::IntList(values.clone()),
             Value::IntModel(values) => Self::IntList(values.snapshot()),
@@ -91,6 +95,8 @@ impl SavedValue {
             Self::Bool(value) => Value::Bool(value),
             Self::Int(value) => Value::Int(value),
             Self::FloatBits(value) => Value::Float(f64::from_bits(value)),
+            Self::LengthBits(value) => Value::Length(Length(f64::from_bits(value))),
+            Self::Color(rgba) => Value::Color(Color(rgba)),
             Self::String(value) => Value::String(value),
             Self::IntList(values) => Value::IntList(values),
             Self::StringList(values) => Value::StringList(values),

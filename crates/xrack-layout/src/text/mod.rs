@@ -1,3 +1,4 @@
+pub(crate) mod font_scale;
 pub(crate) mod label;
 pub(crate) mod password;
 pub(crate) mod styled_fragments;

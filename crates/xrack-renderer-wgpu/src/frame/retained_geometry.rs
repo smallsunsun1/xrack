@@ -48,6 +48,10 @@ impl GeometryCache {
         }
     }
 
+    pub(crate) fn trim(&mut self) {
+        self.meshes = HashMap::new();
+    }
+
     pub(crate) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         self.meshes.retain(|key, mesh| {

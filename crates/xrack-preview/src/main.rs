@@ -1,5 +1,6 @@
 //! Long-lived offscreen preview host used by the VS Code extension.
 mod dialog;
+mod game_file;
 mod scene_edit;
 mod scene_measure;
 mod windows;
@@ -21,7 +22,7 @@ use xrack_renderer_wgpu::{
     preview::{GamepadInput, PointerContact, PreviewScene},
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::{CursorShape, KeyEvent, KeyModifiers, PointerButton, PointerEvent};
+use xrack_runtime::{CursorShape, KeyEvent, KeyModifiers, PointerButton, PointerEvent, Value};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +116,18 @@ enum Request {
         breakpoints: Breakpoints,
     },
     Frame,
+    LoadReplay {
+        tokens: Vec<String>,
+    },
+    SaveReplay,
+    LoadGameSave {
+        tokens: Vec<String>,
+    },
+    SaveGameSave,
+    LoadStage {
+        contents: String,
+    },
+    SaveStage,
     Inspect,
     SceneTree,
     SelectSceneNode {
@@ -336,6 +349,24 @@ struct Reply {
     scene_editing: bool,
     #[serde(skip_serializing_if = "is_false")]
     camera_framed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_files: Option<game_file::FileCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_loaded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_tokens: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_save_files: Option<game_file::FileCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_save_loaded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_save_tokens: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage_files: Option<game_file::FileCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage_loaded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage_contents: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     camera_overridden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -864,6 +895,55 @@ impl Host {
         ))
     }
 
+    fn game_file_instance(&self) -> Result<&Instance, PreviewError> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or_else(|| failure("No preview is loaded."))?;
+        if self.debugger.is_some()
+            || active.windows.selection().is_some()
+            || active.windows.closed()
+        {
+            return Err(failure("Open the main live preview to use game files."));
+        }
+        Ok(&active.instance)
+    }
+
+    fn load_game_file(
+        &mut self,
+        kind: game_file::GameFile,
+        value: Value,
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        let accepted = game_file::load(self.game_file_instance()?, kind, value)?;
+        let (mut reply, frame) = self.render_active(!self.check)?;
+        match kind {
+            game_file::GameFile::Replay => reply.replay_loaded = Some(accepted),
+            game_file::GameFile::Save => reply.game_save_loaded = Some(accepted),
+            game_file::GameFile::Stage => reply.stage_loaded = Some(accepted),
+        }
+        Ok((reply, frame))
+    }
+
+    fn save_game_file(&self, kind: game_file::GameFile) -> Result<(Reply, Vec<u8>), PreviewError> {
+        let value = game_file::save(self.game_file_instance()?, kind)?;
+        let reply = match (kind, value) {
+            (game_file::GameFile::Replay, Value::StringList(tokens)) => Reply {
+                replay_tokens: Some(tokens),
+                ..Reply::default()
+            },
+            (game_file::GameFile::Save, Value::StringList(tokens)) => Reply {
+                game_save_tokens: Some(tokens),
+                ..Reply::default()
+            },
+            (game_file::GameFile::Stage, Value::String(contents)) => Reply {
+                stage_contents: Some(contents),
+                ..Reply::default()
+            },
+            _ => return Err(failure("Unexpected data from the game file callback.")),
+        };
+        Ok((reply, Vec::new()))
+    }
+
     fn request(&mut self, request: Request) -> Result<(Reply, Vec<u8>), PreviewError> {
         match request {
             Request::DebugBreakpoints { breakpoints } => {
@@ -922,6 +1002,21 @@ impl Host {
                     scene_edit::restore_selection((old, old_layout), (new, new_layout), &selection)
                 });
                 let reply = Reply {
+                    replay_files: if self.debugger.is_none() {
+                        game_file::capabilities(&preview.instance, game_file::GameFile::Replay)
+                    } else {
+                        None
+                    },
+                    game_save_files: if self.debugger.is_none() {
+                        game_file::capabilities(&preview.instance, game_file::GameFile::Save)
+                    } else {
+                        None
+                    },
+                    stage_files: if self.debugger.is_none() {
+                        game_file::capabilities(&preview.instance, game_file::GameFile::Stage)
+                    } else {
+                        None
+                    },
                     native_dialog: preview
                         .windows
                         .begin_native_dialog()
@@ -935,6 +1030,18 @@ impl Host {
                 Ok((reply, Vec::new()))
             }
             Request::Frame => self.render_active(true),
+            Request::LoadReplay { tokens } => {
+                self.load_game_file(game_file::GameFile::Replay, Value::StringList(tokens))
+            }
+            Request::SaveReplay => self.save_game_file(game_file::GameFile::Replay),
+            Request::LoadGameSave { tokens } => {
+                self.load_game_file(game_file::GameFile::Save, Value::StringList(tokens))
+            }
+            Request::SaveGameSave => self.save_game_file(game_file::GameFile::Save),
+            Request::LoadStage { contents } => {
+                self.load_game_file(game_file::GameFile::Stage, Value::String(contents))
+            }
+            Request::SaveStage => self.save_game_file(game_file::GameFile::Stage),
             Request::ViewportStatistics { enabled } => {
                 let renderer = self
                     .renderer
@@ -1540,6 +1647,240 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_files_use_only_the_active_components_typed_callbacks() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"
+            export component Replay inherits Window {
+                in-out property <[string]> recorded: ["initial"];
+                callback import-replay(tokens: [string]) -> bool => {
+                    let valid = Model.at(tokens, 0, "") == "archive";
+                    if valid { root.recorded = tokens; }
+                    valid
+                }
+                callback export-replay() -> [string] => { root.recorded }
+            }
+            export component Other inherits Window {
+                callback import-replay(tokens: string) -> bool => { true }
+                callback export-replay() -> int => { 1 }
+            }
+        "#;
+        host.load(
+            "preview-replay.xr",
+            source,
+            BTreeMap::new(),
+            Some("Replay".into()),
+        )
+        .unwrap();
+        assert!(
+            host.request(Request::SaveReplay).is_err(),
+            "a staged scene is not active"
+        );
+        let activated = host
+            .request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+            .0;
+        let capabilities = activated.replay_files.unwrap();
+        assert!(capabilities.load && capabilities.save);
+        let archive = vec!["archive".to_owned(), "航线".to_owned()];
+        let loaded = host
+            .request(Request::LoadReplay {
+                tokens: archive.clone(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(loaded.replay_loaded, Some(true));
+        let rejected = host
+            .request(Request::LoadReplay {
+                tokens: vec!["wrong format".into()],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(rejected.replay_loaded, Some(false));
+        assert!(
+            host.request(Request::LoadReplay {
+                tokens: vec!["archive".to_owned(), "a".repeat(1024 * 1024)]
+            })
+            .is_err()
+        );
+        assert!(
+            host.request(Request::LoadReplay {
+                tokens: vec!["archive".to_owned(), "\0".repeat(180_000)],
+            })
+            .is_err(),
+            "escaping can exceed the file limit even when the decoded string fits",
+        );
+        let saved = host.request(Request::SaveReplay).unwrap().0;
+        assert_eq!(saved.replay_tokens, Some(archive));
+
+        host.load(
+            "preview-replay.xr",
+            source,
+            BTreeMap::new(),
+            Some("Other".into()),
+        )
+        .unwrap();
+        let activated = host
+            .request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+            .0;
+        assert!(activated.replay_files.is_none());
+        assert!(
+            host.request(Request::LoadReplay {
+                tokens: vec!["archive".to_owned()]
+            })
+            .is_err()
+        );
+        assert!(host.request(Request::SaveReplay).is_err());
+    }
+
+    #[test]
+    fn game_save_files_do_not_dispatch_to_replay_callbacks() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"
+            export component World inherits Window {
+                in-out property <[string]> state: ["fresh"];
+                callback import-save(tokens: [string]) -> bool => {
+                    let valid = Model.at(tokens, 0, "") == "world";
+                    if valid { root.state = tokens; }
+                    valid
+                }
+                callback export-save() -> [string] => { root.state }
+            }
+        "#;
+        host.load(
+            "preview-save.xr",
+            source,
+            BTreeMap::new(),
+            Some("World".into()),
+        )
+        .unwrap();
+        let activated = host
+            .request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+            .0;
+        assert!(activated.replay_files.is_none());
+        let capabilities = activated.game_save_files.unwrap();
+        assert!(capabilities.load && capabilities.save);
+        assert!(host.request(Request::SaveReplay).is_err());
+        let snapshot = vec!["world".into(), "基地".into()];
+        let loaded = host
+            .request(Request::LoadGameSave {
+                tokens: snapshot.clone(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(loaded.game_save_loaded, Some(true));
+        let invalid = host
+            .request(Request::LoadGameSave {
+                tokens: vec!["replay".into()],
+            })
+            .unwrap()
+            .0;
+        assert_eq!(invalid.game_save_loaded, Some(false));
+        assert!(
+            host.request(Request::LoadGameSave {
+                tokens: vec!["\0".repeat(180_000)]
+            })
+            .is_err()
+        );
+        let saved = host.request(Request::SaveGameSave).unwrap().0;
+        assert_eq!(saved.game_save_tokens, Some(snapshot));
+    }
+
+    #[test]
+    fn stage_files_preserve_text_and_use_the_stage_hooks() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"
+            export component Workshop inherits Window {
+                in-out property <string> stage: "";
+                callback import-stage(contents: string) -> bool => {
+                    let valid = Strings.contains(contents, "[markers]");
+                    if valid { root.stage = contents; }
+                    valid
+                }
+                callback export-stage() -> string => { root.stage }
+            }
+            export component WrongTypes inherits Window {
+                callback import-stage(tokens: [string]) -> bool => { true }
+                callback export-stage() -> [string] => { ["not stage text"] }
+            }
+        "#;
+        host.load(
+            "preview-stage.xr",
+            source,
+            BTreeMap::new(),
+            Some("Workshop".into()),
+        )
+        .unwrap();
+        assert!(host.request(Request::SaveStage).is_err());
+        let active = host
+            .request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+            .0;
+        let capabilities = active.stage_files.unwrap();
+        assert!(capabilities.load && capabilities.save);
+        assert!(active.replay_files.is_none() && active.game_save_files.is_none());
+        assert!(host.request(Request::SaveStage).is_err(), "empty stage");
+        let stage = "S . G\r\n[markers]\r\npickup 电芯 1 0 battery\r\n";
+        let loaded = host
+            .request(Request::LoadStage {
+                contents: stage.into(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(loaded.stage_loaded, Some(true));
+        let rejected = host
+            .request(Request::LoadStage {
+                contents: "invalid stage".into(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(rejected.stage_loaded, Some(false));
+        assert!(
+            host.request(Request::LoadStage {
+                contents: "a".repeat(1024 * 1024 + 1),
+            })
+            .is_err()
+        );
+        let saved = host.request(Request::SaveStage).unwrap().0;
+        assert_eq!(saved.stage_contents.as_deref(), Some(stage));
+        assert!(saved.game_save_tokens.is_none() && saved.replay_tokens.is_none());
+
+        host.load(
+            "preview-stage.xr",
+            source,
+            BTreeMap::new(),
+            Some("WrongTypes".into()),
+        )
+        .unwrap();
+        let active = host
+            .request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+            .0;
+        assert!(active.stage_files.is_none());
+        assert!(host.request(Request::SaveStage).is_err());
+    }
 
     #[test]
     fn gamepad_protocol_orders_snapshots_and_neutralizes_held_input_on_reload() {

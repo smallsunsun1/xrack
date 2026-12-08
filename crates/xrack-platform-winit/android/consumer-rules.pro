@@ -2,17 +2,32 @@
 -keep,includedescriptorclasses class dev.xrack.platform.XRackActivity { *; }
 -keep class dev.xrack.platform.XRackActivity$* { *; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackSurfaceView { native <methods>; }
+-keepclasseswithmembernames class dev.xrack.platform.XRackVoiceNative { native <methods>; }
 -keepclassmembers class dev.xrack.platform.XRackSurfaceView {
     void updateAccessibility(long, int, int[], float[], java.lang.String[]);
 }
 -keep class dev.xrack.platform.XRackEditorState {
-    <init>(long, java.lang.String, int, int, int, boolean);
+    <init>(long, java.lang.String, int, int, int, boolean, int, int, int, int);
+}
+-keep class dev.xrack.platform.XRackDialogRequest {
+    <init>(long, int, java.lang.String, java.lang.String, java.lang.String, java.lang.String[], java.lang.String, java.lang.String);
+}
+-keep class dev.xrack.platform.XRackAutofillField {
+    <init>(int, int, int, boolean, float, float, float, float, java.lang.String);
 }
 -keep interface dev.xrack.platform.XRackHostCallback {
     java.lang.Object dispatch(java.lang.Object[]);
 }
 -keepclassmembers class * implements dev.xrack.platform.XRackHostCallback {
     java.lang.Object dispatch(java.lang.Object[]);
+}
+-keep class dev.xrack.platform.XRackNativeLength {
+    <init>(double);
+    double getPixels();
+}
+-keep class dev.xrack.platform.XRackNativeColor {
+    <init>(int);
+    int getRgba();
 }
 -keep class dev.xrack.platform.XRackNativeRecord {
     <init>(java.lang.String, java.lang.String[], java.lang.Object[]);

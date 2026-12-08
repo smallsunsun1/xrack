@@ -1,0 +1,62 @@
+import { GameLootPickup, GameLootTable, LootDrawMode, LootEntry, LootOutcome, LootRoll } from "../../crates/xrack/ui/game_loot.xr";
+import { GameInventory, InventoryItem, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+export component LootProbe inherits Window {
+    in-out property <bool> without: false;
+    in-out property <int> shape: 0;
+    out property <string> result <- match root.roll-result.result {
+        Rolled => "rolled", InvalidTable => "table", InvalidDraws => "draws", Overflow => "overflow",
+    };
+    out property <int> draws <- root.roll-result.draws;
+    out property <int> empty <- root.roll-result.empty;
+    out property <int> quantity-a <- root.a.count;
+    out property <int> quantity-b <- root.b.count;
+    out property <string> first-item <- root.first.id;
+    out property <int> rng-state <- table.snapshot();
+    out property <int> ticket <- pickup.ticket;
+    out property <int> pending-count <- Model.count(pickup.rewards);
+    out property <int> receipts: 0;
+    out property <int> stock-a <- bag.quantity("a");
+    out property <string> claim-result: "";
+
+    private property <LootRoll> roll-result;
+    private property <InventoryStack> none;
+    private property <InventoryStack> a <- Model.at(root.roll-result.rewards, Model.index-of(root.roll-result.rewards, "id", "a"), root.none);
+    private property <InventoryStack> b <- Model.at(root.roll-result.rewards, Model.index-of(root.roll-result.rewards, "id", "b"), root.none);
+    private property <InventoryStack> first <- Model.at(root.roll-result.rewards, 0, root.none);
+
+    table := GameLootTable {
+        mode <- root.without ? LootDrawMode::WithoutReplacement : LootDrawMode::WithReplacement;
+        entries <- root.shape == 2 ? [
+            LootEntry { weight: 1, outcome: LootOutcome::Item("a", 9223372036854775807, 9223372036854775807) },
+        ] : [
+            LootEntry { weight: root.shape == 1 ? -1 : root.shape == 3 ? 2147483648 : 1, outcome: LootOutcome::Nothing },
+            LootEntry { weight: 3, outcome: LootOutcome::Item("a", 2, 3) },
+            LootEntry { weight: 2, outcome: LootOutcome::Item("b", 1, 1) },
+            LootEntry { weight: 0, outcome: LootOutcome::Item("unused", 1, 1) },
+        ];
+    }
+
+    bag := GameInventory {
+        capacity: 1;
+        catalog: [InventoryItem { id: "filler", stack-limit: 1 }, InventoryItem { id: "a", stack-limit: 4 }];
+    }
+
+    pickup := GameLootPickup {
+        receive(rewards) => { bag.exchange([], rewards) }
+        claimed(ticket, rewards) => { root.receipts += 1; }
+    }
+
+    callback seed(value: int) => { table.reset(value); }
+    callback restore(value: int) -> bool => { table.restore(value) }
+    callback roll(count: int) => { root.roll-result = table.roll(count); }
+    callback fill() => { bag.restore([InventoryStack { id: "filler", count: 1 }]); }
+    callback unload() => { bag.restore([]); }
+    callback publish(count: int) -> int => { pickup.publish([InventoryStack { id: "a", count: count }]) }
+    callback clear() => { pickup.clear(); }
+    callback claim(ticket: int) => {
+        root.claim-result = match pickup.claim(ticket) {
+            Claimed => "claimed", Invalid => "invalid", NoSpace => "full", Stale => "stale", Busy => "busy",
+        };
+    }
+}

@@ -90,13 +90,17 @@ bazel run --config=media //examples/voice:voice
 
 Android 和 iOS 的 Bazel 应用用 `--config=mobile-voice` 启用 `xrack::voice`。从用户操作中调用 `window.start_voice_capture().await`，由当前窗口处理麦克风授权，再打开系统输入设备。返回的 `VoiceCapture` 提供与桌面一致的 48 kHz 单声道 `VoiceFrame`，每帧 480 个 `f32` 样本。应用可用 `recv().await` 接入自己的传输或信号处理逻辑。原生音频回调通过固定容量队列向采集线程交付数据，丢帧会留下序号间隔。
 
-Android 应用需在 Manifest 声明 `RECORD_AUDIO`，iOS 应用需在 `Info.plist` 提供 `NSMicrophoneUsageDescription`。进入后台时可调用 `stop()` 或释放采集句柄。移动端也可用 `VoicePlayback::open()` 在默认输出路径播放 `VoiceFrame`。[双平台语音示例](../examples/mobile-voice/README.md)
+Android 应用需在 Manifest 声明 `RECORD_AUDIO`，iOS 应用需在 `Info.plist` 提供 `NSMicrophoneUsageDescription`。进入后台时可调用 `stop()` 或释放采集句柄。移动端可用 `VoicePlaybackWorker::start()` 在工作线程打开默认输出路径，再用 `push(&frame)` 播放 `VoiceFrame`。设备启动期间返回 `Opening`，准备好后返回 `Accepted`。用 `played_samples()` 查询音频回调已消耗的单声道样本数。[双平台语音示例](../examples/mobile-voice/README.md)
 
 ## 移动端拍照
 
 Android 和 iOS App 可以从点击等用户操作中调用 `window.capture_photo().await`。确认拍摄后返回 `Ok(Some(CapturedPhoto))`，取消时返回 `Ok(None)`，权限不足、相机不可用或输出失败时返回错误。`CapturedPhoto::path()` 指向应用私有目录中的 JPEG，保留 `CapturedPhoto` 直到文件读取、分享或导出结束。释放它时会清理临时文件。[拍照与保存示例](../examples/mobile-camera/README.md)
 
 Android 把拍摄交给系统相机应用，并按本次拍摄授予临时输出 URI 的访问权。应用如果已经在 Manifest 声明 `CAMERA`，XRack 会先处理该权限。iOS 使用 UIKit 的相机界面，在相机可用后请求授权，并要求在 Info.plist 配置 `NSCameraUsageDescription`。[Android 相机 Intent](https://developer.android.com/guide/components/intents-common#Camera) · [UIKit 相机界面](https://developer.apple.com/documentation/uikit/uiimagepickercontroller)
+
+### 保存到系统相册
+
+`DesktopWindow::save_photo_to_library(path).await` 将一张本地图片保存到系统相册。请保留源文件或持有它的 `CapturedPhoto`、`PhotoSelection`，直到返回结果。Android 10 及以上用 MediaStore 发布副本。Android 8 至 9 须在 Manifest 声明 `WRITE_EXTERNAL_STORAGE` 并将 `maxSdkVersion` 设为 28，XRack 会在保存时请求该权限。iOS 须声明 `NSPhotoLibraryAddUsageDescription`，并使用系统的仅添加权限。授权拒绝或保存失败会返回错误。[Android 共享媒体](https://developer.android.com/training/data-storage/shared/media) · [iOS 添加照片权限](https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media)
 
 ## 移动端应用事件
 
@@ -136,7 +140,9 @@ iOS 用应用的 Keychain，条目设为设备解锁时可读、仅限当前设�
 
 ## 移动端相机和麦克风权限
 
-Android 和 iOS 应用可以从当前窗口用 `permission_status(MobilePermission::Microphone).await` 查询授权，再在用户选择功能时用 `request_permission(...).await` 请求系统授权。相机对应 `MobilePermission::Camera`。在 `spawn_local` 中等待结果，获得 `PermissionStatus::Granted` 后再建立媒体会话。应用重新进入前台时可以重新查询授权。Android 的查询会将尚无授权的情况统一报告为 `Denied`，iOS 也会返回 `Undetermined` 或 `Restricted`。已授权的请求直接返回当前状态。[Android 运行时权限](https://developer.android.com/training/permissions/requesting) · [Apple 媒体授权状态](https://developer.apple.com/documentation/avfoundation/avauthorizationstatus)
+Android 和 iOS 应用可以从当前窗口用 `permission_status(MobilePermission::Microphone).await` 查询授权，再在用户选择功能时用 `request_permission(...).await` 请求系统授权。相机对应 `MobilePermission::Camera`。在 `spawn_local` 中等待结果，获得 `PermissionStatus::Granted` 后再建立媒体会话。Android 的查询会将尚无授权的情况统一报告为 `Denied`，iOS 也会返回 `Undetermined` 或 `Restricted`。已授权的请求直接返回当前状态。[Android 运行时权限](https://developer.android.com/training/permissions/requesting) · [Apple 媒体授权状态](https://developer.apple.com/documentation/avfoundation/avauthorizationstatus)
+
+用 `window.observe_permission(permission)?` 创建观察，在界面任务里调用 `updates.next().await`。窗口激活和授权请求完成后会重新查询，只交付变化的结果。返回应用设置时即可更新界面。观察本身不会弹出系统提示，关闭窗口或释放观察对象会结束观察。
 
 应用仍需声明实际使用的权限。Android 在自己的 Manifest 声明 `android.permission.CAMERA` 或 `android.permission.RECORD_AUDIO`，iOS 在自己的 `Info.plist` 提供 `NSCameraUsageDescription` 或 `NSMicrophoneUsageDescription`。配置缺失会作为错误返回。[双平台权限示例](../examples/mobile-permissions/README.md)
 
@@ -162,6 +168,8 @@ Android 应用在 Manifest 里注册支持的 `VIEW`、`SEND`、`SEND_MULTIPLE` 
 
 Android 应用须声明 `ACCESS_COARSE_LOCATION`。同时声明 `ACCESS_FINE_LOCATION` 时会一起请求，用户可在支持的系统上选择大致位置。iOS 应用须在 Info.plist 声明 `NSLocationWhenInUseUsageDescription`，系统按用户选择的精度提供位置。[iOS 使用期间授权](https://developer.apple.com/documentation/corelocation/cllocationmanager/requestwheninuseauthorization())
 
+用 `location_authorization().await` 查询当前授权级别，或用 `observe_location_authorization()` 观察窗口激活后变化的授权。两者都区分 `Approximate` 和 `Precise`，只读取授权与精度设置。[Android 定位精度切换](https://developer.android.com/develop/sensors-and-location/location/testing)
+
 地图、运动等需要持续更新的页面可以调用 `window.watch_location(5.0)?`，请求按约 5 米的移动距离接收定位。传入 `0.0` 时采用系统的更新节奏。持有返回的 `LocationUpdates`，在 UI 任务中循环调用 `next_fix().await` 即可更新界面。消费速度低于系统回调速度时，这个接口保留最新的一笔位置。
 
 停止追踪时释放 `LocationUpdates`。应用失去前台活跃状态也会结束订阅，恢复后可按业务需要重新订阅。系统服务失败、授权撤销或订阅结束时，`next_fix()` 返回错误。[Android 持续定位](https://developer.android.com/reference/android/location/LocationManager#requestLocationUpdates(java.lang.String,long,float,android.location.LocationListener)) · [iOS 持续定位](https://developer.apple.com/documentation/corelocation/cllocationmanager/startupdatinglocation())
@@ -171,6 +179,8 @@ Android 应用须声明 `ACCESS_COARSE_LOCATION`。同时声明 `ACCESS_FINE_LOC
 在 Android 或 iOS 上，用 `window.request_permission(MobilePermission::Notifications).await` 处理用户主动开启通知的操作。获得 `PermissionStatus::Granted` 后，将 `LocalNotification` 交给 `window.schedule_local_notification(reminder).await`。`delay` 为零时请求立即送达。应用可以安排多个 ID。预约相同 ID 会替换待送达的提醒，调用 `window.cancel_local_notification(id).await` 会取消等待中的提醒并移除已显示的同 ID 通知。
 
 通知可携带 `route`，点击后由 `Desktop::on_open_url` 在 UI 线程交给应用。应用根据路由字符串定位业务内容。Android 应用需声明 `POST_NOTIFICATIONS`，Android 13 及以后可从应用内请求授权。在较早的 Android 上查询系统通知开关。系统使用 **Reminders** 通知渠道，延迟触发遵循 Android 的非精确调度。iOS 应用通过 `UserNotifications` 请求授权，XRack 宿主会在启动前注册通知代理。如果宿主已经拥有原生代理，由宿主处理通知呈现与点击。[Android 通知权限](https://developer.android.com/develop/ui/views/notifications/notification-permission) · [iOS 通知代理](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate) · [可运行示例](../examples/mobile-notifications/README.md)
+
+`notification_settings().await` 读取当前通知设置，`observe_notification_settings()` 在窗口激活、请求授权或成功安排提醒后刷新。Android 返回应用开关和提醒渠道状态，iOS 返回授权级别及提醒、声音、角标设置。用 `open_notification_settings().await` 打开系统设置。Android 应用级通知已开启且提醒渠道存在时会直达该渠道。[Android 渠道设置](https://developer.android.com/reference/android/provider/Settings#ACTION_CHANNEL_NOTIFICATION_SETTINGS) · [Apple 通知设置](https://developer.apple.com/documentation/usernotifications/unnotificationsettings)
 
 Android 应用可以在自己的 Manifest 中声明 `RECEIVE_BOOT_COMPLETED`，并为 `dev.xrack.platform.XRackNotifications` 添加 `BOOT_COMPLETED` 过滤器，启用重启恢复。恢复从本版新建或更新的预约开始生效。系统解锁后，XRack 读取应用私有存储里的待发提醒。未来提醒按预约时间重新登记，已经到期的提醒进入系统投递队列。系统只恢复每个 ID 最新的未取消预约。[示例 Manifest](../examples/mobile-notifications/AndroidManifest.xml) · [Android 闹钟恢复](https://developer.android.com/develop/background-work/services/alarms#boot)
 
@@ -211,6 +221,13 @@ iOS 上，同一 XRack 窗口的 `.xr` 原生对话框与 Rust 发起的 Files�
 ### Android 目录授权
 
 对系统目录选择器返回的 `AndroidDirectory`，可在工作线程调用 `persist_read_access()`，保留该目录的读取授权。把返回值保存在应用私有目录，再次启动时用 `AndroidDirectory::from_persisted_uri(&android_app, &saved)` 恢复目录。Android 会检查保存的读取授权。用户撤销授权、目录被移走或文档提供方不可用时，可以重新打开选择器。应用更换已记住的目录时可以用 `release_persisted_read_access()` 释放旧授权。[Android Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions)
+
+### 独立 Rust 应用的可写目录
+
+两端都用 `DesktopWindow::select_writable_directory().await` 选择保存目录。目录操作和书签恢复在工作线程执行。新建文件遇到同名项目会报错，已有数据保留。[目录笔记示例](../examples/mobile-directory/README.md)
+
+- Android 用 `persist_write_access()` 保存读写授权，重启后用 `AndroidDirectory::from_persisted_writable_uri(&android_app, &saved)` 恢复。`create_directory("exports")` 返回子目录，随后可以调用 `create_file("note.txt", "text/plain", bytes)`。用 `release_persisted_access()` 撤销根目录的读写授权，目录移走后也可以用保存的 URI 调用 `AndroidDirectory::release_persisted_uri()`。
+- iOS 用 `bookmark_data()` 保存书签，重启后调用 `IosDirectory::from_writable_bookmark(&saved)`。`create_directory("exports")` 后可调用 `create_file("exports/note.txt", bytes)`。每次操作都在 Files 的协调访问期间打开 security scope。
 
 ### Android 和 iOS 相册选图
 

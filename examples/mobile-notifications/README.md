@@ -1,5 +1,7 @@
 # XRack 移动端本地提醒
 
+页面显示系统当前的通知设置。Android 分别显示应用通知开关和提醒渠道状态，iOS 显示声音设置。点击 **Open reminder settings** 后从系统设置返回，页面会自动刷新。
+
 打开示例后点击 **Enable notifications** 并授予权限。**Show now** 立即请求通知。用 **Reminder delay** 选择 8、30 或 90 秒，再点击 **Schedule reminder**。回到主屏幕后等待系统通知。点击 **Water the plants** 会返回示例并显示 **Opened plant reminder**。用 **Cancel reminder** 可取消等待中的提醒或移除已经显示的通知。
 
 ## Android

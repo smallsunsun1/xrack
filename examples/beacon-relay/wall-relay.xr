@@ -1,0 +1,145 @@
+import { TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct GameKey { action: string, key: string }
+
+export component WallRelay inherits Window {
+    title: "XRack · Wall Relay";
+    width: 492px; height: 423px; background: #101c2a;
+
+    in property <bool> realtime: true;
+    out property <point2d> position <- runner.position;
+    out property <int> wall-kicks: 0;
+    out property <bool> won <- root.position.y <= 54px;
+
+    private property <bool> practice: false;
+    private property <float> steering: 0;
+    private property <bool> jump-queued: false;
+    private property <int> jump-presses: 0;
+    private property <[int]> tiles: [
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1, -1, -1, -1, -1, -1, 1, -1,
+        -1, 1,  1,  1,  1,  1,  1, 1, -1,
+    ];
+
+    callback reset() => {
+        root.practice = false;
+        root.steering = 0;
+        root.jump-queued = false;
+        root.jump-presses = keys.action-press-count("jump");
+        root.wall-kicks = 0;
+        runner.teleport(Point2D.new(74px, 289px));
+    }
+    callback start-practice() => {
+        root.reset();
+        root.practice = true;
+        root.steering = -1;
+        runner.teleport(Point2D.new(74px, 268px));
+    }
+    callback advance(seconds: float) => {
+        if !root.won {
+            let axis = keys.action-axis("left", "right");
+            let count = keys.action-press-count("jump");
+            let horizontal = root.practice || axis == 0 ? root.steering : axis;
+            let jump = root.jump-queued || count != root.jump-presses
+                || root.practice && (runner.on-floor || runner.wall-side * horizontal > 0);
+            root.jump-queued = false;
+            root.jump-presses = count;
+            runner.step(seconds, horizontal, jump);
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && !root.won;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+    keys := FocusScope {
+        width: 100%; height: 100%; focus-on-click: true;
+        initial-focus <- jump-button;
+        game-enabled <- !root.practice && !root.won;
+        game-actions: [
+            GameKey { action: "left", key: "ArrowLeft" },
+            GameKey { action: "right", key: "ArrowRight" },
+            GameKey { action: "jump", key: "ArrowUp" },
+        ];
+        Text { x: 18px; y: 10px; text: "Wall Relay"; font-size: 29px; color: #eaf6ff; }
+        Rectangle {
+            x: 18px; y: 59px; width: 288px; height: 330px;
+            clip: true; border-radius: 12px; background: #192b42;
+            for tile[cell] in root.tiles: Rectangle {
+                visible <- tile == 1;
+                x <- (cell % 9) * 32px;
+                y <- (cell / 9) * 30px;
+                width: 32px; height: 30px; border-width: 1px; border-color: #3b526d;
+                background: #2d425b;
+            }
+            Rectangle {
+                x: 64px; y: 41px; width: 160px; height: 3px;
+                background <- root.won ? #8de7b4 : #467d7a;
+            }
+            Rectangle {
+                x: 134px; y: 30px; width: 20px; height: 20px; border-radius: 6px;
+                border-width: 2px; border-color: #adf0ca;
+                background <- root.won ? #bcf8b5 : #69cea8;
+            }
+            runner := TileCharacter2D {
+                tiles <- root.tiles;
+                map-columns: 9; tile-width: 32px; tile-height: 30px;
+                position: Point2D.new(74px, 289px); body-width: 20px; body-height: 22px;
+                speed: 240px; gravity: 810px; jump-speed: 390px; jump-buffer-seconds: 0.12;
+                wall-slide-speed: 64px; wall-jump-speed: 310px; wall-jump-lock-seconds: 0.18;
+                wall-jumped(side) => {
+                    root.wall-kicks += 1;
+                    if root.practice { root.steering = -side; }
+                }
+                Sprite2D {
+                    x: -5px; y: -4px; width: 30px; height: 28px;
+                    source: @image-url("runner-atlas.png"); frame-columns: 3; frame-rows: 2;
+                    frame-index <- root.won ? 5 : runner.wall-sliding ? 4 : runner.on-floor ? 0 : 3;
+                    image-rendering: pixelated;
+                }
+            }
+        }
+        relay-status := Text {
+            x: 326px; y: 65px; width: 146px; height: 26px; color: #a8ebcb;
+            text <- root.won ? "Relay linked" : runner.wall-sliding ? "Sliding" : runner.on-floor ? "On the deck" : "Airborne";
+        }
+        Text {
+            x: 326px; y: 98px; width: 146px; height: 22px; color: #c5d6e6;
+            text <- Strings.format("Wall jumps  {}", root.wall-kicks);
+        }
+        Text { x: 326px; y: 138px; text: "← / →  Move"; color: #a3bbcf; }
+        Text { x: 326px; y: 164px; text: "↑  Jump"; color: #a3bbcf; }
+        practice-button := Button {
+            x: 326px; y: 211px; width: 146px; height: 36px; text: "Practice route";
+            clicked => { root.start-practice(); }
+        }
+        jump-button := Button {
+            x: 326px; y: 258px; width: 146px; height: 36px; text: "Jump";
+            enabled <- !root.won && !root.practice;
+            clicked => { root.jump-queued = true; keys.focus(); }
+        }
+        left-button := Button {
+            x: 326px; y: 303px; width: 70px; height: 34px; text: "Left";
+            enabled <- !root.won && !root.practice;
+            clicked => { root.steering = root.steering == -1 ? 0 : -1; keys.focus(); }
+        }
+        right-button := Button {
+            x: 402px; y: 303px; width: 70px; height: 34px; text: "Right";
+            enabled <- !root.won && !root.practice;
+            clicked => { root.steering = root.steering == 1 ? 0 : 1; keys.focus(); }
+        }
+        reset-button := Button {
+            x: 326px; y: 348px; width: 146px; height: 36px; text: "Reset";
+            clicked => { root.reset(); keys.focus(); }
+        }
+    }
+}

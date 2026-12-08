@@ -1,0 +1,158 @@
+import { CraftQuote, CraftRecipe, CraftResult, GameCrafting } from "../../crates/xrack/ui/crafting.xr";
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+export component WorkshopRelay inherits Window {
+    title: "XRack · Workshop Relay"; width: 760px; height: 438px; background: #111c2a;
+
+    out property <bool> ready: false;
+    out property <bool> unlocked: false;
+    out property <int> ore <- inventory.quantity("ore");
+    out property <int> wire <- inventory.quantity("wire");
+    out property <int> tools <- inventory.quantity("calibrator");
+    out property <int> cores <- inventory.quantity("signal-core");
+    out property <int> slots <- inventory.slots-used;
+    out property <int> crafted: 0;
+    out property <int> inventory-edits: 0;
+    out property <string> state: "Awaiting stock";
+
+    private property <color> accent <- root.cores > 0 ? #84dfc3 : #ebce99;
+    private property <CraftQuote> last;
+
+    inventory := GameInventory {
+        capacity: 3;
+        catalog: [
+            InventoryItem { id: "ore", stack-limit: 4 },
+            InventoryItem { id: "wire", stack-limit: 4 },
+            InventoryItem { id: "calibrator", stack-limit: 1 },
+            InventoryItem { id: "signal-core", stack-limit: 1 },
+        ];
+        changed => { root.inventory-edits += 1; }
+    }
+
+    press := GameCrafting {
+        recipes: [
+            CraftRecipe {
+                id: "signal-core",
+                ingredients: [InventoryStack { id: "ore", count: 2 }, InventoryStack { id: "wire", count: 2 }],
+                tools: [InventoryStack { id: "calibrator", count: 1 }],
+                products: [InventoryStack { id: "signal-core", count: 1 }],
+            },
+        ];
+        unlocked(id) => { root.unlocked }
+        inspect(costs, rewards, tools) => { inventory.can-exchange-with-tools(costs, rewards, tools) }
+        exchange(costs, rewards, tools) => { inventory.exchange-with-tools(costs, rewards, tools) }
+        crafted(receipt) => { root.crafted += receipt.batches; }
+    }
+
+    callback reset() => {
+        root.unlocked = false;
+        root.crafted = 0;
+        root.ready = inventory.restore([
+            InventoryStack { id: "ore", count: 3 },
+            InventoryStack { id: "wire", count: 3 },
+            InventoryStack { id: "calibrator", count: 1 },
+        ]) == InventoryResult::Applied;
+        root.inventory-edits = 0;
+        root.state = "Blueprint locked";
+    }
+
+    callback unlock() => { if root.ready { root.unlocked = true; root.state = "Blueprint ready"; } }
+    callback trim-ore() => {
+        if root.ready && inventory.take("ore", 1) == InventoryResult::Applied { root.state = "Ore removed"; }
+    }
+
+    callback inspect(apply: bool) => {
+        root.last = apply ? press.craft("signal-core", 1) : press.quote("signal-core", 1);
+        root.state = match root.last.result {
+            Ready => "Ready to craft", Crafted => "Core assembled", Locked => "Blueprint locked",
+            NoSpace => "Inventory full", MissingItems => "Missing inputs",
+            Invalid => "Invalid request", UnknownRecipe => "Recipe missing", Busy => "Workshop busy",
+        };
+    }
+
+    Text { x: 20px; y: 11px; width: 480px; height: 40px; text: "Workshop Relay"; font-size: 29px; color: #edf6ff; }
+    Text {
+        x: 20px; y: 54px; width: 720px; height: 24px; font-size: 13px; color: #acc4d9;
+        text: "Assemble a signal core from two ore and two wire. Keep the calibrator and free a slot.";
+    }
+    state-label := Text {
+        x: 502px; y: 20px; width: 238px; height: 26px; font-size: 16px; horizontal-alignment: right;
+        text <- root.state; color <- root.accent;
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 350px; height: 230px; border-radius: 8px; background: #20384c;
+        Text { x: 14px; y: 10px; text: "2D / MATERIALS"; color: #aec9df; font-size: 13px; }
+        Rectangle {
+            x: 22px; y: 44px; width: 148px; height: 60px; border-radius: 6px; background: #2a4a5c;
+            Text { x: 13px; y: 21px; color: #e1f0f7; text <- Strings.format("Ore     {}", root.ore); }
+        }
+        Rectangle {
+            x: 180px; y: 44px; width: 148px; height: 60px; border-radius: 6px; background: #2a4a5c;
+            Text { x: 13px; y: 21px; color: #e1f0f7; text <- Strings.format("Wire     {}", root.wire); }
+        }
+        Rectangle {
+            x: 22px; y: 114px; width: 148px; height: 60px; border-radius: 6px; background: #36566d;
+            Text { x: 13px; y: 21px; color: #e1f0f7; text <- Strings.format("Calibrator     {}", root.tools); }
+        }
+        Rectangle {
+            x: 180px; y: 114px; width: 148px; height: 60px; border-radius: 6px;
+            background <- root.cores > 0 ? #38736b : #2a4a5c;
+            Text { x: 13px; y: 21px; color: #e1f0f7; text <- Strings.format("Signal core     {}", root.cores); }
+        }
+        Text { x: 22px; y: 189px; color: #afcbdc; text <- Strings.format("Inventory slots {} / 3", root.slots); }
+    }
+
+    SceneView3D {
+        x: 390px; y: 86px; width: 350px; height: 230px; camera: "eye";
+        scene-background: #20384c; scene-tone-map: none; ambient-intensity: 0.84;
+        eye := Camera3D {
+            position: Point3D.new(2.9, 3.8, 4.9); look-at-point: Point3D.new(0, 0.57, 0); orthographic-height: 3.6;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.55;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.47, -0.87, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0);
+            scale: Vector3D.new(4, 0.24, 2.5); color: #426679;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.22, 0);
+            scale: Vector3D.new(2.3, 0.44, 1.32); color: #688ea4;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-0.85, 0.7, -0.3);
+            scale: Vector3D.new(0.3, 1, 0.3); color: #57798b;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-0.28, 1.2, -0.3);
+            scale: Vector3D.new(1.45, 0.22, 0.64); color: #7596a9;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.51, 0.04);
+            scale: Vector3D.new(0.96, 0.11, 0.72); color: #3b5769;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.68, 0.04);
+            scale: Vector3D.new(0.74, 0.24, 0.61); color: #83dfc3; visible <- root.cores > 0;
+        }
+    }
+    Text { x: 403px; y: 95px; text: "3D / ASSEMBLY PRESS"; color: #aec9df; font-size: 13px; }
+    stats-label := Text {
+        x: 20px; y: 329px; width: 720px; height: 26px; color: #afcada; font-size: 15px;
+        text <- Strings.format("Ore {} · Wire {} · Calibrator {} · Cores {}     |     Inventory edits {}",
+            root.ore, root.wire, root.tools, root.cores, root.inventory-edits);
+    }
+
+    reset-button := Button { x: 20px; y: 375px; width: 111px; height: 39px; text <- root.ready ? "Restock" : "Load stock";
+        clicked => { root.reset(); } }
+    unlock-button := Button { x: 141px; y: 375px; width: 120px; height: 39px; text: "Unlock";
+        enabled <- root.ready && !root.unlocked; clicked => { root.unlock(); } }
+    check-button := Button { x: 271px; y: 375px; width: 102px; height: 39px; text: "Check";
+        enabled <- root.ready; clicked => { root.inspect(false); } }
+    trim-button := Button { x: 383px; y: 375px; width: 117px; height: 39px; text: "Trim ore";
+        enabled <- root.ready && root.ore > 0; clicked => { root.trim-ore(); } }
+    craft-button := Button { x: 510px; y: 375px; width: 102px; height: 39px; text: "Craft";
+        enabled <- root.ready; clicked => { root.inspect(true); } }
+}

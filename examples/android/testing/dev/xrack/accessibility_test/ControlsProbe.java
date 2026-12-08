@@ -34,7 +34,7 @@ public final class ControlsProbe extends Instrumentation {
         super.onCreate(arguments);
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
-            case "embedded-sdk", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
+            case "embedded-sdk", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
             default -> "dev.xrack.android_controls";
@@ -51,6 +51,10 @@ public final class ControlsProbe extends Instrumentation {
                 case "embedded-sdk" -> {
                     verifyEmbeddedSdk();
                     coverage = "embedded SDK button, slider, native IME, host callbacks and record models";
+                }
+                case "embedded-live-status" -> {
+                    verifyEmbeddedLiveStatus();
+                    coverage = "embedded SDK live region priority, virtual text events and retained focus";
                 }
                 case "embedded-gestures" -> {
                     verifyEmbeddedGestures();
@@ -128,6 +132,64 @@ public final class ControlsProbe extends Instrumentation {
             result.putString("stream", "\nFAIL " + details + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void verifyEmbeddedLiveStatus() throws TimeoutException {
+        int polite = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE;
+        int assertive = android.view.View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE;
+        waitFor("Sync pending", node -> node.getLiveRegion() == polite);
+        waitFor("Connection ready", node -> node.getLiveRegion() == assertive);
+        AccessibilityNodeInfo regular = waitFor("Regular status", node ->
+                node.getLiveRegion() == android.view.View.ACCESSIBILITY_LIVE_REGION_NONE);
+        require(regular.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS),
+                "could not focus the stable status node");
+        waitFor("Regular status", AccessibilityNodeInfo::isAccessibilityFocused);
+
+        verifyLiveChange("Update sync status", "Sync complete", polite);
+        verifyLiveChange("Update connection status", "Connection lost", assertive);
+        waitFor("Regular status", AccessibilityNodeInfo::isAccessibilityFocused);
+
+        verifyNoLiveChange("Update sync status");
+        verifyNoLiveChange("Update regular status");
+        waitFor("Regular status updated", AccessibilityNodeInfo::isAccessibilityFocused);
+        verifyNoLiveChange("Clear sync status");
+        require(find("Sync complete", node -> true) == null, "clearing a status left its old accessibility content");
+    }
+
+    private void verifyLiveChange(String trigger, String label, int liveRegion) throws TimeoutException {
+        AccessibilityNodeInfo button = waitFor(trigger, AccessibilityNodeInfo::isClickable);
+        AccessibilityEvent update = automation.executeAndWaitForEvent(
+                () -> click(button),
+                candidate -> isLiveTextUpdate(candidate)
+                        && candidate.getText().stream().anyMatch(label::contentEquals),
+                15_000);
+        AccessibilityNodeInfo source = update.getSource();
+        require(source != null && source.getLiveRegion() == liveRegion,
+                "the virtual source did not expose the expected live region");
+        require(label.contentEquals(source.getText()), "unexpected live region text");
+    }
+
+    private void verifyNoLiveChange(String trigger) throws TimeoutException {
+        AccessibilityNodeInfo button = waitFor(trigger, AccessibilityNodeInfo::isClickable);
+        try {
+            automation.executeAndWaitForEvent(() -> click(button), this::isStatusTextUpdate, 800);
+            throw new AssertionError("Unexpected live-region update after " + trigger);
+        } catch (TimeoutException expected) {
+            // The virtual live text did not change.
+        }
+    }
+
+    private boolean isStatusTextUpdate(AccessibilityEvent event) {
+        return event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                && event.getPackageName() != null && packageName.contentEquals(event.getPackageName())
+                && (event.getContentChangeTypes() & (AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT
+                    | AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION)) != 0;
+    }
+
+    private boolean isLiveTextUpdate(AccessibilityEvent event) {
+        if (!isStatusTextUpdate(event)) return false;
+        AccessibilityNodeInfo source = event.getSource();
+        return source != null && source.getLiveRegion() != android.view.View.ACCESSIBILITY_LIVE_REGION_NONE;
     }
 
     private void verifyEmbeddedHaptics() {

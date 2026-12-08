@@ -2,6 +2,7 @@
 pub(crate) enum Target {
     Url(String),
     AppSettings,
+    NotificationSettings,
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

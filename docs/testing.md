@@ -95,7 +95,7 @@ python3 tools/ui_frame_report.py .tools/search-aot/window-*.csv \
   --perfetto .tools/search-trace.json
 ```
 
-应用可通过 `xrack::run_with_frame_profile` 或 `xrack::run_desktop_with_frame_profile` 传入 Rust 配置。未设置 `output` 时，可用 `XRACK_FRAME_PROFILE_DIR` 指定输出目录。默认帧预算为 16,667 微秒，默认只采样到提交。
+应用可通过 `xrack::run_with_frame_profile` 或 `xrack::run_desktop_with_frame_profile` 传入 Rust 配置。Android 的原生入口可通过 `xrack::platform::run_android_with_frame_profile` 传入相同配置。未设置 `output` 时，可用 `XRACK_FRAME_PROFILE_DIR` 指定输出目录。默认帧预算为 16,667 微秒，默认只采样到提交。[移动端采样示例](../examples/mobile-frame-pacing/README.md#查看帧报告)
 
 ```rust
 let options = xrack::FrameProfileOptions {

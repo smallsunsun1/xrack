@@ -1,0 +1,14 @@
+{
+  "type": "tileset",
+  "name": "rover",
+  "tilewidth": 16,
+  "tileheight": 16,
+  "columns": 2,
+  "tilecount": 4,
+  "margin": 0,
+  "spacing": 0,
+  "image": "rover-atlas.png",
+  "imagewidth": 32,
+  "imageheight": 32,
+  "version": "1.10"
+}

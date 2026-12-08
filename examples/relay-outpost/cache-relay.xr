@@ -1,0 +1,159 @@
+import { GameLootPickup, GameLootTable, LootClaim, LootEntry, LootOutcome, LootResult, LootRoll } from "../../crates/xrack/ui/game_loot.xr";
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+export component CacheRelay inherits Window {
+    title: "XRack · Cache Relay"; width: 760px; height: 440px; background: #111c2a;
+
+    out property <bool> ready: false;
+    out property <bool> opened: false;
+    out property <bool> claimed: false;
+    out property <int> ticket <- cache.ticket;
+    out property <int> receipts: 0;
+    out property <int> slots <- pack.slots-used;
+    out property <int> crystal <- pack.quantity("crystal");
+    out property <int> alloy <- pack.quantity("alloy");
+    out property <string> reward <- root.first.id;
+    out property <int> amount <- root.first.count;
+    out property <string> status: "Awaiting cache";
+
+    private property <LootRoll> roll-result;
+    private property <LootRoll> empty-roll;
+    private property <InventoryStack> missing;
+    private property <InventoryStack> first <- Model.at(root.roll-result.rewards, 0, root.missing);
+    private property <color> signal <- root.claimed ? #81ddbf : root.status == "Pack full" ? #eda78a : #e7c68d;
+
+    pack := GameInventory {
+        capacity: 1;
+        catalog: [
+            InventoryItem { id: "ballast", stack-limit: 1 },
+            InventoryItem { id: "crystal", stack-limit: 4 },
+            InventoryItem { id: "alloy", stack-limit: 4 },
+        ];
+    }
+
+    supplies := GameLootTable {
+        entries: [
+            LootEntry { weight: 3, outcome: LootOutcome::Item("crystal", 1, 3) },
+            LootEntry { weight: 1, outcome: LootOutcome::Item("alloy", 2, 2) },
+            LootEntry { weight: 1, outcome: LootOutcome::Nothing },
+        ];
+    }
+
+    cache := GameLootPickup {
+        receive(rewards) => { pack.exchange([], rewards) }
+        claimed(ticket, rewards) => { root.claimed = true; root.receipts += 1; }
+    }
+
+    callback reset() => {
+        supplies.reset(7);
+        cache.clear();
+        root.roll-result = root.empty-roll;
+        root.ready = pack.restore([InventoryStack { id: "ballast", count: 1 }]) == InventoryResult::Applied;
+        root.opened = false;
+        root.claimed = false;
+        root.receipts = 0;
+        root.status = "Awaiting roll";
+    }
+
+    callback roll() => {
+        if root.ready && !root.opened {
+            root.roll-result = supplies.roll(1);
+            root.opened = root.roll-result.result == LootResult::Rolled;
+            if root.opened {
+                root.status = cache.publish(root.roll-result.rewards) > 0 ? "Ready to pick up" : "Empty cache";
+            }
+        }
+    }
+
+    callback release-ballast() => {
+        if pack.take("ballast", 1) == InventoryResult::Applied {
+            root.status = cache.available ? "Ready to pick up" : root.status;
+        }
+    }
+
+    callback collect() => {
+        if cache.available {
+            let claim = cache.claim(root.ticket);
+            root.status = match claim {
+                Claimed => "Supplies stored", NoSpace => "Pack full",
+                Invalid => "Pack rejected", Busy => "Pickup busy", Stale => "Pickup expired",
+            };
+        }
+    }
+
+    Text { x: 20px; y: 11px; width: 480px; height: 40px; text: "Cache Relay"; font-size: 29px; color: #edf6ff; }
+    Text {
+        x: 20px; y: 54px; width: 720px; height: 24px; font-size: 13px; color: #acc4d9;
+        text: "Roll the seeded cache. Both views pick up the same supplies. Free a slot if the pack is full.";
+    }
+    status-label := Text {
+        x: 502px; y: 20px; width: 238px; height: 26px; font-size: 16px; horizontal-alignment: right;
+        text <- root.status; color <- root.signal;
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 350px; height: 231px; border-radius: 8px; background: #20384c;
+        Text { x: 14px; y: 9px; text: "2D / SUPPLY TILE"; font-size: 13px; color: #aec9df; }
+        Rectangle {
+            x: 89px; y: 50px; width: 172px; height: 112px; border-radius: 7px;
+            background: #2e4f63; border-width: 1px; border-color <- root.signal;
+            Rectangle {
+                x: 61px; y: 25px; width: 50px; height: 40px; border-radius: 6px; background <- root.signal;
+                opacity <- cache.available ? 1 : 0.45;
+            }
+            reward-label := Text {
+                x: 13px; y: 73px; width: 146px; height: 26px; horizontal-alignment: center; color: #e2eff9;
+                text <- root.amount > 0 ? Strings.format("{} ×{}", root.reward, root.amount) : "Supply cache";
+            }
+            flat-pick := TouchArea { width: 172px; height: 112px; enabled <- cache.available; clicked => { root.collect(); } }
+        }
+        Text { x: 21px; y: 183px; color: #afcbdc; text <- Strings.format("Pack slots {} / 1", root.slots); }
+    }
+    view := SceneView3D {
+        x: 390px; y: 86px; width: 350px; height: 231px; camera: "eye";
+        scene-background: #20384c; scene-tone-map: none; ambient-intensity: 0.83;
+        eye := Camera3D {
+            position: Point3D.new(2.9, 3.95, 4.9); look-at-point: Point3D.new(0, 0.55, 0); orthographic-height: 3.8;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.48;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.43, -0.9, -0.28));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0);
+            scale: Vector3D.new(4, 0.24, 2.5); color: #43667b; pickable: false;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.21, 0); scale: Vector3D.new(1.52, 0.42, 1.12);
+            color: #5e8499; pickable: false;
+        }
+        cargo := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.69, 0);
+            scale: Vector3D.new(0.93, 0.49, 0.69); color <- root.signal;
+            visible <- !root.claimed; pickable <- cache.available;
+        }
+    }
+    Text { x: 403px; y: 95px; text: "3D / CARGO DECK"; font-size: 13px; color: #aec9df; }
+    depth-pick := TouchArea {
+        x: 390px; y: 86px; width: 350px; height: 231px; enabled <- cache.available;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.inside && view.pick(Point2D.new(event.x, event.y)) == "cargo" {
+                root.collect();
+            }
+        }
+    }
+    stats-label := Text {
+        x: 20px; y: 329px; width: 720px; height: 26px; font-size: 15px; color: #afcada;
+        text <- Strings.format("Crystal {} · Alloy {}     |     Pickups {}     |     Seed 7",
+            root.crystal, root.alloy, root.receipts);
+    }
+
+    reset-button := Button { x: 20px; y: 376px; width: 112px; height: 39px; text <- root.ready ? "Reset" : "Build cache";
+        clicked => { root.reset(); } }
+    roll-button := Button { x: 142px; y: 376px; width: 97px; height: 39px; text: "Roll";
+        enabled <- root.ready && !root.opened; clicked => { root.roll(); } }
+    slot-button := Button { x: 249px; y: 376px; width: 140px; height: 39px; text: "Free pack slot";
+        enabled <- root.ready && pack.quantity("ballast") > 0; clicked => { root.release-ballast(); } }
+    collect-button := Button { x: 399px; y: 376px; width: 101px; height: 39px; text: "Collect";
+        enabled <- cache.available; clicked => { root.collect(); } }
+}

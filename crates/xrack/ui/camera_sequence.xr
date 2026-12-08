@@ -1,0 +1,177 @@
+export enum CameraSequenceCurve { Cut, Linear, Smooth }
+export enum CameraSequenceEnd { Completed, Skipped, Cancelled }
+
+export struct CameraSequencePose {
+    center: point2d, zoom: float, rotation: float,
+    position: point3d, orientation: quaternion3d, field-of-view: float,
+}
+
+export struct CameraSequenceKey {
+    tick: int, pose: CameraSequencePose, curve: CameraSequenceCurve, cue: string,
+}
+
+enum CameraSequenceState { Idle, Running, Paused }
+struct CameraSequenceSample { index: int, tick: int, pose: CameraSequencePose }
+
+export component GameCameraSequence inherits Rectangle {
+    out property <bool> active <- root.state != CameraSequenceState::Idle;
+    out property <bool> paused <- root.state == CameraSequenceState::Paused;
+    out property <int> tick <- root.current.tick;
+    out property <int> duration: 0;
+    out property <int> key-index <- root.current.index;
+    out property <float> progress <- root.duration == 0 ? 0 : (1.0 * root.tick) / root.duration;
+    out property <CameraSequencePose> pose <- root.current.pose;
+
+    private property <CameraSequenceState> state: CameraSequenceState::Idle;
+    private property <CameraSequencePose> default-pose: CameraSequencePose {
+        center: Point2D.new(0px, 0px), zoom: 1, rotation: 0,
+        position: Point3D.new(0, 0, 4), orientation: Quaternion3D.identity(), field-of-view: 45,
+    };
+    private property <CameraSequenceSample> current: CameraSequenceSample { index: 0, tick: 0, pose: root.default-pose };
+    private property <[CameraSequenceKey]> track;
+    private property <[CameraSequenceKey]> staged;
+    private property <int> generation: 0;
+    private property <bool> stepping: false;
+    private property <CameraSequenceKey> fallback: CameraSequenceKey {
+        tick: 0, pose: root.default-pose, curve: CameraSequenceCurve::Cut, cue: "",
+    };
+
+    callback cue(name: string, tick: int);
+    callback ended(reason: CameraSequenceEnd);
+
+    visible: false;
+
+    pure function valid-pose(pose: CameraSequencePose) -> bool {
+        Math.is-finite(pose.center.x / 1px) && Math.is-finite(pose.center.y / 1px)
+            && Math.is-finite(pose.zoom) && pose.zoom > 0 && Math.is-finite(pose.rotation)
+            && Math.is-finite(pose.position.x) && Math.is-finite(pose.position.y)
+            && Math.is-finite(pose.position.z) && pose.field-of-view >= 1 && pose.field-of-view <= 179
+    }
+
+    pure function blend(from: CameraSequenceKey, to: CameraSequenceKey, tick: int) -> CameraSequencePose {
+        let phase = (1.0 * (tick - from.tick)) / (to.tick - from.tick);
+        let t = to.curve == CameraSequenceCurve::Smooth ? phase * phase * (3 - 2 * phase) : phase;
+        let a = from.pose;
+        let b = to.pose;
+        if to.curve == CameraSequenceCurve::Cut || tick == from.tick { from.pose }
+        else {
+            CameraSequencePose {
+                center: Point2D.new(a.center.x * (1 - t) + b.center.x * t, a.center.y * (1 - t) + b.center.y * t),
+                zoom: a.zoom * (1 - t) + b.zoom * t,
+                rotation: a.rotation * (1 - t) + b.rotation * t,
+                position: Point3D.new(a.position.x * (1 - t) + b.position.x * t,
+                    a.position.y * (1 - t) + b.position.y * t, a.position.z * (1 - t) + b.position.z * t),
+                orientation: Quaternion3D.slerp(a.orientation, b.orientation, t),
+                field-of-view: a.field-of-view * (1 - t) + b.field-of-view * t,
+            }
+        }
+    }
+
+    callback start(keys: [CameraSequenceKey]) -> bool;
+    start(keys) => {
+        let count = Model.count(keys);
+        let can-start = !root.active && count >= 2 && count <= 256;
+        let first = Model.at(keys, 0, root.fallback);
+        if can-start {
+            root.staged = [];
+            // Store values in a fresh model so edits to the source model affect only the next run.
+            for index in count {
+                let key = Model.at(keys, index, root.fallback);
+                let previous = Model.at(keys, index - 1, first);
+                if root.valid-pose(key.pose) && (index == 0 ? key.tick == 0 : key.tick > previous.tick) {
+                    Model.append(root.staged, key);
+                }
+            }
+        }
+        let accepted = can-start && Model.count(root.staged) == count;
+        if accepted {
+            let last = Model.at(root.staged, count - 1, first);
+            root.track = root.staged;
+            root.staged = [];
+            root.duration = last.tick;
+            root.current = CameraSequenceSample { index: 0, tick: 0, pose: first.pose };
+            root.generation += 1;
+            let run = root.generation;
+            root.state = CameraSequenceState::Running;
+            root.stepping = true;
+            if first.cue != "" { root.cue(first.cue, 0); }
+            if root.generation == run { root.stepping = false; }
+        } else if can-start { root.staged = []; }
+        accepted
+    }
+
+    callback pause() -> bool;
+    pause => {
+        let accepted = root.active && !root.paused && root.tick < root.duration;
+        if accepted { root.state = CameraSequenceState::Paused; }
+        accepted
+    }
+
+    callback resume() -> bool;
+    resume => {
+        let accepted = root.active && root.paused;
+        if accepted { root.state = CameraSequenceState::Running; }
+        accepted
+    }
+
+    callback advance(ticks: int);
+    advance(ticks) => {
+        if root.active && !root.paused && !root.stepping && ticks > 0 {
+            let run = root.generation;
+            let target = root.tick + Math.min(ticks, root.duration - root.tick);
+            let first = root.key-index;
+            let count = Model.count(root.track);
+            let next = Model.at(root.track, first + 1, root.fallback);
+            root.stepping = true;
+            if next.tick <= target {
+                for offset in count - first - 1 {
+                    if root.active && root.generation == run && !root.paused && root.key-index == first + offset {
+                        let index = first + offset + 1;
+                        let key = Model.at(root.track, index, root.fallback);
+                        if key.tick <= target {
+                            root.current = CameraSequenceSample { index: index, tick: key.tick, pose: key.pose };
+                            if key.cue != "" { root.cue(key.cue, key.tick); }
+                        }
+                    }
+                }
+            }
+            if root.generation == run {
+                root.stepping = false;
+                if root.active && !root.paused {
+                    if target == root.duration {
+                        root.state = CameraSequenceState::Idle;
+                        root.ended(CameraSequenceEnd::Completed);
+                    }
+                    else {
+                        let left = Model.at(root.track, root.key-index, root.fallback);
+                        let right = Model.at(root.track, root.key-index + 1, root.fallback);
+                        root.current = CameraSequenceSample { index: root.key-index, tick: target, pose: root.blend(left, right, target) };
+                    }
+                }
+            }
+        }
+    }
+
+    callback skip() -> bool;
+    skip => {
+        let accepted = root.active;
+        if accepted {
+            let index = Model.count(root.track) - 1;
+            let last = Model.at(root.track, index, root.fallback);
+            root.current = CameraSequenceSample { index: index, tick: last.tick, pose: last.pose };
+            root.state = CameraSequenceState::Idle;
+            root.ended(CameraSequenceEnd::Skipped);
+        }
+        accepted
+    }
+
+    callback cancel() -> bool;
+    cancel => {
+        let accepted = root.active;
+        if accepted {
+            root.state = CameraSequenceState::Idle;
+            root.ended(CameraSequenceEnd::Cancelled);
+        }
+        accepted
+    }
+}

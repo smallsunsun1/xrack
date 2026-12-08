@@ -15,12 +15,16 @@ use objc2_ui_kit::{
     NSObjectUIAccessibility, UIBarButtonItem, UIBarButtonItemStyle, UIBarButtonSystemItem,
     UIKeyboardDidChangeFrameNotification, UIKeyboardType, UIPasteboard, UIReturnKeyType,
     UIScrollViewDelegate, UITextAutocapitalizationType, UITextAutocorrectionType,
-    UITextContentType, UITextContentTypeEmailAddress, UITextContentTypeNewPassword,
-    UITextContentTypeOneTimeCode, UITextContentTypePassword, UITextContentTypeTelephoneNumber,
-    UITextContentTypeURL, UITextContentTypeUsername, UITextField, UITextFieldDelegate,
-    UITextFieldTextDidChangeNotification, UITextInput, UITextInputTraits, UITextRange,
-    UITextSpellCheckingType, UITextView, UITextViewDelegate, UITextViewTextDidChangeNotification,
-    UIToolbar, UIView,
+    UITextContentType, UITextContentTypeAddressCity, UITextContentTypeAddressState,
+    UITextContentTypeCountryName, UITextContentTypeEmailAddress, UITextContentTypeFamilyName,
+    UITextContentTypeFullStreetAddress, UITextContentTypeGivenName, UITextContentTypeMiddleName,
+    UITextContentTypeName, UITextContentTypeNewPassword, UITextContentTypeOneTimeCode,
+    UITextContentTypePassword, UITextContentTypePostalCode, UITextContentTypeStreetAddressLine1,
+    UITextContentTypeStreetAddressLine2, UITextContentTypeSublocality,
+    UITextContentTypeTelephoneNumber, UITextContentTypeURL, UITextContentTypeUsername, UITextField,
+    UITextFieldDelegate, UITextFieldTextDidChangeNotification, UITextInput, UITextInputTraits,
+    UITextRange, UITextSpellCheckingType, UITextView, UITextViewDelegate,
+    UITextViewTextDidChangeNotification, UIToolbar, UIView,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -33,7 +37,7 @@ use xrack_layout::Target;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     InputPurpose, InputType, KeyboardCapitalization, Node, ReturnKey, TableCellEditor, TextCommand,
-    TextCommandAvailability, Value, is_multiline_text_input,
+    TextCommandAvailability, is_multiline_text_input,
 };
 
 pub(crate) struct NativeEdit {
@@ -154,10 +158,26 @@ impl Mode {
                 (InputPurpose::CurrentPassword, _) => Some(UITextContentTypePassword),
                 (InputPurpose::NewPassword, _) => Some(UITextContentTypeNewPassword),
                 (InputPurpose::OneTimeCode, _) => Some(UITextContentTypeOneTimeCode),
-                (InputPurpose::Auto, Self::Email) => Some(UITextContentTypeEmailAddress),
+                (InputPurpose::Email, _) | (InputPurpose::Auto, Self::Email) => {
+                    Some(UITextContentTypeEmailAddress)
+                }
+                (InputPurpose::Tel, _) | (InputPurpose::Auto, Self::Tel) => {
+                    Some(UITextContentTypeTelephoneNumber)
+                }
+                (InputPurpose::Name, _) => Some(UITextContentTypeName),
+                (InputPurpose::GivenName, _) => Some(UITextContentTypeGivenName),
+                (InputPurpose::MiddleName, _) => Some(UITextContentTypeMiddleName),
+                (InputPurpose::FamilyName, _) => Some(UITextContentTypeFamilyName),
+                (InputPurpose::StreetAddress, _) => Some(UITextContentTypeFullStreetAddress),
+                (InputPurpose::AddressLine1, _) => Some(UITextContentTypeStreetAddressLine1),
+                (InputPurpose::AddressLine2, _) => Some(UITextContentTypeStreetAddressLine2),
+                (InputPurpose::AddressCity, _) => Some(UITextContentTypeAddressCity),
+                (InputPurpose::AddressRegion, _) => Some(UITextContentTypeAddressState),
+                (InputPurpose::PostalCode, _) => Some(UITextContentTypePostalCode),
+                (InputPurpose::CountryName, _) => Some(UITextContentTypeCountryName),
+                (InputPurpose::AddressSublocality, _) => Some(UITextContentTypeSublocality),
                 (InputPurpose::Auto, Self::Url) => Some(UITextContentTypeURL),
-                (InputPurpose::Auto, Self::Tel) => Some(UITextContentTypeTelephoneNumber),
-                _ => None,
+                (InputPurpose::Auto, _) => None,
             }
         }
     }
@@ -170,26 +190,9 @@ struct KeyboardAssistance {
     spelling: UITextSpellCheckingType,
 }
 
-impl KeyboardAssistance {
-    fn for_node(node: &Node, mode: Mode, purpose: InputPurpose) -> Self {
-        if mode == Mode::Password
-            || matches!(
-                purpose,
-                InputPurpose::CurrentPassword
-                    | InputPurpose::NewPassword
-                    | InputPurpose::OneTimeCode
-            )
-        {
-            return Self {
-                capitalization: UITextAutocapitalizationType::None,
-                correction: UITextAutocorrectionType::No,
-                spelling: UITextSpellCheckingType::No,
-            };
-        }
-        let prose = purpose == InputPurpose::Auto
-            && matches!(mode, Mode::SingleLine | Mode::Multiline | Mode::Search);
-        let capitalization = match node.keyboard_capitalization() {
-            KeyboardCapitalization::Auto if prose => UITextAutocapitalizationType::Sentences,
+impl From<xrack_runtime::KeyboardAssistance> for KeyboardAssistance {
+    fn from(preferences: xrack_runtime::KeyboardAssistance) -> Self {
+        let capitalization = match preferences.capitalization {
             KeyboardCapitalization::Auto | KeyboardCapitalization::None => {
                 UITextAutocapitalizationType::None
             }
@@ -197,17 +200,15 @@ impl KeyboardAssistance {
             KeyboardCapitalization::Sentences => UITextAutocapitalizationType::Sentences,
             KeyboardCapitalization::Characters => UITextAutocapitalizationType::AllCharacters,
         };
-        let correction = match node.properties.get("auto-correct") {
-            Some(Value::Bool(true)) => UITextAutocorrectionType::Yes,
-            Some(Value::Bool(false)) => UITextAutocorrectionType::No,
-            _ if prose => UITextAutocorrectionType::Default,
-            _ => UITextAutocorrectionType::No,
+        let correction = match preferences.correction {
+            Some(true) => UITextAutocorrectionType::Yes,
+            Some(false) => UITextAutocorrectionType::No,
+            None => UITextAutocorrectionType::Default,
         };
-        let spelling = match node.properties.get("spell-check") {
-            Some(Value::Bool(true)) => UITextSpellCheckingType::Yes,
-            Some(Value::Bool(false)) => UITextSpellCheckingType::No,
-            _ if prose => UITextSpellCheckingType::Default,
-            _ => UITextSpellCheckingType::No,
+        let spelling = match preferences.spelling {
+            Some(true) => UITextSpellCheckingType::Yes,
+            Some(false) => UITextSpellCheckingType::No,
+            None => UITextSpellCheckingType::Default,
         };
         Self {
             capitalization,
@@ -744,7 +745,7 @@ impl TextInput {
     ) -> bool {
         let mode = Mode::for_node(node);
         let purpose = node.input_purpose();
-        let assistance = KeyboardAssistance::for_node(node, mode, purpose);
+        let assistance = KeyboardAssistance::from(node.keyboard_assistance());
         let changed = self
             .focused
             .as_ref()

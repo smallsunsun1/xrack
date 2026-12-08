@@ -16,7 +16,7 @@ use std::{
     ffi::{CStr, c_void},
     sync::{
         Arc, Condvar, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -408,19 +408,25 @@ fn capture_native(
 
 /// Plays voice frames on the default output device. Keep this handle alive while playing.
 pub struct VoicePlayback {
-    device: AudioDevice<Mutex<VecDeque<f32>>>,
+    device: AudioDevice<PlaybackQueue>,
+}
+
+struct PlaybackQueue {
+    samples: Mutex<VecDeque<f32>>,
+    played_samples: AtomicU64,
 }
 
 /// A voice output queue that can be used by the application's transport worker.
 #[derive(Clone)]
-pub struct VoicePlaybackSender(Weak<Mutex<VecDeque<f32>>>);
+pub struct VoicePlaybackSender(Weak<PlaybackQueue>);
 
 impl VoicePlayback {
     /// Open the default output device on the thread that will own it.
     pub fn open() -> Result<Self, MediaError> {
-        let queue = Arc::new(Mutex::new(VecDeque::with_capacity(
-            QUEUE_FRAMES * SAMPLES_PER_FRAME,
-        )));
+        let queue = Arc::new(PlaybackQueue {
+            samples: Mutex::new(VecDeque::with_capacity(QUEUE_FRAMES * SAMPLES_PER_FRAME)),
+            played_samples: AtomicU64::new(0),
+        });
         Ok(Self {
             device: AudioDevice::open(queue, render_voice)?,
         })
@@ -438,6 +444,7 @@ impl VoicePlaybackSender {
             return false;
         };
         let mut samples = queue
+            .samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let excess =
@@ -452,20 +459,138 @@ impl VoicePlaybackSender {
         }));
         true
     }
+
+    /// Mono samples consumed by the device callback, excluding silence used on underrun.
+    pub fn played_samples(&self) -> Option<u64> {
+        Some(self.0.upgrade()?.played_samples.load(Ordering::Relaxed))
+    }
+
+    fn clear(&self) {
+        if let Some(queue) = self.0.upgrade() {
+            queue
+                .samples
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+    }
+}
+
+/// The result of offering a frame to a background playback device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoicePlaybackWrite {
+    Accepted,
+    Opening,
+    Stopped,
+}
+
+enum PlaybackState {
+    Opening,
+    Ready(VoicePlaybackSender),
+    Failed(MediaError),
+    Stopped,
+}
+
+struct PlaybackControl {
+    state: Mutex<PlaybackState>,
+    changed: Condvar,
+}
+
+impl PlaybackControl {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PlaybackState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Opens and closes the native device on an audio worker. Frames can be queued by
+/// any transport thread once the device is ready.
+pub struct VoicePlaybackWorker(Arc<PlaybackControl>);
+
+impl VoicePlaybackWorker {
+    pub fn start() -> Result<Self, MediaError> {
+        let control = Arc::new(PlaybackControl {
+            state: Mutex::new(PlaybackState::Opening),
+            changed: Condvar::new(),
+        });
+        let worker = control.clone();
+        std::thread::Builder::new()
+            .name("xrack-voice-playback".into())
+            .spawn(move || {
+                let playback = VoicePlayback::open();
+                let mut state = worker.lock();
+                if matches!(*state, PlaybackState::Stopped) {
+                    return;
+                }
+                match playback {
+                    Ok(device) => {
+                        *state = PlaybackState::Ready(device.sender());
+                        let state = worker
+                            .changed
+                            .wait_while(state, |state| matches!(state, PlaybackState::Ready(_)))
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        drop(state);
+                        drop(device);
+                    }
+                    Err(error) => *state = PlaybackState::Failed(error),
+                }
+            })
+            .map_err(|error| MediaError(format!("start voice playback thread: {error}")))?;
+        Ok(Self(control))
+    }
+
+    pub fn push(&self, frame: &VoiceFrame) -> Result<VoicePlaybackWrite, MediaError> {
+        match &*self.0.lock() {
+            PlaybackState::Opening => Ok(VoicePlaybackWrite::Opening),
+            PlaybackState::Ready(sender) if sender.push(frame) => Ok(VoicePlaybackWrite::Accepted),
+            PlaybackState::Failed(error) => Err(MediaError(error.to_string())),
+            PlaybackState::Ready(_) | PlaybackState::Stopped => Ok(VoicePlaybackWrite::Stopped),
+        }
+    }
+
+    pub fn played_samples(&self) -> Result<u64, MediaError> {
+        match &*self.0.lock() {
+            PlaybackState::Ready(sender) => Ok(sender.played_samples().unwrap_or(0)),
+            PlaybackState::Failed(error) => Err(MediaError(error.to_string())),
+            PlaybackState::Opening | PlaybackState::Stopped => Ok(0),
+        }
+    }
+
+    /// Stop accepting frames immediately and request that the worker release the device.
+    pub fn stop(&self) {
+        let mut state = self.0.lock();
+        if let PlaybackState::Ready(sender) = &*state {
+            sender.clear();
+        }
+        *state = PlaybackState::Stopped;
+        drop(state);
+        self.0.changed.notify_all();
+    }
+}
+
+impl Drop for VoicePlaybackWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 unsafe extern "C" fn render_voice(user: *mut c_void, output: *mut f32, frames: u32, _delay: u32) {
     // AudioDevice keeps the queue alive and miniaudio supplies interleaved stereo.
-    let queue = unsafe { &*user.cast::<Mutex<VecDeque<f32>>>() };
+    let queue = unsafe { &*user.cast::<PlaybackQueue>() };
     let output =
         unsafe { std::slice::from_raw_parts_mut(output, frames as usize * PLAYBACK_CHANNELS) };
-    let Ok(mut queue) = queue.try_lock() else {
+    let Ok(mut samples) = queue.samples.try_lock() else {
         output.fill(0.0);
         return;
     };
+    let consumed = samples.len().min(frames as usize);
     for stereo in output.as_chunks_mut::<PLAYBACK_CHANNELS>().0 {
-        stereo.fill(queue.pop_front().unwrap_or(0.0));
+        stereo.fill(samples.pop_front().unwrap_or(0.0));
     }
+    queue
+        .played_samples
+        .fetch_add(consumed as u64, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -626,7 +751,10 @@ mod tests {
 
     #[test]
     fn voice_output_is_bounded_and_supplies_stereo_or_silence() {
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = Arc::new(PlaybackQueue {
+            samples: Mutex::new(VecDeque::new()),
+            played_samples: AtomicU64::new(0),
+        });
         let sender = VoicePlaybackSender(Arc::downgrade(&queue));
         for sequence in 0..=QUEUE_FRAMES {
             let frame = VoiceFrame {
@@ -636,7 +764,7 @@ mod tests {
             assert!(sender.push(&frame));
         }
         assert_eq!(
-            queue.lock().unwrap().len(),
+            queue.samples.lock().unwrap().len(),
             QUEUE_FRAMES * SAMPLES_PER_FRAME
         );
         let mut output = [0.0; 4];
@@ -649,7 +777,8 @@ mod tests {
             )
         };
         assert_eq!(output, [1.0 / QUEUE_FRAMES as f32; 4]);
-        queue.lock().unwrap().clear();
+        assert_eq!(sender.played_samples(), Some(2));
+        queue.samples.lock().unwrap().clear();
         unsafe {
             render_voice(
                 Arc::as_ptr(&queue).cast_mut().cast(),

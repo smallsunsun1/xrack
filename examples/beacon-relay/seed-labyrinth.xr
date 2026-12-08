@@ -1,0 +1,189 @@
+import { GameMaze, MazeIssue, MazeOptions } from "../../crates/xrack/ui/game_maze.xr";
+import { TileMarkerKind, TileStage, TileStage3D, TileStageEdit, TileStageMarker }
+    from "../../crates/xrack/ui/tile_stage.xr";
+
+export component SeedLabyrinth inherits Window {
+    title: "XRack · Seed Labyrinth";
+    width: 790px; height: 465px; background: #14232c;
+
+    in-out property <bool> automatic: true;
+    in-out property <bool> hint: true;
+    in-out property <bool> shortcuts: false;
+    out property <int> seed: 41;
+    out property <int> columns <- yard.stage.level.columns;
+    out property <int> rows <- Model.count(root.tiles) / Math.max(1, root.columns);
+    out property <[int]> tiles <- yard.stage.level.cells;
+    out property <[int]> dead-ends;
+    out property <[int]> solution <- yard.route;
+    out property <int> entrance <- yard.stage.level.entrance;
+    out property <int> exit <- yard.stage.level.exit;
+    out property <int> revision <- yard.revision;
+    out property <int> player: -1;
+    out property <int> ray-body: 0;
+    out property <bool> walking <- root.cursor + 1 < Model.count(root.walk);
+    out property <bool> arrived <- root.revision > 0 && root.player == root.exit;
+    out property <string> message: "Generate a map to begin.";
+
+    private property <[int]> walk;
+    private property <int> cursor: 0;
+    private property <length> tile-size <- Math.min(342px / Math.max(1, root.columns), 255px / Math.max(1, root.rows));
+    private property <length> map-x <- (362px - root.columns * root.tile-size) / 2;
+    private property <length> map-y <- (270px - root.rows * root.tile-size) / 2;
+    private property <point2d> map-player <- yard.map-center(root.player);
+    private property <point2d> map-exit <- yard.map-center(root.exit);
+    private property <point3d> player-world <- yard.world-center(root.player);
+    private property <point3d> exit-world <- yard.world-center(root.exit);
+    private property <float> span <- Math.max(1, Math.max(root.columns, root.rows));
+
+    generator := GameMaze {}
+    yard := TileStage3D {
+        cell-size: 1; wall-height: 0.75;
+        tile-width <- root.tile-size; tile-height <- root.tile-size;
+    }
+
+    callback generate(seed: int, wide: int, high: int, passages: int) -> bool;
+    generate(seed, wide, high, passages) => {
+        let maze = generator.generate(MazeOptions { seed: seed, rooms-wide: wide, rooms-high: high, shortcuts: passages });
+        let valid = maze.issue == MazeIssue::Valid;
+        let applied = valid && yard.apply(TileStage { level: maze.level, markers: [
+            TileStageMarker { id: "survey-start", kind: TileMarkerKind::Spawn, cell: maze.level.entrance, tag: "rover" },
+            TileStageMarker { id: "survey-exit", kind: TileMarkerKind::Trigger, cell: maze.level.exit, tag: "exit" },
+        ] }) == TileStageEdit::Applied;
+        if applied {
+            root.seed = seed;
+            root.dead-ends = maze.dead-ends;
+            root.walk = [];
+            root.cursor = 0;
+            root.player = maze.level.entrance;
+            root.ray-body = 0;
+            root.message = "Select a floor tile or navigate to the exit.";
+        }
+        applied
+    }
+
+    callback navigate(destination: int) -> bool;
+    navigate(destination) => {
+        let path = Tiles2D.find-path(root.tiles, root.columns, root.player, destination, [1]);
+        let accepted = Model.count(path) > 0;
+        if accepted {
+            root.walk = path;
+            root.cursor = 0;
+            root.message = "Navigating to tile " + destination;
+        }
+        accepted
+    }
+
+    callback step();
+    step => {
+        if root.walking {
+            root.cursor += 1;
+            root.player = Model.at(root.walk, root.cursor, root.player);
+            if root.arrived { root.message = "Exit reached."; }
+            else if !root.walking { root.message = "Rover at tile " + root.player; }
+        }
+    }
+
+    callback probe(cell: int);
+    probe(cell) => {
+        if cell >= 0 && cell < Model.count(root.tiles) {
+            let position = yard.world-center(cell);
+            let hit = Physics3D.ray-cast(yard.world, Point3D.new(position.x, 1.0, position.z),
+                Vector3D.new(0, -1, 0), 0.65, 1, 0, false);
+            root.ray-body = hit.body;
+        }
+    }
+
+    navigation := GameClock {
+        running <- root.automatic && root.walking;
+        steps-per-second: 16;
+        max-steps-per-frame: 4;
+        step(delta, elapsed, tick) => { root.step(); }
+    }
+
+    Text { x: 22px; y: 18px; text: "Seed Labyrinth"; font-size: 27px; color: #f3f9f9; }
+    Text { x: 22px; y: 58px; text: "2D NAVIGATION"; color: #9ac7ca; font-size: 12px; }
+    Text { x: 404px; y: 58px; text: "3D TERRAIN"; color: #9ac7ca; font-size: 12px; }
+
+    Rectangle {
+        x: 22px; y: 79px; width: 362px; height: 270px; background: #233943; border-radius: 7px; clip: true;
+        TileMap2D {
+            x <- root.map-x; y <- root.map-y;
+            width <- root.columns * root.tile-size; height <- root.rows * root.tile-size;
+            source: @image-url("terrain-atlas.png"); frame-columns: 2;
+            map-columns <- root.columns; tiles <- root.tiles;
+            tile-width <- root.tile-size; tile-height <- root.tile-size;
+        }
+        for cell in root.solution: Rectangle {
+            x <- root.map-x + (cell % Math.max(1, root.columns) + 0.4) * root.tile-size;
+            y <- root.map-y + (cell / Math.max(1, root.columns) + 0.4) * root.tile-size;
+            width <- root.tile-size * 0.20; height <- root.tile-size * 0.20; border-radius <- root.tile-size * 0.1;
+            background: #b4e5d4; visible <- root.hint;
+        }
+        Rectangle {
+            x <- root.map-x + root.map-exit.x - root.tile-size * 0.33;
+            y <- root.map-y + root.map-exit.y - root.tile-size * 0.33;
+            width <- root.tile-size * 0.66; height <- root.tile-size * 0.66; border-radius: 2px;
+            background: #6dd9bd; visible <- root.revision > 0;
+        }
+        Rectangle {
+            x <- root.map-x + root.map-player.x - root.tile-size * 0.29;
+            y <- root.map-y + root.map-player.y - root.tile-size * 0.29;
+            width <- root.tile-size * 0.58; height <- root.tile-size * 0.58; border-radius <- root.tile-size * 0.29;
+            background: #ffcc89; visible <- root.revision > 0;
+        }
+        map-touch := TouchArea {
+            x <- root.map-x; y <- root.map-y;
+            width <- root.columns * root.tile-size; height <- root.rows * root.tile-size;
+            enabled <- root.revision > 0;
+            clicked => { root.navigate(yard.map-cell(Point2D.new(self.mouse-x, self.mouse-y))); }
+        }
+    }
+
+    terrain := SceneView3D {
+        x: 404px; y: 79px; width: 364px; height: 270px; scene-background: #233943;
+        camera: "eye"; model <- yard.scene; ambient-intensity: 0.7;
+        eye := Camera3D {
+            position <- Point3D.new(root.columns * 0.72, root.span * 1.16, root.rows * 0.5 + root.span * 0.69);
+            look-at-point <- Point3D.new(root.columns * 0.5, 0, root.rows * 0.5);
+            orthographic-height <- Math.max(2, Math.max(root.rows * 1.35, root.columns * 1.02));
+        }
+        Light3D { kind: "directional"; intensity: 2.1;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.75, -0.60)); }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.exit-world.x, 0.16, root.exit-world.z);
+            scale: Vector3D.new(0.6, 0.32, 0.6); color: #6dd9bd; visible <- root.revision > 0;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.player-world.x, 0.30, root.player-world.z);
+            scale: Vector3D.new(0.54, 0.54, 0.54); color: #ffcc89; visible <- root.revision > 0;
+        }
+    }
+
+    info := Text {
+        x: 22px; y: 367px; width: 746px; height: 22px; color: #b3d1d6;
+        text <- "Seed " + root.seed + " · " + root.columns + " × " + root.rows + " · " + root.message;
+    }
+    generate-button := Button {
+        x: 22px; y: 405px; width: 121px; height: 38px; text: "Generate";
+        clicked => { root.generate(root.seed, 7, 5, root.shortcuts ? 6 : 0); }
+    }
+    next-button := Button {
+        x: 151px; y: 405px; width: 112px; height: 38px; text: "Next seed";
+        clicked => { root.generate((Math.mod(root.seed, 4294967296) + 1) % 4294967296, 7, 5, root.shortcuts ? 6 : 0); }
+    }
+    shortcut-button := Button {
+        x: 271px; y: 405px; width: 153px; height: 38px;
+        text <- root.shortcuts ? "Shortcuts: On" : "Shortcuts: Off";
+        clicked => { root.shortcuts = !root.shortcuts; root.generate(root.seed, 7, 5, root.shortcuts ? 6 : 0); }
+    }
+    hint-button := Button {
+        x: 432px; y: 405px; width: 130px; height: 38px;
+        text <- root.hint ? "Hide route" : "Show route";
+        clicked => { root.hint = !root.hint; }
+    }
+    exit-button := Button {
+        x: 611px; y: 405px; width: 157px; height: 38px; text: "Drive to exit";
+        enabled <- root.revision > 0 && !root.arrived;
+        clicked => { root.navigate(root.exit); }
+    }
+}

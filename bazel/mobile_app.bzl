@@ -25,6 +25,7 @@ XRACK_IOS_LINKOPTS = [
     "-framework ImageIO",
     "-framework Metal",
     "-framework Network",
+    "-framework Photos",
     "-framework PhotosUI",
     "-framework QuartzCore",
     "-liconv",

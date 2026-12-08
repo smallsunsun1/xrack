@@ -1,0 +1,86 @@
+export enum CapsuleStanceKind3D { Standing, Crouched }
+
+export struct CapsuleStanceUpdate3D {
+    accepted: bool, changed: bool, center: point3d, radius: float, segment-height: float, kind: CapsuleStanceKind3D,
+}
+
+export component CapsuleStance3D inherits Rectangle {
+    in property <scenemodel3d> scene;
+    in property <float> radius: 0.22;
+    in property <float> standing-segment-height: 0.68;
+    in property <float> crouched-segment-height: 0.18;
+    in property <float> rise-half-life: 0.10;
+    in property <int> layer-mask: 1;
+
+    private property <bool> initialized: false;
+    private property <float> applied-radius: 0;
+    private property <float> applied-segment: 0;
+    private property <float> applied-view-height: 0;
+
+    out property <CapsuleStanceKind3D> kind: CapsuleStanceKind3D::Standing;
+    out property <bool> blocked: false;
+    out property <float> body-radius <- root.initialized ? root.applied-radius : root.radius;
+    out property <float> segment-height <- root.initialized ? root.applied-segment : root.standing-segment-height;
+    out property <float> body-height <- 2 * root.body-radius + root.segment-height;
+    out property <float> view-height <- root.initialized ? root.applied-view-height : root.body-height;
+
+    visible: false;
+
+    pure function configured() -> bool {
+        root.radius > 0 && root.crouched-segment-height >= 0 && root.standing-segment-height >= root.crouched-segment-height
+            && Math.is-finite(2 * root.radius + root.standing-segment-height) && root.layer-mask != 0
+    }
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function segment(kind: CapsuleStanceKind3D) -> float {
+        kind == CapsuleStanceKind3D::Crouched ? root.crouched-segment-height : root.standing-segment-height
+    }
+
+    pure function clear(center: point3d, segment: float) -> bool {
+        root.finite(center) && Model.is-empty(Scene3D.capsule-overlap(root.scene, center, root.radius, segment, root.layer-mask))
+    }
+
+    callback set-shape(kind: CapsuleStanceKind3D, segment: float) => {
+        root.applied-radius = root.radius;
+        root.applied-segment = segment;
+        root.kind = kind;
+        root.initialized = true;
+    }
+
+    callback place(center: point3d, kind: CapsuleStanceKind3D) -> bool => {
+        let segment = root.segment(kind);
+        let accepted = root.configured() && root.clear(center, segment);
+        if accepted {
+            root.set-shape(kind, segment);
+            root.applied-view-height = root.body-height;
+            root.blocked = false;
+        }
+        accepted
+    }
+
+    callback apply(center: point3d, kind: CapsuleStanceKind3D, seconds: float) -> CapsuleStanceUpdate3D => {
+        let valid = root.configured() && root.finite(center) && seconds >= 0 && Math.is-finite(seconds);
+        let segment = root.segment(kind);
+        let delta = root.radius - root.body-radius + (segment - root.segment-height) / 2;
+        let candidate = Point3D.new(center.x, center.y + delta, center.z);
+        let changes-shape = root.radius != root.body-radius || segment != root.segment-height;
+        let accepted = valid && (root.initialized && !changes-shape || root.clear(candidate, segment));
+        let changed = accepted && (changes-shape || kind != root.kind);
+        if valid {
+            let before = root.view-height;
+            if accepted && (!root.initialized || changed) { root.set-shape(kind, segment); }
+            root.blocked = !accepted;
+            let factor = root.rise-half-life > 0 && Math.is-finite(root.rise-half-life)
+                ? 1 - Math.pow(0.5, seconds / root.rise-half-life) : 1;
+            root.applied-view-height = root.body-height <= before
+                ? root.body-height : before + (root.body-height - before) * factor;
+        }
+        CapsuleStanceUpdate3D {
+            accepted: accepted, changed: changed, center: accepted ? candidate : center,
+            radius: root.body-radius, segment-height: root.segment-height, kind: root.kind,
+        }
+    }
+}

@@ -1,0 +1,52 @@
+export struct VisualStyle {
+    accent: color,
+    spacing: length,
+}
+
+export component VisualValuesConsumer inherits Window {
+    width <- 390px;
+    height <- 360px;
+    color-scheme <- light;
+    background <- #ffffff;
+
+    in-out property <color> sample-color: #334455ff;
+    in-out property <length> sample-width: 32.25px;
+    in-out property <VisualStyle> palette: VisualStyle { accent: #334455ff, spacing: 32.25px };
+    in property <string> host-status: "Visual values ready";
+
+    callback apply-values;
+    callback restore-values;
+    callback report-style(VisualStyle);
+    pure callback echo-style(VisualStyle) -> VisualStyle;
+    echo-style(value) => { value }
+
+    Label {
+        x <- 24px; y <- 16px; width <- 340px;
+        text <- root.host-status;
+    }
+    apply := Button {
+        x <- 24px; y <- 56px; width <- 160px; height <- 42px;
+        text <- "Apply host style";
+        clicked => { root.apply-values(); }
+    }
+    restore := Button {
+        x <- 24px; y <- 112px; width <- 160px; height <- 42px;
+        text <- "Restore host style";
+        clicked => { root.restore-values(); }
+    }
+    report := Button {
+        x <- 24px; y <- 168px; width <- 160px; height <- 42px;
+        text <- "Report host style";
+        clicked => { root.report-style(root.palette); }
+    }
+    sample := Rectangle {
+        x <- 24px; y <- 250px; height <- 36px;
+        width <- root.sample-width;
+        background <- root.sample-color;
+    }
+    from-record := Rectangle {
+        x <- 24px; y <- 306px; height <- 36px;
+        width <- root.palette.spacing;
+        background <- root.palette.accent;
+    }
+}

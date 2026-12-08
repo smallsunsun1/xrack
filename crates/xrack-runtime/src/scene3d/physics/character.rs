@@ -7,8 +7,8 @@ use rapier3d::{
         CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
     },
     parry::{
-        query::{ShapeCastHit, ShapeCastOptions},
-        shape::Shape,
+        query::{ShapeCastHit, ShapeCastOptions, contact},
+        shape::{Shape, SharedShape},
     },
     prelude::{
         Collider, ColliderBuilder, ColliderHandle, Pose, QueryFilter, QueryFilterFlags,
@@ -17,6 +17,7 @@ use rapier3d::{
 };
 
 use super::authored_controls::CharacterInput;
+use super::character_wall::{WallMotion, WallOptions};
 use super::{
     PhysicsContact3D, PhysicsWorld3D, Simulation, WorldState, contacts::as_vector,
     transitions::Transition, vector,
@@ -31,6 +32,36 @@ struct BufferedJump {
     speed: f32,
     seconds: f64,
     waited_steps: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CapsuleSize {
+    radius: f32,
+    segment_height: f32,
+}
+
+impl CapsuleSize {
+    fn new(radius: f64, segment_height: f64) -> Option<Self> {
+        let radius = radius as f32;
+        let segment_height = segment_height as f32;
+        let height = 2.0 * radius + segment_height;
+        (height.is_finite() && radius > 0.0 && segment_height >= 0.0).then_some(Self {
+            radius,
+            segment_height,
+        })
+    }
+
+    fn shape(self) -> SharedShape {
+        if self.segment_height == 0.0 {
+            SharedShape::ball(self.radius)
+        } else {
+            SharedShape::capsule_y(self.segment_height * 0.5, self.radius)
+        }
+    }
+
+    fn skin(self) -> f32 {
+        (self.radius * 0.02).max(f32::EPSILON)
+    }
 }
 
 #[derive(Clone)]
@@ -68,13 +99,18 @@ impl CharacterBodyObservation {
 }
 
 pub(super) struct Character {
+    size: CapsuleSize,
     controller: KinematicCharacterController,
     pub(super) gravity: Vector,
     pub(super) follows_world_gravity: bool,
     movement: Vector,
     airborne_movement: Vector,
     gravity_velocity: Vector,
+    platform_velocity: Vector,
+    departure_velocity: Vector,
+    inherit_platform_velocity: bool,
     mid_air_control: bool,
+    climbing: bool,
     skin: f32,
     min_step_width: f32,
     push_mass: f32,
@@ -83,6 +119,7 @@ pub(super) struct Character {
     steps_since_ground: Option<u64>,
     buffered_jump: Option<BufferedJump>,
     jump_count: i64,
+    wall: WallMotion,
     hits: Vec<CharacterCollision>,
     report_hits: bool,
     reports: Vec<PhysicsContact3D>,
@@ -130,6 +167,47 @@ impl PhysicsWorld3D {
         self.update_character(body, |character| character.mid_air_control = enabled)
     }
 
+    /// Retain the last step's horizontal and upward platform velocity on leaving it.
+    pub fn set_character_inherit_platform_velocity(&self, body: i64, enabled: bool) -> bool {
+        self.update_character(body, |character| {
+            character.set_platform_inheritance(enabled)
+        })
+    }
+
+    /// Configure falling speed on walls, horizontal wall jump speed and its input lock.
+    pub fn set_character_wall_options(&self, body: i64, slide: f64, jump: f64, lock: f64) -> bool {
+        let Some(options) = WallOptions::new(slide, jump, lock) else {
+            return false;
+        };
+        self.update_character(body, |character| character.wall.configure(options))
+    }
+
+    /// Switch between normal motion and collision-constrained climbing velocity.
+    pub fn set_character_climbing(&self, body: i64, enabled: bool) -> bool {
+        self.update_selectively(|simulation| {
+            let character = simulation.characters.get_mut(&body)?;
+            Some(((), character.set_climbing(enabled)))
+        })
+        .is_some()
+    }
+
+    pub fn character_climbing(&self, body: i64) -> bool {
+        self.read_character(body, |character| character.climbing)
+    }
+
+    /// Resize a character in place, keeping the bottom of its collider at the same world height.
+    /// A blocked resize leaves the pose, collider and controller state unchanged.
+    pub fn set_character_shape(&self, body: i64, radius: f64, segment_height: f64) -> bool {
+        let Some(size) = CapsuleSize::new(radius, segment_height) else {
+            return false;
+        };
+        self.update_selectively(|simulation| {
+            let changed = simulation.resize_character(body, size)?;
+            Some(((), changed))
+        })
+        .is_some()
+    }
+
     /// Set stair and ground-snap distances, slope limit in degrees, and pushing mass.
     pub fn set_character_options(
         &self,
@@ -165,7 +243,7 @@ impl PhysicsWorld3D {
         self.request_character_jump(body, speed, 0.0, 0.0)
     }
 
-    /// Jump now when supported or inside the grace window, or buffer until a later landing.
+    /// Jump from support, within the grace window, or from an enabled wall contact.
     /// Both windows are measured in simulated seconds. A newer accepted request replaces a queued one.
     pub fn request_character_jump(
         &self,
@@ -184,13 +262,26 @@ impl PhysicsWorld3D {
         }
         self.update_selectively(|simulation| {
             let timestep = simulation.clock.timestep();
-            let character = simulation.characters.get_mut(&body)?;
+            let character = simulation.characters.get(&body)?;
+            if character.climbing {
+                return None;
+            }
             let in_grace = coyote_seconds > 0.0
                 && character
                     .steps_since_ground
                     .is_some_and(|steps| steps as f64 * timestep <= coyote_seconds);
-            if character.flags & DOWN != 0 || in_grace {
+            let ground_jump = character.flags & DOWN != 0 || in_grace;
+            let wall = if !ground_jump && character.wall.can_jump() {
+                simulation.contact_character_wall(body)
+            } else {
+                None
+            };
+            let character = simulation.characters.get_mut(&body)?;
+            if ground_jump {
                 character.launch_jump(speed);
+                Some(((), true))
+            } else if let Some(normal) = wall {
+                character.launch_wall_jump(speed, normal);
                 Some(((), true))
             } else if buffer_seconds > 0.0 {
                 character.buffered_jump = Some(BufferedJump {
@@ -218,13 +309,18 @@ impl PhysicsWorld3D {
                 .bodies
                 .get_mut(handle)?
                 .set_position(Pose::from_translation(center), true);
+            character.set_climbing(false);
             character.gravity_velocity = Vector::ZERO;
             character.airborne_movement = character.movement;
+            character.platform_velocity = Vector::ZERO;
+            character.departure_velocity = Vector::ZERO;
             character.flags = 0;
             character.support = 0;
             character.steps_since_ground = None;
             character.buffered_jump = None;
             character.jump_count = 0;
+            character.wall.clear();
+            character.wall.jump_count = 0;
             simulation.character_hits_changed |= !character.reports.is_empty();
             character.reports.clear();
             simulation.snap_pose_history(body, Pose::from_translation(center));
@@ -244,6 +340,21 @@ impl PhysicsWorld3D {
 
     pub fn character_hit_ceiling(&self, body: i64) -> bool {
         self.character_collisions(body) & UP != 0
+    }
+
+    /// The horizontal normal of the current airborne wall contact, or zero.
+    pub fn character_wall_normal(&self, body: i64) -> Vector3D {
+        self.read_character(body, |character| {
+            as_vector(character.wall.normal.unwrap_or_default())
+        })
+    }
+
+    pub fn character_wall_sliding(&self, body: i64) -> bool {
+        self.read_character(body, |character| character.wall.sliding)
+    }
+
+    pub fn character_wall_jump_count(&self, body: i64) -> i64 {
+        self.read_character(body, |character| character.wall.jump_count)
     }
 
     /// The last step's side (1), above (2), and ground (4) flags.
@@ -330,6 +441,113 @@ impl PhysicsWorld3D {
 }
 
 impl Simulation {
+    fn contact_character_wall(&mut self, id: i64) -> Option<Vector> {
+        self.prepare_query_bvh();
+        let character = self.characters.get(&id)?;
+        let handle = *self.bodies.get(&id)?;
+        let body = self
+            .world
+            .bodies
+            .get(handle)
+            .filter(|body| body.is_enabled())?;
+        let collider = self.world.colliders.get(*body.colliders().first()?)?;
+        let query = self.query_pipeline(
+            QueryFilter::default()
+                .exclude_sensors()
+                .exclude_rigid_body(handle)
+                .groups(collider.collision_groups()),
+        );
+        character.wall_contact(
+            &query,
+            collider.shape(),
+            *body.position(),
+            character.movement,
+        )
+    }
+
+    fn resize_character(&mut self, id: i64, size: CapsuleSize) -> Option<bool> {
+        let character = self.characters.get(&id)?;
+        let handle = *self.bodies.get(&id)?;
+        let body = self
+            .world
+            .bodies
+            .get(handle)
+            .filter(|body| body.is_enabled())?;
+        let [collider_handle] = *body.colliders() else {
+            return None;
+        };
+        let collider = self
+            .world
+            .colliders
+            .get(collider_handle)
+            .filter(|collider| collider.is_enabled())?;
+        if character.size == size {
+            return Some(false);
+        }
+
+        let local = *collider.position_wrt_parent()?;
+        let groups = collider.collision_groups();
+        let old_pose = *body.position();
+        let centered = Pose::from_parts(Vector::ZERO, old_pose.rotation) * local;
+        let old_min = collider.shape().compute_aabb(&centered).mins.y;
+        let shape = size.shape();
+        let new_min = shape.compute_aabb(&centered).mins.y;
+        let pose = Pose::from_parts(
+            old_pose.translation + Vector::Y * (old_min - new_min),
+            old_pose.rotation,
+        );
+        let collider_pose = pose * local;
+        let bounds = shape.compute_aabb(&collider_pose);
+        if !bounds.mins.is_finite() || !bounds.maxs.is_finite() {
+            return None;
+        }
+
+        self.prepare_query_bvh();
+        let filter = QueryFilter::default()
+            .exclude_sensors()
+            .exclude_rigid_body(handle)
+            .groups(groups);
+        let blocked = self
+            .query_pipeline(filter)
+            .intersect_shape(collider_pose, shape.as_ref())
+            .any(|(_, other)| {
+                // Intersection can include a resting touch. Only penetration
+                // deeper than roundoff prevents the change of shape.
+                match contact(
+                    &collider_pose,
+                    shape.as_ref(),
+                    other.position(),
+                    other.shape(),
+                    0.0,
+                ) {
+                    Ok(Some(hit)) => !hit.dist.is_finite() || hit.dist < -1e-6,
+                    Ok(None) => false,
+                    Err(_) => true,
+                }
+            });
+        if blocked {
+            return None;
+        }
+
+        let character = self.characters.get_mut(&id)?;
+        let body = self.world.bodies.get_mut(handle)?;
+        let collider = self.world.colliders.get_mut(collider_handle)?;
+        collider.set_shape(shape);
+        body.set_position(pose, true);
+        body.recompute_mass_properties_from_colliders(&self.world.colliders);
+        character.size = size;
+        character.skin = size.skin();
+        character.min_step_width = size.radius;
+        character.controller.offset = CharacterLength::Absolute(character.skin);
+        if let Some(step) = &mut character.controller.autostep {
+            step.min_width = CharacterLength::Absolute(size.radius);
+        }
+        self.snap_pose_history(id, pose);
+        self.invalidate_query_bvh();
+        self.mass_changed = true;
+        Some(true)
+    }
+
     pub(super) fn clear_character_reports(&mut self) {
         for character in self.characters.values_mut() {
             self.character_hits_changed |= !character.reports.is_empty();
@@ -344,7 +562,6 @@ impl Simulation {
         self.prepare_query_bvh();
         let world = &mut self.world;
         let timestep = self.clock.timestep();
-        let dt = world.integration_parameters.dt;
         for (id, character) in &mut self.characters {
             let Some(&body) = self.bodies.get(id) else {
                 continue;
@@ -384,8 +601,7 @@ impl Simulation {
                 )
             };
             let report_start = character.reports.len();
-            character.advance_jump_windows(timestep);
-            let next = character.move_step(&mut query, &*shape, pose, dt);
+            let next = character.move_step(&mut query, &*shape, pose, timestep);
             self.character_hits_changed |= !character.reports.is_empty();
             if character.reports.len() > report_start
                 && self.transitions.listens_for(*id, Transition::ShapeHit)
@@ -407,8 +623,7 @@ impl Simulation {
             .is_some_and(|character| !character.reports.is_empty());
         for character in self.characters.values_mut() {
             if character.support == body {
-                character.support = 0;
-                character.flags &= !DOWN;
+                character.leave_support();
             }
             let count = character.reports.len();
             character.reports.retain(|point| point.body != body);
@@ -427,21 +642,14 @@ impl Simulation {
 
 impl Character {
     pub(super) fn capsule(radius: f64, segment_height: f64) -> Option<(ColliderBuilder, Self)> {
-        let (radius, segment) = (radius as f32, segment_height as f32);
-        let height = segment + 2.0 * radius;
-        if !(height.is_finite() && radius > 0.0 && segment >= 0.0) {
-            return None;
-        }
-        let shape = if segment == 0.0 {
-            ColliderBuilder::ball(radius)
-        } else {
-            ColliderBuilder::capsule_y(segment * 0.5, radius)
-        };
-        let skin = (radius * 0.02).max(f32::EPSILON);
-        let min_step_width = radius;
+        let size = CapsuleSize::new(radius, segment_height)?;
+        let height = size.segment_height + 2.0 * size.radius;
+        let skin = size.skin();
+        let min_step_width = size.radius;
         Some((
-            shape,
+            ColliderBuilder::new(size.shape()),
             Self {
+                size,
                 controller: KinematicCharacterController {
                     offset: CharacterLength::Absolute(skin),
                     autostep: autostep(height * 0.25, min_step_width),
@@ -452,7 +660,11 @@ impl Character {
                 movement: Vector::ZERO,
                 airborne_movement: Vector::ZERO,
                 gravity_velocity: Vector::ZERO,
+                platform_velocity: Vector::ZERO,
+                departure_velocity: Vector::ZERO,
+                inherit_platform_velocity: false,
                 mid_air_control: true,
+                climbing: false,
                 skin,
                 min_step_width,
                 push_mass: 1.0,
@@ -461,6 +673,7 @@ impl Character {
                 steps_since_ground: None,
                 buffered_jump: None,
                 jump_count: 0,
+                wall: WallMotion::default(),
                 hits: Vec::new(),
                 report_hits: false,
                 reports: Vec::new(),
@@ -471,6 +684,8 @@ impl Character {
     pub(super) fn apply_input(&mut self, input: CharacterInput, world_gravity: Vector) -> bool {
         self.movement = input.movement;
         self.mid_air_control = input.mid_air_control;
+        self.set_platform_inheritance(input.inherit_platform_velocity);
+        self.wall.configure(input.wall);
         self.follows_world_gravity = input.gravity.is_none();
         self.update_gravity(input.gravity.unwrap_or(world_gravity));
         let defaults = KinematicCharacterController::default();
@@ -497,6 +712,9 @@ impl Character {
         self.movement = delta.rotation * self.movement;
         self.airborne_movement = delta.rotation * self.airborne_movement;
         self.gravity_velocity = delta.rotation * self.gravity_velocity;
+        self.platform_velocity = delta.rotation * self.platform_velocity;
+        self.departure_velocity = delta.rotation * self.departure_velocity;
+        self.wall.reframe(delta.rotation);
         self.hits.clear();
     }
 
@@ -507,20 +725,87 @@ impl Character {
         }
     }
 
+    fn set_platform_inheritance(&mut self, enabled: bool) {
+        self.inherit_platform_velocity = enabled;
+        if !enabled {
+            self.departure_velocity = Vector::ZERO;
+        }
+    }
+
+    fn inherit_departure(&mut self, velocity: Vector) {
+        if self.inherit_platform_velocity && !self.climbing {
+            self.departure_velocity = Vector::new(velocity.x, velocity.y.max(0.0), velocity.z);
+        }
+    }
+
+    fn leave_support(&mut self) {
+        if self.flags & DOWN != 0 {
+            self.inherit_departure(self.platform_velocity);
+        }
+        self.flags &= !DOWN;
+        self.support = 0;
+        self.platform_velocity = Vector::ZERO;
+    }
+
+    fn set_climbing(&mut self, enabled: bool) -> bool {
+        if self.climbing == enabled {
+            return false;
+        }
+        self.climbing = enabled;
+        self.gravity_velocity = Vector::ZERO;
+        self.movement = Vector::ZERO;
+        self.airborne_movement = Vector::ZERO;
+        self.platform_velocity = Vector::ZERO;
+        self.departure_velocity = Vector::ZERO;
+        self.buffered_jump = None;
+        self.wall.clear();
+        self.steps_since_ground = None;
+        true
+    }
+
     fn launch_jump(&mut self, speed: f32) {
         self.gravity_velocity.y = speed;
         self.airborne_movement = self.movement;
-        self.flags &= !DOWN;
-        self.support = 0;
+        self.leave_support();
         self.steps_since_ground = None;
         self.buffered_jump = None;
         self.jump_count = self.jump_count.saturating_add(1);
     }
 
-    fn advance_jump_windows(&mut self, timestep: f64) {
+    fn launch_wall_jump(&mut self, speed: f32, normal: Vector) {
+        self.launch_jump(speed);
+        self.departure_velocity = Vector::ZERO;
+        self.airborne_movement = self.wall.start_jump(normal);
+    }
+
+    fn wall_contact(
+        &self,
+        query: &QueryPipeline<'_>,
+        shape: &dyn Shape,
+        pose: Pose,
+        movement: Vector,
+    ) -> Option<Vector> {
+        if self.climbing || self.flags & DOWN != 0 {
+            return None;
+        }
+        self.wall.contact(
+            query,
+            shape,
+            pose,
+            self.skin,
+            self.controller.max_slope_climb_angle.cos(),
+            movement,
+        )
+    }
+
+    fn advance_jump_windows(&mut self, timestep: f64, wall: Option<Vector>) {
         if let Some(mut pending) = self.buffered_jump.take() {
             if self.flags & DOWN != 0 {
                 self.launch_jump(pending.speed);
+            } else if self.wall.can_jump()
+                && let Some(normal) = wall
+            {
+                self.launch_wall_jump(pending.speed, normal);
             } else {
                 pending.waited_steps = pending.waited_steps.saturating_add(1);
                 // A request can still use support reached exactly at the expiry boundary.
@@ -537,31 +822,61 @@ impl Character {
         queries: &mut QueryPipelineMut<'_>,
         shape: &dyn Shape,
         pose: Pose,
-        dt: f32,
+        timestep: f64,
     ) -> Pose {
+        let dt = timestep as f32;
+        let wall = self.wall_contact(&queries.as_ref(), shape, pose, self.movement);
+        self.advance_jump_windows(timestep, wall);
         let was_grounded = self.flags & DOWN != 0;
+        let previous_platform_velocity = std::mem::take(&mut self.platform_velocity);
         self.hits.clear();
         self.flags = 0;
         self.support = 0;
-        if was_grounded || self.mid_air_control || self.gravity == Vector::ZERO {
+        if self.climbing || was_grounded || self.mid_air_control || self.gravity == Vector::ZERO {
             self.airborne_movement = self.movement;
         }
-        self.gravity_velocity += self.gravity * dt;
-        let desired = (self.airborne_movement + self.gravity_velocity) * dt;
+        if !self.climbing {
+            self.gravity_velocity += self.gravity * dt;
+        }
+        let push = self.wall.take_push(timestep);
+        let input = push.unwrap_or(self.airborne_movement);
+        let mut velocity = input + self.gravity_velocity + self.departure_velocity;
+        self.wall.sliding = false;
+        if push.is_none()
+            && let Some(limit) = self.wall.slide_limit(wall, self.movement)
+            && velocity.y < 0.0
+        {
+            let slowed = velocity.y.max(-limit);
+            if self.gravity_velocity.y < 0.0 {
+                // Downward input may also be capped without turning gravity into lift.
+                self.gravity_velocity.y = (self.gravity_velocity.y + slowed - velocity.y).min(0.0);
+            }
+            velocity.y = slowed;
+            self.wall.sliding = true;
+        }
+        let desired = velocity * dt;
         if !desired.is_finite() {
             self.gravity_velocity = Vector::ZERO;
+            self.departure_velocity = Vector::ZERO;
             return pose;
         }
+        let controller = if self.climbing {
+            KinematicCharacterController {
+                autostep: None,
+                snap_to_ground: None,
+                ..self.controller
+            }
+        } else {
+            self.controller
+        };
         let mut stair_landing = None;
         let mut next = {
             let queries = queries.as_ref();
             // KCC uses its dt for last-step platform velocity. Carry is computed
             // below from the actual upcoming kinematic transform instead.
-            let moved = self
-                .controller
-                .move_shape(0.0, &queries, shape, &pose, desired, |hit| {
-                    self.hits.push(hit);
-                });
+            let moved = controller.move_shape(0.0, &queries, shape, &pose, desired, |hit| {
+                self.hits.push(hit);
+            });
             let tangent = Vector::new(desired.x, 0.0, desired.z);
             let horizontal = Vector::new(moved.translation.x, 0.0, moved.translation.z);
             let floor = self.controller.max_slope_climb_angle.cos();
@@ -582,7 +897,7 @@ impl Character {
                 KinematicCharacterController {
                     offset: CharacterLength::Absolute(self.skin * 0.5),
                     snap_to_ground: None,
-                    ..self.controller
+                    ..controller
                 }
                 .move_shape(0.0, &queries, shape, &pose, tangent, |hit| {
                     self.hits.push(hit);
@@ -591,7 +906,8 @@ impl Character {
                 moved
             };
             let mut next = pose.append_translation(moved.translation);
-            if was_grounded
+            if !self.climbing
+                && was_grounded
                 && desired.y <= 0.0
                 && let Some((stepped, landing)) =
                     self.try_stair(&queries, shape, pose, desired, moved.translation)
@@ -605,7 +921,8 @@ impl Character {
             {
                 self.flags |= DOWN;
                 self.support = support.user_data as i64;
-                if let Some(handle) = support.parent()
+                if !self.climbing
+                    && let Some(handle) = support.parent()
                     && let Some(platform) = queries
                         .bodies
                         .get(handle)
@@ -645,6 +962,11 @@ impl Character {
                         if carry.y < 0.0 && adjusted.translation.y - carry.y > self.skin {
                             self.flags &= !DOWN;
                             self.support = 0;
+                        } else {
+                            let velocity = adjusted.translation / dt;
+                            if velocity.is_finite() {
+                                self.platform_velocity = velocity;
+                            }
                         }
                     }
                 }
@@ -659,16 +981,21 @@ impl Character {
             } else if normal.y < floor {
                 self.flags |= SIDE;
             }
-            let into = self.gravity_velocity.dot(normal);
-            if into < 0.0 {
-                self.gravity_velocity -= normal * into;
+            for velocity in [&mut self.gravity_velocity, &mut self.departure_velocity] {
+                let into = velocity.dot(normal);
+                if into < 0.0 {
+                    *velocity -= normal * into;
+                }
             }
         }
-        if self.flags & DOWN != 0 {
+        if !self.climbing && self.flags & DOWN != 0 {
+            self.departure_velocity = Vector::ZERO;
             self.steps_since_ground = Some(0);
             if self.gravity_velocity.y < 0.0 {
                 self.gravity_velocity.y = 0.0;
             }
+        } else if was_grounded {
+            self.inherit_departure(previous_platform_velocity);
         }
         let solve_impulses = self.push_mass > 0.0
             && self.hits.iter().any(|hit| {
@@ -693,6 +1020,11 @@ impl Character {
         if !next.translation.is_finite() {
             next.translation = pose.translation;
         }
+        if self.flags & (SIDE | DOWN) != 0 {
+            self.wall.stop_push();
+        }
+        self.wall.normal = self.wall_contact(&queries.as_ref(), shape, next, input);
+        self.wall.sliding &= self.wall.normal.is_some();
         next
     }
 
@@ -893,6 +1225,146 @@ fn shape_hit_report(body: i64, hit: ShapeCastHit, impulse: Vector) -> Option<Phy
 mod tests {
     use super::*;
 
+    #[test]
+    fn climbing_holds_and_sweeps_the_capsule_then_resumes_configured_gravity() {
+        let world = world();
+        ground(&world);
+        let actor = world.add_character(Point3D::new(0.0, 1.0, 0.0), 0.24, 0.40);
+        let gravity = Vector3D::new(0.0, -5.0, 0.0);
+        assert!(world.set_character_gravity(actor, gravity));
+        assert!(world.set_character_mid_air_control(actor, false));
+        assert!(world.request_character_jump(actor, 3.2, 2.0, 0.0));
+        assert!(world.set_character_climbing(actor, true));
+        assert!(world.character_climbing(actor));
+        assert!(!world.request_character_jump(actor, 3.2, 2.0, 0.0));
+        assert!(world.set_character_movement(actor, Vector3D::new(0.0, 1.5, 0.0)));
+        for _ in 0..8 {
+            assert!(world.step());
+        }
+        assert!((world.position(actor).y - (1.0 + 8.0 * 1.5 * 0.016)).abs() < 1e-5);
+        assert!(world.set_character_climbing(actor, true));
+        assert!(world.step());
+        assert!((world.position(actor).y - (1.0 + 9.0 * 1.5 * 0.016)).abs() < 1e-5);
+
+        let ceiling = world.add_box(
+            Point3D::new(0.0, 1.93, 0.0),
+            Vector3D::new(2.0, 0.26, 2.0),
+            0.0,
+            0.5,
+            0.0,
+        );
+        for _ in 0..18 {
+            assert!(world.step());
+        }
+        assert!(world.character_hit_ceiling(actor));
+        assert!(
+            world.position(actor).y < 1.37,
+            "{:?}",
+            world.position(actor)
+        );
+        assert!(world.remove(ceiling));
+        assert!(world.set_character_movement(actor, Vector3D::default()));
+        let held = world.position(actor);
+        for _ in 0..12 {
+            assert!(world.step());
+        }
+        assert_eq!(world.position(actor), held);
+
+        assert!(world.set_character_climbing(actor, false));
+        assert!(!world.character_climbing(actor));
+        assert_eq!(world.character_gravity(actor), gravity);
+        for _ in 0..55 {
+            assert!(world.step());
+        }
+        assert!(world.position(actor).y < held.y);
+        assert!(world.character_grounded(actor));
+        assert_eq!(world.character_jump_count(actor), 0);
+    }
+
+    #[test]
+    fn resizing_preserves_feet_and_support_and_honors_collision_groups() {
+        let world = world();
+        let floor = ground(&world);
+        let actor = world.add_character(Point3D::new(0.0, 0.605, 0.0), 0.24, 0.72);
+        assert!(world.step());
+        assert_eq!(world.character_support(actor), floor);
+        let standing = world.position(actor);
+        assert!(world.set_character_shape(actor, 0.24, 0.12));
+        let crouched = world.position(actor);
+        assert!((standing.y - crouched.y - 0.30).abs() < 1e-6);
+        assert_eq!(world.character_support(actor), floor);
+
+        let sensor = world.add_box_trigger(
+            Point3D::new(0.0, 0.95, 0.0),
+            Vector3D::new(2.0, 0.2, 2.0),
+            Vector3D::default(),
+        );
+        assert!(sensor > 0);
+        assert!(world.set_character_shape(actor, 0.24, 0.72));
+        assert!(world.set_character_shape(actor, 0.24, 0.12));
+        let before_blocked = world.position(actor);
+        let roof = world.add_box(
+            Point3D::new(0.0, 0.95, 0.0),
+            Vector3D::new(2.0, 0.2, 2.0),
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(!world.set_character_shape(actor, 0.24, 0.72));
+        assert_eq!(world.position(actor), before_blocked);
+        assert_eq!(world.character_support(actor), floor);
+
+        assert!(world.set_collision_filter(actor, 1, 1 << 2));
+        assert!(world.set_collision_filter(roof, 2, 0));
+        let cast_actor = || {
+            world
+                .ray_cast(
+                    Point3D::new(-2.0, 1.0, 0.0),
+                    Vector3D::new(1.0, 0.0, 0.0),
+                    4.0,
+                    1 << 1,
+                    0,
+                    false,
+                )
+                .body
+        };
+        assert_eq!(cast_actor(), 0);
+        assert!(world.set_character_shape(actor, 0.24, 0.72));
+        assert_eq!(
+            cast_actor(),
+            actor,
+            "resize publishes query bounds before stepping"
+        );
+        assert!((world.position(actor).y - standing.y).abs() < 1e-6);
+        assert!(!world.set_character_shape(actor, f64::NAN, 0.12));
+        assert!(!world.set_character_shape(roof, 0.24, 0.12));
+    }
+
+    #[test]
+    fn resizing_an_airborne_character_preserves_buffered_jump_and_motion() {
+        let world = world();
+        let _floor = ground(&world);
+        let actor = world.add_character(Point3D::new(0.0, 1.05, 0.0), 0.24, 0.72);
+        assert!(world.set_character_movement(actor, Vector3D::new(0.8, 0.0, 0.0)));
+        assert!(world.request_character_jump(actor, 3.2, 0.7, 0.0));
+        assert!(world.set_character_shape(actor, 0.24, 0.12));
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_jump_count(actor) > 0 {
+                break;
+            }
+        }
+        assert_eq!(world.character_jump_count(actor), 1);
+        let before = world.position(actor);
+        assert!(world.set_character_shape(actor, 0.27, 0.50));
+        let resized = world.position(actor);
+        assert!((resized.y - before.y - 0.22).abs() < 1e-6);
+        assert_eq!(world.character_jump_count(actor), 1);
+        assert!(world.step());
+        let rising = world.position(actor);
+        assert!(rising.y > resized.y && rising.x > resized.x, "{rising:?}");
+    }
+
     fn world() -> PhysicsWorld3D {
         PhysicsWorld3D::new(Vector3D::new(0.0, -9.81, 0.0), 0.016)
     }
@@ -1092,6 +1564,89 @@ mod tests {
     }
 
     #[test]
+    fn jumping_from_a_turning_platform_keeps_horizontal_and_upward_velocity() {
+        for lift in [-0.025, 0.025] {
+            let world = world();
+            let platform = world.add_kinematic_box(
+                Point3D::new(0.0, 0.15, 0.0),
+                Vector3D::new(3.0, 0.3, 3.0),
+                Vector3D::default(),
+                0.5,
+                0.0,
+            );
+            let player = world.add_character(Point3D::new(0.75, 1.006, 0.0), 0.28, 0.84);
+            assert!(world.step());
+            assert_eq!(world.character_support(player), platform);
+            let initial = world.position(player);
+            assert!(world.set_kinematic_target(
+                platform,
+                Point3D::new(0.024, 0.15 + lift, 0.0),
+                Vector3D::new(4.0, 0.0, 0.0),
+            ));
+            assert!(world.step());
+            let supported = world.position(player);
+            assert!((supported.z - initial.z).abs() > 0.02, "{supported:?}");
+            // Enabling it after the carry can still use that completed step's motion.
+            assert!(world.set_character_inherit_platform_velocity(player, true));
+            assert!(world.jump_character(player, 3.2));
+            assert!(world.step());
+            let jumping = world.position(player);
+            assert!((jumping.x - supported.x - (supported.x - initial.x)).abs() < 0.001);
+            assert!((jumping.z - supported.z - (supported.z - initial.z)).abs() < 0.001);
+            let expected_height = (3.2 - 9.81 * 0.016) * 0.016 + lift.max(0.0);
+            assert!(
+                (jumping.y - supported.y - expected_height).abs() < 0.004,
+                "{jumping:?}"
+            );
+            assert!(!world.character_grounded(player));
+        }
+    }
+
+    #[test]
+    fn walking_off_a_platform_retains_velocity_until_landing() {
+        let world = world();
+        let floor = ground(&world);
+        let platform = world.add_kinematic_box(
+            Point3D::new(0.0, 0.65, 0.0),
+            Vector3D::new(1.0, 0.2, 2.0),
+            Vector3D::default(),
+            0.5,
+            0.0,
+        );
+        let player = world.add_character(Point3D::new(0.0, 1.456, 0.0), 0.28, 0.84);
+        assert!(world.step());
+        assert_eq!(world.character_support(player), platform);
+        assert!(world.set_character_inherit_platform_velocity(player, true));
+        assert!(world.set_character_movement(player, Vector3D::new(3.0, 0.0, 0.0)));
+        for tick in 1..=40 {
+            assert!(world.set_kinematic_target(
+                platform,
+                Point3D::new(f64::from(tick) * 0.02, 0.65, 0.0),
+                Vector3D::default(),
+            ));
+            assert!(world.step());
+            if !world.character_grounded(player) {
+                break;
+            }
+        }
+        assert!(!world.character_grounded(player));
+        assert!(world.set_character_movement(player, Vector3D::default()));
+        let departure = world.position(player);
+        assert!(world.step());
+        assert!((world.position(player).x - departure.x - 0.02).abs() < 0.004);
+        for _ in 0..60 {
+            assert!(world.step());
+            if world.character_grounded(player) {
+                break;
+            }
+        }
+        assert_eq!(world.character_support(player), floor);
+        let landed = world.position(player);
+        assert!(world.step());
+        assert!((world.position(player).x - landed.x).abs() < 1e-5);
+    }
+
+    #[test]
     fn jump_clears_support_and_mid_air_control_can_hold_the_departure_velocity() {
         let world = world();
         ground(&world);
@@ -1112,6 +1667,96 @@ mod tests {
         assert!(world.teleport_character(player, Point3D::new(3.0, 0.706, 0.0)));
         assert!(world.step());
         assert!(world.character_grounded(player));
+    }
+
+    #[test]
+    fn a_rotated_wall_slows_descent_and_launches_along_its_horizontal_normal() {
+        let (world, _, rider) = wall_chamber();
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_wall_sliding(rider) {
+                break;
+            }
+        }
+        assert!(world.character_wall_sliding(rider));
+        let normal = world.character_wall_normal(rider);
+        assert!(normal.x > 0.6 && normal.z.abs() > 0.3, "{normal:?}");
+        assert_eq!(normal.y, 0.0);
+        let contact = world.position(rider);
+        assert!(world.step());
+        let launch = world.position(rider);
+        assert!((contact.y - launch.y - 0.016 * 0.8).abs() < 0.002);
+
+        assert!(world.jump_character(rider, 4.6));
+        assert!(!world.jump_character(rider, 4.6));
+        assert_eq!(world.character_wall_jump_count(rider), 1);
+        assert!(world.step());
+        let airborne = world.position(rider);
+        assert!((airborne.x - launch.x - normal.x * 0.016 * 5.0).abs() < 0.002);
+        assert!((airborne.z - launch.z - normal.z * 0.016 * 5.0).abs() < 0.002);
+        assert!(airborne.y > launch.y + 0.06);
+        assert!(!world.character_wall_sliding(rider));
+    }
+
+    #[test]
+    fn a_buffered_wall_jump_uses_live_contact() {
+        let (world, wall, rider) = wall_chamber();
+        assert!(world.request_character_jump(rider, 4.6, 0.5, 0.0));
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_wall_jump_count(rider) > 0 {
+                break;
+            }
+        }
+        assert_eq!(world.character_jump_count(rider), 1);
+        assert_eq!(world.character_wall_jump_count(rider), 1);
+        assert!(world.teleport_character(rider, Point3D::new(0.6, 4.6, 0.0)));
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_wall_sliding(rider) {
+                break;
+            }
+        }
+        assert!(world.character_wall_sliding(rider));
+        assert!(world.remove(wall));
+        assert!(!world.jump_character(rider, 4.6));
+        assert!(world.step());
+        assert_eq!(world.character_wall_normal(rider), Vector3D::default());
+        assert_eq!(world.character_wall_jump_count(rider), 0);
+    }
+
+    #[test]
+    fn limiting_wall_descent_does_not_store_upward_motion_from_downward_input() {
+        let (world, _, rider) = wall_chamber();
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_wall_sliding(rider) {
+                break;
+            }
+        }
+        assert!(world.character_wall_sliding(rider));
+        assert!(world.set_character_movement(rider, Vector3D::new(-2.0, -6.0, 0.0)));
+        assert!(world.step());
+        assert!(world.character_wall_sliding(rider));
+        let sliding = world.position(rider);
+        assert!(world.set_character_movement(rider, Vector3D::default()));
+        assert!(world.step());
+        assert!(world.position(rider).y < sliding.y);
+    }
+
+    fn wall_chamber() -> (PhysicsWorld3D, i64, i64) {
+        let world = world();
+        let wall = world.add_kinematic_box(
+            Point3D::new(0.0, 3.0, 0.0),
+            Vector3D::new(0.24, 6.0, 6.0),
+            Vector3D::new(32.0, 0.0, 0.0),
+            0.5,
+            0.0,
+        );
+        let rider = world.add_character(Point3D::new(0.6, 4.6, 0.0), 0.24, 0.38);
+        assert!(world.set_character_wall_options(rider, 0.8, 5.0, 0.16));
+        assert!(world.set_character_movement(rider, Vector3D::new(-2.0, 0.0, 0.0)));
+        (world, wall, rider)
     }
 
     #[test]

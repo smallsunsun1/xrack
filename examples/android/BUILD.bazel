@@ -1,6 +1,7 @@
 load("@rules_android//android:rules.bzl", "android_application", "android_binary")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load(":device_test.bzl", "android_device_test")
 
@@ -20,6 +21,8 @@ py_library(
         "//bindings/mobile/consumer:__pkg__",
         "//examples/mobile-appearance:__pkg__",
         "//examples/mobile-authentication:__pkg__",
+        "//examples/mobile-back:__pkg__",
+        "//examples/mobile-camera:__pkg__",
         "//examples/mobile-credentials:__pkg__",
         "//examples/mobile-documents:__pkg__",
         "//examples/mobile-file-drop:__pkg__",
@@ -1530,6 +1533,38 @@ android_device_test(
         "manual",
     ],
     target_compatible_with = ["@platforms//os:macos"],
+)
+
+xr_mobile_application(
+    name = "folder_dialog",
+    src = "folder_dialog.rs",
+    android_apk_options = {"manifest_values": {"xrackFolderImportDebuggable": "true"}},
+    android_application_id = "dev.xrack.folder_dialog",
+    android_bundle_options = {"manifest_values": {"xrackFolderImportDebuggable": "false"}},
+    android_manifest = "FolderDialogManifest.xml",
+    display_name = "XRack Folder Import",
+    ios_bundle_id = "dev.xrack.folder-dialog",
+    deps = ["//examples/ios:touch_ui"],
+)
+
+android_device_test(
+    name = "folder_dialog_ui_test",
+    size = "medium",
+    timeout = "long",
+    srcs = ["folder_dialog_ui_test.py"],
+    apk = "android_folder_dialog",
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    main = "folder_dialog_ui_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":uiautomator"],
 )
 
 android_device_test(

@@ -1,12 +1,13 @@
 use android_activity::AndroidApp;
 use jni::{
     Env, JavaVM, jni_sig, jni_str,
-    objects::{JClass, JObject, JString, JValue},
+    objects::{JByteArray, JClass, JObject, JString, JValue},
     refs::Global,
 };
 use std::path::PathBuf;
 
 const READ_URI_PERMISSION: i32 = 1;
+const WRITE_URI_PERMISSION: i32 = 2;
 
 pub(crate) fn application_cache_dir(app: &AndroidApp) -> Result<PathBuf, String> {
     with_activity(app, |env, activity| {
@@ -42,6 +43,7 @@ pub(crate) fn application_cache_dir(app: &AndroidApp) -> Result<PathBuf, String>
 pub struct AndroidDirectory {
     app: AndroidApp,
     uri: String,
+    writable: bool,
 }
 
 /// A document exposed by an authorized Android directory.
@@ -51,17 +53,34 @@ pub struct AndroidDocument {
     uri: String,
     name: String,
     directory: bool,
+    writable: bool,
 }
 
 impl AndroidDirectory {
     pub(crate) fn new(app: AndroidApp, uri: String) -> Self {
-        Self { app, uri }
+        Self::with_mode(app, uri, false)
+    }
+
+    pub(crate) fn with_mode(app: AndroidApp, uri: String, writable: bool) -> Self {
+        Self { app, uri, writable }
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.writable
     }
 
     /// Retain read access to the folder returned by the system picker across app launches.
     /// Store the returned identifier in private app data. Call on a worker thread.
     pub fn persist_read_access(&self) -> Result<String, String> {
-        self.change_persisted_grant(true)?;
+        self.change_persisted_grant(true, READ_URI_PERMISSION)?;
+        Ok(self.uri.clone())
+    }
+
+    /// Persist read and write access to a directory selected with write access.
+    /// Keep the returned URI in the application's private storage.
+    pub fn persist_write_access(&self) -> Result<String, String> {
+        self.require_write_access()?;
+        self.change_persisted_grant(true, READ_URI_PERMISSION | WRITE_URI_PERMISSION)?;
         Ok(self.uri.clone())
     }
 
@@ -69,50 +88,111 @@ impl AndroidDirectory {
     /// The user may need to pick the folder again if the grant has been revoked or evicted.
     /// Call from a worker thread.
     pub fn from_persisted_uri(app: &AndroidApp, uri: &str) -> Result<Self, String> {
-        let permitted = with_activity(app, |env, activity| {
-            let directory = parse_uri(env, uri)?;
-            let is_tree = env
-                .call_static_method(
-                    jni_str!("android/provider/DocumentsContract"),
-                    jni_str!("isTreeUri"),
-                    jni_sig!("(Landroid/net/Uri;)Z"),
-                    &[JValue::Object(&directory)],
-                )?
-                .z()?;
-            if !is_tree {
-                return Ok(false);
-            }
-            let resolver = content_resolver(env, activity)?;
-            has_persisted_read_grant(env, &resolver, &directory)
+        Self::restore(app, uri, false)
+    }
+
+    /// Restore a directory whose read and write permission the application retained.
+    pub fn from_persisted_writable_uri(app: &AndroidApp, uri: &str) -> Result<Self, String> {
+        Self::restore(app, uri, true)
+    }
+
+    fn restore(app: &AndroidApp, uri: &str, writable: bool) -> Result<Self, String> {
+        with_activity(app, |env, activity| {
+            let location = env.new_string(uri)?;
+            env.call_method(
+                activity,
+                jni_str!("checkPersistedDirectory"),
+                jni_sig!("(Ljava/lang/String;Z)V"),
+                &[JValue::Object(location.as_ref()), JValue::Bool(writable)],
+            )?;
+            Ok(())
         })?;
-        if !permitted {
-            return Err("Android no longer grants read access to this folder.".into());
-        }
-        Ok(Self::new(app.clone(), uri.to_owned()))
+        Ok(Self::with_mode(app.clone(), uri.to_owned(), writable))
     }
 
     /// Release persisted read access when the application stops using this folder.
     /// Call from a worker thread.
     pub fn release_persisted_read_access(&self) -> Result<(), String> {
-        self.change_persisted_grant(false)
+        self.change_persisted_grant(false, READ_URI_PERMISSION)
     }
 
-    fn change_persisted_grant(&self, retain: bool) -> Result<(), String> {
+    /// Release this application's persisted read and write permissions for the selected root.
+    pub fn release_persisted_access(&self) -> Result<(), String> {
+        self.change_persisted_grant(false, READ_URI_PERMISSION | WRITE_URI_PERMISSION)
+    }
+
+    /// Release access using a saved URI even if the provider has removed the directory.
+    pub fn release_persisted_uri(app: &AndroidApp, uri: &str) -> Result<(), String> {
+        Self::new(app.clone(), uri.to_owned()).release_persisted_access()
+    }
+
+    fn change_persisted_grant(&self, retain: bool, requested: i32) -> Result<(), String> {
         with_activity(&self.app, |env, activity| {
             let uri = parse_uri(env, &self.uri)?;
             let resolver = content_resolver(env, activity)?;
-            let method = if retain {
-                jni_str!("takePersistableUriPermission")
+            let (method, modes) = if retain {
+                (jni_str!("takePersistableUriPermission"), requested)
             } else {
-                jni_str!("releasePersistableUriPermission")
+                (
+                    jni_str!("releasePersistableUriPermission"),
+                    persisted_modes(env, &resolver, &uri)? & requested,
+                )
             };
+            if modes == 0 {
+                return Ok(());
+            }
             env.call_method(
                 &resolver,
                 method,
                 jni_sig!("(Landroid/net/Uri;I)V"),
-                &[JValue::Object(&uri), JValue::Int(READ_URI_PERMISSION)],
+                &[JValue::Object(&uri), JValue::Int(modes)],
             )?;
             Ok(())
+        })
+    }
+
+    /// Create a child directory. An existing entry with the same name is preserved.
+    pub fn create_directory(&self, name: &str) -> Result<Self, String> {
+        self.create_item(name, "vnd.android.document/directory", None)
+            .map(|uri| Self::with_mode(self.app.clone(), uri, true))
+    }
+
+    /// Save a new document using the granted folder. Call on a worker thread.
+    pub fn create_file(&self, name: &str, mime_type: &str, bytes: &[u8]) -> Result<(), String> {
+        self.create_item(name, mime_type, Some(bytes)).map(|_| ())
+    }
+
+    fn require_write_access(&self) -> Result<(), String> {
+        self.writable
+            .then_some(())
+            .ok_or_else(|| "The folder has no write grant.".into())
+    }
+
+    fn create_item(
+        &self,
+        name: &str,
+        mime_type: &str,
+        bytes: Option<&[u8]>,
+    ) -> Result<String, String> {
+        self.require_write_access()?;
+        with_activity(&self.app, |env, activity| {
+            let location = env.new_string(&self.uri)?;
+            let name = env.new_string(name)?;
+            let mime_type = env.new_string(mime_type)?;
+            let bytes = match bytes {
+                Some(bytes) => env.byte_array_from_slice(bytes)?,
+                None => JByteArray::null(),
+            };
+            let created = env.call_method(
+                activity,
+                jni_str!("createDirectoryItem"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;"),
+                &[
+                    JValue::Object(location.as_ref()), JValue::Object(name.as_ref()),
+                    JValue::Object(mime_type.as_ref()), JValue::Object(bytes.as_ref()),
+                ],
+            )?.l()?;
+            env.cast_local::<JString>(created)?.try_to_string(env)
         })
     }
 
@@ -170,6 +250,7 @@ impl AndroidDirectory {
                     uri: env.cast_local::<JString>(uri)?.try_to_string(env)?,
                     name,
                     directory: mime == "vnd.android.document/directory",
+                    writable: self.writable,
                 })
             })?;
             entries.push(entry);
@@ -178,11 +259,11 @@ impl AndroidDirectory {
     }
 }
 
-fn has_persisted_read_grant(
+fn persisted_modes(
     env: &mut Env<'_>,
     resolver: &JObject<'_>,
     uri: &JObject<'_>,
-) -> jni::errors::Result<bool> {
+) -> jni::errors::Result<i32> {
     let permissions = env
         .call_method(
             resolver,
@@ -195,7 +276,7 @@ fn has_persisted_read_grant(
         .call_method(&permissions, jni_str!("size"), jni_sig!("()I"), &[])?
         .i()?;
     for index in 0..count {
-        let granted = env.with_local_frame(8, |env| -> jni::errors::Result<bool> {
+        let granted = env.with_local_frame(8, |env| -> jni::errors::Result<i32> {
             let permission = env
                 .call_method(
                     &permissions,
@@ -204,17 +285,6 @@ fn has_persisted_read_grant(
                     &[JValue::Int(index)],
                 )?
                 .l()?;
-            if !env
-                .call_method(
-                    &permission,
-                    jni_str!("isReadPermission"),
-                    jni_sig!("()Z"),
-                    &[],
-                )?
-                .z()?
-            {
-                return Ok(false);
-            }
             let granted_uri = env
                 .call_method(
                     &permission,
@@ -223,19 +293,40 @@ fn has_persisted_read_grant(
                     &[],
                 )?
                 .l()?;
-            env.call_method(
-                uri,
-                jni_str!("equals"),
-                jni_sig!("(Ljava/lang/Object;)Z"),
-                &[JValue::Object(&granted_uri)],
-            )?
-            .z()
+            if !env
+                .call_method(
+                    uri,
+                    jni_str!("equals"),
+                    jni_sig!("(Ljava/lang/Object;)Z"),
+                    &[JValue::Object(&granted_uri)],
+                )?
+                .z()?
+            {
+                return Ok(0);
+            }
+            let read = env
+                .call_method(
+                    &permission,
+                    jni_str!("isReadPermission"),
+                    jni_sig!("()Z"),
+                    &[],
+                )?
+                .z()?;
+            let write = env
+                .call_method(
+                    &permission,
+                    jni_str!("isWritePermission"),
+                    jni_sig!("()Z"),
+                    &[],
+                )?
+                .z()?;
+            Ok(i32::from(read) * READ_URI_PERMISSION | i32::from(write) * WRITE_URI_PERMISSION)
         })?;
-        if granted {
-            return Ok(true);
+        if granted != 0 {
+            return Ok(granted);
         }
     }
-    Ok(false)
+    Ok(0)
 }
 
 impl AndroidDocument {
@@ -250,7 +341,7 @@ impl AndroidDocument {
     /// Access the child directory with the original picker authorization.
     pub fn directory(&self) -> Option<AndroidDirectory> {
         self.directory
-            .then(|| AndroidDirectory::new(self.app.clone(), self.uri.clone()))
+            .then(|| AndroidDirectory::with_mode(self.app.clone(), self.uri.clone(), self.writable))
     }
 
     /// Read UTF-8 content, failing if it exceeds the application's byte limit.

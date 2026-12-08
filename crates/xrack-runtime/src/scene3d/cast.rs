@@ -145,6 +145,100 @@ pub fn capsule_cast(
     })
 }
 
+/// Settings for enumerating capsule supports at one world XZ coordinate.
+#[doc(hidden)]
+pub struct CapsuleSupportOptions {
+    pub depth: f64,
+    pub radius: f64,
+    pub segment_height: f64,
+    pub max_slope: f64,
+    pub limit: i64,
+}
+
+/// Enumerate standable capsule centers, highest first, including under overhangs.
+/// Each returned contact's distance is measured to the backed-off standing center.
+#[doc(hidden)]
+pub fn capsule_supports(
+    model: &SceneModel,
+    origin: Point3D,
+    options: CapsuleSupportOptions,
+    layers: Option<i64>,
+) -> VecModel<Hit3D> {
+    let CapsuleSupportOptions {
+        depth,
+        radius,
+        segment_height,
+        max_slope,
+        limit,
+    } = options;
+    let layers = layers.map_or(MAIN_LAYER, |value| value as u64);
+    if layers == 0
+        || depth <= 0.0
+        || !(0.0..90.0).contains(&max_slope)
+        || !(1..=16).contains(&limit)
+    {
+        return VecModel::default();
+    }
+    let Some(sweep) = ShapeSweep::new(origin, Vector3D::new(0.0, -1.0, 0.0), depth, radius)
+        .and_then(|sweep| sweep.with_segment_height(segment_height))
+    else {
+        return VecModel::default();
+    };
+    let min_normal_y = max_slope.to_radians().cos();
+    let mut distances = Vec::new();
+    model.visit_sweep(sweep.span(depth), |index, max| {
+        let object = &model.collision_geometry()[index];
+        if object.layers & layers != 0 {
+            object.visit_support_distances(sweep, max, min_normal_y, |distance| {
+                distances.push(distance)
+            });
+        }
+        max
+    });
+    distances.sort_unstable_by(f64::total_cmp);
+    let skin = sweep_skin(radius);
+    distances.dedup_by(|a, b| (*a - *b).abs() <= skin * 0.5);
+    let ground = GroundMotion {
+        model,
+        sweep,
+        layers,
+        min_normal_y,
+        skin,
+    };
+    let mut supports = Vec::new();
+    let mut previous: Option<f64> = None;
+    for distance in distances {
+        let backed_off = (distance - skin).max(0.0);
+        let center = sweep.origin - Vector3::y() * backed_off;
+        let overlap = ShapeSweep {
+            origin: center,
+            direction: Vector3::y(),
+            distance: 0.0,
+            ..sweep
+        };
+        if closest_sweep_contact(model, overlap, layers).is_some() {
+            continue;
+        }
+        if let Some(mut landing) = ground.land(center, 2.0 * skin) {
+            let distance = sweep.origin.y - landing.position.y;
+            if previous.is_some_and(|last| (last - distance).abs() <= 2.0 * skin) {
+                continue;
+            }
+            previous = Some(distance);
+            landing.contact.contact.distance = distance;
+            supports.push(
+                landing
+                    .contact
+                    .describe(&model.collision_geometry()[landing.index]),
+            );
+            if supports.len() == limit as usize {
+                break;
+            }
+        }
+    }
+    supports.into()
+}
+
 fn closest_sweep_contact(
     model: &SceneModel,
     sweep: ShapeSweep,
@@ -1530,6 +1624,67 @@ mod tests {
             Value::RecordList(RecordList::new("Shape", vec![collider])),
         )
         .expect("collider field")
+    }
+
+    #[test]
+    fn capsule_supports_finds_both_floors_of_one_mesh_and_checks_headroom() {
+        use crate::scene3d::{Mesh3D, mesh::animation::MeshAsset};
+
+        let slab = |y: f32| {
+            Mesh3D::Box.vertices().iter().map(move |vertex| {
+                let mut vertex = *vertex;
+                vertex.position[0] *= 3.0;
+                vertex.position[1] = vertex.position[1] * 0.2 + y;
+                vertex.position[2] *= 3.0;
+                vertex
+            })
+        };
+        let mesh =
+            Mesh3D::prepare_procedural(vec![("surface", slab(-0.1).chain(slab(1.5)).collect())])
+                .expect("stacked collision mesh");
+        let body = collider_body(
+            "stack",
+            "mesh",
+            Point3D::default(),
+            Vector3D::new(1.0, 1.0, 1.0),
+            "asset:stack.gltf",
+            false,
+        );
+        let model = record_objects(
+            &RecordList::new(
+                "Body",
+                vec![
+                    body,
+                    box_body("sensor", [0.0, 2.5, 0.0], [2.0, 0.2, 2.0], true),
+                ],
+            ),
+            |_| Some(MeshAsset::Static(mesh.clone())),
+            |_| None,
+        );
+        let probe = |height, limit| {
+            capsule_supports(
+                &model,
+                Point3D::new(0.0, 4.0, 0.0),
+                CapsuleSupportOptions {
+                    depth: 5.0,
+                    radius: 0.2,
+                    segment_height: height,
+                    max_slope: 45.0,
+                    limit,
+                },
+                None,
+            )
+            .snapshot()
+        };
+        let supports = probe(0.4, 4);
+        assert_eq!(supports.len(), 2, "{supports:?}");
+        assert!(supports.iter().all(|hit| hit.object_id == "stack"));
+        assert!((4.0 - supports[0].distance - 2.00002).abs() < 1e-6);
+        assert!((4.0 - supports[1].distance - 0.40002).abs() < 1e-6);
+        assert_eq!(probe(0.4, 1), supports[..1]);
+        let tall = probe(1.1, 4);
+        assert_eq!(tall.len(), 1, "{tall:?}");
+        assert!((4.0 - tall[0].distance - 2.35002).abs() < 1e-6);
     }
 
     #[test]

@@ -179,3 +179,43 @@ fn diagonal_replanning_can_recenter_in_the_already_entered_cell() -> TestResult 
     assert_eq!((aot.get_arrivals(), aot.get_last_arrival()), (1, 4));
     Ok(())
 }
+
+#[test]
+fn painted_costs_replan_the_2d_agent_without_making_the_tile_solid() -> TestResult {
+    let mut aot = TileNavigationProbe::new();
+    let instance = interpreter(
+        include_str!("tile-navigation-probe.xr"),
+        "examples/beacon-relay/tile-navigation-probe.xr",
+        "TileNavigationProbe",
+    )?;
+    assert!(aot.invoke_place(3));
+    assert_eq!(
+        instance.invoke("place", &[3_i64.into()])?,
+        Some(true.into())
+    );
+    aot.set_destination(5);
+    instance.set("destination", 5_i64.into())?;
+    assert_eq!(aot.model_route().snapshot(), [3, 4, 5]);
+    probe_step(&mut aot, &instance, 0.1)?;
+    let before = aot.get_position();
+    assert_eq!((aot.get_anchor(), aot.get_cell()), (3, 3));
+
+    aot.invoke_set_cost(4, 10);
+    instance.invoke("set-cost", &[4_i64.into(), 10_i64.into()])?;
+    assert_eq!(aot.model_route().snapshot(), [3, 1, 5]);
+    assert_eq!(instance.get("route")?, Value::IntList(vec![3, 1, 5]));
+    assert!(aot.get_replanning());
+    probe_step(&mut aot, &instance, 0.05)?;
+    assert!(aot.get_position().x.0 < before.x.0);
+    for _ in 0..25 {
+        probe_step(&mut aot, &instance, 0.05)?;
+        assert_ne!(aot.get_anchor(), 4);
+    }
+    assert_eq!((aot.get_anchor(), aot.get_arrivals()), (5, 1));
+    assert!(aot.invoke_place(4));
+    assert_eq!(
+        instance.invoke("place", &[4_i64.into()])?,
+        Some(true.into())
+    );
+    Ok(())
+}

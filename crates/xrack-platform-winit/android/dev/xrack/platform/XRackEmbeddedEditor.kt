@@ -19,33 +19,66 @@ internal data class XRackEditorState(
     val caret: Int,
     val keyboard: Int,
     val multiline: Boolean,
+    val returnKey: Int,
+    val fieldNavigation: Int,
+    val purpose: Int,
+    val assistance: Int,
 ) {
-    val inputType: Int get() = when (keyboard) {
-        1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-        3 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        5 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-        6 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        7 -> InputType.TYPE_CLASS_PHONE
-        else -> InputType.TYPE_CLASS_TEXT or if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
-    }
+    val inputType: Int get() = xrackAssistedInputType(xrackInputType(keyboard, multiline), assistance)
+    val sensitive: Boolean get() = keyboard == 1 || purpose in 2..4
+    val offersAutofill: Boolean get() =
+        !multiline && (purpose != 0 || keyboard == 1 || keyboard == 5 || keyboard == 7)
 
     val action: Int get() = when {
+        returnKey == 1 -> EditorInfo.IME_ACTION_NEXT
+        returnKey == 2 -> EditorInfo.IME_ACTION_DONE
         keyboard == 4 -> EditorInfo.IME_ACTION_SEARCH
         multiline -> EditorInfo.IME_ACTION_NONE
         else -> EditorInfo.IME_ACTION_DONE
     }
+
+    val imeOptions: Int get() {
+        var options = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        if (sensitive) options = options or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        if (fieldNavigation and 1 != 0) options = options or EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS
+        if (fieldNavigation and 2 != 0) options = options or EditorInfo.IME_FLAG_NAVIGATE_NEXT
+        return options
+    }
+}
+
+internal fun xrackInputType(keyboard: Int, multiline: Boolean = false): Int = when (keyboard) {
+    1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+    3 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+    5 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+    6 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+    7 -> InputType.TYPE_CLASS_PHONE
+    else -> InputType.TYPE_CLASS_TEXT or if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
+}
+
+internal fun xrackAssistedInputType(inputType: Int, assistance: Int): Int {
+    if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return inputType
+    val capitalization = when (assistance and 3) {
+        1 -> InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        2 -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        3 -> InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        else -> 0
+    }
+    val correction = if ((assistance shr 2) and 3 == 1) 0 else InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+    return inputType or capitalization or correction
 }
 
 internal class XRackEmbeddedEditor(
     private val view: View,
     private val publish: (XRackEditorState, String, Int, Int, Int, Int) -> Pair<Boolean, XRackEditorState?>,
-    private val submit: () -> Boolean,
+    private val editorAction: (Long, Int) -> Pair<Boolean, XRackEditorState?>,
     private val showSoftInputOnFocus: () -> Boolean,
 ) {
     private val value = SpannableStringBuilder()
     private var state: XRackEditorState? = null
     private var generation = 0L
+    private var advertisedOptions: Int? = null
+    private var advertisedType: Int? = null
     val active: Boolean get() = state != null
     val composing: Boolean get() = markedStart >= 0
 
@@ -62,20 +95,29 @@ internal class XRackEmbeddedEditor(
         state = next
         if (changed) generation++
         if (next == null) {
+            advertisedOptions = null
+            advertisedType = null
             BaseInputConnection.removeComposingSpans(value)
             value.clear()
             if (view.hasWindowFocus() && view.hasFocus()) manager()?.hideSoftInputFromWindow(view.windowToken, 0)
             return
         }
         if (markedStart >= 0) {
-            if (!changed && !discardMarked && previous == next) return
+            if (!changed && !discardMarked && previous != null && previous.text == next.text &&
+                previous.anchor == next.anchor && previous.caret == next.caret) return
             BaseInputConnection.removeComposingSpans(value)
         }
         if (value.toString() != next.text) value.replace(0, value.length, next.text)
         if (anchor != next.anchor || caret != next.caret) Selection.setSelection(value, next.anchor, next.caret)
+        val restart = changed || advertisedOptions != next.imeOptions || advertisedType != next.inputType
+        if (restart) {
+            if (!changed) generation++
+            advertisedOptions = next.imeOptions
+            advertisedType = next.inputType
+        }
+        if (changed) view.requestFocus()
+        if (restart) manager()?.restartInput(view)
         if (changed) {
-            view.requestFocus()
-            manager()?.restartInput(view)
             if (showSoftInputOnFocus()) manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
         }
         if (notify && (changed || previous != next || discardMarked)) updateSelection()
@@ -83,12 +125,11 @@ internal class XRackEmbeddedEditor(
 
     fun connection(info: EditorInfo): InputConnection? {
         val current = state ?: return null
-        info.inputType = current.inputType
-        info.imeOptions = current.action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        if (current.keyboard == 1) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        info.inputType = advertisedType ?: current.inputType
+        info.imeOptions = advertisedOptions ?: current.imeOptions
         info.initialSelStart = anchor
         info.initialSelEnd = caret
-        if (Build.VERSION.SDK_INT >= 30 && current.keyboard != 1) info.setInitialSurroundingText(value)
+        if (Build.VERSION.SDK_INT >= 30 && !current.sensitive) info.setInitialSurroundingText(value)
         return Connection(generation)
     }
 
@@ -158,8 +199,19 @@ internal class XRackEmbeddedEditor(
 
         override fun performEditorAction(actionCode: Int): Boolean {
             if (!valid()) return false
+            val current = state ?: return false
+            val advertisedAction = (advertisedOptions ?: current.imeOptions) and EditorInfo.IME_MASK_ACTION
+            val action = when (actionCode) {
+                EditorInfo.IME_ACTION_PREVIOUS -> 1
+                EditorInfo.IME_ACTION_NEXT -> if (advertisedAction == EditorInfo.IME_ACTION_NEXT) 0 else 2
+                EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_UNSPECIFIED -> 0
+                else -> return false
+            }
             if (markedStart >= 0 && !finishComposingText()) return false
-            return submit()
+            if (state?.session != current.session) return false
+            val (accepted, next) = editorAction(current.session, action)
+            sync(next)
+            return accepted
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
@@ -170,7 +222,7 @@ internal class XRackEmbeddedEditor(
                 KeyEvent.KEYCODE_DEL -> event.action != KeyEvent.ACTION_DOWN || delete(backward = true)
                 KeyEvent.KEYCODE_FORWARD_DEL -> event.action != KeyEvent.ACTION_DOWN || delete(backward = false)
                 KeyEvent.KEYCODE_ENTER -> event.action != KeyEvent.ACTION_DOWN ||
-                    if (state?.multiline == true) commitText("\n", 1) else performEditorAction(EditorInfo.IME_ACTION_DONE)
+                    if (state?.multiline == true) commitText("\n", 1) else performEditorAction(state?.action ?: EditorInfo.IME_ACTION_DONE)
                 else -> if (codePoint == 0) super.sendKeyEvent(event)
                     else event.action != KeyEvent.ACTION_DOWN || commitText(String(Character.toChars(codePoint)), 1)
             }

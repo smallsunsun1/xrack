@@ -3730,6 +3730,7 @@ impl Instance {
                     }
                     "status" => loader.status().into(),
                     "error" => loader.error().into(),
+                    "request-revision" => loader.request_revision().into(),
                     _ => return Err(evaluation("invalid MeshLoader3D output")),
                 })
             }
@@ -9397,6 +9398,38 @@ fn physics_function(
             ],
         ) => world.set_character_mid_air_control(*body, *enabled).into(),
         (
+            SetCharacterInheritPlatformVelocity,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Bool(enabled),
+            ],
+        ) => world
+            .set_character_inherit_platform_velocity(*body, *enabled)
+            .into(),
+        (
+            SetCharacterClimbing,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Bool(enabled),
+            ],
+        ) => world.set_character_climbing(*body, *enabled).into(),
+        (CharacterClimbing, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_climbing(*body).into()
+        }
+        (
+            SetCharacterShape,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Float(radius),
+                Value::Float(segment_height),
+            ],
+        ) => world
+            .set_character_shape(*body, *radius, *segment_height)
+            .into(),
+        (
             SetCharacterOptions,
             [
                 Value::PhysicsWorld3D(world),
@@ -9408,6 +9441,18 @@ fn physics_function(
             ],
         ) => world
             .set_character_options(*body, *step_height, *snap_distance, *max_slope, *push_mass)
+            .into(),
+        (
+            SetCharacterWallOptions,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Float(slide),
+                Value::Float(jump),
+                Value::Float(lock),
+            ],
+        ) => world
+            .set_character_wall_options(*body, *slide, *jump, *lock)
             .into(),
         (
             JumpCharacter,
@@ -9442,6 +9487,15 @@ fn physics_function(
         }
         (CharacterHitWall, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_hit_wall(*body).into()
+        }
+        (CharacterWallNormal, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_wall_normal(*body).into()
+        }
+        (CharacterWallSliding, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_wall_sliding(*body).into()
+        }
+        (CharacterWallJumpCount, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_wall_jump_count(*body).into()
         }
         (CharacterHitCeiling, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             world.character_hit_ceiling(*body).into()
@@ -10082,6 +10136,51 @@ fn geometry_function(
                 .into()
         }
         (
+            kind @ (TileVisibilityPath | TileVisibleCells),
+            [
+                cells,
+                Value::Int(columns),
+                Value::Length(width),
+                Value::Length(height),
+                Value::Point2D(source),
+                Value::Length(radius),
+                blocking,
+            ],
+        ) => {
+            let tiles = tile_cells(cells)?;
+            let blocking = tile_cells(blocking)?;
+            if kind == TileVisibilityPath {
+                xrack_runtime::tile_visibility_path(
+                    tiles,
+                    *columns,
+                    [*width, *height],
+                    *source,
+                    *radius,
+                    blocking,
+                )
+                .into()
+            } else {
+                Value::IntModel(xrack_runtime::tile_visible_cells(
+                    tiles,
+                    *columns,
+                    [*width, *height],
+                    *source,
+                    *radius,
+                    blocking,
+                ))
+            }
+        }
+        (
+            TileFogTexture,
+            [
+                states,
+                Value::Int(columns),
+                Value::Color(hidden),
+                Value::Color(remembered),
+            ],
+        ) => xrack_runtime::tile_fog_texture(tile_cells(states)?, *columns, *hidden, *remembered)
+            .into(),
+        (
             TileFindPath,
             [
                 cells,
@@ -10092,18 +10191,24 @@ fn geometry_function(
                 optional @ ..,
             ],
         ) => {
-            let diagonal = match optional {
-                [] => false,
-                [Value::Bool(diagonal)] => *diagonal,
-                _ => return Err(evaluation("expected an optional diagonal flag")),
+            let (diagonal, costs) = match optional {
+                [] => (false, xrack_runtime::TileCells::Slice(&[])),
+                [Value::Bool(diagonal)] => (*diagonal, xrack_runtime::TileCells::Slice(&[])),
+                [Value::Bool(diagonal), costs] => (*diagonal, tile_cells(costs)?),
+                _ => {
+                    return Err(evaluation(
+                        "expected an optional diagonal flag and traversal costs",
+                    ));
+                }
             };
-            Value::IntModel(xrack_runtime::find_tile_path(
+            Value::IntModel(xrack_runtime::find_tile_path_with_costs(
                 tile_cells(cells)?,
                 *columns,
                 *start,
                 *goal,
                 tile_cells(blocking)?,
                 diagonal,
+                costs,
             ))
         }
         (
@@ -10755,6 +10860,31 @@ fn geometry_function(
             *distance,
             *radius,
             *height,
+            optional_layers(layers)?,
+        )
+        .into(),
+        (
+            CapsuleSupports3D,
+            [
+                model,
+                Value::Point3D(origin),
+                Value::Float(depth),
+                Value::Float(radius),
+                Value::Float(height),
+                Value::Float(slope),
+                Value::Int(limit),
+                layers @ ..,
+            ],
+        ) => scene3d::capsule_supports(
+            query_model(model, true)?.as_ref(),
+            *origin,
+            scene3d::CapsuleSupportOptions {
+                depth: *depth,
+                radius: *radius,
+                segment_height: *height,
+                max_slope: *slope,
+                limit: *limit,
+            },
             optional_layers(layers)?,
         )
         .into(),

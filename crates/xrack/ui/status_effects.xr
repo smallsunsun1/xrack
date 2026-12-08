@@ -3,6 +3,21 @@ export enum EffectApply { Applied, Refreshed, Stacked, Ignored, Unknown, Invalid
 export enum EffectEventKind { Applied, Refreshed, Stacked, Pulse, Expired, Removed }
 
 export struct EffectModifier { stat: string, add: float, multiplier: float }
+
+export global GameModifierMath {
+    pure function combine(previous: EffectModifier, modifier: EffectModifier, stacks: int) -> EffectModifier {
+        EffectModifier {
+            stat: modifier.stat,
+            add: previous.add + modifier.add * stacks,
+            multiplier: previous.multiplier * Math.pow(modifier.multiplier, stacks),
+        }
+    }
+
+    pure function apply(base: float, modifier: EffectModifier) -> float {
+        let value = (base + modifier.add) * modifier.multiplier;
+        Math.is-finite(value) ? value : base
+    }
+}
 export struct EffectSpec {
     id: string, duration: int, interval: int, pulse: int,
     stacking: EffectStacking, max-stacks: int, modifiers: [EffectModifier],
@@ -34,10 +49,12 @@ component EffectEngine inherits Rectangle {
         Model.at(root.roster, Model.index-of(root.roster, "id", id), root.missing)
     }
 
+    pure function modifier(id: string) -> EffectModifier {
+        Model.at(root.stats, Model.index-of(root.stats, "stat", id), root.neutral)
+    }
+
     pure function stat(id: string, base: float) -> float {
-        let modifier = Model.at(root.stats, Model.index-of(root.stats, "stat", id), root.neutral);
-        let value = (base + modifier.add) * modifier.multiplier;
-        Math.is-finite(value) ? value : base
+        GameModifierMath.apply(base, root.modifier(id))
     }
 
     callback rebuild-stats() => {
@@ -46,11 +63,7 @@ component EffectEngine inherits Rectangle {
             for modifier in entry.spec.modifiers {
                 let row = Model.index-of(root.staged-stats, "stat", modifier.stat);
                 let previous = Model.at(root.staged-stats, row, root.neutral);
-                let combined = EffectModifier {
-                    stat: modifier.stat,
-                    add: previous.add + modifier.add * entry.stacks,
-                    multiplier: previous.multiplier * Math.pow(modifier.multiplier, entry.stacks),
-                };
+                let combined = GameModifierMath.combine(previous, modifier, entry.stacks);
                 if row >= 0 { Model.set(root.staged-stats, row, combined); }
                 else { Model.append(root.staged-stats, combined); }
             }
@@ -186,6 +199,11 @@ export component GameEffects inherits Rectangle {
 
     pure function current(id: string) -> ActiveGameEffect { engine.current(id) }
     pure function stat(id: string, base: float) -> float { engine.stat(id, base) }
+    pure function stat-with(id: string, base: float, external: EffectModifier) -> float {
+        external.stat == id
+            ? GameModifierMath.apply(base, GameModifierMath.combine(external, engine.modifier(id), 1))
+            : engine.stat(id, base)
+    }
 
     callback apply(id: string) -> EffectApply => { engine.apply(id) }
     callback remove(id: string) -> bool => { engine.remove(id) }

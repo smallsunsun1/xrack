@@ -1,0 +1,57 @@
+import { CheckpointCodec, CheckpointSnapshot, CheckpointSpawn } from "checkpoints.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+
+export struct ChunkWorldSave { valid: bool, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot] }
+
+export component ChunkWorldSaveCodec inherits Rectangle {
+    private property <[GameSaveSection]> sections;
+    private property <[CheckpointSnapshot]> checkpoints;
+    private property <bool> valid: false;
+    private property <string> heading: "chunk-world-1";
+    private property <string> chunk-prefix: "chunk:";
+
+    visible: false;
+    bundle := GameSaveCodec {}
+    snapshot := CheckpointCodec {}
+
+    callback encode(world: string, spawn: CheckpointSpawn, checkpoints: [CheckpointSnapshot]) -> [string] => {
+        let header = snapshot.encode(CheckpointSnapshot { id: world, spawn: spawn, fields: [] });
+        root.valid = spawn != CheckpointSpawn::Unset && !Model.is-empty(header);
+        if root.valid {
+            Model.append(root.sections, GameSaveSection { id: root.heading, tokens: header });
+            for checkpoint in checkpoints {
+                if root.valid {
+                    let tokens = snapshot.encode(checkpoint);
+                    root.valid = !Model.is-empty(tokens) && Model.count(checkpoint.fields) <= 64;
+                    if root.valid { Model.append(root.sections, GameSaveSection { id: root.chunk-prefix + checkpoint.id, tokens: tokens }); }
+                }
+            }
+        }
+        let tokens: [string] = root.valid ? bundle.encode(root.sections) : [];
+        root.sections = [];
+        tokens
+    }
+
+    callback decode(world: string, tokens: [string]) -> ChunkWorldSave => {
+        let parts = bundle.decode(tokens);
+        let header = bundle.section(parts, root.heading);
+        let entry = snapshot.decode(header.tokens);
+        root.valid = parts.valid && world != "" && entry.id == world
+            && entry.spawn != CheckpointSpawn::Unset && Model.is-empty(entry.fields);
+        if root.valid {
+            for section in parts.sections {
+                if root.valid && section.id != root.heading {
+                    let record = snapshot.decode(section.tokens);
+                    root.valid = record.id != "" && section.id == root.chunk-prefix + record.id
+                        && Model.count(record.fields) <= 64;
+                    if root.valid { Model.append(root.checkpoints, record); }
+                }
+            }
+        }
+        if !root.valid { root.checkpoints = []; }
+        let saved = ChunkWorldSave { valid: root.valid,
+            spawn: root.valid ? entry.spawn : CheckpointSpawn::Unset, checkpoints: root.checkpoints };
+        root.checkpoints = [];
+        saved
+    }
+}

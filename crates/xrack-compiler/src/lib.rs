@@ -6,13 +6,15 @@ use std::{
 };
 
 mod error;
+mod mobile_bindings;
 mod modules;
 mod package;
 mod runtime_bundle;
 pub use error::CompilerError;
+pub use mobile_bindings::{MobileBindings, generate_mobile_bindings};
 pub use modules::parse_document;
 pub use package::pack_module;
-pub use runtime_bundle::pack_runtime_bundle;
+pub use runtime_bundle::{pack_runtime_bundle, pack_runtime_bundle_with_bindings};
 
 pub use xrack_codegen as codegen;
 pub use xrack_ir as ir;
@@ -21,8 +23,8 @@ pub use xrack_mlir as mlir;
 pub use xrack_mlir::host_interface;
 pub use xrack_parser::{ast, parse};
 use xrack_resources::{
-    PrepareMlirError, ResolvedTranslations, prepare_mlir, prepare_module, resolve_assets,
-    resolve_translations,
+    PrepareMlirError, PreparedSourceResources, embed_text_assets, prepare_mlir, prepare_module,
+    resolve_assets, resolve_translations,
 };
 
 fn prepare_error(error: PrepareMlirError) -> CompilerError {
@@ -57,7 +59,7 @@ pub struct PreviewModule {
     pub module: mlir::Module,
     pub components: Vec<String>,
     pub inputs: BTreeSet<PathBuf>,
-    translations: ResolvedTranslations,
+    translations: PreparedSourceResources,
 }
 
 pub struct PreviewAssets {
@@ -200,7 +202,10 @@ pub fn generate_rust(
         module,
         filename,
         declared_assets,
-        translations,
+        PreparedSourceResources {
+            catalog: translations.catalog,
+            inputs: translations.inputs,
+        },
         &mut BTreeSet::new(),
     )
 }
@@ -286,7 +291,7 @@ fn emit_with_inputs(
     module: &mlir::Module,
     filename: &str,
     declared_assets: Option<&[PathBuf]>,
-    translations: ResolvedTranslations,
+    translations: PreparedSourceResources,
     inputs: &mut BTreeSet<PathBuf>,
 ) -> Result<TokenStream, CompilerError> {
     let assets = resolve_assets(module, Path::new(filename), declared_assets)
@@ -470,7 +475,7 @@ fn prepare(
     filename: &str,
     declared_assets: Option<&[PathBuf]>,
     buffers: &BTreeMap<PathBuf, String>,
-) -> Result<(mlir::Module, ResolvedTranslations), CompilerError> {
+) -> Result<(mlir::Module, PreparedSourceResources), CompilerError> {
     prepare_module(
         lower_raw(doc, filename)?,
         Path::new(filename),
@@ -482,9 +487,14 @@ fn prepare(
 
 /// Validate the source and run the native MLIR pass pipeline.
 pub fn lower(doc: &ast::Document, filename: &str) -> Result<mlir::Module, CompilerError> {
-    lower_raw(doc, filename)?
-        .optimize()
-        .map_err(CompilerError::Mlir)
+    let (module, _) = embed_text_assets(
+        lower_raw(doc, filename)?,
+        Path::new(filename),
+        None,
+        &BTreeMap::new(),
+    )
+    .map_err(CompilerError::Resources)?;
+    module.optimize().map_err(CompilerError::Mlir)
 }
 
 fn lower_raw(doc: &ast::Document, filename: &str) -> Result<mlir::Module, CompilerError> {

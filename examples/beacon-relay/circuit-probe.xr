@@ -1,0 +1,64 @@
+import { CircuitBuild, CircuitNode, CircuitRule, CircuitSignal, GameCircuit }
+    from "../../crates/xrack/ui/game_circuit.xr";
+
+export component CircuitProbe inherits Rectangle {
+    out property <int> tick <- circuit.tick;
+    out property <[CircuitSignal]> outputs <- circuit.outputs;
+    out property <bool> latch <- circuit.active("latch");
+    out property <bool> delayed <- circuit.active("stage-2");
+    out property <bool> ready <- circuit.active("any");
+    out property <bool> idle <- circuit.active("idle");
+    out property <string> edges: "";
+
+    private property <[CircuitNode]> rules: [
+        CircuitNode { id: "latch", rule: CircuitRule::Latch, inputs: ["stage-2", "reset"] },
+        CircuitNode { id: "stage-2", rule: CircuitRule::Hold(2), inputs: ["stage-1"] },
+        CircuitNode { id: "stage-1", rule: CircuitRule::Hold(3), inputs: ["quorum"] },
+        CircuitNode { id: "quorum", rule: CircuitRule::AtLeast(2), inputs: ["a", "b", "c"] },
+        CircuitNode { id: "any", rule: CircuitRule::Any, inputs: ["a", "b", "c"] },
+        CircuitNode { id: "idle", rule: CircuitRule::Not, inputs: ["any"] },
+        CircuitNode { id: "reset", rule: CircuitRule::Input, inputs: [] },
+        CircuitNode { id: "a", rule: CircuitRule::Input, inputs: [] },
+        CircuitNode { id: "b", rule: CircuitRule::Input, inputs: [] },
+        CircuitNode { id: "c", rule: CircuitRule::Input, inputs: [] },
+    ];
+
+    circuit := GameCircuit {}
+
+    callback configure(mode: int) -> string => {
+        let build = if mode == 1 { circuit.configure([
+            CircuitNode { id: "a", rule: CircuitRule::Not, inputs: ["b"] },
+            CircuitNode { id: "b", rule: CircuitRule::Hold(3), inputs: ["a"] },
+        ]) } else if mode == 2 { circuit.configure([
+            CircuitNode { id: "a", rule: CircuitRule::All, inputs: ["missing"] },
+        ]) } else if mode == 3 { circuit.configure([
+            CircuitNode { id: "a", rule: CircuitRule::Input, inputs: [] },
+            CircuitNode { id: "a", rule: CircuitRule::Input, inputs: [] },
+        ]) } else if mode == 4 { circuit.configure([
+            CircuitNode { id: "a", rule: CircuitRule::Input, inputs: [] },
+            CircuitNode { id: "b", rule: CircuitRule::Hold(0), inputs: ["a"] },
+        ]) } else if mode == 5 { circuit.configure([
+            CircuitNode { id: "a", rule: CircuitRule::Input, inputs: [] },
+            CircuitNode { id: "b", rule: CircuitRule::AtLeast(2), inputs: ["a", "a"] },
+        ]) } else { circuit.configure(root.rules) };
+        match build { Applied => "Applied", Size => "Size", DuplicateId => "DuplicateId",
+            InvalidRule => "InvalidRule", InvalidLink => "InvalidLink", Cycle => "Cycle" }
+    }
+
+    callback step(a: bool, b: bool, c: bool, reset: bool) -> bool => {
+        let batch = circuit.step([CircuitSignal { id: "a", active: a }, CircuitSignal { id: "b", active: b },
+            CircuitSignal { id: "c", active: c }, CircuitSignal { id: "reset", active: reset }]);
+        root.edges = "";
+        for edge in batch.edges { root.edges = root.edges + edge.id + (edge.active ? "+ " : "- "); }
+        batch.accepted
+    }
+
+    callback bad-input(kind: int) -> bool => {
+        let batch = if kind == 0 { circuit.step([CircuitSignal { id: "latch", active: true }]) }
+        else if kind == 1 { circuit.step([CircuitSignal { id: "missing", active: true }]) }
+        else { circuit.step([CircuitSignal { id: "a", active: true }, CircuitSignal { id: "a", active: false }]) };
+        batch.accepted
+    }
+
+    callback clear-inputs() => { let empty: [CircuitSignal] = []; circuit.step(empty); }
+}

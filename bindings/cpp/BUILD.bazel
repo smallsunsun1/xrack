@@ -11,10 +11,19 @@ _RUNTIME_DEPS = [
 
 rust_static_library(
     name = "native",
-    srcs = ["src/embedded.rs", "src/lib.rs"],
+    srcs = [
+        "src/embedded.rs",
+        "src/lib.rs",
+    ] + select({
+        "@platforms//os:ios": ["src/ios_voice.rs"],
+        "//conditions:default": [],
+    }),
     edition = "2024",
     visibility = ["//bindings/mobile:__pkg__"],
-    deps = _RUNTIME_DEPS,
+    deps = _RUNTIME_DEPS + select({
+        "@platforms//os:ios": ["//bindings/mobile:voice"],
+        "//conditions:default": [],
+    }),
 )
 
 exports_files(["include/xrack/host.h"], visibility = ["//bindings/mobile:__pkg__"])

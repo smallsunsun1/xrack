@@ -36,6 +36,7 @@ internal data class XRackSystemAppearance(
     val dark: Boolean,
     val rightToLeft: Boolean,
     val textScale: Float,
+    val fontScaleSetting: Float,
     val increasedContrast: Boolean,
     val boldText: Boolean,
     val reduceMotion: Boolean,
@@ -72,7 +73,7 @@ internal class XRackAppearanceObserver(private val view: View, onChange: () -> U
         val resources = view.resources
         val config = resources.configuration
         val metrics = resources.displayMetrics
-        // XRack currently uses a shared scale. Sample Android's scale at the body text size.
+        // Preserve the linear scale on older devices and for body-size layout heuristics.
         val pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)
         val unscaled = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16f, metrics)
         // Native resources can resolve to a fallback translation while XRack uses the selected app language.
@@ -82,10 +83,22 @@ internal class XRackAppearanceObserver(private val view: View, onChange: () -> U
             dark = config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
             rightToLeft = direction == View.LAYOUT_DIRECTION_RTL,
             textScale = pixels / unscaled,
+            fontScaleSetting = config.fontScale,
             increasedContrast = Build.VERSION.SDK_INT >= 34 && contrast?.increased == true,
             boldText = Build.VERSION.SDK_INT >= 31 && config.fontWeightAdjustment in 1..1000,
             reduceMotion = !ValueAnimator.areAnimatorsEnabled(),
         )
+    }
+
+    fun sampleFontSizes(): FloatArray? {
+        val resources = view.resources
+        if (Build.VERSION.SDK_INT < 34 || resources.configuration.fontScale == 1f) return null
+        val metrics = resources.displayMetrics
+        // Evaluate the public platform conversion in sp, then return logical pixels.
+        // Sampling every integer size also covers the fractional sizes used in layout.
+        return FloatArray(513) { size ->
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), metrics) / metrics.density
+        }
     }
 
     private class ContrastObserver(context: Context, onChange: () -> Unit) {

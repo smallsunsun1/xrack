@@ -7,6 +7,10 @@ const MAX_SPEED: f32 = 3200.0;
 const DAMPING: f32 = 7.5;
 pub(crate) const SCROLL_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+pub(crate) fn scroll_sample_due(now: Instant, wake: Instant, interval: Duration) -> bool {
+    now >= wake && (!interval.is_zero() || now > wake)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollGestureKind {
     Touch,
@@ -139,12 +143,12 @@ pub(crate) struct FlingMotion {
 }
 
 impl FlingMotion {
-    pub(crate) fn deadline(&self) -> Instant {
-        self.updated + SCROLL_FRAME_INTERVAL
+    pub(crate) fn deadline(&self, interval: Duration) -> Instant {
+        self.updated + interval
     }
 
-    pub(crate) fn step(&mut self, now: Instant) -> Option<Point> {
-        if now < self.deadline() {
+    pub(crate) fn step(&mut self, now: Instant, interval: Duration) -> Option<Point> {
+        if !scroll_sample_due(now, self.deadline(interval), interval) {
             return Some(Point::default());
         }
         let elapsed = now.saturating_duration_since(self.updated).as_secs_f32();
@@ -172,5 +176,42 @@ impl FlingMotion {
             self.velocity.y = 0.0;
         }
         self.velocity != Point::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fling_advances_on_120_hz_frames_with_the_same_elapsed_time() {
+        let start = Instant::now();
+        let mut fixed = FlingMotion {
+            velocity: Point {
+                x: 1200.0,
+                y: -800.0,
+            },
+            updated: start,
+        };
+        let mut synchronized = fixed.clone();
+        let period = Duration::from_nanos(8_333_333);
+        let first = start + period;
+        let second = first + period;
+
+        assert_eq!(
+            fixed.step(first, SCROLL_FRAME_INTERVAL),
+            Some(Point::default())
+        );
+        let early = synchronized.step(first, Duration::ZERO).unwrap();
+        assert!(early.x > 0.0 && early.y < 0.0);
+        assert_eq!(
+            synchronized.step(first, Duration::ZERO),
+            Some(Point::default())
+        );
+
+        let late = synchronized.step(second, Duration::ZERO).unwrap();
+        let full = fixed.step(second, SCROLL_FRAME_INTERVAL).unwrap();
+        assert!((early.x + late.x - full.x).abs() < 0.001);
+        assert!((early.y + late.y - full.y).abs() < 0.001);
     }
 }

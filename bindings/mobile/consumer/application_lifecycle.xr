@@ -1,0 +1,32 @@
+export component ApplicationLifecycleConsumer inherits Window {
+    width: 390px;
+    height: 420px;
+    in property <string> application-state: "Background";
+    in property <int> activations: 0;
+    in property <bool> observed-inactive: false;
+    in property <bool> observed-background: false;
+    in property <bool> can-open-dialog: false;
+    in property <string> initial-observation: "Waiting for late observer";
+    callback open-dialog;
+    callback check-initial-state;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Label { text <- "Lifecycle: " + root.application-state; }
+        Label { text <- "Activations: " + root.activations; }
+        Label { text <- root.observed-inactive ? "Observed inactive" : "Waiting for inactive"; }
+        Label { text <- root.observed-background ? "Observed background" : "Waiting for background"; }
+        Label { text <- root.initial-observation; }
+        dialog-button := Button {
+            visible <- root.can-open-dialog;
+            text: "Open native dialog";
+            clicked => { root.open-dialog(); }
+        }
+        observer-button := Button {
+            text: "Check current state";
+            clicked => { root.check-initial-state(); }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}

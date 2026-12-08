@@ -1,4 +1,5 @@
 mod android_view;
+mod android_voice;
 
 use jni::{
     Env, JavaVM, jni_sig, jni_str,

@@ -30,12 +30,19 @@ struct XRackCompile: BuildToolPlugin {
             }
         }
         let bundle = output.appending(path: "CompiledXRack", directoryHint: .isDirectory)
+        let marker = source.appending(path: ".xrack-swift-bindings")
+        var arguments = [entry.path, "--emit", "runtime-bundle", "--bundle-root", source.path, "-o", bundle.path]
+        var outputs = ["ui.mlir", "ui.json", "XRackResources.bundle"]
+        if FileManager.default.fileExists(atPath: marker.path) {
+            arguments += ["--mobile-bindings", "swift"]
+            outputs.append("XRackUI.swift")
+        }
         return [.buildCommand(
             displayName: "Compile XRack UI and resources",
             executable: compiler,
-            arguments: [entry.path, "--emit", "runtime-bundle", "--bundle-root", source.path, "-o", bundle.path],
+            arguments: arguments,
             inputFiles: inputs.sorted { $0.path < $1.path },
-            outputFiles: ["ui.mlir", "ui.json", "XRackResources.bundle"].map { bundle.appending(path: $0) }
+            outputFiles: outputs.map { bundle.appending(path: $0) }
         )]
     }
 }

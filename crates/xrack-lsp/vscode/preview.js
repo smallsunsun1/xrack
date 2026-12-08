@@ -7,6 +7,16 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { PreviewQueue } = require('./preview-queue');
 const { PreviewProcess } = require('./preview-process');
+const { readGameFile, validateStageText, writeGameFile } = require('./game-file');
+
+const gameFileFormats = {
+    replay: { label: 'Replay', saveTitle: 'Save Replay', description: 'replay', suffix: '.replay.json',
+        extension: 'json', capabilities: 'replayFiles', input: 'tokens' },
+    game_save: { label: 'Game Save', saveTitle: 'Save Game', description: 'game save', suffix: '.save.json',
+        extension: 'json', capabilities: 'gameSaveFiles', input: 'tokens' },
+    stage: { label: 'Stage', saveTitle: 'Save Stage', description: 'stage', suffix: '.xrstage',
+        extension: 'xrstage', capabilities: 'stageFiles', input: 'contents' },
+};
 
 function run(command, args, cwd, input) {
     return new Promise((resolve, reject) => {
@@ -21,7 +31,7 @@ function run(command, args, cwd, input) {
     });
 }
 
-async function presentNativeDialog(panel, cwd) {
+async function presentNativeDialog(panel, cwd, isCurrent = () => true) {
     if (panel.kind === 'file') {
         if (panel.filter_error) return { outcome: 'failed', message: panel.filter_error };
         const title = panel.title || undefined;
@@ -37,14 +47,39 @@ async function presentNativeDialog(panel, cwd) {
         }
         const fileFilters = Object.keys(filters).length ? filters : undefined;
         if (panel.save) {
+            if (panel.export_source) {
+                const staging = await files.mkdtemp(path.join(os.tmpdir(), 'xrack-export-'));
+                try {
+                    const source = panel.export_source;
+                    if (!(await files.stat(source)).isFile()) throw new Error('The export source must be a file.');
+                    const snapshot = path.join(staging, 'copy');
+                    await files.copyFile(source, snapshot);
+                    if (!isCurrent()) return { outcome: 'canceled' };
+                    const file = await vscode.window.showSaveDialog({ title, defaultUri, filters: fileFilters });
+                    if (!file || !isCurrent()) return { outcome: 'canceled' };
+                    const destination = file.fsPath;
+                    const pending = await files.mkdtemp(path.join(path.dirname(destination), '.xrack-export-'));
+                    try {
+                        const output = path.join(pending, 'copy');
+                        await files.copyFile(snapshot, output);
+                        if (!isCurrent()) return { outcome: 'canceled' };
+                        await files.rename(output, destination);
+                    } finally {
+                        await files.rm(pending, { recursive: true, force: true });
+                    }
+                    return { outcome: 'exported' };
+                } finally {
+                    await files.rm(staging, { recursive: true, force: true });
+                }
+            }
             const file = await vscode.window.showSaveDialog({ title, defaultUri, filters: fileFilters });
             return file ? { outcome: 'files', paths: [file.fsPath] } : { outcome: 'canceled' };
         }
-        const files = await vscode.window.showOpenDialog({
+        const selected = await vscode.window.showOpenDialog({
             title, defaultUri, filters: fileFilters, canSelectFiles: !panel.directories,
             canSelectFolders: panel.directories, canSelectMany: panel.multiple,
         });
-        return files?.length ? { outcome: 'files', paths: files.map(file => file.fsPath) } : { outcome: 'canceled' };
+        return selected?.length ? { outcome: 'files', paths: selected.map(file => file.fsPath) } : { outcome: 'canceled' };
     }
     const labels = { ok: vscode.l10n.t('OK'), yes: vscode.l10n.t('Yes'),
         no: vscode.l10n.t('No'), cancel: vscode.l10n.t('Cancel') };
@@ -244,6 +279,14 @@ function page(webview, media, filename) {
             <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in (Alt + wheel)">+</button>
             <button type="button" id="zoom-fit" title="Fit preview to panel">Fit</button>
         </div>
+        <div class="view-controls" id="game-file-controls" role="group" aria-label="Game files" hidden>
+            <button type="button" id="open-replay">Open Replay…</button>
+            <button type="button" id="save-replay">Save Replay…</button>
+            <button type="button" id="open-game-save">Open Game Save…</button>
+            <button type="button" id="write-game-save">Save Game…</button>
+            <button type="button" id="open-stage">Open Stage…</button>
+            <button type="button" id="save-stage">Save Stage…</button>
+        </div>
         <button type="button" id="inspect" hidden>Inspect</button>
         <button type="button" id="scene-edit-toggle" aria-pressed="false" hidden>3D Edit</button>
         <button type="button" id="viewport-stats-toggle" aria-pressed="false" hidden>3D Stats</button>
@@ -359,6 +402,20 @@ const select = document.getElementById('component');
 const windowPicker = document.getElementById('window-picker');
 const windowSelect = document.getElementById('window');
 const status = document.getElementById('status');
+const gameFileControls = document.getElementById('game-file-controls');
+const openReplay = document.getElementById('open-replay');
+const saveReplay = document.getElementById('save-replay');
+const openGameSave = document.getElementById('open-game-save');
+const writeGameSave = document.getElementById('write-game-save');
+const openStage = document.getElementById('open-stage');
+const saveStage = document.getElementById('save-stage');
+const gameFileButtons = [openReplay, saveReplay, openGameSave, writeGameSave, openStage, saveStage];
+openReplay.addEventListener('click', () => vscode.postMessage({ type: 'open_replay_file' }));
+saveReplay.addEventListener('click', () => vscode.postMessage({ type: 'save_replay_file' }));
+openGameSave.addEventListener('click', () => vscode.postMessage({ type: 'open_game_save_file' }));
+writeGameSave.addEventListener('click', () => vscode.postMessage({ type: 'write_game_save_file' }));
+openStage.addEventListener('click', () => vscode.postMessage({ type: 'open_stage_file' }));
+saveStage.addEventListener('click', () => vscode.postMessage({ type: 'save_stage_file' }));
 const inspect = document.getElementById('inspect');
 const viewportStatsToggle = document.getElementById('viewport-stats-toggle');
 const viewportStats = document.getElementById('viewport-stats');
@@ -1503,6 +1560,24 @@ window.addEventListener('message', ({data}) => {
         sceneMeasurement = data.sceneMeasurement;
         positionSceneMeasurement();
     }
+    if ('replayFiles' in data) {
+        openReplay.hidden = !data.replayFiles?.load;
+        saveReplay.hidden = !data.replayFiles?.save;
+    }
+    if ('gameSaveFiles' in data) {
+        openGameSave.hidden = !data.gameSaveFiles?.load;
+        writeGameSave.hidden = !data.gameSaveFiles?.save;
+    }
+    if ('stageFiles' in data) {
+        openStage.hidden = !data.stageFiles?.load;
+        saveStage.hidden = !data.stageFiles?.save;
+    }
+    if ('replayFiles' in data || 'gameSaveFiles' in data || 'stageFiles' in data) {
+        gameFileControls.hidden = gameFileButtons.every(button => button.hidden);
+    }
+    if ('gameFileBusy' in data) {
+        for (const button of gameFileButtons) button.disabled = Boolean(data.gameFileBusy);
+    }
     if (data.cameraNavigationChanged) updateCameraNavigation(data.cameraNavigation);
     if (data.windowClosed) {
         gamepads?.setTarget(null);
@@ -1519,6 +1594,7 @@ window.addEventListener('message', ({data}) => {
         image.hidden = true;
         restoreWindow.hidden = true;
         viewControls.hidden = true;
+        gameFileControls.hidden = true;
         inspect.hidden = true;
         sceneEditToggle.hidden = true;
         setSceneEditing(false);
@@ -1641,6 +1717,7 @@ function registerPreview(context, sceneObjectSource) {
         let animationTimer;
         let disposed = false;
         let frame = 0;
+        let gameFileBusy = false;
         let nextGamepadTarget = 0;
         let ready = false;
         let scale = 1;
@@ -1902,6 +1979,9 @@ function registerPreview(context, sceneObjectSource) {
                 gamepadTarget: session?.gamepadTarget ?? null,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
+                replayFiles: session?.window === null && !session.windowMinimized ? session.replayFiles ?? null : null,
+                gameSaveFiles: session?.window === null && !session.windowMinimized ? session.gameSaveFiles ?? null : null,
+                stageFiles: session?.window === null && !session.windowMinimized ? session.stageFiles ?? null : null,
                 cameraOverridden: session?.cameraOverridden,
                 cameraNavigation: session?.cameraNavigation,
                 sceneMeasurement: session?.sceneMeasurement,
@@ -1943,8 +2023,9 @@ function registerPreview(context, sceneObjectSource) {
                 const sdk = checkout ?? (path.isAbsolute(compiler) && findCheckout(path.dirname(compiler)));
                 const cwd = sdk || path.dirname(document.uri.fsPath);
                 const sources = vscode.workspace.textDocuments
-                    .filter(doc => doc.languageId === 'xrack' && doc.uri.scheme === 'file' && doc !== document
-                        && (doc.isDirty || dependencies.has(canonical(doc.uri.fsPath))));
+                    .filter(doc => doc.uri.scheme === 'file' && doc !== document
+                        && (dependencies?.has(canonical(doc.uri.fsPath)) ||
+                            (doc.isDirty && (doc.languageId === 'xrack' || path.extname(doc.uri.fsPath) === '.xrstage'))));
                 const sourceVersions = new Map(sources.map(doc => [canonical(doc.uri.fsPath), doc.version]));
                 const buffers = Object.fromEntries(sources.map(doc => [doc.uri.fsPath, doc.getText()]));
                 const executable = interpreterFor(context, checkout);
@@ -1989,6 +2070,9 @@ function registerPreview(context, sceneObjectSource) {
                                 renderer, image: reply.image, component: selected, dynamic: true, cwd, window: reply.window ?? null,
                                 size: reply.size, scale: requestedScale, windowMinimized: reply.window_minimized,
                                 gamepadEnabled: Boolean(reply.gamepad_enabled),
+                                replayFiles: debug ? undefined : activated.replay_files,
+                                gameSaveFiles: debug ? undefined : activated.game_save_files,
+                                stageFiles: debug ? undefined : activated.stage_files,
                                 viewportStatistics: reply.viewport_statistics,
                                 sceneMeasurement: activated.scene_measurement,
                                 sourceVersion, sourceVersions, sceneEditing: Boolean(reply.scene_editing),
@@ -2093,15 +2177,15 @@ function registerPreview(context, sceneObjectSource) {
         function scheduleNativeDialog(active, request) {
             if (!request) return;
             nativePanels = nativePanels.then(async () => {
-                if (disposed || session !== active || active.closed) return;
-                if (editingSceneView && message.type === 'frame') return;
+                const isCurrent = () => !disposed && session === active && !active.closed;
+                if (!isCurrent()) return;
                 let result;
                 try {
-                    result = await presentNativeDialog(request, active.cwd);
+                    result = await presentNativeDialog(request, active.cwd, isCurrent);
                 } catch (error) {
                     result = { outcome: 'failed', message: error.message || String(error) };
                 }
-                if (!disposed && session === active && !active.closed) {
+                if (isCurrent()) {
                     interact({ type: 'native_dialog_result', id: request.id, ...result });
                 }
             });
@@ -2138,6 +2222,113 @@ function registerPreview(context, sceneObjectSource) {
                 updatingScale = false;
             }
         }
+        function applyDynamicFrame(active, reply, type, inputWindow) {
+            active.image = reply.image;
+            active.size = reply.size;
+            active.treeNavigationEnabled = reply.tree_navigation_enabled;
+            active.controlNavigationEnabled = reply.control_navigation_enabled;
+            active.splitNavigationEnabled = reply.split_navigation_enabled;
+            active.menuOpen = reply.menu_open;
+            active.cursor = reply.cursor;
+            active.imeArea = reply.ime_area;
+            active.windows = reply.windows;
+            active.window = reply.window ?? null;
+            active.windowMinimized = reply.window_minimized;
+            active.gamepadEnabled = Boolean(reply.gamepad_enabled);
+            active.viewportStatistics = reply.viewport_statistics;
+            active.sceneEditing = Boolean(reply.scene_editing);
+            active.sceneMeasurement = reply.scene_measurement;
+            active.cameraFramed = Boolean(reply.camera_framed);
+            active.cameraOverridden = Boolean(reply.camera_overridden);
+            if (!active.cameraFramed) {
+                active.cameraNavigation = undefined;
+            } else if (type === 'frame_scene_selection' || active.window !== inputWindow) {
+                active.cameraNavigation = ++nextCameraNavigation;
+            }
+            if (session === active && !disposed) scheduleAnimation(active, reply.next_frame_ms);
+        }
+
+        function showActiveFrame(active, sceneOutline) {
+            showFrame(active.image, {
+                treeNavigationEnabled: active.treeNavigationEnabled,
+                controlNavigationEnabled: active.controlNavigationEnabled,
+                splitNavigationEnabled: active.splitNavigationEnabled,
+                menuOpen: active.menuOpen,
+                cursor: active.cursor,
+                imeArea: active.imeArea,
+                windows: active.windows,
+                window: active.window,
+                windowMinimized: active.windowMinimized,
+                sceneOutline,
+            });
+        }
+
+        async function chooseGameFile(save, kind) {
+            const format = gameFileFormats[kind];
+            const { label, description, suffix, input } = format;
+            const active = session;
+            const capabilities = active?.[format.capabilities];
+            const canTransfer = () => !disposed && !queue.busy && active && active === session
+                && !active.closed && !active.windowMinimized && active.window === null
+                && (save ? capabilities?.save : capabilities?.load);
+            if (debug || gameFileBusy || !canTransfer()) return;
+            const revision = queue.revision;
+            const current = () => canTransfer() && queue.revision === revision;
+            gameFileBusy = true;
+            void panel.webview.postMessage({ gameFileBusy: true });
+            try {
+                const options = { filters: { ['XRack ' + label]: [format.extension] } };
+                const chosen = save ? await vscode.window.showSaveDialog({
+                    ...options, title: format.saveTitle, defaultUri: vscode.Uri.file(
+                        document.uri.fsPath.replace(/\.xr$/i, suffix)),
+                }) : (await vscode.window.showOpenDialog({
+                    ...options, title: 'Open ' + label, canSelectFiles: true, canSelectFolders: false,
+                    canSelectMany: false,
+                }))?.[0];
+                if (!chosen || !current()) return;
+                if (chosen.scheme !== 'file') throw new Error('Choose a local ' + description + ' file.');
+                const target = canonical(chosen.fsPath);
+                const dirtyStage = () => kind === 'stage' && vscode.workspace.textDocuments.find(doc =>
+                    doc.isDirty && doc.uri.scheme === 'file' && canonical(doc.uri.fsPath) === target);
+                const canReplace = () => {
+                    if (!current()) return false;
+                    if (dirtyStage()) throw new Error('Save or discard the unsaved stage changes in the editor first.');
+                    return true;
+                };
+                if (save && !canReplace()) return;
+                const draft = !save && dirtyStage();
+                const value = save ? undefined
+                    : draft ? validateStageText(draft.getText()) : await readGameFile(chosen.fsPath, description);
+                const exchange = interactions.then(async () => {
+                    if (!current()) return;
+                    const reply = await active.renderer.request(save
+                        ? { type: 'save_' + kind }
+                        : { type: 'load_' + kind, [input]: value });
+                    if (!current()) return;
+                    if (reply.error) throw new Error(reply.error);
+                    if (save) return reply[kind + '_' + input];
+                    scheduleNativeDialog(active, reply.native_dialog);
+                    if (reply.window_closed) closePreviewWindow(active);
+                    else if (reply.image) {
+                        applyDynamicFrame(active, reply, 'load_' + kind, active.window);
+                        showActiveFrame(active);
+                    }
+                    if (reply[kind + '_loaded'] !== true) throw new Error('The game did not accept this ' + description + ' file.');
+                });
+                interactions = exchange.catch(() => {});
+                const exported = await exchange;
+                if (save && current()) {
+                    const written = await writeGameFile(chosen.fsPath, exported, description, canReplace);
+                    if (written && !disposed) void vscode.window.showInformationMessage('XRack ' + description + ' saved.');
+                }
+            } catch (error) {
+                if (current()) void vscode.window.showWarningMessage(error.message);
+            } finally {
+                gameFileBusy = false;
+                if (!disposed) void panel.webview.postMessage({ gameFileBusy: false });
+            }
+        }
+
         function interact(message) {
             const gamepad = message.type === 'gamepad';
             if (debug?.stopped && !gamepad) return;
@@ -2341,29 +2532,7 @@ function registerPreview(context, sceneObjectSource) {
                             return;
                         }
                         if (!reply.image) return;
-                        active.image = reply.image;
-                        active.size = reply.size;
-                        active.treeNavigationEnabled = reply.tree_navigation_enabled;
-                        active.controlNavigationEnabled = reply.control_navigation_enabled;
-                        active.splitNavigationEnabled = reply.split_navigation_enabled;
-                        active.menuOpen = reply.menu_open;
-                        active.cursor = reply.cursor;
-                        active.imeArea = reply.ime_area;
-                        active.windows = reply.windows;
-                        active.window = reply.window ?? null;
-                        active.windowMinimized = reply.window_minimized;
-                        active.gamepadEnabled = Boolean(reply.gamepad_enabled);
-                        active.viewportStatistics = reply.viewport_statistics;
-                        active.sceneEditing = Boolean(reply.scene_editing);
-                        active.sceneMeasurement = reply.scene_measurement;
-                        active.cameraFramed = Boolean(reply.camera_framed);
-                        active.cameraOverridden = Boolean(reply.camera_overridden);
-                        if (!active.cameraFramed) {
-                            active.cameraNavigation = undefined;
-                        } else if (message.type === 'frame_scene_selection' || active.window !== inputWindow) {
-                            active.cameraNavigation = ++nextCameraNavigation;
-                        }
-                        if (session === active && !disposed) scheduleAnimation(active, reply.next_frame_ms);
+                        applyDynamicFrame(active, reply, message.type, inputWindow);
                     } else {
                         let command;
                         switch (message.type) {
@@ -2381,18 +2550,7 @@ function registerPreview(context, sceneObjectSource) {
                     }
                     if (message.type === 'scale' || cameraMotion) sceneOutline = await refreshSceneOutline(active, inputWindow);
                     if (!disposed && session === active) {
-                        showFrame(active.image, {
-                            treeNavigationEnabled: active.treeNavigationEnabled,
-                            controlNavigationEnabled: active.controlNavigationEnabled,
-                            splitNavigationEnabled: active.splitNavigationEnabled,
-                            menuOpen: active.menuOpen,
-                            cursor: active.cursor,
-                            imeArea: active.imeArea,
-                            windows: active.windows,
-                            window: active.window,
-                            windowMinimized: active.windowMinimized,
-                            sceneOutline,
-                        });
+                        showActiveFrame(active, sceneOutline);
                         if (cameraTarget && editingSceneView && outlineTarget === cameraTarget) {
                             const selectionFrame = frame;
                             const selected = await active.renderer.request(cameraTarget.request);
@@ -2415,7 +2573,7 @@ function registerPreview(context, sceneObjectSource) {
             uri.toString() === document.uri.toString()
             || (dependencies ? dependencies.has(canonical(uri.fsPath)) : path.extname(uri.fsPath) === '.xr')
         );
-        const watcher = vscode.workspace.createFileSystemWatcher('**/*.{xr,png,jpg,jpeg,svg,gif,ttf,otf,ttc,otc,toml,ftl,gltf,glb,bin,xml,hdr,wgsl,[oO][bB][jJ],[mM][tT][lL]}');
+        const watcher = vscode.workspace.createFileSystemWatcher('**/*.{xr,xrstage,txt,md,json,csv,png,jpg,jpeg,svg,gif,ttf,otf,ttc,otc,toml,ftl,gltf,glb,bin,xml,hdr,wgsl,[oO][bB][jJ],[mM][tT][lL]}');
         const onDiskChange = uri => {
             if (affected(uri)) queue.refresh();
         };
@@ -2448,6 +2606,12 @@ function registerPreview(context, sceneObjectSource) {
                     if (session) scheduleAnimation(session, session.nextFrameDelay);
                 } else if (!debug && ['apply_scene_transform', 'reveal_scene_source', 'reveal_scene_asset', 'replace_scene_mesh'].includes(message.type)) {
                     void editSceneObject(message).catch(error => sceneEditMessage(error.message));
+                } else if (message.type === 'open_replay_file' || message.type === 'save_replay_file') {
+                    void chooseGameFile(message.type === 'save_replay_file', 'replay');
+                } else if (message.type === 'open_game_save_file' || message.type === 'write_game_save_file') {
+                    void chooseGameFile(message.type === 'write_game_save_file', 'game_save');
+                } else if (message.type === 'open_stage_file' || message.type === 'save_stage_file') {
+                    void chooseGameFile(message.type === 'save_stage_file', 'stage');
                 } else if (message.type === 'gamepad' && Number.isSafeInteger(message.target)
                     && Number.isSafeInteger(message.batch) && typeof message.input?.reset === 'boolean'
                     && Array.isArray(message.input.samples) && message.input.samples.length <= 128) {
@@ -2503,4 +2667,4 @@ function registerPreview(context, sceneObjectSource) {
     return openPreview;
 }
 
-module.exports = { compilerFor, findCheckout, registerPreview };
+module.exports = { compilerFor, findCheckout, presentNativeDialog, registerPreview };

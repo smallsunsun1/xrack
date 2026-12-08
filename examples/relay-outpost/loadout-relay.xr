@@ -1,0 +1,163 @@
+import { EquipmentItem, EquipmentResult, EquipmentSlot, GameEquipment } from "../../crates/xrack/ui/equipment.xr";
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+import { EffectModifier } from "../../crates/xrack/ui/status_effects.xr";
+
+export component LoadoutRelay inherits Window {
+    title: "XRack · Loadout Relay"; width: 770px; height: 448px; background: #121d2b;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready: false;
+    out property <string> drive <- gear.equipped("drive");
+    out property <string> guard <- gear.equipped("guard");
+    out property <float> speed <- gear.stat("speed", 2);
+    out property <float> shield <- gear.stat("shield", 0);
+    out property <float> distance: 0;
+    out property <int> slots <- bag.slots-used;
+    out property <int> boosts <- bag.quantity("boost");
+    out property <int> starters <- bag.quantity("starter");
+    out property <int> changes: 0;
+    out property <string> status: "Awaiting rig";
+
+    private property <float> stage-x <- root.distance / 10 * 4.3 - 2.15;
+    private property <color> color <- root.drive == "boost" ? #83e2cb : #abc5df;
+
+    bag := GameInventory {
+        capacity: 3;
+        catalog: [
+            InventoryItem { id: "starter", stack-limit: 1 },
+            InventoryItem { id: "boost", stack-limit: 1 },
+            InventoryItem { id: "plate", stack-limit: 1 },
+            InventoryItem { id: "cargo", stack-limit: 1 },
+        ];
+    }
+
+    gear := GameEquipment {
+        slots: [EquipmentSlot { id: "drive", kind: "motor" }, EquipmentSlot { id: "guard", kind: "armor" }];
+        items: [
+            EquipmentItem { id: "starter", kind: "motor",
+                modifiers: [EffectModifier { stat: "speed", add: 0.5, multiplier: 1 }] },
+            EquipmentItem { id: "boost", kind: "motor",
+                modifiers: [EffectModifier { stat: "speed", add: 1, multiplier: 1.5 }] },
+            EquipmentItem { id: "plate", kind: "armor",
+                modifiers: [EffectModifier { stat: "shield", add: 4, multiplier: 1 }] },
+        ];
+        exchange(costs, rewards) => { bag.exchange(costs, rewards) }
+        changed => { root.changes += 1; }
+    }
+
+    pure function label(result: EquipmentResult) -> string {
+        match result {
+            Applied => "Loadout updated", Unchanged => "Already set", UnknownSlot => "Unknown slot",
+            UnknownItem => "Unknown item", Incompatible => "Wrong slot", Locked => "Item locked",
+            Invalid => "Invalid loadout", MissingItems => "Item missing", NoSpace => "Pack full", Busy => "Loadout busy",
+        }
+    }
+
+    callback start() => {
+        bag.restore([]);
+        let cleared = gear.apply-loadout([]);
+        root.ready = (cleared == EquipmentResult::Applied || cleared == EquipmentResult::Unchanged)
+            && bag.restore([InventoryStack { id: "starter", count: 1 },
+                InventoryStack { id: "boost", count: 1 }, InventoryStack { id: "plate", count: 1 }]) == InventoryResult::Applied;
+        if root.ready { root.ready = gear.equip("drive", "starter") == EquipmentResult::Applied; }
+        root.status = root.ready ? "Rig ready" : "Setup failed";
+        root.automatic = false;
+        root.distance = 0;
+        root.changes = 0;
+    }
+
+    callback fill() => {
+        if root.ready && bag.add("cargo", 1) == InventoryResult::Applied { root.status = "Pack filled"; }
+    }
+    callback change-drive(item: string) => { if root.ready { root.status = root.label(gear.equip("drive", item)); } }
+    callback remove-drive() => { if root.ready { root.status = root.label(gear.unequip("drive")); } }
+    callback install-plate() => { if root.ready { root.status = root.label(gear.equip("guard", "plate")); } }
+
+    callback advance(seconds: float) => {
+        if root.ready && seconds > 0 && Math.is-finite(seconds) {
+            root.distance = Math.min(10, root.distance + root.speed * seconds);
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- root.automatic && root.ready && root.distance < 10;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 20px; y: 10px; width: 480px; height: 39px; text: "Loadout Relay"; font-size: 29px; color: #edf5ff; }
+    Text {
+        x: 20px; y: 53px; width: 730px; height: 24px; font-size: 13px; color: #afc8dc;
+        text: "Fill the pack, then try removing or swapping the motor. The rover uses the equipped stats.";
+    }
+    state-label := Text {
+        x: 512px; y: 18px; width: 238px; height: 28px; font-size: 16px; horizontal-alignment: right;
+        color <- root.color; text <- root.status;
+    }
+
+    Rectangle {
+        x: 20px; y: 86px; width: 355px; height: 235px; border-radius: 9px; background: #223a4f;
+        Text { x: 13px; y: 9px; text: "2D / LOADOUT AND TRACK"; font-size: 13px; color: #b1cada; }
+        Rectangle {
+            x: 22px; y: 41px; width: 151px; height: 53px; border-radius: 6px; background: #2e5062;
+            Text { x: 12px; y: 16px; color: #e3f0f8; text <- Strings.format("Drive   {}", root.drive == "" ? "empty" : root.drive); }
+        }
+        Rectangle {
+            x: 182px; y: 41px; width: 151px; height: 53px; border-radius: 6px; background: #2e5062;
+            Text { x: 12px; y: 16px; color: #e3f0f8; text <- Strings.format("Guard   {}", root.guard == "" ? "empty" : root.guard); }
+        }
+        Rectangle { x: 22px; y: 121px; width: 311px; height: 55px; border-radius: 7px; background: #1b3043; }
+        Rectangle {
+            x <- 30px + root.distance / 10 * 247px; y: 135px; width: 47px; height: 26px;
+            border-radius: 6px; background <- root.color; visible <- root.ready;
+            Rectangle { x: 35px; y: 3px; width: 9px; height: 20px; border-radius: 2px; background: #54acb5; visible <- root.guard != ""; }
+        }
+        Text { x: 22px; y: 192px; color: #afcada; text <- Strings.format("Pack slots {} / 3", root.slots); }
+    }
+    SceneView3D {
+        x: 395px; y: 86px; width: 355px; height: 235px; camera: "eye";
+        scene-background: #223a4f; scene-tone-map: none; ambient-intensity: 0.82;
+        eye := Camera3D {
+            position: Point3D.new(2.4, 4.2, 6.0); look-at-point: Point3D.new(0, 0.45, 0); orthographic-height: 4.3;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.43, -0.86, -0.3));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0); scale: Vector3D.new(5.7, 0.24, 2.4); color: #416477; }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.stage-x, 0.27, 0);
+            scale: Vector3D.new(0.86, 0.48, 0.66); color <- root.color; visible <- root.ready;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.stage-x - 0.25, 0.56, 0);
+            scale <- root.drive == "boost" ? Vector3D.new(0.47, 0.2, 0.44) : Vector3D.new(0.27, 0.13, 0.35);
+            color <- root.drive == "boost" ? #4f9e92 : #627c96; visible <- root.ready && root.drive != "";
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(root.stage-x + 0.48, 0.34, 0);
+            scale: Vector3D.new(0.14, 0.4, 0.76); color: #54acb5; visible <- root.guard != "";
+        }
+    }
+    Text { x: 408px; y: 95px; text: "3D / TEST DECK"; font-size: 13px; color: #b1cada; }
+    stats-label := Text {
+        x: 20px; y: 335px; width: 730px; height: 26px; font-size: 15px; color: #b3cedf;
+        text <- Strings.format("Speed {} · Shield {} · Travel {}     |     Loadout changes {}",
+            root.speed, root.shield, Math.round(root.distance * 100) / 100.0, root.changes);
+    }
+
+    start-button := Button { x: 20px; y: 384px; width: 102px; height: 39px;
+        text <- root.ready ? "Reset" : "Build rig"; clicked => { root.start(); } }
+    fill-button := Button { x: 132px; y: 384px; width: 93px; height: 39px; text: "Fill pack";
+        enabled <- root.ready && bag.quantity("cargo") == 0; clicked => { root.fill(); } }
+    remove-button := Button { x: 235px; y: 384px; width: 99px; height: 39px; text: "Unequip";
+        enabled <- root.ready && root.drive != ""; clicked => { root.remove-drive(); } }
+    boost-button := Button { x: 344px; y: 384px; width: 82px; height: 39px; text: "Boost";
+        enabled <- root.ready && root.boosts > 0; clicked => { root.change-drive("boost"); } }
+    plate-button := Button { x: 436px; y: 384px; width: 88px; height: 39px; text: "Shield";
+        enabled <- root.ready && root.guard == ""; clicked => { root.install-plate(); } }
+    step-button := Button { x: 534px; y: 384px; width: 82px; height: 39px; text: "Step";
+        enabled <- root.ready && !root.automatic && root.distance < 10; clicked => { root.advance(0.5); } }
+    clock-button := Button { x: 626px; y: 384px; width: 112px; height: 39px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.ready && root.distance < 10; clicked => { root.automatic = !root.automatic; } }
+}

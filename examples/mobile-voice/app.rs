@@ -1,7 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 use voice_ui::VoiceDemo;
 use xrack_platform_winit::{
-    ApplicationState, Desktop, LocalTask, spawn_local, voice::VoiceCapture,
+    ApplicationState, Desktop, LocalTask, spawn_local,
+    voice::{VoiceCapture, VoicePlaybackWorker},
 };
 
 xrack_platform_winit::mobile_main!(setup);
@@ -9,6 +10,7 @@ xrack_platform_winit::mobile_main!(setup);
 #[derive(Default)]
 struct Session {
     capture: Option<Rc<VoiceCapture>>,
+    playback: Option<VoicePlaybackWorker>,
     task: Option<LocalTask<()>>,
 }
 
@@ -29,10 +31,13 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
             if let Some(capture) = session.capture.take() {
                 capture.stop();
             }
+            session.playback.take();
             task.abort();
             if let Some(mut ui) = weak.upgrade() {
                 ui.set_active(false);
                 ui.set_status("Stopped".into());
+                ui.set_loopback(false);
+                ui.set_playback_status("Playback stopped".into());
             }
         })
     };
@@ -44,6 +49,26 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         }
     })?;
 
+    let loopback_session = session.clone();
+    let loopback_ui = weak.clone();
+    ui.on_start_loopback(move || {
+        let Some(mut ui) = loopback_ui.upgrade() else {
+            return;
+        };
+        let mut state = loopback_session.borrow_mut();
+        if state.task.is_none() || state.playback.is_some() {
+            return;
+        }
+        match VoicePlaybackWorker::start() {
+            Ok(playback) => {
+                state.playback = Some(playback);
+                ui.set_loopback(true);
+                ui.set_playback_status("Opening playback".into());
+            }
+            Err(error) => ui.set_playback_status(error.to_string()),
+        }
+    });
+
     ui.on_start_input(move || {
         let Some(mut ui) = weak.upgrade() else { return };
         if session.borrow().task.is_some() {
@@ -53,6 +78,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         ui.set_active(true);
         ui.set_packet_count(0);
         ui.set_input_level(0);
+        ui.set_playback_status("Playback idle".into());
         let window = window.clone();
         let weak = weak.clone();
         let running = session.clone();
@@ -62,8 +88,27 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 running.borrow_mut().capture = Some(capture.clone());
                 let mut packets = 0_i64;
                 let mut peak = 0.0_f32;
+                let mut reported_playback = false;
                 while let Some(frame) = capture.recv().await.map_err(|error| error.to_string())? {
                     packets = packets.saturating_add(1);
+                    let consumed = {
+                        let session = running.borrow();
+                        if let Some(playback) = &session.playback {
+                            playback.push(&frame).map_err(|error| error.to_string())?;
+                            playback
+                                .played_samples()
+                                .map_err(|error| error.to_string())?
+                                > 0
+                        } else {
+                            false
+                        }
+                    };
+                    if consumed && !reported_playback {
+                        reported_playback = true;
+                        if let Some(mut ui) = weak.upgrade() {
+                            ui.set_playback_status("Playing PCM".into());
+                        }
+                    }
                     for sample in frame.samples {
                         peak = peak.max(sample.abs());
                     }
@@ -79,10 +124,13 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
             }
             .await;
             running.borrow_mut().capture.take();
+            running.borrow_mut().playback.take();
             running.borrow_mut().task.take();
             if let Some(mut ui) = weak.upgrade() {
                 ui.set_active(false);
                 ui.set_status(result.err().unwrap_or_else(|| "Stopped".into()));
+                ui.set_loopback(false);
+                ui.set_playback_status("Playback stopped".into());
             }
         });
         match task {

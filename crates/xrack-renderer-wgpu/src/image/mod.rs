@@ -1045,6 +1045,29 @@ pub(crate) struct Images {
 }
 
 impl Images {
+    pub(crate) fn trim(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        for texture in self.textures.drain().map(|(_, texture)| texture) {
+            if let Some(gradient) = texture.gradient {
+                canvas.delete_image(gradient.id);
+            }
+            canvas.delete_image(texture.id);
+        }
+        for (_, texture) in self.video.drain() {
+            canvas.delete_image(texture.id);
+        }
+        for (_, bitmap) in self.canvas_bitmaps.drain() {
+            canvas.delete_image(bitmap.image);
+        }
+        if let Some(atlas) = self.batch_atlas.take() {
+            canvas.delete_image(atlas.image);
+        }
+        if let Some(atlas) = self.coverage_atlas.take() {
+            canvas.delete_image(atlas.image);
+        }
+        self.atlases = Default::default();
+        self.canvas_pattern_tile = None;
+    }
+
     pub(super) fn source_atlas_key(&self, image: ImageId) -> Option<Rc<()>> {
         let atlas = self
             .batch_atlas

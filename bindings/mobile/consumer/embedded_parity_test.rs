@@ -1,15 +1,406 @@
 use consumer_aot::{
-    AppearanceConsumer, BackConsumer, Consumer, GeometryConsumer, GestureConsumer, HapticConsumer,
-    HardwareKeyboardConsumer, MultilineSelectionConsumer, RestorationConsumer,
-    ScrollGeometryConsumer, TextMenuConsumer, WorkspaceConsumer,
+    AppearanceConsumer, AutofillConsumer, BackConsumer, Consumer, GeometryConsumer,
+    GestureConsumer, HapticConsumer, HardwareKeyboardConsumer, KeyboardFormConsumer,
+    MultilineSelectionConsumer, OrientationConsumer, RestorationConsumer, ScrollGeometryConsumer,
+    TextMenuConsumer, WorkspaceConsumer,
 };
 use std::rc::Rc;
 use xrack_interpreter::{RecordRowEdit, load_mlir_file};
+use xrack_layout::FontScale;
 use xrack_platform_winit::{
-    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedPoint, EmbeddedPointer, EmbeddedRect,
-    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTouchPhase, EmbeddedView, offscreen_view,
+    EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditorAction, EmbeddedPoint, EmbeddedPointer,
+    EmbeddedRect, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTouchPhase, EmbeddedView,
+    offscreen_view,
 };
 use xrack_runtime::Value;
+
+#[test]
+fn embedded_native_dialogs_deliver_results_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::NativeDialogConsumer;
+    use xrack_runtime::{
+        FileDialogMode, NativeDialogOptions, NativeDialogResult, StandardButtonKind,
+    };
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let source = std::env::temp_dir()
+        .join("xrack-fixture.txt")
+        .to_string_lossy()
+        .into_owned();
+    let mut generated = NativeDialogConsumer::new();
+    generated.set_export_source(source.clone());
+    let interpreted = program.create("NativeDialogConsumer")?;
+    interpreted.set("export-source", Value::String(source.clone()))?;
+    let mut views = [
+        offscreen_view(generated, [390, 350], 1.0)?,
+        offscreen_view(interpreted, [390, 350], 1.0)?,
+    ];
+    fn tap(view: &mut EmbeddedView, y: f32) -> Result<(), String> {
+        let position = EmbeddedPoint { x: 68.0, y };
+        view.pointer(EmbeddedPointer::Down(position));
+        view.pointer(EmbeddedPointer::Up(position));
+        view.snapshot()?;
+        Ok(())
+    }
+    for view in &mut views {
+        view.snapshot()?;
+        tap(view, 41.0)?;
+        for (title, button) in [
+            ("Save these changes?", StandardButtonKind::No),
+            ("Queued confirmation", StandardButtonKind::Ok),
+        ] {
+            let request = view
+                .begin_native_dialog()
+                .ok_or("missing queued native dialog")?;
+            assert!(
+                matches!(request.options.as_ref(), NativeDialogOptions::Message(options) if options.title == title)
+            );
+            assert!(view.native_dialog_is_current(request.id));
+            assert!(view.begin_native_dialog().is_none());
+            assert!(!view.finish_native_dialog(request.id, NativeDialogResult::Canceled));
+            assert!(view.finish_native_dialog(request.id, NativeDialogResult::Button(button)));
+            assert!(!view.native_dialog_is_current(request.id));
+            view.snapshot()?;
+        }
+        tap(view, 100.0)?;
+        let request = view
+            .begin_native_dialog()
+            .ok_or("missing embedded file dialog")?;
+        assert!(
+            matches!(request.options.as_ref(), NativeDialogOptions::File(options) if options.mode == FileDialogMode::OpenFile)
+        );
+        assert!(view.finish_native_dialog(request.id, NativeDialogResult::Canceled));
+        view.snapshot()?;
+        let (frame, _, _) = view
+            .frame_context()
+            .ok_or("missing scene after closing dialogs")?;
+        let labels: Vec<_> = frame
+            .scene()
+            .children
+            .iter()
+            .filter_map(|node| node.text("text"))
+            .collect();
+        assert!(labels.contains(&"Replies: No OK"));
+        assert!(labels.contains(&"Document selection canceled"));
+
+        tap(view, 305.0)?;
+        let export = view.begin_native_dialog().ok_or("missing export request")?;
+        let NativeDialogOptions::File(options) = export.options.as_ref() else {
+            return Err("expected export file options".into());
+        };
+        let (path, name) = options.export_request()?.ok_or("missing export source")?;
+        assert_eq!(path.to_str(), Some(source.as_str()));
+        assert_eq!(name, "xrack-export-report.txt");
+        assert!(
+            !view.finish_native_dialog(export.id, NativeDialogResult::Files(vec![source.clone()]))
+        );
+        assert!(view.finish_native_dialog(export.id, NativeDialogResult::Exported));
+        assert!(!view.finish_native_dialog(export.id, NativeDialogResult::Exported));
+        view.snapshot()?;
+        assert!(
+            view.frame_context()
+                .ok_or("missing exported frame")?
+                .0
+                .scene()
+                .children
+                .iter()
+                .any(|node| node.text("text") == Some("Report exported"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_live_text_keeps_node_identity_through_status_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use accesskit::{Live, TreeUpdate};
+    use live_status_aot::LiveStatusConsumer;
+    use xrack_platform_winit::EmbeddedAccessibility;
+
+    fn find(update: &TreeUpdate, text: &str) -> Option<(accesskit::NodeId, Option<Live>)> {
+        update.nodes.iter().find_map(|(id, node)| {
+            (node.label() == Some(text) || node.value() == Some(text)).then(|| (*id, node.live()))
+        })
+    }
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/live-status.mlir")?;
+    let interpreted = program.create("LiveStatusConsumer")?;
+    let generated = LiveStatusConsumer::new();
+    let weak = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [390, 440], 1.0)?,
+        offscreen_view(interpreted.clone(), [390, 440], 1.0)?,
+    ];
+    let mut adapters = [
+        EmbeddedAccessibility::default(),
+        EmbeddedAccessibility::default(),
+    ];
+    let mut previous = Vec::new();
+    for (view, adapter) in views.iter_mut().zip(&mut adapters) {
+        view.snapshot()?;
+        let snapshot = adapter.update(view).ok_or("missing accessibility tree")?;
+        let sync = find(&snapshot, "Sync pending").ok_or("missing polite label")?;
+        let connection = find(&snapshot, "Connection ready").ok_or("missing assertive label")?;
+        assert_eq!(sync.1, Some(Live::Polite));
+        assert_eq!(connection.1, Some(Live::Assertive));
+        assert_eq!(
+            find(&snapshot, "Regular status")
+                .ok_or("missing regular label")?
+                .1,
+            None
+        );
+        previous.push((sync.0, connection.0));
+    }
+
+    let mut generated = weak.upgrade().ok_or("missing generated live status")?;
+    generated.set_sync_status("Sync complete".into());
+    generated.set_connection_status("Connection lost".into());
+    interpreted.set("sync-status", Value::String("Sync complete".into()))?;
+    interpreted.set("connection-status", Value::String("Connection lost".into()))?;
+    for ((view, adapter), (sync, connection)) in views.iter_mut().zip(&mut adapters).zip(previous) {
+        view.snapshot()?;
+        let snapshot = adapter
+            .update(view)
+            .ok_or("missing updated accessibility tree")?;
+        assert_eq!(
+            find(&snapshot, "Sync complete"),
+            Some((sync, Some(Live::Polite)))
+        );
+        assert_eq!(
+            find(&snapshot, "Connection lost"),
+            Some((connection, Some(Live::Assertive)))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_model_updates_keep_delegate_state_in_both_execution_modes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use record_models_aot::{Order, RecordModelsConsumer};
+    use xrack_layout::LayoutNode;
+    use xrack_runtime::{ItemKind, Node};
+
+    fn button(node: &Node, layout: &LayoutNode, label: &str) -> Option<EmbeddedRect> {
+        if node.kind == ItemKind::Button && node.text("text") == Some(label) {
+            return Some(layout.bounds);
+        }
+        node.materialized_children()
+            .find_map(|(index, child)| button(child, layout.children.get(index)?, label))
+    }
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/record-models.mlir")?;
+    let interpreted = program.create("RecordModelsConsumer")?;
+    let generated = RecordModelsConsumer::new();
+    let generated_model = generated.model_orders();
+    let mut views = [
+        offscreen_view(generated, [390, 440], 1.0)?,
+        offscreen_view(interpreted.clone(), [390, 440], 1.0)?,
+    ];
+    for view in &mut views {
+        view.snapshot()?;
+        let (frame, _, _) = view.frame_context().ok_or("missing order layout")?;
+        let bounds =
+            button(frame.scene(), frame.layout(), "Second: 0").ok_or("missing second row")?;
+        let point = EmbeddedPoint {
+            x: bounds.x + bounds.width / 2.0,
+            y: bounds.y + bounds.height / 2.0,
+        };
+        assert!(view.touch(1, EmbeddedTouchPhase::Begin, point));
+        assert!(view.touch(1, EmbeddedTouchPhase::End, point));
+    }
+
+    let key = generated_model.row_key(1).ok_or("missing generated key")?;
+    let row = generated_model.row(1).ok_or("missing generated row")?;
+    assert!(generated_model.move_row(1, 0));
+    assert_eq!(generated_model.row_index(key), Some(0));
+    assert!(generated_model.set_row(
+        0,
+        Order {
+            title: "Second updated".into(),
+            ..row
+        }
+    ));
+
+    let key = interpreted.record_model_row_key("order-view", 1)?;
+    interpreted.edit_record_rows("orders", RecordRowEdit::Move { from: 1, to: 0 })?;
+    assert_eq!(interpreted.record_model_row_index("orders", key)?, Some(0));
+    let row = interpreted
+        .record_model("orders")?
+        .model()
+        .row(0)
+        .ok_or("missing interpreted row")?;
+    interpreted.edit_record_rows(
+        "orders",
+        RecordRowEdit::Replace(
+            0,
+            row.with_overrides(vec![("title", Value::String("Second updated".into()))]),
+        ),
+    )?;
+    assert_eq!(interpreted.record_model_row_key("orders", 0)?, key);
+
+    for view in &mut views {
+        view.snapshot()?;
+        let (frame, _, _) = view.frame_context().ok_or("missing updated order layout")?;
+        let moved = button(frame.scene(), frame.layout(), "Second updated: 1")
+            .ok_or("row state was lost")?;
+        let first = button(frame.scene(), frame.layout(), "First: 0").ok_or("missing first row")?;
+        assert!(moved.y < first.y);
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_visual_values_update_pixels_and_round_trip_in_saved_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    use visual_values_aot::{VisualStyle, VisualValuesConsumer};
+    use xrack_runtime::{Color, Length, RecordValue};
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/visual-values.mlir")?;
+    let interpreted = program.create("VisualValuesConsumer")?;
+    let generated = VisualValuesConsumer::new();
+    let handle = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [390, 360], 1.0)?,
+        offscreen_view(interpreted.clone(), [390, 360], 1.0)?,
+    ];
+    let before = views[0].snapshot()?;
+    assert_eq!(before.rgba, views[1].snapshot()?.rgba);
+
+    let color = Color(0xe9512580);
+    let width = Length(143.625);
+    let style = VisualStyle {
+        accent: Color(0x256bc8f4),
+        spacing: Length(101.5),
+    };
+    let palette = Value::Record(RecordValue::new(
+        "VisualStyle",
+        [
+            ("accent".into(), Value::Color(style.accent)),
+            ("spacing".into(), Value::Length(style.spacing)),
+        ]
+        .into(),
+    ));
+    let mut generated = handle.upgrade().ok_or("missing generated visual fixture")?;
+    generated.set_sample_color(color);
+    generated.set_sample_width(width);
+    generated.set_palette(style);
+    interpreted.set("sample-color", Value::Color(color))?;
+    interpreted.set("sample-width", Value::Length(width))?;
+    interpreted.set("palette", palette.clone())?;
+
+    let after = views[0].snapshot()?;
+    assert_eq!(after.rgba, views[1].snapshot()?.rgba);
+    let pixel = |x: usize, y: usize| (y * 390 + x) * 4;
+    for (x, y) in [(120, 262), (110, 320)] {
+        let sample = pixel(x, y);
+        assert_eq!(&before.rgba[sample..sample + 4], &[255, 255, 255, 255]);
+        assert_ne!(&after.rgba[sample..sample + 4], &[255, 255, 255, 255]);
+    }
+
+    let snapshot =
+        xrack_mobile_state::save(&interpreted, &["sample-color", "sample-width", "palette"])?;
+    let restored =
+        xrack_mobile_state::open(&program, "VisualValuesConsumer", Some(snapshot.as_bytes()))?;
+    assert_eq!(restored.get("sample-color")?, Value::Color(color));
+    assert_eq!(restored.get("sample-width")?, Value::Length(width));
+    assert_eq!(restored.get("palette")?, palette);
+    Ok(())
+}
+
+#[test]
+fn anchored_web_view_layout_and_popup_match_between_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    let program = load_mlir_file("bindings/mobile/consumer/assets/web-view.mlir")?;
+    let mut views = [
+        offscreen_view(web_view_aot::AnchoredWebConsumer::new(), [390, 520], 1.0)?,
+        offscreen_view(program.create("AnchoredWebConsumer")?, [390, 520], 1.0)?,
+    ];
+    fn bounds(
+        node: &xrack_runtime::Node,
+        layout: &xrack_layout::LayoutNode,
+        name: &str,
+    ) -> Option<EmbeddedRect> {
+        if node.element_id() == Some(name) {
+            return Some(layout.bounds);
+        }
+        node.materialized_children()
+            .find_map(|(index, child)| bounds(child, layout.children.get(index)?, name))
+    }
+    let mut previous = None;
+    for view in &mut views {
+        view.snapshot()?;
+        let (frame, input, _) = view.frame_context().ok_or("missing initial frame")?;
+        let portal = bounds(frame.scene(), frame.layout(), "portal").ok_or("missing portal")?;
+        if let Some(previous) = previous {
+            assert_eq!(portal, previous);
+        }
+        previous = Some(portal);
+        assert!(portal.width > 0.0 && portal.height > 0.0);
+        assert!(input.overlay_layers(frame.layout()).next().is_none());
+        let button =
+            bounds(frame.scene(), frame.layout(), "actions").ok_or("missing popup button")?;
+        let tap = EmbeddedPoint {
+            x: button.x + button.width / 2.0,
+            y: button.y + button.height / 2.0,
+        };
+        assert!(view.touch(1, EmbeddedTouchPhase::Begin, tap));
+        assert!(view.touch(1, EmbeddedTouchPhase::End, tap));
+        view.snapshot()?;
+        let (frame, input, _) = view.frame_context().ok_or("missing popup frame")?;
+        assert!(input.overlay_layers(frame.layout()).next().is_some());
+        assert!(view.handle_back());
+        view.snapshot()?;
+        let (frame, input, _) = view.frame_context().ok_or("missing dismissed frame")?;
+        assert!(input.overlay_layers(frame.layout()).next().is_none());
+        assert_eq!(
+            bounds(frame.scene(), frame.layout(), "portal"),
+            Some(portal)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sampled_font_scale_updates_the_same_text_layout_and_pixels_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut views = [
+        offscreen_view(AppearanceConsumer::new(), [360, 284], 1.0)?,
+        offscreen_view(program.create("AppearanceConsumer")?, [360, 284], 1.0)?,
+    ];
+    let sizes = |layout: &xrack_layout::LayoutNode| {
+        let row = &layout.children[4];
+        [row.children[0].bounds.width, row.children[1].bounds.width]
+    };
+    let make_scale = |heading_factor| {
+        FontScale::sampled(std::array::from_fn(|size| {
+            size.min(16) as f32 * 1.5 + size.saturating_sub(16) as f32 * heading_factor
+        }))
+        .ok_or("invalid test curve")
+    };
+    let mut snapshots = Vec::new();
+    for view in &mut views {
+        let normal = view.snapshot()?;
+        let normal_sizes = sizes(&normal.layout);
+        view.set_appearance_with_font_scale(EmbeddedAppearance::default(), make_scale(0.5)?);
+        let enlarged = view.snapshot()?;
+        let enlarged_sizes = sizes(&enlarged.layout);
+        assert!(enlarged_sizes[0] > normal_sizes[0] * 1.4);
+        assert!(enlarged_sizes[1] < normal_sizes[1] * 1.15);
+        view.set_appearance_with_font_scale(EmbeddedAppearance::default(), make_scale(1.0)?);
+        let changed = view.snapshot()?;
+        let changed_sizes = sizes(&changed.layout);
+        assert_eq!(changed_sizes[0], enlarged_sizes[0]);
+        assert!(changed_sizes[1] > enlarged_sizes[1]);
+        assert_ne!(changed.rgba, enlarged.rgba);
+        view.set_appearance(EmbeddedAppearance::default())?;
+        assert_eq!(view.snapshot()?.rgba, normal.rgba);
+        snapshots.push(changed);
+    }
+    assert_eq!(sizes(&snapshots[0].layout), sizes(&snapshots[1].layout));
+    assert_eq!(snapshots[0].rgba, snapshots[1].rgba);
+    Ok(())
+}
 
 #[test]
 fn haptic_requests_have_the_same_callback_sequence_in_both_backends()
@@ -726,6 +1117,318 @@ fn embedded_native_input_preserves_preedit_selection_and_callback_order()
 }
 
 #[test]
+fn embedded_form_validates_and_navigates_native_editor_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use EmbeddedEditorAction::{NextField, PreviousField, Submit};
+    use xrack_runtime::{KeyEvent, KeyboardCapitalization, ReturnKey};
+
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("KeyboardFormConsumer")?;
+    let generated = KeyboardFormConsumer::new();
+    let handle = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 244], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 244], 1.0)?,
+    ];
+    for (index, view) in views.iter_mut().enumerate() {
+        let point = EmbeddedPoint { x: 72.0, y: 62.0 };
+        view.pointer(EmbeddedPointer::Down(point));
+        view.pointer(EmbeddedPointer::Up(point));
+        view.snapshot()?;
+        let contact = view.editor().ok_or("missing contact editor")?;
+        assert_eq!(contact.return_key, ReturnKey::Next);
+        assert_eq!(contact.field_navigation, Some([false, true]));
+        assert_eq!(
+            contact.assistance.capitalization,
+            KeyboardCapitalization::Words
+        );
+        assert_eq!(contact.assistance.correction, Some(true));
+        assert_eq!(contact.assistance.spelling, Some(true));
+        assert!(!view.native_editor_action(contact.session, PreviousField));
+        assert!(!view.native_editor_action(contact.session, Submit));
+        assert_eq!(
+            view.editor().ok_or("lost invalid editor")?.session,
+            contact.session
+        );
+        assert!(view.native_text_edit(EmbeddedTextEdit {
+            session: contact.session,
+            expected: &contact.text,
+            text: "Mei",
+            selection: [3, 3],
+            marked: Some([0, 3]),
+        }));
+        if index == 0 {
+            handle
+                .upgrade()
+                .ok_or("missing generated form")?
+                .set_identifier_mode(true);
+        } else {
+            interpreted.set("identifier-mode", Value::Bool(true))?;
+        }
+        view.snapshot()?;
+        let requested = view.editor().ok_or("lost composing editor")?;
+        assert_eq!(requested.session, contact.session);
+        assert_eq!(
+            requested.assistance.capitalization,
+            KeyboardCapitalization::Characters
+        );
+        assert_eq!(requested.assistance.correction, Some(false));
+        assert_eq!(requested.assistance.spelling, Some(false));
+        assert_eq!(
+            view.frame_context()
+                .and_then(|(_, input, _)| input.editor.as_ref())
+                .map(|editor| editor.preedit.as_str()),
+            Some("Mei")
+        );
+        assert!(!view.native_editor_action(contact.session, Submit));
+        assert!(view.native_text_edit(EmbeddedTextEdit {
+            session: contact.session,
+            expected: &contact.text,
+            text: "Mei",
+            selection: [3, 3],
+            marked: None,
+        }));
+        assert!(view.native_editor_action(contact.session, Submit));
+        let phone = view.editor().ok_or("missing phone editor")?;
+        assert_eq!(phone.text, "123");
+        assert_eq!(phone.return_key, ReturnKey::Done);
+        assert_eq!(phone.field_navigation, Some([true, false]));
+        assert!(!view.native_editor_action(contact.session, Submit));
+        assert!(!view.native_editor_action(phone.session, NextField));
+        assert!(view.native_editor_action(phone.session, PreviousField));
+        assert_eq!(view.editor().ok_or("missing previous editor")?.text, "Mei");
+
+        // Changing the following fields updates keyboard traits in the current session.
+        assert!(view.keyboard(
+            &KeyEvent {
+                key: "Enter".into(),
+                ..Default::default()
+            },
+            true
+        ));
+        let phone = view.editor().ok_or("hardware Return did not advance")?;
+        if index == 0 {
+            handle
+                .upgrade()
+                .ok_or("missing generated form")?
+                .set_show_notes(true);
+        } else {
+            interpreted.set("show-notes", Value::Bool(true))?;
+        }
+        view.snapshot()?;
+        let updated = view.editor().ok_or("focus lost after revealing notes")?;
+        assert_eq!(updated.session, phone.session);
+        assert_eq!(updated.return_key, ReturnKey::Next);
+        assert!(view.native_editor_action(updated.session, Submit));
+        let notes = view.editor().ok_or("missing multiline editor")?;
+        assert!(notes.multiline);
+        assert_eq!(notes.return_key, ReturnKey::Auto);
+        assert!(!view.native_editor_action(notes.session, Submit));
+        assert!(view.keyboard(
+            &KeyEvent {
+                key: "Enter".into(),
+                text: "\n".into(),
+                ..Default::default()
+            },
+            true
+        ));
+        view.snapshot()?;
+        assert_eq!(
+            view.editor()
+                .ok_or("lost multiline editor")?
+                .text
+                .matches('\n')
+                .count(),
+            1
+        );
+
+        assert!(view.native_editor_action(notes.session, PreviousField));
+        let phone = view.editor().ok_or("missing phone after moving back")?;
+        if index == 0 {
+            handle
+                .upgrade()
+                .ok_or("missing generated form")?
+                .set_show_notes(false);
+        } else {
+            interpreted.set("show-notes", Value::Bool(false))?;
+        }
+        view.snapshot()?;
+        assert_eq!(
+            view.editor().ok_or("phone lost focus")?.return_key,
+            ReturnKey::Done
+        );
+        assert!(view.native_editor_action(phone.session, Submit));
+        assert!(view.editor().is_none());
+    }
+    assert_eq!(
+        interpreted.get("submissions")?,
+        Value::String(
+            handle
+                .upgrade()
+                .ok_or("missing generated form")?
+                .get_submissions()
+        )
+    );
+    assert_eq!(
+        interpreted.get("submissions")?,
+        Value::String("Mei / 123 / 123".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn embedded_autofill_fills_an_unfocused_field_and_retires_stale_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::InputPurpose;
+
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("AutofillConsumer")?;
+    let generated = AutofillConsumer::new();
+    let handle = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 244], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 244], 1.0)?,
+    ];
+    for (index, view) in views.iter_mut().enumerate() {
+        let account = EmbeddedPoint { x: 74.0, y: 60.0 };
+        view.pointer(EmbeddedPointer::Down(account));
+        view.pointer(EmbeddedPointer::Up(account));
+        view.snapshot()?;
+        let fields = view.autofill_fields();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            fields
+                .iter()
+                .map(|field| field.kind as i32)
+                .collect::<Vec<_>>(),
+            [1, 2, 4]
+        );
+        let [account, password, code] = [fields[0].id, fields[1].id, fields[2].id];
+        assert!(fields[0].focused);
+        assert!(fields[1..].iter().all(|field| !field.focused));
+        assert_eq!(
+            view.editor().ok_or("missing account editor")?.purpose,
+            InputPurpose::Username
+        );
+        view.set_focused(false);
+        assert!(view.autofill_fields().is_empty());
+        assert!(view.autofill_text(password, "Fixture-35!"));
+        view.set_focused(true);
+        assert!(view.autofill_text(account, "tester@example.invalid"));
+        assert!(!view.autofill_text(code, "abcdef"));
+        assert!(view.autofill_text(code, "123456"));
+        let current = view.autofill_fields();
+        assert_eq!(
+            current.iter().map(|field| field.id).collect::<Vec<_>>(),
+            [account, password, code]
+        );
+        assert!(current[0].focused);
+
+        if index == 0 {
+            let mut component = handle.upgrade().ok_or("missing AOT form")?;
+            component.set_show_code(false);
+            component.set_new_password(true);
+        } else {
+            interpreted.set("show-code", Value::Bool(false))?;
+            interpreted.set("new-password", Value::Bool(true))?;
+        }
+        assert!(!view.autofill_text(code, "654321"));
+        assert!(!view.autofill_text(password, "outdated"));
+        let updated = view.autofill_fields();
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[0].id, account);
+        assert_eq!(updated[1].kind as i32, 3);
+        assert_ne!(updated[1].id, password);
+    }
+    let generated = handle.upgrade().ok_or("missing AOT form")?;
+    assert!(generated.get_login_filled() && generated.get_code_filled());
+    assert_eq!(generated.get_edit_count(), 3);
+    assert_eq!(interpreted.get("login-filled")?, Value::Bool(true));
+    assert_eq!(interpreted.get("code-filled")?, Value::Bool(true));
+    assert_eq!(interpreted.get("edit-count")?, Value::Int(3));
+    Ok(())
+}
+
+#[test]
+fn embedded_contact_autofill_preserves_field_purposes_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::ContactAutofillConsumer;
+    use xrack_runtime::{InputPurpose, InputType};
+
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("ContactAutofillConsumer")?;
+    let generated = ContactAutofillConsumer::new();
+    let handle = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 400], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 400], 1.0)?,
+    ];
+    let shipping = [
+        (InputPurpose::Name, "River Stone"),
+        (InputPurpose::GivenName, "River"),
+        (InputPurpose::MiddleName, "Avery"),
+        (InputPurpose::FamilyName, "Stone"),
+        (InputPurpose::Email, "river@example.invalid"),
+        (InputPurpose::Tel, "+1 202 555 0147"),
+        (InputPurpose::StreetAddress, "25 North Lane, Unit 3"),
+        (InputPurpose::AddressLine1, "25 North Lane"),
+        (InputPurpose::AddressLine2, "Unit 3"),
+        (InputPurpose::AddressCity, "Montréal"),
+        (InputPurpose::AddressRegion, "Québec"),
+        (InputPurpose::AddressSublocality, "Ville-Marie"),
+        (InputPurpose::PostalCode, "H2X 1Y4"),
+        (InputPurpose::CountryName, "Canada"),
+    ];
+    for view in &mut views {
+        view.snapshot()?;
+        let recipient = EmbeddedPoint { x: 69.0, y: 60.0 };
+        view.pointer(EmbeddedPointer::Down(recipient));
+        view.pointer(EmbeddedPointer::Up(recipient));
+        view.snapshot()?;
+        let fields = view.autofill_fields();
+        assert_eq!(fields.len(), shipping.len());
+        assert_eq!(
+            view.editor().ok_or("missing recipient editor")?.purpose,
+            InputPurpose::Name
+        );
+        for (purpose, text) in shipping {
+            let field = fields
+                .iter()
+                .find(|field| field.kind as i32 == purpose as i32)
+                .ok_or_else(|| format!("missing {purpose:?} field"))?;
+            assert_eq!(field.focused, purpose == InputPurpose::Name);
+            if purpose == InputPurpose::Email {
+                assert_eq!(field.input_type, InputType::Email);
+            }
+            if purpose == InputPurpose::Tel {
+                assert_eq!(field.input_type, InputType::Tel);
+            }
+            assert!(view.autofill_text(field.id, text), "{purpose:?}");
+        }
+        let populated = view.autofill_fields();
+        assert_eq!(
+            populated.iter().map(|field| field.id).collect::<Vec<_>>(),
+            fields.iter().map(|field| field.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            populated
+                .iter()
+                .find(|field| field.focused)
+                .map(|field| field.value.as_str()),
+            Some("River Stone")
+        );
+    }
+    assert!(
+        handle
+            .upgrade()
+            .ok_or("missing AOT contact form")?
+            .get_filled()
+    );
+    assert_eq!(interpreted.get("filled")?, Value::Bool(true));
+    Ok(())
+}
+
+#[test]
 fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
@@ -765,9 +1468,28 @@ fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
         view.snapshot()?;
         assert_eq!(read(&generated, "page")?, Value::String("details".into()));
         assert!(view.can_handle_back());
+        assert_eq!(view.back_mode(), 2);
+        assert_eq!(
+            view.edge_back_direction(),
+            Some(xrack_runtime::LayoutDirection::LeftToRight)
+        );
+        let at_rest = view.snapshot()?;
+        view.begin_back_gesture();
+        assert!(view.update_back_gesture(96.0));
+        let moving = view.snapshot()?;
+        assert_eq!(at_rest.layout, moving.layout);
+        assert_ne!(at_rest.rgba, moving.rgba);
+        view.cancel_back_gesture();
+        assert_eq!(at_rest.rgba, view.snapshot()?.rgba);
+        assert_eq!(read(&generated, "leave-attempts")?, Value::Int(0));
+        view.begin_back_gesture();
         tap(view, EmbeddedPoint { x: 65.0, y: 152.0 });
         view.snapshot()?;
+        assert_eq!(view.back_mode(), 1);
+        // The gesture started on the stack and cannot dismiss a new modal.
+        view.commit_back_gesture();
         assert_eq!(read(&generated, "notice-open")?, Value::Bool(true));
+        assert_eq!(read(&generated, "leave-attempts")?, Value::Int(0));
 
         if index == 0 {
             generated.set_protect_notice(true);
@@ -797,7 +1519,8 @@ fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
         view.snapshot()?;
         tap(view, EmbeddedPoint { x: 65.0, y: 196.0 });
         assert_eq!(read(&generated, "allow-leave")?, Value::Bool(true));
-        assert!(view.handle_back());
+        view.begin_back_gesture();
+        view.commit_back_gesture();
         assert_eq!(read(&generated, "page")?, Value::String("home".into()));
         assert_eq!(read(&generated, "leave-attempts")?, Value::Int(2));
         view.snapshot()?;
@@ -1079,12 +1802,21 @@ fn embedded_appearance_updates_layout_theme_and_motion_for_both_backends()
         let animated = view.snapshot()?;
         assert_eq!(&animated.rgba[..4], &[0xf3, 0xf6, 0xfb, 0xff]);
         assert!(animated.layout.children[2].bounds.width < 240.0);
+        assert_eq!(
+            view.next_display_frame_delay(),
+            Some(std::time::Duration::ZERO)
+        );
+        assert!(
+            view.next_frame_delay()
+                .is_some_and(|delay| delay.as_millis() >= 16)
+        );
         view.set_appearance(EmbeddedAppearance {
             reduce_motion: true,
             ..dark_rtl
         })?;
         let final_frame = view.snapshot()?;
         assert_eq!(final_frame.layout.children[2].bounds.width, 240.0);
+        assert_eq!(view.next_display_frame_delay(), None);
     }
     generated.set_expanded(false);
     interpreted.set("expanded", Value::Bool(false))?;
@@ -1140,5 +1872,245 @@ fn mobile_language_preferences_and_overrides_match_both_backends()
     assert_eq!(aot.get_items(), 1);
     assert_eq!(interpreted.get("items")?, Value::Int(1));
     assert_eq!(aot.get_opening_locale(), "fr");
+    Ok(())
+}
+
+#[test]
+fn orientation_consumer_keeps_state_and_edge_anchors_after_rotation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let interpreted = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?
+        .create("OrientationConsumer")?;
+    let generated = OrientationConsumer::new();
+    let weak = generated.as_weak();
+    let mut views = [
+        offscreen_view(generated, [360, 720], 1.0)?,
+        offscreen_view(interpreted.clone(), [360, 720], 1.0)?,
+    ];
+    for (expected, size) in [(1, [360, 720]), (2, [720, 360]), (3, [360, 720])] {
+        for view in &mut views {
+            view.resize(size, 1.0)?;
+            let snapshot = view.snapshot()?;
+            assert_eq!([snapshot.width, snapshot.height], size);
+            let [width, height] = size.map(|dimension| dimension as f32);
+            let point = EmbeddedPoint {
+                x: width - 80.0,
+                y: height - 37.0,
+            };
+            view.pointer(EmbeddedPointer::Down(point));
+            view.pointer(EmbeddedPointer::Up(point));
+        }
+        assert_eq!(
+            weak.upgrade()
+                .ok_or("missing orientation component")?
+                .get_presses(),
+            expected
+        );
+        assert_eq!(interpreted.get("presses")?, Value::Int(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_memory_trim_rebuilds_pixels_without_replacing_the_editor()
+-> Result<(), Box<dyn std::error::Error>> {
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut views = [
+        offscreen_view(Consumer::new(), [360, 300], 1.0)?,
+        offscreen_view(program.create("Consumer")?, [360, 300], 1.0)?,
+    ];
+    for view in &mut views {
+        let point = EmbeddedPoint { x: 100.0, y: 252.0 };
+        view.pointer(EmbeddedPointer::Down(point));
+        view.pointer(EmbeddedPointer::Up(point));
+        view.snapshot()?;
+        let editor = view.editor().ok_or("missing focused editor")?;
+        assert!(view.native_text_edit(EmbeddedTextEdit {
+            session: editor.session,
+            expected: &editor.text,
+            text: "Prepared 🚀",
+            selection: [11, 11],
+            marked: None,
+        }));
+        view.snapshot()?;
+        let before = view.snapshot()?;
+        view.trim_render_caches();
+        view.trim_render_caches();
+        view.snapshot()?;
+        let after = view.snapshot()?;
+        let changed = before
+            .rgba
+            .chunks_exact(4)
+            .zip(after.rgba.chunks_exact(4))
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .map(|(index, _)| (index % 360, index / 360))
+            .collect::<Vec<_>>();
+        assert!(
+            changed.is_empty(),
+            "{} pixels changed, first positions: {:?}",
+            changed.len(),
+            &changed[..changed.len().min(8)]
+        );
+        let restored = view.editor().ok_or("missing editor after trim")?;
+        assert_eq!(restored.session, editor.session);
+        assert_eq!(
+            (restored.text.as_str(), restored.selection),
+            ("Prepared 🚀", [11, 11])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_memory_trim_releases_image_textures_until_the_next_draw()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{Component, Image, Length, LoadedImage, Node};
+
+    struct ImageFixture(Node);
+
+    impl Component for ImageFixture {
+        fn render(&self) -> Node {
+            self.0.clone()
+        }
+
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    let color = [20, 50, 80, 255];
+    let rgba = [color.repeat(64 * 64), [120, 80, 20, 255].repeat(64 * 64)].concat();
+    let pixels = LoadedImage::from_rgba8([64, 128], rgba).ok_or("invalid RGBA test image")?;
+    let mut image = Node::new("Image", None);
+    image
+        .properties
+        .insert("source", Image::Loaded(pixels).into());
+    image.properties.insert("width", Length(32.0).into());
+    image.properties.insert("height", Length(32.0).into());
+    let mut scene = Node::new("Window", None);
+    scene.children.push(image);
+    let mut view = offscreen_view(ImageFixture(scene), [64, 64], 1.0)?;
+    let before = view.snapshot()?;
+    assert_eq!(before.pixel(12, 12), Some(color));
+    let snapshot_with_uploads = |view: &mut EmbeddedView| {
+        let mut snapshot = None;
+        let profile = xrack_runtime::update_profile::measure(|| {
+            snapshot = Some(view.snapshot());
+        })
+        .ok_or("missing image upload counters")?;
+        Ok::<_, Box<dyn std::error::Error>>((
+            snapshot.ok_or("missing image snapshot")??,
+            profile.texture_upload_bytes,
+        ))
+    };
+    let (_, warm_uploads) = snapshot_with_uploads(&mut view)?;
+    assert_eq!(warm_uploads, 0);
+    view.trim_render_caches();
+    let (rebuilt, cold_uploads) = snapshot_with_uploads(&mut view)?;
+    assert!(
+        cold_uploads >= 64 * 128 * 4,
+        "restored image uploaded {cold_uploads} bytes"
+    );
+    assert_eq!(rebuilt.rgba, before.rgba);
+    Ok(())
+}
+
+#[test]
+fn paused_embedded_frame_clock_keeps_the_running_animation_after_a_long_gap()
+-> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::FramePacingConsumer;
+    use std::time::Duration;
+    use xrack_runtime::Node;
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut views = [
+        offscreen_view(FramePacingConsumer::new(), [360, 240], 1.0)?,
+        offscreen_view(program.create("FramePacingConsumer")?, [360, 240], 1.0)?,
+    ];
+    let sampling = |scene: &Node| {
+        scene
+            .children
+            .iter()
+            .any(|node| node.text("text") == Some("Sampling frames"))
+    };
+    for view in &mut views {
+        let point = EmbeddedPoint { x: 62.0, y: 43.0 };
+        view.pointer(EmbeddedPointer::Down(point));
+        view.pointer(EmbeddedPointer::Up(point));
+        view.snapshot()?;
+        let (frame, _, _) = view.frame_context().ok_or("missing initial frame")?;
+        assert!(sampling(frame.scene()));
+        view.pause_frame_animations();
+    }
+    // This is longer than the sample's one second of active animation time.
+    std::thread::sleep(Duration::from_millis(1100));
+    for view in &mut views {
+        view.snapshot()?;
+        let (frame, _, _) = view.frame_context().ok_or("missing resumed frame")?;
+        assert!(sampling(frame.scene()));
+        assert_eq!(view.next_display_frame_delay(), Some(Duration::ZERO));
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_scroll_requests_the_next_display_frame_and_stops_when_hidden()
+-> Result<(), Box<dyn std::error::Error>> {
+    use consumer_aot::FramePacingConsumer;
+    use std::time::Duration;
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut views = [
+        offscreen_view(FramePacingConsumer::new(), [360, 400], 1.0)?,
+        offscreen_view(program.create("FramePacingConsumer")?, [360, 400], 1.0)?,
+    ];
+    for view in &mut views {
+        view.set_display_synchronized_scroll(true);
+        let points = [
+            (
+                EmbeddedTouchPhase::Begin,
+                EmbeddedPoint { x: 150.0, y: 260.0 },
+            ),
+            (
+                EmbeddedTouchPhase::Move,
+                EmbeddedPoint { x: 150.0, y: 201.0 },
+            ),
+            (
+                EmbeddedTouchPhase::Move,
+                EmbeddedPoint { x: 150.0, y: 169.0 },
+            ),
+            (
+                EmbeddedTouchPhase::End,
+                EmbeddedPoint { x: 150.0, y: 169.0 },
+            ),
+        ];
+        for (phase, point) in points {
+            view.touch(1, phase, point);
+            if phase != EmbeddedTouchPhase::End {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
+        view.snapshot()?;
+        assert_eq!(view.next_display_frame_delay(), Some(Duration::ZERO));
+        let (frame, input, _) = view.frame_context().ok_or("missing moving frame")?;
+        let path = frame
+            .scene()
+            .children
+            .iter()
+            .position(|node| node.element_id() == Some("scroll"))
+            .ok_or("missing flick fixture")?;
+        let offset = *input
+            .scroll_offsets()
+            .get(&[path][..])
+            .ok_or("missing scroll offset")?;
+        assert!(offset > 0.0 && input.scroll_motion_active());
+
+        view.pause_frame_animations();
+        view.snapshot()?;
+        let (_, input, _) = view.frame_context().ok_or("missing suspended frame")?;
+        assert_eq!(input.scroll_offsets()[&[path][..]], offset);
+        assert!(!input.scroll_motion_active());
+        assert_eq!(view.next_display_frame_delay(), None);
+    }
     Ok(())
 }

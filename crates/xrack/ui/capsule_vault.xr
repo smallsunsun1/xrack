@@ -1,0 +1,234 @@
+export enum VaultState3D { Idle, Vaulting, Settling, Arrived, Blocked }
+export enum VaultIssue3D { Clear, InvalidSettings, UnsupportedStart, NoBarrier, NoTop, Overhead, NoLanding, Interrupted }
+export struct VaultPath3D { start: point3d, raised: point3d, crossing: point3d, landing: point3d, barrier: string }
+
+export component CapsuleVault3D inherits Rectangle {
+    in property <scenemodel3d> scene;
+    in property <float> radius: 0.22;
+    in property <float> segment-height: 0.50;
+    in property <float> reach: 1.30;
+    in property <float> min-rise: 0.18;
+    in property <float> max-rise: 0.90;
+    in property <float> max-distance: 2.70;
+    in property <float> landing-rise: 0.12;
+    in property <float> landing-drop: 0.65;
+    in property <float> sample-spacing: 0.12;
+    in property <float> clearance: 0.035;
+    in property <float> max-slope: 42;
+    in property <float> speed: 3.0;
+    in property <float> recovery-depth: 2.0;
+    in property <int> layer-mask: 1;
+
+    out property <point3d> position;
+    out property <VaultPath3D> path;
+    out property <VaultState3D> state: VaultState3D::Idle;
+    out property <VaultIssue3D> issue: VaultIssue3D::Clear;
+    out property <bool> active <- root.state == VaultState3D::Vaulting || root.state == VaultState3D::Settling;
+
+    private property <point3d> recovery;
+    private property <hit3d> no-hit;
+    private property <hit3d> top-hit;
+    private property <VaultPath3D> no-path;
+    private property <int> segment: 0;
+    private property <float> remaining: 0;
+    private property <float> skin <- root.radius * 0.0001;
+    private property <vector3d> down: Vector3D.new(0, -1, 0);
+    private property <float> minimum-normal <- Math.cos(Math.to-radians(root.max-slope));
+
+    visible: false;
+
+    pure function positive(value: float) -> bool { value > 0 && Math.is-finite(value) }
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function configured() -> bool {
+        root.positive(root.radius) && root.segment-height >= 0 && Math.is-finite(root.segment-height)
+            && root.positive(root.reach) && root.positive(root.min-rise)
+            && root.positive(root.max-rise) && root.max-rise >= root.min-rise
+            && root.positive(root.max-distance)
+            && root.landing-rise >= 0 && Math.is-finite(root.landing-rise)
+            && root.landing-drop >= 0 && Math.is-finite(root.landing-drop)
+            && root.positive(root.sample-spacing) && root.max-distance / root.sample-spacing <= 128
+            && root.positive(root.clearance) && root.max-slope >= 0 && root.max-slope < 90
+            && root.positive(root.speed) && root.positive(root.recovery-depth) && root.layer-mask != 0
+    }
+
+    pure function offset(from: point3d, to: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
+    }
+
+    pure function length(offset: vector3d) -> float {
+        Math.hypot(Math.hypot(offset.x, offset.z), offset.y)
+    }
+
+    pure function moved(from: point3d, offset: vector3d, fraction: float) -> point3d {
+        Point3D.new(from.x + offset.x * fraction, from.y + offset.y * fraction, from.z + offset.z * fraction)
+    }
+
+    pure function cast(from: point3d, direction: vector3d, distance: float) -> hit3d {
+        Scene3D.capsule-cast(root.scene, from, direction, distance, root.radius, root.segment-height, root.layer-mask)
+    }
+
+    pure function clear(from: point3d, to: point3d) -> bool {
+        let direction = root.offset(from, to);
+        let distance = root.length(direction);
+        let hit = distance > 0 ? root.cast(from, direction, distance) : root.no-hit;
+        !hit.valid
+    }
+
+    pure function supported(from: point3d) -> bool {
+        let hit = root.cast(from, root.down, root.skin * 2);
+        hit.valid && hit.normal.y >= root.minimum-normal
+            && Model.is-empty(Scene3D.capsule-overlap(root.scene, from, root.radius, root.segment-height, root.layer-mask))
+    }
+
+    callback place(point: point3d) -> bool => {
+        let accepted = root.finite(point) && root.configured()
+            && Model.is-empty(Scene3D.capsule-overlap(root.scene, point, root.radius, root.segment-height, root.layer-mask));
+        if accepted {
+            root.position = point;
+            root.path = root.no-path;
+            root.state = VaultState3D::Idle;
+            root.issue = VaultIssue3D::Clear;
+        }
+        accepted
+    }
+
+    callback reject(issue: VaultIssue3D) => {
+        root.issue = issue;
+        root.state = VaultState3D::Blocked;
+    }
+
+    callback top(from: point3d, direction: vector3d, barrier: hit3d) -> hit3d => {
+        let xz = root.moved(from, direction, barrier.distance + root.radius * 1.15);
+        let above = Point3D.new(xz.x, from.y + root.max-rise + root.skin * 2, xz.z);
+        root.top-hit = root.no-hit;
+        for hit in Scene3D.capsule-supports(root.scene, above, root.max-rise - root.min-rise + root.skin * 3,
+            root.radius, root.segment-height, root.max-slope, 8, root.layer-mask) {
+            let rise = above.y - hit.distance - from.y;
+            if !root.top-hit.valid && hit.object-id == barrier.object-id && hit.row-index == barrier.row-index
+                && rise >= root.min-rise && rise <= root.max-rise {
+                root.top-hit = hit;
+            }
+        }
+        root.top-hit
+    }
+
+    callback try-landing(start: point3d, raised: point3d, xz: point3d, barrier: hit3d) => {
+        let highest = Math.min(start.y + root.landing-rise, raised.y - root.clearance - root.skin);
+        let lowest = start.y - root.landing-drop;
+        let origin = Point3D.new(xz.x, highest + root.skin * 2, xz.z);
+        let crossing = Point3D.new(xz.x, raised.y, xz.z);
+        if highest >= lowest && root.clear(raised, crossing) {
+            for hit in Scene3D.capsule-supports(root.scene, origin, origin.y - lowest + root.skin,
+                root.radius, root.segment-height, root.max-slope, 8, root.layer-mask) {
+                let landing = Point3D.new(xz.x, origin.y - hit.distance, xz.z);
+                if root.state != VaultState3D::Vaulting && landing.y >= lowest && landing.y <= highest
+                    && root.clear(crossing, landing) {
+                    root.path = VaultPath3D { start: start, raised: raised, crossing: crossing, landing: landing,
+                        barrier: barrier.object-id };
+                    root.position = start;
+                    root.segment = 0;
+                    root.issue = VaultIssue3D::Clear;
+                    root.state = VaultState3D::Vaulting;
+                }
+            }
+        }
+    }
+
+    callback find-landing(start: point3d, raised: point3d, direction: vector3d, barrier: hit3d) => {
+        let first = barrier.distance + root.radius * 2 + root.skin;
+        let span = root.max-distance - first;
+        if span >= 0 {
+            let count = Math.ceil(span / root.sample-spacing) + 1;
+            for sample in count {
+                if root.state != VaultState3D::Vaulting {
+                    let distance = Math.min(root.max-distance, first + sample * root.sample-spacing);
+                    root.try-landing(start, raised, root.moved(start, direction, distance), barrier);
+                }
+            }
+        }
+        if root.state != VaultState3D::Vaulting { root.reject(VaultIssue3D::NoLanding); }
+    }
+
+    callback probe(start: point3d, direction: vector3d) => {
+        let barrier = root.cast(start, direction, Math.min(root.reach, root.max-distance));
+        let toward = barrier.normal.x * direction.x + barrier.normal.z * direction.z;
+        if !barrier.valid || toward > -0.20 || Math.abs(barrier.normal.y) > 0.45 {
+            root.reject(VaultIssue3D::NoBarrier);
+        } else {
+            let top = root.top(start, direction, barrier);
+            let height = start.y + root.max-rise + root.skin * 2 - top.distance + root.clearance;
+            let raised = Point3D.new(start.x, height, start.z);
+            if !top.valid { root.reject(VaultIssue3D::NoTop); }
+            else if !root.clear(start, raised) { root.reject(VaultIssue3D::Overhead); }
+            else { root.find-landing(start, raised, direction, barrier); }
+        }
+    }
+
+    callback begin(start: point3d, forward: vector3d) -> bool => {
+        let idle = !root.active;
+        if idle {
+            root.path = root.no-path;
+            let horizontal = Math.hypot(forward.x, forward.z);
+            if !root.configured() || !root.finite(start) || !root.positive(horizontal) {
+                root.reject(VaultIssue3D::InvalidSettings);
+            } else if !root.supported(start) {
+                root.reject(VaultIssue3D::UnsupportedStart);
+            } else {
+                root.probe(start, Vector3D.new(forward.x / horizontal, 0, forward.z / horizontal));
+            }
+        }
+        idle && root.state == VaultState3D::Vaulting
+    }
+
+    callback settle() => {
+        let hit = root.cast(root.position, root.down, root.recovery-depth);
+        let distance = hit.valid && hit.normal.y >= root.minimum-normal ? Math.max(0, hit.distance - root.skin) : 0;
+        root.issue = VaultIssue3D::Interrupted;
+        if distance > 0 {
+            root.recovery = root.moved(root.position, root.down, distance);
+            root.state = VaultState3D::Settling;
+        } else { root.state = VaultState3D::Blocked; }
+    }
+
+    callback cancel() => { if root.state == VaultState3D::Vaulting { root.settle(); } }
+
+    callback move-segment() => {
+        let settling = root.state == VaultState3D::Settling;
+        let target = settling ? root.recovery
+            : root.segment == 0 ? root.path.raised : root.segment == 1 ? root.path.crossing : root.path.landing;
+        let from = root.position;
+        let direction = root.offset(from, target);
+        let length = root.length(direction);
+        let distance = Math.min(length, root.remaining);
+        let hit = distance > 0 ? root.cast(from, direction, distance) : root.no-hit;
+        if hit.valid {
+            root.position = root.moved(from, direction, Math.max(0, hit.distance - root.skin) / length);
+            root.remaining = 0;
+            if settling { root.state = VaultState3D::Blocked; } else { root.settle(); }
+        } else if length <= distance {
+            root.position = target;
+            root.remaining -= distance;
+            if settling { root.state = VaultState3D::Blocked; }
+            else if root.segment < 2 { root.segment += 1; }
+            else if root.supported(target) { root.state = VaultState3D::Arrived; }
+            else { root.settle(); }
+        } else {
+            root.position = root.moved(from, direction, distance / length);
+            root.remaining = 0;
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if root.active && root.positive(seconds) {
+            if root.configured() {
+                root.remaining = seconds * root.speed;
+                for segment in 3 {
+                    if root.active && root.remaining > 0 { root.move-segment(); }
+                }
+            } else { root.reject(VaultIssue3D::InvalidSettings); }
+        }
+    }
+}

@@ -6,7 +6,12 @@ _GAME3D_SOURCES = [
     "//crates/xrack:ui/game3d.xr",
 ]
 
-_SERVO_LOCK_SOURCES = [
+_STACKED_NAVIGATION_SOURCES = _GAME3D_SOURCES + ["//crates/xrack:ui/scene_navigation.xr"]
+
+_VAULT_SOURCES = ["//crates/xrack:ui/capsule_vault.xr"]
+_STANCE_SOURCES = ["//crates/xrack:ui/capsule_stance.xr"]
+
+_GAME2D_SOURCES = [
     "//crates/xrack:ui/animation_timeline.xr",
     "//crates/xrack:ui/crowd_motion.xr",
     "//crates/xrack:ui/game2d.xr",
@@ -15,7 +20,7 @@ _SERVO_LOCK_SOURCES = [
 xr_ui_library(
     name = "servo_lock_ui",
     src = "servo-lock.xr",
-    sources = _SERVO_LOCK_SOURCES,
+    sources = _GAME2D_SOURCES,
 )
 
 rust_binary(
@@ -32,7 +37,7 @@ rust_test(
     name = "servo_lock_test",
     srcs = ["servo_lock_test.rs"],
     compile_data = ["servo-lock.xr"],
-    data = _SERVO_LOCK_SOURCES,
+    data = _GAME2D_SOURCES,
     edition = "2024",
     deps = [
         ":servo_lock_ui",
@@ -42,9 +47,223 @@ rust_test(
     ],
 )
 
+xr_ui_library(
+    name = "overload_bay_ui",
+    src = "overload-bay.xr",
+    sources = _GAME2D_SOURCES,
+)
+
+rust_binary(
+    name = "play_overload_bay",
+    srcs = ["play_overload_bay.rs"],
+    edition = "2024",
+    deps = [
+        ":overload_bay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "overload_bay_test",
+    srcs = ["overload_bay_test.rs"],
+    compile_data = ["overload-bay.xr"],
+    data = _GAME2D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":overload_bay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_IMPACT_YARD_SOURCES = _GAME2D_SOURCES + [
+    "//crates/xrack:ui/health.xr",
+    "//crates/xrack:ui/impact_events.xr",
+]
+
+xr_ui_library(
+    name = "impact_yard_ui",
+    src = "impact-yard.xr",
+    sources = _IMPACT_YARD_SOURCES,
+)
+
+rust_binary(
+    name = "play_impact_yard",
+    srcs = ["play_impact_yard.rs"],
+    edition = "2024",
+    deps = [
+        ":impact_yard_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "impact_probe_ui",
+    src = "impact-probe.xr",
+    sources = ["//crates/xrack:ui/impact_events.xr"],
+)
+
+rust_test(
+    name = "impact_events_test",
+    srcs = ["impact_events_test.rs"],
+    compile_data = [
+        "impact-probe.xr",
+        "impact-yard.xr",
+    ],
+    data = _IMPACT_YARD_SOURCES,
+    edition = "2024",
+    deps = [
+        ":impact_probe_ui",
+        ":impact_yard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_CRAFT_SOURCES = [
+    "//crates/xrack:ui/crafting.xr",
+    "//crates/xrack:ui/inventory.xr",
+]
+
+xr_ui_library(
+    name = "workshop_relay_ui",
+    src = "workshop-relay.xr",
+    sources = _CRAFT_SOURCES,
+)
+
+rust_binary(
+    name = "play_workshop_relay",
+    srcs = ["play_workshop_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":workshop_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "crafting_probe_ui",
+    src = "crafting-probe.xr",
+    sources = _CRAFT_SOURCES,
+)
+
+rust_test(
+    name = "game_crafting_test",
+    srcs = ["game_crafting_test.rs"],
+    compile_data = [
+        "crafting-probe.xr",
+        "workshop-relay.xr",
+    ],
+    data = _CRAFT_SOURCES,
+    edition = "2024",
+    deps = [
+        ":crafting_probe_ui",
+        ":workshop_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_LOOT_SOURCES = [
+    "//crates/xrack:ui/game_loot.xr",
+    "//crates/xrack:ui/game_random.xr",
+    "//crates/xrack:ui/inventory.xr",
+]
+
+xr_ui_library(
+    name = "cache_relay_ui",
+    src = "cache-relay.xr",
+    sources = _LOOT_SOURCES,
+)
+
+rust_binary(
+    name = "play_cache_relay",
+    srcs = ["play_cache_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":cache_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "loot_probe_ui",
+    src = "loot-probe.xr",
+    sources = _LOOT_SOURCES,
+)
+
+rust_test(
+    name = "game_loot_test",
+    srcs = ["game_loot_test.rs"],
+    compile_data = [
+        "cache-relay.xr",
+        "loot-probe.xr",
+    ],
+    data = _LOOT_SOURCES,
+    edition = "2024",
+    deps = [
+        ":cache_relay_ui",
+        ":loot_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_EQUIPMENT_SOURCES = [
+    "//crates/xrack:ui/equipment.xr",
+    "//crates/xrack:ui/inventory.xr",
+    "//crates/xrack:ui/status_effects.xr",
+]
+
+xr_ui_library(
+    name = "loadout_relay_ui",
+    src = "loadout-relay.xr",
+    sources = _EQUIPMENT_SOURCES,
+)
+
+rust_binary(
+    name = "play_loadout_relay",
+    srcs = ["play_loadout_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":loadout_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "equipment_probe_ui",
+    src = "equipment-probe.xr",
+    sources = _EQUIPMENT_SOURCES,
+)
+
+rust_test(
+    name = "game_equipment_test",
+    srcs = ["game_equipment_test.rs"],
+    compile_data = [
+        "equipment-probe.xr",
+        "loadout-relay.xr",
+    ],
+    data = _EQUIPMENT_SOURCES,
+    edition = "2024",
+    deps = [
+        ":equipment_probe_ui",
+        ":loadout_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 _NAVIGATION_MESH_SOURCES = _GAME3D_SOURCES + [
     "//crates/xrack:ui/navigation_mesh.xr",
 ]
+
+_LADDER_SOURCES = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/ladder_motion.xr"]
 
 _TERRAIN_SOURCES = _NAVIGATION_MESH_SOURCES + [
     "//crates/xrack:ui/navigation_terrain.xr",
@@ -773,6 +992,36 @@ rust_binary(
 )
 
 xr_ui_library(
+    name = "stacked_crossing_ui",
+    src = "stacked-crossing.xr",
+    sources = _STACKED_NAVIGATION_SOURCES,
+)
+
+rust_binary(
+    name = "play_stacked_crossing",
+    srcs = ["play_stacked_crossing.rs"],
+    edition = "2024",
+    deps = [
+        ":stacked_crossing_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "stacked_crossing_test",
+    srcs = ["stacked_crossing_test.rs"],
+    compile_data = ["stacked-crossing.xr"],
+    data = _STACKED_NAVIGATION_SOURCES,
+    edition = "2024",
+    deps = [
+        ":stacked_crossing_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
     name = "navigation_grid_probe_ui",
     src = "navigation-grid-probe.xr",
     sources = _GAME3D_SOURCES,
@@ -1066,6 +1315,144 @@ rust_test(
         "//crates/xrack-runtime:xrack_runtime",
         "@crates//:pollster",
         "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "relay_ladder_ui",
+    src = "relay-ladder.xr",
+    sources = _LADDER_SOURCES,
+)
+
+rust_binary(
+    name = "play_relay_ladder",
+    srcs = ["play_relay_ladder.rs"],
+    edition = "2024",
+    deps = [
+        ":relay_ladder_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "relay_ladder_test",
+    srcs = ["relay_ladder_test.rs"],
+    compile_data = ["relay-ladder.xr"],
+    data = _LADDER_SOURCES,
+    edition = "2024",
+    deps = [
+        ":relay_ladder_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "maintenance_run_ui",
+    src = "maintenance-run.xr",
+)
+
+rust_binary(
+    name = "play_maintenance_run",
+    srcs = ["play_maintenance_run.rs"],
+    edition = "2024",
+    deps = [
+        ":maintenance_run_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "maintenance_run_test",
+    srcs = ["maintenance_run_test.rs"],
+    compile_data = ["maintenance-run.xr"],
+    edition = "2024",
+    deps = [
+        ":maintenance_run_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "service_duct_ui",
+    src = "service-duct.xr",
+    sources = _STANCE_SOURCES,
+)
+
+rust_binary(
+    name = "play_service_duct",
+    srcs = ["play_service_duct.rs"],
+    edition = "2024",
+    deps = [
+        ":service_duct_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "service_duct_test",
+    srcs = ["service_duct_test.rs"],
+    compile_data = ["service-duct.xr"],
+    data = _STANCE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":service_duct_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "signal_vault_ui",
+    src = "signal-vault.xr",
+    sources = _VAULT_SOURCES,
+)
+
+rust_binary(
+    name = "play_signal_vault",
+    srcs = ["play_signal_vault.rs"],
+    edition = "2024",
+    deps = [
+        ":signal_vault_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "signal_vault_test",
+    srcs = ["signal_vault_test.rs"],
+    compile_data = ["signal-vault.xr"],
+    data = _VAULT_SOURCES,
+    edition = "2024",
+    deps = [
+        ":signal_vault_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+xr_ui_library(
+    name = "follow_camera_probe_ui",
+    src = "follow-camera-probe.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_test(
+    name = "follow_camera_test",
+    srcs = ["follow_camera_test.rs"],
+    compile_data = ["follow-camera-probe.xr"],
+    data = _GAME3D_SOURCES,
+    edition = "2024",
+    deps = [
+        ":follow_camera_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 

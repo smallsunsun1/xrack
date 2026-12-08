@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 
 /// System reminders for an app embedding XRack in its own UIKit or SwiftUI host.
@@ -24,6 +25,17 @@ public enum XRackLocalNotifications {
         public let route: String
     }
 
+    public struct Settings: Equatable, Sendable {
+        public let authorization: UNAuthorizationStatus
+        public let alerts: UNNotificationSetting
+        public let sounds: UNNotificationSetting
+        public let badges: UNNotificationSetting
+
+        public var remindersEnabled: Bool {
+            [.authorized, .provisional, .ephemeral].contains(authorization)
+        }
+    }
+
     public enum Error: LocalizedError {
         case invalidRequest
         case disabled
@@ -37,13 +49,40 @@ public enum XRackLocalNotifications {
     }
 
     private static let routeKey = "dev.xrack.platform.notification.route"
+    @MainActor private static let settingsObservations = NSHashTable<XRackSceneObservation<Settings>>.weakObjects()
 
     public static func authorizationStatus() async -> UNAuthorizationStatus {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    public static func settings() async -> Settings {
+        let value = await UNUserNotificationCenter.current().notificationSettings()
+        return Settings(
+            authorization: value.authorizationStatus, alerts: value.alertSetting,
+            sounds: value.soundSetting, badges: value.badgeSetting
+        )
+    }
+
+    /// Refresh notification authorization and delivery settings on scene activation.
+    @MainActor public static func observeSettings(in scene: UIWindowScene) -> XRackSceneObservation<Settings> {
+        let observation = XRackSceneObservation(scene: scene) { await settings() }
+        settingsObservations.add(observation)
+        return observation
+    }
+
+    @MainActor public static func openSettings() async -> Bool {
+        guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return false }
+        return await UIApplication.shared.open(url)
+    }
+
     public static func requestAuthorization() async throws -> Bool {
-        try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        await refreshSettingsObservations()
+        return granted
+    }
+
+    @MainActor private static func refreshSettingsObservations() {
+        for observation in settingsObservations.allObjects { observation.refresh() }
     }
 
     /// A pending reminder with the same ID is replaced. A zero delay requests immediate delivery.
@@ -51,10 +90,7 @@ public enum XRackLocalNotifications {
         guard !request.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !request.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               request.delay.isFinite, request.delay >= 0 else { throw Error.invalidRequest }
-        switch await authorizationStatus() {
-        case .authorized, .provisional, .ephemeral: break
-        default: throw Error.disabled
-        }
+        guard await settings().remindersEnabled else { throw Error.disabled }
         let content = UNMutableNotificationContent()
         content.title = request.title
         content.body = request.body

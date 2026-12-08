@@ -1,0 +1,207 @@
+import { GameInventory, InventoryItem, InventoryResult } from "../../crates/xrack/ui/inventory.xr";
+import { GameStageObjects, StageActorCell, StageObjectEventKind, StageObjectStep } from "../../crates/xrack/ui/stage_objects.xr";
+import { TileMarkerKind, TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue } from "../../crates/xrack/ui/tile_stage.xr";
+
+component DispatchObject inherits SceneView3D {
+    in property <point3d> at;
+    in property <bool> shown: true;
+    in property <bool> trigger: false;
+    glyph := Model3D {
+        visible <- root.shown; color <- root.trigger ? #c6a6f1 : #ffca86;
+        mesh <- root.trigger ? "primitive:sphere" : "primitive:box";
+        position <- Point3D.new(root.at.x, root.at.y + (root.trigger ? 0.23 : 0.52), root.at.z);
+        scale: Vector3D.new(0.4, 0.4, 0.4);
+    }
+}
+
+export component StageDispatch inherits Window {
+    title: "XRack · Stage Dispatch"; width: 790px; height: 473px; background: #122033;
+
+    in-out property <string> zone: "dispatch/1";
+    out property <int> entered: 0;
+    out property <int> exited: 0;
+    out property <int> picked: 0;
+    out property <int> inside <- objects.inside-count;
+    out property <int> taken <- objects.taken-count;
+    out property <bool> crate-taken <- objects.picked-up("crate", "battery");
+    out property <bool> spare-taken <- objects.picked-up("spare", "battery");
+    out property <int> batteries <- bag.quantity("battery");
+    out property <int> scout-cell <- yard.map-cell(root.scout);
+    out property <int> rover-cell <- yard.world-cell(root.rover);
+    out property <string> winner: "";
+    out property <string> order: "";
+    out property <string> status: "Load the dispatch level";
+
+    private property <bool> ready: false;
+    private property <length> tile: 41px;
+    private property <point2d> scout;
+    private property <point3d> rover;
+    private property <string> level:
+        "S . . . . . G\n. # . . . # .\n. . . . . . .\n[markers]\nspawn scout 0 0\nspawn rover 0 2\ntrigger relay 2 0 beacon\npickup crate 4 0 battery\npickup spare 4 2 battery";
+
+    codec := TileStageCodec {}
+    yard := TileStage3D { origin: Point3D.new(-3.5, 0, -1.5); tile-width <- root.tile; tile-height <- root.tile; }
+    bag := GameInventory {
+        capacity: 1; catalog: [InventoryItem { id: "battery", stack-limit: 1 }];
+    }
+    objects := GameStageObjects {
+        stage <- yard.stage;
+        stage-key <- root.zone;
+        grant(actor, marker) => {
+            bag.add(marker.tag, 1) == InventoryResult::Applied
+        }
+        event(event) => {
+            if event.kind == StageObjectEventKind::Entered {
+                root.entered += 1;
+                root.order = Strings.format("{}+{} ", root.order, event.actor);
+            } else if event.kind == StageObjectEventKind::Exited {
+                root.exited += 1;
+                root.order = Strings.format("{}-{} ", root.order, event.actor);
+            } else {
+                root.picked += 1;
+                root.winner = event.actor;
+                root.order = Strings.format("{}*{} ", root.order, event.actor);
+            }
+        }
+    }
+    projections := Repeater3D {
+        for marker in yard.stage.markers: DispatchObject {
+            at <- yard.world-center(marker.cell);
+            trigger <- marker.kind == TileMarkerKind::Trigger;
+            shown <- marker.kind == TileMarkerKind::Trigger
+                || (marker.kind == TileMarkerKind::Pickup && !objects.picked-up(marker.id, marker.tag));
+        }
+    }
+
+    pure function map-x(cell: int) -> length { let p = yard.map-center(cell); p.x }
+    pure function map-y(cell: int) -> length { let p = yard.map-center(cell); p.y }
+
+    callback setup() => {
+        let map = codec.decode(root.level);
+        if map.issue == TileStageIssue::Valid && yard.apply(map.stage) == TileStageEdit::Applied {
+            let scout = yard.placement("scout");
+            let rover = yard.placement("rover");
+            root.scout = scout.map;
+            root.rover = rover.world;
+            root.ready = true;
+            root.entered = 0; root.exited = 0; root.picked = 0;
+            root.winner = ""; root.order = "";
+            bag.restore([]);
+            objects.reset();
+            root.resample();
+            root.status = "Dispatch ready";
+        }
+    }
+
+    callback report-positions(scout: int, rover: int) -> bool => {
+        objects.sample([StageActorCell { id: "scout", cell: scout },
+            StageActorCell { id: "rover", cell: rover }]) == StageObjectStep::Applied
+    }
+
+    callback resample() -> bool => { root.report-positions(yard.map-cell(root.scout), yard.world-cell(root.rover)) }
+
+    callback move(scout: int, rover: int) => {
+        root.scout = yard.map-center(scout);
+        root.rover = yard.world-center(rover);
+        root.resample();
+    }
+
+    callback enter-relay() => {
+        let relay = yard.placement("relay");
+        if relay.found {
+            root.move(relay.marker.cell, relay.marker.cell);
+            root.status = "Both units entered the relay";
+        }
+    }
+
+    callback shift-relay() => {
+        if yard.move-marker("relay", 3) == TileStageEdit::Applied {
+            root.resample();
+            root.status = "Relay moved to cell 3";
+        }
+    }
+
+    callback take-crate() => {
+        root.move(4, 4);
+        root.status = root.crate-taken ? "Crate claimed once" : "Crate still available";
+    }
+
+    callback try-spare() => {
+        root.move(4, 18);
+        root.status = root.spare-taken ? "Spare collected" : "Pack full · spare still available";
+    }
+
+    callback spend() => {
+        if bag.take("battery", 1) == InventoryResult::Applied {
+            root.resample();
+            root.status = root.spare-taken ? "Spare collected after freeing space" : "Battery used";
+        }
+    }
+
+    callback shift-crate() => {
+        if yard.move-marker("crate", 3) == TileStageEdit::Applied {
+            root.resample();
+            root.status = root.crate-taken ? "Moved crate stays collected" : "Crate moved";
+        }
+    }
+
+    callback save-objects() -> [string] => { objects.save-state() }
+    callback load-objects(tokens: [string]) -> bool => { objects.load-state(tokens) }
+    callback reset-objects() -> bool => { objects.reset() }
+
+    Text { x: 23px; y: 12px; width: 540px; height: 44px; text: "Stage Dispatch"; color: #eef8ff; font-size: 29px; }
+    status-label := Text { x: 415px; y: 24px; width: 350px; height: 26px;
+        horizontal-alignment: right; text <- root.status; color: #addbd7; font-size: 15px; }
+    Rectangle {
+        x: 23px; y: 75px; width: 354px; height: 231px; background: #263f53; border-radius: 10px;
+        Text { x: 15px; y: 10px; text: "2D / SCOUT AND OBJECT CELLS"; color: #add0e1; }
+        TileMap2D {
+            x: 31px; y: 54px; width: 287px; height: 123px; source: @image-url("terrain-atlas.png");
+            frame-columns: 2; map-columns <- yard.stage.level.columns;
+            tile-width <- root.tile; tile-height <- root.tile; tiles <- yard.stage.level.cells;
+        }
+        for marker in yard.stage.markers: Rectangle {
+            x <- 24px + root.map-x(marker.cell); y <- 47px + root.map-y(marker.cell);
+            width: 14px; height: 14px; border-radius: 7px;
+            visible <- marker.kind == TileMarkerKind::Trigger
+                || (marker.kind == TileMarkerKind::Pickup && !objects.picked-up(marker.id, marker.tag));
+            background <- marker.kind == TileMarkerKind::Trigger ? #c6a6f1 : #ffca86;
+        }
+        Rectangle {
+            x <- 20px + root.scout.x; y <- 43px + root.scout.y; width: 22px; height: 22px;
+            border-width: 2px; border-color: #91dfc5; border-radius: 11px; visible <- root.ready;
+        }
+    }
+    SceneView3D {
+        x: 402px; y: 75px; width: 364px; height: 231px; camera: "eye";
+        scene-background: #253c50; scene-tone-map: none; ambient-intensity: 0.83;
+        model <- yard.scene;
+        eye := Camera3D {
+            position: Point3D.new(4.4, 6.4, 7.1); look-at-point: Point3D.new(0, 0.14, 0); orthographic-height: 5.2;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.25)); }
+        Node3D { scene-model <- projections.scene-model; }
+        Model3D { mesh: "primitive:box"; color: #8acde6;
+            position <- Point3D.new(root.rover.x, root.rover.y + 0.23, root.rover.z);
+            scale: Vector3D.new(0.43, 0.43, 0.43); visible <- root.ready; }
+    }
+    Text { x: 416px; y: 86px; text: "3D / ROVER AND OBJECT CELLS"; color: #add0e1; }
+    info-label := Text {
+        x: 23px; y: 323px; width: 742px; height: 27px; font-size: 15px; color: #bfd5e2;
+        text <- Strings.format("Entered {}   ·   Exited {}   ·   Pickups {}   ·   Battery {} / 1   ·   Last claim {}",
+            root.entered, root.exited, root.picked, root.batteries, root.winner == "" ? "—" : root.winner);
+    }
+    start-button := Button { x: 23px; y: 367px; width: 105px; height: 36px; text: "Load level"; clicked => { root.setup(); } }
+    relay-button := Button { x: 140px; y: 367px; width: 116px; height: 36px; text: "Enter relay";
+        enabled <- root.ready; clicked => { root.enter-relay(); } }
+    shift-relay-button := Button { x: 268px; y: 367px; width: 116px; height: 36px; text: "Move relay";
+        enabled <- root.ready; clicked => { root.shift-relay(); } }
+    crate-button := Button { x: 396px; y: 367px; width: 139px; height: 36px; text: "Both to crate";
+        enabled <- root.ready; clicked => { root.take-crate(); } }
+    spare-button := Button { x: 547px; y: 367px; width: 119px; height: 36px; text: "Try spare";
+        enabled <- root.ready; clicked => { root.try-spare(); } }
+    spend-button := Button { x: 23px; y: 417px; width: 120px; height: 34px; text: "Use battery";
+        enabled <- root.batteries > 0; clicked => { root.spend(); } }
+    shift-crate-button := Button { x: 155px; y: 417px; width: 135px; height: 34px; text: "Move crate";
+        enabled <- root.ready; clicked => { root.shift-crate(); } }
+}

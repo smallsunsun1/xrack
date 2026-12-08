@@ -1,7 +1,8 @@
 use location_ui::LocationDemo;
 use std::{cell::RefCell, rc::Rc};
 use xrack_platform_winit::{
-    Desktop, LocalTask, LocationFix, MobilePermission, PermissionStatus, spawn_local,
+    Desktop, LocalTask, LocationAuthorization, LocationFix, MobilePermission, PermissionStatus,
+    spawn_local,
 };
 
 xrack_platform_winit::mobile_main!(setup);
@@ -11,6 +12,45 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let weak = ui.as_weak();
     let window = desktop.open(ui)?;
     let mut ui = weak.upgrade().ok_or("The location window was closed.")?;
+    let mut authorization = window.observe_location_authorization()?;
+    let authorization_ui = weak.clone();
+    spawn_local(async move {
+        while let Some(result) = authorization.next().await {
+            let Some(mut ui) = authorization_ui.upgrade() else {
+                break;
+            };
+            match result {
+                Ok(value) => {
+                    let detail = match value {
+                        LocationAuthorization::Precise => "Location accuracy: Precise",
+                        LocationAuthorization::Approximate => "Location accuracy: Approximate",
+                        _ => "Location accuracy: Unavailable",
+                    };
+                    ui.set_permission_detail(detail.into());
+                    ui.set_allowed(matches!(
+                        value,
+                        LocationAuthorization::Precise | LocationAuthorization::Approximate
+                    ));
+                }
+                Err(error) => ui.set_status(error),
+            }
+        }
+    })
+    .map_err(|error| error.to_string())?;
+
+    let settings_window = window.clone();
+    let settings_ui = weak.clone();
+    ui.on_open_location_settings(move || {
+        let window = settings_window.clone();
+        let weak = settings_ui.clone();
+        let _ = spawn_local(async move {
+            if let Err(error) = window.open_app_settings().await
+                && let Some(mut ui) = weak.upgrade()
+            {
+                ui.set_status(error);
+            }
+        });
+    });
     let action_window = window.clone();
     let action_ui = weak.clone();
     let run = Rc::new(move |locate: bool| {

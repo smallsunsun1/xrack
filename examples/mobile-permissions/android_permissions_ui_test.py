@@ -39,19 +39,20 @@ def main() -> None:
                 "user-fixed",
             )
         launch(device)
-        device.tap("Check access")
         device.find("Camera: Denied")
         device.find("Microphone: Denied")
 
         device.tap("Request camera")
         device.tap("Don’t allow", "Don't allow")
         device.find("Camera: Denied")
+        process: str = device.call("shell", "pidof", PACKAGE)
         device.tap("Open app settings")
         device.find("App info")
         device.find("XRack Permissions")
+        device.call("shell", "pm", "grant", PACKAGE, CAMERA)
         device.call("shell", "input", "keyevent", "KEYCODE_BACK")
-        device.tap("Check access")
-        device.find("Camera: Denied")
+        device.find("Camera: Granted")
+        assert device.call("shell", "pidof", PACKAGE) == process
         device.tap("Request microphone")
         device.tap("While using the app")
         device.find("Microphone: Granted")
@@ -63,7 +64,6 @@ def main() -> None:
         device.call("shell", "pm", "revoke", PACKAGE, MICROPHONE)
         device.call("shell", "am", "force-stop", PACKAGE)
         launch(device)
-        device.tap("Check access")
         device.find("Microphone: Denied")
     finally:
         device.call("shell", "rm", "-f", device.dump)

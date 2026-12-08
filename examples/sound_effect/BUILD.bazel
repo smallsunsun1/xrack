@@ -97,17 +97,39 @@ rust_binary(
     ],
 )
 
+_AUDIO_ZONE_SOURCES = ["//crates/xrack:ui/audio_zones.xr"]
+
+xr_ui_library(
+    name = "beacon_rooms_ui",
+    src = "beacon-rooms.xr",
+    assets = ["beacon.wav"],
+    sources = _AUDIO_ZONE_SOURCES,
+)
+
+rust_binary(
+    name = "play_beacon_rooms",
+    srcs = ["play_beacon_rooms.rs"],
+    data = ["beacon.wav"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":beacon_rooms_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 rust_test(
     name = "sound_occlusion_test",
     srcs = ["sound_occlusion_test.rs"],
-    compile_data = ["planar-acoustics.xr", "sound-occlusion.xr"],
-    data = _PLANAR_SOURCES + [
+    compile_data = ["beacon-rooms.xr", "planar-acoustics.xr", "sound-occlusion.xr"],
+    data = _AUDIO_ZONE_SOURCES + _PLANAR_SOURCES + [
         "beacon.wav",
         "//crates/xrack:ui/game3d.xr",
     ],
     edition = "2024",
     deps = [
         ":acoustic_lab_ui",
+        ":beacon_rooms_ui",
         ":planar_acoustics_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",

@@ -1,0 +1,20 @@
+# # # # # # #
+# . . . . . #
+S . . . . . G
+# . . . . . #
+# # # # # # #
+[markers]
+pickup cell-pack 3 2 battery
+trigger relay 5 2
+[layer decals below]
+. . . . . . .
+. . . 0@6 1@2 . .
+. . . . . . .
+. . . . . . .
+. . . . . . .
+[layer canopy above]
+. . . . . . .
+. . . . . . .
+. . . 2@7 . . .
+. . . . . . .
+. . . . . . .

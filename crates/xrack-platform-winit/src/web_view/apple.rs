@@ -8,7 +8,7 @@ use objc2::{
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send as send_owned};
 use objc2::{
     class, msg_send,
-    rc::{Allocated, Retained},
+    rc::{Allocated, Retained, Weak},
     runtime::{AnyClass, AnyObject, Bool, NSObject},
 };
 #[cfg(target_os = "macos")]
@@ -113,7 +113,7 @@ fn message_parts(message: &AnyObject) -> Option<(Origin, String)> {
 }
 
 pub(super) struct NativeView {
-    parent: Retained<NSView>,
+    parent: Weak<NSView>,
     view: Retained<AnyObject>,
     controller: Retained<AnyObject>,
     has_messages: bool,
@@ -152,9 +152,6 @@ fn webkit() -> Result<&'static AnyClass, String> {
 
 impl NativeView {
     pub(super) fn new(window: &Window, url: &str, bridge: Bridge) -> Result<Self, String> {
-        let mtm = MainThreadMarker::new().ok_or("WebView requires the Apple main thread")?;
-        let class = webkit()?;
-        let url = parse_url(url)?;
         #[cfg(target_os = "macos")]
         let parent = crate::window_owner::native_window(window)?
             .contentView()
@@ -166,6 +163,26 @@ impl NativeView {
             unsafe { Retained::retain((parent as *const NSView).cast_mut()) }
                 .ok_or("XRack window has no UIKit view")?
         };
+        Self::in_parent(parent, url, bridge)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) unsafe fn embedded(
+        parent: std::ptr::NonNull<std::ffi::c_void>,
+        url: &str,
+        bridge: Bridge,
+    ) -> Result<Self, String> {
+        MainThreadMarker::new().ok_or("WebView requires the Apple main thread")?;
+        // SAFETY: The SDK passes the live UIView that owns the WebView overlay.
+        let parent = unsafe { Retained::retain(parent.as_ptr().cast::<NSView>()) }
+            .ok_or("XRack has no UIKit WebView host")?;
+        Self::in_parent(parent, url, bridge)
+    }
+
+    fn in_parent(parent: Retained<NSView>, url: &str, bridge: Bridge) -> Result<Self, String> {
+        let mtm = MainThreadMarker::new().ok_or("WebView requires the Apple main thread")?;
+        let class = webkit()?;
+        let url = parse_url(url)?;
         let config_class =
             webkit_class("WKWebViewConfiguration").ok_or("WebKit configuration is unavailable")?;
         let store_class =
@@ -199,7 +216,7 @@ impl NativeView {
             (view, controller)
         };
         let native = Self {
-            parent,
+            parent: Weak::new(&*parent),
             view,
             controller,
             has_messages,
@@ -241,10 +258,11 @@ impl NativeView {
     pub(super) fn place(&mut self, bounds: Option<Rect>, _: f64) -> Result<bool, String> {
         // Recompute the native frame even for unchanged logical bounds.
         // AppKit may use a bottom origin that moved when the window resized.
-        let frame = bounds.map(|bounds| {
-            let parent = self.parent.bounds();
+        let frame = bounds.and_then(|bounds| {
+            let host = self.parent.load()?;
+            let parent = host.bounds();
             #[cfg(target_os = "macos")]
-            let flipped: Bool = unsafe { msg_send![&*self.parent, isFlipped] };
+            let flipped: Bool = unsafe { msg_send![&*host, isFlipped] };
             #[cfg(target_os = "ios")]
             let flipped = Bool::YES;
             let y = if flipped.as_bool() {
@@ -252,10 +270,10 @@ impl NativeView {
             } else {
                 parent.size.height - f64::from(bounds.y + bounds.height)
             };
-            NSRect::new(
+            Some(NSRect::new(
                 NSPoint::new(parent.origin.x + f64::from(bounds.x), parent.origin.y + y),
                 NSSize::new(f64::from(bounds.width), f64::from(bounds.height)),
-            )
+            ))
         });
         if self.frame == frame {
             return Ok(frame.is_some());

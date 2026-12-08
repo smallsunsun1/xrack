@@ -510,7 +510,7 @@ pub(crate) fn index_overlays(
         (!overlays.open.is_empty()
             || !overlays.drawers.is_empty()
             || floating_keyboard.is_some()
-            || popup_typography != crate::popup::PopupTypography::default())
+            || overlays.popup_typography != crate::popup::PopupTypography::default())
         .then(|| Box::new(overlays)),
     );
 }

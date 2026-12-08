@@ -41,7 +41,7 @@ component InventoryPlanner inherits Rectangle {
     }
 
     callback draft(before: [InventoryStack], costs: [InventoryStack], rewards: [InventoryStack],
-        unique: bool) -> InventoryDraft => {
+        tools: [InventoryStack], unique: bool) -> InventoryDraft => {
         root.staging = [];
         root.slots = 0;
         root.result = InventoryResult::Applied;
@@ -54,6 +54,15 @@ component InventoryPlanner inherits Rectangle {
             for stack in before { Model.append(root.staging, stack); }
             for cost in costs {
                 if root.result == InventoryResult::Applied { root.adjust(cost, true, false); }
+            }
+            for tool[index] in tools {
+                if root.result == InventoryResult::Applied {
+                    let available = Model.at(root.staging, Model.index-of(root.staging, "id", tool.id), root.empty-stack);
+                    let rule = root.item(tool.id);
+                    if tool.id == "" || tool.count <= 0 || rule.stack-limit <= 0
+                        || Model.index-of(tools, "id", tool.id) != index { root.result = InventoryResult::Invalid; }
+                    else if available.count < tool.count { root.result = InventoryResult::MissingItems; }
+                }
             }
             for reward in rewards {
                 if root.result == InventoryResult::Applied { root.adjust(reward, false, unique); }
@@ -111,7 +120,18 @@ export component GameInventory inherits Rectangle {
     }
 
     callback exchange(costs: [InventoryStack], rewards: [InventoryStack]) -> InventoryResult => {
-        let next = planner.draft(root.contents.stacks, costs, rewards, false);
+        root.exchange-with-tools(costs, rewards, [])
+    }
+
+    callback can-exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
+        tools: [InventoryStack]) -> InventoryResult => {
+        let next = planner.draft(root.contents.stacks, costs, rewards, tools, false);
+        next.result
+    }
+
+    callback exchange-with-tools(costs: [InventoryStack], rewards: [InventoryStack],
+        tools: [InventoryStack]) -> InventoryResult => {
+        let next = planner.draft(root.contents.stacks, costs, rewards, tools, false);
         if next.result == InventoryResult::Applied && (Model.count(costs) > 0 || Model.count(rewards) > 0) {
             root.contents = next.contents;
             root.changed();
@@ -130,12 +150,12 @@ export component GameInventory inherits Rectangle {
     callback snapshot() -> [InventoryStack] => { planner.copy(root.contents.stacks) }
 
     callback can-restore(stacks: [InventoryStack]) -> InventoryResult => {
-        let next = planner.draft([], [], stacks, true);
+        let next = planner.draft([], [], stacks, [], true);
         next.result
     }
 
     callback restore(stacks: [InventoryStack]) -> InventoryResult => {
-        let next = planner.draft([], [], stacks, true);
+        let next = planner.draft([], [], stacks, [], true);
         if next.result == InventoryResult::Applied {
             root.contents = next.contents;
             root.changed();

@@ -1,7 +1,7 @@
 use super::{Item, MeasureContext};
 use crate::{
     ControlInput, LayoutNode, LayoutSpace, Point, Rect, Size, Target, TextMeasurer, Transform2D,
-    WindowSpace, input::valid, path_view::MeasuredPath, scroll_gesture::SCROLL_FRAME_INTERVAL,
+    WindowSpace, input::valid, path_view::MeasuredPath,
 };
 use std::time::{Duration, Instant};
 use xrack_runtime::{
@@ -392,6 +392,7 @@ impl TumblerDrag {
         layout: &LayoutNode,
         velocity: Option<Point>,
         now: Instant,
+        interval: Duration,
     ) -> Result<TumblerFlick, Self> {
         let Some((target, duration)) = self.flick_destination(scene, layout, velocity) else {
             return Err(self);
@@ -401,7 +402,7 @@ impl TumblerDrag {
             from: self.offset,
             to: target,
             start: now,
-            wake: now + SCROLL_FRAME_INTERVAL,
+            wake: now + interval,
             duration,
             drag: self,
             interrupted: false,
@@ -477,12 +478,12 @@ impl TumblerFlick {
     }
 
     /// Sample the timed snap independently of the host's frame rate.
-    pub fn advance(&mut self, now: Instant) -> bool {
+    pub fn advance(&mut self, now: Instant, interval: Duration) -> bool {
         let t = (now.saturating_duration_since(self.start).as_secs_f32()
             / self.duration.as_secs_f32())
         .min(1.0);
         self.drag.offset = self.from + (self.to - self.from) * t * (2.0 - t);
-        self.wake = (now + SCROLL_FRAME_INTERVAL).min(self.start + self.duration);
+        self.wake = (now + interval).min(self.start + self.duration);
         t == 1.0
     }
 }

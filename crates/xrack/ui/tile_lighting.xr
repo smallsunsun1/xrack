@@ -1,0 +1,37 @@
+import { Canvas2D, CanvasBlend, CanvasCommand } from "canvas.xr";
+
+export component TileLight2D inherits Rectangle {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <point2d> center;
+    in property <length> radius: 96px;
+    in property <float> strength: 1;
+
+    out property <string> visibility-path <- Tiles2D.visibility-path(
+        root.tiles, root.map-columns, root.tile-width, root.tile-height,
+        root.center, root.radius, root.blocking);
+    out property <CanvasCommand> cutout <- root.light-command();
+
+    visible: false;
+
+    pure function light-command() -> CanvasCommand {
+        if root.strength <= 0 || !Math.is-finite(root.strength) || root.visibility-path == "" {
+            Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000)
+        } else {
+            root.visible-command()
+        }
+    }
+
+    pure function visible-command() -> CanvasCommand {
+        let point = root.center;
+        let distance = root.radius;
+        let region = Canvas2D.path(root.visibility-path, #ffffff, #00000000, 0px);
+        let falloff = Canvas2D.radial-paint(point.x, point.y, 0px, point.x, point.y, distance,
+            @linear-gradient(0deg, #ffffff 0%, #ffffffd0 48%, #ffffff00 100%));
+        let erase = Canvas2D.with-blend(Canvas2D.with-fill-paint(region, falloff), CanvasBlend::DestinationOut);
+        Canvas2D.with-opacity(erase, Math.clamp(root.strength, 0, 1))
+    }
+}

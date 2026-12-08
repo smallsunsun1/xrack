@@ -1,6 +1,6 @@
 # XRack 移动端权限示例
 
-**Check access** 查询相机与麦克风授权，**Request camera** 和 **Request microphone** 向系统请求授权。用户可以点 **Open app settings** 在系统设置里修改授权，返回后用 **Check access** 重新查询。**Open XRack website** 由默认浏览器打开项目网站。实际使用时在获得 `PermissionStatus::Granted` 后再启动所需的媒体会话。
+页面通过 `DesktopWindow::observe_permission` 读取相机与麦克风授权。用户可用 **Open app settings** 修改授权，回到应用后页面会自动刷新。**Check access** 仍可手动查询，**Request camera** 和 **Request microphone** 向系统请求授权。**Open XRack website** 由默认浏览器打开项目网站。在获得 `PermissionStatus::Granted` 后再启动所需的媒体会话。
 
 ```sh
 bazel build --config=android --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -11,7 +11,7 @@ bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
   //examples/mobile-permissions:android_permissions_ui_test
 ```
 
-Android 测试通过系统弹窗拒绝相机、进入应用设置再返回、授予麦克风，然后撤销示例应用的麦克风权限。测试使用 Bazel 下载的 ADB。
+Android 测试通过系统弹窗拒绝相机，再打开应用设置，在应用退到后台时授予相机权限。它检查原进程回到前台后自动刷新，也覆盖授予麦克风和权限被撤销后的冷启动。测试使用 Bazel 下载的 ADB。
 
 ```sh
 bazel run --config=ios-sim //examples/mobile-permissions:ios_app \

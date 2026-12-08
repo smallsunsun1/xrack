@@ -1,0 +1,236 @@
+import { NavigationLink3D, NavigationPoint3D } from "game3d.xr";
+
+export struct SceneRoute3D { complete: bool, points: [NavigationPoint3D] }
+
+struct CapsuleSample3D { supported: bool, position: point3d }
+struct NavigationColumn3D { first: int, count: int }
+
+// Sample and traverse the same collision geometry as a ground character.
+export component SceneNavigationGrid3D inherits Rectangle {
+    in property <scenemodel3d> scene;
+    in property <point3d> origin;
+    in property <int> columns: 8;
+    in property <int> rows: 8;
+    in property <float> spacing: 0.5;
+    in property <float> probe-depth: 4;
+    in property <float> radius: 0.20;
+    in property <float> segment-height: 0.40;
+    in property <float> step-height: 0.16;
+    in property <float> snap-distance: 0.30;
+    in property <float> max-slope: 45;
+    in property <int> layer-mask: 1;
+    in property <int> max-floors: 4;
+
+    private property <[NavigationPoint3D]> points;
+    private property <[NavigationLink3D]> links;
+    private property <[NavigationColumn3D]> cells;
+    private property <scenemodel3d> baked-scene;
+    private property <bool> baked: false;
+    private property <point3d> baked-origin;
+    private property <int> baked-columns;
+    private property <int> baked-rows;
+    private property <float> baked-spacing;
+    private property <float> baked-probe-depth;
+    private property <float> baked-radius;
+    private property <float> baked-segment;
+    private property <float> baked-step;
+    private property <float> baked-snap;
+    private property <float> baked-slope;
+    private property <int> baked-mask;
+    private property <int> baked-floors;
+    private property <NavigationPoint3D> missing;
+    private property <NavigationColumn3D> empty-column;
+    private property <CapsuleSample3D> missing-sample;
+    private property <CapsuleSample3D> goal-sample;
+    private property <point3d> leg-position;
+    private property <bool> leg-moving;
+    private property <bool> leg-grounded;
+    private property <SceneRoute3D> no-route;
+    private property <[NavigationPoint3D]> query-points;
+    private property <[NavigationLink3D]> query-links;
+    private property <[NavigationPoint3D]> path;
+
+    visible: false;
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function configured() -> bool {
+        root.columns >= 1 && root.columns <= 64 && root.rows >= 1 && root.rows <= 64
+            && root.spacing > 0 && Math.is-finite(root.spacing * Math.max(root.columns, root.rows))
+            && root.finite(root.origin)
+            && Math.is-finite(root.origin.x + root.spacing * root.columns)
+            && Math.is-finite(root.origin.z + root.spacing * root.rows)
+            && root.probe-depth > 0 && Math.is-finite(root.probe-depth)
+            && root.radius > 0 && root.segment-height >= 0 && Math.is-finite(root.radius * 2 + root.segment-height)
+            && root.step-height >= 0 && Math.is-finite(root.step-height)
+            && root.snap-distance >= 0 && Math.is-finite(root.snap-distance)
+            && root.max-slope >= 0 && root.max-slope < 90 && root.layer-mask > 0
+            && root.max-floors >= 1 && root.max-floors <= 16
+    }
+
+    pure function supports(x: float, z: float) -> [hit3d] {
+        Scene3D.capsule-supports(root.baked-scene, Point3D.new(x, root.baked-origin.y, z),
+            root.baked-probe-depth, root.baked-radius, root.baked-segment, root.baked-slope,
+            root.baked-floors, root.baked-mask)
+    }
+
+    pure function center(x: float, z: float, distance: float) -> point3d {
+        Point3D.new(x, root.baked-origin.y - distance, z)
+    }
+
+    callback reaches(from: point3d, to: point3d) -> bool => {
+        let rise = to.y - from.y;
+        let distance = Math.hypot(to.x - from.x, to.z - from.z);
+        let slope-rise = distance * Math.tan(Math.to-radians(root.baked-slope));
+        let possible = rise <= root.baked-step + slope-rise + 0.01 && rise >= -root.baked-snap - slope-rise - 0.01;
+        root.leg-grounded = false;
+        if possible {
+            root.leg-position = from;
+            root.leg-moving = true;
+            root.approach(to);
+            // Walking projects movement along the slope, so one solve may stop short.
+            if root.leg-moving {
+                for attempt in 9 {
+                    if root.leg-moving { root.approach(to); }
+                }
+            }
+        }
+        root.leg-grounded && Math.hypot(root.leg-position.x - to.x, root.leg-position.z - to.z) < 0.002
+            && Math.abs(root.leg-position.y - to.y) < 0.025
+    }
+
+    callback approach(to: point3d) => {
+        let p = root.leg-position;
+        let offset = Vector3D.new(to.x - p.x, 0, to.z - p.z);
+        let move = Scene3D.capsule-walk-result(root.baked-scene, p, offset, root.baked-radius,
+            root.baked-segment, root.baked-step, root.baked-snap, root.baked-slope, root.baked-mask);
+        let remaining = Math.hypot(move.position.x - to.x, move.position.z - to.z);
+        root.leg-position = move.position;
+        root.leg-grounded = move.grounded;
+        root.leg-moving = move.grounded && remaining >= 0.002
+            && remaining < Math.hypot(offset.x, offset.z) - 0.0001;
+    }
+
+    callback connect(a: NavigationColumn3D, b: NavigationColumn3D) => {
+        for i in a.count {
+            for j in b.count {
+                let from = a.first + i;
+                let to = b.first + j;
+                let start = Model.at(root.points, from, root.missing);
+                let end = Model.at(root.points, to, root.missing);
+                let forward = root.reaches(start.position, end.position);
+                let back = root.reaches(end.position, start.position);
+                if forward || back {
+                    Model.append(root.links, NavigationLink3D { from-node: forward ? from : to,
+                        to-node: forward ? to : from, enabled: true, two-way: forward && back, penalty: 0 });
+                }
+            }
+        }
+    }
+
+    callback bake() -> bool => {
+        let valid = root.configured();
+        root.baked = valid;
+        root.points = [];
+        root.links = [];
+        root.cells = [];
+        if valid {
+            root.baked-scene = root.scene;
+            root.baked-origin = root.origin;
+            root.baked-columns = root.columns;
+            root.baked-rows = root.rows;
+            root.baked-spacing = root.spacing;
+            root.baked-probe-depth = root.probe-depth;
+            root.baked-radius = root.radius;
+            root.baked-segment = root.segment-height;
+            root.baked-step = root.step-height;
+            root.baked-snap = root.snap-distance;
+            root.baked-slope = root.max-slope;
+            root.baked-mask = root.layer-mask;
+            root.baked-floors = root.max-floors;
+            let count = root.baked-columns * root.baked-rows;
+            for index in count {
+                let x = root.baked-origin.x + (index % root.baked-columns + 0.5) * root.baked-spacing;
+                let z = root.baked-origin.z + (index / root.baked-columns + 0.5) * root.baked-spacing;
+                let samples = root.supports(x, z);
+                Model.append(root.cells, NavigationColumn3D { first: Model.count(root.points), count: Model.count(samples) });
+                for hit in samples {
+                    Model.append(root.points, NavigationPoint3D { position: root.center(x, z, hit.distance) });
+                }
+            }
+            for cell[index] in root.cells {
+                if cell.count > 0 && index % root.baked-columns + 1 < root.baked-columns {
+                    root.connect(cell, Model.at(root.cells, index + 1, root.empty-column));
+                }
+                if cell.count > 0 && index + root.baked-columns < count {
+                    root.connect(cell, Model.at(root.cells, index + root.baked-columns, root.empty-column));
+                }
+            }
+        }
+        valid
+    }
+
+    callback choose-goal(point: point3d) -> CapsuleSample3D => {
+        root.goal-sample = root.missing-sample;
+        for hit in root.supports(point.x, point.z) {
+            let center = root.center(point.x, point.z, hit.distance);
+            if !root.goal-sample.supported || Math.abs(center.y - point.y) < Math.abs(root.goal-sample.position.y - point.y) {
+                root.goal-sample = CapsuleSample3D { supported: true, position: center };
+            }
+        }
+        root.goal-sample
+    }
+
+    callback attach(endpoint: point3d, index: int, start: bool) => {
+        for node[id] in root.points {
+            if Math.hypot(node.position.x - endpoint.x, node.position.z - endpoint.z) <= root.baked-spacing * 1.45 {
+                let a = start ? endpoint : node.position;
+                let b = start ? node.position : endpoint;
+                if root.reaches(a, b) {
+                    Model.append(root.query-links, NavigationLink3D { from-node: start ? index : id,
+                        to-node: start ? id : index, enabled: true, two-way: false, penalty: 0 });
+                }
+            }
+        }
+    }
+
+    callback query(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D => {
+        let x = (to.x - root.baked-origin.x) / root.baked-spacing;
+        let z = (to.z - root.baked-origin.z) / root.baked-spacing;
+        let inside = x >= 0 && x < root.baked-columns && z >= 0 && z < root.baked-rows;
+        let goal = inside ? root.choose-goal(to) : root.missing-sample;
+        let start-index = Model.count(root.points);
+        let goal-index = start-index + 1;
+        for point in root.points { Model.append(root.query-points, point); }
+        for link in root.links { Model.append(root.query-links, link); }
+        Model.append(root.query-points, NavigationPoint3D { position: from });
+        root.attach(from, start-index, true);
+        if goal.supported {
+            Model.append(root.query-points, NavigationPoint3D { position: goal.position });
+            root.attach(goal.position, goal-index, false);
+            if Math.hypot(from.x - to.x, from.z - to.z) <= root.baked-spacing * 1.45
+                && root.reaches(from, goal.position) {
+                Model.append(root.query-links, NavigationLink3D { from-node: start-index, to-node: goal-index,
+                    enabled: true, two-way: false, penalty: 0 });
+            }
+        }
+        let exact = Navigation3D.find-path(root.query-points, root.query-links, start-index, goal-index);
+        let partial = allow-partial && Model.is-empty(exact) ? Navigation3D.nearest-reachable(
+            root.query-points, root.query-links, start-index, to,
+            Math.hypot(Math.hypot(from.x - to.x, from.z - to.z), from.y - to.y)) : -1;
+        let route = partial >= 0 && partial < start-index
+            ? Navigation3D.find-path(root.query-points, root.query-links, start-index, partial) : exact;
+        for id in route { Model.append(root.path, Model.at(root.query-points, id, root.missing)); }
+        let result = SceneRoute3D { complete: !Model.is-empty(exact), points: root.path };
+        root.path = [];
+        root.query-links = [];
+        root.query-points = [];
+        result
+    }
+
+    callback plan(from: point3d, to: point3d, allow-partial: bool) -> SceneRoute3D => {
+        root.baked && root.finite(from) && root.finite(to) ? root.query(from, to, allow-partial) : root.no-route
+    }
+}

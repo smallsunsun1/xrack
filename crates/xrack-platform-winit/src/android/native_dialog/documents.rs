@@ -46,10 +46,11 @@ impl Picker {
             Self::Directory { writable } => (
                 "android.intent.action.OPEN_DOCUMENT_TREE",
                 GRANT_READ_URI_PERMISSION
+                    | GRANT_PERSISTABLE_URI_PERMISSION
                     | if writable {
                         GRANT_WRITE_URI_PERMISSION
                     } else {
-                        GRANT_PERSISTABLE_URI_PERMISSION
+                        0
                     },
             ),
             Self::Create => (
@@ -92,7 +93,18 @@ impl Picker {
                 intent.put_strings(env, &key, &array)?;
             }
         } else {
-            let mime = env.new_string("application/octet-stream")?;
+            let extension = Path::new(title)
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let types = mime_types(env, &extension)?;
+            let mime = env.new_string(
+                types
+                    .first()
+                    .map_or("application/octet-stream", String::as_str),
+            )?;
             intent.set_type(env, &mime)?;
         }
         Ok(intent.into())
@@ -126,11 +138,17 @@ fn mime_types(env: &mut Env<'_>, extensions: &[String]) -> jni::errors::Result<V
 pub(crate) struct ImportedFiles {
     directory: TempDir,
     pub(crate) paths: Vec<String>,
+    folders: bool,
 }
 
 impl ImportedFiles {
-    pub(crate) fn keep(self) {
-        let _ = self.directory.keep();
+    pub(crate) fn retain(self) -> Option<TempDir> {
+        if self.folders {
+            Some(self.directory)
+        } else {
+            let _ = self.directory.keep();
+            None
+        }
     }
 
     pub(super) fn into_photo_selection(self) -> crate::PhotoSelection {
@@ -289,15 +307,82 @@ pub(super) fn import_files(
         })?;
         paths.push(path);
     }
-    Ok(ImportedFiles { directory, paths })
+    Ok(ImportedFiles {
+        directory,
+        paths,
+        folders: false,
+    })
+}
+
+pub(super) fn import_folders(app: &AndroidApp, uris: &[String]) -> Result<ImportedFiles, String> {
+    let directory = tempfile::Builder::new()
+        .prefix("xrack-folder-")
+        .tempdir_in(application_cache_dir(app)?)
+        .map_err(|error| error.to_string())?;
+    let path = directory
+        .path()
+        .to_str()
+        .ok_or("The folder cache path cannot be represented as UTF-8.")?;
+    let paths = with_activity(app, |env, activity| {
+        let sources = JObjectArray::<JString>::new(env, uris.len(), JString::null())?;
+        for (index, uri) in uris.iter().enumerate() {
+            let uri = env.new_string(uri)?;
+            sources.set_element(env, index, &uri)?;
+            env.delete_local_ref(uri);
+        }
+        let destination = env.new_string(path)?;
+        let result = env
+            .call_method(
+                activity,
+                jni_str!("copyXrackFolders"),
+                jni_sig!("([Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;"),
+                &[
+                    JValue::Object(sources.as_ref()),
+                    JValue::Object(destination.as_ref()),
+                ],
+            )?
+            .l()?;
+        let result = env.cast_local::<JObjectArray<JString>>(result)?;
+        let mut paths = Vec::new();
+        for index in 0..result.len(env)? {
+            let path = result.get_element(env, index)?;
+            paths.push(path.try_to_string(env)?);
+            env.delete_local_ref(path);
+        }
+        Ok(paths)
+    })?;
+    Ok(ImportedFiles {
+        directory,
+        paths,
+        folders: true,
+    })
 }
 
 pub(super) fn export_file(app: &AndroidApp, source: &str, destination: &str) -> Result<(), String> {
-    with_activity(app, |env, activity| {
+    let result = with_activity(app, |env, activity| {
         let uri = parse_uri(env, destination)?;
         let resolver = content_resolver(env, activity)?;
         write_document(env, &resolver, &uri, source)
-    })
+    });
+    if result.is_err() {
+        discard_export(app, destination);
+    }
+    result
+}
+
+/// The destination is a new document returned by ACTION_CREATE_DOCUMENT.
+pub(super) fn discard_export(app: &AndroidApp, destination: &str) {
+    let _ = with_activity(app, |env, activity| {
+        let uri = parse_uri(env, destination)?;
+        let resolver = content_resolver(env, activity)?;
+        env.call_static_method(
+            jni_str!("android/provider/DocumentsContract"),
+            jni_str!("deleteDocument"),
+            jni_sig!("(Landroid/content/ContentResolver;Landroid/net/Uri;)Z"),
+            &[JValue::Object(&resolver), JValue::Object(&uri)],
+        )?;
+        Ok(())
+    });
 }
 
 pub(super) fn export_files(

@@ -13,6 +13,8 @@ fn check_parity(native: &RelayOutpost, interpreted: &Instance) -> TestResult {
         ("position", Value::Point3D(native.get_position())),
         ("blocked", Value::Bool(native.get_blocked())),
         ("camera-length", Value::Float(native.get_camera_length())),
+        ("recovering", Value::Bool(native.get_recovering())),
+        ("eye", Value::Point3D(native.get_eye())),
         ("won", Value::Bool(native.get_won())),
     ] {
         assert_eq!(interpreted.get(property)?, expected, "{property}");
@@ -83,17 +85,19 @@ fn outpost_plays_with_matching_camera_frames_on_both_backends() -> TestResult {
     assert!(aot_scene.keyboard(&mut aot_renderer, &right, true));
     assert!(interpreter_scene.keyboard(&mut interpreter_renderer, &right, true));
     let mut cleared = false;
+    let mut recovering = false;
     for tick in 6..150 {
         let at = started + Duration::from_millis(tick * 17);
         aot_scene.advance_at(&mut aot_renderer, at);
         interpreter_scene.advance_at(&mut interpreter_renderer, at);
         check_parity(&native, &interpreted)?;
         cleared |= !native.get_blocked() && native.get_position().x > 2.4;
+        recovering |= !native.get_blocked() && native.get_recovering();
         if native.get_won() {
             break;
         }
     }
-    assert!(cleared && native.get_won());
+    assert!(cleared && recovering && native.get_won());
     assert_eq!(
         aot_scene.draw_prepared(&mut aot_renderer)?,
         interpreter_scene.draw_prepared(&mut interpreter_renderer)?

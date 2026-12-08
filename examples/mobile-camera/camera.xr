@@ -12,6 +12,7 @@ export component CameraDemo inherits Window {
     callback take-photo;
     callback choose-photos;
     callback save-photo;
+    callback save-to-photos;
 
     VerticalLayout {
         padding <- 24px;
@@ -41,6 +42,12 @@ export component CameraDemo inherits Window {
             enabled <- root.has-photo && !root.busy;
             min-height <- 44px;
             clicked => { root.save-photo(); }
+        }
+        save-to-library := Button {
+            text <- "Save to Photos";
+            enabled <- root.has-photo && !root.busy;
+            min-height <- 44px;
+            clicked => { root.save-to-photos(); }
         }
     }
 }

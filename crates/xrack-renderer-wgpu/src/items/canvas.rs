@@ -436,7 +436,7 @@ struct TiledCanvasReadback {
 struct FrozenCanvasCapture {
     textures: FrozenItemTextures,
     theme: Palette,
-    text_settings: (f32, bool),
+    text_settings: (xrack_layout::FontScale, bool),
 }
 
 impl FrozenCanvasCapture {
@@ -1351,7 +1351,7 @@ impl Renderer {
                         scene.length("height").unwrap_or(height),
                     );
                     let mut text = make_fonts();
-                    text.set_text_scale(text_scale);
+                    text.set_font_scale(text_scale.clone());
                     text.set_system_bold_text(bold);
                     xrack_layout::layout_with_input(
                         &scene,
@@ -2030,18 +2030,18 @@ impl Renderer {
         // tiled readbacks use the same preferences in every tile.
         let capture_settings = retained_fonts
             .map(CanvasFonts::text_settings)
-            .or_else(|| frozen.map(|capture| capture.text_settings));
+            .or_else(|| frozen.map(|capture| capture.text_settings.clone()));
         let (text_scale, bold_text) = self.text.canvas_text_settings();
-        if let Some((scale, bold)) = capture_settings {
-            self.set_text_scale(scale);
-            self.set_system_bold_text(bold);
+        if let Some((scale, bold)) = &capture_settings {
+            self.set_font_scale(scale.clone());
+            self.set_system_bold_text(*bold);
         }
         let snapshot = match fixed_textures {
             Some(textures) => self.with_frozen_canvas_textures(textures, capture),
             None => self.with_canvas_snapshot_sources(&window, &sources, source_scale, capture),
         };
         if capture_settings.is_some() {
-            self.set_text_scale(text_scale);
+            self.set_font_scale(text_scale);
             self.set_system_bold_text(bold_text);
         }
         if retained_fonts.is_some() {
@@ -2608,7 +2608,7 @@ impl Renderer {
             })?;
             renderer.set_layer_budget(budget);
             let (scale, bold) = fonts.text_settings();
-            renderer.set_text_scale(scale);
+            renderer.set_font_scale(scale);
             renderer.set_system_bold_text(bold);
             return renderer.capture_canvas_viewport(viewport, frame);
         }

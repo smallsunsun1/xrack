@@ -1,3 +1,4 @@
+use control_deck_ui::ControlDeck;
 use game_input_ui::GameInputProbe;
 use xrack_interpreter::Program;
 use xrack_layout::{FocusObservers, FrameCache, Interaction, Point, PreparedFrame, Size};
@@ -9,11 +10,12 @@ struct Driver {
     cache: FrameCache,
     focus: FocusObservers,
     input: Interaction,
+    viewport: Option<Size>,
 }
 
 impl Driver {
     fn prepare(&mut self, app: &mut impl Component, active: bool) -> PreparedFrame {
-        let size = Size::new(300.0, 90.0);
+        let size = self.viewport.unwrap_or(Size::new(300.0, 90.0));
         let frame = self
             .cache
             .prepare(app.render_shared(), size, &self.input, |scene| {
@@ -197,5 +199,233 @@ fn focus_scoped_game_actions_are_reactive_and_match_both_backends()
         },
     );
     assert_eq!(interp.take_error(), None);
+    Ok(())
+}
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn control_deck() -> TestResult<(ControlDeck, xrack_interpreter::Instance)> {
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("control-deck.xr"),
+        "examples/beacon-relay/control-deck.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("ControlDeck")?;
+    let mut native = ControlDeck::new();
+    native.set_realtime(false);
+    live.set("realtime", false.into())?;
+    Ok((native, live))
+}
+
+fn on_controls(app: &mut impl Component) -> Driver {
+    let mut driver = Driver {
+        viewport: Some(Size::new(780.0, 478.0)),
+        ..Default::default()
+    };
+    driver.focus_at(app, 80.0, 348.0);
+    driver
+}
+
+fn compare_controls(native: &ControlDeck, live: &xrack_interpreter::Instance) -> TestResult {
+    for (field, expected) in [
+        ("axis", native.get_axis().into()),
+        ("right-presses", native.get_right_presses().into()),
+        ("right-releases", native.get_right_releases().into()),
+        ("pulse-presses", native.get_pulse_presses().into()),
+        ("right-key", Value::String(native.get_right_key().into())),
+        ("pulse-key", Value::String(native.get_pulse_key().into())),
+        ("awaiting", Value::String(native.get_awaiting().into())),
+        ("conflict", Value::String(native.get_conflict().into())),
+        ("pad-button", native.get_pad_button().into()),
+        ("waiting-pad", native.get_waiting_pad().into()),
+    ] {
+        assert_eq!(live.get(field)?, expected, "{field}");
+    }
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+fn key_change(
+    native: &mut ControlDeck,
+    live: &xrack_interpreter::Instance,
+    action: &str,
+) -> TestResult {
+    assert!(native.invoke_begin_key(action.into()));
+    assert_eq!(
+        live.invoke("begin-key", &[Value::String(action.into())])?,
+        Some(true.into())
+    );
+    compare_controls(native, live)
+}
+
+#[test]
+fn keyboard_capture_releases_held_actions_rejects_conflicts_and_does_not_play_the_bound_key()
+-> TestResult {
+    let (mut native, mut live) = control_deck()?;
+    let mut aot_router = on_controls(&mut native);
+    let mut live_router = on_controls(&mut live);
+    let modifiers = KeyModifiers::default();
+    let send = |native: &mut ControlDeck,
+                live: &mut xrack_interpreter::Instance,
+                aot: &mut Driver,
+                interpreted: &mut Driver,
+                key: &str,
+                down: bool,
+                repeat: bool|
+     -> TestResult {
+        assert_eq!(
+            aot.key(native, key, down, repeat, modifiers),
+            interpreted.key(live, key, down, repeat, modifiers)
+        );
+        compare_controls(native, live)
+    };
+
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "d",
+        true,
+        false,
+    )?;
+    assert_eq!(native.get_axis(), 1);
+    key_change(&mut native, &live, "east")?;
+    aot_router.prepare(&mut native, true);
+    live_router.prepare(&mut live, true);
+    assert_eq!(native.get_axis(), 0);
+    assert_eq!(native.get_right_releases(), 1);
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "A",
+        true,
+        false,
+    )?;
+    assert_eq!(native.get_conflict(), "west");
+    assert_eq!(native.get_awaiting(), "east");
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "Q",
+        true,
+        true,
+    )?;
+    assert_eq!(native.get_awaiting(), "east");
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "Q",
+        true,
+        false,
+    )?;
+    assert_eq!(native.get_right_key(), "q");
+    assert_eq!(native.get_awaiting(), "");
+    assert_eq!(native.get_axis(), 0);
+    assert_eq!(native.get_right_presses(), 1);
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "q",
+        false,
+        false,
+    )?;
+    send(
+        &mut native,
+        &mut live,
+        &mut aot_router,
+        &mut live_router,
+        "q",
+        true,
+        false,
+    )?;
+    assert_eq!(native.get_axis(), 1);
+    assert_eq!(native.get_right_presses(), 2);
+
+    key_change(&mut native, &live, "pulse")?;
+    aot_router.key(&mut native, "Space", true, false, modifiers);
+    live_router.key(&mut live, " ", true, false, modifiers);
+    compare_controls(&native, &live)?;
+    assert_eq!(native.get_pulse_key(), "Space");
+    assert_eq!(native.get_pulse_presses(), 0);
+    aot_router.key(&mut native, "Space", false, false, modifiers);
+    live_router.key(&mut live, " ", false, false, modifiers);
+    aot_router.key(&mut native, "Space", true, false, modifiers);
+    live_router.key(&mut live, " ", true, false, modifiers);
+    compare_controls(&native, &live)?;
+    assert_eq!(native.get_pulse_presses(), 1);
+    Ok(())
+}
+
+#[test]
+fn combined_profile_restores_both_devices_and_rejects_invalid_sections_atomically() -> TestResult {
+    let (mut native, _) = control_deck()?;
+    let mut router = on_controls(&mut native);
+    assert!(native.invoke_begin_key("east".into()));
+    router.key(&mut native, "q", true, false, KeyModifiers::default());
+    assert!(native.invoke_begin_pad());
+    native.invoke_simulate_gamepad(2);
+    assert_eq!(native.get_right_key(), "q");
+    assert_eq!(native.get_pad_button(), 2);
+    let saved = native.invoke_export_profile();
+    let temporary = tempfile::tempdir()?;
+    let filename = temporary.path().join("controls.json");
+    native.on_store_profile(move |tokens| checkpoint_storage::write(&filename, &tokens).is_ok());
+    assert!(native.invoke_save_profile());
+
+    let filename = temporary.path().join("controls.json");
+    let from_disk = checkpoint_storage::read(&filename)?;
+    assert_eq!(from_disk, saved);
+    let (mut restarted, live) = control_deck()?;
+    let data = from_disk.clone();
+    restarted.on_read_profile(move || data.clone());
+    assert!(restarted.invoke_load_profile());
+    assert_eq!(
+        live.invoke("import-profile", &[Value::StringList(from_disk)])?,
+        Some(true.into())
+    );
+    compare_controls(&restarted, &live)?;
+    assert_eq!(restarted.get_right_key(), "q");
+    assert_eq!(restarted.get_pad_button(), 2);
+
+    let keyboard = saved
+        .iter()
+        .position(|token| token == "keyboard-profile-1")
+        .ok_or("missing keyboard")?;
+    let gamepad = saved
+        .iter()
+        .position(|token| token == "gamepad-profile-1")
+        .ok_or("missing gamepad")?;
+    let rebound = saved
+        .iter()
+        .position(|token| token == "q")
+        .ok_or("missing remapping")?;
+    let mut invalid_pad = saved.clone();
+    invalid_pad[rebound] = "j".into();
+    invalid_pad[gamepad] = "future-gamepad".into();
+    let mut invalid_keyboard = saved.clone();
+    invalid_keyboard[keyboard] = "future-keyboard".into();
+    invalid_keyboard[gamepad + 5] = "4".into();
+    for rejected in [invalid_pad, invalid_keyboard] {
+        assert!(!restarted.invoke_import_profile(rejected.clone()));
+        assert_eq!(
+            live.invoke("import-profile", &[Value::StringList(rejected)])?,
+            Some(false.into())
+        );
+        compare_controls(&restarted, &live)?;
+        assert_eq!(restarted.invoke_export_profile(), saved);
+    }
+    assert_eq!(
+        live.get("status")?,
+        Value::String("Input profile rejected".into())
+    );
     Ok(())
 }

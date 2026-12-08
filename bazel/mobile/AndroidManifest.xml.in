@@ -6,6 +6,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="dev.xrack.platform.XRackActivity"
             android:exported="true" android:launchMode="singleTop"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection">
             <meta-data android:name="android.app.lib_name" android:value="@XRACK_NATIVE_LIBRARY@" />
             <intent-filter>

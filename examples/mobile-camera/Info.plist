@@ -6,6 +6,7 @@
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>UILaunchScreen</key><dict/>
-    <key>NSCameraUsageDescription</key><string>Take a photo to export to Files.</string>
+    <key>NSCameraUsageDescription</key><string>Take a photo to keep in Files or Photos.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>Save the image you chose to the system photo library.</string>
 </dict>
 </plist>

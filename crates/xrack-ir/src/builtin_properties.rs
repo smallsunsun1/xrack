@@ -13,7 +13,7 @@ pub fn builtin_property_names() -> impl Iterator<Item = &'static str> {
 const NAMES: &str = "
     area-tag monitoring monitorable collision-layer collision-mask
     center zoom limit-min limit-max screen-center
-    map-columns tiles tile-width tile-height
+    map-columns tiles tile-transforms tile-width tile-height
     game-actions game-enabled game-key-capture
     accent-color accept-files accept-text acceptable-input accepted-buttons accessible-description
     accessible-heading-level accessible-live accessible-name action active active-index
@@ -66,7 +66,7 @@ const NAMES: &str = "
     emitter-scene-center emitter-scene-exclude emitter-scene-extents emitter-scene-root
     emitter-shape emitter-yaw enabled enabled-role end-angle end-size end-size-variation ended
     environment environment-horizon environment-intensity environment-pitch environment-roll
-    environment-settings environment-sky environment-skybox environment-yaw error exclusive expanded
+    environment-settings environment-sky environment-skybox environment-yaw error exclusive expanded export-source
     fade-in fade-in-duration fade-in-effect fade-out fade-out-duration fade-out-effect far-clip
     field field-of-view file-extensions file-name fill fill-even-odd filter-field filter-text first
     first-anchor first-rotation fit fixed-month flat flex-direction flex-wrap flick-deceleration
@@ -84,7 +84,7 @@ const NAMES: &str = "
     highlight-start highlighted highlighted-index horizontal-alignment horizontal-overshoot
     horizontal-scroll-bar-policy horizontal-spacing horizontal-stretch horizontal-tile-mode hover-x
     hover-y hovered icon icon-only icon-size icon-template image-fit image-rendering implementation
-    imported-camera-overrides imported-light-overrides imported-lights indentation indeterminate
+    imported-camera-overrides imported-light-overrides imported-lights indentation indeterminate inherit-platform-velocity
     inertia-matrix inertia-tensor informative-text initial-focus initial-page inner-angle inner-shadow-blur inner-shadow-color is-kinematic
     inner-shadow-offset-x inner-shadow-offset-y inner-shadow-spread input-capture input-mask
     input-mode input-pattern input-purpose input-type input-validity instance-count-override
@@ -169,7 +169,7 @@ const NAMES: &str = "
     ssgi-indirect-light-enabled ssgi-occlusion ssgi-radius ssgi-rays ssgi-scale
     ssgi-simulated-bounce-enabled ssgi-simulated-bounce-factor ssgi-steps ssgi-strength
     ssgi-thickness ssr-clip-depth ssr-distance ssr-roughness-cutoff ssr-scale ssr-steps ssr-strength
-    steps-per-second max-steps-per-frame
+    steps-per-second max-steps-per-frame time-scale
     ssr-thickness stack-index start-age start-angle start-time status step step-height step-size
     sticky-section-headers strength stroke stroke-dash-offset stroke-dashes stroke-line-cap
     stroke-line-join stroke-miter-limit stroke-width submit-when subtitle subtitle-error
@@ -190,7 +190,7 @@ const NAMES: &str = "
     velocity-target-normalized velocity-target-spread vertical-alignment vertical-overshoot
     vertical-scroll-bar-policy vertical-spacing vertical-stretch vertical-tile-mode viewbox-height
     viewbox-width viewbox-x viewbox-y viewport-height visible visible-height visible-item-count
-    visible-width visual-position visual-size volume week-start weekday-labels wheel-enabled width
+    visible-width visual-position visual-size volume wall-jump-lock-seconds wall-jump-speed wall-slide-speed week-start weekday-labels wheel-enabled width
     window-active window-bounds-height window-bounds-width window-bounds-x window-bounds-y
     world-basis-x world-basis-y world-basis-z world-bounds world-orientation world-pose-ready world-position
     world-scale world-transform wrap x y z

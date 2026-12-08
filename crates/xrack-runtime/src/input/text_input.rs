@@ -21,13 +21,28 @@ pub enum InputType {
 
 /// Native autofill hint for a single-line text editor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum InputPurpose {
     #[default]
-    Auto,
-    Username,
-    CurrentPassword,
-    NewPassword,
-    OneTimeCode,
+    Auto = 0,
+    Username = 1,
+    CurrentPassword = 2,
+    NewPassword = 3,
+    OneTimeCode = 4,
+    Email = 5,
+    Tel = 6,
+    Name = 7,
+    GivenName = 8,
+    MiddleName = 9,
+    FamilyName = 10,
+    StreetAddress = 11,
+    AddressLine1 = 12,
+    AddressLine2 = 13,
+    AddressCity = 14,
+    AddressRegion = 15,
+    PostalCode = 16,
+    CountryName = 17,
+    AddressSublocality = 18,
 }
 
 /// Native keyboard capitalization requested by a text editor.
@@ -39,6 +54,39 @@ pub enum KeyboardCapitalization {
     Words,
     Sentences,
     Characters,
+}
+
+/// Resolved keyboard preferences shared by native text editors.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyboardAssistance {
+    pub capitalization: KeyboardCapitalization,
+    pub correction: Option<bool>,
+    pub spelling: Option<bool>,
+}
+
+impl KeyboardAssistance {
+    pub const DISABLED: Self = Self {
+        capitalization: KeyboardCapitalization::None,
+        correction: Some(false),
+        spelling: Some(false),
+    };
+
+    /// Encode the three preferences in the embedded editor ABI.
+    pub fn native_code(self) -> u8 {
+        let capitalization = match self.capitalization {
+            KeyboardCapitalization::None | KeyboardCapitalization::Auto => 0,
+            KeyboardCapitalization::Words => 1,
+            KeyboardCapitalization::Sentences => 2,
+            KeyboardCapitalization::Characters => 3,
+        };
+        let preference = |value| match value {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        capitalization | (preference(self.correction) << 2) | (preference(self.spelling) << 4)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +271,43 @@ impl Node {
         match self.properties.get("keyboard-capitalization") {
             Some(Value::KeyboardCapitalization(mode)) => *mode,
             _ => KeyboardCapitalization::Auto,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn keyboard_assistance(&self) -> KeyboardAssistance {
+        let input = self.input_type();
+        let purpose = self.input_purpose();
+        if input == InputType::Password
+            || matches!(
+                purpose,
+                InputPurpose::CurrentPassword
+                    | InputPurpose::NewPassword
+                    | InputPurpose::OneTimeCode
+            )
+        {
+            return KeyboardAssistance::DISABLED;
+        }
+        let prose = purpose == InputPurpose::Auto
+            && matches!(input, InputType::Text | InputType::Search)
+            && !crate::is_spin_box(self.kind)
+            && !matches!(
+                self.table_cell_editor,
+                Some(crate::TableCellEditor::Int | crate::TableCellEditor::Float)
+            );
+        let capitalization = match self.keyboard_capitalization() {
+            KeyboardCapitalization::Auto if prose => KeyboardCapitalization::Sentences,
+            KeyboardCapitalization::Auto => KeyboardCapitalization::None,
+            requested => requested,
+        };
+        let preference = |name| match self.properties.get(name) {
+            Some(Value::Bool(enabled)) => Some(*enabled),
+            _ => (!prose).then_some(false),
+        };
+        KeyboardAssistance {
+            capitalization,
+            correction: preference("auto-correct"),
+            spelling: preference("spell-check"),
         }
     }
 

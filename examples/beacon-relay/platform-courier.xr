@@ -1,0 +1,313 @@
+import { Ladder2D, MovingPlatform2D, PlatformTop2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { PlatformLeg2D, PlatformLegKind2D, PlatformLiftLink2D, PlatformLiftTrip2D,
+    PlatformMotionProfile2D, PlatformNavigator2D, PlatformPlanState2D, PlatformRoute2D, PlatformRouteMotion2D }
+    from "../../crates/xrack/ui/platform_navigation.xr";
+
+export component PlatformCourier inherits Window {
+    title: "XRack · Platform Courier";
+    width: 672px; height: 444px; background: #13252d;
+
+    in-out property <bool> automatic: true;
+    in-out property <length> jump-speed: 340px;
+    in-out property <int> plan-budget: 64;
+    out property <point2d> position <- courier.position;
+    out property <bool> moving: false;
+    out property <bool> planning <- root.pending > 0;
+    out property <bool> arrived: false;
+    out property <bool> unreachable: false;
+    out property <bool> bridged: false;
+    out property <bool> hatch-closed: false;
+    out property <bool> lift-enabled: false;
+    out property <bool> waiting-for-lift: false;
+    out property <int> wait-ticks: 0;
+    out property <point2d> lift-position <- lift.position;
+    out property <bool> aboard <- courier.supporting-platform == lift.platform-id;
+    out property <int> jumps <- courier.jump-count;
+    out property <[PlatformLeg2D]> legs;
+
+    private property <point2d> depot: Point2D.new(60px, 227px);
+    private property <point2d> relay: Point2D.new(324px, 107px);
+    private property <int> cursor: 0;
+    private property <int> tick: 0;
+    private property <int> call-tick: 0;
+    private property <int> pending: 0;
+    private property <int> world-revision: 0;
+    private property <point2d> pending-target;
+    private property <point2d> call-from;
+    private property <[PlatformTop2D]> no-platforms;
+    private property <point2d> lower-dock: Point2D.new(360px, 240px);
+    private property <point2d> upper-dock: Point2D.new(360px, 120px);
+    private property <point2d> lower-stop: Point2D.new(348px, 227px);
+    private property <point2d> upper-stop: Point2D.new(348px, 107px);
+    private property <PlatformLeg2D> missing;
+    private property <PlatformLiftTrip2D> no-trip;
+    private property <PlatformMotionProfile2D> movement <- PlatformMotionProfile2D {
+        speed: 160px, jump-speed: root.jump-speed, climb-speed: 110px, gravity: 900px, max-fall-speed: 960px,
+    };
+    in-out property <[int]> tiles: [
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1, 2, 2, 2, 2, 1, 1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+         1, 1, 1, 1, 1, 1,-1,-1, 1, 1, 1, 1, 1, 1, 1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    ];
+
+    navigator := PlatformNavigator2D {
+        tiles <- root.tiles; map-columns: 16; one-way: [2];
+        ladders <- [ladder.region]; profile <- root.movement;
+        world-revision <- root.world-revision;
+        lift-links <- [PlatformLiftLink2D {
+            id: "cargo", from: root.lower-stop, to: root.upper-stop, from-platform: root.lower-dock,
+            to-platform: root.upper-dock, width: 24px, travel-ticks: 24, enabled: root.lift-enabled, two-way: true,
+        }];
+    }
+
+    callback send-to(destination: point2d) -> bool => {
+        let allowed = !root.moving && courier.on-floor && !root.aboard;
+        if allowed {
+            root.cancel-route-request();
+            root.follow(navigator.plan(courier.position, destination));
+        }
+        allowed && !root.unreachable
+    }
+
+    callback dispatch(upper: bool) -> bool => { root.send-to(upper ? root.relay : root.depot) }
+    callback queue(upper: bool) -> bool => { root.queue-to(upper ? root.relay : root.depot) }
+
+    callback follow(route: PlatformRoute2D) => {
+        root.legs = route.legs;
+        root.cursor = 0;
+        root.tick = 0;
+        root.call-tick = 0;
+        root.waiting-for-lift = false;
+        root.wait-ticks = 0;
+        root.unreachable = !route.found;
+        root.moving = route.found && !Model.is-empty(route.legs);
+        root.arrived = route.found && !root.moving;
+    }
+
+    callback queue-to(destination: point2d) -> bool => {
+        let allowed = !root.moving && courier.on-floor && !root.aboard;
+        if allowed {
+            root.pending-target = destination;
+            root.pending = navigator.begin-plan(courier.position, destination);
+            root.legs = [];
+            root.arrived = false;
+            root.unreachable = root.pending == 0;
+        }
+        allowed && root.pending > 0
+    }
+
+    callback cancel-route-request() => {
+        if root.pending > 0 { navigator.cancel-plan(root.pending); root.pending = 0; }
+    }
+
+    callback plan-step() => {
+        let ticket = root.pending;
+        if ticket > 0 {
+            navigator.advance-plan(ticket, Math.max(1, root.plan-budget));
+            if !navigator.planning {
+                let route = navigator.result(ticket);
+                root.pending = 0;
+                if navigator.plan-state == PlatformPlanState2D::Invalidated {
+                    if !root.queue-to(root.pending-target) { root.follow(route); }
+                } else { root.follow(route); }
+            }
+        }
+    }
+
+    callback map-edited() => {
+        root.world-revision += 1;
+        root.legs = [];
+        root.unreachable = false;
+        if root.planning && !root.queue-to(root.pending-target) {
+            root.cancel-route-request();
+            root.unreachable = true;
+        }
+    }
+
+    callback toggle-lift() => {
+        if !root.moving && !root.aboard {
+            root.lift-enabled = !root.lift-enabled;
+            root.map-edited();
+        }
+    }
+
+    callback bridge() => {
+        if !root.moving {
+            root.bridged = !root.bridged;
+            Model.set(root.tiles, 166, root.bridged ? 1 : -1);
+            Model.set(root.tiles, 167, root.bridged ? 1 : -1);
+            root.map-edited();
+        }
+    }
+
+    callback hatch() => {
+        if !root.moving {
+            root.hatch-closed = !root.hatch-closed;
+            Model.set(root.tiles, 123, root.hatch-closed ? 1 : -1);
+            root.map-edited();
+        }
+    }
+
+    callback reset() => {
+        root.cancel-route-request();
+        courier.teleport(root.depot);
+        lift.teleport(root.upper-dock);
+        root.moving = false;
+        root.arrived = false;
+        root.unreachable = false;
+        root.legs = [];
+        root.waiting-for-lift = false;
+        root.wait-ticks = 0;
+        root.call-tick = 0;
+    }
+
+    callback fail-route() => {
+        root.unreachable = true;
+        root.waiting-for-lift = false;
+        root.moving = false;
+    }
+
+    callback advance-floor(leg: PlatformLeg2D, seconds: float) -> bool => {
+        let control = PlatformRouteMotion2D.input(courier.position, leg.destination, leg.kind,
+            root.movement, seconds, root.tick == 0);
+        if control.drop { courier.drop-through(); }
+        courier.step-axis(seconds, control.horizontal, control.vertical, control.jump);
+        true
+    }
+
+    callback advance-lift(trip: PlatformLiftTrip2D, destination: point2d, seconds: float) -> bool => {
+        let valid = root.lift-enabled && trip.id == lift.platform-id && trip.width == lift.platform-width;
+        let waiting = valid && root.tick == 0 && !PlatformRouteMotion2D.at(lift.position, trip.departure);
+        root.waiting-for-lift = waiting;
+        if !valid { root.fail-route(); }
+        else if waiting {
+            if root.call-tick == 0 { root.call-from = lift.position; }
+            root.call-tick += 1;
+            root.wait-ticks += 1;
+            lift.move-to(PlatformRouteMotion2D.platform-at(root.call-from, trip.departure, root.call-tick, trip.travel-ticks));
+            courier.step-axis(seconds, 0, 0, false);
+        } else {
+            root.call-tick = 0;
+            let frame = PlatformRouteMotion2D.lift-frame(trip, destination, courier.position, root.tick,
+                root.movement, seconds);
+            lift.move-to(frame.platform);
+            courier.step-axis(seconds, frame.horizontal, 0, false);
+            if (frame.riding || root.tick + 1 == trip.board-ticks)
+                && (!root.aboard || !PlatformRouteMotion2D.at(courier.position,
+                    PlatformRouteMotion2D.passenger(frame.platform, trip.width, courier.body-height))) {
+                root.fail-route();
+            }
+        }
+        valid && !waiting && root.moving
+    }
+
+    callback next-leg(leg: PlatformLeg2D) => {
+        let reached = PlatformRouteMotion2D.at(courier.position, leg.destination);
+        if reached && leg.kind == PlatformLegKind2D::Climb { courier.release-ladder(); }
+        if reached && courier.on-floor && !root.aboard {
+            root.cursor += 1;
+            root.tick = 0;
+            if root.cursor >= Model.count(root.legs) {
+                root.moving = false;
+                root.arrived = true;
+            }
+        } else { root.fail-route(); }
+    }
+
+    callback advance() => {
+        if root.moving {
+            let leg = Model.at(root.legs, root.cursor, root.missing);
+            let trip = match leg.kind {
+                Lift(trip) => trip, Walk => root.no-trip, Jump => root.no-trip,
+                Climb => root.no-trip, Drop => root.no-trip,
+            };
+            let advanced = trip.id != "" ? root.advance-lift(trip, leg.destination, navigator.step-seconds)
+                : root.advance-floor(leg, navigator.step-seconds);
+            if advanced {
+                root.tick += 1;
+                if root.tick >= leg.ticks { root.next-leg(leg); }
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && root.moving;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    planning-clock := GameClock {
+        running <- root.automatic && root.planning;
+        steps-per-second: 60;
+        max-steps-per-frame: 1;
+        step(delta, elapsed, tick) => { root.plan-step(); }
+    }
+
+    Text { x: 24px; y: 19px; text: "Platform Courier"; color: #ebf8f6; font-size: 26px; }
+    Text { x: 24px; y: 56px; text: "Deliver the signal cell to the upper relay."; color: #b0cbcd; font-size: 14px; }
+    Camera2D {
+        x: 24px; y: 86px; width: 384px; height: 288px; background: #203d49;
+        center: Point2D.new(192px, 144px);
+        TileMap2D {
+            source: @image-url("ledge-terrain.png"); frame-columns: 3;
+            map-columns: 16; tile-width: 24px; tile-height: 24px; tiles <- root.tiles;
+        }
+        ladder := Ladder2D { ladder-id: "relay"; position: Point2D.new(263px, 120px); ladder-height: 120px; }
+        Rectangle { x: 370px; y: 120px; width: 3px; height: 120px; background: #4a707b; visible <- root.lift-enabled; }
+        lift := MovingPlatform2D {
+            platform-id: "cargo"; platform-width: 24px; platform-height: 7px; tint: #8adbdc;
+            position: root.upper-dock; visible <- root.lift-enabled;
+        }
+        Rectangle {
+            x: 314px; y: 94px; width: 20px; height: 26px; border-radius: 5px;
+            background <- root.arrived && root.position.y < 120px ? #a3ebc3 : #f7c57e;
+        }
+        for leg in root.legs: Rectangle {
+            x <- leg.destination.x - 3px; y <- leg.destination.y + 5px;
+            width: 6px; height: 6px; border-radius: 3px;
+            background <- match leg.kind { Walk => #92c5c9, Jump => #ffb55d, Climb => #8ee1ae, Drop => #c299f4, Lift(_) => #afdcff };
+        }
+        courier := TileCharacter2D {
+            position: root.depot; tiles <- root.tiles; map-columns: 16; tile-width: 24px; tile-height: 24px;
+            ladders <- [ladder.region]; one-way: [2]; jump-speed <- root.movement.jump-speed;
+            moving-platforms <- root.lift-enabled ? [lift.surface] : root.no-platforms;
+            speed <- root.movement.speed; climb-speed <- root.movement.climb-speed;
+            gravity <- root.movement.gravity; max-fall-speed <- root.movement.max-fall-speed;
+            Rectangle {
+                width: 20px; height: 26px; border-radius: 5px; border-color: #dff8f7; border-width: 1px;
+                background <- courier.climbing ? #8ad4a5 : #73bacd;
+            }
+        }
+    }
+    send := Button { x: 433px; y: 86px; width: 213px; height: 40px; text: "Send to relay";
+        enabled <- !root.moving; clicked => { root.queue(true); }
+    }
+    recall := Button { x: 433px; y: 138px; width: 213px; height: 40px; text: "Return to depot";
+        enabled <- !root.moving; clicked => { root.queue(false); }
+    }
+    bridge-button := Button { x: 433px; y: 190px; width: 213px; height: 40px;
+        text <- root.bridged ? "Remove bridge" : "Install bridge"; enabled <- !root.moving; clicked => { root.bridge(); }
+    }
+    hatch-button := Button { x: 433px; y: 242px; width: 213px; height: 40px;
+        text <- root.hatch-closed ? "Open shaft" : "Block shaft"; enabled <- !root.moving; clicked => { root.hatch(); }
+    }
+    lift-button := Button { x: 433px; y: 294px; width: 213px; height: 40px;
+        text <- root.lift-enabled ? "Disable lift" : "Enable lift";
+        enabled <- !root.moving && !root.aboard; clicked => { root.toggle-lift(); }
+    }
+    reset-button := Button { x: 433px; y: 346px; width: 213px; height: 40px; text: "Reset courier"; clicked => { root.reset(); } }
+    status := Text { x: 24px; y: 396px; width: 622px; height: 24px; color: #dbece9; font-size: 15px;
+        text <- root.planning ? "Planning a route" : root.unreachable ? "No route for this character" : root.arrived ? "Courier arrived"
+            : root.waiting-for-lift ? "Waiting for the lift"
+            : root.aboard ? "Riding the lift" : root.moving ? "Following route" : "Courier ready";
+    }
+}

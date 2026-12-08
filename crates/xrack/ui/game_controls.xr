@@ -1,0 +1,194 @@
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+
+export struct GameKeyBinding { action: string, key: string }
+struct GameKeyboardDocument { valid: bool, bindings: [GameKeyBinding] }
+export struct GameControlsDocument { valid: bool, keyboard: [string], gamepad: [string] }
+
+export component GameKeyboardMapper inherits Rectangle {
+    in property <[GameKeyBinding]> default-bindings;
+    in property <int> binding-capacity: 128;
+
+    out property <[GameKeyBinding]> bindings <- root.customized ? root.custom : root.default-bindings;
+    out property <string> rebind-action: "";
+    out property <string> conflicting-action: "";
+
+    private property <[GameKeyBinding]> custom;
+    private property <[GameKeyBinding]> staging;
+    private property <[GameKeyBinding]> decoded;
+    private property <[GameKeyBinding]> rebound;
+    private property <[string]> tokens;
+    private property <GameKeyBinding> missing;
+    private property <bool> customized: false;
+    private property <bool> valid: false;
+    private property <int> limit <- Math.clamp(root.binding-capacity, 1, 1024);
+
+    visible: false;
+
+    callback key-rebound(action: string, key: string);
+
+    pure function normalize(key: string) -> string {
+        key == " " ? "Space"
+            : Strings.character-count(key) == 1 && Strings.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", key)
+                ? Strings.lowercase(key) : key
+    }
+
+    pure function valid-action(action: string) -> bool {
+        action != "" && Strings.character-count(action) <= 64 && Strings.trim(action) == action
+            && !Strings.contains(action, "\n") && !Strings.contains(action, "\r") && !Strings.contains(action, "\u0000")
+    }
+
+    pure function valid-key(key: string) -> bool {
+        key != "" && key != "Unidentified" && key != "Dead" && Strings.character-count(key) <= 64 && !Strings.contains(key, "\n")
+            && !Strings.contains(key, "\r") && !Strings.contains(key, "\u0000")
+            && (key == " " || Strings.trim(key) == key)
+    }
+
+    pure function primary-key(action: string) -> string {
+        let binding = Model.at(root.bindings, Model.index-of(root.bindings, "action", action), root.missing);
+        binding.key
+    }
+
+    callback validate(bindings: [GameKeyBinding]) -> bool => {
+        root.valid = Model.count(bindings) <= root.limit;
+        root.staging = [];
+        if root.valid {
+            for binding in bindings {
+                if root.valid {
+                    let key = root.normalize(binding.key);
+                    root.valid = root.valid-action(binding.action) && root.valid-key(key)
+                        && Model.index-of(root.staging, "key", key) < 0;
+                    if root.valid { Model.append(root.staging, GameKeyBinding { key: key, ..binding }); }
+                }
+            }
+        }
+        root.valid
+    }
+
+    callback configure-bindings(bindings: [GameKeyBinding]) -> bool => {
+        let accepted = root.validate(bindings);
+        if accepted {
+            root.custom = root.staging;
+            root.customized = true;
+            root.cancel-rebind();
+        }
+        root.staging = [];
+        accepted
+    }
+
+    callback restore-defaults() -> bool => { root.configure-bindings(root.default-bindings) }
+
+    callback begin-rebind(action: string) -> bool => {
+        let accepted = root.valid-action(action);
+        if accepted {
+            root.rebind-action = action;
+            root.conflicting-action = "";
+        }
+        accepted
+    }
+
+    callback cancel-rebind() => {
+        root.rebind-action = "";
+        root.conflicting-action = "";
+    }
+
+    callback replace-key(action: string, key: string) => {
+        root.rebound = [];
+        for binding in root.bindings {
+            if binding.action != action && root.normalize(binding.key) == key {
+                root.conflicting-action = binding.action;
+            }
+            if binding.action != action { Model.append(root.rebound, binding); }
+        }
+        if root.conflicting-action == "" {
+            Model.append(root.rebound, GameKeyBinding { action: action, key: key });
+            if root.configure-bindings(root.rebound) { root.key-rebound(action, key); }
+        }
+        root.rebound = [];
+    }
+
+    callback capture(event: keyevent) -> EventResult => {
+        let action = root.rebind-action;
+        let key = root.normalize(event.key);
+        let shortcut = event.modifiers.control || event.modifiers.meta || event.modifiers.primary || event.modifiers.alt;
+        let capturable = action != "" && !shortcut && key != "Tab";
+        if capturable && !event.repeat {
+            if key == "Escape" { root.cancel-rebind(); }
+            else if root.valid-key(key) {
+                root.conflicting-action = "";
+                root.replace-key(action, key);
+            }
+        }
+        capturable ? EventResult.accept : EventResult.reject
+    }
+
+    callback save-profile() -> [string] => {
+        let accepted = root.validate(root.bindings);
+        root.tokens = [];
+        if accepted {
+            root.tokens = ["keyboard-profile-1", Strings.format("{}", Model.count(root.staging))];
+            for binding in root.staging {
+                Model.append(root.tokens, binding.action);
+                Model.append(root.tokens, binding.key);
+            }
+        }
+        let tokens = root.tokens;
+        root.tokens = [];
+        root.staging = [];
+        tokens
+    }
+
+    callback decode-profile(tokens: [string]) -> GameKeyboardDocument => {
+        let size = Model.count(tokens);
+        let count = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        let header = size >= 2 && Model.at(tokens, 0, "") == "keyboard-profile-1"
+            && count >= 0 && count <= root.limit && (size - 2) % 2 == 0 && count == (size - 2) / 2;
+        root.decoded = [];
+        if header {
+            for row in count {
+                Model.append(root.decoded, GameKeyBinding {
+                    action: Model.at(tokens, row * 2 + 2, ""), key: Model.at(tokens, row * 2 + 3, ""),
+                });
+            }
+        }
+        let accepted = header && root.validate(root.decoded);
+        let document = GameKeyboardDocument { valid: accepted, bindings: root.decoded };
+        root.staging = [];
+        root.decoded = [];
+        document
+    }
+
+    callback can-load-profile(tokens: [string]) -> bool => {
+        let decoded = root.decode-profile(tokens);
+        decoded.valid
+    }
+
+    callback load-profile(tokens: [string]) -> bool => {
+        let decoded = root.decode-profile(tokens);
+        decoded.valid && root.configure-bindings(decoded.bindings)
+    }
+}
+
+export component GameControlsCodec inherits Rectangle {
+    visible: false;
+    codec := GameSaveCodec {}
+    private property <GameControlsDocument> empty;
+
+    callback encode(keyboard: [string], gamepad: [string]) -> [string] => {
+        Model.is-empty(keyboard) || Model.is-empty(gamepad) ? [] : codec.encode([
+            GameSaveSection { id: "input-profile", tokens: ["1"] },
+            GameSaveSection { id: "keyboard", tokens: keyboard },
+            GameSaveSection { id: "gamepad", tokens: gamepad },
+        ])
+    }
+
+    callback decode(tokens: [string]) -> GameControlsDocument => {
+        let document = codec.decode(tokens);
+        let version = codec.section(document, "input-profile");
+        let keyboard = codec.section(document, "keyboard");
+        let gamepad = codec.section(document, "gamepad");
+        let valid = document.valid && Model.count(document.sections) == 3
+            && Model.count(version.tokens) == 1 && Model.at(version.tokens, 0, "") == "1"
+            && !Model.is-empty(keyboard.tokens) && !Model.is-empty(gamepad.tokens);
+        valid ? GameControlsDocument { valid: true, keyboard: keyboard.tokens, gamepad: gamepad.tokens } : root.empty
+    }
+}

@@ -1,0 +1,127 @@
+use serde::Serialize;
+use xrack_interpreter::{Instance, ValueType};
+use xrack_runtime::Value;
+
+use crate::{PreviewError, failure};
+
+const MAX_TOKENS: usize = 131_072;
+const MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum GameFile {
+    Replay,
+    Save,
+    Stage,
+}
+
+impl GameFile {
+    fn hooks(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Replay => ("import-replay", "export-replay"),
+            Self::Save => ("import-save", "export-save"),
+            Self::Stage => ("import-stage", "export-stage"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::Save => "game save",
+            Self::Stage => "stage",
+        }
+    }
+
+    fn value_type(self) -> ValueType {
+        match self {
+            Self::Replay | Self::Save => ValueType::StringList,
+            Self::Stage => ValueType::String,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct FileCapabilities {
+    pub load: bool,
+    pub save: bool,
+}
+
+pub(crate) fn capabilities(instance: &Instance, kind: GameFile) -> Option<FileCapabilities> {
+    let mut files = FileCapabilities::default();
+    let (import, export) = kind.hooks();
+    let value_type = kind.value_type();
+    for (name, parameters, result) in instance.callbacks() {
+        if name == import
+            && parameters == std::slice::from_ref(&value_type)
+            && result == Some(ValueType::Bool)
+        {
+            files.load = true;
+        } else if name == export && parameters.is_empty() && result.as_ref() == Some(&value_type) {
+            files.save = true;
+        }
+    }
+    (files.load || files.save).then_some(files)
+}
+
+fn validate(kind: GameFile, value: &Value) -> Result<(), PreviewError> {
+    let label = kind.label();
+    let (empty, bounded) = match (kind, value) {
+        (GameFile::Stage, Value::String(contents)) => {
+            (contents.is_empty(), contents.len() <= MAX_BYTES)
+        }
+        (GameFile::Replay | GameFile::Save, Value::StringList(tokens)) => {
+            let raw = tokens
+                .iter()
+                .try_fold(0_usize, |size, token| size.checked_add(token.len()));
+            (
+                tokens.is_empty(),
+                tokens.len() <= MAX_TOKENS
+                    && raw.is_some_and(|size| size <= MAX_BYTES)
+                    && serde_json::to_vec(tokens).is_ok_and(|json| json.len() <= MAX_BYTES),
+            )
+        }
+        _ => return Err(failure(format!("Unexpected value for a {label} file."))),
+    };
+    if empty {
+        return Err(failure(format!("The {label} is empty.")));
+    }
+    if !bounded {
+        return Err(failure(format!(
+            "The {label} exceeds the preview file limit."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn load(
+    instance: &Instance,
+    kind: GameFile,
+    value: Value,
+) -> Result<bool, PreviewError> {
+    if !capabilities(instance, kind).is_some_and(|files| files.load) {
+        return Err(failure(format!(
+            "This component does not open {} files.",
+            kind.label()
+        )));
+    }
+    validate(kind, &value)?;
+    let (import, _) = kind.hooks();
+    match instance.invoke(import, &[value])? {
+        Some(Value::Bool(accepted)) => Ok(accepted),
+        _ => Err(failure(format!("{import} must return a bool."))),
+    }
+}
+
+pub(crate) fn save(instance: &Instance, kind: GameFile) -> Result<Value, PreviewError> {
+    if !capabilities(instance, kind).is_some_and(|files| files.save) {
+        return Err(failure(format!(
+            "This component does not save {} files.",
+            kind.label()
+        )));
+    }
+    let (_, export) = kind.hooks();
+    let value = instance
+        .invoke(export, &[])?
+        .ok_or_else(|| failure(format!("{export} did not return a file.")))?;
+    validate(kind, &value)?;
+    Ok(value)
+}

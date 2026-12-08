@@ -13,6 +13,29 @@ pub enum RecordRowEdit {
 }
 
 impl Instance {
+    /// Find the identity of a row in the record list currently bound to a public property.
+    pub fn record_model_row_key(&self, name: &str, index: usize) -> Result<xrack_runtime::RowKey> {
+        self.record_model(name)?
+            .model()
+            .row_key(index)
+            .ok_or_else(|| {
+                Error::Evaluation(format!("property {name}: row {index} is out of bounds"))
+            })
+    }
+
+    /// Resolve a row identity against the currently bound record list.
+    pub fn record_model_row_index(
+        &self,
+        name: &str,
+        key: xrack_runtime::RowKey,
+    ) -> Result<Option<usize>> {
+        let list = self.record_model(name)?;
+        if key.has_view_scope() {
+            return Ok(None);
+        }
+        Ok(list.model().row_index(key))
+    }
+
     /// Edit the model currently bound to a public writable record-list property.
     pub fn edit_record_rows(&self, name: &str, edit: RecordRowEdit) -> Result<()> {
         self.require_public(&Member::root(name), true)?;

@@ -1,0 +1,53 @@
+import { ChunkCoordinate, ChunkTicket } from "chunk_stream.xr";
+
+export enum ChunkMeshResult { Waiting, Ready(ChunkTicket, meshasset3d), Failed(ChunkTicket, string) }
+
+export component ChunkMeshSlot3D inherits Rectangle {
+    in property <int> loader-revision: 0;
+    in property <string> loader-status: "empty";
+    in property <meshasset3d> loader-asset;
+    in property <string> loader-error;
+
+    out property <string> source: "";
+    out property <int> revision: 0;
+    out property <bool> busy <- root.current.ticket > 0;
+    out property <ChunkTicket> request <- root.current;
+
+    private property <ChunkTicket> current;
+    private property <ChunkTicket> idle;
+
+    visible: false;
+
+    callback start(request: ChunkTicket, source: string) -> bool => {
+        let accepted = !root.busy && request.ticket > 0 && request.key != "" && source != ""
+            && root.revision < 9223372036854775807;
+        if accepted {
+            root.revision += 1;
+            root.current = request;
+            root.source = source;
+        }
+        accepted
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        let accepted = ticket > 0 && ticket == root.current.ticket;
+        if accepted {
+            root.current = root.idle;
+            root.source = "";
+        }
+        accepted
+    }
+
+    callback take() -> ChunkMeshResult => {
+        let request = root.current;
+        let configured = root.busy && root.loader-revision == root.revision;
+        let result = !configured ? ChunkMeshResult::Waiting
+            : root.loader-status == "ready" ? ChunkMeshResult::Ready(request, root.loader-asset)
+            : root.loader-status == "error" ? ChunkMeshResult::Failed(request, root.loader-error)
+            : ChunkMeshResult::Waiting;
+        if configured && (root.loader-status == "ready" || root.loader-status == "error") {
+            root.cancel(request.ticket);
+        }
+        result
+    }
+}

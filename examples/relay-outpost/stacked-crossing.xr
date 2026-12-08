@@ -1,0 +1,174 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { SceneNavigationGrid3D } from "../../crates/xrack/ui/scene_navigation.xr";
+
+struct DeckPart {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float, color: color, visible: bool,
+}
+
+export component StackedCrossing inherits Window {
+    title: "XRack · Stacked Crossing";
+    width: 840px; height: 535px; background: #14242c;
+
+    in-out property <bool> automatic: true;
+    out property <bool> ramp-open: true;
+    out property <bool> moving: false;
+    out property <bool> arrived: false;
+    out property <bool> unreachable: false;
+    out property <point3d> player: Point3D.new(-3.5, 0.40002, 0);
+    out property <[NavigationPoint3D]> path;
+    out property <bool> upper-dock: false;
+
+    private property <float> angle: Math.atan2(1.6, 4);
+    private property <bool> needs-bake: true;
+    private property <bool> requested: false;
+    private property <int> cursor: 1;
+    private property <NavigationPoint3D> missing;
+    private property <hit3d> no-support;
+    private property <scenemodel3d> world <- Scene3D.prepare([
+        DeckPart { id: "foundation", mesh: "primitive:box", x: 0, y: -0.125, z: 0,
+            scale-x: 10, scale-y: 0.25, scale-z: 6, yaw: 0, pitch: 0, roll: 0, color: #355951, visible: true },
+        DeckPart { id: "upper-dock", mesh: "primitive:box", x: 2, y: 1.5, z: 0.8,
+            scale-x: 4, scale-y: 0.2, scale-z: 4, yaw: 0, pitch: 0, roll: 0, color: #728eaa, visible: true },
+        DeckPart { id: "ramp", mesh: "primitive:box",
+            x: -2 + 0.1 * Math.sin(root.angle), y: 0.8 - 0.1 * Math.cos(root.angle), z: 2.0,
+            scale-x: Math.hypot(4, 1.6), scale-y: 0.2, scale-z: 1.5,
+            yaw: 0, pitch: 0, roll: Math.to-degrees(root.angle), color: #c79764, visible: root.ramp-open },
+    ]);
+
+    grid := SceneNavigationGrid3D {
+        scene <- root.world;
+        origin: Point3D.new(-5, 3.5, -3);
+        columns: 20; rows: 12; spacing: 0.5; probe-depth: 4; max-floors: 4;
+    }
+
+    callback dispatch(upper: bool) -> bool => {
+        root.requested = true;
+        root.upper-dock = upper;
+        root.arrived = false;
+        root.unreachable = false;
+        root.moving = false;
+        root.path = [];
+        if !root.needs-bake || grid.bake() {
+            root.needs-bake = false;
+            let route = grid.plan(root.player, Point3D.new(2.5, upper ? 2.0 : 0.4, 0), false);
+            root.path = route.points;
+            root.moving = route.complete && Model.count(root.path) > 1;
+            root.cursor = 1;
+        }
+        root.unreachable = !root.moving;
+        root.moving
+    }
+
+    callback toggle-ramp() => {
+        root.ramp-open = !root.ramp-open;
+        root.needs-bake = true;
+        if root.requested && !root.arrived { root.dispatch(root.upper-dock); }
+    }
+
+    callback reset() => {
+        root.player = Point3D.new(-3.5, 0.40002, 0);
+        root.moving = false;
+        root.arrived = false;
+        root.unreachable = false;
+        root.requested = false;
+        root.path = [];
+    }
+
+    callback advance(seconds: float) => {
+        if root.moving && seconds > 0 && Math.is-finite(seconds) {
+            let step = Model.at(root.path, root.cursor, root.missing);
+            let dx = step.position.x - root.player.x;
+            let dz = step.position.z - root.player.z;
+            let distance = Math.hypot(dx, dz);
+            let travel = Math.min(3.2 * seconds, distance);
+            let scale = distance > 0 ? travel / distance : 0;
+            let move = Scene3D.capsule-walk-result(root.world, root.player, Vector3D.new(dx * scale, 0, dz * scale),
+                grid.radius, grid.segment-height, grid.step-height, grid.snap-distance, grid.max-slope);
+            // A small tick may leave a ramp lip before the next support is in reach of the walking solve.
+            let support = move.grounded ? root.no-support : Scene3D.capsule-cast(root.world, move.position,
+                Vector3D.new(0, -1, 0), grid.snap-distance, grid.radius, grid.segment-height);
+            let landed = support.valid && support.normal.y >= Math.cos(Math.to-radians(grid.max-slope));
+            let drop = landed ? Math.max(0, support.distance - grid.radius * 0.0001) : 0;
+            root.player = Point3D.new(move.position.x, move.position.y - drop, move.position.z);
+            let remaining = Math.hypot(step.position.x - root.player.x, step.position.z - root.player.z);
+            if (move.grounded || landed) && remaining < 0.003 && Math.abs(step.position.y - root.player.y) < 0.028 {
+                root.cursor += 1;
+                if root.cursor >= Model.count(root.path) {
+                    root.moving = false;
+                    root.arrived = true;
+                }
+            } else if remaining >= distance - Math.min(travel * 0.01, 0.001) {
+                root.moving = false;
+                root.unreachable = true;
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && root.moving;
+        steps-per-second: 60;
+        max-steps-per-frame: 5;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    Text { x: 24px; y: 20px; text: "Stacked Crossing"; color: #ecf8fa; font-size: 28px; }
+    Text { x: 24px; y: 61px; text: "3D COLLISION SCENE"; color: #adc8ce; font-size: 12px; }
+    Text { x: 595px; y: 61px; text: "ROUTE BY ELEVATION"; color: #adc8ce; font-size: 12px; }
+    stage := SceneView3D {
+        x: 24px; y: 85px; width: 548px; height: 334px;
+        model <- root.world; scene-background: #263e47; camera: "deck-camera"; ambient-intensity: 0.78;
+        deck-camera := Camera3D {
+            position: Point3D.new(-8.4, 6.7, -10);
+            look-at-point: Point3D.new(0, 0.6, 0);
+            orthographic-height: 8.6;
+        }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, 0.5)); }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.player;
+            scale: Vector3D.new(0.30, 0.30, 0.30); color: #8be7fd; collidable: false;
+        }
+        for waypoint in root.path: Model3D {
+            mesh: "primitive:sphere";
+            position <- Point3D.new(waypoint.position.x, waypoint.position.y - 0.20, waypoint.position.z);
+            scale: Vector3D.new(0.10, 0.10, 0.10);
+            color <- waypoint.position.y > 1.2 ? #ffc783 : #81dfef;
+            collidable: false;
+        }
+    }
+    Rectangle {
+        x: 595px; y: 85px; width: 221px; height: 334px; background: #233840;
+        Rectangle {
+            x: 10px; y: 38px; width: 200px; height: 120px; border-radius: 5px; background: #2f514d;
+            Rectangle { x: 100px; y: 36px; width: 80px; height: 80px; background: #627f9a; }
+            Rectangle { x: 20px; y: 85px; width: 80px; height: 30px; background: #b58d62; visible <- root.ramp-open; }
+            for waypoint in root.path: Rectangle {
+                x <- (waypoint.position.x + 5) * 20px - 2px;
+                y <- (waypoint.position.z + 3) * 20px - 2px;
+                width: 4px; height: 4px; border-radius: 2px;
+                background <- waypoint.position.y > 1.2 ? #ffc783 : #81dfef;
+            }
+            Rectangle {
+                x <- (root.player.x + 5) * 20px - 5px; y <- (root.player.z + 3) * 20px - 5px;
+                width: 10px; height: 10px; border-radius: 5px; background: #e1faff;
+            }
+        }
+        Text { x: 15px; y: 184px; text: "Ground route"; color: #81dfef; font-size: 14px; }
+        Text { x: 15px; y: 213px; text: "Elevated route"; color: #ffc783; font-size: 14px; }
+        Text {
+            x: 15px; y: 264px; width: 187px; color: #c2dae0; font-size: 13px; wrap: word-wrap;
+            text: "Both docks share the same map position. The ramp connects their elevations.";
+        }
+    }
+    status := Text {
+        x: 24px; y: 437px; width: 790px; color: #deedf1; font-size: 15px;
+        text <- root.unreachable ? "No walkable route"
+            : root.arrived ? (root.upper-dock ? "Arrived at upper dock" : "Arrived at lower dock")
+            : root.moving ? (root.upper-dock ? "Walking to upper dock" : "Walking to lower dock")
+            : "Choose a dock";
+    }
+    lower := Button { x: 24px; y: 476px; width: 147px; height: 38px; text: "Lower dock"; clicked => { root.dispatch(false); } }
+    upper := Button { x: 183px; y: 476px; width: 147px; height: 38px; text: "Upper dock"; clicked => { root.dispatch(true); } }
+    gate := Button { x: 342px; y: 476px; width: 147px; height: 38px; text <- root.ramp-open ? "Remove ramp" : "Restore ramp"; clicked => { root.toggle-ramp(); } }
+    reset-button := Button { x: 501px; y: 476px; width: 96px; height: 38px; text: "Reset"; clicked => { root.reset(); } }
+}

@@ -1,6 +1,7 @@
 package dev.xrack.platform
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -8,16 +9,17 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.LongSparseArray
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-internal class XRackLocation(private val activity: XRackActivity) {
+internal class XRackLocation(
+    private val activity: Activity,
+    private val deliver: (Long, Location?, String?) -> Unit,
+) {
     private val pending = LongSparseArray<FixRequest>()
+    private val handler = Handler(Looper.getMainLooper())
     private var foreground = false
 
     fun setForeground(active: Boolean) {
@@ -70,29 +72,22 @@ internal class XRackLocation(private val activity: XRackActivity) {
         if (fix != null && fix.hasAccuracy()) {
             report(token, fix)
         } else {
-            activity.finishXrackLocation(token, 0.0, 0.0, 0.0, 0,
-                error ?: "Android could not determine the current location.")
+            deliver(token, null, error ?: "Android could not determine the current location.")
         }
     }
 
-    private fun report(token: Long, fix: Location) =
-        activity.finishXrackLocation(token, fix.latitude, fix.longitude, fix.accuracy.toDouble(), fix.time, null)
+    private fun report(token: Long, fix: Location) = deliver(token, fix, null)
 
     private inner class FixRequest(
         private val token: Long,
         private val manager: LocationManager,
         private val continuous: Boolean,
     ) : LocationListener {
-        private var timeout: Job? = null
+        private val timeout = Runnable { finish(null, "The Android location request timed out.") }
         private var signal: CancellationSignal? = null
 
         fun start(provider: String, distance: Float) {
-            if (!continuous) {
-                timeout = activity.lifecycleScope.launch {
-                    delay(30_000)
-                    finish(null, "The Android location request timed out.")
-                }
-            }
+            if (!continuous) handler.postDelayed(timeout, 30_000)
             if (!continuous && Build.VERSION.SDK_INT >= 30) {
                 val cancellation = CancellationSignal()
                 signal = cancellation
@@ -103,7 +98,7 @@ internal class XRackLocation(private val activity: XRackActivity) {
         }
 
         fun stop() {
-            timeout?.cancel()
+            handler.removeCallbacks(timeout)
             signal?.cancel() ?: manager.removeUpdates(this)
         }
 

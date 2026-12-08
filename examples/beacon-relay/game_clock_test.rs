@@ -58,6 +58,8 @@ fn verify_views(aot: &BeaconRelay, interp: &Instance) {
         ("drone-moving", Value::Bool(aot.get_drone_moving())),
         ("beacons", Value::Int(aot.get_beacons())),
         ("playing", Value::Bool(aot.get_playing())),
+        ("paused", Value::Bool(aot.get_paused())),
+        ("speed", Value::Float(aot.get_speed())),
     ] {
         assert_eq!(interp.get(name), Ok(expected), "{name}");
     }
@@ -250,5 +252,56 @@ fn fixed_updates_and_game_state_match_both_backends() -> Result<(), Box<dyn std:
     assert_eq!([aot.get_drone_x(), aot.get_drone_y()], [7.0, 2.0]);
     verify_board_and_scene(&aot, 1.0, 2.0, [7.0, 2.0])?;
     verify_board_and_scene(&interp, 1.0, 2.0, [7.0, 2.0])?;
+    Ok(())
+}
+
+#[test]
+fn suspension_and_time_scale_keep_the_same_fixed_simulation_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    const SOURCE: &str = "examples/beacon-relay/relay.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("relay.xr"), SOURCE, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let mut interp = program.create("BeaconRelay")?;
+    let mut aot = BeaconRelay::new();
+    let mut native_clock = Driver::default();
+    let mut preview_clock = Driver::default();
+    let start = Instant::now();
+
+    aot.invoke_steer(1, 0);
+    interp.invoke("steer", &[1_i64.into(), 0_i64.into()])?;
+
+    for (ms, paused, speed, count, tick) in [
+        (0, false, 1.0, 0, 0),
+        (25, false, 1.0, 1, 1),
+        (26, true, 1.0, 0, 1),
+        (1_000, true, 2.0, 0, 1),
+        (4_000, true, 0.5, 0, 1),
+        (6_000, false, 0.5, 0, 1),
+        (6_015, false, 0.5, 0, 1),
+        (6_017, false, 0.5, 1, 2),
+        (6_047, false, 0.5, 0, 2),
+        (6_051, false, 0.5, 1, 3),
+        (6_052, false, 2.0, 0, 3),
+        (6_077, false, 2.0, 3, 6),
+        (6_102, false, 2.0, 3, 9),
+    ] {
+        aot.set_paused(paused);
+        interp.set("paused", paused.into())?;
+        aot.set_speed(speed);
+        interp.set("speed", speed.into())?;
+        let now = start + Duration::from_millis(ms);
+        assert_eq!(frame(&mut native_clock, &mut aot, now), count, "{ms}");
+        assert_eq!(frame(&mut preview_clock, &mut interp, now), count, "{ms}");
+        assert_eq!(native_clock.clocks.has_frame_animations(), !paused);
+        assert_eq!(preview_clock.clocks.has_frame_animations(), !paused);
+        assert!(aot.get_playing());
+        assert_eq!(aot.get_tick(), tick, "{ms}");
+        assert_eq!(aot.get_elapsed(), tick as f64 / 60.0);
+        assert!((aot.get_player_x() - (1.0 + 4.0 * tick as f64 / 60.0)).abs() < 1e-12);
+        verify_views(&aot, &interp);
+    }
+    verify_board_and_scene(&aot, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
+    verify_board_and_scene(&interp, aot.get_player_x(), aot.get_player_y(), [2.0, 4.0]);
     Ok(())
 }

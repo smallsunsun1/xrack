@@ -71,9 +71,10 @@ pub use crate::scene3d::camera::{
     resolve_scene_surface_anchors, resolve_surface_anchor, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
-    WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,
-    capsule_trigger_crossings, capsule_trigger_overlap, capsule_walk, capsule_walk_result,
-    capsule_walk_with_contacts, sphere_cast, sphere_overlap, sphere_slide, sphere_walk,
+    CapsuleSupportOptions, WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,
+    capsule_supports, capsule_trigger_crossings, capsule_trigger_overlap, capsule_walk,
+    capsule_walk_result, capsule_walk_with_contacts, sphere_cast, sphere_overlap, sphere_slide,
+    sphere_walk,
 };
 pub use crate::scene3d::environment::{
     EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, ReflectionCapture,

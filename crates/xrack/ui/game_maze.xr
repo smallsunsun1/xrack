@@ -1,0 +1,127 @@
+import { GameRandom } from "game_random.xr";
+import { TileLevel } from "tile_level.xr";
+
+export enum MazeIssue { Valid, Dimensions, Shortcuts }
+export struct MazeOptions { seed: int, rooms-wide: int, rooms-high: int, shortcuts: int }
+export struct MazeResult { issue: MazeIssue, level: TileLevel, route: [int], dead-ends: [int] }
+
+export component GameMaze inherits Rectangle {
+    private property <[int]> cells;
+    private property <[int]> stack;
+    private property <[int]> choices;
+    private property <[int]> queue;
+    private property <[int]> seen;
+    private property <[int]> tips;
+
+    rng := GameRandom { stream: 31; }
+    visible: false;
+
+    pure function neighbor(room: int, direction: int, width: int, height: int) -> int {
+        let x = room % width;
+        let y = room / width;
+        if direction == 0 { x + 1 < width ? room + 1 : -1 }
+        else if direction == 1 { y + 1 < height ? room + width : -1 }
+        else if direction == 2 { x > 0 ? room - 1 : -1 }
+        else { y > 0 ? room - width : -1 }
+    }
+
+    pure function cell(room: int, width: int) -> int {
+        (2 * (room / width) + 1) * (2 * width + 1) + 2 * (room % width) + 1
+    }
+
+    pure function wall(room: int, next: int, width: int) -> int {
+        (root.cell(room, width) + root.cell(next, width)) / 2
+    }
+
+    callback generate(options: MazeOptions) -> MazeResult => {
+        let width = options.rooms-wide;
+        let height = options.rooms-high;
+        let dimensions = width >= 2 && width <= 24 && height >= 2 && height <= 24;
+        let issue = !dimensions ? MazeIssue::Dimensions
+            : options.shortcuts < 0 || options.shortcuts > (width - 1) * (height - 1)
+                ? MazeIssue::Shortcuts : MazeIssue::Valid;
+        if issue == MazeIssue::Valid {
+            let columns = 2 * width + 1;
+            let rooms = width * height;
+            rng.reset(options.seed);
+            for _ in columns * (2 * height + 1) { Model.append(root.cells, 1); }
+            Model.set(root.cells, root.cell(0, width), 0);
+            Model.append(root.stack, 0);
+
+            // Every iteration either enters one unvisited room or pops one completed room.
+            for _ in 2 * rooms - 1 {
+                let top = Model.count(root.stack) - 1;
+                let room = Model.at(root.stack, top, -1);
+                root.choices = [];
+                for direction in 4 {
+                    let next = root.neighbor(room, direction, width, height);
+                    if next >= 0 && Model.at(root.cells, root.cell(next, width), 1) == 1 {
+                        Model.append(root.choices, next);
+                    }
+                }
+                let count = Model.count(root.choices);
+                if count == 0 { Model.remove(root.stack, top); }
+                else {
+                    let next = Model.at(root.choices, rng.index(count), -1);
+                    Model.set(root.cells, root.wall(room, next, width), 0);
+                    Model.set(root.cells, root.cell(next, width), 0);
+                    Model.append(root.stack, next);
+                }
+            }
+
+            root.choices = [];
+            if options.shortcuts > 0 {
+                for room in rooms {
+                    for direction in 2 {
+                        let next = root.neighbor(room, direction, width, height);
+                        let wall = root.wall(room, next, width);
+                        if next >= 0 && Model.at(root.cells, wall, 1) == 1 { Model.append(root.choices, wall); }
+                    }
+                }
+                for _ in options.shortcuts {
+                    let count = Model.count(root.choices);
+                    let index = rng.index(count);
+                    let wall = Model.at(root.choices, index, -1);
+                    let last = Model.at(root.choices, count - 1, -1);
+                    Model.set(root.cells, wall, 0);
+                    if index < count - 1 { Model.set(root.choices, index, last); }
+                    Model.remove(root.choices, count - 1);
+                }
+            }
+
+            // Breadth-first order finds the farthest room with the shortcuts already open.
+            for _ in rooms { Model.append(root.seen, 0); }
+            Model.append(root.queue, 0);
+            Model.set(root.seen, 0, 1);
+            for index in rooms {
+                let room = Model.at(root.queue, index, -1);
+                root.choices = [];
+                for direction in 4 {
+                    let next = root.neighbor(room, direction, width, height);
+                    if next >= 0 && Model.at(root.cells, root.wall(room, next, width), 1) == 0 {
+                        Model.append(root.choices, next);
+                        if Model.at(root.seen, next, 1) == 0 {
+                            Model.set(root.seen, next, 1);
+                            Model.append(root.queue, next);
+                        }
+                    }
+                }
+                if Model.count(root.choices) == 1 { Model.append(root.tips, root.cell(room, width)); }
+            }
+        }
+        let columns = issue == MazeIssue::Valid ? 2 * width + 1 : 0;
+        let entrance = issue == MazeIssue::Valid ? root.cell(0, width) : -1;
+        let farthest = Model.at(root.queue, Model.count(root.queue) - 1, -1);
+        let exit = issue == MazeIssue::Valid ? root.cell(farthest, width) : -1;
+        let level = TileLevel { columns: columns, cells: root.cells, entrance: entrance, exit: exit };
+        let route: [int] = issue == MazeIssue::Valid ? Tiles2D.find-path(level.cells, columns, entrance, exit, [1]) : [];
+        let result = MazeResult { issue: issue, level: level, route: route, dead-ends: root.tips };
+        root.cells = [];
+        root.stack = [];
+        root.choices = [];
+        root.queue = [];
+        root.seen = [];
+        root.tips = [];
+        result
+    }
+}

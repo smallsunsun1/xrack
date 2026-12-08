@@ -931,6 +931,59 @@ rust_binary(
     ],
 )
 
+rust_test(
+    name = "platform_momentum_test",
+    srcs = ["platform_momentum_test.rs"],
+    compile_data = [
+        "character_controller.xr",
+        "physics_character.xr",
+    ],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":character_controller_ui",
+        ":physics_character_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "wall_chamber_ui",
+    src = "wall-chamber.xr",
+)
+
+rust_binary(
+    name = "play_wall_chamber",
+    srcs = ["play_wall_chamber.rs"],
+    edition = "2024",
+    deps = [
+        ":wall_chamber_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "wall_chamber_test",
+    srcs = ["wall_chamber_test.rs"],
+    compile_data = ["wall-chamber.xr"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":wall_chamber_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
 exports_files(["physics_ray_cast.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

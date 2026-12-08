@@ -2,8 +2,8 @@
 mod gamepad;
 pub use crate::preview_pointer::Contact as PointerContact;
 use crate::{
-    EmbeddedEditor, EmbeddedKeyboard, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu,
-    EmbeddedTouchPhase, PointerCaret, Renderer, TextSystem, TouchSelectionDrag,
+    EmbeddedEditor, EmbeddedEditorAction, EmbeddedKeyboard, EmbeddedTextCommand, EmbeddedTextEdit,
+    EmbeddedTextMenu, EmbeddedTouchPhase, PointerCaret, Renderer, TextSystem, TouchSelectionDrag,
     preview_pointer::{Captures, Context as PointerContext},
 };
 pub use gamepad::GamepadInput;
@@ -17,7 +17,7 @@ use xrack_layout::{
     FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, LayoutObservers,
     MenuKey, MenuShortcut, NativeTextMenu, NavigationKey, Point, PreparedFrame, RangeInput, Rect,
     ScrollBarUpdate, ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size,
-    SplitResize, StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination,
+    SplitResize, StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, Target,
     TextAreaMotion, TextEditContext, TextMeasurer, TextPosition, TumblerScroll, WheelAdjustment,
     WindowStackBack,
     scale_rotate_gestures::{self, TouchPhase},
@@ -25,9 +25,9 @@ use xrack_layout::{
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue,
-    InputType, KeyEvent, KeyPhase, NativeDialogPresentation, NativeDialogQueue, NativeDialogResult,
-    Node, PointerButton, RowSelection, SceneTransition, ScrollRequests, SpinAction, TablePaste,
-    TextCommand, TimerQueue, WheelEvent,
+    InputPurpose, InputType, KeyEvent, KeyPhase, NativeDialogPresentation, NativeDialogQueue,
+    NativeDialogResult, Node, PointerButton, ReturnKey, RowSelection, SceneTransition,
+    ScrollRequests, SpinAction, TablePaste, TextCommand, TimerQueue, WheelEvent,
 };
 
 #[derive(Clone, Copy)]
@@ -56,10 +56,11 @@ pub struct ClipboardRequest {
     pub text: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
 enum EmbeddedBack {
     NativeTextMenu(u64),
-    Focused,
-    Control(ControlInput),
+    Focused(Option<Target>, Option<u64>),
+    Control(Target, ControlInput),
     Blocked,
 }
 
@@ -124,6 +125,7 @@ pub struct PreviewScene {
     target: Option<Rc<Node>>,
     transition: SceneTransition,
     stack_transitions: StackTransitions,
+    embedded_back_gesture: Option<EmbeddedBack>,
     image_playback: ImagePlaybackQueue,
     media: xrack_runtime::MediaQueue,
     timers: TimerQueue,
@@ -190,6 +192,7 @@ impl PreviewScene {
             target: None,
             transition: SceneTransition::default(),
             stack_transitions: StackTransitions::default(),
+            embedded_back_gesture: None,
             image_playback: ImagePlaybackQueue::default(),
             media: xrack_runtime::MediaQueue::default(),
             timers: TimerQueue::default(),
@@ -300,8 +303,28 @@ impl PreviewScene {
         if route
             .as_ref()
             .is_some_and(|route| self.input.focused.as_ref() != Some(route.focused()))
-            || self.default_key(event, pressed, Some(&renderer.text), macos)
         {
+            return true;
+        }
+        if pressed
+            && event.key == "Enter"
+            && !event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.meta
+            && self.frame.as_ref().is_some_and(|frame| {
+                self.input
+                    .focused
+                    .as_ref()
+                    .and_then(|target| target.node_in(frame.scene()))
+                    .is_some_and(|node| node.return_key() != ReturnKey::Auto)
+            })
+        {
+            if !self.shortcut_key(event) && !self.menu_key(&event.key) && !event.repeat {
+                self.native_editor_action(renderer, EmbeddedEditorAction::Submit);
+            }
+            return true;
+        }
+        if self.default_key(event, pressed, Some(&renderer.text), macos) {
             return true;
         }
         let bubbled = route.as_ref().and_then(|route| {
@@ -1135,6 +1158,10 @@ impl PreviewScene {
                     selection: [0, 0],
                     keyboard: EmbeddedKeyboard::Search,
                     multiline: false,
+                    return_key: ReturnKey::Auto,
+                    field_navigation: None,
+                    purpose: InputPurpose::Auto,
+                    assistance: xrack_runtime::KeyboardAssistance::DISABLED,
                 },
             ));
         }
@@ -1149,15 +1176,15 @@ impl PreviewScene {
         let text = self.input.editor_value(node);
         let selection = [editor.anchor(&text), editor.caret(&text)]
             .map(|byte| text[..byte].encode_utf16().count());
-        let keyboard = match (node.kind, node.input_type()) {
-            (ItemKind::SpinBox, _) | (_, InputType::Number) => EmbeddedKeyboard::Number,
-            (ItemKind::DoubleSpinBox, _) | (_, InputType::Decimal) => EmbeddedKeyboard::Decimal,
-            (_, InputType::Password) => EmbeddedKeyboard::Password,
-            (ItemKind::SearchField, _) | (_, InputType::Search) => EmbeddedKeyboard::Search,
-            (_, InputType::Email) => EmbeddedKeyboard::Email,
-            (_, InputType::Url) => EmbeddedKeyboard::Url,
-            (_, InputType::Tel) => EmbeddedKeyboard::Tel,
-            (_, InputType::Text) => EmbeddedKeyboard::Text,
+        let keyboard = EmbeddedKeyboard::for_node(node);
+        let return_key = node.return_key();
+        let show_navigation = node.keyboard_navigation();
+        let neighbors = if show_navigation || return_key == ReturnKey::Next {
+            self.input
+                .adjacent_text_fields(frame.scene(), frame.layout())
+                .map(|target| target.is_some())
+        } else {
+            [false, false]
         };
         Some((
             target,
@@ -1167,6 +1194,14 @@ impl PreviewScene {
                 selection,
                 keyboard,
                 multiline: xrack_runtime::is_multiline_text_input(node.kind),
+                return_key: if return_key == ReturnKey::Next && !neighbors[1] {
+                    ReturnKey::Done
+                } else {
+                    return_key
+                },
+                field_navigation: show_navigation.then_some(neighbors),
+                purpose: node.input_purpose(),
+                assistance: node.keyboard_assistance(),
             },
         ))
     }
@@ -1179,6 +1214,122 @@ impl PreviewScene {
         if let Some(frame) = &self.frame {
             self.input.sync_editor(frame.scene());
         }
+    }
+
+    pub(crate) fn autofill_text(&mut self, target: &Target, value: &str) -> bool {
+        let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let _focus = self.focus.enter();
+        let _scroll = self.scroll.enter();
+        self.reveal_editor_caret |= self.input.focused.as_ref() == Some(target);
+        self.input
+            .autofill_text(&mut self.component, scene, layout, target, value)
+    }
+
+    pub(crate) fn native_editor_action(
+        &mut self,
+        renderer: &mut Renderer,
+        action: EmbeddedEditorAction,
+    ) -> bool {
+        let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
+            return false;
+        };
+        let Some(target) = self.input.focused.clone() else {
+            return false;
+        };
+        let Some(node) = target.node_in(scene) else {
+            return false;
+        };
+        if self
+            .input
+            .editor
+            .as_ref()
+            .is_none_or(|editor| !editor.preedit.is_empty())
+            || node.text_read_only()
+        {
+            return false;
+        }
+        let _focus = self.focus.enter();
+        let _scroll = self.scroll.enter();
+        let navigation = match action {
+            EmbeddedEditorAction::Submit => None,
+            EmbeddedEditorAction::PreviousField => Some(true),
+            EmbeddedEditorAction::NextField => Some(false),
+        };
+        if self.table_editing() {
+            return navigation.is_none()
+                && matches!(
+                    self.input.finish_table_edit(&mut self.component, scene),
+                    TableEditCommit::Changed | TableEditCommit::Unchanged
+                );
+        }
+        if let Some(reverse) = navigation {
+            let [previous, next] = self.input.adjacent_text_fields(scene, layout);
+            if !node.keyboard_navigation() || (if reverse { previous } else { next }).is_none() {
+                return false;
+            }
+        } else if xrack_runtime::is_multiline_text_input(node.kind) {
+            return false;
+        }
+        let return_key = node.return_key();
+        let dismiss = return_key != ReturnKey::Auto
+            || node.kind == ItemKind::SearchField
+            || matches!(
+                node.input_type(),
+                InputType::Number | InputType::Decimal | InputType::Tel | InputType::Search
+            )
+            || xrack_runtime::spin_editable(node);
+        if xrack_runtime::spin_editable(node) {
+            if let Some(input) = self.input.commit_spin_draft() {
+                self.component.control_at(scene, &input.path, input.action);
+            }
+        } else if node.kind == ItemKind::SearchField || xrack_runtime::combo_editable(node) {
+            let Some(input) = self.input.choice_key(scene, layout, ChoiceKey::Accept) else {
+                return false;
+            };
+            if !self.component.control_at(scene, &input.path, input.action) {
+                return false;
+            }
+        } else if xrack_runtime::is_text_input(node.kind) {
+            if !node.accepts_text_submission()
+                || !self.component.control_at(
+                    scene,
+                    &target.path,
+                    ControlAction::ValidateTextSubmission,
+                )
+            {
+                return false;
+            }
+            if !self.component.dispatch_at(scene, &target.path, "accepted")
+                && navigation.is_none()
+                && return_key == ReturnKey::Auto
+                && let Some(input) = self.input.dialog_accept(scene, layout)
+            {
+                self.component.control_at(scene, &input.path, input.action);
+            }
+        } else {
+            return false;
+        }
+        self.refresh_native_editor(renderer);
+        if self.input.focused.as_ref() != Some(&target) {
+            return true;
+        }
+        if let Some(reverse) =
+            navigation.or_else(|| (return_key == ReturnKey::Next).then_some(false))
+            && let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
+            && let Some(revealed) = self.input.focus_adjacent_text_field(scene, layout, reverse)
+        {
+            self.reveal_editor_caret = true;
+            if revealed {
+                self.refresh_input_frame(renderer);
+            } else {
+                self.input.sync_editor(scene);
+            }
+        } else if navigation.is_none() && dismiss {
+            self.input.clear_focus();
+        }
+        true
     }
 
     pub(crate) fn apply_native_edit(
@@ -2637,7 +2788,12 @@ impl PreviewScene {
             return Some(EmbeddedBack::NativeTextMenu(menu.session()));
         }
         if self.input.menu_open() || self.input.choice_open() {
-            return Some(EmbeddedBack::Focused);
+            let menu = self
+                .input
+                .menu_panels(scene, layout)
+                .last()
+                .map(|panel| panel.session());
+            return Some(EmbeddedBack::Focused(self.input.focused.clone(), menu));
         }
         if self
             .input
@@ -2645,7 +2801,7 @@ impl PreviewScene {
             .as_ref()
             .is_some_and(|target| self.input.table_cell_editing(&target.path))
         {
-            return Some(EmbeddedBack::Focused);
+            return Some(EmbeddedBack::Focused(self.input.focused.clone(), None));
         }
         if self
             .input
@@ -2660,7 +2816,7 @@ impl PreviewScene {
             .dismiss_focused_swipe(scene, layout)
             .or_else(|| self.input.dialog_escape(scene, layout))
         {
-            return Some(EmbeddedBack::Control(action));
+            return Self::back_control(scene, action);
         }
         if self
             .input
@@ -2672,15 +2828,89 @@ impl PreviewScene {
         match self.input.window_stack_back(scene, layout) {
             WindowStackBack::None => None,
             WindowStackBack::Ambiguous => Some(EmbeddedBack::Blocked),
-            WindowStackBack::Pop(action) => Some(EmbeddedBack::Control(action)),
+            WindowStackBack::Pop(action) => Self::back_control(scene, action),
         }
+    }
+
+    fn back_control(scene: &Node, action: ControlInput) -> Option<EmbeddedBack> {
+        let node = scene.at_path(&action.path)?;
+        let target = Target::from_node(
+            action.path.clone(),
+            node,
+            false,
+            scene.row_key_at(&action.path),
+        );
+        Some(EmbeddedBack::Control(target, action))
     }
 
     pub(crate) fn can_handle_back(&self) -> bool {
         self.back_action().is_some()
     }
 
+    pub(crate) fn back_mode(&self) -> i32 {
+        match self.back_action() {
+            Some(EmbeddedBack::Control(
+                _,
+                ControlInput {
+                    action: ControlAction::StackBack { .. },
+                    ..
+                },
+            )) => 2,
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub(crate) fn begin_back_gesture(&mut self) {
+        self.embedded_back_gesture = self.back_action();
+    }
+
+    pub(crate) fn edge_back_direction(&self) -> Option<xrack_runtime::LayoutDirection> {
+        let (scene, layout) = self.prepared_frame()?.parts();
+        let target = self.back_action()?;
+        if matches!(
+            target,
+            EmbeddedBack::Control(
+                _,
+                ControlInput {
+                    action: ControlAction::StackBack { .. },
+                    ..
+                }
+            )
+        ) && layout.has_leading_edge_drawer(scene)
+        {
+            return None;
+        }
+        Some(layout.layout_direction)
+    }
+
+    pub(crate) fn update_back_gesture(&mut self, displacement: f32) -> bool {
+        if let Some(EmbeddedBack::Control(target, action)) = self.embedded_back_gesture.as_ref()
+            && matches!(action.action, ControlAction::StackBack { .. })
+            && self.back_action().as_ref() == self.embedded_back_gesture.as_ref()
+        {
+            return self.input.follow_system_back(&target.path, displacement);
+        }
+        self.input.set_system_back_offset(None)
+    }
+
+    pub(crate) fn cancel_back_gesture(&mut self) {
+        self.embedded_back_gesture = None;
+        self.input.set_system_back_offset(None);
+    }
+
+    pub(crate) fn commit_back_gesture(&mut self, renderer: &mut Renderer) {
+        self.input.set_system_back_offset(None);
+        if let Some(target) = self.embedded_back_gesture.take() {
+            self.perform_back(renderer, Some(target));
+        }
+    }
+
     pub(crate) fn handle_back(&mut self, renderer: &mut Renderer) -> bool {
+        self.perform_back(renderer, None)
+    }
+
+    fn perform_back(&mut self, renderer: &mut Renderer, gesture: Option<EmbeddedBack>) -> bool {
         if !self.window_status.active {
             return false;
         }
@@ -2688,15 +2918,21 @@ impl PreviewScene {
         let _canvas = self.canvas_callback_scope(renderer);
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
-        match self.back_action() {
+        let action = self.back_action();
+        if let Some(gesture) = gesture
+            && action.as_ref() != Some(&gesture)
+        {
+            return true;
+        }
+        match action {
             Some(EmbeddedBack::NativeTextMenu(session)) => {
                 self.dismiss_embedded_text_menu(session);
                 self.input.set_touch_selection_handles(false);
             }
-            Some(EmbeddedBack::Focused) => {
+            Some(EmbeddedBack::Focused(..)) => {
                 self.escape_focused();
             }
-            Some(EmbeddedBack::Control(action)) => {
+            Some(EmbeddedBack::Control(_, action)) => {
                 if let Some(frame) = &self.frame {
                     let scene = frame.scene().clone();
                     self.apply_control(&scene, action);
@@ -3546,6 +3782,67 @@ impl PreviewScene {
     }
 
     pub fn next_frame_delay(&self) -> Option<Duration> {
+        self.frame_delay(Duration::from_millis(16))
+    }
+
+    pub(crate) fn embedded_frame_animations_active(&self) -> bool {
+        self.timers.has_frame_animations()
+    }
+
+    pub(crate) fn embedded_presentation_is_idle(&self) -> bool {
+        use xrack_runtime::SceneFeature;
+
+        let Some(frame) = self.prepared_frame() else {
+            return false;
+        };
+        self.window_status.active
+            && !self.window_closed
+            && !self.component.scene_dirty()
+            && !self.loader_redraw
+            && !self.renderer_needs_redraw
+            && !self.transition.running(Duration::ZERO)
+            && !self.stack_transitions.is_active()
+            && !self.input.menu_open()
+            && !self.input.choice_open()
+            && self.input.editor.is_none()
+            && self.input.drag_action().is_none()
+            && !self.input.has_system_back_offset()
+            && !self.input.has_pending_swipe_events()
+            && self.input.scroll_motion_deadline().is_none()
+            && self.input.delay_deadline().is_none()
+            && self.input.button_hold_deadline().is_none()
+            && self.input.tooltip_deadline().is_none()
+            && self.button_animations.deadline().is_none()
+            && self.scroll.is_empty()
+            && self.focus.is_empty()
+            && self.image_playback.deadline().is_none()
+            && self.media.deadline(Instant::now()).is_none()
+            && [
+                SceneFeature::CanvasFrame,
+                SceneFeature::CustomItem,
+                SceneFeature::SceneViewport,
+                SceneFeature::SceneTextureSource,
+                SceneFeature::SceneImageTexture,
+            ]
+            .into_iter()
+            .all(|feature| !frame.scene().contains_scene_feature(feature))
+    }
+
+    pub(crate) fn set_display_synchronized_scroll(&mut self, enabled: bool) {
+        self.input.set_display_synchronized_scroll(enabled);
+    }
+
+    pub(crate) fn pause_frame_animations(&mut self) {
+        self.input.suspend_scroll_motion();
+        self.timers.reset_frame_baselines();
+    }
+
+    /// A display-synchronized host already waits for its next refresh.
+    pub(crate) fn next_display_frame_delay(&self) -> Option<Duration> {
+        self.frame_delay(Duration::ZERO)
+    }
+
+    fn frame_delay(&self, frame_interval: Duration) -> Option<Duration> {
         if self.window_closed {
             return None;
         }
@@ -3558,7 +3855,7 @@ impl PreviewScene {
         let hold = self
             .input
             .delay_deadline()
-            .map(|deadline| deadline.min(now + Duration::from_millis(16)));
+            .map(|deadline| deadline.min(now + frame_interval));
         deadline
             .into_iter()
             .chain(self.image_playback.deadline())
@@ -3567,7 +3864,7 @@ impl PreviewScene {
             .chain(self.timers.deadline())
             .chain(
                 (self.window_status.minimized != Some(true) && self.timers.has_frame_animations())
-                    .then(|| self.clock + self.sampled_at + Duration::from_millis(16)),
+                    .then(|| self.clock + self.sampled_at + frame_interval),
             )
             .chain(self.button_animations.deadline())
             .chain(self.input.tooltip_deadline())
@@ -3616,14 +3913,10 @@ impl PreviewScene {
                 (self.renderer_needs_redraw
                     || self.loader_redraw
                     || self.stack_transitions.is_active())
-                .then_some(now + Duration::from_millis(16)),
+                .then_some(now + frame_interval),
             )
             .min()
-            .map(|deadline| {
-                deadline
-                    .saturating_duration_since(now)
-                    .max(Duration::from_millis(16))
-            })
+            .map(|deadline| deadline.saturating_duration_since(now).max(frame_interval))
     }
 
     fn scene(&mut self, animated: bool) -> Rc<Node> {
@@ -4356,6 +4649,19 @@ impl PreviewScene {
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
         self.dialogs.complete(id, result)
+    }
+
+    pub(crate) fn native_dialog_is_current(&self, id: u64) -> bool {
+        self.dialogs.is_active_request_live(id)
+    }
+
+    pub(crate) fn refresh_native_dialogs(&mut self, renderer: &mut Renderer) {
+        if self.component.scene_dirty() {
+            self.refresh_input_frame(renderer);
+            if let Some(frame) = &self.frame {
+                self.dialogs.sync(&frame.window_effects().dialogs());
+            }
+        }
     }
 
     fn sync_window_effects(&mut self, frame: &PreparedFrame) -> bool {

@@ -1,7 +1,12 @@
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::Window;
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-use xrack_runtime::{NativeDialogOptions, NativeDialogResult};
+use xrack_runtime::{NativeDialogOptions, NativeDialogPresentation, NativeDialogResult};
 
 #[cfg(target_os = "android")]
 pub(crate) use crate::android::native_dialog::{
@@ -16,7 +21,84 @@ pub(crate) use crate::ios::native_dialog::{
     TransferRequest, present,
 };
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(super) struct ExportSnapshot {
+    path: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+impl ExportSnapshot {
+    pub(super) async fn new(
+        source: &Path,
+        name: &str,
+        cache: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let source = source.to_owned();
+        let name = name.to_owned();
+        export_worker(move || {
+            if !source.metadata()?.is_file() {
+                return Err(io::Error::other("The export source must be a file."));
+            }
+            let mut input = File::open(source)?;
+            if !input.metadata()?.is_file() {
+                return Err(io::Error::other("The export source must be a file."));
+            }
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("xrack-export-");
+            let directory = match cache {
+                Some(root) => builder.tempdir_in(root),
+                None => builder.tempdir(),
+            }?;
+            let path = directory.path().join(name);
+            let mut output = File::create_new(&path)?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            Ok(Self {
+                path,
+                _directory: directory,
+            })
+        })
+        .await
+        .map_err(|error| format!("Cannot prepare the export: {error}"))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    async fn save(self, destination: PathBuf) -> Result<(), String> {
+        export_worker(move || {
+            let directory = destination
+                .parent()
+                .ok_or_else(|| io::Error::other("The selected path has no parent directory."))?;
+            let mut input = File::open(self.path())?;
+            let mut output = tempfile::Builder::new()
+                .prefix(".xrack-export-")
+                .tempfile_in(directory)?;
+            io::copy(&mut input, &mut output)?;
+            output.as_file().sync_all()?;
+            output.persist(&destination)?;
+            Ok(())
+        })
+        .await
+        .map_err(|error| format!("Cannot write the exported file: {error}"))
+    }
+}
+
+pub(super) async fn export_worker<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("xrack-file-export".into())
+        .spawn(move || {
+            let _ = reply.send(work());
+        })?;
+    result
+        .await
+        .map_err(|_| io::Error::other("The file export worker stopped."))?
+}
+
 pub(super) async fn until_canceled<T>(
     canceled: impl std::future::Future<Output = ()>,
     operation: impl std::future::Future<Output = T>,
@@ -161,10 +243,13 @@ fn cancellation_takes_priority_over_a_ready_panel_result() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub(crate) async fn present(window: &Window, options: &NativeDialogOptions) -> NativeDialogResult {
+pub(crate) async fn present(
+    window: &Window,
+    request: &NativeDialogPresentation,
+) -> NativeDialogResult {
     catch_backend(async {
-        match options {
-            NativeDialogOptions::File(options) => present_file(window, options).await,
+        match request.options.as_ref() {
+            NativeDialogOptions::File(options) => present_file(window, options, request).await,
             NativeDialogOptions::Message(options) => present_message(window, options).await,
         }
     })
@@ -196,6 +281,7 @@ async fn catch_backend(
 async fn present_file(
     window: &Window,
     options: &xrack_runtime::FileDialogOptions,
+    request: &NativeDialogPresentation,
 ) -> NativeDialogResult {
     use xrack_runtime::FileDialogMode;
 
@@ -206,12 +292,31 @@ async fn present_file(
     if !options.directory.is_empty() {
         dialog = dialog.set_directory(&options.directory);
     }
-    if !options.file_name.is_empty() {
-        dialog = dialog.set_file_name(&options.file_name);
-    }
     let filters = match options.filters() {
         Ok(filters) => filters,
         Err(message) => return NativeDialogResult::Failed(message.into()),
+    };
+    let snapshot = match options.export_request() {
+        Ok(Some((source, name))) => {
+            dialog = dialog.set_file_name(name);
+            match until_canceled(
+                request.wait_until_abandoned(),
+                ExportSnapshot::new(source, name, None),
+            )
+            .await
+            {
+                Some(Ok(snapshot)) => Some(snapshot),
+                Some(Err(error)) => return NativeDialogResult::Failed(error),
+                None => return NativeDialogResult::Abandoned,
+            }
+        }
+        Ok(None) => {
+            if !options.file_name.is_empty() {
+                dialog = dialog.set_file_name(&options.file_name);
+            }
+            None
+        }
+        Err(error) => return NativeDialogResult::Failed(error.into()),
     };
     // AppKit flattens filter groups into one list of allowed extensions.
     // An all-files group makes that list unrestricted.
@@ -234,6 +339,15 @@ async fn present_file(
     let Some(files) = selected.filter(|files| !files.is_empty()) else {
         return NativeDialogResult::Canceled;
     };
+    if let Some(snapshot) = snapshot {
+        if request.is_abandoned() {
+            return NativeDialogResult::Abandoned;
+        }
+        return match snapshot.save(files[0].path().to_owned()).await {
+            Ok(()) => NativeDialogResult::Exported,
+            Err(error) => NativeDialogResult::Failed(error),
+        };
+    }
     let paths = files
         .iter()
         .map(|file| file.path().to_str().map(str::to_owned))
@@ -300,7 +414,7 @@ async fn present_message(
     target_os = "windows",
     target_os = "linux"
 )))]
-pub(crate) async fn present(_: &Window, _: &NativeDialogOptions) -> NativeDialogResult {
+pub(crate) async fn present(_: &Window, _: &NativeDialogPresentation) -> NativeDialogResult {
     NativeDialogResult::Failed("Native dialogs are unavailable on this platform.".into())
 }
 
@@ -309,11 +423,31 @@ pub(crate) async fn present(_: &Window, _: &NativeDialogOptions) -> NativeDialog
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 mod tests {
-    use super::{NativeDialogResult, catch_backend};
+    use super::{ExportSnapshot, NativeDialogResult, catch_backend};
 
     #[test]
     fn native_backend_panics_report_failure() {
         let result = pollster::block_on(catch_backend(async { panic!("backend is unavailable") }));
         assert!(matches!(result, NativeDialogResult::Failed(_)));
+    }
+
+    #[test]
+    fn export_writes_the_snapshot_taken_before_the_picker() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("draft.txt");
+        std::fs::write(&source, "Snapshot 巡检")?;
+        let snapshot = pollster::block_on(ExportSnapshot::new(&source, "report.txt", None))?;
+        assert_eq!(
+            snapshot.path().file_name().and_then(|name| name.to_str()),
+            Some("report.txt")
+        );
+        std::fs::write(&source, "New draft")?;
+        let destination = root.path().join("finished.txt");
+        std::fs::write(&destination, "Old result")?;
+        pollster::block_on(snapshot.save(destination.clone()))?;
+        assert_eq!(std::fs::read_to_string(destination)?, "Snapshot 巡检");
+        assert_eq!(std::fs::read_to_string(source)?, "New draft");
+        Ok(())
     }
 }

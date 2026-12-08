@@ -8,8 +8,24 @@ exports_files([
 npm_link_all_packages(name = "node_modules")
 
 # Package-store filegroups are exposed to the VSIX rule through this target.
-load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_test")
 
+js_binary(
+    name = "tiled_stage",
+    entry_point = "tiled-stage.js",
+    visibility = ["//examples/beacon-relay:__pkg__"],
+)
+
+js_test(
+    name = "tiled_stage_import_test",
+    data = [
+        ":vscode_sources",
+        "//crates/xrack-compiler:xrackc",
+        "//examples/beacon-relay:tiled_stage_fixture",
+    ],
+    entry_point = "tiled-stage.test.js",
+    patch_node_fs = False,
+)
 js_library(
     name = "vscode_dependencies",
     visibility = ["//tools:__pkg__"],

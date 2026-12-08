@@ -18,9 +18,30 @@ rust_library(
     ],
 )
 
+rust_library(
+    name = "voice",
+    srcs = ["voice.rs"],
+    crate_name = "xrack_mobile_voice",
+    edition = "2024",
+    target_compatible_with = select({
+        "@platforms//os:android": [],
+        "@platforms//os:ios": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//bindings/cpp:__pkg__"],
+    deps = ["//crates/xrack-media:xrack_media"],
+)
+
 rust_shared_library(
     name = "xrack_mobile_runtime",
-    srcs = ["android.rs", "android_view.rs", "android_view/file_drop.rs"],
+    srcs = [
+        "android.rs",
+        "android_view.rs",
+        "android_view/dialog.rs",
+        "android_view/file_drop.rs",
+        "android_view/web_view.rs",
+        "android_voice.rs",
+    ],
     crate_name = "xrack_mobile_runtime",
     crate_root = "android.rs",
     edition = "2024",
@@ -34,6 +55,7 @@ rust_shared_library(
     target_compatible_with = ["@platforms//os:android"],
     deps = [
         ":saved_state",
+        ":voice",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
@@ -41,16 +63,35 @@ rust_shared_library(
     ],
 )
 
+filegroup(
+    name = "web_view_test_pages",
+    srcs = glob(["verification/web_view/*.html"]),
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
 py_binary(
     name = "package_sdk",
     srcs = ["package_sdk.py"],
     data = [
+        "XRackAppLinks.swift",
+        "XRackApplicationLifecycle.swift",
+        "XRackCamera.swift",
         "XRackCompile.swift",
+        "XRackCredentialStore.swift",
+        "XRackDocumentDirectory.swift",
         "XRackDocumentPicker.swift",
+        "XRackImageClipboard.swift",
         "XRackLocalNotifications.swift",
+        "XRackLocationClient.swift",
+        "XRackMediaPermissions.swift",
         "XRackMobile.swift",
+        "XRackPhotoLibrary.swift",
         "XRackPhotoPicker.swift",
+        "XRackScreenAwake.swift",
         "XRackShareSheet.swift",
+        "XRackTypedRecordModel.swift",
+        "XRackVoiceCapture.swift",
+        "XRackVoicePlayback.swift",
         "xrack.gradle",
         "//crates/xrack:ui_modules",
     ],

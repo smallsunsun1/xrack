@@ -12,6 +12,7 @@ struct PlanarShape3D { shape: string, position: point3d, size: vector3d }
 export component PhysicsWorld2D inherits Rectangle {
     in property <vector2d> gravity: Vector2D.new(0px, 981px);
     in property <int> steps-per-second: 60;
+    out property <physicsworld3d> physics-world <- root.world;
     out property <int> step-count <- Physics3D.step-count(root.world);
 
     private property <physicsworld3d> world: Physics3D.new(root.planar-vector(root.gravity),
@@ -147,6 +148,10 @@ export component PhysicsWorld2D inherits Rectangle {
 
     callback impulse(body: int, amount: vector2d) -> bool => {
         Physics3D.apply-impulse(root.world, body, root.planar-vector(amount))
+    }
+
+    callback force(body: int, amount: vector2d) -> bool => {
+        Physics3D.apply-force(root.world, body, root.planar-vector(amount))
     }
 
     callback impulse-at(body: int, amount: vector2d, at: point2d) -> bool => {
@@ -285,6 +290,18 @@ export component PhysicsWorld2D inherits Rectangle {
         Physics3D.set-contact-events(root.world, body, enabled)
     }
 
+    callback set-contact-reports(body: int, send: bool, receive: bool) -> bool => {
+        Physics3D.set-contact-reports(root.world, body, send, receive)
+    }
+
+    pure function contact-points(body: int) -> [physicscontact3d] {
+        Physics3D.contacts(root.world, body)
+    }
+
+    pure function contact-position(contact: physicscontact3d) -> point2d {
+        Point2D.new(contact.position.x * 100px, contact.position.y * 100px)
+    }
+
     pure function touching(body: int) -> [int] { Physics3D.contact-bodies(root.world, body) }
 
     pure function contact-changes(body: int) -> PhysicsTransitions2D {
@@ -386,6 +403,7 @@ export enum TileRouteState2D { Idle, Moving, Replanning, Waiting, Arrived }
 
 export component TileNavigationAgent2D inherits Rectangle {
     in property <[int]> tiles;
+    in property <[int]> travel-costs;
     in property <int> map-columns: 1;
     in property <length> tile-width: 32px;
     in property <length> tile-height: 32px;
@@ -401,7 +419,7 @@ export component TileNavigationAgent2D inherits Rectangle {
     out property <int> cell <- root.anchor >= 0
         ? Tiles2D.cell-index(root.tiles, root.map-columns, root.tile-width, root.tile-height, root.position) : -1;
     out property <[int]> route <- Tiles2D.find-path(
-        root.tiles, root.map-columns, root.anchor, root.destination, root.blocking, root.diagonal);
+        root.tiles, root.map-columns, root.anchor, root.destination, root.blocking, root.diagonal, root.travel-costs);
     out property <bool> reachable <- Model.count(root.route) > 0;
     out property <bool> blocked: false;
     out property <bool> waiting-for-transit: false;
@@ -950,6 +968,30 @@ export component MovingPlatform2D inherits Rectangle {
     }
 }
 
+export struct LadderRegion2D { id: string, origin: point2d, width: length, height: length }
+
+export component Ladder2D inherits Rectangle {
+    in property <string> ladder-id;
+    in property <point2d> position;
+    in property <length> ladder-width: 26px;
+    in property <length> ladder-height: 96px;
+    in property <color> tint: #bb9161;
+    out property <LadderRegion2D> region <- LadderRegion2D {
+        id: root.ladder-id, origin: root.position, width: root.ladder-width, height: root.ladder-height,
+    };
+
+    x <- root.position.x; y <- root.position.y;
+    width <- root.ladder-width; height <- root.ladder-height;
+    Rectangle { width: 3px; height <- root.ladder-height; background <- root.tint; }
+    Rectangle { x <- root.ladder-width - 3px; width: 3px; height <- root.ladder-height; background <- root.tint; }
+    for rung in Math.floor(Math.clamp(root.ladder-height / 12px, 0, 128)): Rectangle {
+        x: 3px; y <- 6px + rung * 12px; width <- Math.max(0px, root.ladder-width - 6px); height: 3px;
+        background <- root.tint;
+    }
+
+    @children
+}
+
 export component TileCharacter2D inherits Rectangle {
     in property <[int]> tiles;
     in property <int> map-columns: 1;
@@ -958,6 +1000,9 @@ export component TileCharacter2D inherits Rectangle {
     in property <[int]> blocking: [1];
     in property <[int]> one-way;
     in property <[PlatformTop2D]> moving-platforms;
+    in property <bool> inherit-platform-velocity: false;
+    in property <[LadderRegion2D]> ladders;
+    in property <length> climb-speed: 110px;
     in property <length> body-width: 20px;
     in property <length> body-height: 26px;
     in property <length> speed: 160px;
@@ -965,6 +1010,9 @@ export component TileCharacter2D inherits Rectangle {
     in property <length> jump-speed: 340px;
     in property <float> jump-buffer-seconds: 0;
     in property <float> coyote-seconds: 0;
+    in property <length> wall-slide-speed: 0px;
+    in property <length> wall-jump-speed: 0px;
+    in property <float> wall-jump-lock-seconds: 0.12;
     in property <length> max-fall-speed: 960px;
     in property <length> drop-speed: 88px;
     in-out property <point2d> position;
@@ -974,23 +1022,38 @@ export component TileCharacter2D inherits Rectangle {
     private property <int> ignored-platform-row: -1;
     private property <string> ignored-platform: "";
     private property <point2d> supported-at;
+    private property <vector2d> no-platform-motion: Vector2D.new(0px, 0px);
+    private property <vector2d> platform-velocity;
+    // The part of the public velocity inherited from a platform on the last step.
+    private property <vector2d> departure-velocity;
     private property <PlatformTop2D> missing-platform;
     private property <PlatformTop2D> landing;
     private property <float> ground-age: -1;
     private property <float> pending-jump-age: -1;
     private property <float> pending-jump-window: 0;
+    private property <bool> wall-slide-enabled <- root.wall-slide-speed > 0px && Math.is-finite(root.wall-slide-speed / 1px);
+    private property <bool> wall-jump-enabled <- root.wall-jump-speed > 0px && Math.is-finite(root.wall-jump-speed / 1px);
+    private property <length> wall-kick: 0px;
+    private property <float> wall-lock: 0;
+    private property <LadderRegion2D> missing-ladder;
+    private property <LadderRegion2D> selected-ladder;
+    private property <string> ignored-ladder: "";
+    out property <string> climbing-ladder: "";
+    out property <bool> climbing <- root.climbing-ladder != "";
     out property <string> supporting-platform: "";
     private property <int> solid-floor <- root.contact(root.position, Vector2D.new(0px, 1px));
     private property <int> surface-floor <- Model.count(root.one-way) == 0 ? root.solid-floor
         : Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width,
         root.tile-height, root.position, root.half-size, Vector2D.new(0px, 1px), root.blocking,
         root.one-way, root.ignored-platform-row);
-    out property <int> floor-cell <- root.velocity.y < 0px ? root.solid-floor : root.surface-floor;
+    out property <int> floor-cell <- root.climbing ? -1 : root.velocity.y < 0px ? root.solid-floor : root.surface-floor;
     out property <bool> on-floor <- root.floor-cell >= 0 || root.supporting-platform != "";
     out property <bool> on-one-way <- root.on-floor && root.solid-floor < 0;
     out property <bool> dropping <- root.ignored-platform-row >= 0 || root.ignored-platform != "";
     out property <bool> hit-wall: false;
     out property <bool> hit-ceiling: false;
+    out property <int> wall-side: 0;
+    out property <bool> wall-sliding: false;
     out property <bool> jump-pending <- root.pending-jump-age >= 0;
     out property <int> jump-count: 0;
 
@@ -1004,6 +1067,18 @@ export component TileCharacter2D inherits Rectangle {
             at, root.half-size, face, root.blocking)
     }
 
+    pure function wall-at(at: point2d, horizontal: float) -> int {
+        let preferred = horizontal < 0 || horizontal == 0 && root.wall-side < 0 ? -1 : 1;
+        if root.contact(at, Vector2D.new(preferred * 1px, 0px)) >= 0 { preferred }
+        else { root.contact(at, Vector2D.new(-preferred * 1px, 0px)) >= 0 ? -preferred : 0 }
+    }
+
+    callback clear-wall-motion() => {
+        root.wall-lock = 0;
+        root.wall-side = 0;
+        root.wall-sliding = false;
+    }
+
     pure function sweep(at: point2d, motion: vector2d) -> point2d {
         Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
             at, root.half-size, motion, root.blocking, root.one-way, root.ignored-platform-row)
@@ -1011,6 +1086,62 @@ export component TileCharacter2D inherits Rectangle {
 
     pure function platform(id: string) -> PlatformTop2D {
         Model.at(root.moving-platforms, id == "" ? -1 : Model.index-of(root.moving-platforms, "id", id), root.missing-platform)
+    }
+
+    pure function ladder(id: string) -> LadderRegion2D {
+        Model.at(root.ladders, id == "" ? -1 : Model.index-of(root.ladders, "id", id), root.missing-ladder)
+    }
+
+    pure function touches-ladder(region: LadderRegion2D, center: point2d) -> bool {
+        let end-x = region.origin.x + region.width;
+        let end-y = region.origin.y + region.height;
+        let feet = center.y + root.half-size.y;
+        region.id != "" && region.width > 0px && region.height > 0px
+            && Math.is-finite(end-x / 1px) && Math.is-finite(end-y / 1px)
+            && center.x >= region.origin.x && center.x < end-x
+            && feet >= region.origin.y - 0.000001px && feet <= end-y + 0.000001px
+    }
+
+    callback pick-ladder(vertical: float) -> LadderRegion2D => {
+        root.selected-ladder = root.missing-ladder;
+        let center = root.position;
+        let feet = center.y + root.half-size.y;
+        for region in root.ladders {
+            if root.selected-ladder.id == "" && region.id != root.ignored-ladder && root.touches-ladder(region, center)
+                && (vertical < 0 && feet > region.origin.y + 0.000001px
+                    || vertical > 0 && feet < region.origin.y + region.height - 0.000001px) {
+                root.selected-ladder = region;
+            }
+        }
+        root.selected-ladder
+    }
+
+    callback climb(seconds: float, vertical: float, region: LadderRegion2D) => {
+        let before = root.position;
+        let top = region.origin.y - root.half-size.y;
+        let bottom = top + region.height;
+        let goal = Math.clamp(before.y + vertical * root.climb-speed * seconds, top, bottom);
+        let next = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            before, root.half-size, Vector2D.new(0px, goal - before.y), root.blocking);
+        root.position = next;
+        root.climbing-ladder = region.id;
+        root.supporting-platform = "";
+        root.platform-velocity = root.no-platform-motion;
+        root.departure-velocity = root.no-platform-motion;
+        root.clear-wall-motion();
+        root.ignored-platform-row = -1;
+        root.ignored-platform = "";
+        root.pending-jump-age = -1;
+        root.ground-age = -1;
+        root.hit-wall = false;
+        root.hit-ceiling = vertical < 0 && next.y > goal + 0.000001px;
+        let reached-end = vertical < 0 && Math.abs(next.y - top) <= 0.000001px
+            || vertical > 0 && Math.abs(next.y - bottom) <= 0.000001px;
+        if reached-end && root.surface-floor >= 0 {
+            root.climbing-ladder = "";
+            root.ground-age = 0;
+        }
+        root.velocity = Vector2D.new(0px, root.climbing ? (next.y - before.y) / seconds : 0px);
     }
 
     pure function spans(x: length, left: length, width: length) -> bool {
@@ -1044,9 +1175,21 @@ export component TileCharacter2D inherits Rectangle {
 
     callback landed(cell: int);
     callback jumped();
+    callback wall-jumped(side: int);
+    callback release-ladder() -> bool => {
+        let released = root.climbing;
+        if released {
+            root.climbing-ladder = "";
+            root.velocity = Vector2D.new(0px, 0px);
+            root.ground-age = root.on-floor ? 0 : -1;
+        }
+        released
+    }
     callback drop-through() -> bool => {
         let can-drop = root.on-one-way;
         if can-drop {
+            let drift = root.supporting-platform != "" && root.inherit-platform-velocity
+                ? root.platform-velocity.x : 0px;
             if root.supporting-platform != "" {
                 root.ignored-platform = root.supporting-platform;
                 root.supporting-platform = "";
@@ -1054,7 +1197,10 @@ export component TileCharacter2D inherits Rectangle {
                 root.ignored-platform-row = root.floor-cell / root.map-columns;
             }
             let fall = Math.is-finite(root.drop-speed / 1px) ? Math.max(0px, root.drop-speed) : 88px;
-            root.velocity = Vector2D.new(root.velocity.x, Math.max(root.velocity.y, fall));
+            root.velocity = Vector2D.new(root.velocity.x + drift, Math.max(root.velocity.y, fall));
+            root.platform-velocity = root.no-platform-motion;
+            root.departure-velocity = Vector2D.new(drift, 0px);
+            root.clear-wall-motion();
             root.ground-age = -1;
             root.pending-jump-age = -1;
         }
@@ -1069,6 +1215,11 @@ export component TileCharacter2D inherits Rectangle {
         root.ignored-platform-row = -1;
         root.ignored-platform = "";
         root.supporting-platform = "";
+        root.platform-velocity = root.no-platform-motion;
+        root.departure-velocity = root.no-platform-motion;
+        root.clear-wall-motion();
+        root.climbing-ladder = "";
+        root.ignored-ladder = "";
         root.ground-age = -1;
         root.pending-jump-age = -1;
         root.jump-count = 0;
@@ -1076,71 +1227,130 @@ export component TileCharacter2D inherits Rectangle {
 
     callback step(seconds: float, horizontal: float, jump: bool);
     step(seconds, horizontal, jump) => {
-        if seconds > 0.0 && Math.is-finite(seconds) && Math.is-finite(horizontal) {
-            let before = root.position;
-            let support = root.platform(root.supporting-platform);
-            let riding = support.id != "" && (support.previous == root.supported-at || support.position == root.supported-at)
-                && root.rests-on(before, root.supported-at, support.width);
-            let grounded = root.floor-cell >= 0 || riding;
-            let grace = Math.is-finite(root.coyote-seconds) && root.coyote-seconds > 0 && root.ground-age >= 0
-                && root.ground-age <= root.coyote-seconds;
-            let valid-jump = root.jump-speed > 0px && Math.is-finite(root.jump-speed / 1px);
-            let jumping = valid-jump && (jump && (grounded || grace) || grounded && root.jump-pending);
-            if jumping || !valid-jump { root.pending-jump-age = -1; }
-            else if jump && Math.is-finite(root.jump-buffer-seconds) && root.jump-buffer-seconds > 0 {
-                root.pending-jump-window = root.jump-buffer-seconds;
-                root.pending-jump-age = 0;
+        root.step-axis(seconds, horizontal, 0, jump);
+    }
+
+    callback step-axis(seconds: float, horizontal: float, vertical: float, jump: bool) => {
+        if seconds > 0 && Math.is-finite(seconds) && Math.is-finite(horizontal) && Math.is-finite(vertical) {
+            if root.ignored-ladder != "" && (vertical == 0 || !root.touches-ladder(root.ladder(root.ignored-ladder), root.position)) {
+                root.ignored-ladder = "";
             }
-            if root.jump-pending {
-                root.pending-jump-age += seconds;
-                if root.pending-jump-age > root.pending-jump-window { root.pending-jump-age = -1; }
-            }
-            let carrying = riding && !jumping;
-            let carry = carrying ? Vector2D.new(support.position.x - root.supported-at.x,
-                support.position.y - root.supported-at.y) : Vector2D.new(0px, 0px);
-            let from = carrying ? root.sweep(before, carry) : before;
-            let vx = Math.clamp(horizontal, -1.0, 1.0) * Math.max(0px, root.speed);
-            let vy = jumping
-                ? -root.jump-speed
-                : Math.min(root.velocity.y + Math.max(0px, root.gravity) * seconds,
-                    Math.max(0px, root.max-fall-speed));
-            let motion = Vector2D.new(vx * seconds, vy * seconds);
-            let swept = root.sweep(from, motion);
-            root.find-landing(from, swept, carrying ? support.id : "", jumping ? support.id : "");
-            let target = root.landing.position.y - root.half-size.y;
-            let next = root.landing.id != "" ? root.sweep(swept, Vector2D.new(0px, target - swept.y)) : swept;
-            let wall = Math.abs(from.x - before.x - carry.x) > 0.000001px
-                || vx != 0px && (Math.abs(swept.x - from.x - motion.x) > 0.000001px
-                || root.contact(swept, Vector2D.new(vx > 0px ? 1px : -1px, 0px)) >= 0);
-            let ceiling = carry.y < 0px && Math.abs(from.y - before.y - carry.y) > 0.000001px
-                || vy < 0px && (Math.abs(swept.y - from.y - motion.y) > 0.000001px
-                || root.contact(swept, Vector2D.new(0px, -1px)) >= 0)
-                || root.landing.id != "" && next.y > target + 0.000001px;
-            root.position = next;
-            let on-platform = root.landing.id != "" && root.surface-floor < 0
-                && root.rests-on(next, root.landing.position, root.landing.width);
-            root.supporting-platform = on-platform ? root.landing.id : "";
-            if on-platform { root.supported-at = root.landing.position; }
-            if root.ignored-platform-row >= 0 && (root.surface-floor >= 0 || next.y > root.tile-height * root.ignored-platform-row) {
-                root.ignored-platform-row = -1;
-            }
-            let ignored = root.platform(root.ignored-platform);
-            if ignored.id == "" || next.y > ignored.position.y || root.surface-floor >= 0 || on-platform {
-                root.ignored-platform = "";
-            }
-            root.hit-wall = wall;
-            root.hit-ceiling = ceiling;
-            root.velocity = Vector2D.new(wall ? 0px : vx, ceiling || on-platform || (vy > 0px && root.surface-floor >= 0) ? 0px : vy);
-            if jumping {
-                root.ground-age = -1;
-                root.jump-count += 1;
-                root.jumped();
+            let active = root.climbing ? root.ladder(root.climbing-ladder) : root.missing-ladder;
+            let holding = root.climbing && root.touches-ladder(active, root.position);
+            let jumping = holding && jump && root.jump-speed > 0px && Math.is-finite(root.jump-speed / 1px);
+            let region = holding ? active : vertical != 0 && !jump ? root.pick-ladder(vertical) : root.missing-ladder;
+            let grip = region.id != "" && !jumping && (vertical != 0 || horizontal == 0)
+                && root.climb-speed > 0px && Math.is-finite(root.climb-speed / 1px);
+            if grip {
+                root.climb(seconds, Math.clamp(vertical, -1, 1), region);
             } else {
-                if root.on-floor { root.ground-age = 0; }
-                else if grounded { root.ground-age = seconds; }
-                else if root.ground-age >= 0 { root.ground-age += seconds; }
-                if !grounded && (vy > 0px || on-platform) && root.on-floor { root.landed(root.floor-cell); }
+                if root.climbing {
+                    root.velocity = Vector2D.new(0px, 0px);
+                    root.climbing-ladder = "";
+                }
+                if jumping { root.ignored-ladder = active.id; }
+                root.step-ground(seconds, horizontal, jump, jumping);
             }
+        }
+    }
+
+    callback step-ground(seconds: float, horizontal: float, jump: bool, ladder-jump: bool) => {
+        let before = root.position;
+        let support = root.platform(root.supporting-platform);
+        let riding = support.id != "" && (support.previous == root.supported-at || support.position == root.supported-at)
+            && root.rests-on(before, root.supported-at, support.width);
+        let grounded = root.floor-cell >= 0 || riding;
+        let grace = Math.is-finite(root.coyote-seconds) && root.coyote-seconds > 0 && root.ground-age >= 0
+            && root.ground-age <= root.coyote-seconds;
+        let valid-jump = root.jump-speed > 0px && Math.is-finite(root.jump-speed / 1px);
+        let wall-controls = root.wall-slide-enabled || root.wall-jump-enabled;
+        let side = wall-controls && !grounded && !ladder-jump ? root.wall-at(before, horizontal) : 0;
+        let locked = !grounded && !ladder-jump && root.wall-jump-enabled && root.wall-lock > 0;
+        let jumping-off-wall = valid-jump && root.wall-jump-enabled && !locked && side != 0
+            && (jump || root.jump-pending);
+        let jumping = valid-jump && (ladder-jump || jumping-off-wall || jump && (grounded || grace)
+            || grounded && root.jump-pending);
+        if jumping || !valid-jump { root.pending-jump-age = -1; }
+        else if jump && Math.is-finite(root.jump-buffer-seconds) && root.jump-buffer-seconds > 0 {
+            root.pending-jump-window = root.jump-buffer-seconds;
+            root.pending-jump-age = 0;
+        }
+        if root.jump-pending {
+            root.pending-jump-age += seconds;
+            if root.pending-jump-age > root.pending-jump-window { root.pending-jump-age = -1; }
+        }
+        let carrying = riding && !jumping;
+        let carry = carrying ? Vector2D.new(support.position.x - root.supported-at.x,
+            support.position.y - root.supported-at.y) : root.no-platform-motion;
+        let from = carrying ? root.sweep(before, carry) : before;
+        let carried-x = (from.x - before.x) / seconds;
+        let carried-y = (from.y - before.y) / seconds;
+        let applied-carry = carrying && Math.is-finite(carried-x / 1px) && Math.is-finite(carried-y / 1px)
+            ? Vector2D.new(carried-x, Math.min(0px, carried-y)) : root.no-platform-motion;
+        let inherited = !root.inherit-platform-velocity || jumping-off-wall ? root.no-platform-motion
+            : jumping && riding ? root.platform-velocity : root.departure-velocity;
+        let input-x = jumping-off-wall ? -side * root.wall-jump-speed
+            : locked ? root.wall-kick : Math.clamp(horizontal, -1.0, 1.0) * Math.max(0px, root.speed);
+        let vx = input-x + inherited.x;
+        let fall = jumping
+            ? -root.jump-speed + inherited.y
+            : Math.min(root.velocity.y - root.departure-velocity.y + inherited.y + Math.max(0px, root.gravity) * seconds,
+                Math.max(0px, root.max-fall-speed));
+        let slide = root.wall-slide-enabled && !locked && side * horizontal > 0 && fall > 0px;
+        let vy = slide ? Math.min(fall, root.wall-slide-speed) : fall;
+        let motion = Vector2D.new(vx * seconds, vy * seconds);
+        let swept = root.sweep(from, motion);
+        root.find-landing(from, swept, carrying ? support.id : "", jumping ? support.id : "");
+        let target = root.landing.position.y - root.half-size.y;
+        let next = root.landing.id != "" ? root.sweep(swept, Vector2D.new(0px, target - swept.y)) : swept;
+        let wall = Math.abs(from.x - before.x - carry.x) > 0.000001px
+            || vx != 0px && (Math.abs(swept.x - from.x - motion.x) > 0.000001px
+            || root.contact(swept, Vector2D.new(vx > 0px ? 1px : -1px, 0px)) >= 0);
+        let ceiling = carry.y < 0px && Math.abs(from.y - before.y - carry.y) > 0.000001px
+            || vy < 0px && (Math.abs(swept.y - from.y - motion.y) > 0.000001px
+            || root.contact(swept, Vector2D.new(0px, -1px)) >= 0)
+            || root.landing.id != "" && next.y > target + 0.000001px;
+        root.position = next;
+        let on-platform = root.landing.id != "" && root.surface-floor < 0
+            && root.rests-on(next, root.landing.position, root.landing.width);
+        root.supporting-platform = on-platform ? root.landing.id : "";
+        if on-platform { root.supported-at = root.landing.position; }
+        root.platform-velocity = on-platform && root.landing.id == support.id
+            ? applied-carry : root.no-platform-motion;
+        if root.ignored-platform-row >= 0 && (root.surface-floor >= 0 || next.y > root.tile-height * root.ignored-platform-row) {
+            root.ignored-platform-row = -1;
+        }
+        let ignored = root.platform(root.ignored-platform);
+        if ignored.id == "" || next.y > ignored.position.y || root.surface-floor >= 0 || on-platform {
+            root.ignored-platform = "";
+        }
+        root.hit-wall = wall;
+        root.hit-ceiling = ceiling;
+        let grounded-after = on-platform || (vy >= 0px && root.surface-floor >= 0);
+        let departure = !root.inherit-platform-velocity || grounded-after ? root.no-platform-motion
+            : carrying ? applied-carry : inherited;
+        root.departure-velocity = Vector2D.new(wall ? 0px : departure.x, ceiling ? 0px : departure.y);
+        root.velocity = Vector2D.new(wall ? 0px : input-x + root.departure-velocity.x,
+            ceiling || grounded-after ? 0px : vy - inherited.y + root.departure-velocity.y);
+        if jumping-off-wall {
+            root.wall-kick = input-x;
+            root.wall-lock = Math.is-finite(root.wall-jump-lock-seconds) ? root.wall-jump-lock-seconds : 0;
+        }
+        root.wall-lock = grounded-after || wall || !(locked || jumping-off-wall)
+            ? 0 : Math.max(0, root.wall-lock - seconds);
+        root.wall-side = wall-controls && !grounded-after ? root.wall-at(next, horizontal) : 0;
+        root.wall-sliding = root.wall-slide-enabled && root.wall-lock == 0
+            && root.wall-side * horizontal > 0 && root.velocity.y > 0px;
+        if jumping {
+            root.ground-age = -1;
+            root.jump-count += 1;
+            if jumping-off-wall { root.wall-jumped(side); }
+            root.jumped();
+        } else {
+            if root.on-floor { root.ground-age = 0; }
+            else if grounded { root.ground-age = seconds; }
+            else if root.ground-age >= 0 { root.ground-age += seconds; }
+            if !grounded && (vy > 0px || on-platform) && root.on-floor { root.landed(root.floor-cell); }
         }
     }
 

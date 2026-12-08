@@ -1,0 +1,16 @@
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "directory_ui",
+    src = "//bindings/mobile/consumer:directory.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_directory",
+    display_name = "XRack Directory Notebook",
+    ios_bundle_id = "dev.xrack.mobile-directory",
+    deps = [":directory_ui", "@crates//:tempfile", "@crates//:tokio"],
+)

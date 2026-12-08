@@ -1,0 +1,492 @@
+import { TileMarkerKind, TileStage3D, TileStageCodec, TileStageCommand, TileStageEdit, TileStageIssue, TileStageMarker, TileStagePlacement, TileWallChange } from "../../crates/xrack/ui/tile_stage.xr";
+import { TileStageLayer, TileStageLayerBrush, TileStageLayerPaint, TileStageLayerPlane, TileStageLayerView2D } from "../../crates/xrack/ui/tile_stage.xr";
+import { TileWorldResult } from "../../crates/xrack/ui/tile_world3d.xr";
+import { TileStageNavigator3D, TileStageTravelState3D } from "../../crates/xrack/ui/stage_navigation.xr";
+import { GameStageObjects, StageActorCell, StageObjectEventKind } from "../../crates/xrack/ui/stage_objects.xr";
+
+enum WorkshopTool { MoveSupply, PaintWalls, EraseWalls, FloorArt, Canopy }
+struct RoverGeometry { shape: string, radius: float, height: float }
+
+component WorldMarker inherits SceneView3D {
+    in property <point3d> at;
+    in property <TileMarkerKind> kind;
+    in property <color> tint;
+    in property <bool> shown: true;
+    glyph := Model3D {
+        visible <- root.shown;
+        mesh <- root.kind == TileMarkerKind::Pickup ? "primitive:box" : "primitive:sphere";
+        position <- Point3D.new(root.at.x, root.at.y + 0.28, root.at.z);
+        scale: Vector3D.new(0.38, 0.38, 0.38); color <- root.tint;
+    }
+}
+
+export component MarkerWorkshop inherits Window {
+    title: "XRack · Marker Workshop"; width: 780px; height: 564px; background: #122030;
+    in property <bool> native-files: false;
+
+    out property <int> revision <- workshop.revision;
+    out property <int> terrain-revision <- workshop.terrain-revision;
+    out property <int> layer-count <- Model.count(workshop.layers);
+    out property <bool> supply-found <- root.supply.found;
+    out property <int> supply-cell <- root.supply.marker.cell;
+    out property <float> supply-x <- root.supply.world.x;
+    out property <length> supply-map-x <- root.supply.map.x;
+    out property <int> actor-cell <- root.character > 0 ? workshop.world-cell(root.actor) : -1;
+    out property <int> character: 0;
+    out property <point3d> actor <- root.character > 0 ? Physics3D.position(workshop.world, root.character) : Point3D.new(0, 0, 0);
+    out property <bool> collected <- root.supply-found && objects.picked-up(root.supply.marker.id, root.supply.marker.tag);
+    out property <bool> walking: false;
+    out property <string> status: "Load a level";
+    out property <int> changes: 0;
+    out property <bool> can-undo <- workshop.can-undo;
+    out property <bool> can-redo <- workshop.can-redo;
+    out property <[int]> path <- navigator.route;
+
+    private property <TileStagePlacement> supply <- workshop.placement("cell-pack");
+    private property <point2d> actor-map <- workshop.map-position(root.actor);
+    private property <point3d> feet <- Point3D.new(root.actor.x, root.actor.y - 0.43, root.actor.z);
+    private property <vector3d> stationary: Vector3D.new(0, 0, 0);
+    private property <bool> loading-stage: false;
+    private property <int> observed-supply-cell: -1;
+    private property <length> tile: 41px;
+    private property <WorkshopTool> tool: WorkshopTool::MoveSupply;
+    private property <int> art-frame: 0;
+    private property <int> art-turn: 0;
+    private property <bool> art-mirrored: false;
+    private property <int> stroke-start: -1;
+    private property <int> stroke-end: -1;
+    private property <int> stroke-contact: -1;
+    private property <[TileStageCommand]> stroke;
+    private property <[int]> selection;
+    private property <TileStageLayer> missing-layer;
+    private property <string> authored: @text-file("marker-workshop.xrstage");
+
+    codec := TileStageCodec {}
+    open-file := FileDialog {
+        mode: FileDialogMode.open-file;
+        title: "Open XRack stage";
+        name-filters: ["XRack stage (*.xrstage)"];
+        accepted(selection) => { root.open-stage-file(open-file.selected-file); }
+        failed(message) => { root.status = message; }
+    }
+    save-file := FileDialog {
+        mode: FileDialogMode.save-file;
+        title: "Save XRack stage";
+        file-name: "workshop.xrstage";
+        name-filters: ["XRack stage (*.xrstage)"];
+        accepted(selection) => { root.save-stage-file(save-file.selected-file); }
+        failed(message) => { root.status = message; }
+    }
+    workshop := TileStage3D {
+        origin: Point3D.new(-3.5, 0, -2.5);
+        history-limit: 32;
+        occupant-groups <- root.loading-stage ? 0 : 2;
+        tile-width <- root.tile; tile-height <- root.tile;
+        changed(revision) => { root.changes += 1; }
+    }
+    navigator := TileStageNavigator3D {
+        level <- workshop.stage.level;
+        revision <- workshop.terrain-revision;
+        destination <- root.supply-found ? root.supply-cell : -1;
+        speed: 4;
+        cell-at(feet) => { workshop.world-cell(feet) }
+        cell-center(cell) => { workshop.world-center(cell) }
+    }
+    objects := GameStageObjects {
+        stage <- workshop.stage;
+        grant(actor, marker) => { actor == "rover" && marker.id == "cell-pack" }
+        event(event) => {
+            if event.kind == StageObjectEventKind::PickedUp && event.actor == "rover" {
+                root.stop-walking();
+                root.status = Strings.format("Collected {}", event.marker.tag);
+            }
+        }
+    }
+    marker-model := Repeater3D {
+        for marker in workshop.stage.markers: WorldMarker {
+            at <- workshop.world-center(marker.cell); kind <- marker.kind;
+            tint <- root.tint(marker.kind); shown <- marker.id != "cell-pack" || !root.collected;
+        }
+    }
+    clock := GameClock {
+        running <- root.walking;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    pure function tint(kind: TileMarkerKind) -> color {
+        match kind {
+            Spawn => #83ddba, Pickup => #ffc281, Trigger => #c9a7ed, Waypoint => #83bbef, Unknown => #f1f8fa,
+        }
+    }
+
+    pure function map-x(cell: int) -> length { let point = workshop.map-center(cell); point.x }
+    pure function map-y(cell: int) -> length { let point = workshop.map-center(cell); point.y }
+
+    callback load(text: string) -> bool => {
+        let document = codec.decode(text);
+        let valid = document.issue == TileStageIssue::Valid;
+        root.loading-stage = valid;
+        let accepted = valid && workshop.apply-with-layers(document.stage, document.layers) == TileStageEdit::Applied;
+        root.loading-stage = false;
+        if accepted {
+            root.stop-walking();
+            let spawn = workshop.placement("hero");
+            let start = workshop.world-center(spawn.found ? spawn.marker.cell : workshop.stage.level.entrance);
+            let position = Point3D.new(start.x, start.y + 0.435, start.z);
+            if root.character == 0 {
+                root.character = Physics3D.add-character(workshop.world, position, 0.22, 0.42);
+                Physics3D.set-collision-filter(workshop.world, root.character, 1, 0);
+            } else {
+                Physics3D.teleport-character(workshop.world, root.character, position);
+            }
+            objects.reset();
+            root.observed-supply-cell = root.supply-cell;
+            Physics3D.step(workshop.world);
+            root.status = root.character > 0 ? "Stage loaded" : "Could not create the rover";
+        } else {
+            root.status = document.line > 0 ? Strings.format("Stage line {} rejected", document.line) : "Stage rejected";
+        }
+        accepted
+    }
+
+    callback export-stage() -> string => { codec.encode-with-layers(workshop.stage, workshop.layers) }
+    callback import-stage(contents: string) -> bool => { root.load(contents) }
+    pure callback wall-body(cell: int) -> int => { workshop.body-at(cell) }
+    pure callback art-frame-at(id: string, cell: int) -> int => {
+        let layer = Model.at(workshop.layers, Model.index-of(workshop.layers, "id", id), root.missing-layer);
+        Model.at(layer.frames, cell, -1)
+    }
+    pure callback art-transform-at(id: string, cell: int) -> int => {
+        let layer = Model.at(workshop.layers, Model.index-of(workshop.layers, "id", id), root.missing-layer);
+        Model.at(layer.transforms, cell, 0)
+    }
+
+    callback read-stage-file(path: string) -> string;
+    callback write-stage-file(path: string, contents: string) -> bool;
+
+    callback open-stage-file(path: string) -> bool => {
+        let text = root.native-files && path != "" ? root.read-stage-file(path) : "";
+        if text == "" { root.status = "Could not read the stage file"; }
+        text != "" && root.import-stage(text)
+    }
+
+    callback save-stage-file(path: string) -> bool => {
+        let text = root.native-files && path != "" ? root.export-stage() : "";
+        let saved = text != "" && root.write-stage-file(path, text);
+        root.status = saved ? "Stage file saved" : "Could not save the stage file";
+        saved
+    }
+
+    callback setup() => { root.load(root.authored); }
+
+    callback select-tool(tool: WorkshopTool) => {
+        root.tool = tool;
+        root.stroke-start = -1;
+        root.stroke-end = -1;
+    }
+
+    callback track-supply() => {
+        if root.supply-cell != root.observed-supply-cell {
+            objects.reset();
+            root.observed-supply-cell = root.supply-cell;
+        }
+    }
+
+    callback finish-edit(result: TileStageEdit, message: string) -> bool => {
+        if result == TileStageEdit::Applied { root.track-supply(); }
+        root.status = match result {
+            Applied => message,
+            Unchanged => "No changes",
+            MarkerOccupied => "Marker protects this tile",
+            WorldRejected => match workshop.wall-result {
+                RouteBlocked => "The entrance needs a route to the exit",
+                Occupied => "An actor occupies a wall tile",
+                Applied => "Edit rejected",
+                Unchanged => "Edit rejected",
+                InvalidMap => "Keep the entrance and exit clear",
+                InvalidGeometry => "Invalid stage geometry",
+                PhysicsRejected => "Could not update wall collisions",
+                Busy => "Stage edit busy",
+            },
+            InvalidCell => "Outside the level",
+            InvalidStage => "Invalid stage edit",
+            WallCell => "Choose a walkable tile",
+            UnknownMarker => "Marker missing",
+            Busy => "Stage edit busy",
+        };
+        result == TileStageEdit::Applied
+    }
+
+    callback rectangle-cells(first: int, last: int) -> [int] => {
+        let level = workshop.stage.level;
+        let count = Model.count(level.cells);
+        let valid = first >= 0 && first < count && last >= 0 && last < count;
+        root.selection = [];
+        if valid {
+            let columns = level.columns;
+            let left = Math.min(first % columns, last % columns);
+            let top = Math.min(first / columns, last / columns);
+            let wide = Math.abs(first % columns - last % columns) + 1;
+            let high = Math.abs(first / columns - last / columns) + 1;
+            for row in high {
+                for column in wide {
+                    let cell = (top + row) * columns + left + column;
+                    Model.append(root.selection, cell);
+                }
+            }
+        }
+        let cells = root.selection;
+        root.selection = [];
+        cells
+    }
+
+    callback paint-rect(first: int, last: int, blocked: bool) -> bool => {
+        let cells = root.rectangle-cells(first, last);
+        root.stroke = [];
+        for cell in cells { Model.append(root.stroke, TileStageCommand::Wall(TileWallChange { cell: cell, blocked: blocked })); }
+        let result = Model.is-empty(cells) ? TileStageEdit::InvalidCell : workshop.edit(root.stroke);
+        root.stroke = [];
+        root.finish-edit(result, blocked ? "Walls painted" : "Walls erased")
+    }
+
+    callback paint-art(first: int, last: int, above: bool, frame: int) -> bool => {
+        root.paint-transformed-art(first, last, above, frame, 0)
+    }
+
+    pure function brush-transform() -> int {
+        // Codes map destination samples back to the source atlas.
+        Model.at(root.art-mirrored ? [1, 4, 2, 7] : [0, 6, 3, 5], root.art-turn, 0)
+    }
+
+    callback paint-transformed-art(first: int, last: int, above: bool, frame: int, transform: int) -> bool => {
+        let cells = root.rectangle-cells(first, last);
+        let result = Model.is-empty(cells) ? TileStageEdit::InvalidCell : workshop.edit([
+            TileStageCommand::PaintTransformedLayer(TileStageLayerBrush {
+                paint: TileStageLayerPaint {
+                    id: above ? "canopy" : "decals",
+                    plane: above ? TileStageLayerPlane::Above : TileStageLayerPlane::Below,
+                    frame: frame, cells: cells,
+                },
+                transform: transform,
+            }),
+        ]);
+        root.finish-edit(result, frame < 0 ? "Art erased" : "Art painted")
+    }
+
+    callback move-and-seal(cell: int) -> bool => {
+        let prior = root.supply;
+        let result = prior.found ? workshop.edit([
+            TileStageCommand::Wall(TileWallChange { cell: prior.marker.cell, blocked: true }),
+            TileStageCommand::PutMarker(TileStageMarker { cell: cell, ..prior.marker }),
+        ]) : TileStageEdit::UnknownMarker;
+        root.finish-edit(result, "Supply moved and old cell sealed")
+    }
+
+    callback undo-stage() -> bool => { root.finish-edit(workshop.undo(), "Edit undone") }
+    callback redo-stage() -> bool => { root.finish-edit(workshop.redo(), "Edit redone") }
+
+    callback wall(cell: int) => {
+        let tile = Model.at(workshop.stage.level.cells, cell, -1);
+        root.status = match workshop.set-wall(cell, tile == 0) {
+            Applied => tile == 0 ? "Wall added" : "Wall removed",
+            MarkerOccupied => "Marker protects this tile", WorldRejected => "Wall rejected",
+            Unchanged => "Tile unchanged", InvalidStage => "Invalid stage", UnknownMarker => "Unknown marker",
+            InvalidCell => "Invalid tile", WallCell => "Tile contains a wall", Busy => "Stage edit busy",
+        };
+    }
+
+    callback move-supply(cell: int) => {
+        let result = workshop.move-marker("cell-pack", cell);
+        if result == TileStageEdit::Applied { root.track-supply(); }
+        root.status = match result {
+            Applied => "Supply moved", UnknownMarker => "Supply marker missing", InvalidCell => "Invalid tile",
+            WallCell => "Choose a walkable tile", Unchanged => "Supply already there", InvalidStage => "Invalid stage",
+            MarkerOccupied => "Marker protects this tile", WorldRejected => "Wall rejected", Busy => "Stage edit busy",
+        };
+    }
+
+    callback plan() -> bool => {
+        let found = !root.collected && root.supply-found && root.character > 0
+            && Physics3D.character-grounded(workshop.world, root.character) && navigator.start(root.feet);
+        root.walking = found;
+        root.status = found ? "Route to supply" : "No route to supply";
+        found
+    }
+
+    callback stop-walking() => {
+        root.walking = false;
+        navigator.stop();
+        if root.character > 0 { Physics3D.set-character-movement(workshop.world, root.character, root.stationary); }
+    }
+
+    callback advance() => {
+        if root.walking {
+            let motion = navigator.ground-steer(root.feet, 1.0 / 60);
+            Physics3D.set-character-movement(workshop.world, root.character, motion);
+            if Physics3D.step(workshop.world) {
+                navigator.observe-ground(root.feet);
+                let cell = root.actor-cell;
+                if cell >= 0 && Physics3D.character-grounded(workshop.world, root.character) {
+                    objects.sample([StageActorCell { id: "rover", cell: cell }]);
+                }
+                if root.walking && navigator.state == TileStageTravelState3D::Unreachable {
+                    root.stop-walking();
+                    root.status = "No route to supply";
+                } else if root.walking && navigator.state == TileStageTravelState3D::Arrived {
+                    root.stop-walking();
+                    root.status = "Reached destination";
+                } else if root.walking && Physics3D.character-hit-wall(workshop.world, root.character) {
+                    root.stop-walking();
+                    root.status = "Path obstructed by collision";
+                }
+            }
+        }
+    }
+
+    Text { x: 24px; y: 14px; width: 493px; height: 46px; text: "Marker Workshop"; font-size: 30px; color: #eef7fc; }
+    status-label := Text { x: 360px; y: 26px; width: 395px; height: 28px; horizontal-alignment: right;
+        text <- root.status; color: #a7e3cd; font-size: 16px; }
+    Rectangle {
+        x: 24px; y: 76px; width: 348px; height: 242px; background: #254252; border-radius: 10px;
+        Text { x: 13px; y: 9px; color: #abd2dd; text: "2D / MARKERS AND TILES"; }
+        TileMap2D {
+            x: 30px; y: 29px; width: 287px; height: 205px; source: @image-url("terrain-atlas.png");
+            frame-columns: 2; map-columns <- workshop.stage.level.columns;
+            tile-width <- root.tile; tile-height <- root.tile; tiles <- workshop.stage.level.cells;
+        }
+        TileStageLayerView2D {
+            x: 30px; y: 29px; width: 287px; height: 205px; layers <- workshop.layers;
+            source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2;
+            map-columns <- workshop.stage.level.columns; tile-width <- root.tile; tile-height <- root.tile;
+        }
+        for marker in workshop.stage.markers: Rectangle {
+            x <- 22px + root.map-x(marker.cell); y <- 21px + root.map-y(marker.cell);
+            width: 16px; height: 16px; border-radius: 8px; background <- root.tint(marker.kind);
+            visible <- marker.id != "cell-pack" || !root.collected;
+        }
+        for tile in root.path: Rectangle {
+            x <- 27px + root.map-x(tile); y <- 26px + root.map-y(tile);
+            width: 6px; height: 6px; border-radius: 3px; background: #85d7ca;
+            visible <- root.walking;
+        }
+        Rectangle {
+            x <- 19px + root.actor-map.x; y <- 18px + root.actor-map.y;
+            width: 22px; height: 22px; border-radius: 11px; border-width: 2px; border-color: #e6f8ff;
+            visible <- root.actor-cell >= 0;
+        }
+        TileStageLayerView2D {
+            x: 30px; y: 29px; width: 287px; height: 205px; layers <- workshop.layers; plane: TileStageLayerPlane::Above;
+            source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2;
+            map-columns <- workshop.stage.level.columns; tile-width <- root.tile; tile-height <- root.tile;
+        }
+        Rectangle {
+            visible <- root.stroke-start >= 0 && root.stroke-end >= 0;
+            x <- 30px + Math.min(root.map-x(root.stroke-start), root.map-x(root.stroke-end)) - root.tile / 2;
+            y <- 29px + Math.min(root.map-y(root.stroke-start), root.map-y(root.stroke-end)) - root.tile / 2;
+            width <- Math.abs(root.map-x(root.stroke-start) - root.map-x(root.stroke-end)) + root.tile;
+            height <- Math.abs(root.map-y(root.stroke-start) - root.map-y(root.stroke-end)) + root.tile;
+            background <- root.tool == WorkshopTool::PaintWalls ? #ffa96750 : #83ddba50;
+            border-width: 1px; border-color <- root.tool == WorkshopTool::PaintWalls ? #ffa967 : #83ddba;
+        }
+        map-pick := TouchArea {
+            x: 30px; y: 29px; width: 287px; height: 205px; enabled <- root.revision > 0;
+            pointer-event(event) => {
+                let cell = workshop.map-cell(Point2D.new(event.x, event.y));
+                if root.tool == WorkshopTool::MoveSupply {
+                    if event.kind == PointerEventKind.up && event.inside && cell >= 0 { root.move-supply(cell); }
+                } else if event.kind == PointerEventKind.down && root.stroke-start < 0 && cell >= 0 {
+                    root.stroke-start = cell;
+                    root.stroke-end = cell;
+                    root.stroke-contact = event.touch-finger-id;
+                } else if root.stroke-start >= 0 && event.touch-finger-id == root.stroke-contact {
+                    if event.kind == PointerEventKind.move && cell >= 0 { root.stroke-end = cell; }
+                    else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        let first = root.stroke-start;
+                        root.stroke-start = -1;
+                        root.stroke-end = -1;
+                        if event.kind == PointerEventKind.up && event.inside && cell >= 0 {
+                            if root.tool == WorkshopTool::FloorArt || root.tool == WorkshopTool::Canopy {
+                                root.paint-transformed-art(first, cell, root.tool == WorkshopTool::Canopy,
+                                    root.art-frame, root.brush-transform());
+                            } else { root.paint-rect(first, cell, root.tool == WorkshopTool::PaintWalls); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SceneView3D {
+        x: 397px; y: 76px; width: 359px; height: 242px; camera: "eye";
+        scene-background: #254252; scene-tone-map: none; ambient-intensity: 0.8;
+        model <- workshop.scene;
+        eye := Camera3D {
+            position: Point3D.new(4.7, 6.8, 7.4); look-at-point: Point3D.new(0, 0.25, 0); orthographic-height: 6.1;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.25)); }
+        Node3D { scene-model <- marker-model.scene-model; }
+        Model3D {
+            geometry: RoverGeometry { shape: "capsule", radius: 0.22, height: 0.86 };
+            color: #e2f5fd; position <- root.actor; visible <- root.character > 0;
+        }
+    }
+    Text { x: 413px; y: 86px; color: #abd2dd; text: "3D / PROJECTED OBJECTS"; }
+    summary-label := Text {
+        x: 24px; y: 333px; width: 730px; height: 25px; font-size: 15px; color: #bdd5e0;
+        text <- Strings.format("Supply cell {}  ·  Actor cell {}  ·  Revision {}", root.supply-cell, root.actor-cell, root.revision);
+    }
+    Text { x: 24px; y: 365px; width: 730px; height: 24px; color: #9ac0d0;
+        text <- match root.tool {
+            MoveSupply => "Click a walkable tile to move the supply.",
+            PaintWalls => "Drag across the map to paint a rectangle of walls.",
+            EraseWalls => "Drag across the map to clear a rectangle of walls.",
+            FloorArt => "Paint decoration beneath the rover.",
+            Canopy => "Paint decoration in front of the rover.",
+        }; }
+    move-button := Button { x: 24px; y: 397px; width: 137px; height: 36px; text: "Move supply";
+        checkable: true; checked <- root.tool == WorkshopTool::MoveSupply;
+        clicked => { root.select-tool(WorkshopTool::MoveSupply); } }
+    paint-button := Button { x: 171px; y: 397px; width: 137px; height: 36px; text: "Paint walls";
+        checkable: true; checked <- root.tool == WorkshopTool::PaintWalls;
+        clicked => { root.select-tool(WorkshopTool::PaintWalls); } }
+    erase-button := Button { x: 318px; y: 397px; width: 137px; height: 36px; text: "Erase walls";
+        checkable: true; checked <- root.tool == WorkshopTool::EraseWalls;
+        clicked => { root.select-tool(WorkshopTool::EraseWalls); } }
+    undo-button := Button { x: 565px; y: 397px; width: 89px; height: 36px; text: "Undo";
+        enabled <- root.can-undo; clicked => { root.undo-stage(); } }
+    redo-button := Button { x: 666px; y: 397px; width: 90px; height: 36px; text: "Redo";
+        enabled <- root.can-redo; clicked => { root.redo-stage(); } }
+    load-button := Button { x: 24px; y: 454px; width: 134px; height: 37px; text: "Sample stage"; clicked => { root.setup(); } }
+    seal-button := Button { x: 171px; y: 454px; width: 164px; height: 37px; text: "Move and seal";
+        enabled <- root.supply-found && root.supply-cell != 18; clicked => { root.move-and-seal(18); } }
+    open-stage-button := Button {
+        x: 348px; y: 454px; width: 106px; height: 37px; text: "Open…";
+        visible <- root.native-files;
+        enabled <- !open-file.pending && !save-file.pending;
+        clicked => { open-file.open(); }
+    }
+    save-stage-button := Button {
+        x: 467px; y: 454px; width: 133px; height: 37px; text: "Save as…";
+        visible <- root.native-files;
+        enabled <- root.revision > 0 && !open-file.pending && !save-file.pending;
+        clicked => { save-file.open(); }
+    }
+    collect-button := Button { x: 613px; y: 454px; width: 143px; height: 37px; text: "Go to supply";
+        enabled <- root.revision > 0 && !root.collected && !root.walking;
+        clicked => { root.plan(); } }
+    floor-art-button := Button { x: 24px; y: 505px; width: 134px; height: 36px; text: "Floor art";
+        checkable: true; checked <- root.tool == WorkshopTool::FloorArt;
+        clicked => { root.select-tool(WorkshopTool::FloorArt); } }
+    canopy-button := Button { x: 171px; y: 505px; width: 134px; height: 36px; text: "Canopy";
+        checkable: true; checked <- root.tool == WorkshopTool::Canopy;
+        clicked => { root.select-tool(WorkshopTool::Canopy); } }
+    art-frame-button := Button { x: 318px; y: 505px; width: 137px; height: 36px;
+        text <- root.art-frame < 0 ? "Brush: Erase" : Strings.format("Brush: Tile {}", root.art-frame + 1);
+        clicked => { root.art-frame = root.art-frame >= 3 ? -1 : root.art-frame + 1; } }
+    rotate-art-button := Button { x: 468px; y: 505px; width: 133px; height: 36px;
+        text <- Strings.format("Rotate {}°", root.art-turn * 90);
+        clicked => { root.art-turn = (root.art-turn + 1) % 4; } }
+    mirror-art-button := Button { x: 613px; y: 505px; width: 143px; height: 36px; text: "Mirror brush";
+        checkable: true; checked <- root.art-mirrored;
+        clicked => { root.art-mirrored = !root.art-mirrored; } }
+}

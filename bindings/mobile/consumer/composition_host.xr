@@ -1,0 +1,14 @@
+export component CompositionHost inherits Window {
+    width <- 340px;
+    height <- 210px;
+    in property <string> host-label: "Host label A";
+    in-out property <int> count: 0;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        label := Label { text <- root.host-label; }
+        counter := Label { text <- "XRack count: " + root.count; }
+        increment := Button { text <- "XRack increment"; clicked => { root.count += 1; } }
+    }
+}

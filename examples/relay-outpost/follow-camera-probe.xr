@@ -1,0 +1,45 @@
+import { FollowCamera3D } from "../../crates/xrack/ui/game3d.xr";
+
+export component FollowCameraProbe inherits Rectangle {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> wall: 0;
+
+    in-out property <point3d> target: Point3D.new(0, 1, 0);
+    in-out property <float> yaw: 0;
+    in-out property <float> pitch: 0;
+    in-out property <float> shoulder: 0;
+    out property <point3d> pivot <- camera.pivot-position;
+    out property <point3d> eye <- camera.eye-position;
+    out property <quaternion3d> orientation <- camera.eye-orientation;
+    out property <vector3d> forward <- camera.planar-forward;
+    out property <float> arm-length <- camera.arm-length;
+    out property <float> view-yaw <- camera.view-yaw;
+    out property <float> view-pitch <- camera.view-pitch;
+    out property <float> view-shoulder <- camera.view-shoulder;
+    out property <bool> blocked <- camera.blocked;
+    out property <bool> pivot-blocked <- camera.pivot-blocked;
+    out property <bool> recovering <- camera.recovering;
+
+    camera := FollowCamera3D {
+        world <- root.world; target <- root.target; target-height: 0;
+        yaw <- root.yaw; pitch <- root.pitch; shoulder <- root.shoulder;
+        distance: 5; max-follow-lag: 10;
+        follow-half-life: 0.2; turn-half-life: 0.2; shoulder-half-life: 0.2; return-half-life: 0.2;
+    }
+
+    callback snap() => { camera.snap(); }
+    callback advance(seconds: float) => { camera.advance(seconds); }
+    callback clear-wall() => {
+        if root.wall > 0 { Physics3D.remove(root.world, root.wall); root.wall = 0; }
+    }
+    callback add-wall(partition: bool) => {
+        root.clear-wall();
+        let center = partition ? Point3D.new(0, 1, 0) : Point3D.new(0, 1, 2.5);
+        let size = partition ? Vector3D.new(0.2, 4, 8) : Vector3D.new(8, 4, 0.2);
+        root.wall = Physics3D.add-box(root.world, center, size, 0, 0.5, 0);
+    }
+    callback add-corner() => {
+        root.clear-wall();
+        root.wall = Physics3D.add-box(root.world, Point3D.new(0, 1, 2.5), Vector3D.new(0.5, 4, 0.2), 0, 0.5, 0);
+    }
+}

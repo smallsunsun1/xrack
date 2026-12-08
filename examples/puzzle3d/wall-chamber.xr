@@ -1,0 +1,179 @@
+struct WallInputKey { action: string, key: string }
+
+export component WallChamber inherits Window {
+    title: "XRack · Wall Chamber";
+    width: 688px; height: 482px; background: #101923;
+
+    in property <bool> realtime: true;
+    out property <point3d> position <- root.player > 0 ? Physics3D.position(root.world, root.player) : root.start;
+    out property <vector3d> wall-normal <- Physics3D.character-wall-normal(root.world, root.player);
+    out property <bool> sliding <- Physics3D.character-wall-sliding(root.world, root.player);
+    out property <int> wall-jumps <- Physics3D.character-wall-jump-count(root.world, root.player);
+    out property <bool> won <- root.position.y >= 4.35;
+
+    private property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60.0);
+    private property <point3d> start: Point3D.new(0, 0.434, 0);
+    private property <vector3d> normal: Vector3D.new(0.9238795325, 0, -0.3826834324);
+    private property <vector3d> wall-rotation: Vector3D.new(22.5, 0, 0);
+    private property <quaternion3d> wall-orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 22.5);
+    private property <vector3d> wall-size: Vector3D.new(0.2, 6.8, 2.8);
+    private property <point3d> left-wall <- Point3D.new(-1.45 * root.normal.x, 3.4, -1.45 * root.normal.z);
+    private property <point3d> right-wall <- Point3D.new(1.45 * root.normal.x, 3.4, 1.45 * root.normal.z);
+    private property <int> player: 0;
+    private property <bool> practice: false;
+    private property <float> steer: 0;
+    private property <bool> jump-queued: false;
+    private property <int> jump-presses: 0;
+
+    callback reset() => {
+        Physics3D.clear(root.world);
+        let floor = Physics3D.add-box(root.world, Point3D.new(0, -0.12, 0), Vector3D.new(4.8, 0.24, 4), 0, 0.6, 0);
+        let left = Physics3D.add-kinematic-box(root.world, root.left-wall, root.wall-size, root.wall-rotation, 0.6, 0);
+        let right = Physics3D.add-kinematic-box(root.world, root.right-wall, root.wall-size, root.wall-rotation, 0.6, 0);
+        root.player = Physics3D.add-character(root.world, root.start, 0.24, 0.38);
+        Physics3D.set-character-wall-options(root.world, root.player, 0.9, 5.6, 0.18);
+        Physics3D.step(root.world);
+        root.practice = false;
+        root.steer = 0;
+        root.jump-queued = false;
+        root.jump-presses = keys.action-press-count("jump");
+    }
+    callback start-practice() => {
+        root.reset();
+        root.practice = true;
+        root.steer = -1;
+        Physics3D.teleport-character(root.world, root.player, Point3D.new(-1.10 * root.normal.x, 0.86, -1.10 * root.normal.z));
+    }
+    callback advance() => {
+        if root.player == 0 { root.reset(); }
+        if !root.won {
+            let axis = keys.action-axis("left", "right");
+            let direction = root.practice || axis == 0 ? root.steer : axis;
+            let count = keys.action-press-count("jump");
+            let toward-wall = root.wall-normal.x * root.normal.x + root.wall-normal.z * root.normal.z;
+            let jump = root.jump-queued || count != root.jump-presses
+                || root.practice && (toward-wall * direction < -0.5 || Physics3D.character-grounded(root.world, root.player));
+            root.jump-queued = false;
+            root.jump-presses = count;
+            let before = root.wall-jumps;
+            Physics3D.set-character-movement(root.world, root.player, Vector3D.new(
+                direction * 4.65 * root.normal.x, 0, direction * 4.65 * root.normal.z));
+            if jump { Physics3D.request-character-jump(root.world, root.player, 4.9, 0.12, 0); }
+            Physics3D.step(root.world);
+            if root.practice && root.wall-jumps > before { root.steer = -root.steer; }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && !root.won;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+    keys := FocusScope {
+        width: 100%; height: 100%; focus-on-click: true;
+        initial-focus <- jump-button;
+        game-enabled <- !root.practice && !root.won;
+        game-actions: [
+            WallInputKey { action: "left", key: "ArrowLeft" },
+            WallInputKey { action: "right", key: "ArrowRight" },
+            WallInputKey { action: "jump", key: "ArrowUp" },
+        ];
+        Text { x: 20px; y: 12px; text: "Wall Chamber"; font-size: 30px; color: #e9f5ff; }
+        SceneView3D {
+            x: 20px; y: 62px; width: 456px; height: 400px;
+            camera: "eye";
+            scene-background: #1a2b3c; ambient-intensity: 0.78;
+            eye := Camera3D {
+                position: Point3D.new(0.8, 3.7, 11); look-at-point: Point3D.new(0, 3.4, 0);
+                orthographic-height: 7.5;
+            }
+            Light3D { kind: "directional"; intensity: 1.25; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.55, -1, -0.3)); }
+            Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0);
+                scale: Vector3D.new(4.8, 0.24, 4); color: #35506c;
+            }
+            Model3D {
+                mesh: "primitive:box"; position <- root.left-wall;
+                scale <- root.wall-size; orientation <- root.wall-orientation; color: #466784;
+            }
+            Model3D {
+                mesh: "primitive:box"; position <- root.right-wall;
+                scale <- root.wall-size; orientation <- root.wall-orientation; color: #466784;
+            }
+            Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0, 4.35, -1.30);
+                scale: Vector3D.new(2.7, 0.04, 0.06); orientation <- root.wall-orientation;
+                color <- root.won ? #a9f5be : #54c5a4;
+            }
+            Model3D {
+                mesh: "primitive:sphere"; position <- root.position;
+                scale: Vector3D.new(0.48, 0.86, 0.48);
+                color <- root.sliding ? #f5ba72 : #94eed4;
+            }
+        }
+        chamber-status := Text {
+            x: 498px; y: 70px; width: 168px; height: 25px; color: #a9edd5;
+            text <- root.won ? "Beacon reached" : root.sliding ? "Wall sliding" : root.player == 0 ? "Ready" : "Climbing the chamber";
+        }
+        wall-count := Text {
+            x: 498px; y: 103px; width: 168px; height: 23px; color: #bdd1e5;
+            text <- Strings.format("Wall jumps  {}", root.wall-jumps);
+        }
+        Text { x: 498px; y: 148px; text: "← / →  Move"; color: #a3bbcf; }
+        Text { x: 498px; y: 174px; text: "↑  Jump"; color: #a3bbcf; }
+        practice-button := Button {
+            x: 498px; y: 224px; width: 168px; height: 38px; text: "Practice route";
+            clicked => { root.start-practice(); }
+        }
+        jump-button := Button {
+            x: 498px; y: 273px; width: 168px; height: 38px; text: "Jump";
+            enabled <- !root.won && !root.practice;
+            clicked => {
+                if root.player == 0 { root.reset(); }
+                root.jump-queued = true;
+                keys.focus();
+            }
+        }
+        left-button := Button {
+            x: 498px; y: 321px; width: 80px; height: 34px; text: "Left";
+            enabled <- !root.won && !root.practice;
+            clicked => { if root.player == 0 { root.reset(); } root.steer = root.steer == -1 ? 0 : -1; keys.focus(); }
+        }
+        right-button := Button {
+            x: 586px; y: 321px; width: 80px; height: 34px; text: "Right";
+            enabled <- !root.won && !root.practice;
+            clicked => { if root.player == 0 { root.reset(); } root.steer = root.steer == 1 ? 0 : 1; keys.focus(); }
+        }
+        reset-button := Button {
+            x: 498px; y: 367px; width: 168px; height: 36px; text: "Reset";
+            clicked => { root.reset(); keys.focus(); }
+        }
+    }
+}
+
+export component AuthoredWallProbe inherits Window {
+    width: 240px; height: 220px;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.016);
+    out property <int> rider <- pilot.body-handle;
+    SceneView3D {
+        width: 100%; height: 100%; physics-world <- root.world;
+        camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(1, 4.3, 7); look-at-point: Point3D.new(0, 3.7, 0);
+            orthographic-height: 4;
+        }
+        RigidBody3D {
+            body-kind: "fixed"; position: Point3D.new(0, 3, 0);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 32);
+            CollisionShape3D { size: Vector3D.new(0.24, 6, 6); }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.24, 6, 6); color: #4a6687; }
+        }
+        pilot := CharacterController3D {
+            position: Point3D.new(0.6, 4.6, 0);
+            radius: 0.24; segment-height: 0.38;
+            movement: Vector3D.new(-2, 0, 0);
+            wall-slide-speed: 0.8; wall-jump-speed: 5; wall-jump-lock-seconds: 0.16;
+            Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.48, 0.86, 0.48); color: #94eed4; }
+        }
+    }
+}

@@ -40,6 +40,14 @@
   [self launchAndRequestLocationAllowing:NO];
 }
 
+- (void)testObservesLocationAuthorization {
+  XCUIApplication *app = [self launchAndRequestLocationAllowing:YES];
+  NSPredicate *accuracy = [NSPredicate predicateWithFormat:@"label IN %@",
+      @[@"Location accuracy: Precise", @"Location accuracy: Approximate"]];
+  XCTAssertTrue([[app.staticTexts matchingPredicate:accuracy].firstMatch waitForExistenceWithTimeout:8],
+                @"%@", app.debugDescription);
+}
+
 #if TARGET_OS_SIMULATOR
 - (void)simulateLatitude:(double)latitude longitude:(double)longitude {
   CLLocation *fix = [[CLLocation alloc] initWithCoordinate:CLLocationCoordinate2DMake(latitude, longitude)

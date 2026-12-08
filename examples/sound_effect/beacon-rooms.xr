@@ -1,0 +1,129 @@
+import { AudioZone, AudioZoneListener, AudioZoneShape, GameAudioZones } from "../../crates/xrack/ui/audio_zones.xr";
+
+export component BeaconRooms inherits Window {
+    title: "XRack · Beacon Rooms"; width: 770px; height: 476px; background: #132131;
+
+    in property <bool> automatic: true;
+    in-out property <bool> spatial-3d: false;
+    in-out property <bool> equal-priority: false;
+    in-out property <float> half-life: 0.2;
+    out property <float> outside <- zones.outside-gain;
+    out property <float> yard <- zones.gain("yard");
+    out property <float> booth <- zones.gain("booth");
+    out property <float> cutoff <- zones.low-pass-cutoff;
+    out property <float> volume <- 0.36 * root.outside + 0.28 * root.yard + 0.15 * root.booth;
+    out property <bool> playing <- beacon.playing;
+    out property <string> location: "Outside";
+
+    private property <bool> ready: false;
+    private property <bool> booth-enabled: true;
+    private property <float> world-x: -3.1;
+
+    zones := GameAudioZones {
+        half-life <- root.half-life;
+        listener <- root.spatial-3d ? AudioZoneListener::At3D(Point3D.new(root.world-x, 0, 0))
+            : AudioZoneListener::At2D(Point2D.new(root.world-x * 100px, 0px));
+    }
+    beacon := SoundEffect {
+        source: "beacon.wav"; loops: -1;
+        spatial: true; spatial-mode <- root.spatial-3d ? "3d" : "2d"; distance-model: "manual";
+        position: Point3D.new(1.12, 0, 0); listener-position <- Point3D.new(root.world-x, 0, 0);
+        position-2d: Point2D.new(112px, 0px); listener-position-2d <- Point2D.new(root.world-x * 100px, 0px);
+        volume <- root.volume; low-pass-cutoff <- root.cutoff;
+    }
+    clock := GameClock {
+        running <- root.ready && root.automatic;
+        step(delta, elapsed, tick) => { root.advance-sound(delta); }
+    }
+
+    pure function yard-zone() -> AudioZone {
+        AudioZone { id: "yard", priority: 0, low-pass-cutoff: 0,
+            shape: root.spatial-3d
+                ? AudioZoneShape::Box(Point3D.new(0, 0, 0), Vector3D.new(5, 2, 2), 0.5)
+                : AudioZoneShape::Rectangle(Point2D.new(0px, 0px), Vector2D.new(500px, 200px), 50px) }
+    }
+
+    pure function booth-zone() -> AudioZone {
+        AudioZone { id: "booth", priority: root.equal-priority ? 0 : 10, low-pass-cutoff: 800,
+            shape: root.spatial-3d
+                ? AudioZoneShape::Box(Point3D.new(1.25, 0, 0), Vector3D.new(1.5, 2, 1.4), 0.5)
+                : AudioZoneShape::Rectangle(Point2D.new(125px, 0px), Vector2D.new(150px, 140px), 50px) }
+    }
+
+    callback update-zones() -> bool => {
+        zones.configure(root.booth-enabled ? [root.yard-zone(), root.booth-zone()] : [root.yard-zone()])
+    }
+
+    callback setup() => {
+        root.ready = root.update-zones();
+        zones.snap();
+    }
+
+    callback move(name: string) => {
+        root.location = name;
+        root.world-x = name == "Booth" ? 1.25 : name == "Door" ? 0.75 : name == "Yard" ? -1 : -3.1;
+    }
+
+    callback switch-space() => { root.spatial-3d = !root.spatial-3d; root.update-zones(); }
+    callback disable-booth() => { root.booth-enabled = false; root.update-zones(); }
+    callback advance-sound(seconds: float) => { zones.advance(seconds); }
+    callback settle() => { zones.snap(); }
+    callback start-audio() => { beacon.play(); }
+    callback stop-audio() => { beacon.stop(); }
+
+    Text { x: 23px; y: 12px; width: 520px; height: 43px; text: "Beacon Rooms"; font-size: 30px; color: #eaf8ff; }
+    location-label := Text { x: 470px; y: 25px; width: 275px; height: 27px; horizontal-alignment: right;
+        text <- root.location; color: #a5ddd0; font-size: 16px; }
+    Rectangle {
+        x: 23px; y: 72px; width: 349px; height: 229px; border-radius: 10px; background: #263f52;
+        Text { x: 16px; y: 11px; text: "2D / ACOUSTIC ZONES"; color: #a6cedc; }
+        Rectangle { x: 59px; y: 63px; width: 230px; height: 108px; border-radius: 8px; background: #426a78; }
+        Rectangle { x: 198px; y: 80px; width: 69px; height: 74px; border-radius: 8px; background: #79698d; visible <- root.booth-enabled; }
+        Rectangle {
+            x <- 165px + root.world-x * 46px; y: 109px; width: 18px; height: 18px;
+            border-radius: 9px; background: #9fe5cc;
+        }
+        Rectangle { x: 221px; y: 95px; width: 13px; height: 13px; border-radius: 6px; background: #ffb67f; }
+        Text { x: 67px; y: 184px; text: "Yard"; color: #a7cfda; }
+        Text { x: 209px; y: 184px; text: "Booth"; color: #d5c4e9; }
+    }
+    SceneView3D {
+        x: 394px; y: 72px; width: 353px; height: 229px; camera: "eye";
+        scene-background: #263f52; scene-tone-map: none; ambient-intensity: 0.85;
+        eye := Camera3D {
+            position: Point3D.new(2.8, 4.3, 6.7); look-at-point: Point3D.new(-0.25, 0.12, 0); orthographic-height: 4.6;
+        }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.8, -0.35)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-0.5, -0.1, 0);
+            scale: Vector3D.new(6.8, 0.2, 2.35); color: #4b7085; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1.25, 0.028, 0);
+            scale: Vector3D.new(1.5, 0.05, 1.4); color: #8c78a8; visible <- root.booth-enabled; }
+        Model3D { mesh: "primitive:sphere"; position <- Point3D.new(root.world-x, 0.22, 0);
+            scale: Vector3D.new(0.4, 0.4, 0.4); color: #a0ebd3; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1.12, 0.14, -0.38);
+            scale: Vector3D.new(0.22, 0.28, 0.22); color: #f9b17f; }
+    }
+    Text { x: 411px; y: 84px; text: "3D / LISTENER AND BEACON"; color: #a6cedc; }
+    mix-label := Text {
+        x: 23px; y: 320px; width: 724px; height: 26px; font-size: 15px; color: #bbd4dd;
+        text <- Strings.format("Dry {}%  ·  Yard {}%  ·  Booth {}%  ·  Low-pass {}",
+            Math.round(root.outside * 100), Math.round(root.yard * 100), Math.round(root.booth * 100),
+            root.cutoff == 0 ? "bypass" : Strings.format("{} Hz", Math.round(root.cutoff)));
+    }
+
+    setup-button := Button { x: 23px; y: 365px; width: 109px; height: 37px;
+        text: "Load rooms"; enabled <- !root.ready; clicked => { root.setup(); } }
+    outside-button := Button { x: 144px; y: 365px; width: 93px; height: 37px;
+        text: "Outside"; enabled <- root.ready; clicked => { root.move("Outside"); } }
+    yard-button := Button { x: 249px; y: 365px; width: 87px; height: 37px;
+        text: "Yard"; enabled <- root.ready; clicked => { root.move("Yard"); } }
+    door-button := Button { x: 348px; y: 365px; width: 87px; height: 37px;
+        text: "Door"; enabled <- root.ready; clicked => { root.move("Door"); } }
+    booth-button := Button { x: 447px; y: 365px; width: 90px; height: 37px;
+        text: "Booth"; enabled <- root.ready; clicked => { root.move("Booth"); } }
+    spatial-button := Button { x: 549px; y: 365px; width: 198px; height: 37px;
+        text <- root.spatial-3d ? "Listener 3D" : "Listener 2D"; enabled <- root.ready; clicked => { root.switch-space(); } }
+    play-button := Button { x: 23px; y: 420px; width: 143px; height: 34px;
+        text <- root.playing ? "Stop beacon" : "Play beacon"; enabled <- root.ready;
+        clicked => { if root.playing { root.stop-audio(); } else { root.start-audio(); } } }
+}

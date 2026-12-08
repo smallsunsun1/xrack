@@ -1,0 +1,89 @@
+import { NavigationPoint3D } from "game3d.xr";
+import { NavigationGroundFollower3D, NavigationRoute3D } from "navigation_mesh.xr";
+import { TileLevel } from "tile_level.xr";
+
+export enum TileStageTravelState3D { Idle, Walking, Arrived, Unreachable }
+
+export component TileStageNavigator3D inherits Rectangle {
+    in property <TileLevel> level;
+    in property <int> revision: 0;
+    in property <[int]> travel-costs;
+    in property <int> cost-revision: 0;
+    in property <int> destination: -1;
+    in property <float> speed: 4;
+    in property <float> reach-radius: 0.07;
+    in property <float> reach-height: 0.12;
+    out property <[int]> route;
+    out property <TileStageTravelState3D> state: TileStageTravelState3D::Idle;
+
+    private property <int> planned-revision: -1;
+    private property <int> planned-cost-revision: -1;
+    private property <int> planned-destination: -1;
+    private property <[NavigationPoint3D]> points;
+    private property <[int]> no-route;
+    private property <vector3d> stationary: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    pure callback cell-at(feet: point3d) -> int => { -1 }
+    pure callback cell-center(cell: int) -> point3d => { Point3D.new(0, 0, 0) }
+
+    follower := NavigationGroundFollower3D {
+        speed <- root.speed;
+        reach-radius <- root.reach-radius;
+        reach-height <- root.reach-height;
+    }
+
+    callback start(feet: point3d) -> bool => {
+        let level = root.level;
+        let count = Model.count(level.cells);
+        let cell = root.cell-at(feet);
+        let valid = count > 0 && count <= 4096 && level.columns > 0 && count % level.columns == 0
+            && Model.at(level.cells, cell, -1) == 0 && Model.at(level.cells, root.destination, -1) == 0;
+        let route = valid
+            ? Tiles2D.find-path(level.cells, level.columns, cell, root.destination, [1], false, root.travel-costs)
+            : root.no-route;
+        let found = !Model.is-empty(route);
+        root.points = [];
+        if found {
+            // Walk to the current cell's center before rounding any tile corner.
+            Model.append(root.points, NavigationPoint3D { position: feet });
+            for waypoint in route {
+                Model.append(root.points, NavigationPoint3D { position: root.cell-center(waypoint) });
+            }
+        }
+        let accepted = found && follower.follow-route(NavigationRoute3D {
+            found: true, faces: [], points: root.points, transfers: [],
+        }, feet);
+        if !accepted { follower.stop(); }
+        root.points = [];
+        root.route = accepted ? route : root.no-route;
+        root.planned-revision = root.revision;
+        root.planned-cost-revision = root.cost-revision;
+        root.planned-destination = root.destination;
+        root.state = accepted ? TileStageTravelState3D::Walking : TileStageTravelState3D::Unreachable;
+        accepted
+    }
+
+    callback ground-steer(feet: point3d, seconds: float) -> vector3d => {
+        if (root.state == TileStageTravelState3D::Walking || root.state == TileStageTravelState3D::Unreachable)
+            && (root.planned-revision != root.revision || root.planned-cost-revision != root.cost-revision
+                || root.planned-destination != root.destination) {
+            root.start(feet);
+        }
+        root.state == TileStageTravelState3D::Walking ? follower.ground-steer(feet, seconds) : root.stationary
+    }
+
+    callback observe-ground(feet: point3d) => {
+        if root.state == TileStageTravelState3D::Walking {
+            follower.observe-ground(feet);
+            if follower.arrived { root.state = TileStageTravelState3D::Arrived; }
+        }
+    }
+
+    callback stop() => {
+        follower.stop();
+        root.route = [];
+        root.state = TileStageTravelState3D::Idle;
+    }
+}

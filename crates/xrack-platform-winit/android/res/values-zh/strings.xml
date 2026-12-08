@@ -3,5 +3,9 @@
     <string name="xrack_expanded">已展开</string>
     <string name="xrack_collapsed">已收起</string>
     <string name="xrack_dialog_yes">是</string>
+    <string name="xrack_folder_batch_title">已选目录</string>
+    <string name="xrack_folder_batch_count">已选目录：%1$d 个</string>
+    <string name="xrack_folder_batch_import">导入已选目录</string>
+    <string name="xrack_folder_batch_add">再添加一个目录</string>
     <string name="xrack_dialog_no">否</string>
 </resources>

@@ -1,0 +1,165 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { GameImpactEvents } from "../../crates/xrack/ui/impact_events.xr";
+
+export component ImpactYard inherits Window {
+    title: "XRack · Impact Yard"; width: 760px; height: 444px; background: #111b29;
+
+    in-out property <bool> automatic: false;
+    out property <bool> ready: false;
+    out property <int> flat-impacts: 0;
+    out property <int> depth-impacts: 0;
+    out property <int> flat-health <- skin-flat.state.health;
+    out property <int> depth-health <- skin-depth.state.health;
+    out property <float> flat-peak: 0;
+    out property <float> depth-peak: 0;
+    out property <point2d> flat-position <- root.flat-pose.position;
+    out property <point3d> depth-position <- Physics3D.position(root.world, root.depth-body);
+    out property <int> steps <- Physics3D.step-count(root.world);
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 120.0);
+    private property <int> flat-body: 0;
+    private property <int> depth-body: 0;
+    private property <BodyPose2D> flat-pose <- flat.pose(root.flat-body);
+    private property <vector3d> depth-angles <- Physics3D.rotation(root.world, root.depth-body);
+    private property <point2d> flat-mark;
+    private property <point3d> depth-mark;
+
+    flat := PhysicsWorld2D { steps-per-second: 120; }
+    skin-flat := GameHealth { hit-protection: 0; }
+    skin-depth := GameHealth { hit-protection: 0; }
+
+    flat-watch := GameImpactEvents {
+        receiver <- root.flat-body;
+        step-count <- flat.step-count;
+        contacts <- flat.contact-points(root.flat-body);
+        threshold: 0.55;
+        release-threshold: 0.12;
+        impacted(event) => {
+            root.flat-impacts += 1;
+            root.flat-peak = event.contact.normal-impulse;
+            root.flat-mark = flat.contact-position(event.contact);
+            skin-flat.apply-damage(root.damage(event.contact.normal-impulse), DamageMode::ShieldFirst, "floor");
+        }
+    }
+
+    depth-watch := GameImpactEvents {
+        receiver <- root.depth-body;
+        step-count <- Physics3D.step-count(root.world);
+        contacts <- Physics3D.contacts(root.world, root.depth-body);
+        threshold: 0.55;
+        release-threshold: 0.12;
+        impacted(event) => {
+            root.depth-impacts += 1;
+            root.depth-peak = event.contact.normal-impulse;
+            root.depth-mark = event.contact.position;
+            skin-depth.apply-damage(root.damage(event.contact.normal-impulse), DamageMode::ShieldFirst, "floor");
+        }
+    }
+
+    pure function damage(impulse: float) -> int {
+        Math.clamp(Math.round(impulse * 10), 1, 30)
+    }
+
+    callback drop(high: bool) => {
+        root.automatic = false;
+        root.ready = false;
+        flat.clear();
+        Physics3D.clear(root.world);
+        let floor-2d = flat.add-box(Point2D.new(154px, 166px), Vector2D.new(248px, 12px), 0, 0.4, 0);
+        root.flat-body = flat.add-box(Point2D.new(154px, high ? 45px : 144px), Vector2D.new(58px, 30px), 1, 0.4, 0);
+        let floor-3d = Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(3.7, 0.2, 2.6), 0, 0.4, 0);
+        root.depth-body = Physics3D.add-box(root.world, Point3D.new(0, high ? 1.29 : 0.151, 0),
+            Vector3D.new(0.64, 0.28, 0.64), 1, 0.4, 0);
+        root.ready = flat.set-contact-reports(floor-2d, true, false)
+            && flat.set-contact-reports(root.flat-body, false, true)
+            && Physics3D.set-contact-reports(root.world, floor-3d, true, false)
+            && Physics3D.set-contact-reports(root.world, root.depth-body, false, true);
+        flat-watch.reset();
+        depth-watch.reset();
+        root.flat-peak = 0;
+        root.depth-peak = 0;
+    }
+
+    callback reset() => {
+        skin-flat.respawn();
+        skin-depth.respawn();
+        root.flat-impacts = 0;
+        root.depth-impacts = 0;
+        root.drop(false);
+    }
+
+    callback advance(count: int) => {
+        if root.ready {
+            for _ in Math.clamp(count, 0, 480) {
+                if flat.step() { flat-watch.deliver(); }
+                if Physics3D.step(root.world) { depth-watch.deliver(); }
+            }
+        }
+    }
+
+    clock := GameClock {
+        steps-per-second: 120; running <- root.automatic && root.ready;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+
+    Text { x: 20px; y: 10px; width: 480px; height: 39px; text: "Impact Yard"; font-size: 29px; color: #ecf5ff; }
+    Text {
+        x: 20px; y: 53px; width: 720px; height: 24px; font-size: 13px; color: #adcade;
+        text: "Compare soft and high drops. Several contact points can produce one damage event.";
+    }
+    status-label := Text {
+        x: 507px; y: 17px; width: 233px; height: 27px; horizontal-alignment: right; font-size: 16px;
+        text <- !root.ready ? "Awaiting drop" : root.flat-peak + root.depth-peak > 0 ? "Impact recorded" : "No damaging impact";
+        color <- root.flat-peak + root.depth-peak > 0 ? #f0ab80 : #85dcc2;
+    }
+    Rectangle {
+        x: 20px; y: 85px; width: 350px; height: 235px; border-radius: 9px; background: #203a4e;
+        Text { x: 13px; y: 9px; text: "2D / DROP PLATFORM"; font-size: 13px; color: #a9c7de; }
+        Rectangle {
+            x: 18px; y: 28px; width: 312px; height: 184px; border-radius: 7px; background: #172f42;
+            Rectangle { x: 30px; y: 160px; width: 248px; height: 12px; border-radius: 3px; background: #52768a; }
+            Rectangle {
+                x <- root.flat-position.x - 29px; y <- root.flat-position.y - 15px;
+                width: 58px; height: 30px; border-radius: 5px; visible <- root.ready;
+                background <- root.flat-peak > 0 ? #e8a987 : #7ed8c3;
+                Rectangle { x: 10px; y: 7px; width: 38px; height: 16px; border-radius: 4px; background: #3e7680; }
+            }
+            Rectangle { x <- root.flat-mark.x - 4px; y <- root.flat-mark.y - 4px;
+                width: 8px; height: 8px; border-radius: 4px; background: #fff2ad; visible <- root.flat-peak > 0; }
+        }
+    }
+    SceneView3D {
+        x: 390px; y: 85px; width: 350px; height: 235px; camera: "eye"; scene-background: #203a4e;
+        scene-tone-map: none; ambient-intensity: 0.86;
+        eye := Camera3D {
+            position: Point3D.new(2.7, 3.25, 4.1); look-at-point: Point3D.new(0, 0.6, 0); orthographic-height: 3.9;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.45;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.42, -0.88, -0.31));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.1, 0); scale: Vector3D.new(3.7, 0.2, 2.6); color: #557488; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.depth-position; scale: Vector3D.new(0.64, 0.28, 0.64);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(root.depth-angles.y, root.depth-angles.x, root.depth-angles.z));
+            color <- root.depth-peak > 0 ? #e8a987 : #7ed8c3; visible <- root.ready;
+        }
+        Model3D { mesh: "primitive:sphere"; position <- root.depth-mark; scale: Vector3D.new(0.14, 0.14, 0.14);
+            color: #fff2ad; visible <- root.depth-peak > 0; pickable: false; }
+    }
+    Text { x: 403px; y: 94px; text: "3D / DROP PLATFORM"; font-size: 13px; color: #a9c7de; }
+    stats-label := Text {
+        x: 20px; y: 335px; width: 720px; height: 24px; font-size: 15px; color: #adcadc;
+        text <- Strings.format("2D health {} · hits {}     |     3D health {} · hits {}",
+            root.flat-health, root.flat-impacts, root.depth-health, root.depth-impacts);
+    }
+
+    soft-button := Button { x: 20px; y: 384px; width: 114px; height: 38px; text: "Drop soft"; clicked => { root.drop(false); } }
+    high-button := Button { x: 144px; y: 384px; width: 114px; height: 38px; text: "Drop high"; clicked => { root.drop(true); } }
+    step-button := Button { x: 268px; y: 384px; width: 90px; height: 38px; text: "Step";
+        enabled <- root.ready && !root.automatic; clicked => { root.advance(30); } }
+    clock-button := Button { x: 368px; y: 384px; width: 112px; height: 38px; text <- root.automatic ? "Pause" : "Run live";
+        enabled <- root.ready; clicked => { root.automatic = !root.automatic; } }
+    reset-button := Button { x: 490px; y: 384px; width: 88px; height: 38px; text: "Reset"; clicked => { root.reset(); } }
+}

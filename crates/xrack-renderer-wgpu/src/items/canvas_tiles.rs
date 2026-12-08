@@ -1,6 +1,8 @@
 use super::canvas::CanvasViewportClip;
 use super::canvas_worker::{PaintNode, Work, Worker};
-use crate::{PaintFrame, RenderDevice, Renderer, retained_layers, theme::Palette};
+use crate::{
+    Canvas, PaintFrame, RenderDevice, Renderer, WGPURenderer, retained_layers, theme::Palette,
+};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     rc::Rc,
@@ -126,6 +128,13 @@ impl CanvasTiles {
 
     pub(crate) fn restore_waiting(&mut self, waiting: Vec<SharedNodeIdentity>) {
         self.waiting = waiting;
+    }
+
+    pub(crate) fn trim(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        for tile in self.cache.drain(..) {
+            canvas.delete_image(tile.image);
+        }
+        self.bytes = 0;
     }
 
     pub(crate) fn reset_canvas(&mut self) {

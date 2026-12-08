@@ -75,9 +75,105 @@ copy_file(
 )
 
 copy_file(
+    name = "audio_zones_module",
+    src = "//crates/xrack:ui/audio_zones.xr",
+    out = "xrack/ui/audio_zones.xr",
+)
+
+copy_file(
     name = "camera3d_module",
     src = "//crates/xrack:ui/camera3d.xr",
     out = "xrack/ui/camera3d.xr",
+)
+
+copy_file(
+    name = "camera_sequence_module",
+    src = "//crates/xrack:ui/camera_sequence.xr",
+    out = "xrack/ui/camera_sequence.xr",
+)
+
+copy_file(
+    name = "spawn_pool_module",
+    src = "//crates/xrack:ui/spawn_pool.xr",
+    out = "xrack/ui/spawn_pool.xr",
+)
+
+copy_file(
+    name = "game_maze_module",
+    src = "//crates/xrack:ui/game_maze.xr",
+    out = "xrack/ui/game_maze.xr",
+)
+
+copy_file(
+    name = "physics_grab_module",
+    src = "//crates/xrack:ui/physics_grab.xr",
+    out = "xrack/ui/physics_grab.xr",
+)
+
+copy_file(
+    name = "game_circuit_module",
+    src = "//crates/xrack:ui/game_circuit.xr",
+    out = "xrack/ui/game_circuit.xr",
+)
+
+copy_file(
+    name = "chunk_mesh_module",
+    src = "//crates/xrack:ui/chunk_mesh.xr",
+    out = "xrack/ui/chunk_mesh.xr",
+)
+
+copy_file(
+    name = "chunk_save_module",
+    src = "//crates/xrack:ui/chunk_save.xr",
+    out = "xrack/ui/chunk_save.xr",
+)
+
+copy_file(
+    name = "chunk_stream_module",
+    src = "//crates/xrack:ui/chunk_stream.xr",
+    out = "xrack/ui/chunk_stream.xr",
+)
+
+copy_file(
+    name = "chunk_walker_module",
+    src = "//crates/xrack:ui/chunk_walker.xr",
+    out = "xrack/ui/chunk_walker.xr",
+)
+
+copy_file(
+    name = "scene_navigation_module",
+    src = "//crates/xrack:ui/scene_navigation.xr",
+    out = "xrack/ui/scene_navigation.xr",
+)
+
+copy_file(
+    name = "navigation_mesh_module",
+    src = "//crates/xrack:ui/navigation_mesh.xr",
+    out = "xrack/ui/navigation_mesh.xr",
+)
+
+copy_file(
+    name = "platform_navigation_module",
+    src = "//crates/xrack:ui/platform_navigation.xr",
+    out = "xrack/ui/platform_navigation.xr",
+)
+
+copy_file(
+    name = "capsule_vault_module",
+    src = "//crates/xrack:ui/capsule_vault.xr",
+    out = "xrack/ui/capsule_vault.xr",
+)
+
+copy_file(
+    name = "capsule_stance_module",
+    src = "//crates/xrack:ui/capsule_stance.xr",
+    out = "xrack/ui/capsule_stance.xr",
+)
+
+copy_file(
+    name = "ladder_motion_module",
+    src = "//crates/xrack:ui/ladder_motion.xr",
+    out = "xrack/ui/ladder_motion.xr",
 )
 
 copy_file(
@@ -105,6 +201,12 @@ copy_file(
 )
 
 copy_file(
+    name = "equipment_module",
+    src = "//crates/xrack:ui/equipment.xr",
+    out = "xrack/ui/equipment.xr",
+)
+
+copy_file(
     name = "game2d_module",
     src = "//crates/xrack:ui/game2d.xr",
     out = "xrack/ui/game2d.xr",
@@ -114,6 +216,12 @@ copy_file(
     name = "checkpoints_module",
     src = "//crates/xrack:ui/checkpoints.xr",
     out = "xrack/ui/checkpoints.xr",
+)
+
+copy_file(
+    name = "crafting_module",
+    src = "//crates/xrack:ui/crafting.xr",
+    out = "xrack/ui/crafting.xr",
 )
 
 copy_file(
@@ -141,9 +249,39 @@ copy_file(
 )
 
 copy_file(
+    name = "game_loot_module",
+    src = "//crates/xrack:ui/game_loot.xr",
+    out = "xrack/ui/game_loot.xr",
+)
+
+copy_file(
+    name = "game_random_module",
+    src = "//crates/xrack:ui/game_random.xr",
+    out = "xrack/ui/game_random.xr",
+)
+
+copy_file(
+    name = "impact_events_module",
+    src = "//crates/xrack:ui/impact_events.xr",
+    out = "xrack/ui/impact_events.xr",
+)
+
+copy_file(
     name = "inventory_module",
     src = "//crates/xrack:ui/inventory.xr",
     out = "xrack/ui/inventory.xr",
+)
+
+copy_file(
+    name = "game_run_module",
+    src = "//crates/xrack:ui/game_run.xr",
+    out = "xrack/ui/game_run.xr",
+)
+
+copy_file(
+    name = "game_controls_module",
+    src = "//crates/xrack:ui/game_controls.xr",
+    out = "xrack/ui/game_controls.xr",
 )
 
 copy_file(
@@ -177,9 +315,93 @@ copy_file(
 )
 
 copy_file(
+    name = "player_profile_module",
+    src = "//crates/xrack:ui/player_profile.xr",
+    out = "xrack/ui/player_profile.xr",
+)
+
+copy_file(
     name = "replay_module",
     src = "//crates/xrack:ui/replay.xr",
     out = "xrack/ui/replay.xr",
+)
+
+copy_file(
+    name = "command_replay_module",
+    src = "//crates/xrack:ui/command_replay.xr",
+    out = "xrack/ui/command_replay.xr",
+)
+
+copy_file(
+    name = "replay_archive_module",
+    src = "//crates/xrack:ui/replay_archive.xr",
+    out = "xrack/ui/replay_archive.xr",
+)
+
+copy_file(
+    name = "replay_audit_module",
+    src = "//crates/xrack:ui/replay_audit.xr",
+    out = "xrack/ui/replay_audit.xr",
+)
+
+copy_file(
+    name = "scene_transition_module",
+    src = "//crates/xrack:ui/scene_transition.xr",
+    out = "xrack/ui/scene_transition.xr",
+)
+
+copy_file(
+    name = "encounter_module",
+    src = "//crates/xrack:ui/encounter.xr",
+    out = "xrack/ui/encounter.xr",
+)
+
+copy_file(
+    name = "stage_encounter_module",
+    src = "//crates/xrack:ui/stage_encounter.xr",
+    out = "xrack/ui/stage_encounter.xr",
+)
+
+copy_file(
+    name = "stage_objects_module",
+    src = "//crates/xrack:ui/stage_objects.xr",
+    out = "xrack/ui/stage_objects.xr",
+)
+
+copy_file(
+    name = "status_effects_module",
+    src = "//crates/xrack:ui/status_effects.xr",
+    out = "xrack/ui/status_effects.xr",
+)
+
+copy_file(
+    name = "tile_level_module",
+    src = "//crates/xrack:ui/tile_level.xr",
+    out = "xrack/ui/tile_level.xr",
+)
+
+copy_file(
+    name = "tile_stage_module",
+    src = "//crates/xrack:ui/tile_stage.xr",
+    out = "xrack/ui/tile_stage.xr",
+)
+
+copy_file(
+    name = "stage_navigation_module",
+    src = "//crates/xrack:ui/stage_navigation.xr",
+    out = "xrack/ui/stage_navigation.xr",
+)
+
+copy_file(
+    name = "stage_player_module",
+    src = "//crates/xrack:ui/stage_player.xr",
+    out = "xrack/ui/stage_player.xr",
+)
+
+copy_file(
+    name = "tile_world3d_module",
+    src = "//crates/xrack:ui/tile_world3d.xr",
+    out = "xrack/ui/tile_world3d.xr",
 )
 
 copy_file(
@@ -193,24 +415,61 @@ filegroup(
     srcs = [
         ":animation3d_module",
         ":animation_timeline_module",
+        ":audio_zones_module",
         ":camera3d_module",
+        ":camera_sequence_module",
         ":campaign_module",
         ":canvas_module",
         ":charts_module",
         ":charts3d_module",
+        ":chunk_mesh_module",
+        ":chunk_save_module",
+        ":chunk_stream_module",
+        ":chunk_walker_module",
+        ":scene_navigation_module",
+        ":navigation_mesh_module",
+        ":platform_navigation_module",
+        ":capsule_vault_module",
+        ":capsule_stance_module",
+        ":ladder_motion_module",
         ":checkpoints_module",
+        ":command_replay_module",
         ":crowd_motion_module",
+        ":crafting_module",
         ":dialogue_module",
         ":drag3d_module",
+        ":equipment_module",
         ":game2d_module",
+        ":game_circuit_module",
         ":game3d_module",
+        ":game_loot_module",
+        ":game_maze_module",
+        ":game_random_module",
+        ":game_run_module",
+        ":game_controls_module",
         ":game_save_module",
+        ":impact_events_module",
         ":inventory_module",
         ":measure3d_module",
         ":minimap3d_module",
         ":objectives_module",
+        ":physics_grab_module",
         ":pdf_module",
+        ":player_profile_module",
         ":replay_module",
+        ":replay_archive_module",
+        ":replay_audit_module",
+        ":scene_transition_module",
+        ":encounter_module",
+        ":spawn_pool_module",
+        ":stage_encounter_module",
+        ":stage_navigation_module",
+        ":stage_objects_module",
+        ":stage_player_module",
+        ":status_effects_module",
+        ":tile_level_module",
+        ":tile_stage_module",
+        ":tile_world3d_module",
         ":transform_gizmo3d_module",
     ],
 )

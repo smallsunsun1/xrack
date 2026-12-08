@@ -159,6 +159,463 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(ui.get("distance"), 7.0)
             self.assertEqual(ui.get("angle"), 90.0)
 
+    def test_packaged_equipment_moves_an_item_and_updates_the_stat(self) -> None:
+        source = """
+            import { EquipmentItem, EquipmentResult, EquipmentSlot, GameEquipment } from "xrack/ui/equipment.xr";
+            import { GameInventory, InventoryItem } from "xrack/ui/inventory.xr";
+            import { EffectModifier } from "xrack/ui/status_effects.xr";
+            export component Rig inherits Window {
+                out property <float> speed <- gear.stat("speed", 2);
+                out property <int> stock <- bag.quantity("coil");
+                bag := GameInventory {
+                    catalog: [InventoryItem { id: "coil", stack-limit: 1 }];
+                }
+                gear := GameEquipment {
+                    slots: [EquipmentSlot { id: "drive", kind: "motor" }];
+                    items: [EquipmentItem { id: "coil", kind: "motor",
+                        modifiers: [EffectModifier { stat: "speed", add: 1, multiplier: 2 }] }];
+                    exchange(costs, rewards) => { bag.exchange(costs, rewards) }
+                }
+                callback install() -> bool => {
+                    bag.add("coil", 1);
+                    gear.equip("drive", "coil") == EquipmentResult::Applied
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "rig.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Rig")
+            self.assertTrue(ui.invoke("install"))
+            self.assertEqual(ui.get("speed"), 6.0)
+            self.assertEqual(ui.get("stock"), 0)
+
+    def test_packaged_audio_zones_share_a_feathered_overlap(self) -> None:
+        source = """
+            import { AudioZone, AudioZoneListener, AudioZoneShape, GameAudioZones } from "xrack/ui/audio_zones.xr";
+            export component Lab inherits Window {
+                out property <float> open <- zones.gain("open");
+                out property <float> room <- zones.gain("room");
+                zones := GameAudioZones { listener: AudioZoneListener::At2D(Point2D.new(1px, 0px)); }
+                callback run() -> bool => {
+                    let configured = zones.configure([
+                        AudioZone { id: "open", priority: 0, low-pass-cutoff: 0,
+                            shape: AudioZoneShape::Circle(Point2D.new(0px, 0px), 4px, 2px) },
+                        AudioZone { id: "room", priority: 2, low-pass-cutoff: 800,
+                            shape: AudioZoneShape::Circle(Point2D.new(0px, 0px), 2px, 2px) },
+                    ]);
+                    zones.snap();
+                    configured
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "audio-zones.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Lab")
+            self.assertTrue(ui.invoke("run"))
+            self.assertAlmostEqual(ui.get("open"), 2**-0.5)
+            self.assertAlmostEqual(ui.get("room"), 2**-0.5)
+
+    def test_packaged_controls_codec_combines_keyboard_and_gamepad_profiles(self) -> None:
+        source = """
+            import { GameControlsCodec, GameKeyboardMapper, GameKeyBinding } from "xrack/ui/game_controls.xr";
+            import { GamepadButtonBinding, GamepadInputMapper } from "xrack/ui/replay.xr";
+            export component Game inherits Window {
+                out property <string> pulse <- keys.primary-key("pulse");
+                keys := GameKeyboardMapper { default-bindings: [GameKeyBinding { action: "pulse", key: " " }]; }
+                pad := GamepadInputMapper { default-bindings: [GamepadButtonBinding { button: 2, action: 1 }]; }
+                codec := GameControlsCodec {}
+                callback save() -> [string] => { codec.encode(keys.save-profile(), pad.save-profile()) }
+                callback restore(tokens: [string]) -> bool => {
+                    let profile = codec.decode(tokens);
+                    profile.valid && keys.can-load-profile(profile.keyboard) && pad.can-load-profile(profile.gamepad)
+                        && keys.load-profile(profile.keyboard) && pad.load-profile(profile.gamepad)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "combined-controls.xr"
+            path.write_text(source, encoding="utf-8")
+            app = xrack.load_file(path)
+            stored = app.create("Game").invoke("save")
+            assert isinstance(stored, list)
+            restored = app.create("Game")
+            self.assertTrue(restored.invoke("restore", stored))
+            self.assertEqual(restored.get("pulse"), "Space")
+            self.assertFalse(restored.invoke("restore", stored[:-1]))
+            self.assertEqual(restored.get("pulse"), "Space")
+
+    def test_packaged_stage_encounter_uses_the_marker_tag_and_waits_for_the_slot(self) -> None:
+        source = r"""
+            import { GameStageEncounter, StageSpawn, StageWave } from "xrack/ui/stage_encounter.xr";
+            import { TileStage3D, TileStageCodec, TileStageEdit } from "xrack/ui/tile_stage.xr";
+            export component Depot inherits Window {
+                out property <bool> blocked <- queue.spawn-blocked;
+                out property <int> live <- queue.alive-count;
+                out property <string> kind: "";
+                codec := TileStageCodec {}
+                yard := TileStage3D {}
+                queue := GameStageEncounter {
+                    waves: [StageWave { id: "delivery", title: "Delivery", delay: 0, spawns: [
+                        StageSpawn { marker: "dock", kind: "", time: 0 },
+                        StageSpawn { marker: "dock", kind: "", time: 0 },
+                    ] }];
+                    placement(id) => { yard.placement(id) }
+                    spawned(actor) => { root.kind = actor.kind; }
+                }
+                callback boot() -> bool => {
+                    let doc = codec.decode("S . G\n. . .\n[markers]\nspawn dock 1 1 carrier");
+                    let ready = yard.apply(doc.stage) == TileStageEdit::Applied && queue.start();
+                    if ready { queue.advance(0); }
+                    ready
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "stage-encounter.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Depot")
+            self.assertTrue(ui.invoke("boot"))
+            self.assertEqual(ui.get("kind"), "carrier")
+            self.assertEqual(ui.get("live"), 1)
+            self.assertTrue(ui.get("blocked"))
+
+    def test_packaged_stage_objects_retries_rejected_pickups_once_space_is_free(self) -> None:
+        source = r"""
+            import { GameStageObjects, StageActorCell, StageObjectEventKind } from "xrack/ui/stage_objects.xr";
+            import { TileStage, TileStageCodec } from "xrack/ui/tile_stage.xr";
+            export component Workshop inherits Window {
+                in-out property <bool> accept: false;
+                out property <int> claims: 0;
+                out property <int> taken <- objects.taken-count;
+                private property <TileStage> map;
+                codec := TileStageCodec {}
+                objects := GameStageObjects {
+                    stage <- root.map;
+                    grant(actor, marker) => { root.accept }
+                    event(event) => { if event.kind == StageObjectEventKind::PickedUp { root.claims += 1; } }
+                }
+                callback setup() => {
+                    let result = codec.decode("S . G\n. . .\n[markers]\npickup cache 1 1 battery");
+                    root.map = result.stage;
+                }
+                callback advance() => { objects.sample([StageActorCell { id: "rover", cell: 4 }]); }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "stage-objects.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Workshop")
+            ui.invoke("setup")
+            ui.invoke("advance")
+            self.assertEqual(ui.get("taken"), 0)
+            ui.set("accept", True)
+            ui.invoke("advance")
+            ui.invoke("advance")
+            self.assertEqual(ui.get("taken"), 1)
+            self.assertEqual(ui.get("claims"), 1)
+
+    def test_packaged_stage_markers_keep_identity_after_a_move(self) -> None:
+        source = r"""
+            import { TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue, TileStagePlacement } from "xrack/ui/tile_stage.xr";
+            export component Workshop inherits Window {
+                out property <TileStagePlacement> cargo <- stage.placement("cache");
+                out property <int> cell <- root.cargo.marker.cell;
+                out property <string> tag <- root.cargo.marker.tag;
+                codec := TileStageCodec {}
+                stage := TileStage3D {}
+                callback load() -> bool => {
+                    let map = codec.decode("S . G\n. . .\n[markers]\npickup cache 1 1 电芯");
+                    map.issue == TileStageIssue::Valid && stage.apply(map.stage) == TileStageEdit::Applied
+                }
+                callback move() -> bool => {
+                    stage.move-marker("cache", 5) == TileStageEdit::Applied
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "tile-stage.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Workshop")
+            self.assertTrue(ui.invoke("load"))
+            self.assertEqual(ui.get("cell"), 4)
+            self.assertEqual(ui.get("tag"), "电芯")
+            self.assertTrue(ui.invoke("move"))
+            self.assertEqual(ui.get("cell"), 5)
+            self.assertEqual(ui.get("tag"), "电芯")
+
+    def test_packaged_tile_world_updates_a_route_and_collider(self) -> None:
+        source = r"""
+            import { TileLevelCodec } from "xrack/ui/tile_level.xr";
+            import { TileWorld3D, TileWorldResult } from "xrack/ui/tile_world3d.xr";
+            export component Game inherits Window {
+                out property <int> route <- Model.count(yard.route);
+                yard := TileWorld3D {}
+                codec := TileLevelCodec {}
+                callback run() -> bool => {
+                    let map = codec.decode("S . G\n. . .\n# # #");
+                    yard.apply(map.level) == TileWorldResult::Applied
+                        && yard.set-wall(1, true) == TileWorldResult::Applied
+                }
+                callback collision() -> bool => {
+                    let hit = Physics3D.ray-cast(yard.world, Point3D.new(1.5, 2, 0.5),
+                        Vector3D.new(0, -1, 0), 4);
+                    hit.body > 0 && hit.body == yard.body-at(1)
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "tile-world.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Game")
+            self.assertTrue(ui.invoke("run"))
+            self.assertEqual(ui.get("route"), 5)
+            self.assertTrue(ui.invoke("collision"))
+
+    def test_packaged_replay_archive_retains_the_start_and_audit_samples(self) -> None:
+        source = """
+            import { CheckpointField, CheckpointValue } from "xrack/ui/checkpoints.xr";
+            import { GameCommandTape } from "xrack/ui/command_replay.xr";
+            import { GameReplayArchive, GameReplayArchiveCodec } from "xrack/ui/replay_archive.xr";
+            import { ReplayAuditSample } from "xrack/ui/replay_audit.xr";
+            export component Game inherits Window {
+                files := GameReplayArchiveCodec {}
+                callback write() -> [string] => {
+                    let data = [CheckpointField { key: "energy", value: CheckpointValue::Count(1) }];
+                    files.encode(GameReplayArchive {
+                        initial: ["arena", "选手"], tape: GameCommandTape { context: "arena", rate: 60, ticks: 1, batches: [] },
+                        samples: [ReplayAuditSample { tick: 0, fields: data }, ReplayAuditSample { tick: 1, fields: data }],
+                    })
+                }
+                callback read(tokens: [string]) -> bool => {
+                    let report = files.decode(tokens);
+                    report.valid && Model.at(report.archive.initial, 1, "") == "选手" && Model.count(report.archive.samples) == 2
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "reproduction.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Game")
+            tokens = ui.invoke("write")
+            assert isinstance(tokens, list)
+            self.assertTrue(ui.invoke("read", tokens))
+            self.assertFalse(ui.invoke("read", tokens[:-1]))
+
+    def test_packaged_replay_audit_reports_the_first_changed_field(self) -> None:
+        source = """
+            import { CheckpointField, CheckpointValue } from "xrack/ui/checkpoints.xr";
+            import { GameReplayAudit, ReplayAuditMode } from "xrack/ui/replay_audit.xr";
+            export component Game inherits Window {
+                out property <string> different <- audit.difference.key;
+                out property <bool> diverged <- audit.mode == ReplayAuditMode::Diverged;
+                audit := GameReplayAudit {}
+                callback verify() -> bool => {
+                    audit.record();
+                    audit.capture(0, [CheckpointField { key: "charge", value: CheckpointValue::Count(1) }]);
+                    audit.check();
+                    audit.verify(0, [CheckpointField { key: "charge", value: CheckpointValue::Count(2) }])
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "replay.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Game")
+            self.assertFalse(ui.invoke("verify"))
+            self.assertTrue(ui.get("diverged"))
+            self.assertEqual(ui.get("different"), "charge")
+
+    def test_packaged_scene_transition_commits_under_the_curtain(self) -> None:
+        source = """
+            import { GameSceneTransition, SceneTransitionResult } from "xrack/ui/scene_transition.xr";
+            export component Game inherits Window {
+                out property <float> shade <- fade.curtain-opacity;
+                out property <int> finished: 0;
+                fade := GameSceneTransition {
+                    automatic: false;
+                    cover-seconds: 0.2; reveal-seconds: 0.2;
+                    covered(target, ticket) => { fade.ready(ticket); }
+                    finished(target, ticket, result) => {
+                        if target == "ridge" && result == SceneTransitionResult::Shown { root.finished += 1; }
+                    }
+                    Label { text: "level"; }
+                }
+                callback request() -> int => { fade.request("ridge") }
+                callback tick(seconds: float) => { fade.advance(seconds); }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fade.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Game")
+            self.assertEqual(ui.invoke("request"), 1)
+            ui.invoke("tick", 0.2)
+            self.assertEqual(ui.get("shade"), 1.0)
+            ui.invoke("tick", 0.2)
+            self.assertEqual(ui.get("shade"), 0.0)
+            self.assertEqual(ui.get("finished"), 1)
+
+    def test_packaged_game_run_restores_a_cleared_stage_without_objectives(self) -> None:
+        source = """
+            import { GameLevel } from "xrack/ui/campaign.xr";
+            import { GameRun, RunLoadResult } from "xrack/ui/game_run.xr";
+            export component Route inherits Window {
+                out property <string> stage <- run.level.id;
+                out property <bool> ready <- run.can-advance;
+                out property <int> notices: 0;
+                run := GameRun {
+                    levels: [GameLevel { id: "a", title: "A" }, GameLevel { id: "b", title: "B" }];
+                    restored(level, ticket) => { root.notices += 1; }
+                }
+                callback save() -> [string] => {
+                    run.start(11);
+                    run.complete(run.ticket);
+                    run.save-state()
+                }
+                callback load(tokens: [string]) -> bool => {
+                    run.load-state(tokens) == RunLoadResult::Applied
+                }
+                callback advance() -> bool => { run.advance() }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "route.xr"
+            path.write_text(source, encoding="utf-8")
+            program = xrack.load_file(path)
+            saved = program.create("Route").invoke("save")
+            ui = program.create("Route")
+            self.assertTrue(ui.invoke("load", saved))
+            self.assertEqual(ui.get("stage"), "a")
+            self.assertTrue(ui.get("ready"))
+            self.assertEqual(ui.get("notices"), 1)
+            self.assertTrue(ui.invoke("advance"))
+            self.assertEqual(ui.get("stage"), "b")
+
+    def test_packaged_player_profile_restores_cargo_and_random_state(self) -> None:
+        source = """
+            import { GamePlayerProfile, ProfileLoadResult } from "xrack/ui/player_profile.xr";
+            import { InventoryItem, InventoryStack } from "xrack/ui/inventory.xr";
+            export component Convoy inherits Window {
+                out property <int> crystal <- crew.quantity("crystal");
+                out property <int> seed <- crew.loot-state;
+                crew := GamePlayerProfile {
+                    catalog: [InventoryItem { id: "crystal", stack-limit: 4 }];
+                }
+                callback prepare() -> [string] => {
+                    crew.seed-loot(7);
+                    crew.exchange([], [InventoryStack { id: "crystal", count: 3 }]);
+                    crew.save-state()
+                }
+                callback restore(tokens: [string]) -> bool => {
+                    crew.load-state(tokens) == ProfileLoadResult::Applied
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "convoy.xr"
+            path.write_text(source, encoding="utf-8")
+            program = xrack.load_file(path)
+            saved = program.create("Convoy").invoke("prepare")
+            ui = program.create("Convoy")
+            self.assertEqual(ui.get("crystal"), 0)
+            self.assertTrue(ui.invoke("restore", saved))
+            self.assertEqual(ui.get("crystal"), 3)
+            self.assertEqual(ui.get("seed"), 7)
+
+    def test_packaged_loot_roll_and_pickup_share_a_typed_reward(self) -> None:
+        source = """
+            import { GameLootPickup, GameLootTable, LootClaim, LootEntry, LootOutcome } from "xrack/ui/game_loot.xr";
+            import { GameInventory, InventoryItem } from "xrack/ui/inventory.xr";
+            export component Supplies inherits Window {
+                out property <int> crystal <- bag.quantity("crystal");
+                bag := GameInventory {
+                    catalog: [InventoryItem { id: "crystal", stack-limit: 4 }];
+                }
+                table := GameLootTable {
+                    entries: [LootEntry { weight: 1, outcome: LootOutcome::Item("crystal", 2, 2) }];
+                }
+                cache := GameLootPickup { receive(rewards) => { bag.exchange([], rewards) } }
+                callback collect() -> bool => {
+                    table.reset(7);
+                    let roll = table.roll(1);
+                    let ticket = cache.publish(roll.rewards);
+                    cache.claim(ticket) == LootClaim::Claimed
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "supplies.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Supplies")
+            self.assertTrue(ui.invoke("collect"))
+            self.assertEqual(ui.get("crystal"), 2)
+
+    def test_packaged_crafting_uses_the_slot_freed_by_ingredients(self) -> None:
+        source = """
+            import { CraftRecipe, CraftResult, GameCrafting } from "xrack/ui/crafting.xr";
+            import { GameInventory, InventoryItem, InventoryStack } from "xrack/ui/inventory.xr";
+            export component Workshop inherits Window {
+                out property <int> cores <- bag.quantity("core");
+                bag := GameInventory {
+                    capacity: 1;
+                    catalog: [InventoryItem { id: "ore", stack-limit: 2 }, InventoryItem { id: "core", stack-limit: 1 }];
+                }
+                press := GameCrafting {
+                    recipes: [CraftRecipe { id: "core", ingredients: [InventoryStack { id: "ore", count: 1 }],
+                        products: [InventoryStack { id: "core", count: 1 }], tools: [] }];
+                    exchange(costs, rewards, tools) => { bag.exchange-with-tools(costs, rewards, tools) }
+                }
+                callback run() -> bool => {
+                    bag.add("ore", 1);
+                    let receipt = press.craft("core", 1);
+                    receipt.result == CraftResult::Crafted
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "workshop.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Workshop")
+            self.assertTrue(ui.invoke("run"))
+            self.assertEqual(ui.get("cores"), 1)
+
+    def test_packaged_impact_events_deliver_once_after_a_drop(self) -> None:
+        source = """
+            import { GameImpactEvents } from "xrack/ui/impact_events.xr";
+            export component Drop inherits Window {
+                private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 120);
+                private property <int> body: 0;
+                out property <int> hits: 0;
+                watcher := GameImpactEvents {
+                    receiver <- root.body;
+                    step-count <- Physics3D.step-count(root.world);
+                    contacts <- Physics3D.contacts(root.world, root.body);
+                    threshold: 0.55;
+                    impacted(event) => { root.hits += 1; }
+                }
+                callback drop() => {
+                    let floor = Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0),
+                        Vector3D.new(3.7, 0.2, 2.6), 0, 0.4, 0);
+                    root.body = Physics3D.add-box(root.world, Point3D.new(0, 1.29, 0),
+                        Vector3D.new(0.64, 0.28, 0.64), 1, 0.4, 0);
+                    Physics3D.set-contact-reports(root.world, floor, true, false);
+                    Physics3D.set-contact-reports(root.world, root.body, false, true);
+                    for _ in 300 {
+                        Physics3D.step(root.world);
+                        watcher.deliver();
+                    }
+                }
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "drop.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Drop")
+            ui.invoke("drop")
+            self.assertEqual(ui.get("hits"), 1)
+
     def test_packaged_canvas_in_typed_bindings_and_live_load(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -771,6 +1228,22 @@ class BindingTest(unittest.TestCase):
         self.assertAlmostEqual(world.joint_position(joint), 0.15, places=2)
         self.assertTrue(world.remove_joint(joint))
         self.assertFalse(world.set_joint_limits(joint, 0.0, 1.0))
+
+    def test_joint_break_reports_survive_removal_until_the_next_step(self) -> None:
+        world = xrack.PhysicsWorld3D(xrack.Vector3D(0.0, 0.0, 0.0), 0.01)
+        anchor = xrack.Point3D(0.0, 0.0, 0.0)
+        support = world.add_sphere(anchor, 0.1, 0.0, 0.0, 0.0)
+        panel = world.add_sphere(xrack.Point3D(1.0, 0.0, 0.0), 0.15, 1.0, 0.0, 0.0)
+        joint = world.add_fixed_joint(support, panel, anchor)
+        self.assertTrue(world.set_joint_break_impulse(joint, 1.0, 0.0))
+        self.assertTrue(world.apply_force(panel, xrack.Vector3D(1200.0, 0.0, 0.0)))
+        self.assertTrue(world.step())
+        self.assertTrue(world.joint_broken(joint))
+        self.assertEqual(world.broken_joints(), [joint])
+        self.assertGreater(world.joint_linear_impulse(joint), 1.0)
+        self.assertFalse(world.remove_joint(joint))
+        self.assertTrue(world.step())
+        self.assertEqual(world.broken_joints(), [])
 
     def test_compound_trigger_reports_one_entry(self) -> None:
         world = xrack.PhysicsWorld3D(xrack.Vector3D(0.0, 0.0, 0.0), 0.016)

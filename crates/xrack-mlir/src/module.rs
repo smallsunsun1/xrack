@@ -283,6 +283,29 @@ impl Module {
         Ok(())
     }
 
+    /// Embed text assets before optimization. Already embedded text is independent of its source file.
+    pub fn embed_text_files(
+        self,
+        mut load: impl FnMut(OperationRef<'_>) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        self.visit_operations(|op| {
+            if op.name() == "xr.text_file" && op.attribute("contents").is_none() {
+                let contents = load(op)?;
+                // The consumed module owns the context and every text-file operation.
+                unsafe {
+                    let value = ffi::mlirStringAttrGet(self.context.0, string_ref(&contents));
+                    ffi::mlirOperationSetInherentAttributeByName(
+                        op.raw,
+                        string_ref("contents"),
+                        value,
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        Ok(self)
+    }
+
     /// Rewrite the file-relative paths carried by fonts, images and catalogs.
     pub fn map_file_resource_paths(
         self,

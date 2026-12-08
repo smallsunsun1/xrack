@@ -1,5 +1,5 @@
 use crate::IosDirectory;
-use crate::native_dialog::until_canceled;
+use crate::native_dialog::{ExportSnapshot, export_worker, until_canceled};
 use block2::RcBlock;
 use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
@@ -13,7 +13,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIAlertAction, UIAlertActionStyle, UIAlertController,
     UIAlertControllerStyle, UIDocumentPickerDelegate, UIDocumentPickerViewController,
-    UIModalPresentationStyle, UIViewController, UIViewControllerTransitionCoordinator,
+    UIModalPresentationStyle, UIView, UIViewController, UIViewControllerTransitionCoordinator,
     UIViewControllerTransitionCoordinatorContext,
 };
 use objc2_uniform_type_identifiers::{UTType, UTTypeFolder, UTTypeItem};
@@ -91,6 +91,7 @@ impl TransferRequest {
 
 pub(crate) struct DirectoryRequest {
     pub(crate) reply: oneshot::Sender<Result<Option<IosDirectory>, String>>,
+    pub(crate) writable: bool,
 }
 
 impl DirectoryRequest {
@@ -98,7 +99,7 @@ impl DirectoryRequest {
         let Some(_permit) = until_canceled(self.reply.closed(), queue.lock_owned()).await else {
             return;
         };
-        let result = select_directory(&window, self.reply.closed())
+        let result = select_directory(&window, self.writable, self.reply.closed())
             .await
             .map_err(str::to_owned);
         let _ = self.reply.send(result);
@@ -107,25 +108,28 @@ impl DirectoryRequest {
 
 async fn select_directory(
     window: &Window,
+    writable: bool,
     canceled: impl Future<Output = ()>,
 ) -> Result<Option<IosDirectory>, &'static str> {
-    let Some(directories) = select_folder_urls(window, "", false, canceled).await? else {
+    let Some(directories) =
+        select_folder_urls(DialogHost::Window(window), "", false, canceled).await?
+    else {
         return Ok(None);
     };
     directories
         .into_iter()
         .next()
-        .map(IosDirectory::new)
+        .map(|url| IosDirectory::with_mode(url, writable))
         .transpose()
 }
 
 async fn select_folder_urls(
-    window: &Window,
+    parent: DialogHost<'_>,
     directory: &str,
     multiple: bool,
     canceled: impl Future<Output = ()>,
 ) -> Result<Option<Vec<Retained<NSURL>>>, &'static str> {
-    let (mtm, host) = presenter(window)?;
+    let (mtm, host) = parent.presenter()?;
     // SAFETY: The controller is created on the UIKit main thread. In-place access
     // preserves the security-scoped URL supplied by the document provider.
     let picker = unsafe {
@@ -137,7 +141,7 @@ async fn select_folder_urls(
         configure_picker(&picker, directory, multiple);
         picker
     };
-    present_picker(mtm, &host, &picker, canceled).await
+    present_picker(mtm, &host, &picker, parent.picker_style(), canceled).await
 }
 
 fn source_path(path: &Path) -> Result<&str, String> {
@@ -155,7 +159,7 @@ fn source_path(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| "The source path must be UTF-8.".into())
 }
 
-fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
+pub(super) fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
     let path = source_path(path)?;
     // SAFETY: Construct a file URL from an immutable absolute path.
     Ok(unsafe { NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false) })
@@ -226,7 +230,7 @@ async fn export_files(
     }
     // Exporting through the document picker can leave a copy without a result URL.
     // Select the destination first so the result comes from the coordinated copy.
-    let Some(directory) = select_directory(window, reply.closed()).await? else {
+    let Some(directory) = select_directory(window, true, reply.closed()).await? else {
         return Ok(false);
     };
     drop(permit);
@@ -252,28 +256,82 @@ pub(crate) async fn present(
     request: &NativeDialogPresentation,
     queue: ModalQueue,
 ) -> IosDialogResult {
+    present_on(DialogHost::Window(window), request, queue).await
+}
+
+pub(super) async fn present_on(
+    parent: DialogHost<'_>,
+    request: &NativeDialogPresentation,
+    queue: ModalQueue,
+) -> IosDialogResult {
     let Some(permit) = until_canceled(request.wait_until_abandoned(), queue.lock_owned()).await
     else {
         return IosDialogResult::Ready(NativeDialogResult::Abandoned);
     };
     let result = match request.options.as_ref() {
-        NativeDialogOptions::File(options) => {
-            let selection = open_file(window, options, request).await;
-            drop(permit);
-            match selection {
-                Ok(FileSelection::Folders(urls)) => copy_selected_folders(request, urls).await,
-                Ok(FileSelection::Ready(result)) => Ok(IosDialogResult::Ready(result)),
-                Err(error) => Err(error.to_owned()),
+        NativeDialogOptions::File(options) => match options.export_request() {
+            Ok(Some((source, name))) => export_dialog_file(parent, options, request, source, name)
+                .await
+                .map(IosDialogResult::Ready),
+            Ok(None) => {
+                let selection = open_file(parent, options, request).await;
+                drop(permit);
+                match selection {
+                    Ok(FileSelection::Folders(urls)) => copy_selected_folders(request, urls).await,
+                    Ok(FileSelection::Ready(result)) => Ok(IosDialogResult::Ready(result)),
+                    Err(error) => Err(error.to_owned()),
+                }
             }
-        }
+            Err(error) => Err(error.to_owned()),
+        },
         NativeDialogOptions::Message(options) => {
-            open_message(window, options, request.wait_until_abandoned())
+            open_message(parent, options, request.wait_until_abandoned())
                 .await
                 .map(IosDialogResult::Ready)
                 .map_err(str::to_owned)
         }
     };
     result.unwrap_or_else(|message| IosDialogResult::Ready(NativeDialogResult::Failed(message)))
+}
+
+async fn export_dialog_file(
+    parent: DialogHost<'_>,
+    options: &FileDialogOptions,
+    request: &NativeDialogPresentation,
+    source: &Path,
+    name: &str,
+) -> Result<NativeDialogResult, String> {
+    let Some(snapshot) = until_canceled(
+        request.wait_until_abandoned(),
+        ExportSnapshot::new(source, name, None),
+    )
+    .await
+    else {
+        return Ok(NativeDialogResult::Abandoned);
+    };
+    let snapshot = snapshot?;
+    // Copy into the chosen directory while its security scope is available.
+    let Some(urls) = select_folder_urls(
+        parent,
+        &options.directory,
+        false,
+        request.wait_until_abandoned(),
+    )
+    .await?
+    else {
+        return Ok(NativeDialogResult::Abandoned);
+    };
+    let Some(url) = urls.into_iter().next() else {
+        return Ok(NativeDialogResult::Canceled);
+    };
+    if request.is_abandoned() {
+        return Ok(NativeDialogResult::Abandoned);
+    }
+    let directory = IosDirectory::with_mode(url, true)?;
+    export_worker(move || directory.copy_files(&[snapshot.path().to_owned()]))
+        .await
+        .map_err(|error| format!("Cannot save to Files: {error}"))?;
+    Ok(NativeDialogResult::Exported)
 }
 
 pub(crate) enum IosDialogResult {
@@ -299,7 +357,7 @@ enum FolderChoice {
 }
 
 async fn choose_folders(
-    window: &Window,
+    parent: DialogHost<'_>,
     options: &FileDialogOptions,
     request: &NativeDialogPresentation,
 ) -> Result<FileSelection, &'static str> {
@@ -307,7 +365,7 @@ async fn choose_folders(
     let mut chosen = Vec::new();
     loop {
         let Some(urls) = select_folder_urls(
-            window,
+            parent,
             &options.directory,
             multiple,
             request.wait_until_abandoned(),
@@ -338,7 +396,7 @@ async fn choose_folders(
             .collect::<Vec<_>>()
             .join("\n");
         let choice = choose_alert(
-            window,
+            parent,
             "Selected folders",
             &names,
             &[
@@ -421,20 +479,74 @@ fn copy_folders(
 fn presenter(
     window: &Window,
 ) -> Result<(MainThreadMarker, Retained<UIViewController>), &'static str> {
-    let mtm = MainThreadMarker::new().ok_or("System dialogs require the UIKit main thread.")?;
-    let host = crate::ios::view(window)
-        .and_then(|view| view.window())
-        .and_then(|window| window.rootViewController())
-        .ok_or("The application window has no UIKit root view controller.")?;
-    // SAFETY: The application window and its controller belong to the UIKit main thread.
-    if unsafe { host.presentedViewController().is_some() } {
-        return Err("Another system dialog is still visible.");
+    DialogHost::Window(window).presenter()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DialogHost<'a> {
+    Window(&'a Window),
+    View(&'a UIView),
+}
+
+impl DialogHost<'_> {
+    fn picker_style(self) -> UIModalPresentationStyle {
+        match self {
+            Self::Window(_) => UIModalPresentationStyle::UIModalPresentationFullScreen,
+            // A full-screen cover keeps an embedded view in its UIKit hierarchy.
+            Self::View(_) => UIModalPresentationStyle::UIModalPresentationOverFullScreen,
+        }
     }
-    Ok((mtm, host))
+
+    fn presenter(self) -> Result<(MainThreadMarker, Retained<UIViewController>), &'static str> {
+        let mtm = MainThreadMarker::new().ok_or("System dialogs require the UIKit main thread.")?;
+        let view = match self {
+            Self::Window(window) => {
+                crate::ios::view(window).ok_or("The application window has no UIKit view.")?
+            }
+            Self::View(view) => view,
+        };
+        let window = view
+            .window()
+            .ok_or("The dialog view is outside its UIKit window.")?;
+        let root = window
+            .rootViewController()
+            .ok_or("The application window has no UIKit root view controller.")?;
+        let host = match self {
+            Self::Window(_) => root,
+            Self::View(_) => {
+                // SAFETY: UIKit responders are traversed on their owning main thread.
+                let mut responder = unsafe { view.nextResponder() };
+                let mut controller = None;
+                while let Some(next) = responder {
+                    if next.isKindOfClass(UIViewController::class()) {
+                        // SAFETY: UIKit confirmed the responder's dynamic class above.
+                        controller = Some(unsafe { Retained::cast(next) });
+                        break;
+                    }
+                    // SAFETY: The responder chain is traversed on the main thread.
+                    responder = unsafe { next.nextResponder() };
+                }
+                controller.unwrap_or(root)
+            }
+        };
+        // UIKit can forward presentation from a child to an ancestor. A controller
+        // already presented by an ancestor can present panels for its own content.
+        let mut container = Some(host.clone());
+        while let Some(controller) = container {
+            // SAFETY: The view and its controllers belong to the UIKit main thread.
+            unsafe {
+                if controller.presentedViewController().is_some() {
+                    return Err("Another system dialog is still visible.");
+                }
+                container = controller.parentViewController();
+            }
+        }
+        Ok((mtm, host))
+    }
 }
 
 async fn open_file(
-    window: &Window,
+    parent: DialogHost<'_>,
     options: &FileDialogOptions,
     request: &NativeDialogPresentation,
 ) -> Result<FileSelection, &'static str> {
@@ -442,7 +554,7 @@ async fn open_file(
         FileDialogMode::OpenFile => false,
         FileDialogMode::OpenFiles => true,
         FileDialogMode::SelectFolder | FileDialogMode::SelectFolders => {
-            return choose_folders(window, options, request).await;
+            return choose_folders(parent, options, request).await;
         }
         FileDialogMode::SaveFile => {
             return Err(
@@ -451,7 +563,7 @@ async fn open_file(
         }
     };
     let filters = options.filters()?;
-    let (mtm, host) = presenter(window)?;
+    let (mtm, host) = parent.presenter()?;
 
     // SAFETY: The controller, delegate and window are confined to the UIKit main thread.
     let picker = unsafe {
@@ -475,7 +587,14 @@ async fn open_file(
         configure_picker(&picker, &options.directory, multiple);
         picker
     };
-    let Some(urls) = present_picker(mtm, &host, &picker, request.wait_until_abandoned()).await?
+    let Some(urls) = present_picker(
+        mtm,
+        &host,
+        &picker,
+        parent.picker_style(),
+        request.wait_until_abandoned(),
+    )
+    .await?
     else {
         return Ok(FileSelection::Ready(NativeDialogResult::Abandoned));
     };
@@ -508,6 +627,7 @@ async fn present_picker(
     mtm: MainThreadMarker,
     host: &UIViewController,
     picker: &UIDocumentPickerViewController,
+    style: UIModalPresentationStyle,
     canceled: impl Future<Output = ()>,
 ) -> Result<Option<Vec<Retained<NSURL>>>, &'static str> {
     let (result, finished) = oneshot::channel();
@@ -515,7 +635,7 @@ async fn present_picker(
     // SAFETY: The controller, delegate and window are confined to the UIKit main thread.
     unsafe {
         // Full-screen presentation uses the picker's Cancel button, including on iPad.
-        picker.setModalPresentationStyle(UIModalPresentationStyle::UIModalPresentationFullScreen);
+        picker.setModalPresentationStyle(style);
         picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     }
     let result = present_panel(host, picker, until_canceled(canceled, finished)).await;
@@ -527,7 +647,7 @@ async fn present_picker(
 }
 
 async fn open_message(
-    window: &Window,
+    parent: DialogHost<'_>,
     options: &MessageDialogOptions,
     canceled: impl Future<Output = ()>,
 ) -> Result<NativeDialogResult, &'static str> {
@@ -555,19 +675,19 @@ async fn open_message(
         MessageButtons::YesNo => &[yes, no],
         MessageButtons::YesNoCancel => &[yes, no, cancel],
     };
-    Ok(choose_alert(window, title, &message, buttons, canceled)
+    Ok(choose_alert(parent, title, &message, buttons, canceled)
         .await?
         .map_or(NativeDialogResult::Abandoned, NativeDialogResult::Button))
 }
 
 async fn choose_alert<T: Copy + 'static>(
-    window: &Window,
+    parent: DialogHost<'_>,
     title: &str,
     message: &str,
     buttons: &[(&str, T, UIAlertActionStyle)],
     canceled: impl Future<Output = ()>,
 ) -> Result<Option<T>, &'static str> {
-    let (mtm, host) = presenter(window)?;
+    let (mtm, host) = parent.presenter()?;
     let title = (!title.is_empty()).then(|| NSString::from_str(title));
     let message = (!message.is_empty()).then(|| NSString::from_str(message));
     let (send, receive) = oneshot::channel();

@@ -1,0 +1,62 @@
+import { CraftQuote, CraftRecipe, GameCrafting } from "../../crates/xrack/ui/crafting.xr";
+import { GameInventory, InventoryItem, InventoryResult, InventoryStack } from "../../crates/xrack/ui/inventory.xr";
+
+export component CraftingProbe inherits Window {
+    in-out property <bool> duplicate: false;
+    out property <int> ore <- bag.quantity("ore");
+    out property <int> wire <- bag.quantity("wire");
+    out property <int> tools <- bag.quantity("tool");
+    out property <int> cores <- bag.quantity("core");
+    out property <int> slots <- bag.slots-used;
+    out property <int> changes: 0;
+    out property <int> receipts: 0;
+    out property <int> first-cost <- root.cost.count;
+    out property <int> tool-count <- root.tool.count;
+    out property <int> product-count <- root.product.count;
+    out property <string> status <- match root.last.result {
+        Ready => "ready", Crafted => "crafted", Invalid => "invalid", Busy => "busy",
+        UnknownRecipe => "unknown", Locked => "locked", MissingItems => "missing", NoSpace => "full",
+    };
+
+    private property <CraftQuote> last;
+    private property <InventoryStack> missing;
+    private property <InventoryStack> cost <- Model.at(root.last.costs, 0, root.missing);
+    private property <InventoryStack> tool <- Model.at(root.last.tools, 0, root.missing);
+    private property <InventoryStack> product <- Model.at(root.last.rewards, 0, root.missing);
+
+    bag := GameInventory {
+        capacity: 3;
+        catalog: [
+            InventoryItem { id: "ore", stack-limit: 4 }, InventoryItem { id: "wire", stack-limit: 4 },
+            InventoryItem { id: "tool", stack-limit: 1 }, InventoryItem { id: "core", stack-limit: 1 },
+        ];
+        changed => { root.changes += 1; }
+    }
+
+    book := GameCrafting {
+        recipes <- [
+            CraftRecipe {
+                id: "core", ingredients: [InventoryStack { id: "ore", count: 2 }, InventoryStack { id: "wire", count: 1 }],
+                tools: [InventoryStack { id: "tool", count: 1 }], products: [InventoryStack { id: "core", count: 1 }],
+            },
+            CraftRecipe {
+                id: root.duplicate ? "core" : "replace-tool", ingredients: [InventoryStack { id: "tool", count: 1 }],
+                tools: [InventoryStack { id: "tool", count: 1 }], products: [InventoryStack { id: "tool", count: 1 }],
+            },
+        ];
+        inspect(costs, rewards, tools) => { bag.can-exchange-with-tools(costs, rewards, tools) }
+        exchange(costs, rewards, tools) => { bag.exchange-with-tools(costs, rewards, tools) }
+        crafted(receipt) => { root.receipts += 1; }
+    }
+
+    callback restock() => {
+        bag.restore([InventoryStack { id: "ore", count: 4 }, InventoryStack { id: "wire", count: 2 },
+            InventoryStack { id: "tool", count: 1 }]);
+        root.changes = 0;
+        root.receipts = 0;
+    }
+    callback remove-tool() => { bag.take("tool", 1); }
+    callback request(id: string, amount: int, apply: bool) => {
+        root.last = apply ? book.craft(id, amount) : book.quote(id, amount);
+    }
+}

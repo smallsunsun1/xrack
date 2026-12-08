@@ -10,8 +10,8 @@
 extern "C" {
 #endif
 
-/* Handles belong to the thread that created them. The only cross-thread
-   operation is xrack_post. Returned handles are owned by the caller. */
+/* Handles belong to the thread that created them unless documented otherwise.
+   xrack_post can run from another thread. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
 typedef struct xrack_value xrack_value;
 typedef struct xrack_view xrack_view;
@@ -53,6 +53,37 @@ xrack_view *xrack_view_new(const xrack_component *component, uint32_t width,
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
+/* Microphone streams require media authorization before opening. Read waits up to 80ms
+   on a worker and returns 1 for a frame, 2 on timeout, 0 on shutdown or -1 on error.
+   Each frame holds 480 mono floats at 48 kHz. Read and stop can run on different
+   threads as long as the caller owns the handle until both calls return. */
+typedef struct xrack_voice_capture xrack_voice_capture;
+xrack_voice_capture *xrack_ios_voice_open(void);
+int xrack_ios_voice_read(const xrack_voice_capture *capture, float *samples,
+                         size_t capacity, uint64_t *sequence);
+void xrack_ios_voice_stop(const xrack_voice_capture *capture);
+void xrack_ios_voice_drop(xrack_voice_capture *capture);
+/* The audio worker owns the output. Enqueue returns 1 if queued, 2 while opening,
+   0 after stop or -1 on error. Samples counts mono input consumed by the device.
+   The caller must keep the handle alive for concurrent enqueue, samples or stop calls. */
+typedef struct xrack_voice_playback xrack_voice_playback;
+xrack_voice_playback *xrack_ios_voice_playback_open(void);
+int xrack_ios_voice_playback_enqueue(const xrack_voice_playback *playback, const float *samples,
+                                    size_t count, uint64_t sequence);
+int xrack_ios_voice_playback_samples(const xrack_voice_playback *playback, uint64_t *count);
+void xrack_ios_voice_playback_stop(const xrack_voice_playback *playback);
+void xrack_ios_voice_playback_drop(xrack_voice_playback *playback);
+/* WebKit mounts inside the host UIView and follows a named layout anchor.
+   Sync returns 1 while visible, 0 while hidden, or -1 on error. */
+typedef struct xrack_ios_web_view xrack_ios_web_view;
+xrack_ios_web_view *xrack_ios_web_view_new(xrack_bytes anchor, xrack_bytes url, uint8_t enable_messages);
+int xrack_ios_web_view_sync(const xrack_ios_web_view *web, const xrack_view *view, void *host);
+int xrack_ios_web_view_navigate(const xrack_ios_web_view *web, xrack_bytes url);
+int xrack_ios_web_view_post_message(const xrack_ios_web_view *web, xrack_bytes message);
+/* Null means no message is available. Otherwise the caller owns the returned XRack string. */
+xrack_value *xrack_ios_web_view_take_message(const xrack_ios_web_view *web);
+int xrack_ios_web_view_suspend(const xrack_ios_web_view *web);
+void xrack_ios_web_view_drop(xrack_ios_web_view *web);
 /* The UIKit host keeps the CAMetalLayer alive while it is attached.
    A null layer detaches the drawable without discarding component state. */
 xrack_view *xrack_view_new_metal(const xrack_component *component, void *layer,
@@ -60,6 +91,9 @@ xrack_view *xrack_view_new_metal(const xrack_component *component, void *layer,
 int xrack_view_set_metal_layer(xrack_view *view, void *layer);
 /* 0 presented, 1 retry, 2 occluded or detached, -1 failed. */
 int xrack_view_present(xrack_view *view);
+/* As present, with 3 for an unchanged display tick. Force requests a redraw.
+   If submitted is non-null, writes the total number of submitted drawables. */
+int xrack_view_display_frame(xrack_view *view, int force, uint64_t *submitted);
 /* Install accessibility on an empty UIView. Wake schedules a frame after a native
    action. The function consumes context, including on failure. */
 int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
@@ -68,6 +102,10 @@ int xrack_view_set_ios_accessibility(xrack_view *view, void *host,
    coordinates. Wake runs on the UIKit main thread. This consumes context. */
 int xrack_view_set_ios_file_drop(xrack_view *view, void *host,
                                 xrack_job_fn wake, void *context, xrack_drop_fn release);
+/* Present declarative dialogs from the UIView's controller. Wake runs on the
+   UIKit main thread. This consumes context. */
+int xrack_view_set_ios_dialog_host(xrack_view *view, void *host,
+                                   xrack_job_fn wake, void *context, xrack_drop_fn release);
 typedef struct xrack_documents xrack_documents;
 /* NSURL pointers must remain alive for the copy. Call on a document worker.
    Paths belong to the returned batch until xrack_documents_drop. */
@@ -84,9 +122,16 @@ int xrack_component_set_ios_locale(const xrack_component *component, xrack_bytes
 void xrack_component_refresh_ios_languages(const xrack_component *component);
 /* Main-thread UIView. Returns 1 if sent to UIKit, 0 if inactive, or -1 on error. */
 int xrack_ios_haptic_feedback(void *host, uint32_t feedback);
+/* UIKit main thread. A live request covers the UIView on scene inactivity or active capture. */
+typedef struct xrack_ios_privacy xrack_ios_privacy;
+xrack_ios_privacy *xrack_ios_privacy_create(void *host);
+void xrack_ios_privacy_refresh(xrack_ios_privacy *privacy);
+void xrack_ios_privacy_drop(xrack_ios_privacy *privacy);
 #endif
 #endif
 void xrack_view_drop(xrack_view *view);
+/* Release regenerable render caches on the view's owning thread. */
+int xrack_view_trim_render_caches(xrack_view *view);
 int xrack_view_resize(xrack_view *view, uint32_t width, uint32_t height, float scale);
 typedef struct xrack_view_geometry {
     float left, top, right, bottom;
@@ -146,13 +191,27 @@ int xrack_view_cancel_keys(xrack_view *view);
    or -1 on error. The query uses the last prepared scene. */
 int xrack_view_can_handle_back(xrack_view *view);
 int xrack_view_handle_back(xrack_view *view);
+/* Edge Back direction: 0 for unavailable, 1 for left, and 2 for right. */
+int xrack_view_edge_back_direction(xrack_view *view);
+int xrack_view_begin_edge_back(xrack_view *view);
+int xrack_view_update_edge_back(xrack_view *view, float displacement);
+int xrack_view_end_edge_back(xrack_view *view, uint8_t commit);
 int xrack_view_focus(xrack_view *view, uint8_t focused);
 /* Returns 1 with a logical-pixel caret rectangle, 0 if no IME is active. */
 int xrack_view_ime_area(xrack_view *view, float *x, float *y, float *width, float *height);
 /* IME phases in order are begin, update, commit, and cancel. */
 int xrack_view_composition(xrack_view *view, uint32_t phase, uint64_t id, xrack_bytes text);
 /* Editor positions are UTF-16 code units. The caller drops the returned text.
-   Keyboard kinds are text, password, number, decimal, search, email, URL, and telephone. */
+   Keyboard kinds are text, password, number, decimal, search, email, URL, and telephone.
+   Return keys are auto, next, and done. Field navigation bits 0 and 1 report the
+   available adjacent editors. Bit 2 indicates the field offers navigation.
+   Input purposes 0 through 18 are auto, username, current password, new password,
+   one-time code, email, telephone, name, given name, middle name, family name,
+   street address, address line 1, address line 2, city, region, postal code,
+   country name, and sublocality. The values are stable ABI codes.
+   Keyboard assistance packs capitalization, autocorrection, and spelling into two bits each.
+   Capitalization values are none, words, sentences, and characters.
+   Correction and spelling values are system default, disabled, and enabled. */
 typedef struct xrack_editor {
     uint64_t session;
     xrack_value *text;
@@ -160,15 +219,25 @@ typedef struct xrack_editor {
     size_t caret;
     uint8_t keyboard;
     uint8_t multiline;
+    uint8_t return_key;
+    uint8_t field_navigation;
+    uint8_t purpose;
+    uint8_t keyboard_assistance;
 } xrack_editor;
 /* 1 active editor, 0 none, -1 failed. */
 int xrack_view_read_editor(xrack_view *view, xrack_editor *editor);
+/* Actions in order are submit, previous field, and next field.
+   Returns 1 on success, 0 for an unavailable action or an invalid submission. */
+int xrack_view_editor_action(xrack_view *view, uint64_t session, uint32_t action);
 /* expected is the committed value from the last accepted snapshot. A marked
    range is temporary. SIZE_MAX for both marked offsets commits the value. */
 int xrack_view_edit_text(xrack_view *view, uint64_t session, xrack_bytes expected,
                          xrack_bytes text, size_t anchor, size_t caret,
                          size_t marked_start, size_t marked_end);
-/* Returns 1 with a wake delay in seconds, 0 if no timed frame is pending. */
+/* Exclude time spent hidden from the next frame animation delta. */
+int xrack_view_pause_frame_animations(xrack_view *view);
+/* Returns 1 with a wake delay in seconds, 0 if no frame is pending.
+   A zero delay for a Metal view requests the next display refresh. */
 int xrack_view_next_frame(xrack_view *view, double *seconds);
 
 /* xrack_on and xrack_post consume user data, including on failure.
@@ -181,11 +250,12 @@ int xrack_post(xrack_job_fn job, void *context, xrack_drop_fn release);
 void xrack_value_drop(xrack_value *value);
 /* Scalar kinds are bool=1, int=2, float=3, and string=4. Other values return 0. */
 int xrack_scalar_kind(const xrack_value *value);
-/* Includes record=5 and list=6, in addition to the scalar kinds. */
+/* Includes record=5, list=6, length=7, and color=8, in addition to scalar kinds. */
 int xrack_value_kind(const xrack_value *value);
 xrack_value *xrack_bool(uint8_t value);
 xrack_value *xrack_int(int64_t value);
 xrack_value *xrack_float(double value);
+/* Logical pixels and packed sRGB in 0xRRGGBBAA order. */
 xrack_value *xrack_length(double pixels);
 xrack_value *xrack_color(uint32_t rgba);
 xrack_value *xrack_string(xrack_bytes value);
@@ -212,6 +282,17 @@ int xrack_record_entry(const xrack_value *record, size_t index, xrack_bytes *nam
 int xrack_record_model_length(const xrack_component *component, xrack_bytes name, size_t *out);
 xrack_value *xrack_record_model_row(const xrack_component *component, xrack_bytes name, size_t index);
 /* Actions in order are insert, replace, remove, and move. Only insert/replace read row. */
+/* A key is valid for the lifetime of a row in the current model. */
+typedef struct xrack_model_row_key {
+    uint64_t model;
+    uint64_t row;
+    uint64_t scope;
+} xrack_model_row_key;
+int xrack_record_model_key(const xrack_component *component, xrack_bytes name,
+                           size_t index, xrack_model_row_key *out);
+/* Find the current index. Returns 1 when present, 0 when absent, or -1 on error. */
+int xrack_record_model_index_of_key(const xrack_component *component, xrack_bytes name,
+                                    xrack_model_row_key key, size_t *out);
 int xrack_record_model_edit(const xrack_component *component, xrack_bytes name, uint32_t action,
                              size_t index, size_t destination, const xrack_value *row);
 

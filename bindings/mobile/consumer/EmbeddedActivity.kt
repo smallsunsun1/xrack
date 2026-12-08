@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.text.InputType
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.MotionEvent
@@ -19,10 +20,15 @@ import android.view.inputmethod.InputConnection
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import dev.xrack.platform.XRackSdk
+import dev.xrack.platform.XRackAppLinks
+import dev.xrack.platform.XRackMediaPermissions
+import dev.xrack.platform.XRackScreenOrientation
+import dev.xrack.platform.XRackScreenOrientationController
+import dev.xrack.platform.XRackScreenPrivacy
+import dev.xrack.platform.XRackScreenPrivacyRequest
 import dev.xrack.platform.XRackShareProvider
+import dev.xrack.platform.XRackCredentialStore
 import dev.xrack.platform.XRackDeviceAuthentication
 import dev.xrack.platform.XRackDocumentPicker
 import dev.xrack.platform.XRackLocalNotifications
@@ -43,7 +49,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class EmbeddedActivity : Activity() {
+open class EmbeddedActivity : Activity() {
     private companion object {
         const val NOTIFICATION_PERMISSION = 617
     }
@@ -53,7 +59,6 @@ class EmbeddedActivity : Activity() {
     private var restoration = false
     private var workspace: String? = null
     private var xrack: XRackSurfaceView? = null
-    private var removeSystemBack: (() -> Unit)? = null
     private var networkMonitor: XRackNetworkMonitor? = null
     private var networkUpdates: Job? = null
     private var documentPanel: XRackSurfaceView? = null
@@ -67,6 +72,10 @@ class EmbeddedActivity : Activity() {
     private var pickedDocuments: XRackOpenedDocuments? = null
     private var reminderPanel: XRackSurfaceView? = null
     private var reminderTask: Job? = null
+    private var reminderSettingsUpdates: Job? = null
+    private var credentialTask: Job? = null
+    private var locationFixture: LocationFixture? = null
+    private var observedMediaPermission: Job? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +84,8 @@ class EmbeddedActivity : Activity() {
         val sound = intent.getBooleanExtra("xrack-sound-effect", false)
         val video = intent.getBooleanExtra("xrack-media-player", false)
         val authentication = intent.getBooleanExtra("xrack-authentication", false)
+        val credentials = intent.getBooleanExtra("xrack-credentials", false)
+        val location = intent.getBooleanExtra("xrack-location", false)
         val fileDrop = intent.getBooleanExtra("xrack-file-drop", false)
         val photoPicker = intent.getBooleanExtra("xrack-photo-picker", false)
         val shareSheet = intent.getBooleanExtra("xrack-share-sheet", false)
@@ -86,6 +97,8 @@ class EmbeddedActivity : Activity() {
             sound -> prepareMediaFixture("sound", "click.wav")
             localization -> XRackSdk.prepareBundledUi(this)
             else -> File(cacheDir, when {
+                credentials -> "credentials.mlir"
+                location -> "location.mlir"
                 reminders -> "local-notifications.mlir"
                 documentPicker -> "document-picker.mlir"
                 shareSheet -> "share-sheet.mlir"
@@ -105,8 +118,16 @@ class EmbeddedActivity : Activity() {
         val network = intent.getBooleanExtra("xrack-network", false)
         val documents = intent.getBooleanExtra("xrack-documents", false)
         val systemBars = intent.getBooleanExtra("xrack-system-bars", false)
+        val screenOrientation = this is OrientationActivity
         val appearance = intent.getBooleanExtra("xrack-appearance", false)
+        val nativeDialogs = intent.getBooleanExtra("xrack-native-dialogs", false)
+        val framePacing = intent.getBooleanExtra("xrack-frame-pacing", false)
         val keyboard = intent.getBooleanExtra("xrack-keyboard", false)
+        val keyboardForm = intent.getBooleanExtra("xrack-keyboard-form", false)
+        val autofillForm = intent.getBooleanExtra("xrack-autofill-form", false)
+        val contactAutofill = intent.getBooleanExtra("xrack-contact-autofill", false)
+        val privacyForm = intent.getBooleanExtra("xrack-screen-privacy", false)
+        val permissionObservation = intent.getBooleanExtra("xrack-permission-observation", false)
         val gestures = intent.getBooleanExtra("xrack-gestures", false)
         val geometry = intent.getBooleanExtra("xrack-geometry", false)
         val textMenuOnly = intent.getBooleanExtra("xrack-edit-menu", false)
@@ -114,16 +135,7 @@ class EmbeddedActivity : Activity() {
         restoration = intent.getBooleanExtra("xrack-restore", false)
         workspace = intent.getStringExtra("xrack-window")?.takeIf { it == "A" || it == "B" }
         if ((navigation || restoration) && Build.VERSION.SDK_INT >= 33) {
-            view.onBackAvailabilityChanged = { enabled ->
-                if (enabled && removeSystemBack == null) {
-                    removeSystemBack = SystemBack.install(this) {
-                        if (!view.handleBack()) finishAfterTransition()
-                    }
-                } else if (!enabled) {
-                    removeSystemBack?.invoke()
-                    removeSystemBack = null
-                }
-            }
+            view.installSystemBack(this, ::finishAfterTransition)
         }
         val padded = !geometry || intent.getBooleanExtra("xrack-geometry-padded", false)
         if (geometry) {
@@ -132,6 +144,8 @@ class EmbeddedActivity : Activity() {
         }
         val saved = if (restoration || workspace != null) savedInstanceState?.getByteArray(restorationKey) else null
         view.open(module, when {
+            credentials -> "CredentialsDemo"
+            location -> "LocationDemo"
             reminders -> "LocalNotificationsConsumer"
             documentPicker -> "DocumentPickerConsumer"
             shareSheet -> "ShareSheetConsumer"
@@ -143,10 +157,18 @@ class EmbeddedActivity : Activity() {
             localization -> "LocalizedConsumer"
             documents -> "DocumentConsumer"
             systemBars -> "SystemBarsConsumer"
+            screenOrientation -> "OrientationConsumer"
             network -> "NetworkConsumer"
             haptics -> "HapticConsumer"
             appearance -> "AppearanceConsumer"
+            nativeDialogs -> "NativeDialogConsumer"
+            framePacing -> "FramePacingConsumer"
             keyboard -> "HardwareKeyboardConsumer"
+            keyboardForm -> "KeyboardFormConsumer"
+            autofillForm -> "AutofillConsumer"
+            contactAutofill -> "ContactAutofillConsumer"
+            privacyForm -> "ScreenPrivacyConsumer"
+            permissionObservation -> "PermissionObservationConsumer"
             workspace != null -> "WorkspaceConsumer"
             restoration -> "RestorationConsumer"
             navigation -> "BackConsumer"
@@ -155,6 +177,64 @@ class EmbeddedActivity : Activity() {
             textMenuOnly -> "TextMenuConsumer"
             else -> "Consumer"
         }, restoring = saved)
+        if (nativeDialogs) {
+            val draft = File(cacheDir, "xrack-report-source.txt").apply { writeText("XRack export report 巡检") }
+            view.setValue("export-source", XRackValue.String(draft.absolutePath))
+            view.on("describe-paths") { values ->
+                val paths = (values.single() as XRackValue.List).values.map { (it as XRackValue.String).value }
+                XRackValue.String(paths.joinToString(" | ") { path ->
+                    val file = File(path)
+                    if (file.isDirectory) file.resolve("notes/field-note.txt").readText() else file.readText()
+                })
+            }
+            setContentView(view)
+            return
+        }
+        if (keyboardForm) {
+            showKeyboardForm(view)
+            return
+        }
+        if (autofillForm || contactAutofill) {
+            view.showSoftInputOnFocus = false
+            setContentView(view)
+            return
+        }
+        if (privacyForm) {
+            showScreenPrivacy(view)
+            return
+        }
+        if (permissionObservation) {
+            view.on("open-settings") {
+                XRackAppLinks.openAppSettings(this@EmbeddedActivity)
+                null
+            }
+            view.on("request-microphone") {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 618)
+                null
+            }
+            setContentView(view)
+            observedMediaPermission = MainScope().launch {
+                XRackMediaPermissions.observe(this@EmbeddedActivity, XRackMediaPermissions.Permission.MICROPHONE)
+                    .collect { value ->
+                        val label = when (value) {
+                            XRackMediaPermissions.Status.DENIED -> "Denied"
+                            XRackMediaPermissions.Status.GRANTED -> "Granted"
+                            XRackMediaPermissions.Status.NOT_DECLARED -> "Not declared"
+                        }
+                        view.setValue("microphone-status", XRackValue.String(label))
+                    }
+            }
+            return
+        }
+        if (location) {
+            locationFixture = LocationFixture(this, view)
+            setContentView(view)
+            return
+        }
+        if (credentials) {
+            showCredentials(view)
+            return
+        }
         if (reminders) {
             showReminders(view)
             activation?.let { showReminderActivation(view, it) }
@@ -210,7 +290,23 @@ class EmbeddedActivity : Activity() {
             setContentView(view)
             return
         }
+        if (framePacing) {
+            view.setValue("observe-submissions", XRackValue.Bool(true))
+            view.on("read-submissions") { XRackValue.Int(submittedFrameCount) }
+            setContentView(view)
+            return
+        }
         if (sound || video) {
+            setContentView(view)
+            return
+        }
+        if (screenOrientation) {
+            val orientations = XRackScreenOrientationController(this)
+            view.on("orientation-policy") { arguments ->
+                XRackScreenOrientation.entries.getOrNull((arguments[0] as XRackValue.Int).value.toInt())
+                    ?.let(orientations::set)
+                null
+            }
             setContentView(view)
             return
         }
@@ -384,6 +480,130 @@ class EmbeddedActivity : Activity() {
         })
     }
 
+    private fun showScreenPrivacy(view: XRackSurfaceView) {
+        var first: XRackScreenPrivacyRequest? = null
+        var extra: XRackScreenPrivacyRequest? = null
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        view.on("privacy-changed") { values ->
+            if ((values.first() as XRackValue.Bool).value) {
+                first = XRackScreenPrivacy.protect(window)
+            } else {
+                first?.close()
+                first = null
+            }
+            null
+        }
+        val host = Button(this).apply {
+            text = "Secure host window"
+            setAllCaps(false)
+            setOnClickListener {
+                if (window.attributes.flags and flag == 0) {
+                    window.addFlags(flag)
+                    text = "Clear host window security"
+                } else {
+                    window.clearFlags(flag)
+                    text = "Secure host window"
+                }
+            }
+        }
+        val nested = Button(this).apply {
+            text = "Add privacy request"
+            setAllCaps(false)
+            setOnClickListener {
+                val request = extra
+                if (request == null) {
+                    extra = XRackScreenPrivacy.protect(window)
+                    text = "Remove privacy request"
+                } else {
+                    request.close()
+                    extra = null
+                    text = "Add privacy request"
+                }
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { layout, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                }
+                insets
+            }
+            addView(host)
+            addView(nested)
+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+    }
+
+    private fun showKeyboardForm(view: XRackSurfaceView) {
+        view.showSoftInputOnFocus = false
+        val status = TextView(this)
+        val probe = Button(this).apply {
+            setAllCaps(false)
+            text = "Probe form actions"
+            setOnClickListener {
+                status.text = try {
+                    val nameInfo = EditorInfo()
+                    val name = checkNotNull(view.onCreateInputConnection(nameInfo)) { "missing name connection" }
+                    try {
+                        check(nameInfo.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_NEXT)
+                        check(nameInfo.inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0)
+                        check(nameInfo.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT != 0)
+                        check(!name.performEditorAction(EditorInfo.IME_ACTION_NEXT)) { "accepted an empty name" }
+                        check(view.getValue("submissions") == XRackValue.String("none"))
+                        check(name.setComposingText("Me", 1)) { "could not begin preedit" }
+                        view.setValue("identifier-mode", XRackValue.Bool(true))
+                        check(name.setComposingText("Mei", 1)) { "keyboard settings retired active preedit" }
+                        val during = EditorInfo()
+                        checkNotNull(view.onCreateInputConnection(during)).closeConnection()
+                        check(during.inputType == nameInfo.inputType) { "keyboard settings changed during preedit" }
+                        check(name.commitText("Mei", 1)) { "name edit was rejected" }
+                        check(!name.commitText("stale", 1)) { "retired name connection wrote again" }
+                        val after = EditorInfo()
+                        val updated = checkNotNull(view.onCreateInputConnection(after))
+                        try {
+                            check(after.inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0)
+                            check(after.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT == 0)
+                            check(updated.performEditorAction(EditorInfo.IME_ACTION_NEXT)) { "Next was rejected" }
+                        } finally {
+                            updated.closeConnection()
+                        }
+                        check(view.getValue("submissions") == XRackValue.String("Mei"))
+                        val phoneInfo = EditorInfo()
+                        val phone = checkNotNull(view.onCreateInputConnection(phoneInfo)) { "missing phone connection" }
+                        try {
+                            check(phoneInfo.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_DONE)
+                            check(phone.performEditorAction(EditorInfo.IME_ACTION_DONE)) { "Done was rejected" }
+                            check(view.getValue("submissions") == XRackValue.String("Mei / 123"))
+                            check(view.onCreateInputConnection(EditorInfo()) == null) { "Done retained the editor" }
+                        } finally {
+                            phone.closeConnection()
+                        }
+                    } finally {
+                        name.closeConnection()
+                    }
+                    "XRack form actions passed"
+                } catch (error: IllegalStateException) {
+                    "XRack form actions failed: ${error.message}"
+                }
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { layout, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                }
+                insets
+            }
+            addView(probe)
+            addView(status)
+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+    }
+
     private fun showWorkspace(view: XRackSurfaceView, name: String) {
         // The XRack view consumes the keyboard insets in its own pane.
         val probe = intent.getBooleanExtra("xrack-window-probe", false)
@@ -507,15 +727,6 @@ class EmbeddedActivity : Activity() {
         if (xrack?.handleBack() != true) super.onBackPressed()
     }
 
-    private object SystemBack {
-        fun install(activity: Activity, handleBack: () -> Unit): () -> Unit {
-            val dispatcher = activity.onBackInvokedDispatcher
-            val callback = OnBackInvokedCallback { handleBack() }
-            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            return { dispatcher.unregisterOnBackInvokedCallback(callback) }
-        }
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         XRackLocalNotifications.activation(intent)?.let { activation ->
@@ -588,8 +799,23 @@ class EmbeddedActivity : Activity() {
         networkMonitor = null
     }
 
+    override fun onResume() {
+        super.onResume()
+        locationFixture?.resume()
+    }
+
+    override fun onPause() {
+        locationFixture?.pause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        observedMediaPermission?.cancel()
+        locationFixture?.close()
+        locationFixture = null
+        credentialTask?.cancel()
         reminderTask?.cancel()
+        reminderSettingsUpdates?.cancel()
         reminderPanel = null
         fileTask?.cancel()
         pickedDocuments?.close()
@@ -600,8 +826,6 @@ class EmbeddedActivity : Activity() {
         deviceAuthentication?.cancel()
         documentImport?.cancel()
         stopNetwork()
-        removeSystemBack?.invoke()
-        removeSystemBack = null
         xrack?.onBackAvailabilityChanged = null
         xrack?.close()
         xrack = null
@@ -614,24 +838,102 @@ class EmbeddedActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == NOTIFICATION_PERMISSION) reminderPanel?.let(::updateReminderAuthorization)
+        if (requestCode == LocationFixture.PERMISSION) locationFixture?.reportAuthorization()
     }
 
     private fun updateReminderAuthorization(view: XRackSurfaceView) {
-        val enabled = XRackLocalNotifications.isEnabled(this)
-        view.setValue("authorized", XRackValue.Bool(enabled))
-        view.setValue("status", XRackValue.String(if (enabled) "Reminders enabled" else "Permission required"))
+        val settings = XRackLocalNotifications.settings(this)
+        showReminderSettings(view, settings)
+        val status = when {
+            !settings.appEnabled -> "Permission required"
+            !settings.remindersEnabled -> "Reminder channel is blocked"
+            else -> "Reminders enabled"
+        }
+        view.setValue("status", XRackValue.String(status))
+    }
+
+    private fun showReminderSettings(view: XRackSurfaceView, settings: XRackLocalNotifications.Settings) {
+        val app = if (settings.appEnabled) "Application notifications on" else "Application notifications off"
+        val channel = when (settings.reminderChannel) {
+            XRackLocalNotifications.ReminderChannel.NOT_CREATED -> "not created"
+            XRackLocalNotifications.ReminderChannel.ENABLED -> "enabled"
+            XRackLocalNotifications.ReminderChannel.BLOCKED -> "blocked"
+        }
+        view.setValue("authorized", XRackValue.Bool(settings.remindersEnabled))
+        view.setValue("settings-detail", XRackValue.String("$app · Reminder channel $channel"))
     }
 
     private fun showReminderActivation(view: XRackSurfaceView, activation: XRackLocalNotifications.Activation) {
         view.setValue("activation", XRackValue.String("Opened ${activation.id}: ${activation.route}"))
     }
 
+    private fun showCredentials(view: XRackSurfaceView) {
+        val store = XRackCredentialStore(this)
+        val name = "sample-session"
+        val sample = ByteArray(0)
+        val replacement = byteArrayOf(0x79, 0, -2)
+        val actions = mapOf<String, suspend () -> String>(
+            "save-sample" to {
+                store.write(name, sample)
+                "Sample saved"
+            },
+            "replace-sample" to {
+                store.write(name, replacement)
+                "Replacement saved"
+            },
+            "read-credential" to {
+                val value = store.read(name)
+                when {
+                    value == null -> "No credential saved"
+                    value.contentEquals(sample) -> "Sample credential found"
+                    value.contentEquals(replacement) -> "Replacement credential found"
+                    else -> "Stored credential differs from the sample"
+                }
+            },
+            "remove-credential" to {
+                store.remove(name)
+                "Credential removed"
+            },
+        )
+        for ((callback, operation) in actions) {
+            view.on(callback) {
+                if (credentialTask?.isActive != true) {
+                    view.setValue("busy", XRackValue.Bool(true))
+                    credentialTask = MainScope().launch {
+                        try {
+                            view.setValue("status", XRackValue.String(operation()))
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            view.setValue("status", XRackValue.String(error.message ?: "Credential operation failed"))
+                        } finally {
+                            if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                        }
+                    }
+                }
+                null
+            }
+        }
+        setContentView(view)
+    }
+
     private fun showReminders(view: XRackSurfaceView) {
+        val activity = this
         reminderPanel = view
         updateReminderAuthorization(view)
+        reminderSettingsUpdates = MainScope().launch {
+            XRackLocalNotifications.observeSettings(activity).collect { showReminderSettings(view, it) }
+        }
+        view.on("open-notification-settings") {
+            XRackLocalNotifications.openSettings(activity)
+            null
+        }
         view.on("authorize") {
-            if (Build.VERSION.SDK_INT >= 33 && !XRackLocalNotifications.isEnabled(this@EmbeddedActivity)) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION)
+            val settings = XRackLocalNotifications.settings(activity)
+            if (Build.VERSION.SDK_INT >= 33 && !settings.appEnabled) {
+                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION)
+            } else if (!settings.remindersEnabled) {
+                XRackLocalNotifications.openSettings(activity)
             }
             null
         }
@@ -646,12 +948,13 @@ class EmbeddedActivity : Activity() {
                 } catch (error: Exception) {
                     error.message ?: "Reminder failed"
                 }
+                showReminderSettings(view, XRackLocalNotifications.settings(activity))
                 view.setValue("status", XRackValue.String(result))
             }
         }
         view.on("schedule-reminder") {
             submit("Reminder scheduled") {
-                XRackLocalNotifications.schedule(this@EmbeddedActivity, XRackLocalNotifications.Request(
+                XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
                     "field-trip", "XRack field trip", "Review the itinerary", "itinerary/42", delayMillis = 1_000,
                 ))
             }
@@ -659,14 +962,14 @@ class EmbeddedActivity : Activity() {
         }
         view.on("schedule-cancelable") {
             submit("Cancelable reminder scheduled") {
-                XRackLocalNotifications.schedule(this@EmbeddedActivity, XRackLocalNotifications.Request(
+                XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
                     "discard", "XRack canceled reminder", "This reminder will be canceled", delayMillis = 60_000,
                 ))
             }
             null
         }
         view.on("cancel-reminder") {
-            submit("Reminder canceled") { XRackLocalNotifications.cancel(this@EmbeddedActivity, "discard") }
+            submit("Reminder canceled") { XRackLocalNotifications.cancel(activity, "discard") }
             null
         }
         setContentView(view)
@@ -903,3 +1206,5 @@ class EmbeddedActivity : Activity() {
         })
     }
 }
+
+class OrientationActivity : EmbeddedActivity()

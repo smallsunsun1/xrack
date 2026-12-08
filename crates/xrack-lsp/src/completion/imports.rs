@@ -804,6 +804,7 @@ fn scene_asset_extensions(
         "@environment-url" => Some((&["hdr", "ktx", "ktx2"], &["("])),
         "@instance-table-url" => Some((&["xml", "bin"], &["("])),
         "@particle-shape-url" => Some((&["cbor"], &["("])),
+        "@text-file" => Some((&[], &["("])),
         "@shader-url" | "@material-shader-url" | "@sky-shader-url" => Some((&["wgsl"], &["("])),
         "@texture-url"
             if index >= 2
@@ -831,6 +832,7 @@ fn scene_asset_extensions(
         {
             Some((&["png"], &["("]))
         }
+        "@image-url" => Some((&["png", "svg", "gif"], &["("])),
         "source"
             if enclosing_block(tokens, index)
                 .and_then(|open| tokens.get(open.checked_sub(1)?))
@@ -843,13 +845,15 @@ fn scene_asset_extensions(
 }
 
 fn matches_asset_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            extensions
-                .iter()
-                .any(|expected| ext.eq_ignore_ascii_case(expected))
-        })
+    extensions.is_empty()
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                extensions
+                    .iter()
+                    .any(|expected| ext.eq_ignore_ascii_case(expected))
+            })
 }
 
 pub(super) fn scene_asset_selector_values(

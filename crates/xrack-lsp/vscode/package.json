@@ -77,6 +77,15 @@
           "light": "./media/file-light.svg",
           "dark": "./media/file-dark.svg"
         }
+      },
+      {
+        "id": "xrack-stage",
+        "aliases": ["XRack Stage"],
+        "extensions": [".xrstage"],
+        "icon": {
+          "light": "./media/file-light.svg",
+          "dark": "./media/file-dark.svg"
+        }
       }
     ],
     "grammars": [
@@ -84,9 +93,18 @@
         "language": "xrack",
         "scopeName": "source.xrack",
         "path": "./syntaxes/xrack.tmLanguage.json"
+      },
+      {
+        "language": "xrack-stage",
+        "scopeName": "source.xrack-stage",
+        "path": "./syntaxes/xrack-stage.tmLanguage.json"
       }
     ],
     "commands": [
+      {
+        "command": "xrack.importTiledStage",
+        "title": "XRack: Import Tiled Stage…"
+      },
       {
         "command": "xrack.openPreview",
         "title": "XRack: Open Live Preview",

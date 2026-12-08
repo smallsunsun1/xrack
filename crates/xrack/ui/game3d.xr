@@ -278,6 +278,134 @@ export component SpringArm3D inherits Rectangle {
     }
 }
 
+export component FollowCamera3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> target;
+    in property <float> target-height: 0.55;
+    in property <float> yaw: 0;
+    in property <float> pitch: 22;
+    in property <float> distance: 5;
+    in property <float> shoulder: 0;
+    in property <float> follow-half-life: 0.10;
+    in property <float> turn-half-life: 0.045;
+    in property <float> shoulder-half-life: 0.10;
+    in property <float> return-half-life: 0.22;
+    in property <float> max-follow-lag: 1.4;
+    in property <float> radius: 0.22;
+    in property <float> margin: 0.04;
+    in property <int> group-mask: 4294967295;
+    in property <int> ignore-body: 0;
+    in property <bool> avoidance: true;
+
+    private property <bool> initialized: false;
+    private property <point3d> pivot-state;
+    private property <point3d> origin;
+    private property <float> yaw-state: 0;
+    private property <float> pitch-state: 0;
+    private property <float> shoulder-state: 0;
+    private property <float> length-state: 0;
+    private property <point3d> aim <- Point3D.new(root.target.x,
+        root.target.y + (Math.is-finite(root.target-height) ? root.target-height : 0), root.target.z);
+    private property <point3d> target-pivot <- root.finite-point(root.aim) ? root.aim
+        : root.initialized ? root.pivot-state : root.origin;
+    private property <float> target-yaw <- Math.is-finite(root.yaw) ? root.wrap(root.yaw) : root.yaw-state;
+    private property <float> target-pitch <- Math.is-finite(root.pitch) ? Math.clamp(root.pitch, -85, 85) : root.pitch-state;
+    private property <float> target-shoulder <- Math.is-finite(root.shoulder) ? root.shoulder : root.shoulder-state;
+    private property <float> boom-distance <- Math.is-finite(root.distance) && root.distance > 0 ? root.distance : 5;
+    private property <float> yaw-radians <- Math.to-radians(root.view-yaw);
+    private property <float> pitch-radians <- Math.to-radians(root.view-pitch);
+    private property <float> horizontal <- Math.cos(root.pitch-radians) * root.boom-distance;
+    private property <point3d> desired-eye <- Point3D.new(
+        root.pivot-position.x + Math.sin(root.yaw-radians) * root.horizontal + Math.cos(root.yaw-radians) * root.view-shoulder,
+        root.pivot-position.y + Math.sin(root.pitch-radians) * root.boom-distance,
+        root.pivot-position.z + Math.cos(root.yaw-radians) * root.horizontal - Math.sin(root.yaw-radians) * root.view-shoulder);
+    private property <vector3d> eye-offset <- Vector3D.new(root.desired-eye.x - root.target-pivot.x,
+        root.desired-eye.y - root.target-pivot.y, root.desired-eye.z - root.target-pivot.z);
+    private property <float> desired-length <- Math.hypot(Math.hypot(root.eye-offset.x, root.eye-offset.z), root.eye-offset.y);
+
+    out property <point3d> pivot-position <- lag.eye-position;
+    out property <float> view-yaw <- root.initialized ? root.yaw-state : root.target-yaw;
+    out property <float> view-pitch <- root.initialized ? root.pitch-state : root.target-pitch;
+    out property <float> view-shoulder <- root.initialized ? root.shoulder-state : root.target-shoulder;
+    out property <float> arm-length <- root.initialized ? Math.min(root.length-state, boom.arm-length) : boom.arm-length;
+    out property <bool> blocked <- boom.blocked;
+    out property <bool> pivot-blocked <- lag.blocked;
+    out property <bool> recovering <- boom.arm-length - root.arm-length > 0.002;
+    out property <point3d> eye-position <- root.desired-length > 0 && Math.is-finite(root.desired-length)
+        ? boom.point-at(root.arm-length / root.desired-length) : root.target-pivot;
+    out property <quaternion3d> eye-orientation <- boom.eye-orientation;
+    out property <vector3d> planar-forward <- Vector3D.normalized(Vector3D.new(-root.eye-offset.x, 0, -root.eye-offset.z));
+
+    visible: false;
+
+    lag := SpringArm3D {
+        world <- root.world;
+        pivot <- root.target-pivot;
+        desired-eye <- root.initialized ? root.pivot-state : root.target-pivot;
+        radius <- root.radius; margin <- root.margin; group-mask <- root.group-mask;
+        ignore-body <- root.ignore-body; enabled <- root.avoidance;
+    }
+    boom := SpringArm3D {
+        world <- root.world;
+        pivot <- root.target-pivot;
+        desired-eye <- root.desired-eye;
+        radius <- root.radius; margin <- root.margin; group-mask <- root.group-mask;
+        ignore-body <- root.ignore-body; enabled <- root.avoidance;
+    }
+
+    pure function finite-point(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function wrap(angle: float) -> float {
+        let remainder = Math.mod(angle, 360.0);
+        remainder < 0 ? remainder + 360 : remainder
+    }
+
+    pure function blend(seconds: float, half-life: float) -> float {
+        half-life > 0 && Math.is-finite(half-life) ? 1 - Math.pow(0.5, seconds / half-life) : 1
+    }
+
+    pure function lagged(position: point3d, target: point3d, weight: float) -> point3d {
+        let dx = position.x - target.x;
+        let dy = position.y - target.y;
+        let dz = position.z - target.z;
+        let error = Math.hypot(Math.hypot(dx, dz), dy);
+        let limit = Math.is-finite(root.max-follow-lag) ? Math.max(0, root.max-follow-lag) : 0;
+        let fraction = error > 0 ? Math.min(1 - weight, limit / error) : 0;
+        Math.is-finite(error) ? Point3D.new(target.x + dx * fraction, target.y + dy * fraction, target.z + dz * fraction) : target
+    }
+
+    callback snap() => {
+        root.pivot-state = root.target-pivot;
+        root.yaw-state = root.target-yaw;
+        root.pitch-state = root.target-pitch;
+        root.shoulder-state = root.target-shoulder;
+        root.initialized = true;
+        root.length-state = boom.arm-length;
+    }
+
+    callback advance(seconds: float) => {
+        if seconds > 0 && Math.is-finite(seconds) {
+            if !root.initialized { root.snap(); }
+            else {
+                let length = root.arm-length;
+                let turn = root.blend(seconds, root.turn-half-life);
+                let delta-yaw = root.wrap(root.target-yaw - root.yaw-state + 180) - 180;
+                root.yaw-state = root.wrap(root.yaw-state + delta-yaw * turn);
+                root.pitch-state += (root.target-pitch - root.pitch-state) * turn;
+                let shift = root.blend(seconds, root.shoulder-half-life);
+                root.shoulder-state = root.shoulder-state * (1 - shift) + root.target-shoulder * shift;
+                root.pivot-state = root.lagged(root.pivot-position, root.target-pivot, root.blend(seconds, root.follow-half-life));
+                root.pivot-state = lag.eye-position;
+                let safe-length = boom.arm-length;
+                root.length-state = safe-length <= length ? safe-length
+                    : length + (safe-length - length) * root.blend(seconds, root.return-half-life);
+            }
+        }
+    }
+}
+
 export struct NavigationPoint3D { position: point3d }
 export struct NavigationLink3D { from-node: int, to-node: int, enabled: bool, two-way: bool, penalty: float }
 

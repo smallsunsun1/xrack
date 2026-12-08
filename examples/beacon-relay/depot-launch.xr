@@ -1,0 +1,192 @@
+import { EncounterPhase, EncounterRetirement } from "../../crates/xrack/ui/encounter.xr";
+import { GameStageEncounter, StageEncounterActor, StageSpawn, StageWave } from "../../crates/xrack/ui/stage_encounter.xr";
+import { TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue, TileStagePlacement } from "../../crates/xrack/ui/tile_stage.xr";
+
+struct DepotCollider { shape: string, position: point3d, size: vector3d }
+struct DeployedCourier {
+    id: string, mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color, body: int,
+}
+
+export component DepotLaunch inherits Window {
+    width: 780px; height: 458px; title: "XRack · Depot Launch"; background: #122031;
+
+    in-out property <bool> invalid-plan: false;
+    out property <int> alive <- launch.alive-count;
+    out property <int> pending <- launch.pending-count;
+    out property <int> ticket <- launch.ticket;
+    out property <bool> blocked <- launch.spawn-blocked;
+    out property <int> produced: 0;
+    out property <int> bodies <- Model.count(root.deployed);
+    out property <int> probe-body: 0;
+    out property <string> first-id <- root.first.id;
+    out property <float> first-x <- root.first.world.x;
+    out property <string> last-kind: "";
+    out property <string> status: "Load the depot";
+
+    private property <bool> ready: false;
+    private property <int> reserve-body: 0;
+    private property <length> tile-size: 41px;
+    private property <[DeployedCourier]> deployed;
+    private property <scenemodel3d> couriers <- Scene3D.prepare(root.deployed);
+    private property <scenemodel3d> model <- Scene3D.combine(yard.scene, root.couriers);
+    private property <string> authored:
+        "S . . . . . G\n. # . . . # .\n. . . . . . .\n[markers]\nspawn dock 1 0 carrier\nspawn ridge 5 2 scout";
+    private property <StageEncounterActor> missing;
+    private property <StageEncounterActor> first <- Model.at(launch.actors, 0, root.missing);
+
+    codec := TileStageCodec {}
+    yard := TileStage3D { origin: Point3D.new(-3.5, 0, -1.5); tile-width <- root.tile-size; tile-height <- root.tile-size; }
+    launch := GameStageEncounter {
+        max-alive: 3;
+        waves <- [StageWave { id: "couriers", title: "Courier shift", delay: 0, spawns: [
+            StageSpawn { marker: root.invalid-plan ? "missing" : "dock", kind: "", time: 0 },
+            StageSpawn { marker: "dock", kind: "relay", time: 0 },
+            StageSpawn { marker: "ridge", kind: "", time: 0 },
+        ] }];
+        placement(id) => { yard.placement(id) }
+        can-spawn(kind, spawn) => { root.free(spawn) }
+        spawned(actor) => {
+            let position = actor.world;
+            let center = Point3D.new(position.x, position.y + 0.22, position.z);
+            let body = actor.kind == "scout" ? Physics3D.add-sphere(yard.world, center, 0.22, 1, 0, 0)
+                : Physics3D.add-box(yard.world, center, Vector3D.new(0.44, 0.44, 0.44), 1, 0.3, 0);
+            Physics3D.set-collision-filter(yard.world, body, 1, 0);
+            Model.append(root.deployed, DeployedCourier {
+                id: actor.id, body: body, mesh: actor.kind == "scout" ? "primitive:sphere" : "primitive:box",
+                x: center.x, y: center.y, z: center.z, yaw: 0, pitch: 0, roll: 0,
+                scale-x: 0.44, scale-y: 0.44, scale-z: 0.44,
+                color: actor.kind == "scout" ? #b2afea : actor.kind == "relay" ? #90d9c1 : #ecb785,
+            });
+            root.produced += 1;
+            root.last-kind = actor.kind;
+        }
+        retired(actor, reason) => {
+            let row = Model.index-of(root.deployed, "id", actor.id);
+            if row >= 0 {
+                let copy = Model.at(root.deployed, row, root.absent-body);
+                Physics3D.remove(yard.world, copy.body);
+                Model.remove(root.deployed, row);
+            }
+        }
+        stopped(ticket, actors) => {
+            for row in root.deployed { Physics3D.remove(yard.world, row.body); }
+            root.deployed = [];
+        }
+    }
+    private property <DeployedCourier> absent-body;
+
+    pure function free(site: TileStagePlacement) -> bool {
+        let point = site.world;
+        let center = Point3D.new(point.x, point.y + 0.24, point.z);
+        Model.is-empty(Physics3D.shape-overlap(yard.world, center, Vector3D.new(0, 0, 0), [
+            DepotCollider { shape: "box", position: Point3D.new(0, 0, 0), size: Vector3D.new(0.58, 0.48, 0.58) },
+        ], 2, 0, false))
+    }
+    pure function pad-map-x(id: string) -> length { let pad = yard.placement(id); pad.map.x }
+    pure function pad-map-y(id: string) -> length { let pad = yard.placement(id); pad.map.y }
+
+    callback setup() => {
+        let stage = codec.decode(root.authored);
+        if stage.issue == TileStageIssue::Valid && yard.apply(stage.stage) == TileStageEdit::Applied {
+            root.ready = true;
+            root.status = "Depot ready";
+        }
+    }
+
+    callback hold() => {
+        if root.reserve-body > 0 {
+            Physics3D.remove(yard.world, root.reserve-body);
+            root.reserve-body = 0;
+            root.status = "Dock released";
+        } else {
+            let pad = yard.placement("dock");
+            if pad.found && root.free(pad) {
+                root.reserve-body = Physics3D.add-box(yard.world, Point3D.new(pad.world.x, 0.25, pad.world.z),
+                    Vector3D.new(0.54, 0.5, 0.54), 0, 0.4, 0);
+                Physics3D.set-collision-filter(yard.world, root.reserve-body, 1, 0);
+                root.status = "Dock occupied";
+            }
+        }
+    }
+
+    callback move-dock() => {
+        let current = yard.placement("dock");
+        if yard.move-marker("dock", current.marker.cell == 1 ? 3 : 1) == TileStageEdit::Applied {
+            root.status = "Dock marker moved";
+        }
+    }
+
+    callback begin() -> bool => {
+        let accepted = launch.start();
+        root.status = accepted ? "Shift queued" : "Spawn plan rejected";
+        accepted
+    }
+
+    callback tick() => {
+        launch.advance(0);
+        root.status = root.blocked ? "Waiting for a spawn point" : root.alive > 0 ? "Couriers deployed" : "No couriers deployed";
+    }
+
+    callback dispose(ticket: int, id: string) -> bool => { launch.retire(ticket, id, EncounterRetirement::Despawned) }
+    callback cancel() -> bool => { launch.cancel(root.ticket) }
+
+    callback probe(x: float, z: float) => {
+        let hit = Physics3D.ray-cast(yard.world, Point3D.new(x, 2, z), Vector3D.new(0, -1, 0), 4, 2, 0, false);
+        root.probe-body = hit.body;
+    }
+
+    Text { x: 23px; y: 12px; width: 540px; height: 44px; text: "Depot Launch"; color: #eef8ff; font-size: 30px; }
+    status-label := Text { x: 455px; y: 24px; width: 301px; height: 27px;
+        horizontal-alignment: right; text <- root.status; color: #aadfce; font-size: 16px; }
+    Rectangle {
+        x: 23px; y: 74px; width: 348px; height: 232px; background: #284457; border-radius: 10px;
+        Text { x: 14px; y: 10px; text: "2D / BIRTHPLACES AND COURIERS"; color: #add5de; }
+        TileMap2D {
+            x: 31px; y: 57px; width: 287px; height: 123px; source: @image-url("terrain-atlas.png");
+            frame-columns: 2; map-columns <- yard.stage.level.columns;
+            tile-width <- root.tile-size; tile-height <- root.tile-size; tiles <- yard.stage.level.cells;
+        }
+        Rectangle { x <- 18px + root.pad-map-x("dock"); y <- 44px + root.pad-map-y("dock");
+            width: 26px; height: 26px; border-radius: 6px; border-color: #edb785; border-width: 2px; visible <- root.ready; }
+        Rectangle { x <- 18px + root.pad-map-x("ridge"); y <- 44px + root.pad-map-y("ridge");
+            width: 26px; height: 26px; border-radius: 6px; border-color: #b8afec; border-width: 2px; visible <- root.ready; }
+        for actor in launch.actors: Rectangle {
+            x <- 23px + actor.map.x; y <- 49px + actor.map.y; width: 16px; height: 16px; border-radius: 8px;
+            background <- actor.kind == "scout" ? #b8afec : actor.kind == "relay" ? #90d9c1 : #ecb785;
+        }
+    }
+    SceneView3D {
+        x: 396px; y: 74px; width: 360px; height: 232px; camera: "eye";
+        scene-background: #284457; scene-tone-map: none; ambient-intensity: 0.86;
+        model <- root.model;
+        eye := Camera3D {
+            position: Point3D.new(4.5, 5.8, 7); look-at-point: Point3D.new(0, 0.32, 0); orthographic-height: 5.6;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.25)); }
+        Model3D {
+            mesh: "primitive:box"; visible <- root.reserve-body > 0;
+            position <- Physics3D.position(yard.world, root.reserve-body);
+            scale: Vector3D.new(0.54, 0.5, 0.54); color: #b46965;
+        }
+    }
+    Text { x: 410px; y: 84px; text: "3D / LIVE COURIER INSTANCES"; color: #add5de; }
+    summary-label := Text {
+        x: 23px; y: 324px; width: 733px; height: 25px; font-size: 15px; color: #bdd5e0;
+        text <- Strings.format("Live {}   ·   Queued {}   ·   Bodies {}   ·   Last prefab {}",
+            root.alive, root.pending, root.bodies, root.last-kind == "" ? "—" : root.last-kind);
+    }
+    load-button := Button { x: 23px; y: 371px; width: 104px; height: 39px;
+        text: "Load map"; enabled <- !root.ready; clicked => { root.setup(); } }
+    hold-button := Button { x: 138px; y: 371px; width: 127px; height: 39px;
+        text <- root.reserve-body == 0 ? "Hold dock" : "Release dock"; enabled <- root.ready; clicked => { root.hold(); } }
+    begin-button := Button { x: 276px; y: 371px; width: 98px; height: 39px; text: "Queue";
+        enabled <- root.ready && (launch.phase == EncounterPhase::Idle || launch.phase == EncounterPhase::Completed);
+        clicked => { root.begin(); } }
+    tick-button := Button { x: 385px; y: 371px; width: 104px; height: 39px; text: "Dispatch";
+        enabled <- root.pending > 0; clicked => { root.tick(); } }
+    move-button := Button { x: 500px; y: 371px; width: 121px; height: 39px; text: "Move dock";
+        enabled <- root.ready && root.reserve-body == 0; clicked => { root.move-dock(); } }
+    retire-button := Button { x: 632px; y: 371px; width: 124px; height: 39px; text: "Return first";
+        enabled <- root.alive > 0; clicked => { root.dispose(root.ticket, root.first-id); } }
+}

@@ -1,8 +1,6 @@
 package dev.xrack.platform
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.view.DragEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +53,7 @@ internal class XRackFileDrop(
         val drop = sequence
         if (!offer(drop, event.x, event.y, true)) return false
         val permissions = try {
-            hostActivity(context)?.requestDragAndDropPermissions(event)
+            context.xrackHostActivity()?.requestDragAndDropPermissions(event)
         } catch (error: RuntimeException) {
             finish(drop, null, error.message ?: "Could not access the dropped files.")
             return false
@@ -85,9 +83,4 @@ internal class XRackFileDrop(
         // Keep the canceled job until its worker has released the URI grants.
     }
 
-    private tailrec fun hostActivity(context: Context): Activity? = when (context) {
-        is Activity -> context
-        is ContextWrapper -> if (context.baseContext !== context) hostActivity(context.baseContext) else null
-        else -> null
-    }
 }

@@ -21,6 +21,7 @@ enum Options {
         title: String,
         directory: String,
         file_name: String,
+        export_source: Option<String>,
         filters: Vec<(String, Vec<String>)>,
         filter_error: Option<&'static str>,
     },
@@ -38,7 +39,7 @@ impl From<NativeDialogPresentation> for Panel {
         let options = match request.options.as_ref() {
             NativeDialogOptions::File(file) => {
                 use FileDialogMode::*;
-                let (filters, filter_error) = match file.filters() {
+                let (filters, mut filter_error) = match file.filters() {
                     Ok(filters) => (
                         filters
                             .into_iter()
@@ -53,13 +54,22 @@ impl From<NativeDialogPresentation> for Panel {
                     ),
                     Err(error) => (Vec::new(), Some(error)),
                 };
+                let (export_source, file_name) = match file.export_request() {
+                    Ok(Some((_, name))) => (Some(file.export_source.clone()), name.to_owned()),
+                    Ok(None) => (None, file.file_name.clone()),
+                    Err(error) => {
+                        filter_error = Some(error);
+                        (None, file.file_name.clone())
+                    }
+                };
                 Options::File {
                     save: file.mode == SaveFile,
                     directories: matches!(file.mode, SelectFolder | SelectFolders),
                     multiple: matches!(file.mode, OpenFiles | SelectFolders),
                     title: file.title.clone(),
                     directory: file.directory.clone(),
-                    file_name: file.file_name.clone(),
+                    file_name,
+                    export_source,
                     filters,
                     filter_error,
                 }
@@ -92,6 +102,7 @@ impl From<NativeDialogPresentation> for Panel {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Response {
     Files { paths: Vec<String> },
+    Exported,
     Button { button: Button },
     Canceled,
     Failed { message: String },
@@ -111,6 +122,7 @@ impl From<Response> for NativeDialogResult {
         match result {
             Response::Files { paths } if paths.is_empty() => Self::Canceled,
             Response::Files { paths } => Self::Files(paths),
+            Response::Exported => Self::Exported,
             Response::Button { button } => Self::Button(match button {
                 Button::Ok => StandardButtonKind::Ok,
                 Button::Yes => StandardButtonKind::Yes,

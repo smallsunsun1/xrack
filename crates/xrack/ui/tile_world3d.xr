@@ -1,0 +1,263 @@
+import { TileLevel } from "tile_level.xr";
+
+export enum TileWorldResult { Applied, Unchanged, InvalidMap, InvalidGeometry, RouteBlocked, Occupied, PhysicsRejected, Busy }
+
+export struct TileWorldSolid3D {
+    id: string, mesh: string, x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+    body: int, first-cell: int, cell-count: int,
+}
+
+struct TileWorldGeometry {
+    origin: point3d, cell-size: float, wall-height: float, floor-depth: float,
+    wall-color: color, floor-color: color,
+}
+
+struct TileWorldLayout {
+    level: TileLevel, geometry: TileWorldGeometry, solids: [TileWorldSolid3D],
+    cell-bodies: [int], route: [int], revision: int,
+}
+
+struct TileWorldBox { shape: string, position: point3d, size: vector3d }
+
+export component TileWorld3D inherits Rectangle {
+    in property <point3d> origin;
+    in property <float> cell-size: 1;
+    in property <float> wall-height: 0.8;
+    in property <float> floor-depth: 0.2;
+    in property <color> wall-color: #5d859a;
+    in property <color> floor-color: #355166;
+    in property <vector3d> gravity: Vector3D.new(0, -9.81, 0);
+    in property <int> steps-per-second: 60;
+    in property <bool> require-route: true;
+    in property <int> occupant-groups: 0;
+
+    out property <physicsworld3d> world <- root.physics;
+    out property <TileLevel> level <- root.committed.level;
+    out property <[TileWorldSolid3D]> solids <- root.committed.solids;
+    out property <[int]> route <- root.committed.route;
+    out property <int> revision <- root.committed.revision;
+    out property <int> wall-count <- Math.max(0, Model.count(root.solids) - 1);
+    out property <scenemodel3d> scene <- Scene3D.prepare(root.solids);
+
+    private property <physicsworld3d> physics: Physics3D.new(root.gravity, 1.0 / Math.clamp(root.steps-per-second, 1, 1000));
+    private property <TileWorldLayout> committed;
+    private property <[int]> patch-cells;
+    private property <[int]> next-cells;
+    private property <[int]> next-bodies;
+    private property <[int]> created;
+    private property <[TileWorldSolid3D]> next-solids;
+    private property <TileWorldSolid3D> no-solid;
+    private property <TileWorldResult> result: TileWorldResult::InvalidMap;
+    private property <int> run-start: 0;
+    private property <int> run-width: 0;
+    private property <bool> busy: false;
+
+    visible: false;
+
+    callback changed(revision: int);
+
+    pure function cell-center(index: int) -> point3d {
+        let grid = root.committed.geometry;
+        let columns = root.level.columns;
+        if index < 0 || index >= Model.count(root.level.cells) || columns <= 0 { grid.origin }
+        else {
+            Point3D.new(grid.origin.x + (index % columns + 0.5) * grid.cell-size, grid.origin.y,
+                grid.origin.z + (index / columns + 0.5) * grid.cell-size)
+        }
+    }
+
+    pure function cell-index(point: point3d) -> int {
+        let grid = root.committed.geometry;
+        let columns = Math.max(1, root.level.columns);
+        let rows = Model.count(root.level.cells) / columns;
+        let size = Math.max(0.001, grid.cell-size);
+        let x = (point.x - grid.origin.x) / size;
+        let z = (point.z - grid.origin.z) / size;
+        x >= 0 && z >= 0 && x < columns && z < rows ? Math.floor(z) * columns + Math.floor(x) : -1
+    }
+
+    pure function map-position(point: point3d, tile-width: length, tile-height: length) -> point2d {
+        let grid = root.committed.geometry;
+        root.revision > 0 ? Point2D.new(
+            (point.x - grid.origin.x) / grid.cell-size * tile-width,
+            (point.z - grid.origin.z) / grid.cell-size * tile-height
+        ) : Point2D.new(0px, 0px)
+    }
+
+    pure function body-at(index: int) -> int { Model.at(root.committed.cell-bodies, index, 0) }
+
+    pure function valid-geometry(grid: TileWorldGeometry, columns: int, rows: int) -> bool {
+        grid.cell-size >= 0.001 && grid.wall-height >= 0.001 && grid.floor-depth >= 0.001
+            && Math.abs(grid.origin.x) <= 10000 && Math.abs(grid.origin.y) <= 10000 && Math.abs(grid.origin.z) <= 10000
+            && Math.abs(grid.origin.x + columns * grid.cell-size) <= 10000
+            && Math.abs(grid.origin.z + rows * grid.cell-size) <= 10000
+            && Math.abs(grid.origin.y + grid.wall-height) <= 10000
+            && Math.abs(grid.origin.y - grid.floor-depth) <= 10000
+    }
+
+    pure function valid-enclosure(level: TileLevel) -> bool {
+        let count = Model.count(level.cells);
+        count > 0 && count <= 4096 && level.columns > 0 && count % level.columns == 0
+            && level.entrance != level.exit && Model.at(level.cells, level.entrance, -1) == 0
+            && Model.at(level.cells, level.exit, -1) == 0
+    }
+
+    pure function occupied(grid: TileWorldGeometry, columns: int, index: int) -> bool {
+        let center = Point3D.new(grid.origin.x + (index % columns + 0.5) * grid.cell-size,
+            grid.origin.y + grid.wall-height / 2, grid.origin.z + (index / columns + 0.5) * grid.cell-size);
+        root.occupant-groups != 0 && !Model.is-empty(Physics3D.shape-overlap(root.physics, center,
+            Vector3D.new(0, 0, 0), [
+                TileWorldBox { shape: "box", position: Point3D.new(0, 0, 0),
+                    size: Vector3D.new(grid.cell-size, grid.wall-height, grid.cell-size) },
+            ], root.occupant-groups, 0, false))
+    }
+
+    pure function solid(id: string, position: point3d, size: vector3d, color: color, first: int, count: int) -> TileWorldSolid3D {
+        TileWorldSolid3D {
+            id: id, mesh: "primitive:box", x: position.x, y: position.y, z: position.z, yaw: 0, pitch: 0, roll: 0,
+            scale-x: size.x, scale-y: size.y, scale-z: size.z, color: color,
+            body: 0, first-cell: first, cell-count: count,
+        }
+    }
+
+    callback stage(solid: TileWorldSolid3D) => {
+        if root.result == TileWorldResult::Applied {
+            let prior = Model.at(root.solids, Model.index-of(root.solids, "id", solid.id), root.no-solid);
+            let reused = prior.body > 0 && prior.x == solid.x && prior.y == solid.y && prior.z == solid.z
+                && prior.scale-x == solid.scale-x && prior.scale-y == solid.scale-y && prior.scale-z == solid.scale-z;
+            let body = reused ? prior.body : Physics3D.add-box(root.physics,
+                Point3D.new(solid.x, solid.y, solid.z), Vector3D.new(solid.scale-x, solid.scale-y, solid.scale-z), 0, 0.4, 0);
+            if body <= 0 { root.result = TileWorldResult::PhysicsRejected; }
+            else {
+                if !reused { Model.append(root.created, body); }
+                Model.append(root.next-solids, TileWorldSolid3D { body: body, ..solid });
+                for column in solid.cell-count { Model.set(root.next-bodies, solid.first-cell + column, body); }
+            }
+        }
+    }
+
+    callback wall(grid: TileWorldGeometry, columns: int) => {
+        if root.run-width > 0 {
+            let row = root.run-start / columns;
+            let column = root.run-start % columns;
+            let width = root.run-width * grid.cell-size;
+            let center = Point3D.new(grid.origin.x + column * grid.cell-size + width / 2,
+                grid.origin.y + grid.wall-height / 2, grid.origin.z + (row + 0.5) * grid.cell-size);
+            let size = Vector3D.new(width, grid.wall-height, grid.cell-size);
+            root.stage(root.solid(Strings.format("wall/{}/{}/{}", row, column, root.run-width),
+                center, size, grid.wall-color, root.run-start, root.run-width));
+            root.run-width = 0;
+        }
+    }
+
+    callback stage-solids(level: TileLevel, grid: TileWorldGeometry, rows: int) => {
+        root.next-solids = [];
+        root.next-bodies = [];
+        root.created = [];
+        for _ in Model.count(level.cells) { Model.append(root.next-bodies, 0); }
+        let width = level.columns * grid.cell-size;
+        let depth = rows * grid.cell-size;
+        root.stage(root.solid("floor",
+            Point3D.new(grid.origin.x + width / 2, grid.origin.y - grid.floor-depth / 2, grid.origin.z + depth / 2),
+            Vector3D.new(width, grid.floor-depth, depth), grid.floor-color, 0, 0));
+        root.run-width = 0;
+        for tile[index] in level.cells {
+            if index % level.columns == 0 || tile == 0 { root.wall(grid, level.columns); }
+            if tile == 1 {
+                if root.run-width == 0 { root.run-start = index; }
+                root.run-width += 1;
+            }
+        }
+        root.wall(grid, level.columns);
+    }
+
+    callback rebuild(level: TileLevel, grid: TileWorldGeometry) -> TileWorldResult => {
+        let ready = !root.busy;
+        if ready {
+            root.busy = true;
+            root.result = TileWorldResult::Applied;
+            root.next-cells = [];
+            if !root.valid-enclosure(level) { root.result = TileWorldResult::InvalidMap; }
+            else {
+                let rows = Model.count(level.cells) / level.columns;
+                if !root.valid-geometry(grid, level.columns, rows) { root.result = TileWorldResult::InvalidGeometry; }
+                else {
+                    let prior = root.committed.geometry;
+                    let same-grid = level.columns == root.level.columns && grid.origin == prior.origin
+                        && grid.cell-size == prior.cell-size && grid.wall-height == prior.wall-height;
+                    for tile[index] in level.cells {
+                        if root.result == TileWorldResult::Applied {
+                            if tile != 0 && tile != 1 { root.result = TileWorldResult::InvalidMap; }
+                            else if tile == 1 && (!same-grid || Model.at(root.level.cells, index, 0) == 0)
+                                && root.occupied(grid, level.columns, index) { root.result = TileWorldResult::Occupied; }
+                            else { Model.append(root.next-cells, tile); }
+                        }
+                    }
+                    if root.result == TileWorldResult::Applied {
+                        let path = Tiles2D.find-path(root.next-cells, level.columns, level.entrance, level.exit, [1]);
+                        if root.require-route && Model.is-empty(path) { root.result = TileWorldResult::RouteBlocked; }
+                        else {
+                            root.stage-solids(level, grid, rows);
+                            if root.result == TileWorldResult::Applied {
+                                for solid in root.solids {
+                                    let replacement = Model.at(root.next-solids,
+                                        Model.index-of(root.next-solids, "id", solid.id), root.no-solid);
+                                    if replacement.body != solid.body { Physics3D.remove(root.physics, solid.body); }
+                                }
+                                root.committed = TileWorldLayout {
+                                    level: TileLevel { cells: root.next-cells, ..level }, geometry: grid,
+                                    solids: root.next-solids, cell-bodies: root.next-bodies,
+                                    route: path, revision: root.revision + 1,
+                                };
+                            } else {
+                                for body in root.created { Physics3D.remove(root.physics, body); }
+                            }
+                            root.next-solids = [];
+                            root.next-bodies = [];
+                            root.created = [];
+                        }
+                    }
+                }
+            }
+            root.next-cells = [];
+            let result = root.result;
+            if result == TileWorldResult::Applied { root.changed(root.revision); }
+            root.busy = false;
+        }
+        ready ? root.result : TileWorldResult::Busy
+    }
+
+    callback apply(level: TileLevel) -> TileWorldResult => {
+        root.rebuild(level, TileWorldGeometry {
+            origin: root.origin, cell-size: root.cell-size, wall-height: root.wall-height,
+            floor-depth: root.floor-depth, wall-color: root.wall-color, floor-color: root.floor-color,
+        })
+    }
+
+    callback replace-tiles(tiles: [int]) -> TileWorldResult => {
+        root.busy ? TileWorldResult::Busy
+            : Model.count(tiles) != Model.count(root.level.cells) ? TileWorldResult::InvalidMap
+            : root.rebuild(TileLevel { cells: tiles, ..root.level }, root.committed.geometry)
+    }
+
+    callback with-wall(index: int, tile: int) -> TileLevel => {
+        root.patch-cells = [];
+        for value[cell] in root.level.cells {
+            Model.append(root.patch-cells, cell == index ? tile : value);
+        }
+        let result = TileLevel { cells: root.patch-cells, ..root.level };
+        root.patch-cells = [];
+        result
+    }
+
+    callback set-wall(index: int, blocked: bool) -> TileWorldResult => {
+        let current = Model.at(root.level.cells, index, -1);
+        let tile = blocked ? 1 : 0;
+        root.busy ? TileWorldResult::Busy
+            : current < 0 ? TileWorldResult::InvalidMap
+            : current == tile ? TileWorldResult::Unchanged
+            : root.rebuild(root.with-wall(index, tile), root.committed.geometry)
+    }
+
+}

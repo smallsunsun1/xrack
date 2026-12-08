@@ -1,0 +1,154 @@
+export enum PhysicsGrabResult { Driven, AlreadyDriven, Stale, Invalid, Lost, OutOfReach }
+
+struct GrabSession {
+    world: physicsworld3d, body: int, ticket: int, local-point: vector3d, driven-step: int,
+}
+
+export component PhysicsGrab3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <float> frequency: 3;
+    in property <float> damping-ratio: 1;
+    in property <float> max-force: 80;
+    in property <float> max-reach: 3;
+
+    out property <int> body <- root.session.body;
+    out property <int> ticket <- root.session.ticket;
+    out property <bool> active <- root.ticket > 0;
+    out property <point3d> grip-point <- root.active && root.held-body-valid()
+        ? root.attachment(root.session) : Point3D.new(0, 0, 0);
+
+    private property <GrabSession> session;
+    private property <GrabSession> idle;
+    private property <int> last-ticket: 0;
+
+    visible: false;
+
+    pure function valid-point(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function offset(from: point3d, to: point3d) -> vector3d {
+        Vector3D.new(to.x - from.x, to.y - from.y, to.z - from.z)
+    }
+
+    pure function magnitude(vector: vector3d) -> float {
+        Math.hypot(Math.hypot(vector.x, vector.y), vector.z)
+    }
+
+    pure function dynamic-body(body: int) -> bool {
+        body > 0 && Physics3D.mass(root.world, body) > 0 && !Physics3D.is-kinematic(root.world, body)
+    }
+
+    pure function held-body-valid() -> bool {
+        root.session.world == root.world && root.dynamic-body(root.body)
+    }
+
+    pure function orientation(world: physicsworld3d, body: int) -> quaternion3d {
+        let angles = Physics3D.rotation(world, body);
+        Quaternion3D.from-euler(Vector3D.new(angles.y, angles.x, angles.z))
+    }
+
+    pure function attachment(session: GrabSession) -> point3d {
+        let center = Physics3D.position(session.world, session.body);
+        let space = root.orientation(session.world, session.body);
+        let offset = Quaternion3D.rotate(space, session.local-point);
+        Point3D.new(center.x + offset.x, center.y + offset.y, center.z + offset.z)
+    }
+
+    pure function pull-impulse(body: int, at: point3d, delta: vector3d, seconds: float) -> vector3d {
+        let center = Physics3D.center-of-mass(root.world, body);
+        let spin = Vector3D.cross(Physics3D.angular-velocity(root.world, body), root.offset(center, at));
+        let linear = Physics3D.velocity(root.world, body);
+        let rate = root.frequency * 2 * Math.pi;
+        let spring = rate * rate;
+        let drag = 2 * root.damping-ratio * rate;
+        // Implicit spring coefficients reduce the force as the step grows.
+        let denominator = 1 + seconds * drag + seconds * seconds * spring;
+        let acceleration = Vector3D.new(
+            (delta.x * spring - (linear.x + spin.x) * drag) / denominator,
+            (delta.y * spring - (linear.y + spin.y) * drag) / denominator,
+            (delta.z * spring - (linear.z + spin.z) * drag) / denominator);
+        let length = root.magnitude(acceleration);
+        let mass = Physics3D.mass(root.world, body);
+        let scale = length == 0 ? 0 : Math.min(mass, root.max-force / length) * seconds;
+        Vector3D.new(acceleration.x * scale, acceleration.y * scale, acceleration.z * scale)
+    }
+
+    callback grab(body: int, point: point3d) -> int => {
+        if root.active && !root.held-body-valid() { root.session = root.idle; }
+        let center = Physics3D.position(root.world, body);
+        let offset = root.offset(center, point);
+        let accepted = !root.active && root.dynamic-body(body) && root.valid-point(point)
+            && Math.is-finite(root.max-reach) && root.max-reach > 0 && root.magnitude(offset) <= root.max-reach
+            && root.last-ticket < 9223372036854775807;
+        if accepted {
+            let orientation = root.orientation(root.world, body);
+            let inverse = Quaternion3D.new(-orientation.x, -orientation.y, -orientation.z, orientation.w);
+            let local = Quaternion3D.rotate(inverse, offset);
+            root.last-ticket += 1;
+            root.session = GrabSession {
+                world: root.world, body: body, ticket: root.last-ticket, local-point: local, driven-step: -1,
+            };
+        }
+        accepted ? root.ticket : 0
+    }
+
+    callback advance(ticket: int, target: point3d, seconds: float) -> PhysicsGrabResult => {
+        let valid-ticket = ticket > 0 && ticket == root.ticket;
+        let current-step = Physics3D.step-count(root.world);
+        let valid-settings = root.valid-point(target) && Math.is-finite(seconds) && seconds > 0
+            && Math.is-finite(root.frequency) && root.frequency > 0
+            && Math.is-finite(root.damping-ratio) && root.damping-ratio >= 0
+            && Math.is-finite(root.max-force) && root.max-force > 0
+            && Math.is-finite(root.max-reach) && root.max-reach > 0;
+        let at = root.grip-point;
+        let delta = root.offset(at, target);
+        let result = !valid-ticket ? PhysicsGrabResult::Stale
+            : !root.held-body-valid() ? PhysicsGrabResult::Lost
+            : !valid-settings ? PhysicsGrabResult::Invalid
+            : root.magnitude(delta) > root.max-reach ? PhysicsGrabResult::OutOfReach
+            : root.session.driven-step == current-step ? PhysicsGrabResult::AlreadyDriven
+            : PhysicsGrabResult::Driven;
+        if result == PhysicsGrabResult::Lost || result == PhysicsGrabResult::OutOfReach { root.session = root.idle; }
+        let applied = result == PhysicsGrabResult::Driven && Physics3D.apply-impulse-at(
+            root.world, root.body, root.pull-impulse(root.body, at, delta, seconds), at);
+        if applied { root.session = GrabSession { driven-step: current-step, ..root.session }; }
+        result == PhysicsGrabResult::Driven && !applied ? PhysicsGrabResult::Invalid : result
+    }
+
+    callback release(ticket: int) -> bool => {
+        let accepted = ticket > 0 && ticket == root.ticket;
+        if accepted { root.session = root.idle; }
+        accepted
+    }
+}
+
+export component PhysicsGrab2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <float> frequency: 3;
+    in property <float> damping-ratio: 1;
+    in property <float> max-force: 80;
+    in property <length> max-reach: 300px;
+
+    out property <int> body <- grip.body;
+    out property <int> ticket <- grip.ticket;
+    out property <bool> active <- grip.active;
+    out property <point2d> grip-point <- Point2D.new(grip.grip-point.x * 100px, grip.grip-point.y * 100px);
+
+    visible: false;
+    grip := PhysicsGrab3D {
+        world <- root.world;
+        frequency <- root.frequency;
+        damping-ratio <- root.damping-ratio;
+        max-force <- root.max-force;
+        max-reach <- root.max-reach / 100px;
+    }
+
+    pure function planar(point: point2d) -> point3d { Point3D.new(point.x / 100px, point.y / 100px, 0) }
+
+    callback grab(body: int, point: point2d) -> int => { grip.grab(body, root.planar(point)) }
+    callback advance(ticket: int, target: point2d, seconds: float) -> PhysicsGrabResult => {
+        grip.advance(ticket, root.planar(target), seconds)
+    }
+    callback release(ticket: int) -> bool => { grip.release(ticket) }
+}

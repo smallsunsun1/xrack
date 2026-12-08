@@ -400,7 +400,7 @@ bazel test --config=ios-sim //examples/ios:simulator_text_drop_test \
 
 用 **Open inspection detail** 进入详情页。VoiceOver 的系统返回动作会尝试返回摘要页。**Lock return** 可阻止离开。使用 **Open review overlay** 打开的弹层会优先处理返回，锁定时可用 **Dismiss review overlay** 关闭。`//examples/ios:simulator_native_actions_test` 调用 UIKit 的无障碍接口检查这些行为。
 
-在详情页也可从屏幕起始边缘向内滑动并松手。弹层和页面拦截规则与 VoiceOver 返回相同。iPhone 16 Pro 模拟器的 HID 回归使用 `controls_simulator.ipa` 和 `--test_arg=--edge-back`，覆盖短滑、锁定、先关闭弹层以及回到根页。
+在详情页也可从屏幕起始边缘向内滑动。拖动时当前页跟随手指位移，短滑后页面复位。完成手势后按 VoiceOver 返回相同的规则先处理弹层，再执行离页守卫。iPhone 16 Pro 模拟器的 HID 回归使用 `controls_simulator.ipa` 和 `--test_arg=--edge-back`，覆盖短滑、锁定、先关闭弹层以及回到根页。
 
 用 `--native-actions` 启动后，从 **Review options** 选择 **Adjust instrument values**，可用 VoiceOver 调节传感器增益、记录范围、小数偏移和分钟。**Fixed sample count** 会读出固定值。原生 XCTest 通过 UIKit 的增减接口检查边界、双手柄独立性、小数读值和分钟循环。
 

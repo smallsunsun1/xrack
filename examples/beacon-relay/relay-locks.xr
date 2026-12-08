@@ -1,0 +1,184 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { CircuitBuild, CircuitNode, CircuitRule, CircuitSignal, GameCircuit, PhysicsPressurePlate }
+    from "../../crates/xrack/ui/game_circuit.xr";
+
+export component RelayLocks inherits Window {
+    title: "XRack · Relay Locks";
+    width: 812px; height: 457px; background: #14242b;
+
+    in-out property <bool> automatic: true;
+    in-out property <[CircuitNode]> layout: [
+        CircuitNode { id: "gate", rule: CircuitRule::Latch, inputs: ["verified", "reset"] },
+        CircuitNode { id: "verified", rule: CircuitRule::Hold(12), inputs: ["both"] },
+        CircuitNode { id: "both", rule: CircuitRule::All, inputs: ["left", "right"] },
+        CircuitNode { id: "left", rule: CircuitRule::Input, inputs: [] },
+        CircuitNode { id: "right", rule: CircuitRule::Input, inputs: [] },
+        CircuitNode { id: "reset", rule: CircuitRule::Input, inputs: [] },
+    ];
+    out property <bool> configured <- circuit.ready;
+    out property <bool> open <- circuit.active("gate");
+    out property <bool> verified <- circuit.active("verified");
+    out property <bool> both-pressed <- circuit.active("both");
+    out property <bool> left-pressed <- left-plate.pressed;
+    out property <bool> right-pressed <- right-plate.pressed;
+    out property <float> left-load <- left-plate.load;
+    out property <int> left-count <- left-plate.occupant-count;
+    out property <float> right-load <- right-plate.load;
+    out property <float> gate-height <- root.gate-center.y;
+    out property <int> tick <- circuit.tick;
+    out property <[CircuitSignal]> outputs <- circuit.outputs;
+    out property <bool> passage-blocked: false;
+    out property <int> opened: 0;
+    out property <string> edges: "";
+
+    private property <physicsworld3d> space: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 30);
+    private property <int> amber: 0;
+    private property <int> ballast: 0;
+    private property <int> cargo-body: 0;
+    private property <int> left-sensor: 0;
+    private property <int> right-sensor: 0;
+    private property <int> gate-body: 0;
+    private property <bool> amber-on: false;
+    private property <bool> ballast-on: false;
+    private property <bool> crate-on: false;
+    private property <BodyPose2D> amber-pose <- flat.pose(root.amber);
+    private property <BodyPose2D> ballast-pose <- flat.pose(root.ballast);
+    private property <point3d> crate-center <- Physics3D.position(root.space, root.cargo-body);
+    private property <point3d> gate-center <- Physics3D.position(root.space, root.gate-body);
+    private property <float> target-height <- root.open ? 2.40 : 0.70;
+
+    flat := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); steps-per-second: 30; }
+    circuit := GameCircuit {}
+    left-plate := PhysicsPressurePlate {
+        world <- flat.physics-world; sensor <- root.left-sensor;
+        bodies <- [root.amber, root.ballast, root.amber];
+        press-at: 1.4; release-at: 0.7;
+    }
+    right-plate := PhysicsPressurePlate {
+        world <- root.space; sensor <- root.right-sensor;
+        bodies <- [root.cargo-body]; press-at: 1.0; release-at: 0.7;
+    }
+
+    callback configure() -> bool => { circuit.configure(root.layout) == CircuitBuild::Applied }
+
+    callback setup() => {
+        if !root.configured { root.configure(); }
+        if root.amber == 0 {
+            root.left-sensor = flat.add-box-sensor(Point2D.new(0px, 0px), Vector2D.new(180px, 160px), 0);
+            root.amber = flat.add-box(Point2D.new(-210px, 0px), Vector2D.new(62px, 62px), 0.8, 0.4, 0);
+            root.ballast = flat.add-box(Point2D.new(210px, 0px), Vector2D.new(62px, 62px), 0.7, 0.4, 0);
+            root.right-sensor = Physics3D.add-box-trigger(root.space, Point3D.new(1.45, 0.28, 0),
+                Vector3D.new(1.45, 0.75, 1.6), Vector3D.new(0, 0, 0));
+            root.cargo-body = Physics3D.add-box(root.space, Point3D.new(2.4, 0.3, 1.55),
+                Vector3D.new(0.6, 0.6, 0.6), 1.5, 0.4, 0);
+            root.gate-body = Physics3D.add-kinematic-box(root.space, Point3D.new(0, 0.7, 0),
+                Vector3D.new(0.30, 1.4, 1.55), Vector3D.new(0, 0, 0), 0.4, 0);
+            root.step(false);
+        }
+    }
+
+    callback sense(signals: [CircuitSignal]) -> bool => {
+        let batch = circuit.step(signals);
+        if batch.accepted {
+            root.edges = "";
+            for signal in batch.edges {
+                root.edges = root.edges + signal.id + (signal.active ? "+ " : "- ");
+                if signal.id == "gate" && signal.active { root.opened += 1; }
+            }
+        }
+        batch.accepted
+    }
+
+    callback step(reset: bool) => {
+        Physics3D.set-kinematic-target(root.space, root.gate-body, Point3D.new(0, root.target-height, 0), Vector3D.new(0, 0, 0));
+        flat.step();
+        Physics3D.step(root.space);
+        let left = left-plate.sample();
+        let right = right-plate.sample();
+        root.sense([CircuitSignal { id: "left", active: left }, CircuitSignal { id: "right", active: right },
+            CircuitSignal { id: "reset", active: reset }]);
+        let hit = Physics3D.ray-cast(root.space, Point3D.new(-1.25, 0.35, 0), Vector3D.new(1, 0, 0), 1.55, 1, 0, false);
+        root.passage-blocked = hit.body == root.gate-body && root.gate-body > 0;
+    }
+
+    callback place(slot: int, on: bool) => {
+        if root.configured && root.amber > 0 {
+            if slot == 0 {
+                root.amber-on = on;
+                Physics3D.reset-body(flat.physics-world, root.amber, Point3D.new(on ? -0.39 : -2.1, 0, 0), Vector3D.new(0, 0, 0));
+            } else if slot == 1 {
+                root.ballast-on = on;
+                Physics3D.reset-body(flat.physics-world, root.ballast, Point3D.new(on ? 0.39 : 2.1, 0, 0), Vector3D.new(0, 0, 0));
+            } else if slot == 2 {
+                root.crate-on = on;
+                Physics3D.reset-body(root.space, root.cargo-body, Point3D.new(on ? 1.45 : 2.4, 0.3, on ? 0 : 1.55), Vector3D.new(0, 0, 0));
+            }
+            root.step(false);
+        }
+    }
+
+    relay-clock := GameClock {
+        running <- root.automatic && root.configured && root.gate-body > 0
+            && (root.both-pressed && !root.open || Math.abs(root.gate-height - root.target-height) > 0.01);
+        steps-per-second: 30; max-steps-per-frame: 7;
+        step(delta, elapsed, tick) => { root.step(false); }
+    }
+
+    Text { x: 22px; y: 17px; text: "Relay Locks"; font-size: 28px; color: #eef8f8; }
+    Text { x: 22px; y: 57px; text: "2D WEIGHT PLATE"; font-size: 12px; color: #aad3cc; }
+    Text { x: 416px; y: 57px; text: "3D PRESSURE LOCK"; font-size: 12px; color: #aad3cc; }
+
+    Rectangle {
+        x: 22px; y: 79px; width: 374px; height: 249px; background: #234048;
+        for line in 13: Rectangle { x <- line * 31px; y: 0px; width: 1px; height: 248px; background: #385962; }
+        for line in 9: Rectangle { x: 0px; y <- line * 31px; width: 374px; height: 1px; background: #385962; }
+        Rectangle {
+            x: 121px; y: 61px; width: 132px; height: 126px; border-width: 2px; border-radius: 9px;
+            border-color <- root.left-pressed ? #9eeab6 : #87aaa8; background: #31565b;
+        }
+        Rectangle {
+            x <- 164px + root.amber-pose.position.x * 0.67;
+            y: 102px; width: 45px; height: 45px; border-radius: 6px; background: #f1ce8a;
+            visible <- root.amber > 0;
+            Text { width: 100%; height: 100%; text: "0.8"; color: #253b40; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            x <- 164px + root.ballast-pose.position.x * 0.67;
+            y: 102px; width: 45px; height: 45px; border-radius: 6px; background: #a9d0cc;
+            visible <- root.ballast > 0;
+            Text { width: 100%; height: 100%; text: "0.7"; color: #253b40; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+
+    SceneView3D {
+        x: 416px; y: 79px; width: 374px; height: 249px; scene-background: #234048;
+        camera: "eye"; ambient-intensity: 0.72;
+        eye := Camera3D { position: Point3D.new(-1.2, 4.6, 6.3); look-at-point: Point3D.new(0.1, 0.7, 0); orthographic-height: 5.2; }
+        Light3D { kind: "directional"; intensity: 1.8; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.35, -0.74, -0.61)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.15, 0); scale: Vector3D.new(7, 0.28, 4.4); color: #45666e; }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.45, 0.01, 0); scale: Vector3D.new(1.5, 0.05, 1.65);
+            color <- root.right-pressed ? #9eeab6 : #6c9e9e;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.crate-center; scale: Vector3D.new(0.60, 0.60, 0.60);
+            color: #edc783; visible <- root.cargo-body > 0;
+        }
+        Model3D {
+            mesh: "primitive:box"; position <- root.gate-center; scale: Vector3D.new(0.30, 1.4, 1.55);
+            color <- root.open ? #8cd3ab : #b6c7d0; visible <- root.gate-body > 0;
+        }
+    }
+
+    state-label := Text {
+        x: 22px; y: 350px; width: 768px; height: 22px; color: #d4e9e6;
+        text <- Strings.format("Left {} / 1.4 · Right {} / 1.0 · {}",
+            Math.round(root.left-load * 10) / 10.0, Math.round(root.right-load * 10) / 10.0,
+            root.open ? "Gate latched open" : root.both-pressed ? "Verifying both plates" : "Gate closed");
+    }
+    setup-button := Button { x: 22px; y: 400px; width: 105px; height: 38px; text: "Set up"; enabled <- root.amber == 0; clicked => { root.setup(); } }
+    amber-button := Button { x: 135px; y: 400px; width: 142px; height: 38px; text <- root.amber-on ? "Remove amber" : "Place amber"; enabled <- root.configured; clicked => { root.place(0, !root.amber-on); } }
+    ballast-button := Button { x: 285px; y: 400px; width: 142px; height: 38px; text <- root.ballast-on ? "Remove ballast" : "Place ballast"; enabled <- root.configured; clicked => { root.place(1, !root.ballast-on); } }
+    crate-button := Button { x: 435px; y: 400px; width: 142px; height: 38px; text <- root.crate-on ? "Remove crate" : "Place crate"; enabled <- root.configured; clicked => { root.place(2, !root.crate-on); } }
+    reset-button := Button { x: 648px; y: 400px; width: 142px; height: 38px; text: "Reset latch"; enabled <- root.open && !root.both-pressed; clicked => { root.step(true); } }
+}

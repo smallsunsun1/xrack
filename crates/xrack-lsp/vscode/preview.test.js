@@ -1,11 +1,55 @@
 const assert = require('node:assert/strict');
 const { EventEmitter, once } = require('node:events');
+const files = require('node:fs/promises');
 const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { runInNewContext } = require('node:vm');
+
+test('exports a snapshot only after the current preview chooses a destination', async () => {
+    const directory = await files.mkdtemp(path.join(os.tmpdir(), 'xrack-preview-export-'));
+    try {
+        const source = path.join(directory, 'draft.txt');
+        const destination = path.join(directory, 'report.txt');
+        await files.writeFile(source, 'First draft 巡检');
+        await files.writeFile(destination, 'Previous report');
+        let current = true;
+        let cancel = true;
+        const vscode = { Uri: { file: fsPath => ({ fsPath }) }, window: {
+            async showSaveDialog({ defaultUri }) {
+                assert.equal(defaultUri.fsPath, destination);
+                if (cancel) return undefined;
+                await files.writeFile(source, 'Edited while choosing the destination');
+                return { fsPath: destination };
+            },
+        } };
+        const load = Module._load;
+        let presentNativeDialog;
+        try {
+            delete require.cache[require.resolve('./preview')];
+            Module._load = (name, ...args) => name === 'vscode' ? vscode : load(name, ...args);
+            ({ presentNativeDialog } = require('./preview'));
+        } finally {
+            Module._load = load;
+            delete require.cache[require.resolve('./preview')];
+        }
+        const request = {
+            kind: 'file', save: true, filters: [], file_name: 'report.txt', export_source: source,
+        };
+        assert.deepEqual(await presentNativeDialog(request, directory), { outcome: 'canceled' });
+        assert.equal(await files.readFile(destination, 'utf8'), 'Previous report');
+        cancel = false;
+        assert.deepEqual(await presentNativeDialog(request, directory, () => current), { outcome: 'exported' });
+        assert.equal(await files.readFile(destination, 'utf8'), 'First draft 巡检');
+        current = false;
+        assert.deepEqual(await presentNativeDialog(request, directory, () => current), { outcome: 'canceled' });
+        assert.equal(await files.readFile(destination, 'utf8'), 'First draft 巡检');
+    } finally {
+        await files.rm(directory, { recursive: true, force: true });
+    }
+});
 
 test('keeps the activated frame interactive when a newer edit fails', { timeout: 5000 }, async () => {
     const events = new EventEmitter();
@@ -568,5 +612,258 @@ test('moves a selected section through its normal and applies one source edit', 
         assert.equal(edits, 1);
     } finally {
         events.emit('dispose');
+    }
+});
+
+test('transfers game files through the preview file picker and guards stale or dirty destinations', { timeout: 10000 }, async () => {
+    const fs = require('node:fs/promises');
+    const { readGameFile } = require('./game-file');
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'xrack-preview-replay-'));
+    const inputs = path.join(directory, 'initial.replay.json');
+    const output = path.join(directory, 'exported.replay.json');
+    const saveInput = path.join(directory, 'initial.save.json');
+    const saveOutput = path.join(directory, 'exported.save.json');
+    const stageInput = path.join(directory, 'frontier.xrstage');
+    const stageOutput = path.join(directory, 'frontier-edited.xrstage');
+    const brokenStage = path.join(directory, 'bad.xrstage');
+    const corrupt = path.join(directory, 'truncated.replay.json');
+    const large = path.join(directory, 'oversized.replay.json');
+    const tokens = ['xrack-game-save-1', '选手\nA'];
+    const saveTokens = ['xrack-game-save-1', 'world', 'Outpost'];
+    const diskStage = 'S . G\r\n[markers]\r\nspawn 车手 0 0\r\n';
+    const draftStage = diskStage.replace('车手', '领航员');
+    const editedStage = draftStage.replace('spawn', 'pickup');
+    await fs.writeFile(inputs, JSON.stringify(tokens));
+    await fs.writeFile(saveInput, JSON.stringify(saveTokens));
+    await fs.writeFile(stageInput, diskStage);
+    await fs.writeFile(stageOutput, diskStage);
+    await fs.writeFile(brokenStage, Buffer.from([0xff, 0xfe]));
+    await fs.writeFile(corrupt, '["missing-end"');
+    await fs.writeFile(large, Buffer.alloc(1024 * 1024 + 1, 32));
+    await assert.rejects(readGameFile(large), /exceeds 1 MiB/);
+    await assert.rejects(readGameFile(brokenStage, 'stage'), /not valid UTF-8/);
+    assert.equal(await readGameFile(stageInput, 'stage'), diskStage);
+
+    const events = new EventEmitter();
+    const disposable = () => ({ dispose() {} });
+    const uri = fsPath => ({ fsPath, scheme: 'file', toString: () => pathToFileURL(fsPath).href });
+    const fileName = path.join(directory, 'game.xr');
+    const document = { fileName, uri: uri(fileName), languageId: 'xrack', getText: () => '' };
+    const stageDocument = { uri: uri(stageInput), isDirty: false, getText: () => draftStage };
+    const on = name => listener => {
+        events.on(name, listener);
+        return { dispose: () => events.off(name, listener) };
+    };
+    const panel = {
+        webview: {
+            asWebviewUri: value => value,
+            onDidReceiveMessage: on('incoming'),
+            postMessage(message) {
+                if (message.image) events.emit('frame', message);
+                if (message.gameFileBusy === false) events.emit('done');
+            },
+        },
+        onDidDispose: on('dispose'),
+    };
+    let input = inputs;
+    let defer = false;
+    let calls = 0;
+    let saveLoads = 0;
+    let stageLoads = 0;
+    let stageSaves = 0;
+    let deferStageSave = false;
+    let component = 'Replay';
+    const warnings = [];
+    const vscode = {
+        Uri: {
+            joinPath: (value, ...parts) => uri(path.join(value.fsPath, ...parts)),
+            file: uri,
+        },
+        ViewColumn: { Beside: 2 },
+        commands: { registerCommand: disposable },
+        window: {
+            createWebviewPanel: () => panel,
+            showOpenDialog: () => defer
+                ? new Promise(resolve => events.emit('picking', resolve))
+                : [uri(input)],
+            showSaveDialog: options => {
+                if (options.title === 'Save Game') return uri(saveOutput);
+                if (options.title === 'Save Stage') {
+                    assert.deepEqual(options.filters, { 'XRack Stage': ['xrstage'] });
+                    return uri(stageOutput);
+                }
+                return uri(output);
+            },
+            showWarningMessage: message => warnings.push(message),
+            showInformationMessage() {},
+        },
+        workspace: {
+            textDocuments: [document, stageDocument],
+            getWorkspaceFolder: () => undefined,
+            getConfiguration: () => ({ get: (_, fallback) => fallback }),
+            createFileSystemWatcher: () => ({
+                ...disposable(), onDidCreate: disposable, onDidChange: disposable, onDidDelete: disposable,
+            }),
+            onDidChangeTextDocument: on('edit'),
+            onDidSaveTextDocument: disposable,
+            onDidCloseTextDocument: disposable,
+        },
+    };
+    class PreviewProcess {
+        alive = true;
+        request(message) {
+            switch (message.type) {
+                case 'load':
+                    component = message.component ?? 'Replay';
+                    return { image: 'live', size: [120, 80], component, components: ['Replay', 'Other', 'Save', 'Stage'], inputs: [] };
+                case 'activate':
+                    if (component === 'Replay') return { replay_files: { load: true, save: true } };
+                    if (component === 'Save') return { game_save_files: { load: true, save: true } };
+                    if (component === 'Stage') return { stage_files: { load: true, save: true } };
+                    return {};
+                case 'load_replay':
+                    assert.equal(component, 'Replay');
+                    assert.deepEqual(message.tokens, tokens);
+                    calls += 1;
+                    return { image: 'loaded', size: [120, 80], replay_loaded: true };
+                case 'save_replay': return { replay_tokens: tokens };
+                case 'load_game_save':
+                    assert.equal(component, 'Save');
+                    assert.deepEqual(message.tokens, saveTokens);
+                    saveLoads += 1;
+                    return { image: 'loaded-game', size: [120, 80], game_save_loaded: true };
+                case 'save_game_save':
+                    assert.equal(component, 'Save');
+                    return { game_save_tokens: saveTokens };
+                case 'load_stage':
+                    assert.equal(component, 'Stage');
+                    assert.deepEqual(message, { type: 'load_stage', contents: stageLoads ? draftStage : diskStage });
+                    stageLoads += 1;
+                    return { image: 'loaded-stage', size: [120, 80], stage_loaded: true };
+                case 'save_stage':
+                    assert.equal(component, 'Stage');
+                    stageSaves += 1;
+                    if (deferStageSave) return new Promise(resolve => events.emit('exporting-stage', resolve));
+                    return { stage_contents: editedStage };
+                default: assert.fail('Unexpected request: ' + message.type);
+            }
+        }
+        stop() {}
+    }
+
+    const modulePath = require.resolve('./preview');
+    const cached = require.cache[modulePath];
+    delete require.cache[modulePath];
+    const load = Module._load;
+    let registerPreview;
+    try {
+        Module._load = (name, ...args) => {
+            if (name === 'vscode') return vscode;
+            if (name === './preview-process') return { PreviewProcess };
+            return load(name, ...args);
+        };
+        ({ registerPreview } = require('./preview'));
+    } finally {
+        Module._load = load;
+        if (cached) require.cache[modulePath] = cached;
+        else delete require.cache[modulePath];
+    }
+    const open = registerPreview({
+        subscriptions: [],
+        asAbsolutePath: item => item.startsWith('server') ? process.execPath : path.join(directory, item),
+        extensionUri: uri(directory),
+        globalStorageUri: uri(directory),
+    });
+    async function transfer(type) {
+        const finished = once(events, 'done');
+        events.emit('incoming', { type });
+        await finished;
+    }
+    try {
+        await open(document);
+        assert.match(panel.webview.html, /id="open-replay"/);
+        assert.match(panel.webview.html, /id="open-game-save"/);
+        assert.match(panel.webview.html, /id="open-stage"/);
+        const first = once(events, 'frame');
+        events.emit('incoming', { type: 'ready' });
+        assert.deepEqual((await first)[0].replayFiles, { load: true, save: true });
+        await new Promise(resolve => setImmediate(resolve));
+
+        await transfer('open_replay_file');
+        assert.equal(calls, 1);
+        await transfer('save_replay_file');
+        assert.deepEqual(await readGameFile(output), tokens);
+
+        input = corrupt;
+        await transfer('open_replay_file');
+        assert.equal(calls, 1);
+        assert.match(warnings.pop(), /not valid UTF-8 JSON/);
+
+        // The webview cannot send raw tokens directly to the preview host.
+        events.emit('incoming', { type: 'load_replay', tokens });
+        defer = true;
+        const picking = once(events, 'picking');
+        const finished = once(events, 'done');
+        events.emit('incoming', { type: 'open_replay_file' });
+        const [choose] = await picking;
+        const switched = once(events, 'frame');
+        events.emit('incoming', { type: 'select', component: 'Other' });
+        assert.equal((await switched)[0].replayFiles, null);
+        choose([uri(inputs)]);
+        await finished;
+        assert.equal(calls, 1);
+
+        defer = false;
+        input = saveInput;
+        const switchedToSave = once(events, 'frame');
+        events.emit('incoming', { type: 'select', component: 'Save' });
+        const [saveFrame] = await switchedToSave;
+        assert.equal(saveFrame.replayFiles, null);
+        assert.deepEqual(saveFrame.gameSaveFiles, { load: true, save: true });
+        await new Promise(resolve => setImmediate(resolve));
+        await transfer('open_game_save_file');
+        assert.equal(saveLoads, 1);
+        await transfer('write_game_save_file');
+        assert.deepEqual(await readGameFile(saveOutput, 'game save'), saveTokens);
+
+        input = stageInput;
+        const switchedToStage = once(events, 'frame');
+        events.emit('incoming', { type: 'select', component: 'Stage' });
+        const [stageFrame] = await switchedToStage;
+        assert.equal(stageFrame.gameSaveFiles, null);
+        assert.deepEqual(stageFrame.stageFiles, { load: true, save: true });
+        await new Promise(resolve => setImmediate(resolve));
+        events.emit('incoming', { type: 'load_stage', contents: 'raw webview input' });
+        await transfer('open_stage_file');
+        stageDocument.isDirty = true;
+        await transfer('open_stage_file');
+        assert.equal(stageLoads, 2);
+
+        stageDocument.uri = uri(stageOutput);
+        await transfer('save_stage_file');
+        assert.equal(stageSaves, 0);
+        assert.equal(await fs.readFile(stageOutput, 'utf8'), diskStage);
+        assert.match(warnings.pop(), /unsaved stage changes/);
+        stageDocument.isDirty = false;
+        deferStageSave = true;
+        const exporting = once(events, 'exporting-stage');
+        const finishing = transfer('save_stage_file');
+        const [finishExport] = await exporting;
+        stageDocument.isDirty = true;
+        finishExport({ stage_contents: editedStage });
+        await finishing;
+        assert.equal(stageSaves, 1);
+        assert.equal(await fs.readFile(stageOutput, 'utf8'), diskStage);
+        assert.match(warnings.pop(), /unsaved stage changes/);
+        assert.deepEqual((await fs.readdir(directory)).filter(name => name.startsWith('.xrack-game-')), []);
+
+        stageDocument.isDirty = false;
+        deferStageSave = false;
+        await transfer('save_stage_file');
+        assert.equal(stageSaves, 2);
+        assert.equal(await fs.readFile(stageOutput, 'utf8'), editedStage);
+    } finally {
+        events.emit('dispose');
+        await fs.rm(directory, { recursive: true, force: true });
     }
 });

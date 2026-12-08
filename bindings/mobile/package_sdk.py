@@ -43,6 +43,7 @@ FRAMEWORKS = (
     "LocalAuthentication",
     "Metal",
     "Network",
+    "Photos",
     "PhotosUI",
     "QuartzCore",
     "Security",
@@ -98,18 +99,40 @@ def check_aar(path: Path) -> None:
             raise ValueError("the AAR has no XRack Android runtime")
         with ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
             for name in (
+                "XRackAppLinks",
+                "XRackApplicationLifecycle",
                 "XRackActivity",
+                "XRackAnchoredWebView",
                 "XRackAuthenticationActivity",
+                "XRackCamera",
+                "XRackCameraProvider",
+                "XRackCapturedPhoto",
+                "XRackCredentialStore",
                 "XRackDeviceAuthentication",
+                "XRackDocumentDirectory",
                 "XRackDocumentPicker",
+                "XRackImageClipboard",
                 "XRackLocalNotifications",
+                "XRackLocationClient",
+                "XRackMediaPermissions",
                 "XRackNotifications",
+                "XRackPhotoLibrary",
                 "XRackPhotoPicker",
+                "XRackScreenAwakeRequest",
                 "XRackPickerActivity",
                 "XRackSdk",
                 "XRackShareSheet",
                 "XRackShareSheetReceiver",
                 "XRackSurfaceView",
+                "XRackRowKey",
+                "XRackReadOnlyRecordModel",
+                "XRackMutableRecordModel",
+                "XRackVoiceCapture",
+                "XRackVoicePlayback",
+                "XRackColor",
+                "XRackLength",
+                "XRackNativeColor",
+                "XRackNativeLength",
             ):
                 classes.getinfo(f"dev/xrack/platform/{name}.class")
         manifest = ET.fromstring(archive.read("AndroidManifest.xml"))
@@ -136,6 +159,17 @@ def check_aar(path: Path) -> None:
         )
         if picker is None or picker.get(f"{{{ANDROID}}}exported") != "false":
             raise ValueError("expected the private XRack picker Activity")
+        camera = manifest.find(
+            f"./application/provider[@{{{ANDROID}}}name='dev.xrack.platform.XRackCameraProvider']"
+        )
+        if (
+            camera is None
+            or camera.get(f"{{{ANDROID}}}exported") != "false"
+            or camera.get(f"{{{ANDROID}}}grantUriPermissions") != "true"
+        ):
+            raise ValueError(
+                "expected a private XRack camera provider with temporary URI grants"
+            )
         share = manifest.find(
             f"./application/receiver[@{{{ANDROID}}}name='dev.xrack.platform.XRackShareSheetReceiver']"
         )
@@ -404,11 +438,24 @@ def package_ios(
 def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None:
     archive.writestr(zip_entry("Package.swift"), manifest)
     for source in (
+        "XRackAppLinks.swift",
+        "XRackApplicationLifecycle.swift",
+        "XRackCamera.swift",
+        "XRackCredentialStore.swift",
+        "XRackDocumentDirectory.swift",
         "XRackDocumentPicker.swift",
+        "XRackImageClipboard.swift",
         "XRackLocalNotifications.swift",
+        "XRackLocationClient.swift",
+        "XRackMediaPermissions.swift",
         "XRackMobile.swift",
+        "XRackPhotoLibrary.swift",
         "XRackPhotoPicker.swift",
+        "XRackScreenAwake.swift",
         "XRackShareSheet.swift",
+        "XRackTypedRecordModel.swift",
+        "XRackVoiceCapture.swift",
+        "XRackVoicePlayback.swift",
     ):
         include_file(archive, INPUTS / source, f"Sources/XRackMobile/{source}")
     if plugin:

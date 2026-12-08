@@ -159,13 +159,13 @@ export component GameObjectives inherits Rectangle {
     callback can-restore(events: [ObjectiveEvent]) -> bool => {
         let graph = planner.compile(root.objectives);
         let replay = planner.replay(graph, events);
-        Model.count(graph) > 0 && replay.valid
+        Model.count(graph) == Model.count(root.objectives) && replay.valid
     }
 
     callback restore(events: [ObjectiveEvent]) -> bool => {
         let graph = planner.compile(root.objectives);
         let replay = planner.replay(graph, events);
-        let accepted = Model.count(graph) > 0 && replay.valid;
+        let accepted = Model.count(graph) == Model.count(root.objectives) && replay.valid;
         if accepted {
             root.graph = graph;
             root.progress-rows = replay.rows;

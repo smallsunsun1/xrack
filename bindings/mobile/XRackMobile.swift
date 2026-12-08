@@ -208,12 +208,32 @@ private func withFieldNames<T>(_ names: [String], _ body: (UnsafeBufferPointer<x
     }
 }
 
+/// An XRack length in logical pixels.
+public struct XRackLength: Equatable, Sendable {
+    public let pixels: Double
+
+    public init(pixels: Double) { self.pixels = pixels }
+}
+
+/// A packed sRGB color with eight bits per channel, in 0xRRGGBBAA order.
+public struct XRackColor: Equatable, Sendable {
+    public let rgba: UInt32
+
+    public init(rgba: UInt32) { self.rgba = rgba }
+
+    public init(red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8 = 255) {
+        rgba = UInt32(red) << 24 | UInt32(green) << 16 | UInt32(blue) << 8 | UInt32(alpha)
+    }
+}
+
 /// A value shared by the component and its native host. Collections carry their XRack type.
 public indirect enum XRackValue: Equatable, Sendable {
     case bool(Bool)
     case int(Int64)
     case float(Double)
     case string(String)
+    case length(XRackLength)
+    case color(XRackColor)
     case record(type: String, fields: [String: XRackValue])
     case list(elementType: String, values: [XRackValue])
 
@@ -259,6 +279,14 @@ public indirect enum XRackValue: Equatable, Sendable {
                 return try XRackValue(value)
             }
             self = .list(elementType: try Self.collectionType(pointer), values: values)
+        case 7:
+            var pixels: Double = 0
+            guard xrack_read_length(pointer, &pixels) == 0 else { throw XRackError.runtime() }
+            self = .length(XRackLength(pixels: pixels))
+        case 8:
+            var rgba: UInt32 = 0
+            guard xrack_read_color(pointer, &rgba) == 0 else { throw XRackError.runtime() }
+            self = .color(XRackColor(rgba: rgba))
         case 0:
             throw XRackError(message: "Unsupported XRack value for the mobile SDK")
         default:
@@ -279,6 +307,8 @@ public indirect enum XRackValue: Equatable, Sendable {
         case .int(let input): value = xrack_int(input)
         case .float(let input): value = xrack_float(input)
         case .string(let input): value = withBytes(input) { xrack_string($0) }
+        case .length(let input): value = xrack_length(input.pixels)
+        case .color(let input): value = xrack_color(input.rgba)
         case .record(let type, let fields):
             let ordered = fields.sorted { $0.key < $1.key }
             value = try withNativeValues(ordered.map(\.value)) { input in
@@ -488,6 +518,24 @@ public final class XRackRecordModel {
         return try XRackValue(row)
     }
 
+    public func key(at index: Int) throws -> XRackRowKey {
+        guard index >= 0 else { throw XRackError(message: "Negative XRack row index") }
+        var key = xrack_model_row_key()
+        guard withBytes(property, { xrack_record_model_key(component.pointer, $0, index, &key) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        return XRackRowKey(key)
+    }
+
+    public func index(of key: XRackRowKey) throws -> Int? {
+        var index = 0
+        let result = withBytes(property) {
+            xrack_record_model_index_of_key(component.pointer, $0, key.native, &index)
+        }
+        guard result >= 0 else { throw XRackError.runtime() }
+        return result == 1 ? index : nil
+    }
+
     public func append(_ row: XRackValue) throws { try insert(row, at: count()) }
     public func insert(_ row: XRackValue, at index: Int) throws { try edit(0, index, row: row) }
     public func replace(at index: Int, with row: XRackValue) throws { try edit(1, index, row: row) }
@@ -556,6 +604,77 @@ public enum XRackHapticFeedback: UInt32 {
     case selection = 0, lightImpact, mediumImpact, heavyImpact, success, warning, error
 }
 
+/// A native WebKit overlay anchored to an XRack layout rectangle.
+@MainActor
+public final class XRackAnchoredWebView {
+    private weak var owner: XRackView?
+    private var native: NativeHandle?
+
+    public private(set) var isVisible = false
+    public private(set) var lastError: XRackError?
+
+    fileprivate init(owner: XRackView, anchor: String, url: URL, enableMessages: Bool) throws {
+        guard let pointer = withBytes(anchor, { anchor in
+            withBytes(url.absoluteString) { xrack_ios_web_view_new(anchor, $0, enableMessages ? 1 : 0) }
+        }) else { throw XRackError.runtime() }
+        self.owner = owner
+        native = NativeHandle(pointer) { xrack_ios_web_view_drop($0) }
+    }
+
+    public func navigate(_ url: URL) throws {
+        let pointer = try requirePointer()
+        guard withBytes(url.absoluteString, { xrack_ios_web_view_navigate(pointer, $0) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        lastError = nil
+        owner?.requestFrame()
+    }
+
+    /// Dispatch to a page still at the origin of the initial URL.
+    public func postMessage(_ text: String) throws {
+        let pointer = try requirePointer()
+        guard withBytes(text, { xrack_ios_web_view_post_message(pointer, $0) }) == 0 else {
+            throw XRackError.runtime()
+        }
+    }
+
+    public func takeMessage() throws -> String? {
+        let pointer = try requirePointer()
+        guard let result = xrack_ios_web_view_take_message(pointer) else { return nil }
+        defer { xrack_value_drop(result) }
+        guard case .string(let message) = try XRackValue(result) else { return nil }
+        return message
+    }
+
+    public func close() {
+        owner?.removeWebView(self)
+        owner = nil
+        native = nil
+        isVisible = false
+    }
+
+    fileprivate func synchronize(view: OpaquePointer, parent: XRackView) {
+        guard let native, lastError == nil else { return }
+        let result = xrack_ios_web_view_sync(native.pointer, view, Unmanaged.passUnretained(parent).toOpaque())
+        if result < 0 {
+            lastError = XRackError.runtime()
+            suspend()
+        } else {
+            isVisible = result == 1
+        }
+    }
+
+    fileprivate func suspend() {
+        if let native { _ = xrack_ios_web_view_suspend(native.pointer) }
+        isVisible = false
+    }
+
+    private func requirePointer() throws -> OpaquePointer {
+        guard let native else { throw XRackError(message: "The XRack WebView is closed.") }
+        return native.pointer
+    }
+}
+
 /// A UIKit view that presents XRack directly to a Metal drawable.
 @MainActor
 public final class XRackView: UIView {
@@ -563,13 +682,36 @@ public final class XRackView: UIView {
 
     public private(set) var component: XRackComponent
     public private(set) var lastRenderError: XRackError?
+    /// Drawables submitted for the current component. Display callbacks can run between submissions.
+    public private(set) var submittedFrameCount: Int64 = 0
     public var onFirstFrame: (() -> Void)?
     public var onRenderError: ((XRackError) -> Void)?
 
     private var native: NativeHandle?
-    private var frameRequest: DispatchWorkItem?
+    private var displayLink: CADisplayLink?
+    private var frameWake: DispatchWorkItem?
+    private var frameDeadline: DispatchTime?
+    private var forceNextPresentation = true
+
+    @MainActor private final class DisplayTarget: NSObject {
+        weak var view: XRackView?
+
+        init(view: XRackView) { self.view = view }
+
+        @objc func refresh(_ link: CADisplayLink) {
+            guard let view else {
+                link.invalidate()
+                return
+            }
+            view.displayRefresh(link)
+        }
+    }
+    private var webViews: [XRackAnchoredWebView] = []
     private var attached = false
     private var presented = false
+    private let screenAwake = XRackScreenAwakeState()
+    private var screenPrivacy: NativeHandle?
+    private var awakeHostActive = false
     private var heldHardwareKeys: [UIKeyboardHIDUsage: Bool] = [:]
 
     private struct Extent: Equatable {
@@ -590,6 +732,129 @@ public final class XRackView: UIView {
     private var menuVisible = false
     private var keyboardBounds: CGRect?
     private weak var keyboardScreen: UIScreen?
+    private var edgeBack: EdgeBack?
+
+    /// Enable leading-edge Back for the XRack page stack in this view.
+    /// UIKit can handle its own navigation gesture when XRack is at its root.
+    public var edgeBackEnabled: Bool {
+        get { edgeBack != nil }
+        set {
+            guard newValue != edgeBackEnabled else { return }
+            if newValue {
+                let edge = EdgeBack(self)
+                addGestureRecognizer(edge.recognizer)
+                edgeBack = edge
+            } else if let edgeBack {
+                edgeBack.cancel()
+                removeGestureRecognizer(edgeBack.recognizer)
+                self.edgeBack = nil
+            }
+        }
+    }
+
+    @MainActor
+    private final class EdgeBack: NSObject, UIGestureRecognizerDelegate {
+        private weak var view: XRackView?
+        private var direction: Int32 = 0
+        private var active = false
+
+        lazy var recognizer: UIPanGestureRecognizer = {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(changed(_:)))
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.isEnabled = false
+            return pan
+        }()
+
+        init(_ view: XRackView) { self.view = view }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard touch.type == .direct, let view, view.acceptsWindowInput,
+                  view.attached, let native = view.native else { return false }
+            let edge = xrack_view_edge_back_direction(native.pointer)
+            guard edge != 0 else { return false }
+            let x = touch.location(in: view).x
+            let distance = edge == 1 ? x - view.bounds.minX : view.bounds.maxX - x
+            guard (0...20).contains(distance) else { return false }
+            direction = edge
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let view, let native = view.native, view.acceptsWindowInput, view.attached,
+                  direction != 0, xrack_view_edge_back_direction(native.pointer) == direction else { return false }
+            var movement = recognizer.velocity(in: view)
+            if movement == .zero { movement = recognizer.translation(in: view) }
+            guard towardContent(movement.x) > abs(movement.y) else { return false }
+            active = xrack_view_begin_edge_back(native.pointer) == 1
+            return active
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            // UIKit decides whether to pop once the XRack recognizer declines the gesture.
+            var responder: UIResponder? = view
+            while let current = responder {
+                if let controller = current as? UIViewController,
+                   let navigation = (controller as? UINavigationController) ?? controller.navigationController {
+                    return otherGestureRecognizer === navigation.interactivePopGestureRecognizer
+                }
+                responder = current.next
+            }
+            return false
+        }
+
+        @objc private func changed(_ gesture: UIPanGestureRecognizer) {
+            guard active, let view, let native = view.native else { return }
+            let travel = gesture.translation(in: view)
+            let forward = towardContent(travel.x)
+            switch gesture.state {
+            case .began, .changed:
+                let displacement = direction == 1 ? max(forward, 0) : -max(forward, 0)
+                if xrack_view_update_edge_back(native.pointer, Float(displacement)) == 1 {
+                    view.requestFrame()
+                }
+            case .ended:
+                finish(commit: forward >= 64 && forward >= 1.25 * abs(travel.y))
+            case .cancelled, .failed:
+                finish(commit: false)
+            default:
+                break
+            }
+        }
+
+        func cancel() {
+            finish(commit: false)
+            recognizer.isEnabled = false
+        }
+
+        func synchronize() {
+            guard let view, view.acceptsWindowInput, view.attached, let native = view.native else {
+                cancel()
+                return
+            }
+            let next = xrack_view_edge_back_direction(native.pointer)
+            if next == 0 {
+                cancel()
+                return
+            }
+            if active && direction != next { cancel() }
+            if !recognizer.isEnabled { recognizer.isEnabled = true }
+        }
+
+        private func finish(commit: Bool) {
+            let wasActive = active
+            active = false
+            direction = 0
+            if wasActive, let view, let native = view.native {
+                _ = xrack_view_end_edge_back(native.pointer, commit ? 1 : 0)
+                view.requestFrame()
+            }
+        }
+
+        private func towardContent(_ x: CGFloat) -> CGFloat { direction == 1 ? x : -x }
+    }
 
     @MainActor
     private final class AccessibilityHost: UIView {
@@ -623,7 +888,7 @@ public final class XRackView: UIView {
         hold.cancelsTouchesInView = false
         addGestureRecognizer(hold)
         editor.onEdit = { [weak self] in self?.editText($0, value: $1, selection: $2, marked: $3) }
-        editor.onSubmit = { [weak self] in self?.submitText() }
+        editor.onAction = { [weak self] session, action in self?.applyEditorAction(session, action: action) }
         editor.onHardwarePress = { [weak self] press, phase in self?.routeHardwarePress(press, phase) == true }
         for notification in [UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(hostDidActivate(_:)),
@@ -631,6 +896,10 @@ public final class XRackView: UIView {
         }
         for notification in [UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(hostWillDeactivate(_:)),
+                name: notification, object: nil)
+        }
+        for notification in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(trimRenderCaches),
                 name: notification, object: nil)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(hostWindowDidBecomeKey(_:)),
@@ -662,6 +931,7 @@ public final class XRackView: UIView {
 
     public func setComponent(_ component: XRackComponent) {
         if self.component === component { return }
+        for view in webViews { view.close() }
         self.component.detach(self)
         detach()
         self.component = component
@@ -669,7 +939,10 @@ public final class XRackView: UIView {
         configured = nil
         appearanceDirty = true
         presented = false
+        submittedFrameCount = 0
         if window != nil { component.attach(self) }
+        awakeHostActive = isHostActive
+        updateScreenAwake()
         requestFrame()
     }
 
@@ -699,11 +972,76 @@ public final class XRackView: UIView {
         return xrack_ios_haptic_feedback(Unmanaged.passUnretained(self).toOpaque(), feedback.rawValue) == 1
     }
 
+    /// Mount a webpage over a named, visible rectangle in the prepared XRack layout.
+    public func attachWebView(anchor: String, url: URL, enableMessages: Bool = false) throws -> XRackAnchoredWebView {
+        let web = try XRackAnchoredWebView(owner: self, anchor: anchor, url: url, enableMessages: enableMessages)
+        webViews.append(web)
+        requestFrame()
+        return web
+    }
+
+    fileprivate func removeWebView(_ web: XRackAnchoredWebView) { webViews.removeAll { $0 === web } }
+
+    /// Keep the screen awake while this view is visible. Retain the request until the work ends.
+    public func keepScreenAwake() -> XRackScreenAwakeRequest { screenAwake.begin() }
+
+    /// Cover this view when its UIKit scene becomes inactive or reports active screen capture.
+    public func setScreenPrivacyEnabled(_ enabled: Bool) throws {
+        guard enabled else {
+            screenPrivacy = nil
+            return
+        }
+        guard screenPrivacy == nil else { return }
+        guard let privacy = xrack_ios_privacy_create(Unmanaged.passUnretained(self).toOpaque()) else {
+            throw XRackError.runtime()
+        }
+        screenPrivacy = NativeHandle(privacy) { xrack_ios_privacy_drop($0) }
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            guard isHidden != oldValue else { return }
+            updateScreenAwake()
+            if isHidden {
+                pauseDrawing()
+                for web in webViews { web.suspend() }
+            } else {
+                requestFrame()
+            }
+        }
+    }
+
+    private func updateScreenAwake() {
+        guard awakeHostActive, window != nil, !bounds.isEmpty else {
+            screenAwake.setEligible(false)
+            return
+        }
+        var ancestor: UIView? = self
+        while let view = ancestor {
+            if view.isHidden {
+                screenAwake.setEligible(false)
+                return
+            }
+            ancestor = view.superview
+        }
+        screenAwake.setEligible(true)
+    }
+
     /// Request a frame after the host changes the component's properties.
-    public func requestFrame() { scheduleFrame(after: 0) }
+    public func requestFrame() {
+        forceNextPresentation = true
+        scheduleFrame(after: 0)
+    }
+
+    @objc private func trimRenderCaches() {
+        if let native { _ = xrack_view_trim_render_caches(native.pointer) }
+    }
+
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        pauseDrawing()
+        if let screenPrivacy { xrack_ios_privacy_refresh(screenPrivacy.pointer) }
         if window == nil {
             component.detach(self)
             detach()
@@ -715,6 +1053,7 @@ public final class XRackView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        updateScreenAwake()
         accessibilityHost.frame = bounds
         textMenuHost.frame = bounds
         requestFrame()
@@ -784,18 +1123,23 @@ public final class XRackView: UIView {
     }
 
     private func activate() {
+        awakeHostActive = isHostActive
+        updateScreenAwake()
         xrack_component_refresh_ios_languages(component.pointer)
         setInputActive(acceptsWindowInput)
         appearanceChanged()
     }
 
     private func deactivate() {
-        frameRequest?.cancel()
-        frameRequest = nil
+        for web in webViews { web.suspend() }
+        awakeHostActive = false
+        updateScreenAwake()
+        pauseDrawing()
         setInputActive(false)
     }
 
     private func setInputActive(_ active: Bool) {
+        if !active { edgeBack?.cancel() }
         if let native { _ = xrack_view_focus(native.pointer, active ? 1 : 0) }
         if !active {
             heldHardwareKeys.removeAll()
@@ -814,11 +1158,56 @@ public final class XRackView: UIView {
     }
 
     private func scheduleFrame(after delay: Double) {
-        guard isHostActive else { return }
-        frameRequest?.cancel()
-        let request = DispatchWorkItem { [weak self] in self?.drawFrame() }
-        frameRequest = request
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: request)
+        guard isHostActive, !isHidden, delay.isFinite else { return }
+        let deadline = DispatchTime.now() + max(0, delay)
+        if let frameDeadline, frameDeadline <= deadline { return }
+        frameDeadline = deadline
+        frameWake?.cancel()
+        frameWake = nil
+        if delay <= 0 {
+            requestDisplayRefresh()
+        } else {
+            let wake = DispatchWorkItem { [weak self] in
+                guard let self, frameDeadline == deadline else { return }
+                frameWake = nil
+                requestDisplayRefresh()
+            }
+            frameWake = wake
+            DispatchQueue.main.asyncAfter(deadline: deadline, execute: wake)
+        }
+    }
+
+    private func requestDisplayRefresh() {
+        if displayLink == nil {
+            let link = CADisplayLink(target: DisplayTarget(view: self), selector: #selector(DisplayTarget.refresh(_:)))
+            link.isPaused = true
+            displayLink = link
+        }
+        guard let displayLink, displayLink.isPaused else { return }
+        displayLink.isPaused = false
+        displayLink.add(to: .main, forMode: .common)
+    }
+
+    private func displayRefresh(_ link: CADisplayLink) {
+        guard link === displayLink else { return }
+        frameDeadline = nil
+        drawFrame()
+        // Keep the registered link for continuous drawing. An idle view needs
+        // neither refresh callbacks nor a run-loop reference to its link.
+        if link === displayLink, frameDeadline == nil || frameWake != nil {
+            link.remove(from: .main, forMode: .common)
+            link.isPaused = true
+        }
+    }
+
+    private func pauseDrawing() {
+        forceNextPresentation = true
+        if let native { _ = xrack_view_pause_frame_animations(native.pointer) }
+        frameWake?.cancel()
+        frameWake = nil
+        frameDeadline = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
     private func ensureSurface() throws(XRackError) -> NativeHandle? {
@@ -925,25 +1314,33 @@ public final class XRackView: UIView {
         guard xrack_view_set_ios_file_drop(
             view, Unmanaged.passUnretained(self).toOpaque(), Self.wakeHost, dropWake, Self.releaseWake
         ) == 0 else { throw XRackError.runtime() }
+        let dialogWake = Unmanaged.passRetained(HostFrameWake(self)).toOpaque()
+        guard xrack_view_set_ios_dialog_host(
+            view, Unmanaged.passUnretained(self).toOpaque(), Self.wakeHost, dialogWake, Self.releaseWake
+        ) == 0 else { throw XRackError.runtime() }
     }
 
     private func drawFrame() {
-        frameRequest = nil
-        guard isHostActive else { return }
+        guard isHostActive, !isHidden else { return }
+        let force = forceNextPresentation
+        forceNextPresentation = false
         do throws(XRackError) {
             guard let handle = try ensureSurface() else { return }
             let component = component
             let view = handle.pointer
             try syncAppearance(view)
-            let result = xrack_view_present(view)
+            var submitted: UInt64 = 0
+            let result = xrack_view_display_frame(view, force ? 1 : 0, &submitted)
             guard native === handle, attached else { return }
+            if result >= 0 { submittedFrameCount = Int64(clamping: submitted) }
             if xrack_check_events(component.pointer) != 0 { throw XRackError.runtime() }
             switch result {
-            case 0:
+            case 0, 3:
+                edgeBack?.synchronize()
                 lastRenderError = nil
                 var delay: Double = 0
                 if xrack_view_next_frame(view, &delay) == 1 && delay.isFinite {
-                    scheduleFrame(after: max(delay, 0.001))
+                    scheduleFrame(after: delay)
                 }
                 syncEditor(view)
                 if let textMenu, xrack_view_text_menu_is_current(view, textMenu.session) != 1 {
@@ -952,12 +1349,13 @@ public final class XRackView: UIView {
                 var updatedMenu = xrack_text_menu()
                 if xrack_view_take_text_menu(view, &updatedMenu) == 1 { presentTextMenu(updatedMenu) }
                 syncClipboard(view)
-                if !presented {
+                if !isHidden { for web in webViews { web.synchronize(view: view, parent: self) } }
+                if result == 0 && !presented {
                     presented = true
                     onFirstFrame?()
                 }
             case 1:
-                scheduleFrame(after: 0.016)
+                requestFrame()
             case 2:
                 break
             default:
@@ -1099,7 +1497,9 @@ public final class XRackView: UIView {
         return .init(session: output.session, text: text,
                      selection: NSRange(location: min(output.anchor, output.caret),
                                         length: abs(output.anchor - output.caret)),
-                     keyboard: output.keyboard, multiline: output.multiline != 0)
+                     keyboard: output.keyboard, multiline: output.multiline != 0,
+                     returnKey: output.return_key, fieldNavigation: output.field_navigation,
+                     purpose: output.purpose, assistance: output.keyboard_assistance)
     }
 
     private func editText(
@@ -1117,11 +1517,9 @@ public final class XRackView: UIView {
         return (accepted, readEditor(native.pointer))
     }
 
-    private func submitText() {
-        guard let native else { return }
-        withBytes("Enter") { key in
-            _ = xrack_view_key(native.pointer, key, xrack_bytes(), 0, 1, 0)
-        }
+    private func applyEditorAction(_ session: UInt64, action: XRackTextResponder.Action) {
+        guard attached, let native else { return }
+        _ = xrack_view_editor_action(native.pointer, session, action.rawValue)
         requestFrame()
     }
 
@@ -1277,16 +1675,98 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
         let selection: NSRange
         let keyboard: UInt8
         let multiline: Bool
+        let returnKey: UInt8
+        let fieldNavigation: UInt8
+        let purpose: UInt8
+        let assistance: UInt8
+
+        var keyType: UIReturnKeyType {
+            switch returnKey {
+                case 1: .next
+                case 2: .done
+                default: keyboard == 4 ? .search : .default
+            }
+        }
+
+        var needsSubmitButton: Bool { keyboard == 2 || keyboard == 3 || keyboard == 7 }
+
+        var capitalization: UITextAutocapitalizationType {
+            switch assistance & 3 {
+                case 1: .words
+                case 2: .sentences
+                case 3: .allCharacters
+                default: .none
+            }
+        }
+
+        var correction: UITextAutocorrectionType {
+            switch (assistance >> 2) & 3 {
+                case 1: .no
+                case 2: .yes
+                default: .default
+            }
+        }
+
+        var spelling: UITextSpellCheckingType {
+            switch (assistance >> 4) & 3 {
+                case 1: .no
+                case 2: .yes
+                default: .default
+            }
+        }
+
+        var contentType: UITextContentType? {
+            switch purpose {
+                case 1: .username
+                case 2: .password
+                case 3: .newPassword
+                case 4: .oneTimeCode
+                case 5: .emailAddress
+                case 6: .telephoneNumber
+                case 7: .name
+                case 8: .givenName
+                case 9: .middleName
+                case 10: .familyName
+                case 11: .fullStreetAddress
+                case 12: .streetAddressLine1
+                case 13: .streetAddressLine2
+                case 14: .addressCity
+                case 15: .addressState
+                case 16: .postalCode
+                case 17: .countryName
+                case 18: .sublocality
+                default:
+                    switch keyboard {
+                        case 5: .emailAddress
+                        case 6: .URL
+                        case 7: .telephoneNumber
+                        default: nil
+                    }
+            }
+        }
+    }
+
+    enum Action: UInt32 {
+        case submit = 0
+        case previousField = 1
+        case nextField = 2
     }
 
     var onEdit: ((State, String, NSRange, NSRange?) -> (accepted: Bool, state: State?)?)?
-    var onSubmit: (() -> Void)?
+    var onAction: ((UInt64, Action) -> Void)?
     var onHardwarePress: ((UIPress, HardwarePressPhase) -> Bool)?
     private var state: State?
     private var synchronizing = false
     private var inputDepth = 0
     private var pendingNativeEdit: DispatchWorkItem?
     private var engineSelectionSession: UInt64?
+    private var installedReturnKey: UIReturnKeyType?
+    private var installedNavigation: UInt8?
+    private lazy var keyboardToolbar = UIToolbar()
+    private lazy var previousField = editorButton("Previous field", action: .previousField)
+    private lazy var nextField = editorButton("Next field", action: .nextField)
+    private lazy var submitNext = editorButton("Next", action: .submit)
+    private lazy var submitDone = editorButton("Done", action: .submit)
     private struct MarkedInput {
         let value: String
         let selection: NSRange
@@ -1345,6 +1825,9 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
             engineSelectionSession = nil
             if markedTextRange != nil { unmarkText() }
             if isFirstResponder { resignFirstResponder() }
+            installedReturnKey = nil
+            installedNavigation = nil
+            textContentType = nil
             if !text.isEmpty { text = "" }
             return
         }
@@ -1365,15 +1848,63 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
                 case 7: .phonePad
                 default: .default
             }
-            autocorrectionType = next.keyboard == 1 ? .no : .default
-            returnKeyType = next.keyboard == 4 ? .search : next.multiline ? .default : .done
         }
+        let contentChanged = textContentType != next.contentType
+        if contentChanged { textContentType = next.contentType }
+        let assistanceChanged = autocapitalizationType != next.capitalization
+            || autocorrectionType != next.correction || spellCheckingType != next.spelling
+        if assistanceChanged {
+            autocapitalizationType = next.capitalization
+            autocorrectionType = next.correction
+            spellCheckingType = next.spelling
+        }
+        let traitsChanged = installedReturnKey != next.keyType || installedNavigation != next.fieldNavigation
+        if changed || traitsChanged { applyKeyboardActions(next) }
         if text != next.text { text = next.text }
         let selection = nativeSelection(next.selection)
         if selectedRange != selection { selectedRange = selection }
-        if changed {
+        if changed || traitsChanged || contentChanged || assistanceChanged {
             if isFirstResponder { reloadInputViews() } else { becomeFirstResponder() }
         }
+    }
+
+    private func editorButton(_ title: String, action: Action) -> UIBarButtonItem {
+        let localizedTitle = NSLocalizedString(title, comment: "XRack keyboard action")
+        return UIBarButtonItem(title: localizedTitle, primaryAction: UIAction { [weak self] _ in
+            self?.performEditorAction(action)
+        })
+    }
+
+    private func applyKeyboardActions(_ state: State) {
+        installedReturnKey = state.keyType
+        installedNavigation = state.fieldNavigation
+        returnKeyType = state.keyType
+        let showNavigation = state.fieldNavigation & 4 != 0
+        guard showNavigation || state.needsSubmitButton else {
+            inputAccessoryView = nil
+            return
+        }
+        var items: [UIBarButtonItem] = []
+        if showNavigation {
+            previousField.isEnabled = state.fieldNavigation & 1 != 0
+            nextField.isEnabled = state.fieldNavigation & 2 != 0
+            items.append(previousField)
+            if !state.needsSubmitButton || state.keyType != .next { items.append(nextField) }
+        }
+        if state.needsSubmitButton {
+            items.append(.flexibleSpace())
+            items.append(state.keyType == .next ? submitNext : submitDone)
+        }
+        keyboardToolbar.items = items
+        keyboardToolbar.sizeToFit()
+        inputAccessoryView = keyboardToolbar
+    }
+
+    private func performEditorAction(_ action: Action) {
+        guard let session = state?.session, !hasMarkedInput else { return }
+        if pendingNativeEdit != nil { publish() }
+        guard state?.session == session else { return }
+        onAction?(session, action)
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
@@ -1464,8 +1995,7 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange,
                   replacementText text: String) -> Bool {
         guard text == "\n", state?.multiline == false, markedTextRange == nil else { return true }
-        if pendingNativeEdit != nil { publish() }
-        onSubmit?()
+        performEditorAction(.submit)
         return false
     }
 
@@ -1533,11 +2063,17 @@ public struct XRackSystemBars: Equatable, Sendable {
     }
 }
 
-/// Hosts an XRack view and provides UIKit's system bar preferences.
+/// The preferred orientation of an XRack page in a UIKit scene.
+public enum XRackScreenOrientation {
+    case system, portrait, landscape
+}
+
+/// Hosts an XRack view and provides UIKit's system bar and orientation preferences.
 /// Use it as a window's root controller, or forward those preferences from its parent.
 @MainActor
 public final class XRackViewController: UIViewController {
     public let xrackView: XRackView
+    public private(set) var screenOrientation: XRackScreenOrientation = .system
     public var systemBars: XRackSystemBars {
         didSet {
             if systemBars != oldValue {
@@ -1561,6 +2097,38 @@ public final class XRackViewController: UIViewController {
         view = xrackView
     }
 
+    public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        orientationMask(for: screenOrientation)
+    }
+
+    private func orientationMask(for orientation: XRackScreenOrientation) -> UIInterfaceOrientationMask {
+        switch orientation {
+        case .system: super.supportedInterfaceOrientations
+        case .portrait: traitCollection.userInterfaceIdiom == .pad ? [.portrait, .portraitUpsideDown] : .portrait
+        case .landscape: .landscape
+        }
+    }
+
+    /// Set the controller's supported orientations and request the corresponding scene geometry.
+    /// Call after mounting the controller to request immediate rotation. UIKit may decline.
+    public func setScreenOrientation(
+        _ orientation: XRackScreenOrientation,
+        onError: ((Error) -> Void)? = nil
+    ) {
+        let window = viewIfLoaded?.window
+        let allowed = orientationMask(for: orientation).intersection(
+            UIApplication.shared.supportedInterfaceOrientations(for: window)
+        )
+        guard !allowed.isEmpty else {
+            onError?(XRackError(message: "The application does not support this screen orientation."))
+            return
+        }
+        screenOrientation = orientation
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard orientation != .system, let scene = window?.windowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: allowed), errorHandler: onError)
+    }
+
     public override var prefersStatusBarHidden: Bool { !systemBars.statusBarVisible }
     public override var prefersHomeIndicatorAutoHidden: Bool { !systemBars.navigationBarVisible }
 
@@ -1575,11 +2143,73 @@ public final class XRackViewController: UIViewController {
 
 /// Places an XRack component inside a SwiftUI layout.
 public struct XRackContent: UIViewRepresentable {
+    /// Configure resources for the mounted component and optionally return their cleanup.
+    public typealias MountAction = @MainActor (XRackView) -> (@MainActor () -> Void)?
+
     private let component: XRackComponent
-    public init(_ component: XRackComponent) { self.component = component }
-    public func makeUIView(context: Context) -> XRackView { XRackView(component: component) }
+    private let keepsScreenAwake: Bool
+    private let edgeBackEnabled: Bool
+    private let onMount: MountAction?
+
+    public init(_ component: XRackComponent, keepsScreenAwake: Bool = false) {
+        self.init(component, keepsScreenAwake: keepsScreenAwake, edgeBackEnabled: false, onMount: nil)
+    }
+
+    public init(_ component: XRackComponent, keepsScreenAwake: Bool = false, edgeBackEnabled: Bool) {
+        self.init(component, keepsScreenAwake: keepsScreenAwake, edgeBackEnabled: edgeBackEnabled, onMount: nil)
+    }
+
+    public init(
+        _ component: XRackComponent,
+        keepsScreenAwake: Bool = false,
+        edgeBackEnabled: Bool = false,
+        onMount: MountAction?
+    ) {
+        self.component = component
+        self.keepsScreenAwake = keepsScreenAwake
+        self.edgeBackEnabled = edgeBackEnabled
+        self.onMount = onMount
+    }
+
+    @MainActor public final class Coordinator {
+        fileprivate var request: XRackScreenAwakeRequest?
+        fileprivate var cleanup: (@MainActor () -> Void)?
+
+        fileprivate func unmount() {
+            let release = cleanup
+            cleanup = nil
+            release?()
+        }
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator() }
+
+    public func makeUIView(context: Context) -> XRackView {
+        let view = XRackView(component: component)
+        context.coordinator.cleanup = onMount?(view)
+        return view
+    }
+
     public func updateUIView(_ view: XRackView, context: Context) {
-        view.setComponent(component)
+        if view.component !== component {
+            context.coordinator.unmount()
+            view.setComponent(component)
+            context.coordinator.cleanup = onMount?(view)
+        }
+        view.edgeBackEnabled = edgeBackEnabled
+        if keepsScreenAwake {
+            if context.coordinator.request == nil { context.coordinator.request = view.keepScreenAwake() }
+        } else {
+            context.coordinator.request?.cancel()
+            context.coordinator.request = nil
+        }
         view.requestFrame()
+    }
+
+    public static func dismantleUIView(_ view: XRackView, coordinator: Coordinator) {
+        coordinator.unmount()
+        view.edgeBackEnabled = false
+        coordinator.request?.cancel()
+        coordinator.request = nil
     }
 }

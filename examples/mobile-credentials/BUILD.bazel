@@ -6,6 +6,8 @@ load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
+exports_files(["credentials.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
 xr_ui_library(
     name = "credentials_ui",
     src = "credentials.xr",

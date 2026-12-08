@@ -834,6 +834,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         return match name {
             "running" => Some(Type::Bool),
             "steps-per-second" | "max-steps-per-frame" => Some(Type::Int),
+            "time-scale" => Some(Type::Float),
             _ => None,
         };
     }
@@ -850,7 +851,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if kind == ItemKind::FileDialog {
         return match name {
             "mode" => Some(Type::FileDialogMode),
-            "title" | "directory" | "file-name" => Some(Type::String),
+            "title" | "directory" | "file-name" | "export-source" => Some(Type::String),
             "name-filters" => Some(Type::StringList),
             "enabled" => Some(Type::Bool),
             _ => None,
@@ -938,7 +939,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         return match name {
             "map-columns" | "frame-columns" | "frame-rows" | "frame-spacing-x"
             | "frame-spacing-y" => Some(Type::Int),
-            "tiles" => Some(Type::IntList),
+            "tiles" | "tile-transforms" => Some(Type::IntList),
             "tile-width" | "tile-height" => Some(Type::Length),
             "source"
             | "source-clip-x"
@@ -3189,7 +3190,8 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::Rectangle && event == "canvas-frame-result"
         || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
         || kind == ItemKind::GameClock && event == "step"
-        || kind == ItemKind::FileDialog && matches!(event, "accepted" | "canceled" | "failed")
+        || kind == ItemKind::FileDialog
+            && matches!(event, "accepted" | "exported" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
             && matches!(event, "accepted" | "rejected" | "finished" | "failed")
         || item_is_window(kind) && matches!(event, "close-requested" | builtins::GAMEPAD_CHANGED)
@@ -14559,6 +14561,23 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             ir::Expr {
                 value,
                 ..ir::Expr::operation("markdown", Type::StyledText, vec![], span)
+            }
+        }
+        ExprKind::TextFile(path) => {
+            let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
+                span,
+                message: format!("invalid text file path: {error}"),
+            })?;
+            if value.is_empty() || std::path::Path::new(&value).is_absolute() || value.contains(':')
+            {
+                return fail(
+                    span,
+                    "@text-file requires a local path relative to the .xr file",
+                );
+            }
+            ir::Expr {
+                value,
+                ..ir::Expr::operation("text_file", Type::String, vec![], span)
             }
         }
         ExprKind::ParticleShapeUrl(path) => {

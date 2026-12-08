@@ -1,6 +1,7 @@
 use std::{
+    borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeSet, BinaryHeap, HashMap},
+    collections::{BinaryHeap, HashMap},
 };
 
 use super::{TileCells, TileGrid};
@@ -56,18 +57,60 @@ pub fn find_tile_path(
     blocking: TileCells<'_>,
     diagonal: bool,
 ) -> VecModel<i64> {
+    find_tile_path_with_costs(
+        cells,
+        columns,
+        start,
+        goal,
+        blocking,
+        diagonal,
+        TileCells::Slice(&[]),
+    )
+}
+
+/// Find a route with an optional positive movement multiplier for each cell.
+#[doc(hidden)]
+pub fn find_tile_path_with_costs(
+    cells: TileCells<'_>,
+    columns: i64,
+    start: i64,
+    goal: i64,
+    blocking: TileCells<'_>,
+    diagonal: bool,
+    costs: TileCells<'_>,
+) -> VecModel<i64> {
     let path = || {
         let grid = TileGrid::new(cells, columns)?;
         let start = usize::try_from(start).ok()?;
         let goal = usize::try_from(goal).ok()?;
-        let blocking: BTreeSet<_> = (0..blocking.len())
-            .filter_map(|index| blocking.get(index))
-            .collect();
+        let costs = match costs {
+            TileCells::Slice(slice) => Cow::Borrowed(slice),
+            TileCells::Model(model) => Cow::Owned(model.snapshot()),
+        };
+        let mut minimum_cost = 1;
+        if !costs.is_empty() {
+            if costs.len() != cells.len() {
+                return None;
+            }
+            minimum_cost = *costs.iter().min()?;
+            if minimum_cost < 1 {
+                return None;
+            }
+        }
+        let blocking = blocking.as_set();
         let walkable = |coords| {
             grid.tile(coords)
                 .is_some_and(|tile| !blocking.contains(&tile))
         };
-        shortest_path(&grid, start, goal, diagonal, walkable)
+        shortest_path(
+            &grid,
+            start,
+            goal,
+            diagonal,
+            walkable,
+            &costs,
+            minimum_cost as u128,
+        )
     };
     path().unwrap_or_default().into()
 }
@@ -78,6 +121,8 @@ fn shortest_path(
     goal: usize,
     diagonal: bool,
     walkable: impl Fn([usize; 2]) -> bool,
+    costs: &[i64],
+    minimum_cost: u128,
 ) -> Option<Vec<i64>> {
     let columns = grid.size()[0];
     let coords = |cell| [cell % columns, cell / columns];
@@ -89,7 +134,7 @@ fn shortest_path(
         let dx = x.abs_diff(goal_position[0]) as u128;
         let dy = y.abs_diff(goal_position[1]) as u128;
         let paired = if diagonal { dx.min(dy) } else { 0 };
-        (dx + dy - 2 * paired) * SIDE_COST + paired * DIAGONAL_COST
+        ((dx + dy - 2 * paired) * SIDE_COST + paired * DIAGONAL_COST).saturating_mul(minimum_cost)
     };
     let h = estimate(coords(start));
     // Prefer the smaller remaining distance, then the lower cell index on ties.
@@ -123,12 +168,13 @@ fn shortest_path(
                 continue;
             };
             let is_diagonal = dx != 0 && dy != 0;
-            let next_cost = cost
-                + if is_diagonal {
-                    DIAGONAL_COST
-                } else {
-                    SIDE_COST
-                };
+            let step = if is_diagonal {
+                DIAGONAL_COST
+            } else {
+                SIDE_COST
+            };
+            let multiplier = costs.get(next).copied().unwrap_or(1) as u128;
+            let next_cost = cost.checked_add(step * multiplier)?;
             if visited
                 .get(&next)
                 .is_some_and(|&(best, _)| best <= next_cost)
@@ -139,7 +185,7 @@ fn shortest_path(
             }
             visited.insert(next, (next_cost, current));
             let h = estimate([nx, ny]);
-            queue.push(Reverse((next_cost + h, h, next)));
+            queue.push(Reverse((next_cost.checked_add(h)?, h, next)));
         }
     }
     None
@@ -167,6 +213,21 @@ mod tests {
             [0, 3, 6, 7, 8, 5, 2]
         );
         assert!(find_tile_path(TileCells::Slice(&[0, 1, 1, 0]), 2, 0, 3, solid, true).is_empty());
+    }
+
+    #[test]
+    fn weighted_paths_prefer_lower_cost_and_validate_the_entire_grid() {
+        let clear = TileCells::Slice(&[0; 9]);
+        let path = |costs, diagonal| {
+            find_tile_path_with_costs(clear, 3, 3, 5, TileCells::Slice(&[1]), diagonal, costs)
+                .snapshot()
+        };
+        let costs = TileCells::Slice(&[1, 1, 1, 1, 10, 1, 1, 1, 1]);
+        assert_eq!(path(costs, false), [3, 0, 1, 2, 5]);
+        assert_eq!(path(costs, true), [3, 1, 5]);
+        assert_eq!(path(TileCells::Slice(&[i64::MAX; 9]), false), [3, 4, 5]);
+        assert!(path(TileCells::Slice(&[1, 1]), false).is_empty());
+        assert!(path(TileCells::Slice(&[1, 1, 1, 1, 1, 1, 1, 1, 0]), false).is_empty());
     }
 
     #[test]

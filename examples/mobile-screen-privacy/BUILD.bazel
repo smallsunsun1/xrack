@@ -1,0 +1,10 @@
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_screen_privacy",
+    display_name = "XRack Screen Privacy",
+    ios_bundle_id = "dev.xrack.mobile-screen-privacy",
+    deps = ["//bindings/mobile/consumer:consumer_aot"],
+)

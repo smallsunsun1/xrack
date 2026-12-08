@@ -1,0 +1,40 @@
+export component CameraConsumer inherits Window {
+    width <- 390px;
+    height <- 420px;
+    in property <string> status: "Ready to use the camera";
+    in property <string> microphone-status: "Microphone access is unchecked";
+    in property <bool> busy: false;
+    in property <bool> has-photo: false;
+    callback capture;
+    callback capture-with-limit;
+    callback release;
+    callback request-microphone;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 10px;
+        Label { text <- root.status; wrap <- word-wrap; }
+        Label { text <- root.microphone-status; wrap <- word-wrap; }
+        take := Button {
+            text <- "Take photo";
+            enabled <- !root.busy;
+            clicked => { root.capture(); }
+        }
+        limited := Button {
+            text <- "Capture with 1 byte limit";
+            enabled <- !root.busy;
+            clicked => { root.capture-with-limit(); }
+        }
+        drop-photo := Button {
+            text <- "Release photo";
+            enabled <- !root.busy && root.has-photo;
+            clicked => { root.release(); }
+        }
+        mic := Button {
+            text <- "Request microphone";
+            enabled <- !root.busy;
+            clicked => { root.request-microphone(); }
+        }
+        Rectangle { vertical-stretch <- 1; }
+    }
+}

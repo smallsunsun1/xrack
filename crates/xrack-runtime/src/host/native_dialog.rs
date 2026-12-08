@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     fmt,
     future::poll_fn,
+    path::Path,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     task::{Poll, Waker},
@@ -25,6 +26,7 @@ pub struct FileDialogOptions {
     pub title: String,
     pub directory: String,
     pub file_name: String,
+    pub export_source: String,
     pub name_filters: Vec<String>,
 }
 
@@ -35,6 +37,7 @@ impl FileDialogOptions {
         title: impl FnOnce() -> String,
         directory: impl FnOnce() -> String,
         file_name: impl FnOnce() -> String,
+        export_source: impl FnOnce() -> String,
         name_filters: impl FnOnce() -> Vec<String>,
     ) -> Self {
         Self::try_read_bindings(
@@ -42,6 +45,7 @@ impl FileDialogOptions {
             || Ok(title()),
             || Ok(directory()),
             || Ok(file_name()),
+            || Ok(export_source()),
             || Ok(name_filters()),
         )
         .unwrap_or_else(|error| match error {})
@@ -53,6 +57,7 @@ impl FileDialogOptions {
         title: impl FnOnce() -> Result<String, E>,
         directory: impl FnOnce() -> Result<String, E>,
         file_name: impl FnOnce() -> Result<String, E>,
+        export_source: impl FnOnce() -> Result<String, E>,
         name_filters: impl FnOnce() -> Result<Vec<String>, E>,
     ) -> Result<Self, E> {
         Ok(Self {
@@ -60,8 +65,39 @@ impl FileDialogOptions {
             title: title()?,
             directory: directory()?,
             file_name: file_name()?,
+            export_source: export_source()?,
             name_filters: name_filters()?,
         })
+    }
+
+    /// An existing app file and the suggested name of its exported copy.
+    #[doc(hidden)]
+    pub fn export_request(&self) -> Result<Option<(&Path, &str)>, &'static str> {
+        if self.export_source.is_empty() {
+            return Ok(None);
+        }
+        if self.mode != FileDialogMode::SaveFile {
+            return Err("The export source requires FileDialog mode save-file.");
+        }
+        let source = Path::new(&self.export_source);
+        if !source.is_absolute() {
+            return Err("The export source must be an absolute file path.");
+        }
+        let name = if self.file_name.is_empty() {
+            source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("The export source has no file name.")?
+        } else {
+            self.file_name.as_str()
+        };
+        if name.trim().is_empty()
+            || matches!(name, "." | "..")
+            || name.contains(['/', '\\', '\0', ':'])
+        {
+            return Err("The suggested export name must be a single file name.");
+        }
+        Ok(Some((source, name)))
     }
 
     #[doc(hidden)]
@@ -174,6 +210,7 @@ pub enum NativeDialogOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub enum NativeDialogResult {
     Files(Vec<String>),
+    Exported,
     Button(StandardButtonKind),
     Canceled,
     Failed(String),
@@ -183,9 +220,13 @@ pub enum NativeDialogResult {
 impl NativeDialogOptions {
     fn accepts_result(&self, result: &NativeDialogResult) -> bool {
         match result {
-            NativeDialogResult::Files(_) | NativeDialogResult::Canceled => {
-                matches!(self, Self::File(_))
+            NativeDialogResult::Files(_) => {
+                matches!(self, Self::File(file) if file.export_source.is_empty())
             }
+            NativeDialogResult::Exported => {
+                matches!(self, Self::File(file) if matches!(file.export_request(), Ok(Some(_))))
+            }
+            NativeDialogResult::Canceled => matches!(self, Self::File(_)),
             NativeDialogResult::Button(_) => matches!(self, Self::Message(_)),
             NativeDialogResult::Failed(_) | NativeDialogResult::Abandoned => true,
         }
@@ -195,6 +236,7 @@ impl NativeDialogOptions {
 #[doc(hidden)]
 pub enum NativeDialogEvent {
     FilesSelected(VecModel<String>),
+    FileExported,
     FileCanceled,
     MessageAccepted,
     MessageRejected,
@@ -326,7 +368,9 @@ impl NativeDialogSlot {
             return Ok(false);
         }
         let selection_matches = match &result {
-            NativeDialogResult::Files(_) | NativeDialogResult::Canceled => selection.is_some(),
+            NativeDialogResult::Files(_)
+            | NativeDialogResult::Exported
+            | NativeDialogResult::Canceled => selection.is_some(),
             NativeDialogResult::Button(_) => selection.is_none(),
             NativeDialogResult::Failed(_) | NativeDialogResult::Abandoned => true,
         };
@@ -343,6 +387,9 @@ impl NativeDialogSlot {
             }
             NativeDialogResult::Canceled => {
                 notify(NativeDialogEvent::FileCanceled)?;
+            }
+            NativeDialogResult::Exported => {
+                notify(NativeDialogEvent::FileExported)?;
             }
             NativeDialogResult::Button(button) => {
                 notify(if button.accepts_message() {

@@ -464,6 +464,9 @@ def XR_ShaderUrlOp : XR_ExpressionOp<"shader_url", (ins), XR_String, [Pure]> {
 def XR_ParticleShapeUrlOp : XR_ExpressionOp<"particle_shape_url", (ins), XR_String, [Pure]> {
   let hasVerifier = 1;
 }
+def XR_TextFileOp : XR_ExpressionOp<"text_file", (ins OptionalAttr<StrAttr>:$contents), XR_String, [Pure]> {
+  let hasVerifier = 1;
+}
 def XR_InstanceTableUrlOp : XR_ExpressionOp<"instance_table_url", (ins), XR_InstanceTable3D, [Pure]> {
   let hasVerifier = 1;
 }
@@ -604,7 +607,7 @@ def XR_WindowReadOp : XR_ExpressionOp<"window_read", (ins), XR_Bool, [Pure]> {
 def XR_CheckGroupReadOp : XR_ExpressionOp<"check_group_read", (ins StrAttr:$owner), XR_CheckState>;
 def XR_ActionGroupReadOp : XR_ExpressionOp<"action_group_read", (ins StrAttr:$owner), XR_String>;
 def XR_MeshLoaderReadOp : XR_ExpressionOp<"mesh_loader_read", (ins Variadic<XR_Value>:$placement, StrAttr:$owner),
-    AnyTypeOf<[XR_MeshAsset3D, XR_SceneModel3D, XR_Bounds3D, XR_String]>, [MemoryEffects<[MemRead]>]>;
+    AnyTypeOf<[XR_MeshAsset3D, XR_SceneModel3D, XR_Bounds3D, XR_String, XR_Int]>, [MemoryEffects<[MemRead]>]>;
 
 def XR_NativeDialogReadOp : XR_ExpressionOp<"native_dialog_read", (ins StrAttr:$owner),
                                            AnyTypeOf<[XR_Bool, XR_String, XR_StringList]>>;

@@ -1,0 +1,609 @@
+import { ChunkCoordinate, ChunkFocus, ChunkTicket, ChunkPlan, GameChunkStream } from "../../crates/xrack/ui/chunk_stream.xr";
+import { ChunkMeshResult, ChunkMeshSlot3D } from "../../crates/xrack/ui/chunk_mesh.xr";
+import { ChunkWorldSaveCodec } from "../../crates/xrack/ui/chunk_save.xr";
+import { ChunkWalker3D } from "../../crates/xrack/ui/chunk_walker.xr";
+import { SceneNavigationGrid3D } from "../../crates/xrack/ui/scene_navigation.xr";
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue }
+    from "../../crates/xrack/ui/checkpoints.xr";
+
+struct SectorPart {
+    id: string, mesh: string, mesh-asset: meshasset3d, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float, color: color, collidable: bool,
+}
+
+struct StreamedTerrain { key: string, asset: meshasset3d }
+struct SectorFailure { key: string, message: string }
+struct GameKey { action: string, key: string }
+export enum OutpostRouteState { Idle, Planning, Walking, Waiting, Blocked, Arrived }
+
+component StreamedSector inherits Rectangle {
+    in property <ChunkTicket> region;
+    in property <bool> hatch-open: false;
+    in property <StreamedTerrain> terrain;
+
+    private property <float> world-x <- region.coordinate.column * 4 + 2;
+    private property <float> world-z <- region.coordinate.row * 4 + 2;
+    private property <bool> terrain-ready <- root.terrain.key != "";
+    private property <meshasset3d> empty-asset;
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        SectorPart { id: "floor", mesh: root.terrain-ready ? "" : "primitive:box", mesh-asset: root.terrain.asset,
+            x: root.world-x, y: root.terrain-ready ? 0 : -0.16, z: root.world-z,
+            scale-x: root.terrain-ready ? 1 : 3.90, scale-y: root.terrain-ready ? 1 : 0.32,
+            scale-z: root.terrain-ready ? 1 : 3.90, yaw: 0, pitch: 0, roll: 0, collidable: true,
+            color: root.terrain-ready ? #fff : Math.mod(root.region.coordinate.column + root.region.coordinate.row, 2) == 0 ? #486965 : #355951 },
+        SectorPart { id: "hatch", mesh: "primitive:box", mesh-asset: root.empty-asset,
+            x: root.world-x, y: root.hatch-open ? 0.18 : 0.63, z: root.world-z,
+            scale-x: 1.12, scale-y: root.hatch-open ? 0.36 : 1.26, scale-z: 1.12, yaw: 0, pitch: 0, roll: 0,
+            collidable: !root.hatch-open,
+            color: root.hatch-open ? #87e5ae : #edc17f },
+    ]);
+}
+
+export component OutpostTraverse inherits Window {
+    title: "XRack · Outpost Traverse";
+    width: 816px; height: 535px; background: #14242c;
+
+    in-out property <bool> automatic: true;
+    in-out property <string> ridge-file: "sector-assets/ridge.gltf";
+    in-out property <string> basin-file: "sector-assets/basin.gltf";
+    out property <int> sector-column <- stream.center.column;
+    out property <int> sector-row <- stream.center.row;
+    out property <string> sector <- stream.key(stream.center);
+    out property <[ChunkTicket]> loaded <- stream.loaded;
+    out property <[ChunkTicket]> pending <- stream.pending;
+    out property <int> residents <- Model.count(root.loaded);
+    out property <int> waiting <- Model.count(root.pending);
+    out property <int> imported <- Model.count(root.terrain-assets);
+    out property <int> import-errors <- Model.count(root.failures);
+    out property <int> import-cancellations: 0;
+    out property <int> importing <- (reader-a.busy ? 1 : 0) + (reader-b.busy ? 1 : 0);
+    out property <bool> center-file-ready <- Model.index-of(root.terrain-assets, "key", root.sector) >= 0;
+    out property <string> load-error <- root.current-failure.message;
+    out property <int> saved <- Model.count(stream.checkpoints);
+    out property <int> cancellations: 0;
+    out property <int> evictions: 0;
+    out property <int> mounts: 0;
+    out property <int> unmounts: 0;
+    out property <bool> center-ready <- root.current.ticket > 0;
+    out property <bool> hatch-open <- root.hatch(root.sector);
+    out property <bool> watching <- sectors.is-mounted(root.watched);
+    out property <bool> player-ready <- walker.active && !root.arrival;
+    out property <point3d> player <- walker.center;
+    out property <bool> blocked-at-edge <- walker.waiting;
+    out property <bool> blocked-by-terrain <- walker.terrain-blocked;
+    out property <int> boundary-edges <- walker.edge-count;
+    out property <string> save-message: "";
+    out property <OutpostRouteState> route-state: OutpostRouteState::Idle;
+    out property <point3d> destination;
+    out property <[NavigationPoint3D]> waypoints;
+
+    private property <bool> started: false;
+    private property <bool> planar: false;
+    private property <bool> arrival: false;
+    private property <point3d> arrival-point;
+    private property <bool> restoring-player: false;
+    private property <[string]> local-save;
+    private property <string> world-id: "outpost-traverse-1";
+    private property <bool> walking-east: false;
+    private property <float> drive-x <- root.walking-east ? 1 : controls.action-axis("west", "east");
+    private property <float> drive-z <- controls.action-axis("north", "south");
+    private property <bool> route-dirty: false;
+    private property <bool> navigation-dirty: true;
+    private property <bool> route-complete: false;
+    private property <int> route-cursor: 0;
+    private property <NavigationPoint3D> missing-point;
+    private property <ChunkTicket> current <- stream.resident(root.sector);
+    private property <ChunkTicket> missing: ChunkTicket {
+        key: "", coordinate: ChunkCoordinate { column: 0, row: 0 }, ticket: 0,
+    };
+    private property <ChunkTicket> remembered-request;
+    private property <ChunkTicket> remembered-resident;
+    private property <StreamedSectorHandle> watched;
+    private property <[StreamedTerrain]> terrain-assets;
+    private property <StreamedTerrain> empty-terrain;
+    private property <[SectorFailure]> failures;
+    private property <SectorFailure> no-error;
+    private property <SectorFailure> current-failure <- Model.at(root.failures,
+        Model.index-of(root.failures, "key", root.sector), root.no-error);
+    private property <float> world-x <- root.sector-column * 4 + 2;
+    private property <float> world-z <- root.sector-row * 4 + 2;
+
+    walker := ChunkWalker3D { terrain <- sectors.scene-model; }
+    navigation := SceneNavigationGrid3D {
+        scene <- walker.collision-scene;
+        origin <- Point3D.new((root.sector-column - 1) * 4 - 0.25, 2.5, (root.sector-row - 1) * 4 - 0.25);
+        columns: 25; rows: 25; spacing: 0.5;
+        radius <- walker.radius; segment-height <- walker.segment-height;
+        step-height <- walker.step-height; snap-distance <- walker.snap-distance; max-slope <- walker.max-slope;
+    }
+    archive := ChunkWorldSaveCodec {}
+
+    stream := GameChunkStream {
+        load-radius: 1; retain-radius: 2; request-budget: 2; max-pending: 3;
+        can-request(coordinate) => { Model.index-of(root.failures, "key", stream.key(coordinate)) < 0 }
+    }
+    importer-a := MeshLoader3D { source <- reader-a.source; revision <- reader-a.revision; }
+    importer-b := MeshLoader3D { source <- reader-b.source; revision <- reader-b.revision; }
+    reader-a := ChunkMeshSlot3D {
+        loader-revision <- importer-a.request-revision; loader-status <- importer-a.status;
+        loader-asset <- importer-a.asset; loader-error <- importer-a.error;
+    }
+    reader-b := ChunkMeshSlot3D {
+        loader-revision <- importer-b.request-revision; loader-status <- importer-b.status;
+        loader-asset <- importer-b.asset; loader-error <- importer-b.error;
+    }
+
+    pure function terrain(key: string) -> StreamedTerrain {
+        Model.at(root.terrain-assets, Model.index-of(root.terrain-assets, "key", key), root.empty-terrain)
+    }
+
+    pure function asset-path(work: ChunkTicket) -> string {
+        Math.mod(work.coordinate.column + work.coordinate.row, 2) == 0 ? root.ridge-file : root.basin-file
+    }
+
+    pure function unassigned(index: int) -> ChunkTicket {
+        let work = Model.at(root.pending, index, root.missing);
+        work.ticket != reader-a.request.ticket && work.ticket != reader-b.request.ticket ? work : root.missing
+    }
+
+    pure function next-work() -> ChunkTicket {
+        let first = root.unassigned(0);
+        let second = root.unassigned(1);
+        first.ticket > 0 ? first : second.ticket > 0 ? second : root.unassigned(2)
+    }
+
+    pure function hatch(key: string) -> bool {
+        CheckpointData.flag(stream.checkpoint(key), "hatch-open", false)
+    }
+
+    callback go(column: int, row: int, planar: bool) -> bool => {
+        let accepted = root.plan-at(column, row, planar);
+        if accepted {
+            root.stop-route();
+            root.arrival = true;
+            root.arrival-point = root.sector-spawn();
+            root.restoring-player = false;
+            root.walking-east = false;
+            root.arrive();
+        }
+        accepted
+    }
+
+    callback plan-at(column: int, row: int, planar: bool) -> bool => {
+        let focus = planar ? ChunkFocus::Planar(Point2D.new((column + 0.5) * 100px, (row + 0.5) * 100px))
+            : ChunkFocus::Spatial(Point3D.new(column * 4.0 + 2, 0, row * 4.0 + 2));
+        let previous = root.sector;
+        let delta = stream.plan(focus);
+        if delta.accepted {
+            if root.sector != previous { root.update-route(); }
+            root.started = true;
+            root.planar = planar;
+            root.retire(delta);
+        }
+        delta.accepted
+    }
+
+    callback retire(delta: ChunkPlan) => {
+        root.cancellations += Model.count(delta.cancelled);
+        root.evictions += Model.count(delta.evicted);
+        for work in delta.cancelled {
+            if reader-a.cancel(work.ticket) || reader-b.cancel(work.ticket) { root.import-cancellations += 1; }
+        }
+        for region in delta.evicted {
+            let index = Model.index-of(root.terrain-assets, "key", region.key);
+            if index >= 0 { Model.remove(root.terrain-assets, index); }
+        }
+        if !Model.is-empty(delta.evicted) { walker.prepare(root.loaded); root.update-route(); }
+    }
+
+    callback complete-next(available: bool) -> bool => {
+        let work = Model.at(root.pending, 0, root.missing);
+        let accepted = stream.complete(work, available);
+        if accepted {
+            root.plan-at(root.sector-column, root.sector-row, root.planar);
+            if available { root.publish-boundary(); } else { root.update-route(); }
+        }
+        accepted
+    }
+
+    callback cache-request() -> bool => {
+        root.remembered-request = Model.at(root.pending, 0, root.missing);
+        root.remembered-request.ticket > 0
+    }
+
+    callback complete-cached() -> bool => {
+        let accepted = stream.complete(root.remembered-request, true);
+        if accepted { root.publish-boundary(); }
+        accepted
+    }
+
+    callback publish-boundary() => {
+        walker.prepare(root.loaded);
+        root.arrive();
+        root.navigation-dirty = true;
+        if root.route-state != OutpostRouteState::Walking || !root.route-complete { root.update-route(); }
+    }
+
+    pure function sector-spawn() -> point3d { Point3D.new(root.world-x - 0.98, 0.45, root.world-z) }
+
+    callback arrive() => {
+        if root.arrival && root.center-ready {
+            let position = root.arrival-point;
+            let placed = walker.warp(position) || root.restoring-player
+                && walker.warp(Point3D.new(position.x, position.y + 0.04, position.z));
+            let may-fallback = root.restoring-player && root.waiting == 0;
+            let safe = placed || may-fallback && walker.warp(root.sector-spawn());
+            if safe {
+                if root.restoring-player {
+                    walker.walk(0, 0);
+                    root.save-message = placed ? "World restored" : "World restored at sector entrance";
+                }
+                root.arrival = false;
+                root.restoring-player = false;
+            } else if may-fallback { root.save-message = "Saved sector has no clear arrival point"; }
+        }
+    }
+
+    callback store-save(tokens: [string]) -> bool;
+    store-save(tokens) => { root.local-save = tokens; true }
+    callback read-save() -> [string];
+    read-save => { root.local-save }
+
+    callback export-save() -> [string] => {
+        let empty: [string] = [];
+        root.player-ready ? archive.encode(root.world-id, CheckpointSpawn::At3D(root.player), stream.checkpoints) : empty
+    }
+
+    callback import-save(tokens: [string]) -> bool => {
+        let saved = archive.decode(root.world-id, tokens);
+        let accepted = saved.valid && match saved.spawn {
+            At3D(player) => root.restore-world(player, saved.checkpoints),
+            At2D(_) => false, Unset => false,
+        };
+        if !accepted { root.save-message = Model.is-empty(tokens) ? "No saved world" : "Saved world is invalid"; }
+        accepted
+    }
+
+    callback restore-world(player: point3d, checkpoints: [CheckpointSnapshot]) -> bool => {
+        let height = walker.radius + walker.segment-height / 2;
+        let in-height = player.y - height >= walker.lowest-y && player.y + height <= walker.highest-y;
+        let empty: [ChunkTicket] = [];
+        let rejected = ChunkPlan { accepted: false, requests: empty, cancelled: empty, evicted: empty };
+        let delta = in-height ? stream.restore(checkpoints, ChunkFocus::Spatial(player)) : rejected;
+        if delta.accepted {
+            root.stop-route();
+            root.navigation-dirty = true;
+            root.retire(delta);
+            root.started = true;
+            root.planar = false;
+            root.arrival = true;
+            root.arrival-point = player;
+            root.restoring-player = true;
+            root.walking-east = false;
+            root.failures = [];
+            root.save-message = "Loading saved sector…";
+            root.plan-at(root.sector-column, root.sector-row, false);
+        }
+        delta.accepted
+    }
+
+    callback save-world() -> bool => {
+        let tokens = root.export-save();
+        let saved = !Model.is-empty(tokens) && root.store-save(tokens);
+        root.save-message = saved ? "World saved" : "Cannot save this world";
+        saved
+    }
+
+    callback continue-world() -> bool => { root.import-save(root.read-save()) }
+
+    callback walk-step(dx: float, dz: float) -> bool => {
+        let moved = root.player-ready && walker.walk(dx, dz);
+        if moved {
+            let place = walker.center;
+            let column = Math.floor(place.x / 4);
+            let row = Math.floor(place.z / 4);
+            if column != root.sector-column || row != root.sector-row {
+                root.plan-at(column, row, false);
+            }
+        }
+        moved
+    }
+
+    callback stop-route() => {
+        root.route-state = OutpostRouteState::Idle;
+        root.route-dirty = false;
+        root.waypoints = [];
+    }
+
+    callback update-route() => {
+        root.navigation-dirty = true;
+        if root.route-state != OutpostRouteState::Idle && root.route-state != OutpostRouteState::Arrived {
+            root.route-dirty = true;
+        }
+    }
+
+    callback navigate(x: float, z: float) -> bool => {
+        let accepted = root.player-ready && Math.is-finite(x) && Math.is-finite(z)
+            && Math.abs(x - root.player.x) <= 24 && Math.abs(z - root.player.z) <= 24;
+        if accepted {
+            root.walking-east = false;
+            root.destination = Point3D.new(x, root.player.y, z);
+            root.route-state = OutpostRouteState::Planning;
+            root.route-dirty = true;
+            root.waypoints = [];
+        }
+        accepted
+    }
+
+    callback plan-route() => {
+        let goal = root.destination;
+        let column = Math.floor(goal.x / 4);
+        let row = Math.floor(goal.z / 4);
+        let key = stream.key(ChunkCoordinate { column: column, row: row });
+        let loaded = Model.index-of(root.loaded, "key", key) >= 0;
+        let nearby = Math.abs(column - root.sector-column) <= 1 && Math.abs(row - root.sector-row) <= 1;
+        root.route-dirty = false;
+        root.waypoints = [];
+        root.route-complete = false;
+        if walker.settle() && (!root.navigation-dirty || navigation.bake()) {
+            root.navigation-dirty = false;
+            let route = navigation.plan(root.player, goal, !loaded || !nearby);
+            root.waypoints = route.points;
+            root.route-complete = route.complete;
+        }
+        root.route-cursor = 1;
+        root.route-state = Model.count(root.waypoints) > 1 ? OutpostRouteState::Walking
+            : root.waiting > 0 ? OutpostRouteState::Waiting : OutpostRouteState::Blocked;
+    }
+
+    callback advance-route(seconds: float) => {
+        if root.player-ready && Math.is-finite(seconds) && seconds > 0 {
+            if root.route-dirty { root.plan-route(); }
+            if root.route-state == OutpostRouteState::Walking {
+                let waypoint = Model.at(root.waypoints, root.route-cursor, root.missing-point);
+                let dx = waypoint.position.x - root.player.x;
+                let dz = waypoint.position.z - root.player.z;
+                let distance = Math.hypot(dx, dz);
+                let travel = Math.min(2.6 * seconds, distance);
+                if distance > 0.002 { root.walk-step(dx * travel / distance, dz * travel / distance); }
+                let remaining = Math.hypot(waypoint.position.x - root.player.x, waypoint.position.z - root.player.z);
+                if remaining <= 0.002 {
+                    root.route-cursor += 1;
+                    if root.route-cursor >= Model.count(root.waypoints) {
+                        root.route-state = root.route-complete ? OutpostRouteState::Arrived
+                            : root.waiting > 0 ? OutpostRouteState::Waiting : OutpostRouteState::Blocked;
+                    }
+                } else if remaining >= distance - Math.min(travel * 0.01, 0.001) && !root.route-dirty {
+                    root.route-state = root.blocked-at-edge && root.waiting > 0
+                        ? OutpostRouteState::Waiting : OutpostRouteState::Blocked;
+                }
+            }
+        }
+    }
+
+    callback track-center() -> bool => {
+        root.remembered-resident = root.current;
+        root.watched = sectors.object-at(Model.index-of(root.loaded, "key", root.sector));
+        root.watching
+    }
+
+    callback toggle-hatch() -> bool => {
+        let changed = stream.remember(root.current, CheckpointSnapshot { id: root.sector, spawn: CheckpointSpawn::Unset,
+            fields: [CheckpointField { key: "hatch-open", value: CheckpointValue::Flag(!root.hatch-open) }],
+        });
+        if changed { root.update-route(); }
+        changed
+    }
+
+    callback try-cached-write() -> bool => {
+        let changed = stream.remember(root.remembered-resident, CheckpointSnapshot {
+            id: root.remembered-resident.key, spawn: CheckpointSpawn::Unset,
+            fields: [CheckpointField { key: "hatch-open", value: CheckpointValue::Flag(false) }],
+        });
+        if changed { root.update-route(); }
+        changed
+    }
+
+    callback install-mesh(work: ChunkTicket, asset: meshasset3d) -> bool => {
+        let accepted = stream.complete(work, true);
+        if accepted {
+            Model.append(root.terrain-assets, StreamedTerrain { key: work.key, asset: asset });
+            root.plan-at(root.sector-column, root.sector-row, root.planar);
+            root.publish-boundary();
+        }
+        accepted
+    }
+
+    callback fail-mesh(work: ChunkTicket, error: string) -> bool => {
+        let accepted = stream.complete(work, false);
+        if accepted {
+            Model.append(root.failures, SectorFailure { key: work.key, message: error });
+            root.plan-at(root.sector-column, root.sector-row, root.planar);
+            root.arrive();
+            root.update-route();
+        }
+        accepted
+    }
+
+    callback receive(result: ChunkMeshResult) -> bool => {
+        match result {
+            Waiting => false,
+            Ready(work, asset) => root.install-mesh(work, asset),
+            Failed(work, error) => root.fail-mesh(work, error),
+        }
+    }
+
+    callback poll-assets() => {
+        root.receive(reader-a.take());
+        root.receive(reader-b.take());
+        if !reader-a.busy {
+            let work = root.next-work();
+            if work.ticket > 0 && !reader-a.start(work, root.asset-path(work)) { root.fail-mesh(work, "No sector file configured"); }
+        }
+        if !reader-b.busy {
+            let work = root.next-work();
+            if work.ticket > 0 && !reader-b.start(work, root.asset-path(work)) { root.fail-mesh(work, "No sector file configured"); }
+        }
+    }
+
+    callback retry-files() => {
+        root.failures = [];
+        root.plan-at(root.sector-column, root.sector-row, root.planar);
+        root.update-route();
+    }
+
+    io-clock := GameClock {
+        running <- root.automatic && root.waiting > 0;
+        steps-per-second: 30;
+        max-steps-per-frame: 1;
+        step(delta, elapsed, tick) => { root.poll-assets(); }
+    }
+
+    walk-clock := GameClock {
+        running <- root.automatic && root.player-ready && (root.drive-x != 0 || root.drive-z != 0
+            || root.route-dirty || root.route-state == OutpostRouteState::Walking);
+        steps-per-second: 60;
+        max-steps-per-frame: 5;
+        step(delta, elapsed, tick) => {
+            if root.drive-x != 0 || root.drive-z != 0 {
+                if root.route-state != OutpostRouteState::Idle { root.stop-route(); }
+                let scale = 2.6 * delta / Math.max(1, Math.hypot(root.drive-x, root.drive-z));
+                root.walk-step(root.drive-x * scale, root.drive-z * scale);
+            } else { root.advance-route(delta); }
+        }
+    }
+
+    sectors := Repeater3D {
+        delegate-model-access: "read-only";
+        object-added(index, item) => { root.mounts += 1; }
+        object-removed(index, item) => { root.unmounts += 1; }
+        for area in stream.loaded: StreamedSector {
+            region <- area;
+            hatch-open <- root.hatch(area.key);
+            terrain <- root.terrain(area.key);
+        }
+    }
+
+    Text { x: 22px; y: 16px; text: "Outpost Traverse"; font-size: 28px; color: #eef8f8; }
+    Text { x: 22px; y: 57px; text: "2D REGION MAP · CLICK TO WALK"; font-size: 12px; color: #a7c6c4; }
+    Text { x: 418px; y: 57px; text: "3D LIVE SECTORS"; font-size: 12px; color: #a7c6c4; }
+
+    controls := FocusScope {
+        width: 100%; height: 100%; focus-on-click: true; focus-on-tab-navigation: true;
+        game-enabled <- root.player-ready;
+        key-pressed(event) => {
+            let cancel = event.key == "Escape" && root.route-state != OutpostRouteState::Idle;
+            if cancel { root.stop-route(); }
+            cancel ? EventResult.accept : EventResult.reject
+        }
+        game-actions: [
+            GameKey { action: "west", key: "ArrowLeft" }, GameKey { action: "west", key: "a" },
+            GameKey { action: "east", key: "ArrowRight" }, GameKey { action: "east", key: "d" },
+            GameKey { action: "north", key: "ArrowUp" }, GameKey { action: "north", key: "w" },
+            GameKey { action: "south", key: "ArrowDown" }, GameKey { action: "south", key: "s" },
+        ];
+
+        map := Camera2D {
+            x: 22px; y: 79px; width: 376px; height: 276px; background: #263e47;
+            center <- Point2D.new((root.sector-column + 0.5) * 100px, (root.sector-row + 0.5) * 100px);
+            for work in stream.pending: Rectangle {
+                x <- work.coordinate.column * 100px + 2px;
+                y <- work.coordinate.row * 100px + 2px;
+                width: 96px; height: 96px; background: #2a4d5c; border-color: #7ea9b6; border-width: 1px;
+            }
+            for area in stream.loaded: Rectangle {
+                x <- area.coordinate.column * 100px + 2px;
+                y <- area.coordinate.row * 100px + 2px;
+                width: 96px; height: 96px; border-radius: 7px;
+                background <- Math.mod(area.coordinate.column + area.coordinate.row, 2) == 0 ? #486965 : #355951;
+                border-width <- area.key == root.sector ? 2px : 0px; border-color: #d7f0e9;
+                Text { x: 12px; y: 8px; width: 72px; height: 21px; color: #d7f0e9; text <- area.key; }
+                Rectangle {
+                    x: 35px; y: 35px; width: 26px; height: 26px; border-radius: 4px;
+                    background <- root.hatch(area.key) ? #87e5ae : #edc17f;
+                }
+            }
+            for point[index] in root.waypoints: Rectangle {
+                x <- point.position.x * 25px - 2px; y <- point.position.z * 25px - 2px;
+                width: 4px; height: 4px; border-radius: 2px; background: #91daf2;
+                visible <- index >= root.route-cursor && root.route-state == OutpostRouteState::Walking;
+            }
+            Rectangle {
+                x <- root.destination.x * 25px - 7px; y <- root.destination.z * 25px - 7px;
+                width: 14px; height: 14px; border-radius: 7px; border-color: #ffce88; border-width: 2px;
+                visible <- root.route-state != OutpostRouteState::Idle;
+            }
+            Rectangle {
+                x <- root.player.x * 25px - 7px; y <- root.player.z * 25px - 7px;
+                width: 14px; height: 14px; border-radius: 7px; background: #7cc3ff;
+                border-color: #f0fbff; border-width: 1px; visible <- root.player-ready;
+            }
+        }
+
+        map-input := TouchArea {
+            x: 22px; y: 79px; width: 376px; height: 276px; enabled <- root.player-ready;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.button == PointerButton.primary && event.inside {
+                    let point = map.map-to-world(Point2D.new(event.x, event.y), Point2D.new(0px, 0px));
+                    root.navigate(point.x / 25px, point.y / 25px);
+                }
+            }
+            clicked => { controls.focus(); }
+        }
+
+        SceneView3D {
+            x: 418px; y: 79px; width: 376px; height: 276px; scene-background: #263e47;
+            model <- sectors.scene-model; camera: "survey-view"; ambient-intensity: 0.76;
+            survey-view := Camera3D {
+                position <- Point3D.new(root.world-x - 1.9, 10.0, root.world-z + 9.0);
+                look-at-point <- Point3D.new(root.world-x, 0, root.world-z); orthographic-height: 13;
+            }
+            Light3D { kind: "directional"; intensity: 1.8; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.35, -0.74, -0.61)); }
+            Model3D {
+                mesh: "primitive:sphere"; position <- root.player; scale: Vector3D.new(0.38, 0.38, 0.38);
+                color: #7cc3ff; visible <- root.player-ready; collidable: false;
+            }
+        }
+
+        walk-button := Button {
+            x: 634px; y: 379px; width: 160px; height: 38px;
+            text <- root.walking-east ? "Stop walking" : "Walk east";
+            enabled <- root.player-ready;
+            clicked => { root.stop-route(); root.walking-east = !root.walking-east; }
+        }
+    }
+
+    status := Text {
+        x: 22px; y: 370px; width: 610px; height: 24px; font-size: 15px; color: #d4e9e6;
+        text <- !root.started ? "Begin survey to stream nearby sectors."
+            : Strings.format("Sector {} · {} loaded · {} loading · {}", root.sector, root.residents, root.waiting,
+                root.center-ready ? (root.hatch-open ? "Hatch open" : "Hatch closed") : "Waiting for sector")
+                + (root.player-ready && root.blocked-at-edge ? " · Waiting at edge"
+                    : root.player-ready && root.blocked-by-terrain ? " · Obstacle" : "")
+                + match root.route-state {
+                    Idle => "", Planning => " · Planning route", Walking => " · Following route",
+                    Waiting => " · Route waiting for sectors", Blocked => " · No walkable route", Arrived => " · Arrived",
+                };
+    }
+    file-status := Text {
+        x: 22px; y: 396px; width: 600px; height: 18px; font-size: 12px; color: #a9c8ca;
+        text <- root.load-error != "" ? root.load-error
+            : root.import-errors > 0 ? Strings.format("{} import errors · Select Retry files", root.import-errors)
+            : Strings.format("{} file-backed sectors · {} active imports", root.imported, root.importing);
+    }
+    start-button := Button { x: 22px; y: 422px; width: 120px; height: 39px;
+        text <- root.import-errors > 0 ? "Retry files" : "Begin survey"; enabled <- !root.started || root.import-errors > 0;
+        clicked => { if root.started { root.retry-files(); } else { root.go(0, 0, false); controls.focus(); } }
+    }
+    west-button := Button { x: 150px; y: 422px; width: 90px; height: 39px; text: "West"; enabled <- root.started; clicked => { root.go(root.sector-column - 1, root.sector-row, true); } }
+    east-button := Button { x: 248px; y: 422px; width: 90px; height: 39px; text: "East"; enabled <- root.started; clicked => { root.go(root.sector-column + 1, root.sector-row, false); } }
+    away-button := Button { x: 346px; y: 422px; width: 132px; height: 39px; text: "Far outpost"; enabled <- root.started; clicked => { root.go(8, root.sector-row, false); } }
+    home-button := Button { x: 486px; y: 422px; width: 132px; height: 39px; text: "Return base"; enabled <- root.started; clicked => { root.go(0, 0, true); } }
+    hatch-button := Button { x: 634px; y: 422px; width: 160px; height: 39px; text <- root.hatch-open ? "Close hatch" : "Open hatch"; enabled <- root.center-ready; clicked => { root.toggle-hatch(); } }
+    save-world-button := Button { x: 22px; y: 472px; width: 120px; height: 39px;
+        text: "Save world"; enabled <- root.player-ready; clicked => { root.save-world(); } }
+    continue-world-button := Button { x: 150px; y: 472px; width: 120px; height: 39px;
+        text: "Continue"; clicked => { root.continue-world(); } }
+    save-status := Text { x: 290px; y: 480px; width: 504px; height: 23px; color: #b7d9d2; text <- root.save-message; }
+}

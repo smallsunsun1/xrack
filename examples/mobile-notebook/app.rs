@@ -1,7 +1,7 @@
 mod storage;
 
 use notebook_ui::Notebook;
-use std::{cell::RefCell, io};
+use std::{cell::RefCell, io, rc::Rc};
 use storage::ExportCopy;
 use xrack_platform_winit::{Desktop, spawn_local};
 
@@ -92,6 +92,17 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         }
     });
 
+    let staged_export = Rc::new(RefCell::new(None));
+    let finished = staged_export.clone();
+    let finished_ui = weak.clone();
+    ui.on_export_finished(move |status| {
+        finished.borrow_mut().take();
+        if let Some(mut ui) = finished_ui.upgrade() {
+            ui.set_export_source(String::new());
+            ui.set_status(status);
+            ui.set_busy(false);
+        }
+    });
     ui.on_export_draft(move || {
         let Some(mut ui) = weak.upgrade() else { return };
         if ui.get_busy() {
@@ -104,23 +115,26 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 return;
             }
         };
-        let window = window.clone();
+        let staged_export = staged_export.clone();
         let weak = weak.clone();
         let draft = ui.get_draft();
         ui.set_busy(true);
         ui.set_status("Preparing export".into());
         if let Err(error) = spawn_local(async move {
-            let result = match run_file_job(move || ExportCopy::stage(&cache, &draft)).await {
-                Ok(copy) => window.export_file(copy.path()).await,
-                Err(error) => Err(error.to_string()),
-            };
+            let result = run_file_job(move || ExportCopy::stage(&cache, &draft)).await;
             let Some(mut ui) = weak.upgrade() else { return };
-            ui.set_status(match result {
-                Ok(true) => "Copy exported".into(),
-                Ok(false) => "Export canceled".into(),
-                Err(error) => format!("Could not export: {error}"),
-            });
-            ui.set_busy(false);
+            match result {
+                Ok(copy) => {
+                    let Some(path) = copy.path().to_str().map(str::to_owned) else {
+                        ui.invoke_export_finished("The staged export path is not UTF-8.".into());
+                        return;
+                    };
+                    *staged_export.borrow_mut() = Some(copy);
+                    ui.set_export_source(path);
+                    ui.invoke_show_export();
+                }
+                Err(error) => ui.invoke_export_finished(format!("Could not export: {error}")),
+            }
         }) {
             ui.set_busy(false);
             ui.set_status(error.to_string());

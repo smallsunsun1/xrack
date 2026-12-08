@@ -1,12 +1,16 @@
 package dev.xrack.share_test;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -24,6 +28,15 @@ public final class ShareReceiverActivity extends Activity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(24, 72, 24, 24);
+        if (getIntent().getBooleanExtra("xrack-test-image-clipboard", false)) {
+            content.setGravity(Gravity.CENTER_VERTICAL);
+            Button paste = new Button(this);
+            paste.setText("Read clipboard image");
+            paste.setOnClickListener(view -> readClipboardImage(content));
+            content.addView(paste);
+            setContentView(content);
+            return;
+        }
         boolean files = Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction());
         TextView heading = new TextView(this);
         heading.setText(files ? "Received files" : "Received note");
@@ -48,6 +61,29 @@ public final class ShareReceiverActivity extends Activity {
         close.setOnClickListener(view -> finish());
         content.addView(close);
         setContentView(content);
+    }
+
+    private void readClipboardImage(LinearLayout content) {
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        ClipData clip = manager == null ? null : manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0 || !clip.getDescription().hasMimeType("image/png")) {
+            addText(content, "Expected a PNG clipboard item");
+            return;
+        }
+        Uri image = clip.getItemAt(0).getUri();
+        if (image == null || !"content".equals(image.getScheme())) {
+            addText(content, "Expected a clipboard content URI");
+            return;
+        }
+        try (InputStream input = getContentResolver().openInputStream(image)) {
+            if (input == null) throw new IOException("Missing clipboard content stream");
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(input, null, options);
+            addText(content, "Clipboard image received: " + options.outWidth + " x " + options.outHeight);
+        } catch (IOException | SecurityException error) {
+            addText(content, error.toString());
+        }
     }
 
     @SuppressWarnings("deprecation")

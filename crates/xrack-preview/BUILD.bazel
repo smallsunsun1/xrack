@@ -18,6 +18,7 @@ rust_binary(
     srcs = [
         "src/dialog.rs",
         "src/main.rs",
+        "src/game_file.rs",
         "src/scene_edit.rs",
         "src/scene_measure.rs",
         "src/windows.rs",

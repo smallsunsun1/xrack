@@ -1,11 +1,23 @@
 use tile_character_ui::TileCharacterProbe;
+use wall_relay_ui::WallRelay;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Length, Point2D, Vector2D};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn point(x: f64, y: f64) -> Point2D {
     Point2D::new(Length(x), Length(y))
+}
+
+fn characters() -> TestResult<(TileCharacterProbe, Instance)> {
+    const PATH: &str = "examples/beacon-relay/tile-character.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("tile-character.xr"),
+        PATH,
+        Default::default(),
+    )?;
+    let interpreted = Program::from_module(&preview.module)?.create("TileCharacterProbe")?;
+    Ok((TileCharacterProbe::new(), interpreted))
 }
 
 fn check_parity(native: &TileCharacterProbe, interpreted: &Instance) -> TestResult {
@@ -19,6 +31,12 @@ fn check_parity(native: &TileCharacterProbe, interpreted: &Instance) -> TestResu
         ("drop-accepted", native.get_drop_accepted().into()),
         ("wall", native.get_wall().into()),
         ("ceiling", native.get_ceiling().into()),
+        ("wall-side", native.get_wall_side().into()),
+        ("wall-sliding", native.get_wall_sliding().into()),
+        ("wall-kicks", native.get_wall_kicks().into()),
+        ("launch-side", native.get_launch_side().into()),
+        ("jumps", native.get_jumps().into()),
+        ("jump-pending", native.get_jump_pending().into()),
         ("landings", native.get_landings().into()),
         ("last-floor", native.get_last_floor().into()),
     ] {
@@ -29,15 +47,99 @@ fn check_parity(native: &TileCharacterProbe, interpreted: &Instance) -> TestResu
 }
 
 #[test]
+fn wall_sliding_depends_on_intent_and_solid_side_contact() -> TestResult {
+    let (mut native, mut interpreted) = characters()?;
+    native.set_wall_slide_speed(Length(48.0));
+    interpreted.set("wall-slide-speed", Length(48.0).into())?;
+    native.set_wall_jump_speed(Length(240.0));
+    interpreted.set("wall-jump-speed", Length(240.0).into())?;
+
+    place(&mut native, &mut interpreted, point(15.0, 48.0))?;
+    sample(&mut native, &mut interpreted, 0.1, 1.0, false)?;
+    assert_eq!(native.get_wall_side(), 1);
+    assert!(native.get_wall_sliding());
+    assert_eq!(native.get_velocity().y, Length(48.0));
+    sample(&mut native, &mut interpreted, 0.02, -1.0, false)?;
+    assert!(!native.get_wall_sliding());
+    assert_eq!(native.get_velocity().y, Length(66.0));
+
+    // A corner and the side of a one-way tile cannot launch a wall jump.
+    for position in [point(15.0, 35.0), point(75.0, 48.0)] {
+        place(&mut native, &mut interpreted, position)?;
+        sample(&mut native, &mut interpreted, 0.01, 0.0, true)?;
+        assert_eq!(native.get_jumps(), 0);
+        assert!(!native.get_wall_sliding());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_wall_contact_consumes_a_buffer_and_the_kick_overrides_held_input() -> TestResult {
+    let (mut native, mut interpreted) = characters()?;
+    native.set_wall_jump_speed(Length(240.0));
+    interpreted.set("wall-jump-speed", Length(240.0).into())?;
+    native.set_jump_buffer_seconds(0.15);
+    interpreted.set("jump-buffer-seconds", 0.15.into())?;
+    place(&mut native, &mut interpreted, point(12.0, 45.0))?;
+    sample(&mut native, &mut interpreted, 0.02, 1.0, true)?;
+    assert_eq!(native.get_wall_side(), 1);
+    assert!(native.get_jump_pending());
+    assert_eq!(native.get_jumps(), 0);
+    sample(&mut native, &mut interpreted, 0.02, 1.0, false)?;
+    assert_eq!(native.get_jumps(), 1);
+    assert_eq!(native.get_wall_kicks(), 1);
+    assert_eq!(native.get_launch_side(), 1);
+    assert!(!native.get_jump_pending());
+    assert_eq!(native.get_velocity().x, Length(-240.0));
+    let launch = native.get_position();
+    sample(&mut native, &mut interpreted, 0.02, 1.0, false)?;
+    assert!(native.get_position().x.0 < launch.x.0);
+
+    place(&mut native, &mut interpreted, point(45.0, 48.0))?;
+    sample(&mut native, &mut interpreted, 0.02, -1.0, true)?;
+    assert_eq!(native.get_launch_side(), -1);
+    assert_eq!(native.get_velocity().x, Length(240.0));
+
+    place(&mut native, &mut interpreted, point(55.0, 95.0))?;
+    assert!(native.get_grounded());
+    sample(&mut native, &mut interpreted, 0.02, 0.0, true)?;
+    assert_eq!(native.get_jumps(), 1);
+    assert_eq!(native.get_wall_kicks(), 2, "the floor jump has priority");
+    Ok(())
+}
+
+#[test]
+fn wall_relay_practice_climbs_to_the_beacon_on_both_backends() -> TestResult {
+    const PATH: &str = "examples/beacon-relay/wall-relay.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("wall-relay.xr"), PATH, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, None)?;
+    let live = program.create("WallRelay")?;
+    let mut native = WallRelay::new();
+    native.set_realtime(false);
+    live.set("realtime", false.into())?;
+    native.invoke_start_practice();
+    live.invoke("start-practice", &[])?;
+    let step = 1.0 / 60.0;
+    for _ in 0..250 {
+        native.invoke_advance(step);
+        live.invoke("advance", &[step.into()])?;
+        assert_eq!(live.get("position")?, native.get_position().into());
+        assert_eq!(live.get("wall-kicks")?, native.get_wall_kicks().into());
+        if native.get_won() {
+            break;
+        }
+    }
+    assert!(native.get_won(), "{:?}", native.get_position());
+    assert!(native.get_wall_kicks() >= 3);
+    assert_eq!(live.get("won")?, true.into());
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
 fn jump_through_and_drop_to_each_lower_surface_on_both_backends() -> TestResult {
-    const PATH: &str = "examples/beacon-relay/tile-character.xr";
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("tile-character.xr"),
-        PATH,
-        Default::default(),
-    )?;
-    let mut interpreted = Program::from_module(&preview.module)?.create("TileCharacterProbe")?;
-    let mut native = TileCharacterProbe::new();
+    let (mut native, mut interpreted) = characters()?;
     let dt = 1.0 / 60.0;
     place(&mut native, &mut interpreted, point(90.0, 95.0))?;
     sample(&mut native, &mut interpreted, 40.0 / 340.0, 0.0, true)?;
@@ -121,14 +223,7 @@ fn place(
 
 #[test]
 fn fixed_steps_land_jump_and_stop_at_tile_faces_on_both_backends() -> TestResult {
-    const PATH: &str = "examples/beacon-relay/tile-character.xr";
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("tile-character.xr"),
-        PATH,
-        Default::default(),
-    )?;
-    let mut interpreted = Program::from_module(&preview.module)?.create("TileCharacterProbe")?;
-    let mut native = TileCharacterProbe::new();
+    let (mut native, mut interpreted) = characters()?;
     let step = 1.0 / 60.0;
     check_parity(&native, &interpreted)?;
     assert!(!native.get_grounded());

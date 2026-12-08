@@ -1,0 +1,44 @@
+import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
+
+export component ImageClipboardConsumer inherits Window {
+    width: 390px;
+    height: 440px;
+    in property <bool> android-paste: false;
+    in property <bool> busy: false;
+    in property <string> clipboard-status: "Clipboard ready";
+    in property <string> image-path: "";
+    callback copy-image;
+    callback paste-image;
+    callback paste-small-budget;
+    callback load-preview() => { drawing.load-image-sized(root.image-path, 256, 256); }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Label { text <- root.clipboard-status; wrap: word-wrap; }
+        copy-button := Button { text: "Copy image"; enabled <- !root.busy; clicked => { root.copy-image(); } }
+        paste-button := Button {
+            text: "Paste image";
+            visible <- root.android-paste;
+            enabled <- !root.busy;
+            clicked => { root.paste-image(); }
+        }
+        paste-limited-button := Button {
+            text: "Paste with 1 byte limit";
+            visible <- root.android-paste;
+            enabled <- !root.busy;
+            clicked => { root.paste-small-budget(); }
+        }
+        drawing := Canvas {
+            height: 150px;
+            canvas-width: 256px;
+            canvas-height: 150px;
+            commands <- [Canvas2D.rectangle(0px, 0px, 256px, 150px, #203044),
+                Canvas2D.image(drawing.loaded-image(root.image-path), 16px, 16px, 185px, 115px)];
+        }
+        Label {
+            text <- drawing.is-image-loaded(root.image-path) ? "Clipboard image rendered" : "Image preview";
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}

@@ -10,10 +10,14 @@ dependencyResolutionManagement {
     repositories {
         def staging = providers.gradleProperty('xrackMavenRepository').orNull
         if (staging != null) {
-            maven {
-                url = uri(staging)
-                allowInsecureProtocol = uri(staging).scheme == 'http'
-                content { includeGroup 'io.github.smallsunsun1' }
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        url = uri(staging)
+                        allowInsecureProtocol = uri(staging).scheme == 'http'
+                    }
+                }
+                filter { includeModule 'io.github.smallsunsun1', 'xrack-mobile' }
             }
         }
         google()

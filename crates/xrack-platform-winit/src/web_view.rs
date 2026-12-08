@@ -4,6 +4,10 @@
 mod android;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
+#[cfg(target_os = "ios")]
+mod embedded_apple;
+#[cfg(target_os = "ios")]
+pub use embedded_apple::EmbeddedAppleWebView;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
@@ -112,9 +116,6 @@ impl Drop for WebView {
 }
 
 pub(crate) fn attach(events: WindowEvents, options: WebViewOptions) -> Result<WebView, String> {
-    if options.anchor.is_empty() {
-        return Err("WebView requires a named layout anchor".into());
-    }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
@@ -123,20 +124,8 @@ pub(crate) fn attach(events: WindowEvents, options: WebViewOptions) -> Result<We
         target_os = "linux"
     )))]
     return Err("native WebView is unavailable on this platform".into());
-    let origin = Origin::parse(&options.url)?;
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let handle = WebView {
-        events,
-        bridge: Bridge {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            origin: options.enable_messages.then_some(origin),
-            port: Arc::new(Mutex::new(Port {
-                status: WebViewStatus::Pending,
-                visible: false,
-                messages: VecDeque::new(),
-            })),
-        },
-    };
+    let bridge = Bridge::new(&options)?;
+    let handle = WebView { events, bridge };
     handle.command(Action::Mount(options))?;
     Ok(handle)
 }
@@ -155,6 +144,23 @@ struct Bridge {
 }
 
 impl Bridge {
+    fn new(options: &WebViewOptions) -> Result<Self, String> {
+        if options.anchor.is_empty() {
+            return Err("WebView requires a named layout anchor".into());
+        }
+        let origin = Origin::parse(&options.url)?;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Ok(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            origin: options.enable_messages.then_some(origin),
+            port: Arc::new(Mutex::new(Port {
+                status: WebViewStatus::Pending,
+                visible: false,
+                messages: VecDeque::new(),
+            })),
+        })
+    }
+
     fn state(&self) -> MutexGuard<'_, Port> {
         self.port.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -301,6 +307,27 @@ impl Origin {
     }
 }
 
+fn message_script(origin: &Origin, text: &str) -> String {
+    format!(
+        "if (location.origin === {}) window.dispatchEvent(new MessageEvent('xrack', {{ data: {} }}));",
+        js_string(&origin.url()),
+        js_string(text),
+    )
+}
+
+#[cfg(target_os = "android")]
+pub fn android_web_origin(url: &str) -> Result<String, String> {
+    Origin::parse(url).map(|origin| origin.url())
+}
+
+#[cfg(target_os = "android")]
+pub fn android_web_message_script(origin: &str, text: &str) -> Result<String, String> {
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err("WebView message exceeds 64 KiB".into());
+    }
+    Ok(message_script(&Origin::parse(origin)?, text))
+}
+
 fn js_string(value: &str) -> String {
     let mut quoted = String::from("\"");
     for unit in value.encode_utf16() {
@@ -359,14 +386,21 @@ impl NativeViews {
         match action {
             Action::Mount(options) => {
                 let mut view = MountedView {
-                    native: None, anchor: options.anchor, url: options.url, bridge: bridge.clone(),
+                    native: None,
+                    anchor: options.anchor,
+                    url: options.url,
+                    bridge: bridge.clone(),
                 };
-                if let Some(window) = window { view.mount(window); }
+                if let Some(window) = window {
+                    view.mount(window);
+                }
                 self.0.insert(bridge.id, view);
             }
             Action::Navigate(url) => {
                 if let Some(view) = self.0.get_mut(&bridge.id) {
-                    if let Some(native) = &view.native && let Err(error) = native.navigate(&url) {
+                    if let Some(native) = &view.native
+                        && let Err(error) = native.navigate(&url)
+                    {
                         bridge.fail(error);
                         return;
                     }
@@ -375,11 +409,9 @@ impl NativeViews {
             }
             Action::Message(text) => {
                 if let Some(origin) = bridge.origin()
-                    && let Some(native) = self.0.get(&bridge.id).and_then(|view| view.native.as_ref())
-                    && let Err(error) = native.evaluate(&format!(
-                        "if (location.origin === {}) window.dispatchEvent(new MessageEvent('xrack', {{ data: {} }}));",
-                        js_string(&origin.url()), js_string(&text),
-                    ))
+                    && let Some(native) =
+                        self.0.get(&bridge.id).and_then(|view| view.native.as_ref())
+                    && let Err(error) = native.evaluate(&message_script(origin, &text))
                 {
                     bridge.fail(error);
                 }
@@ -412,9 +444,7 @@ impl NativeViews {
         if self.0.is_empty() {
             return;
         }
-        let covered = input.overlay_layers(layout).next().is_some()
-            || !input.menu_panels(scene, layout).is_empty()
-            || input.choice_menu(scene, layout).is_some();
+        let covered = covered(scene, layout, input);
         for view in self.0.values_mut() {
             if let Some(native) = &mut view.native {
                 let bounds = if covered {
@@ -456,13 +486,33 @@ impl NativeViews {
     target_os = "linux",
     test
 ))]
-fn pixel_bounds(rect: Rect, scale: f64) -> [i32; 4] {
+pub(crate) fn pixel_bounds(rect: Rect, scale: f64) -> [i32; 4] {
     let pixel = |logical| (f64::from(logical) * scale).round() as i32;
     let x = pixel(rect.x);
     let y = pixel(rect.y);
     let width = pixel(rect.x + rect.width).saturating_sub(x).max(1);
     let height = pixel(rect.y + rect.height).saturating_sub(y).max(1);
     [x, y, width, height]
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn embedded_anchor_bounds(
+    scene: &Node,
+    layout: &LayoutNode,
+    input: &Interaction,
+    id: &str,
+) -> Option<Rect> {
+    if covered(scene, layout, input) {
+        None
+    } else {
+        anchor_bounds(scene, layout, id)
+    }
+}
+
+fn covered(scene: &Node, layout: &LayoutNode, input: &Interaction) -> bool {
+    input.overlay_layers(layout).next().is_some()
+        || !input.menu_panels(scene, layout).is_empty()
+        || input.choice_menu(scene, layout).is_some()
 }
 
 fn anchor_bounds(scene: &Node, layout: &LayoutNode, id: &str) -> Option<Rect> {

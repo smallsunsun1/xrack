@@ -1,0 +1,135 @@
+import { CapsuleVault3D, VaultIssue3D, VaultState3D } from "../../crates/xrack/ui/capsule_vault.xr";
+
+struct VaultPart {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, visible: bool,
+}
+struct VaultKey { action: string, key: string }
+
+export component SignalVault inherits Window {
+    title: "XRack · Signal Vault";
+    width: 786px; height: 502px; background: #15262e;
+
+    in-out property <bool> automatic: true;
+    in-out property <float> barrier-height: 0.64;
+    out property <point3d> player: Point3D.new(-1.30, 0.470022, 0);
+    out property <bool> ceiling: false;
+    out property <bool> gate: false;
+    out property <bool> active <- vault.active;
+    out property <bool> completed <- vault.state == VaultState3D::Arrived;
+    out property <bool> recovering <- vault.state == VaultState3D::Settling;
+    out property <bool> won: false;
+    out property <bool> blocked <- vault.state == VaultState3D::Blocked;
+    out property <string> result <- match vault.issue {
+        Clear => "", InvalidSettings => "Invalid vault settings", UnsupportedStart => "Stand on the floor first",
+        NoBarrier => "Move closer to the barrier", NoTop => "Barrier is too high to vault",
+        Overhead => "Ceiling blocks takeoff", NoLanding => "Landing path is blocked",
+        Interrupted => "Vault interrupted",
+    };
+
+    private property <point3d> spawn: Point3D.new(-1.30, 0.470022, 0);
+    private property <vector3d> forwards: Vector3D.new(1, 0, 0);
+    private property <int> presses: 0;
+    private property <scenemodel3d> terrain <- Scene3D.prepare([
+        VaultPart { id: "floor", mesh: "primitive:box", x: 0, y: -0.15, z: 0,
+            scale-x: 7.2, scale-y: 0.30, scale-z: 3, yaw: 0, pitch: 0, roll: 0, color: #46675f, visible: true },
+        VaultPart { id: "barrier", mesh: "primitive:box", x: 0, y: root.barrier-height / 2, z: 0,
+            scale-x: 0.32, scale-y: root.barrier-height, scale-z: 1.24, yaw: 0, pitch: 0, roll: 0, color: #db9f57, visible: true },
+        VaultPart { id: "ceiling", mesh: "primitive:box", x: -1.30, y: 1.24, z: 0,
+            scale-x: 0.86, scale-y: 0.24, scale-z: 1.18, yaw: 0, pitch: 0, roll: 0, color: #cb785d, visible: root.ceiling },
+        VaultPart { id: "gate", mesh: "primitive:box", x: 0.48, y: 0.92, z: 0,
+            scale-x: 0.32, scale-y: 1.84, scale-z: 1.24, yaw: 0, pitch: 0, roll: 0, color: #8b6380, visible: root.gate },
+    ]);
+
+    vault := CapsuleVault3D { scene <- root.terrain; }
+
+    callback attempt() -> bool => { !root.won && vault.begin(root.player, root.forwards) }
+    callback toggle-ceiling() => { root.ceiling = !root.ceiling; }
+    callback toggle-gate() => { root.gate = !root.gate; }
+    callback reset() => {
+        root.ceiling = false;
+        root.gate = false;
+        root.player = root.spawn;
+        vault.place(root.spawn);
+        root.won = false;
+        root.presses = keys.action-press-count("vault");
+        keys.focus();
+    }
+
+    callback advance(seconds: float, axis: float) => {
+        if !root.won && Math.is-finite(seconds) && seconds > 0 && Math.is-finite(axis) {
+            if vault.active {
+                vault.advance(seconds);
+                root.player = vault.position;
+            } else if axis != 0 {
+                root.player = Scene3D.capsule-walk(root.terrain, root.player,
+                    Vector3D.new(Math.clamp(axis, -1, 1) * 2.5 * seconds, 0, 0),
+                    vault.radius, vault.segment-height, 0.12, 0.30, vault.max-slope);
+            }
+            if root.player.x >= 2.05 { root.won = true; }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && !root.won;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => {
+            let presses = keys.action-press-count("vault");
+            if presses != root.presses { root.attempt(); root.presses = presses; }
+            root.advance(delta, keys.action-axis("back", "forward"));
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%;
+        initial-focus <- restart;
+        game-enabled <- !root.won;
+        game-actions: [
+            VaultKey { action: "back", key: "a" }, VaultKey { action: "back", key: "ArrowLeft" },
+            VaultKey { action: "forward", key: "d" }, VaultKey { action: "forward", key: "ArrowRight" },
+            VaultKey { action: "vault", key: "Space" }, VaultKey { action: "vault", key: " " },
+        ];
+        Text { x: 24px; y: 17px; text: "Signal Vault"; font-size: 28px; color: #ecf8f6; }
+        Text { x: 24px; y: 57px; text: "Vault the barrier and reach the signal."; font-size: 14px; color: #adc9cd; }
+        stage := SceneView3D {
+            x: 24px; y: 86px; width: 738px; height: 327px;
+            model <- root.terrain; camera: "vault-view"; scene-background: #263e4b; ambient-intensity: 0.85;
+            vault-view := Camera3D {
+                position: Point3D.new(-3.4, 4.1, 7.7);
+                look-at-point: Point3D.new(0, 0.42, 0);
+                orthographic-height: 4.9;
+            }
+            Light3D { kind: "directional"; intensity: 1.45; orientation: Quaternion3D.look-rotation(Vector3D.new(0.3, -0.8, -0.6)); }
+            walker := Model3D {
+                mesh: "primitive:sphere"; position <- root.player;
+                scale: Vector3D.new(0.36, 0.64, 0.36); color: #88e1d7; collidable: false;
+            }
+            Model3D {
+                mesh: "primitive:cylinder"; position: Point3D.new(2.24, 0.20, 0);
+                scale: Vector3D.new(0.40, 0.40, 0.40); color: #587f92; collidable: false;
+            }
+            Model3D {
+                mesh: "primitive:sphere"; position: Point3D.new(2.24, 0.60, 0);
+                scale: Vector3D.new(0.23, 0.23, 0.23); color <- root.won ? #91f4a8 : #ffd07e; collidable: false;
+            }
+        }
+        viewport-input := TouchArea { x: 24px; y: 86px; width: 738px; height: 327px; clicked => { keys.focus(); } }
+        status := Text {
+            x: 24px; y: 433px; width: 325px; height: 38px; font-size: 15px; color: #dceeed;
+            text <- root.won ? "Signal reached" : root.recovering ? "Interrupted · returning to support"
+                : root.blocked ? root.result : root.active ? "Vaulting"
+                : root.completed ? "Landed · move right to the signal" : "A / D to move · Space to vault";
+        }
+        vault-button := Button { x: 357px; y: 433px; width: 82px; height: 38px; text: "Vault";
+            enabled <- !root.active && !root.won; clicked => { root.attempt(); keys.focus(); }
+        }
+        ceiling-button := Button { x: 447px; y: 433px; width: 105px; height: 38px;
+            text <- root.ceiling ? "Clear ceiling" : "Low ceiling"; clicked => { root.toggle-ceiling(); keys.focus(); }
+        }
+        gate-button := Button { x: 560px; y: 433px; width: 112px; height: 38px;
+            text <- root.gate ? "Open gate" : "Block landing"; clicked => { root.toggle-gate(); keys.focus(); }
+        }
+        restart := Button { x: 680px; y: 433px; width: 82px; height: 38px; text: "Reset"; clicked => { root.reset(); } }
+    }
+}

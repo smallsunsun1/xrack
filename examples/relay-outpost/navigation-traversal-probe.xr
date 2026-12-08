@@ -1,5 +1,5 @@
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
-import { NavigationMesh3D, NavigationMeshLink3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTransfer3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTransfer3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
 
 export component NavigationTraversalProbe inherits Window {
     in-out property <bool> close: false;
@@ -20,6 +20,9 @@ export component NavigationTraversalProbe inherits Window {
     out property <point3d> position <- pilot.position;
     out property <string> pending-id <- pilot.traversal.transfer.id;
     out property <int> notifications: 0;
+    out property <int> ground-ticket <- walker.traversal.ticket;
+    out property <point3d> ground-position <- walker.position;
+    out property <int> ground-notifications: 0;
     out property <string> issue <- match nav.issue {
         Valid => "valid", Empty => "empty", InvalidSettings => "settings", InvalidVertex => "vertex",
         InvalidTriangle => "triangle", NonManifold => "edge", InvalidLink => "link",
@@ -72,6 +75,10 @@ export component NavigationTraversalProbe inherits Window {
         transfer-requested(request) => { root.notifications += 1; }
     }
 
+    walker := NavigationGroundFollower3D {
+        transfer-requested(request) => { root.ground-notifications += 1; }
+    }
+
     callback bake() -> bool => { nav.bake() }
     callback plan(back: bool, onward: bool) => {
         root.route = nav.plan(back ? root.center : root.west, back ? root.west : onward ? root.east : root.center, 0.12);
@@ -86,4 +93,7 @@ export component NavigationTraversalProbe inherits Window {
     callback advance() => { pilot.advance(1); }
     callback complete(ticket: int) -> bool => { pilot.complete-transfer(ticket) }
     callback cancel(ticket: int) -> bool => { pilot.cancel-transfer(ticket) }
+    callback follow-ground(actual: point3d) -> bool => { walker.follow-route(root.route, actual) }
+    callback observe-ground(actual: point3d) => { walker.observe-ground(actual); }
+    callback complete-ground(ticket: int, actual: point3d) -> bool => { walker.complete-transfer(ticket, actual) }
 }

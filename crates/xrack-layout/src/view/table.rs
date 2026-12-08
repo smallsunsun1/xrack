@@ -391,7 +391,8 @@ fn width_overrides(header: &TableHeader, viewport: f32) -> impl Iterator<Item = 
 
 #[doc(hidden)]
 pub fn table_heading_font_size(text: &impl TextMeasurer) -> f32 {
-    (text.default_font_size().unwrap_or(15.0) * text.text_scale()).clamp(1.0, 512.0)
+    text.font_scale()
+        .layout_size(text.default_font_size().unwrap_or(15.0))
 }
 
 pub(crate) fn header_height(node: &Node, height: f32, preferred: f32) -> f32 {

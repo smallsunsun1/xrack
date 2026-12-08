@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XRack webpage</title>
+<body>
+  <h1>XRack webpage</h1>
+  <script>
+    function send(text) {
+      if (window.webkit?.messageHandlers.xrack) {
+        window.webkit.messageHandlers.xrack.postMessage(text);
+      } else {
+        window.xrackPostMessage?.(text);
+      }
+    }
+    window.addEventListener("xrack", event => send("Web reply: " + event.data));
+    if (window.webkit?.messageHandlers.xrack) {
+      send("Webpage ready");
+    } else {
+      window.addEventListener("xrack-ready", () => send("Webpage ready"), { once: true });
+    }
+  </script>
+  <iframe src="frame.html" title="Frame" width="1" height="1"></iframe>
+</body>
+</html>

@@ -4,7 +4,7 @@ use crate::{
     desktop::WindowEvents,
 };
 use accesskit::{
-    Action, ActionData, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate,
+    Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_winit::WindowEvent;
 use android_activity::AndroidApp;
@@ -306,6 +306,11 @@ fn flags(node: &Node) -> i32 {
         | (i32::from(node.role() == Role::Tree) << 8)
         | (i32::from(node.is_expanded().is_some()) << 9)
         | (i32::from(node.is_expanded() == Some(true)) << 10)
+        | match node.live() {
+            Some(Live::Polite) => 1 << 11,
+            Some(Live::Assertive) => 1 << 12,
+            _ => 0,
+        }
 }
 
 fn collection(node: &Node) -> [i32; 5] {

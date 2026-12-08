@@ -11,6 +11,15 @@ export global CheckpointData {
         field.value
     }
 
+    pure function valid-value(value: CheckpointValue) -> bool {
+        match value {
+            Missing => false, Flag(_) => true, Count(_) => true, Text(_) => true,
+            Number(number) => Math.is-finite(number),
+            Position2D(point) => Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px),
+            Position3D(point) => Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z),
+        }
+    }
+
     pure function flag(snapshot: CheckpointSnapshot, key: string, fallback: bool) -> bool {
         match root.value(snapshot, key) {
             Flag(value) => value,
@@ -22,13 +31,7 @@ export global CheckpointData {
 
 struct CheckpointTokens { tag: string, x: string, y: string, z: string }
 
-component CheckpointCodec inherits Rectangle {
-    private property <string> version: "xrack-checkpoint-1";
-    private property <[string]> tokens;
-    private property <[CheckpointField]> fields;
-
-    visible: false;
-
+global CheckpointPacking {
     pure function encode-2d(point: point2d) -> CheckpointTokens {
         CheckpointTokens { tag: "2d", x: Strings.format("{}", point.x / 1px),
             y: Strings.format("{}", point.y / 1px), z: "" }
@@ -100,6 +103,16 @@ component CheckpointCodec inherits Rectangle {
             CheckpointValue::Text(tokens.x)
         } else { root.coordinates(tokens) }
     }
+}
+
+export component CheckpointCodec inherits Rectangle {
+    private property <string> version: "xrack-checkpoint-1";
+    private property <[string]> tokens;
+    private property <[CheckpointField]> fields;
+    private property <CheckpointSnapshot> empty;
+    private property <bool> valid: false;
+
+    visible: false;
 
     callback append(tokens: CheckpointTokens) => {
         Model.append(root.tokens, tokens.tag);
@@ -108,15 +121,29 @@ component CheckpointCodec inherits Rectangle {
         Model.append(root.tokens, tokens.z);
     }
 
+    callback accepts(snapshot: CheckpointSnapshot, require-spawn: bool) -> bool => {
+        let valid-spawn = match snapshot.spawn {
+            Unset => !require-spawn,
+            At2D(point) => CheckpointData.valid-value(CheckpointValue::Position2D(point)),
+            At3D(point) => CheckpointData.valid-value(CheckpointValue::Position3D(point)),
+        };
+        root.valid = snapshot.id != "" && valid-spawn;
+        for field[index] in snapshot.fields {
+            if root.valid && (field.key == "" || !CheckpointData.valid-value(field.value)
+                || Model.index-of(snapshot.fields, "key", field.key) != index) { root.valid = false; }
+        }
+        root.valid
+    }
+
     callback encode(snapshot: CheckpointSnapshot) -> [string] => {
         root.tokens = [];
-        if snapshot.id != "" {
+        if root.accepts(snapshot, false) {
             Model.append(root.tokens, root.version);
             Model.append(root.tokens, snapshot.id);
-            root.append(root.encode-spawn(snapshot.spawn));
+            root.append(CheckpointPacking.encode-spawn(snapshot.spawn));
             for field in snapshot.fields {
                 Model.append(root.tokens, field.key);
-                root.append(root.encode-value(field.value));
+                root.append(CheckpointPacking.encode-value(field.value));
             }
         }
         let state = root.tokens;
@@ -126,23 +153,27 @@ component CheckpointCodec inherits Rectangle {
 
     callback decode(state: [string]) -> CheckpointSnapshot => {
         let count = Model.count(state);
-        let valid = count >= 6 && (count - 6) % 5 == 0 && Model.at(state, 0, "") == root.version;
+        let placement = CheckpointPacking.read(state, 2);
+        let spawn = CheckpointPacking.decode-spawn(placement);
+        let valid-spawn = spawn != CheckpointSpawn::Unset
+            || placement.tag == "" && placement.x == "" && placement.y == "" && placement.z == "";
+        let valid = count >= 6 && (count - 6) % 5 == 0 && Model.at(state, 0, "") == root.version && valid-spawn;
         root.fields = [];
         if valid {
             for row in (count - 6) / 5 {
                 let index = 6 + row * 5;
                 Model.append(root.fields, CheckpointField {
-                    key: Model.at(state, index, ""), value: root.decode-value(root.read(state, index + 1)),
+                    key: Model.at(state, index, ""), value: CheckpointPacking.decode-value(CheckpointPacking.read(state, index + 1)),
                 });
             }
         }
         let snapshot = CheckpointSnapshot {
             id: valid ? Model.at(state, 1, "") : "",
-            spawn: valid ? root.decode-spawn(root.read(state, 2)) : CheckpointSpawn::Unset,
+            spawn: spawn,
             fields: root.fields,
         };
         root.fields = [];
-        snapshot
+        root.accepts(snapshot, false) ? snapshot : root.empty
     }
 }
 
@@ -155,46 +186,15 @@ export component GameCheckpoint inherits Rectangle {
     private property <CheckpointSnapshot> saved;
     private property <CheckpointSnapshot> empty;
     private property <[CheckpointField]> staging;
-    private property <bool> valid: false;
 
     visible: false;
 
     codec := CheckpointCodec {}
 
-    pure function finite-2d(point: point2d) -> bool {
-        Math.is-finite(point.x / 1px) && Math.is-finite(point.y / 1px)
-    }
-
-    pure function finite-3d(point: point3d) -> bool {
-        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
-    }
-
-    pure function valid-spawn(spawn: CheckpointSpawn) -> bool {
-        match spawn {
-            Unset => false, At2D(point) => root.finite-2d(point), At3D(point) => root.finite-3d(point),
-        }
-    }
-
-    pure function valid-value(value: CheckpointValue) -> bool {
-        match value {
-            Missing => false, Flag(_) => true, Count(_) => true, Text(_) => true,
-            Number(number) => Math.is-finite(number),
-            Position2D(point) => root.finite-2d(point),
-            Position3D(point) => root.finite-3d(point),
-        }
-    }
-
     callback captured(id: string);
     callback restored(snapshot: CheckpointSnapshot);
 
-    callback accepts(snapshot: CheckpointSnapshot) -> bool => {
-        root.valid = snapshot.id != "" && root.valid-spawn(snapshot.spawn);
-        for field[index] in snapshot.fields {
-            if field.key == "" || !root.valid-value(field.value)
-                || Model.index-of(snapshot.fields, "key", field.key) != index { root.valid = false; }
-        }
-        root.valid
-    }
+    callback accepts(snapshot: CheckpointSnapshot) -> bool => { codec.accepts(snapshot, true) }
 
     callback capture(snapshot: CheckpointSnapshot) -> bool => {
         let accepted = root.accepts(snapshot);
@@ -235,5 +235,44 @@ export component GameCheckpoint inherits Rectangle {
     callback clear() => {
         root.saved = root.empty;
         root.restore-count = 0;
+    }
+}
+
+// Fields use the same typed values as checkpoints without a spawn or ID.
+export component CheckpointFieldCodec inherits Rectangle {
+    private property <[string]> writing;
+    private property <[CheckpointField]> reading;
+    visible: false;
+
+    callback encode(fields: [CheckpointField]) -> [string] => {
+        root.writing = [];
+        for field in fields {
+            let value = CheckpointPacking.encode-value(field.value);
+            Model.append(root.writing, field.key);
+            Model.append(root.writing, value.tag);
+            Model.append(root.writing, value.x);
+            Model.append(root.writing, value.y);
+            Model.append(root.writing, value.z);
+        }
+        let tokens = root.writing;
+        root.writing = [];
+        tokens
+    }
+
+    callback decode(tokens: [string], offset: int, count: int) -> [CheckpointField] => {
+        root.reading = [];
+        let length = Model.count(tokens);
+        if offset >= 0 && offset <= length && count >= 0 && count <= (length - offset) / 5 {
+            for row in count {
+                let index = offset + row * 5;
+                Model.append(root.reading, CheckpointField {
+                    key: Model.at(tokens, index, ""),
+                    value: CheckpointPacking.decode-value(CheckpointPacking.read(tokens, index + 1)),
+                });
+            }
+        }
+        let fields = root.reading;
+        root.reading = [];
+        fields
     }
 }

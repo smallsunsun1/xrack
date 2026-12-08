@@ -20,7 +20,7 @@ fn menu_viewport(scene: &Node, layout: &LayoutNode) -> Rect {
     window_safe_area(scene, layout.clip).inset(4.0)
 }
 
-fn row_height(menu: &Node, touch: bool, typography: PopupTypography) -> f32 {
+fn row_height(menu: &Node, touch: bool, typography: &PopupTypography) -> f32 {
     let minimum = if touch { TOUCH_ROW_HEIGHT } else { ROW_HEIGHT };
     rows(menu)
         .filter(|(_, row)| role(row) != Some(MenuRole::Separator))
@@ -243,7 +243,7 @@ impl MenuPan {
             return false;
         };
         let height = menu_viewport(scene, layout).height.max(1.0);
-        let row_height = row_height(node, menu.touch, layout.popup_typography()).min(height);
+        let row_height = row_height(node, menu.touch, &layout.popup_typography()).min(height);
         self.remainder += delta;
         let rows = (self.remainder / row_height).trunc() as isize;
         self.remainder %= row_height;
@@ -549,7 +549,7 @@ impl MenuPopup {
             if count == 0 {
                 break;
             }
-            let row_height = row_height(menu, self.touch, typography);
+            let row_height = row_height(menu, self.touch, &typography);
             let visible = Self::visible_count(viewport, count, row_height);
             let first = level.first.min(count - visible);
             let icon_column = rows(menu).any(|(_, row)| icon(row).is_some());
@@ -649,7 +649,7 @@ impl MenuPopup {
             };
             let count = rows(menu).count();
             let visible =
-                Self::visible_count(viewport, count, row_height(menu, self.touch, typography));
+                Self::visible_count(viewport, count, row_height(menu, self.touch, &typography));
             level.first = level.first.min(count.saturating_sub(visible));
             if !level.highlight.is_some_and(|index| {
                 menu.children
@@ -948,7 +948,7 @@ impl MenuPopup {
         let visible = Self::visible_count(
             menu_viewport(scene, layout),
             count,
-            row_height(menu, self.touch, layout.popup_typography()),
+            row_height(menu, self.touch, &layout.popup_typography()),
         );
         let first = level.first;
         let highlight = level.highlight;

@@ -33,6 +33,8 @@ export component PhysicsCharacterDemo inherits Window {
     out property <int> ticks: 0;
     out property <int> entries: 0;
     out property <bool> reporting: true;
+    out property <bool> platform-inertia: false;
+    private property <bool> platform-jump-pending: false;
     out property <int> hit-count: 0;
     property <physicscontact3d> no-hit;
     out property <physicscontact3d> impact;
@@ -62,6 +64,7 @@ export component PhysicsCharacterDemo inherits Window {
         root.sensor = Physics3D.add-box-trigger(root.world, root.sensor-center, Vector3D.new(0.8, 1.4, 1), root.zero);
         root.player = Physics3D.add-character(root.world, root.start, root.radius, root.segment);
         Physics3D.set-character-hit-reports(root.world, root.player, root.reporting);
+        Physics3D.set-character-inherit-platform-velocity(root.world, root.player, root.platform-inertia);
         Physics3D.set-character-options(root.world, root.player, 0.32, 0.24, 45, 4);
         Physics3D.set-character-movement(root.world, root.player, Vector3D.new(mode == 0 ? 1.6 : mode == 2 ? 2.0 : 0, 0, 0));
         root.running = false;
@@ -69,6 +72,16 @@ export component PhysicsCharacterDemo inherits Window {
         root.entries = 0;
         root.hit-count = 0;
         root.impact = root.no-hit;
+        root.platform-jump-pending = false;
+    }
+    callback set-platform-inertia(enabled: bool) => {
+        root.platform-inertia = enabled;
+        if root.player > 0 { Physics3D.set-character-inherit-platform-velocity(root.world, root.player, enabled); }
+    }
+    callback start-platform-jump() => {
+        root.setup(1);
+        root.platform-jump-pending = true;
+        root.running = true;
     }
     callback enable-hit-reports(enabled: bool);
     enable-hit-reports(enabled) => {
@@ -87,6 +100,10 @@ export component PhysicsCharacterDemo inherits Window {
     callback advance();
     advance() => {
         if root.player == 0 { root.setup(0); }
+        if root.platform-jump-pending && root.ticks == 20 {
+            root.platform-jump-pending = false;
+            root.jump();
+        }
         if root.mode == 1 && root.ticks > 0 && root.ticks <= 40 {
             Physics3D.set-kinematic-target(root.world, root.platform,
                 Point3D.new(root.platform-start.x + root.ticks * 0.025,
@@ -103,7 +120,7 @@ export component PhysicsCharacterDemo inherits Window {
                     if hit.normal-impulse >= root.peak { root.impact = hit; }
                 }
             }
-            if (root.mode == 1 && root.ticks >= 55) || root.ticks >= 175 || root.position.x > 3.5 {
+            if (root.mode == 1 && root.ticks >= 55 && root.grounded) || root.ticks >= 175 || root.position.x > 3.5 {
                 root.running = false;
             }
         }
@@ -167,6 +184,16 @@ export component PhysicsCharacterDemo inherits Window {
         x <- 541px; y <- 34px; width <- 152px; height <- 34px;
         text <- root.reporting ? "撞击明细 开" : "撞击明细 关";
         clicked => { root.enable-hit-reports(!root.reporting); }
+    }
+    platform-inertia-toggle := Button {
+        x: 541px; y: 76px; width: 152px; height: 34px;
+        text <- root.platform-inertia ? "平台惯性 开" : "平台惯性 关";
+        clicked => { root.set-platform-inertia(!root.platform-inertia); }
+    }
+    platform-jump-button := Button {
+        x: 541px; y: 118px; width: 152px; height: 34px;
+        text: "随平台起跳";
+        clicked => { root.start-platform-jump(); }
     }
     HorizontalLayout {
         x <- 14px; y <- 412px; width <- 696px; height <- 44px; spacing <- 10px;

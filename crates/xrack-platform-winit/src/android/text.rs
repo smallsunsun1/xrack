@@ -1,8 +1,8 @@
 use crate::{EmbeddedAppearance, UserEvent, desktop::WindowEvents, text_indices::byte_offset};
 use android_activity::AndroidApp;
 use jni::{
-    EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str,
-    objects::{JObject, JString, JValue},
+    Env, EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str,
+    objects::{JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue},
     refs::Global,
     strings::JNIStr,
 };
@@ -14,10 +14,12 @@ use std::{
         atomic::{AtomicI64, Ordering},
     },
 };
-use xrack_layout::Target;
+use xrack_layout::{
+    AutofillField, AutofillForm, AutofillKind, FontScale, Interaction, LayoutNode, Target,
+};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    ColorScheme, InputType, LayoutDirection, Node, ReturnKey, is_multiline_text_input,
+    ColorScheme, InputPurpose, InputType, LayoutDirection, Node, ReturnKey, is_multiline_text_input,
 };
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
@@ -67,9 +69,14 @@ pub(crate) struct TextInput {
     focused: Option<Target>,
     observed: String,
     mode: (i32, i32),
+    sensitive: bool,
+    assistance: u8,
+    autofill: AutofillForm,
+    published_autofill: Vec<AutofillField>,
     composing: bool,
     applying: bool,
     keyboard_requested: bool,
+    back_mode: i32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -95,6 +102,14 @@ impl TextInput {
                     edit_text as *mut std::ffi::c_void,
                 )
             };
+            // SAFETY: autofill_text matches XRackActivity's instance JNI descriptor.
+            let fill = unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("autofillText"),
+                    jni_str!("(J[I[Ljava/lang/String;)V"),
+                    autofill_text as *mut std::ffi::c_void,
+                )
+            };
             // SAFETY: window_insets matches XRackActivity's instance JNI descriptor.
             let geometry = unsafe {
                 NativeMethod::from_raw_parts(
@@ -106,8 +121,8 @@ impl TextInput {
             // SAFETY: system_back matches XRackActivity's instance JNI descriptor.
             let back = unsafe {
                 NativeMethod::from_raw_parts(
-                    jni_str!("systemBack"),
-                    jni_str!("(J)V"),
+                    jni_str!("systemBackGesture"),
+                    jni_str!("(JI)V"),
                     system_back as *mut std::ffi::c_void,
                 )
             };
@@ -115,13 +130,13 @@ impl TextInput {
             let appearance = unsafe {
                 NativeMethod::from_raw_parts(
                     jni_str!("systemAppearance"),
-                    jni_str!("(JFZZZZZ)V"),
+                    jni_str!("(JF[FZZZZZ)V"),
                     system_appearance as *mut std::ffi::c_void,
                 )
             };
             // SAFETY: XRackActivity declares these native methods with the descriptors above.
             unsafe {
-                env.register_native_methods(&class, &[method, geometry, back, appearance])?;
+                env.register_native_methods(&class, &[method, fill, geometry, back, appearance])?;
             }
             Ok(())
         })
@@ -139,9 +154,14 @@ impl TextInput {
             focused: None,
             observed: String::new(),
             mode: (0, 0),
+            sensitive: false,
+            assistance: 0,
+            autofill: AutofillForm::default(),
+            published_autofill: Vec::new(),
             composing: false,
             applying: false,
             keyboard_requested: false,
+            back_mode: 0,
         };
         input.call_system_method(jni_str!("mountSystemEvents"))?;
         Ok(input)
@@ -149,6 +169,23 @@ impl TextInput {
 
     pub(crate) fn finish_system_back(&self) -> Result<(), String> {
         self.call_system_method(jni_str!("finishSystemBack"))
+    }
+
+    pub(crate) fn update_system_back(&mut self, mode: i32) -> Result<(), String> {
+        if mode == self.back_mode {
+            return Ok(());
+        }
+        crate::android::directory::with_activity(&self.app, |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("syncSystemBack"),
+                jni_sig!("(JI)V"),
+                &[JValue::Long(self.token), JValue::Int(mode)],
+            )?;
+            Ok(())
+        })?;
+        self.back_mode = mode;
+        Ok(())
     }
 
     fn call_system_method(&self, method: &JNIStr) -> Result<(), String> {
@@ -179,9 +216,24 @@ impl TextInput {
         composing: bool,
     ) -> bool {
         let mode = input_mode(node, return_key);
-        let changed = self.focused.as_ref() != Some(target)
+        let sensitive = node.is_password()
+            || matches!(
+                node.input_purpose(),
+                InputPurpose::CurrentPassword
+                    | InputPurpose::NewPassword
+                    | InputPurpose::OneTimeCode
+            );
+        let different_field = self.focused.as_ref() != Some(target);
+        let assistance = if different_field || !(self.composing || composing || self.applying) {
+            node.keyboard_assistance().native_code()
+        } else {
+            self.assistance
+        };
+        let changed = different_field
             || self.keyboard_requested
             || self.mode != mode
+            || self.sensitive != sensitive
+            || self.assistance != assistance
             || self.observed != value
             || (self.composing && !composing && !self.applying);
         if changed {
@@ -192,6 +244,8 @@ impl TextInput {
             self.focused = Some(target.clone());
             self.observed = value.into();
             self.mode = mode;
+            self.sensitive = sensitive;
+            self.assistance = assistance;
         }
         if self.applying || self.composing {
             return true;
@@ -211,6 +265,57 @@ impl TextInput {
 
     pub fn request_keyboard(&mut self) {
         self.keyboard_requested = true;
+    }
+
+    pub fn sync_autofill(&mut self, input: &Interaction, scene: &Node, layout: &LayoutNode) {
+        let eligible = input
+            .focused
+            .as_ref()
+            .and_then(|target| target.node_in(scene))
+            .is_some_and(|node| !node.text_read_only() && AutofillKind::for_node(node).is_some());
+        if !eligible && self.published_autofill.is_empty() {
+            return;
+        }
+        // SAFETY: AndroidApp retains the VM and Activity for this call.
+        let vm = unsafe { JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
+        let raw = self.app.activity_as_ptr().cast();
+        let _ = vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<()> {
+            // SAFETY: The Activity is borrowed for this JNI frame.
+            let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+            let enabled = env
+                .call_method(&activity, jni_str!("autofillEnabled"), jni_sig!("()Z"), &[])?
+                .z()?;
+            let fields = if enabled {
+                self.autofill.fields(input, scene, layout)
+            } else {
+                Vec::new()
+            };
+            if fields != self.published_autofill {
+                let array = super::autofill::fields_to_java(env, &fields)?;
+                env.call_method(
+                    activity,
+                    jni_str!("syncAutofill"),
+                    jni_sig!("(J[Ldev/xrack/platform/XRackAutofillField;)V"),
+                    &[JValue::Long(self.token), JValue::Object(array.as_ref())],
+                )?;
+                self.published_autofill = fields;
+            }
+            Ok(())
+        });
+    }
+
+    pub fn autofill_target(
+        &mut self,
+        id: i32,
+        input: &Interaction,
+        scene: &Node,
+        layout: &LayoutNode,
+    ) -> Option<Target> {
+        self.published_autofill
+            .iter()
+            .any(|field| field.id == id)
+            .then_some(())?;
+        self.autofill.resolve(id, input, scene, layout)
     }
 
     pub fn owns_token(&self, token: i64) -> bool {
@@ -249,7 +354,7 @@ impl TextInput {
             env.call_method(
                 activity,
                 jni_str!("syncTextInput"),
-                jni_sig!("(JJJLjava/lang/String;IIIIZ)V"),
+                jni_sig!("(JJJLjava/lang/String;IIIIIZZ)V"),
                 &[
                     JValue::Long(self.token),
                     JValue::Long(self.epoch),
@@ -259,6 +364,8 @@ impl TextInput {
                     JValue::Int(end),
                     JValue::Int(self.mode.0),
                     JValue::Int(self.mode.1),
+                    JValue::Int(self.assistance.into()),
+                    JValue::Bool(self.sensitive),
                     JValue::Bool(active),
                 ],
             )?;
@@ -323,11 +430,22 @@ extern "system" fn window_insets<'local>(
     }
 }
 
+#[doc(hidden)]
+pub fn sampled_font_scale(env: &Env<'_>, sizes: &JFloatArray<'_>) -> Option<FontScale> {
+    if sizes.is_null() || sizes.len(env).ok()? as usize != FontScale::SAMPLE_COUNT {
+        return None;
+    }
+    let mut samples = [0.0; FontScale::SAMPLE_COUNT];
+    sizes.get_region(env, 0, &mut samples).ok()?;
+    FontScale::sampled(samples)
+}
+
 extern "system" fn system_appearance<'local>(
-    _env: EnvUnowned<'local>,
+    mut env: EnvUnowned<'local>,
     _activity: JObject<'local>,
     token: i64,
     text_scale: f32,
+    font_sizes: JFloatArray<'local>,
     dark: bool,
     right_to_left: bool,
     increased_contrast: bool,
@@ -339,8 +457,12 @@ extern "system" fn system_appearance<'local>(
         .ok()
         .and_then(|editors| editors.get(&token).cloned());
     if let Some(events) = events {
+        let font_scale = env
+            .with_env(|env| Ok::<_, jni::errors::Error>(sampled_font_scale(env, &font_sizes)))
+            .resolve::<jni::errors::LogErrorAndDefault>();
         events.post(UserEvent::AndroidAppearance {
             token,
+            font_scale,
             appearance: EmbeddedAppearance {
                 color_scheme: if dark {
                     ColorScheme::Dark
@@ -366,13 +488,14 @@ extern "system" fn system_back<'local>(
     _env: EnvUnowned<'local>,
     _activity: JObject<'local>,
     token: i64,
+    phase: i32,
 ) {
     let events = EDITORS
         .lock()
         .ok()
         .and_then(|editors| editors.get(&token).cloned());
     if let Some(events) = events {
-        events.post(UserEvent::AndroidBack { token });
+        events.post(UserEvent::AndroidBack { token, phase });
     }
 }
 
@@ -417,4 +540,41 @@ extern "system" fn edit_text<'local>(
         Ok(())
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+}
+
+extern "system" fn autofill_text<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    ids: JIntArray<'local>,
+    values: JObjectArray<'local>,
+) {
+    let Some(events) = EDITORS
+        .lock()
+        .ok()
+        .and_then(|editors| editors.get(&token).cloned())
+    else {
+        return;
+    };
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let length = ids.len(env)?;
+        if length == 0 || values.len(env)? != length {
+            return Ok(());
+        }
+        let mut field_ids = vec![0; length as usize];
+        ids.get_region(env, 0, &mut field_ids)?;
+        let changes = field_ids
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                env.with_local_frame(4, |env| {
+                    let value = values.get_element(env, index)?;
+                    Ok((id, env.cast_local::<JString>(value)?.try_to_string(env)?))
+                })
+            })
+            .collect::<jni::errors::Result<Vec<_>>>()?;
+        events.post(UserEvent::AndroidAutofill { token, changes });
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
 }

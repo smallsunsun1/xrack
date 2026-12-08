@@ -184,6 +184,8 @@ export struct GamepadProfile {
     movement-mode: GamepadMovement, dead-zone: float, dpad-movement: bool, bindings: [GamepadButtonBinding],
 }
 
+struct GamepadProfileDocument { valid: bool, profile: GamepadProfile }
+
 struct MappedGamepad { id: string, buttons: int, muted: int, left-stick: vector3d, right-stick: vector3d }
 
 component GamepadButtonMasks inherits Rectangle {
@@ -438,32 +440,43 @@ export component GamepadInputMapper inherits GameInputMixer {
         root.valid-bindings ? tokens : []
     }
 
-    callback load-profile(tokens: [string]) -> bool => {
-        root.profile-accepted = false;
+    callback decode-profile(tokens: [string]) -> GamepadProfileDocument => {
         let movement = Model.at(tokens, 1, "");
         let dead-zone = Strings.to-float(Model.at(tokens, 2, ""), -1.0);
         let dpad = Model.at(tokens, 3, "");
         let count = Strings.to-int(Model.at(tokens, 4, ""), -1);
         let data-size = Model.count(tokens) - 5;
-        if Model.at(tokens, 0, "") == "gamepad-profile-1" && data-size >= 0 && data-size % 2 == 0
-            && count == data-size / 2 && (dpad == "0" || dpad == "1")
-            && (movement == "horizontal" || movement == "xy" || movement == "xz" || movement == "disabled") {
-            root.decoded-bindings = [];
+        root.valid-bindings = Model.at(tokens, 0, "") == "gamepad-profile-1" && data-size >= 0 && data-size % 2 == 0
+            && count == data-size / 2 && dead-zone >= 0 && dead-zone < 1 && (dpad == "0" || dpad == "1")
+            && (movement == "horizontal" || movement == "xy" || movement == "xz" || movement == "disabled");
+        root.decoded-bindings = [];
+        if root.valid-bindings {
             for row in count {
-                Model.append(root.decoded-bindings, GamepadButtonBinding {
-                    button: Strings.to-int(Model.at(tokens, 5 + row * 2, ""), 0),
-                    action: Strings.to-int(Model.at(tokens, 6 + row * 2, ""), 0),
-                });
+                if root.valid-bindings {
+                    let binding = GamepadButtonBinding { button: Strings.to-int(Model.at(tokens, 5 + row * 2, ""), 0),
+                        action: Strings.to-int(Model.at(tokens, 6 + row * 2, ""), 0) };
+                    root.valid-bindings = root.valid-binding(binding);
+                    if root.valid-bindings { Model.append(root.decoded-bindings, binding); }
+                }
             }
-            let mode = movement == "horizontal" ? GamepadMovement::Horizontal
-                : movement == "xy" ? GamepadMovement::XY
-                : movement == "xz" ? GamepadMovement::XZ : GamepadMovement::Disabled;
-            root.profile-accepted = root.configure-profile(GamepadProfile {
-                movement-mode: mode, dead-zone: dead-zone, dpad-movement: dpad == "1", bindings: root.decoded-bindings,
-            });
-            root.decoded-bindings = [];
         }
-        root.profile-accepted
+        let mode = movement == "horizontal" ? GamepadMovement::Horizontal
+            : movement == "xy" ? GamepadMovement::XY : movement == "xz" ? GamepadMovement::XZ : GamepadMovement::Disabled;
+        let profile = GamepadProfile {
+            movement-mode: mode, dead-zone: dead-zone, dpad-movement: dpad == "1", bindings: root.decoded-bindings,
+        };
+        root.decoded-bindings = [];
+        GamepadProfileDocument { valid: root.valid-bindings, profile: profile }
+    }
+
+    callback can-load-profile(tokens: [string]) -> bool => {
+        let decoded = root.decode-profile(tokens);
+        decoded.valid
+    }
+
+    callback load-profile(tokens: [string]) -> bool => {
+        let decoded = root.decode-profile(tokens);
+        decoded.valid && root.configure-profile(decoded.profile)
     }
 }
 

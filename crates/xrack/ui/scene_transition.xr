@@ -1,0 +1,135 @@
+export enum SceneTransitionPhase { Idle, Covering, Loading, Revealing }
+export enum SceneTransitionResult { Shown, Failed, TimedOut, Cancelled }
+
+component TransitionClock inherits Rectangle {
+    in property <bool> advancing: false;
+    callback step(seconds: float);
+    width: 0px; height: 0px;
+
+    clock := FrameAnimation {
+        running <- root.advancing;
+        triggered(frame-time, elapsed-time, current-frame) => { root.step(frame-time); }
+    }
+}
+
+export component GameSceneTransition inherits Rectangle {
+    in property <bool> automatic: true;
+    in property <float> cover-seconds: 0.22;
+    in property <float> reveal-seconds: 0.24;
+    in property <float> load-timeout: 5;
+    in property <brush> curtain: #0c1723;
+
+    out property <SceneTransitionPhase> phase: SceneTransitionPhase::Idle;
+    out property <bool> busy <- root.phase != SceneTransitionPhase::Idle;
+    out property <string> target: "";
+    out property <int> ticket: 0;
+    out property <float> curtain-opacity: 0;
+
+    private property <float> cover-time: 0;
+    private property <float> reveal-time: 0;
+    private property <float> timeout: 0;
+    private property <float> elapsed: 0;
+    private property <float> reveal-from: 0;
+    private property <bool> committing: false;
+    private property <SceneTransitionResult> outcome: SceneTransitionResult::Failed;
+
+    callback covered(target: string, ticket: int);
+    callback commit(target: string, ticket: int) -> bool => { true }
+    callback settled(target: string, ticket: int, result: SceneTransitionResult);
+    callback finished(target: string, ticket: int, result: SceneTransitionResult);
+
+    clock := TransitionClock {
+        advancing <- root.automatic && root.busy;
+        step(seconds) => { root.advance(seconds); }
+    }
+
+    FocusScope {
+        anchor-fill: parent;
+        enabled <- !root.busy;
+        @children
+    }
+    Rectangle {
+        anchor-fill: parent;
+        background <- root.curtain;
+        opacity <- root.curtain-opacity;
+        visible <- root.curtain-opacity > 0;
+    }
+
+    pure function duration(seconds: float) -> float { Math.is-finite(seconds) ? Math.max(0, seconds) : 0 }
+
+    callback request(target: string) -> int => {
+        let valid = target != "" && !root.busy;
+        if valid {
+            root.cover-time = root.duration(root.cover-seconds);
+            root.reveal-time = root.duration(root.reveal-seconds);
+            root.timeout = root.duration(root.load-timeout);
+            root.ticket += 1;
+            root.target = target;
+            root.curtain-opacity = 0;
+            root.elapsed = 0;
+            root.phase = SceneTransitionPhase::Covering;
+        }
+        valid ? root.ticket : 0
+    }
+
+    callback settle(result: SceneTransitionResult) => {
+        root.committing = true;
+        root.outcome = result;
+        root.reveal-from = root.curtain-opacity;
+        root.elapsed = 0;
+        root.phase = SceneTransitionPhase::Revealing;
+        root.settled(root.target, root.ticket, result);
+        root.committing = false;
+    }
+
+    callback ready(ticket: int) -> bool => {
+        let accepted = !root.committing && ticket == root.ticket && root.phase == SceneTransitionPhase::Loading;
+        if accepted {
+            root.committing = true;
+            let applied = root.commit(root.target, root.ticket);
+            root.settle(applied ? SceneTransitionResult::Shown : SceneTransitionResult::Failed);
+        }
+        accepted
+    }
+
+    callback fail(ticket: int) -> bool => {
+        let accepted = !root.committing && ticket == root.ticket && root.phase == SceneTransitionPhase::Loading;
+        if accepted { root.settle(SceneTransitionResult::Failed); }
+        accepted
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        let accepted = !root.committing && ticket == root.ticket
+            && (root.phase == SceneTransitionPhase::Covering || root.phase == SceneTransitionPhase::Loading);
+        if accepted { root.settle(SceneTransitionResult::Cancelled); }
+        accepted
+    }
+
+    callback advance(seconds: float) => {
+        if !root.committing && Math.is-finite(seconds) && seconds >= 0 {
+            if root.phase == SceneTransitionPhase::Covering {
+                root.elapsed = Math.min(root.cover-time, root.elapsed + seconds);
+                root.curtain-opacity = root.cover-time > 0 ? root.elapsed / root.cover-time : 1;
+                if root.elapsed >= root.cover-time {
+                    root.elapsed = 0;
+                    root.phase = SceneTransitionPhase::Loading;
+                    root.covered(root.target, root.ticket);
+                }
+            } else if root.phase == SceneTransitionPhase::Loading && root.timeout > 0 {
+                root.elapsed = Math.min(root.timeout, root.elapsed + seconds);
+                if root.elapsed >= root.timeout { root.settle(SceneTransitionResult::TimedOut); }
+            } else if root.phase == SceneTransitionPhase::Revealing {
+                root.elapsed = Math.min(root.reveal-time, root.elapsed + seconds);
+                root.curtain-opacity = root.reveal-time > 0 ? root.reveal-from * (1 - root.elapsed / root.reveal-time) : 0;
+                if root.elapsed >= root.reveal-time {
+                    let shown = root.target;
+                    let ticket = root.ticket;
+                    let result = root.outcome;
+                    root.target = "";
+                    root.phase = SceneTransitionPhase::Idle;
+                    root.finished(shown, ticket, result);
+                }
+            }
+        }
+    }
+}

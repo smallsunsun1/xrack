@@ -52,7 +52,7 @@ void XrackDialect::initialize() {
 bool isExpression(Operation &op) {
   return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, GameActionReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
-             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
+             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, TextFileOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, SurfaceAnchor3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, MeshMaterial3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
@@ -119,6 +119,12 @@ LogicalResult ShaderUrlOp::verify() {
 LogicalResult ParticleShapeUrlOp::verify() {
   if (getValue().empty())
     return emitOpError("requires a nonempty particle shape path");
+  return success();
+}
+
+LogicalResult TextFileOp::verify() {
+  if (getValue().empty())
+    return emitOpError("requires a nonempty text file path");
   return success();
 }
 
@@ -1607,7 +1613,7 @@ LogicalResult ElementOp::verify() {
         bool specific =
             kind == ItemKind::FileDialog
                 ? (name == "mode" && isa<FileDialogModeType>(type)) ||
-                      ((name == "directory" || name == "file-name") &&
+                      ((name == "directory" || name == "file-name" || name == "export-source") &&
                        isa<StringType>(type)) ||
                       (name == "name-filters" && isa<StringListType>(type))
                 : (name == "buttons" && isa<MessageButtonsType>(type)) ||
@@ -1680,8 +1686,9 @@ LogicalResult ElementOp::verify() {
         const bool offscreen = kind == ItemKind::FrameAnimation &&
                                name == "canvas-offscreen" && isa<BoolType>(type);
         const bool fixed = kind == ItemKind::GameClock &&
-                           (name == "steps-per-second" || name == "max-steps-per-frame") &&
-                           isa<IntType>(type);
+                           (((name == "steps-per-second" || name == "max-steps-per-frame") &&
+                             isa<IntType>(type)) ||
+                            (name == "time-scale" && isa<FloatType>(type)));
         if (!common && !timed && !offscreen && !fixed)
           return child.emitOpError("incorrect property type or name for ") << kind;
         if (!properties.insert(name).second)
@@ -2365,11 +2372,13 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("physics report controls require bool values");
       if (kind == ItemKind::CharacterController3D &&
           (((name == "radius" || name == "segment-height" || name == "step-height" ||
-             name == "snap-distance" || name == "max-slope" || name == "push-mass") &&
+             name == "snap-distance" || name == "max-slope" || name == "push-mass" ||
+             name == "wall-slide-speed" || name == "wall-jump-speed" || name == "wall-jump-lock-seconds") &&
             !isa<FloatType>(type)) ||
            ((name == "movement" || name == "gravity") && !isa<Vector3DType>(type)) ||
            (name == "position" && !isa<Point3DType>(type)) ||
-           ((name == "visible" || name == "mid-air-control" || name == "report-hits") &&
+           ((name == "visible" || name == "mid-air-control" || name == "inherit-platform-velocity" ||
+             name == "report-hits") &&
             !isa<BoolType>(type))))
         return child.emitOpError("invalid CharacterController3D binding type");
       if (kind == ItemKind::ParticleSystem3D &&
@@ -4950,11 +4959,11 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::FileDialog) {
       auto name = handler.getName();
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      if (!(name == "canceled" && args->empty()) &&
+      if (!((name == "canceled" || name == "exported") && args->empty()) &&
           !(arg && arg->getString("name") &&
             ((name == "accepted" && arg->getString("ty") == "[string]") ||
              (name == "failed" && arg->getString("ty") == "string"))))
-        return handler.emitOpError("FileDialog requires accepted([string]), canceled() or failed(string)");
+        return handler.emitOpError("FileDialog requires accepted([string]), exported(), canceled() or failed(string)");
     }
     if (kind == ItemKind::MessageDialog) {
       auto name = handler.getName();
@@ -5247,10 +5256,11 @@ LogicalResult MathFunctionOp::verify() {
 void GeometryFunctionOp::getEffects(
     llvm::SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
   // Asset catalogs and navigation paths return editable, detached model snapshots.
-  if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" ||
+  if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" || getValue() == "tile-visible-cells" ||
       getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
-  if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
+  if (getValue() == "tile-visibility-path" || getValue() == "tile-visible-cells" || getValue() == "tile-fog-texture" ||
+      getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
       getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
       getValue() == "canvas-pin-source" || getValue() == "canvas-source-item-size")
@@ -5296,7 +5306,8 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "set-mass", "set-density", "use-default-density", "set-default-density",
                      "set-mass-properties", "set-inertia-matrix",
                      "add-character", "set-character-movement", "set-character-gravity",
-                     "set-character-mid-air-control", "set-character-options",
+                     "set-character-mid-air-control", "set-character-inherit-platform-velocity",
+                     "set-character-shape", "set-character-climbing", "set-character-options", "set-character-wall-options",
                      "jump-character", "request-character-jump", "teleport-character", "set-character-hit-reports"}, true)
              .Default(false);
 }
@@ -5376,12 +5387,15 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, result, result};
   } else if (operation == "set-kinematic-contact-reports") {
     expected = {world, result, result};
-  } else if (operation == "set-character-mid-air-control" || operation == "set-character-hit-reports" ||
+  } else if (operation == "set-character-mid-air-control" || operation == "set-character-inherit-platform-velocity" ||
+             operation == "set-character-climbing" || operation == "set-character-hit-reports" ||
              operation == "set-contact-events" || operation == "set-kinematic" || operation == "set-pose-interpolation" ||
              operation == "set-body-ccd") {
     expected = {world, integer, result};
   } else if (operation == "set-character-options") {
     expected = {world, integer, number, number, number, number};
+  } else if (operation == "set-character-wall-options") {
+    expected = {world, integer, number, number, number};
   } else if (operation == "ray-cast" || operation == "ray-cast-all") {
     expected = {world, point, vector, number, integer, integer, result};
     if (operation == "ray-cast")
@@ -5401,7 +5415,7 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, integer, point, point, number, number};
     result = integer;
   } else if (operation == "set-joint-limits" || operation == "set-joint-motor" ||
-             operation == "set-joint-break-impulse" || operation == "set-damping") {
+             operation == "set-joint-break-impulse" || operation == "set-damping" || operation == "set-character-shape") {
     expected = {world, integer, number, number};
   } else if (operation == "set-joint-position-motor") {
     expected = {world, integer, number, number, number, number};
@@ -5491,19 +5505,22 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "rotation" || operation == "velocity" ||
              operation == "angular-velocity" || operation == "remove" ||
              operation == "clear-forces" || operation == "is-sleeping" || operation == "is-kinematic" ||
-             operation == "character-grounded" || operation == "character-hit-wall" ||
+             operation == "character-climbing" || operation == "character-grounded" || operation == "character-hit-wall" ||
              operation == "character-hit-ceiling" || operation == "character-collisions" ||
-             operation == "character-support" || operation == "character-jump-count") {
+             operation == "character-support" || operation == "character-jump-count" ||
+             operation == "character-wall-normal" || operation == "character-wall-sliding" ||
+             operation == "character-wall-jump-count") {
     expected = {world, integer};
     if (operation == "position" || operation == "interpolated-position" ||
         operation == "center-of-mass" || operation == "local-center-of-mass")
       result = point;
     else if (operation == "rotation" || operation == "velocity" ||
              operation == "angular-velocity" || operation == "principal-inertia" ||
-             operation == "interpolated-rotation" || operation == "character-gravity")
+             operation == "interpolated-rotation" || operation == "character-gravity" ||
+             operation == "character-wall-normal")
       result = vector;
     else if (operation == "character-collisions" || operation == "character-support" ||
-             operation == "character-jump-count")
+             operation == "character-jump-count" || operation == "character-wall-jump-count")
       result = integer;
   } else {
     return emitOpError("unknown physics function");
@@ -5915,12 +5932,21 @@ LogicalResult GeometryFunctionOp::verify() {
               LengthType::get(getContext()), LengthType::get(getContext()),
               Point2DType::get(getContext())};
     output = IntType::get(getContext());
+  } else if (operation == "tile-visibility-path" || operation == "tile-visible-cells") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              length, length, point, length, IntListType::get(getContext())};
+    output = operation == "tile-visibility-path" ? Type(StringType::get(getContext())) : Type(IntListType::get(getContext()));
+  } else if (operation == "tile-fog-texture") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()), ColorType::get(getContext()), ColorType::get(getContext())};
+    output = TextureData2DType::get(getContext());
   } else if (operation == "tile-find-path") {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()),
               IntType::get(getContext()), IntType::get(getContext()),
               IntListType::get(getContext())};
-    if (getInputs().size() == 6)
+    if (getInputs().size() >= 6)
       inputs.push_back(BoolType::get(getContext()));
+    if (getInputs().size() == 7)
+      inputs.push_back(IntListType::get(getContext()));
     output = IntListType::get(getContext());
   } else if (operation == "tile-move-box" || operation == "tile-contact-cell") {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()),
@@ -5994,7 +6020,7 @@ LogicalResult GeometryFunctionOp::verify() {
              operation == "hit-all-3d" || operation == "hit-all-camera-3d" || operation == "ray-hit-all-3d" ||
              operation == "closest-point-3d" || operation == "closest-point-on-3d" ||
              operation == "sphere-cast-3d" || operation == "sphere-overlap-3d" || operation == "sphere-slide-3d" || operation == "sphere-walk-3d" ||
-             operation == "capsule-cast-3d" || operation == "capsule-overlap-3d" ||
+             operation == "capsule-cast-3d" || operation == "capsule-supports-3d" || operation == "capsule-overlap-3d" ||
              operation == "capsule-slide-3d" || operation == "capsule-walk-3d" ||
              operation == "capsule-trigger-overlap-3d" || operation == "capsule-trigger-crossings-3d" ||
              operation == "capsule-walk-result-3d" || operation == "capsule-walk-with-contacts-3d") {
@@ -6042,6 +6068,9 @@ LogicalResult GeometryFunctionOp::verify() {
     } else if (operation == "sphere-cast-3d" || operation == "capsule-cast-3d") {
       inputs = {model, worldPoint, worldVector, number, number};
       output = hit;
+    } else if (operation == "capsule-supports-3d") {
+      inputs = {model, worldPoint, number, number, number, number, IntType::get(getContext())};
+      output = hitList;
     } else if (operation == "sphere-overlap-3d" || operation == "capsule-overlap-3d" ||
                operation == "capsule-trigger-overlap-3d") {
       inputs = {model, worldPoint, number};
@@ -6090,7 +6119,7 @@ LogicalResult GeometryFunctionOp::verify() {
       else
         inputs = {model, number, number, number, point, point};
     }
-    if (operation.starts_with("capsule-"))
+    if (operation.starts_with("capsule-") && operation != "capsule-supports-3d")
       inputs.push_back(number);
   } else if (operation != "identity") {
     return emitOpError("unknown geometry function");
@@ -6104,7 +6133,7 @@ LogicalResult GeometryFunctionOp::verify() {
                   "hit-instance-3d", "hit-instance-camera-3d", "ray-hit-instance-3d",
                   "hit-subset-3d", "hit-subset-camera-3d", "ray-hit-subset-3d",
                   "closest-point-3d", "closest-point-on-3d", "sphere-cast-3d", "sphere-overlap-3d", "sphere-slide-3d", "sphere-walk-3d",
-                  "capsule-cast-3d", "capsule-overlap-3d", "capsule-slide-3d", "capsule-walk-3d",
+                  "capsule-cast-3d", "capsule-supports-3d", "capsule-overlap-3d", "capsule-slide-3d", "capsule-walk-3d",
                   "capsule-trigger-overlap-3d", "capsule-trigger-crossings-3d", "capsule-walk-result-3d",
                   "capsule-walk-with-contacts-3d"}, true)
           .Default(false))
@@ -6629,8 +6658,13 @@ LogicalResult LiteralOp::verify() {
             spelling == "decimal" || spelling == "search" || spelling == "email" ||
             spelling == "url" || spelling == "tel";
   } else if (isa<InputPurposeType>(type)) {
-    valid = spelling == "auto" || spelling == "username" || spelling == "current-password" ||
-            spelling == "new-password" || spelling == "one-time-code";
+    valid = llvm::StringSwitch<bool>(spelling)
+                .Cases({"auto", "username", "current-password", "new-password", "one-time-code",
+                        "email", "tel", "name", "given-name", "middle-name", "family-name",
+                        "street-address", "address-line1", "address-line2", "address-city",
+                        "address-region", "postal-code", "country-name", "address-sublocality"},
+                       true)
+                .Default(false);
   } else if (isa<KeyboardCapitalizationType>(type)) {
     valid = spelling == "auto" || spelling == "none" || spelling == "words" ||
             spelling == "sentences" || spelling == "characters";
@@ -8224,7 +8258,8 @@ static LogicalResult verifyReferences(ComponentOp component,
           !((name == "asset" && isa<MeshAsset3DType>(type)) ||
             (name == "scene-model" && isa<SceneModel3DType>(type)) ||
             ((name == "bounds" || name == "world-bounds") && isa<Bounds3DType>(type)) ||
-            ((name == "status" || name == "error") && isa<StringType>(type))))
+            ((name == "status" || name == "error") && isa<StringType>(type)) ||
+            (name == "request-revision" && isa<IntType>(type))))
         result = op->emitOpError("requires a typed MeshLoader3D output property");
       else if (op->getNumOperands() != 0 &&
                ((name != "scene-model" && name != "world-bounds") || !validSceneMountPlacement(op)))
@@ -10158,7 +10193,8 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
                     picking.getValue() == "closest-point-3d" || picking.getValue() == "closest-point-on-3d" ||
                     picking.getValue() == "sphere-cast-3d" || picking.getValue() == "sphere-overlap-3d" ||
                     picking.getValue() == "sphere-slide-3d" || picking.getValue() == "sphere-walk-3d" ||
-                    picking.getValue() == "capsule-cast-3d" || picking.getValue() == "capsule-overlap-3d" ||
+                    picking.getValue() == "capsule-cast-3d" || picking.getValue() == "capsule-supports-3d" ||
+                    picking.getValue() == "capsule-overlap-3d" ||
                     picking.getValue() == "capsule-slide-3d" || picking.getValue() == "capsule-walk-3d" ||
                     picking.getValue() == "capsule-trigger-overlap-3d" ||
                     picking.getValue() == "capsule-trigger-crossings-3d" ||

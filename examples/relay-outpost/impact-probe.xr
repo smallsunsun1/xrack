@@ -1,0 +1,35 @@
+import { GameImpactEvents, ImpactEvent } from "../../crates/xrack/ui/impact_events.xr";
+
+export component ImpactProbe inherits Window {
+    in-out property <int> receiver: 5;
+    in-out property <int> sample-step: 0;
+    in-out property <[physicscontact3d]> samples;
+    in-out property <float> release: 0.5;
+    in-out property <int> blocked-id: 0;
+    out property <int> events: 0;
+    out property <int> latches <- monitor.latched-count;
+    out property <int> first-body <- root.first.contact.body;
+    out property <float> first-x <- root.first.contact.position.x;
+    out property <float> first-strength <- root.first.contact.normal-impulse;
+    out property <int> last-receiver: 0;
+
+    private property <ImpactEvent> absent;
+    private property <ImpactEvent> first <- Model.at(monitor.impacts, 0, root.absent);
+
+    monitor := GameImpactEvents {
+        receiver <- root.receiver;
+        step-count <- root.sample-step;
+        contacts <- root.samples;
+        threshold: 2;
+        release-threshold <- root.release;
+        quiet-samples: 2;
+        accepts(contact) => { contact.body != root.blocked-id }
+        impacted(event) => {
+            root.events += 1;
+            root.last-receiver = event.receiver;
+        }
+    }
+
+    callback deliver() -> int => { monitor.deliver() }
+    callback reset() => { monitor.reset(); }
+}

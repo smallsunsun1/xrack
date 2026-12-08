@@ -4,6 +4,7 @@ const vscode = require('vscode');
 const { registerAttach } = require('./attach');
 const { registerDebugger } = require('./debugger');
 const { registerPreview } = require('./preview');
+const { registerTiledImport } = require('./tiled-import');
 const { registerUiTests } = require('./ui-test');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
@@ -37,8 +38,10 @@ function serverCommand(context) {
 }
 
 async function activate(context) {
-    registerDebugger(context, registerPreview(context, params =>
-        client?.isRunning() ? client.sendRequest('xrack/sceneObjectSource', params) : undefined));
+    const openPreview = registerPreview(context, params =>
+        client?.isRunning() ? client.sendRequest('xrack/sceneObjectSource', params) : undefined);
+    registerDebugger(context, openPreview);
+    registerTiledImport(context, openPreview);
     registerAttach(context);
     registerUiTests(context);
     const command = serverCommand(context);

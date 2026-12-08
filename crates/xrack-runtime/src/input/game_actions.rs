@@ -45,7 +45,9 @@ impl Action {
 }
 
 fn normalize(key: &str) -> String {
-    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
+    if key == " " {
+        "Space".into()
+    } else if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
         key.to_ascii_lowercase()
     } else {
         key.to_owned()

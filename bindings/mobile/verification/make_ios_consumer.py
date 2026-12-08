@@ -16,9 +16,70 @@ def make_project(
     *,
     localization: bool = False,
     device_authentication: bool = False,
+    credentials: bool = False,
     document_picker: bool = False,
     local_notifications: bool = False,
+    location: bool = False,
+    app_links: bool = False,
+    camera: bool = False,
+    permission_observation: bool = False,
+    photo_library: bool = False,
+    packaged_sdk: bool = False,
+    screen_awake: bool = False,
+    directory_access: bool = False,
+    image_clipboard: bool = False,
+    voice_capture: bool = False,
+    application_lifecycle: bool = False,
+    web_view: bool = False,
+    composition_host: bool = False,
+    visual_values: bool = False,
+    record_models: bool = False,
+    live_status: bool = False,
 ) -> None:
+    bundle_identifier = "dev.xrack.swift-consumer"
+    if location:
+        bundle_identifier += ".location"
+    elif local_notifications:
+        bundle_identifier += ".notifications"
+    elif app_links:
+        bundle_identifier += ".links"
+    elif camera:
+        bundle_identifier += ".camera"
+    elif permission_observation:
+        bundle_identifier += ".permission-observation"
+    elif photo_library:
+        bundle_identifier += ".photo-library"
+    elif packaged_sdk:
+        bundle_identifier += ".packaged"
+    elif screen_awake:
+        bundle_identifier += ".screen-awake"
+    elif directory_access:
+        bundle_identifier += ".directory"
+    elif image_clipboard:
+        bundle_identifier += ".image-clipboard"
+    elif voice_capture:
+        bundle_identifier += ".voice-capture"
+    elif application_lifecycle:
+        bundle_identifier += ".application-lifecycle"
+    elif web_view:
+        bundle_identifier += ".web-view"
+    elif composition_host:
+        bundle_identifier += ".composition-host"
+    elif visual_values:
+        bundle_identifier += ".visual-values"
+    elif record_models:
+        bundle_identifier += ".record-models"
+    elif live_status:
+        bundle_identifier += ".live-status"
+    signing: dict[str, str] = {}
+    if credentials:
+        entitlement = "SimulatorKeychain.entitlements"
+        (output / entitlement).write_bytes(
+            plistlib.dumps(
+                {"application-identifier": "XRACKSIM00.$(PRODUCT_BUNDLE_IDENTIFIER)"}
+            )
+        )
+        signing["CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"] = entitlement
     face_id = (
         {
             "NSFaceIDUsageDescription": "Verify your identity to open the sample private note."
@@ -30,8 +91,68 @@ def make_project(
         plistlib.dumps(
             {
                 **({"CFBundleLocalizations": ["en", "fr"]} if localization else {}),
+                **(
+                    {"CFBundleDisplayName": "XRack Permission Observer"}
+                    if permission_observation
+                    else {}
+                ),
                 **face_id,
-                **({"XRackLocalNotificationsFixture": True} if local_notifications else {}),
+                **(
+                    {"NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}}
+                    if web_view
+                    else {}
+                ),
+                **(
+                    {
+                        "NSMicrophoneUsageDescription": "Read audio for the XRack microphone example."
+                    }
+                    if voice_capture or permission_observation
+                    else {}
+                ),
+                **({"XRackDirectoryFixture": True} if directory_access else {}),
+                **(
+                    {
+                        "XRackPhotoLibraryFixture": True,
+                        "NSPhotoLibraryAddUsageDescription": "Save the generated artwork to your photo library.",
+                    }
+                    if photo_library
+                    else {}
+                ),
+                **(
+                    {
+                        "XRackCameraFixture": True,
+                        "NSCameraUsageDescription": "Take a photo for the sample capture screen.",
+                        "NSMicrophoneUsageDescription": "Check microphone permission for the sample capture screen.",
+                    }
+                    if camera
+                    else {}
+                ),
+                **(
+                    {
+                        "XRackAppLinksFixture": True,
+                        "CFBundleURLTypes": [
+                            {
+                                "CFBundleTypeRole": "Viewer",
+                                "CFBundleURLSchemes": ["xrack-sdk-links"],
+                            }
+                        ],
+                    }
+                    if app_links
+                    else {}
+                ),
+                **(
+                    {
+                        "XRackLocationFixture": True,
+                        "NSLocationWhenInUseUsageDescription": "Show your coordinates in the sample location screen.",
+                    }
+                    if location
+                    else {}
+                ),
+                **(
+                    {"XRackLocalNotificationsFixture": True}
+                    if local_notifications
+                    else {}
+                ),
                 **(
                     {
                         "UIFileSharingEnabled": True,
@@ -117,7 +238,7 @@ def make_project(
         productReference=app,
         buildConfigurationList=configuration(
             PRODUCT_NAME="XRackConsumer",
-            PRODUCT_BUNDLE_IDENTIFIER="dev.xrack.swift-consumer",
+            PRODUCT_BUNDLE_IDENTIFIER=bundle_identifier,
             GENERATE_INFOPLIST_FILE="YES",
             INFOPLIST_FILE="Info.plist",
             INFOPLIST_KEY_UILaunchScreen_Generation="YES",
@@ -129,6 +250,7 @@ def make_project(
             TARGETED_DEVICE_FAMILY="1,2",
             ARCHS="arm64",
             ALWAYS_SEARCH_USER_PATHS="NO",
+            **signing,
         ),
         dependencies=[],
         packageProductDependencies=[product],
@@ -139,9 +261,9 @@ def make_project(
     )
     ui_source = object_id(
         "PBXFileReference",
-        path="ConsumerUITests.swift",
+        path="ConsumerUITests.m" if location else "ConsumerUITests.swift",
         sourceTree="<group>",
-        lastKnownFileType="sourcecode.swift",
+        lastKnownFileType="sourcecode.c.objc" if location else "sourcecode.swift",
     )
     ui_bundle = object_id(
         "PBXFileReference",
@@ -159,11 +281,16 @@ def make_project(
         productReference=ui_bundle,
         buildConfigurationList=configuration(
             PRODUCT_NAME="XRackConsumerUITests",
-            PRODUCT_BUNDLE_IDENTIFIER="dev.xrack.swift-consumer.ui-tests",
+            PRODUCT_BUNDLE_IDENTIFIER=f"{bundle_identifier}.ui-tests",
             GENERATE_INFOPLIST_FILE="YES",
             SWIFT_VERSION="5.0",
             ARCHS="arm64",
             TEST_TARGET_NAME="XRackConsumer",
+            **(
+                {"OTHER_LDFLAGS": "-framework XCTest -framework CoreLocation"}
+                if location
+                else {}
+            ),
             TARGETED_DEVICE_FAMILY="1,2",
         ),
         dependencies=[object_id("PBXTargetDependency", target=target)],
@@ -274,6 +401,11 @@ def main() -> None:
         help="Generate the device authentication fixture and its UI tests.",
     )
     source.add_argument(
+        "--credentials",
+        action="store_true",
+        help="Generate the credential storage fixture and its UI test.",
+    )
+    source.add_argument(
         "--file-drop",
         action="store_true",
         help="Generate the embedded UIKit file-drop fixture and its UI test.",
@@ -298,6 +430,86 @@ def main() -> None:
         action="store_true",
         help="Generate the local notification fixture and its UI test.",
     )
+    source.add_argument(
+        "--location",
+        action="store_true",
+        help="Generate the foreground location fixture and its UI tests.",
+    )
+    source.add_argument(
+        "--app-links",
+        action="store_true",
+        help="Generate the external navigation and deep link fixture and its UI test.",
+    )
+    source.add_argument(
+        "--camera",
+        action="store_true",
+        help="Generate the camera and microphone authorization fixture.",
+    )
+    source.add_argument(
+        "--permission-observation",
+        action="store_true",
+        help="Declare microphone usage for the permission observation UI test.",
+    )
+    source.add_argument(
+        "--photo-library",
+        action="store_true",
+        help="Generate the add-only Photos export fixture and its UI tests.",
+    )
+    source.add_argument(
+        "--packaged-sdk",
+        action="store_true",
+        help="Use the shared release fixture and run its packaged SDK smoke test.",
+    )
+    source.add_argument(
+        "--screen-awake",
+        action="store_true",
+        help="Generate the UIKit and SwiftUI screen awake fixture.",
+    )
+    source.add_argument(
+        "--directory-access",
+        action="store_true",
+        help="Generate the persistent Files directory fixture.",
+    )
+    source.add_argument(
+        "--image-clipboard",
+        action="store_true",
+        help="Generate the system image-paste control fixture and its tests.",
+    )
+    source.add_argument(
+        "--application-lifecycle",
+        action="store_true",
+        help="Generate the window scene lifecycle fixture and its tests.",
+    )
+    source.add_argument(
+        "--voice-capture",
+        action="store_true",
+        help="Generate the microphone capture fixture.",
+    )
+    source.add_argument(
+        "--web-view",
+        action="store_true",
+        help="Generate the anchored WebView fixture and its tests.",
+    )
+    source.add_argument(
+        "--composition-host",
+        action="store_true",
+        help="Generate the SwiftUI lifecycle fixture and its tests.",
+    )
+    source.add_argument(
+        "--visual-values",
+        action="store_true",
+        help="Generate the typed color and length fixture.",
+    )
+    source.add_argument(
+        "--record-models",
+        action="store_true",
+        help="Generate the typed record model and row identity fixture.",
+    )
+    source.add_argument(
+        "--live-status",
+        action="store_true",
+        help="Generate the mobile accessibility live region fixture.",
+    )
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
@@ -311,7 +523,12 @@ def main() -> None:
     root = args.out / "ConsumerUI"
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
-    shutil.copy2(HERE / "ios/ConsumerApp.swift", args.out)
+    app_source = "ConsumerApp.swift"
+    if args.visual_values:
+        app_source = "VisualValuesApp.swift"
+    elif args.record_models:
+        app_source = "RecordModelsApp.swift"
+    shutil.copy2(HERE / "ios" / app_source, args.out / "ConsumerApp.swift")
     tests: str = "ConsumerUITests.swift"
     if args.localization:
         tests = "LocalizationUITests.swift"
@@ -325,6 +542,8 @@ def main() -> None:
         tests = "MediaPlayerUITests.swift"
     elif args.device_authentication:
         tests = "DeviceAuthenticationUITests.swift"
+    elif args.credentials:
+        tests = "CredentialStoreUITests.swift"
     elif args.file_drop:
         tests = "FileDropUITests.swift"
     elif args.photo_picker:
@@ -335,7 +554,41 @@ def main() -> None:
         tests = "DocumentPickerUITests.swift"
     elif args.local_notifications:
         tests = "LocalNotificationsUITests.swift"
-    shutil.copy2(HERE / "ios" / tests, args.out / "ConsumerUITests.swift")
+    elif args.app_links:
+        tests = "AppLinksUITests.swift"
+    elif args.camera:
+        tests = "CameraUITests.swift"
+    elif args.photo_library:
+        tests = "PhotoLibraryUITests.swift"
+    elif args.packaged_sdk:
+        tests = "PackagedSDKUITests.swift"
+    elif args.screen_awake:
+        tests = "ScreenAwakeUITests.swift"
+    elif args.directory_access:
+        tests = "DirectoryAccessUITests.swift"
+    elif args.image_clipboard:
+        tests = "ImageClipboardUITests.swift"
+    elif args.voice_capture:
+        tests = "VoiceCaptureUITests.swift"
+    elif args.application_lifecycle:
+        tests = "ApplicationLifecycleUITests.swift"
+    elif args.web_view:
+        tests = "WebViewUITests.swift"
+    elif args.composition_host:
+        tests = "CompositionHostUITests.swift"
+    elif args.visual_values:
+        tests = "VisualValuesUITests.swift"
+    elif args.record_models:
+        tests = "RecordModelsUITests.swift"
+    elif args.live_status:
+        tests = "LiveStatusUITests.swift"
+    if args.location:
+        location_test = (
+            HERE.parents[2] / "examples/mobile-location/ios_location_ui_test.m"
+        )
+        shutil.copy2(location_test, args.out / "ConsumerUITests.m")
+    else:
+        shutil.copy2(HERE / "ios" / tests, args.out / "ConsumerUITests.swift")
     ui_source: Path = args.source or HERE.parent / "consumer" / (
         "localized_ui" if args.localization else "consumer.xr"
     )
@@ -352,6 +605,9 @@ def main() -> None:
     elif args.device_authentication:
         example = HERE.parents[2] / "examples/mobile-authentication/authentication.xr"
         shutil.copy2(example, target / "UI/main.xr")
+    elif args.credentials:
+        example = HERE.parents[2] / "examples/mobile-credentials/credentials.xr"
+        shutil.copy2(example, target / "UI/main.xr")
     elif args.file_drop:
         shutil.copy2(HERE.parent / "consumer/file_drop.xr", target / "UI/main.xr")
     elif args.photo_picker:
@@ -361,7 +617,45 @@ def main() -> None:
     elif args.document_picker:
         shutil.copy2(HERE.parent / "consumer/document_picker.xr", target / "UI/main.xr")
     elif args.local_notifications:
-        shutil.copy2(HERE.parent / "consumer/local_notifications.xr", target / "UI/main.xr")
+        shutil.copy2(
+            HERE.parent / "consumer/local_notifications.xr", target / "UI/main.xr"
+        )
+    elif args.location:
+        example = HERE.parents[2] / "examples/mobile-location/location.xr"
+        shutil.copy2(example, target / "UI/main.xr")
+    elif args.app_links:
+        shutil.copy2(HERE.parent / "consumer/app_links.xr", target / "UI/main.xr")
+    elif args.camera:
+        shutil.copy2(HERE.parent / "consumer/camera.xr", target / "UI/main.xr")
+    elif args.photo_library:
+        shutil.copy2(HERE.parent / "consumer/photo_library.xr", target / "UI/main.xr")
+    elif args.directory_access:
+        shutil.copy2(HERE.parent / "consumer/directory.xr", target / "UI/main.xr")
+    elif args.image_clipboard:
+        shutil.copy2(HERE.parent / "consumer/image_clipboard.xr", target / "UI/main.xr")
+    elif args.voice_capture:
+        fixture = HERE.parents[2] / "examples/mobile-voice/voice.xr"
+        shutil.copy2(fixture, target / "UI/main.xr")
+    elif args.application_lifecycle:
+        shutil.copy2(
+            HERE.parent / "consumer/application_lifecycle.xr", target / "UI/main.xr"
+        )
+    elif args.web_view:
+        shutil.copy2(HERE.parent / "consumer/web_view.xr", target / "UI/main.xr")
+    elif args.composition_host:
+        shutil.copy2(
+            HERE.parent / "consumer/composition_host.xr", target / "UI/main.xr"
+        )
+    elif args.visual_values:
+        shutil.copy2(HERE.parent / "consumer/visual_values.xr", target / "UI/main.xr")
+        (target / "UI/.xrack-swift-bindings").touch()
+    elif args.record_models:
+        shutil.copy2(HERE.parent / "consumer/record_models.xr", target / "UI/main.xr")
+        (target / "UI/.xrack-swift-bindings").touch()
+    elif args.live_status:
+        shutil.copy2(HERE.parent / "consumer/live_status.xr", target / "UI/main.xr")
+    elif args.packaged_sdk:
+        shutil.copytree(HERE / "sdk_ui", target / "UI", dirs_exist_ok=True)
     elif ui_source.is_dir():
         shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
     else:
@@ -399,8 +693,25 @@ public enum UIResources {
         args.out,
         localization=args.localization,
         device_authentication=args.device_authentication,
+        credentials=args.credentials,
         document_picker=args.document_picker,
         local_notifications=args.local_notifications,
+        location=args.location,
+        app_links=args.app_links,
+        camera=args.camera,
+        permission_observation=args.permission_observation,
+        photo_library=args.photo_library,
+        packaged_sdk=args.packaged_sdk,
+        screen_awake=args.screen_awake,
+        directory_access=args.directory_access,
+        image_clipboard=args.image_clipboard,
+        voice_capture=args.voice_capture,
+        application_lifecycle=args.application_lifecycle,
+        web_view=args.web_view,
+        composition_host=args.composition_host,
+        visual_values=args.visual_values,
+        record_models=args.record_models,
+        live_status=args.live_status,
     )
 
 

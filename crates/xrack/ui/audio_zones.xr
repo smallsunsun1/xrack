@@ -1,0 +1,196 @@
+export enum AudioZoneListener { At2D(point2d), At3D(point3d) }
+export enum AudioZoneShape {
+    Rectangle(point2d, vector2d, length), Circle(point2d, length, length),
+    Box(point3d, vector3d, float), Sphere(point3d, float, float),
+}
+export struct AudioZone {
+    id: string, priority: int, shape: AudioZoneShape, low-pass-cutoff: float,
+}
+
+struct AudioZoneLevel { id: string, weight: float, cutoff: float }
+struct AudioZoneMix { levels: [AudioZoneLevel], outside: float, weight-scale: float, low-pass-cutoff: float }
+
+export component GameAudioZones inherits Rectangle {
+    in property <AudioZoneListener> listener: AudioZoneListener::At3D(Point3D.new(0, 0, 0));
+    in property <float> half-life: 0.12;
+
+    out property <float> outside-gain <- Math.sqrt(root.mix.outside);
+    out property <float> low-pass-cutoff <- root.mix.low-pass-cutoff;
+
+    private property <[AudioZone]> configured;
+    private property <[AudioZone]> staged-zones;
+    private property <AudioZoneMix> mix: AudioZoneMix { outside: 1, weight-scale: 1, low-pass-cutoff: 0, levels: [] };
+    private property <AudioZoneLevel> missing: AudioZoneLevel { id: "", weight: 0, cutoff: 20000 };
+    private property <[AudioZoneLevel]> group;
+    private property <[AudioZoneLevel]> goals;
+    private property <[AudioZoneLevel]> staged;
+    private property <int> priority: 0;
+    private property <float> remaining: 1;
+    private property <float> group-weight: 0;
+    private property <float> total-weight: 0;
+    private property <float> log-cutoff: 0;
+    private property <bool> filtered: false;
+    private property <bool> changed: false;
+    private property <bool> valid: false;
+
+    visible: false;
+
+    pure function finite2(position: point2d) -> bool {
+        Math.is-finite(position.x / 1px) && Math.is-finite(position.y / 1px)
+    }
+    pure function finite3(position: point3d) -> bool {
+        Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
+    }
+    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    pure function fade(value: float) -> bool { Math.is-finite(value) && value >= 0 }
+
+    pure function geometry(shape: AudioZoneShape) -> bool {
+        match shape {
+            Rectangle(center, size, edge) => root.finite2(center) && root.positive(size.x / 1px)
+                && root.positive(size.y / 1px) && root.fade(edge / 1px),
+            Circle(center, radius, edge) => root.finite2(center) && root.positive(radius / 1px) && root.fade(edge / 1px),
+            Box(center, size, edge) => root.finite3(center) && root.positive(size.x)
+                && root.positive(size.y) && root.positive(size.z) && root.fade(edge),
+            Sphere(center, radius, edge) => root.finite3(center) && root.positive(radius) && root.fade(edge),
+        }
+    }
+
+    pure function weight(distance: float, edge: float) -> float {
+        distance < 0 || !Math.is-finite(distance) ? 0 : edge == 0 ? 1 : Math.clamp(distance / edge, 0, 1)
+    }
+
+    pure function weight2(shape: AudioZoneShape, point: point2d) -> float {
+        match shape {
+            Rectangle(center, size, edge) => root.weight(Math.min(
+                (size.x / 2 - Math.abs(point.x - center.x)) / 1px,
+                (size.y / 2 - Math.abs(point.y - center.y)) / 1px), edge / 1px),
+            Circle(center, radius, edge) => root.weight(radius / 1px
+                - Math.hypot((point.x - center.x) / 1px, (point.y - center.y) / 1px), edge / 1px),
+            Box(_, _, _) => 0,
+            Sphere(_, _, _) => 0,
+        }
+    }
+
+    pure function weight3(shape: AudioZoneShape, point: point3d) -> float {
+        match shape {
+            Rectangle(_, _, _) => 0,
+            Circle(_, _, _) => 0,
+            Box(center, size, edge) => root.weight(Math.min(size.x / 2 - Math.abs(point.x - center.x),
+                Math.min(size.y / 2 - Math.abs(point.y - center.y), size.z / 2 - Math.abs(point.z - center.z))), edge),
+            Sphere(center, radius, edge) => root.weight(radius
+                - Math.hypot(Math.hypot(point.x - center.x, point.y - center.y), point.z - center.z), edge),
+        }
+    }
+
+    pure function coverage(zone: AudioZone, listener: AudioZoneListener) -> float {
+        match listener {
+            At2D(point) => root.finite2(point) ? root.weight2(zone.shape, point) : 0,
+            At3D(point) => root.finite3(point) ? root.weight3(zone.shape, point) : 0,
+        }
+    }
+
+    callback configure(zones: [AudioZone]) -> bool => {
+        root.valid = Model.count(zones) <= 128;
+        root.staged-zones = [];
+        if root.valid {
+            for zone in zones {
+                if root.valid {
+                    root.valid = zone.id != "" && Model.index-of(root.staged-zones, "id", zone.id) < 0
+                        && (zone.low-pass-cutoff == 0 || (zone.low-pass-cutoff >= 20 && zone.low-pass-cutoff <= 20000))
+                        && root.geometry(zone.shape);
+                    if root.valid { Model.append(root.staged-zones, zone); }
+                }
+            }
+        }
+        if root.valid { root.configured = root.staged-zones; }
+        root.staged-zones = [];
+        root.valid
+    }
+
+    pure function gain(id: string) -> float {
+        let zone = Model.at(root.mix.levels, Model.index-of(root.mix.levels, "id", id), root.missing);
+        Math.sqrt(zone.weight * root.mix.weight-scale)
+    }
+
+    callback flush-group() => {
+        if root.group-weight > 0 && root.remaining > 0 {
+            let share = Math.min(root.group-weight, 1) * root.remaining;
+            for member in root.group {
+                Model.append(root.goals, AudioZoneLevel { weight: share * member.weight / root.group-weight, ..member });
+            }
+            root.remaining -= share;
+        }
+        root.group = [];
+        root.group-weight = 0;
+    }
+
+    callback build-goals() => {
+        root.goals = [];
+        root.group = [];
+        root.group-weight = 0;
+        root.remaining = 1;
+        for zone in Model.sort-by(root.configured, "priority", true) {
+            if root.remaining > 0 {
+                let weight = root.coverage(zone, root.listener);
+                if weight > 0 {
+                    if root.group-weight > 0 && root.priority != zone.priority { root.flush-group(); }
+                    root.priority = zone.priority;
+                    root.group-weight += weight;
+                    Model.append(root.group, AudioZoneLevel { id: zone.id, weight: weight,
+                        cutoff: zone.low-pass-cutoff > 0 ? zone.low-pass-cutoff : 20000 });
+                }
+            }
+        }
+        root.flush-group();
+    }
+
+    callback stage(before: AudioZoneLevel, goal: AudioZoneLevel, ratio: float) => {
+        let estimate = before.weight + (goal.weight - before.weight) * ratio;
+        let weight = Math.abs(estimate - goal.weight) < 0.00001 ? goal.weight : estimate;
+        let hz = before.id == "" ? goal.cutoff : before.cutoff + (goal.cutoff - before.cutoff) * ratio;
+        let cutoff = Math.abs(hz - goal.cutoff) < 0.01 ? goal.cutoff : hz;
+        if weight > 0 {
+            Model.append(root.staged, AudioZoneLevel { id: goal.id, weight: weight, cutoff: cutoff });
+            root.total-weight += weight;
+            root.log-cutoff += weight * Math.ln(cutoff);
+            root.filtered = root.filtered || cutoff < 20000;
+        }
+        if weight != before.weight || (weight > 0 && cutoff != before.cutoff) { root.changed = true; }
+    }
+
+    callback update(ratio: float) => {
+        root.build-goals();
+        root.staged = [];
+        root.total-weight = 0;
+        root.log-cutoff = 0;
+        root.filtered = false;
+        root.changed = false;
+        for goal in root.goals {
+            let before = Model.at(root.mix.levels, Model.index-of(root.mix.levels, "id", goal.id), root.missing);
+            root.stage(before, goal, ratio);
+        }
+        for before in root.mix.levels {
+            if Model.index-of(root.goals, "id", before.id) < 0 {
+                root.stage(before, AudioZoneLevel { weight: 0, ..before }, ratio);
+            }
+        }
+        if root.changed {
+            let outside = Math.clamp(1 - root.total-weight, 0, 1);
+            let scale = 1 / Math.max(1, root.total-weight);
+            let hz = root.filtered ? Math.clamp(Math.exp(root.log-cutoff * scale + outside * Math.ln(20000)), 20, 20000) : 0;
+            root.mix = AudioZoneMix { levels: root.staged, outside: outside, weight-scale: scale, low-pass-cutoff: hz };
+        }
+        root.staged = [];
+        root.goals = [];
+    }
+
+    callback snap() => { root.update(1); }
+
+    callback advance(seconds: float) => {
+        if root.fade(seconds) {
+            let duration = root.half-life;
+            let ratio = root.positive(duration) ? 1 - Math.pow(0.5, seconds / duration) : 1;
+            root.update(ratio);
+        }
+    }
+}

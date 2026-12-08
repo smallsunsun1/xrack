@@ -66,6 +66,11 @@ static void close_device(ma_device *device, bool fixture) {
     ma_device_uninit(device);
 }
 
+static bool test_audio_device(void) {
+    const char *value = getenv("XRACK_MEDIA_TEST_AUDIO");
+    return value && strcmp(value, "1") == 0;
+}
+
 static ma_result open_device(ma_device *device, const ma_device_config *config, bool fixture) {
     ma_result result;
     if (fixture) {
@@ -164,8 +169,7 @@ static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool eff
     config.notificationCallback = output_notification;
 #endif
     config.pUserData = audio;
-    const char *test_device = getenv("XRACK_MEDIA_TEST_AUDIO");
-    audio->fixture = test_device && test_device[0] == '1' && test_device[1] == '\0';
+    audio->fixture = test_audio_device();
     ma_result result;
 #if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
     audio->host_session = effect && !audio->fixture;
@@ -268,8 +272,9 @@ static void input_notification(const ma_device_notification *notification) {
 }
 
 XrackVoiceInput *xr_voice_input_open(int fixture, int *error) {
+    const bool use_fixture = fixture != 0 || test_audio_device();
 #ifdef MA_APPLE_MOBILE
-    if (!fixture) {
+    if (!use_fixture) {
         @autoreleasepool {
             if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] !=
                 AVAuthorizationStatusAuthorized) {
@@ -287,7 +292,7 @@ XrackVoiceInput *xr_voice_input_open(int fixture, int *error) {
     atomic_init(&capture->write_index, 0);
     atomic_init(&capture->read_index, 0);
     atomic_init(&capture->interrupted, false);
-    capture->fixture = fixture != 0;
+    capture->fixture = use_fixture;
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;

@@ -89,6 +89,9 @@ internal class XRackAccessibilityBridge(
         const val HIERARCHICAL = 256
         const val EXPANDABLE = 512
         const val EXPANDED = 1024
+        const val LIVE_POLITE = 2048
+        const val LIVE_ASSERTIVE = 4096
+        const val LIVE_CONTENT_CHANGES = Event.CONTENT_CHANGE_TYPE_TEXT or Event.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
         const val HOST = AccessibilityNodeProvider.HOST_VIEW_ID
 
         fun isTextBoundary(value: String, offset: Int): Boolean =
@@ -142,6 +145,7 @@ internal class XRackAccessibilityBridge(
         send(HOST, Event.TYPE_WINDOW_CONTENT_CHANGED)
         for ((id, after) in next.rows) {
             val before = previous.rows[id] ?: continue
+            publishLiveChanges(id, before, after)
             if (before.scrollX != after.scrollX || before.scrollY != after.scrollY) sendScroll(id, before, after)
             if (after.selectionStart >= 0 && after.selectionEnd >= 0 &&
                 (before.selectionStart != after.selectionStart || before.selectionEnd != after.selectionEnd)
@@ -150,6 +154,18 @@ internal class XRackAccessibilityBridge(
                 send(id, Event.TYPE_WINDOW_CONTENT_CHANGED, Event.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION)
             }
         }
+    }
+
+    private fun publishLiveChanges(id: Int, before: Row, after: Row) {
+        if (after.liveRegion == View.ACCESSIBILITY_LIVE_REGION_NONE) return
+        var changes = 0
+        if (after.accessibleText != before.accessibleText && !after.accessibleText.isNullOrBlank()) {
+            changes = changes or Event.CONTENT_CHANGE_TYPE_TEXT
+        }
+        if (after.accessibleDescription != before.accessibleDescription && !after.accessibleDescription.isNullOrBlank()) {
+            changes = changes or Event.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
+        }
+        if (changes != 0) send(id, Event.TYPE_WINDOW_CONTENT_CHANGED, changes)
     }
 
     private fun sendScroll(id: Int, before: Row, after: Row) {
@@ -232,7 +248,12 @@ internal class XRackAccessibilityBridge(
             snapshot.rows[id]?.let { row ->
                 className = row.className
                 isEnabled = row.flags and DISABLED == 0
-                contentDescription = row.label
+                if (type == Event.TYPE_WINDOW_CONTENT_CHANGED && contentChange and LIVE_CONTENT_CHANGES != 0) {
+                    row.accessibleText?.let(text::add)
+                    contentDescription = row.accessibleDescription
+                } else {
+                    contentDescription = row.label
+                }
             }
         }
         dispatchAccessibilityEvent(event)
@@ -269,8 +290,9 @@ internal class XRackAccessibilityBridge(
                 isSelected = row.flags and SELECTED != 0
                 isPassword = row.flags and PASSWORD != 0
                 isMultiLine = row.flags and MULTILINE != 0
-                text = row.value ?: row.label
-                contentDescription = if (row.value == null) row.description else row.label
+                text = row.accessibleText
+                contentDescription = row.accessibleDescription
+                liveRegion = row.liveRegion
                 if (Build.VERSION.SDK_INT >= 28) isHeading = row.flags and HEADING != 0
                 if (Build.VERSION.SDK_INT >= 30) {
                     if (row.flags and MIXED != 0) stateDescription = view.context.getString(R.string.xrack_mixed)
@@ -435,6 +457,13 @@ internal class XRackAccessibilityBridge(
         val label = strings[index * 4 + 1]
         val value = strings[index * 4 + 2]
         val description = strings[index * 4 + 3]
+        val accessibleText = value ?: label
+        val accessibleDescription = if (value == null) description else label
+        val liveRegion = when {
+            flags and LIVE_ASSERTIVE != 0 -> View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+            flags and LIVE_POLITE != 0 -> View.ACCESSIBILITY_LIVE_REGION_POLITE
+            else -> View.ACCESSIBILITY_LIVE_REGION_NONE
+        }
         private val range = index * RANGE_STRIDE
         val minimum = ranges[range]
         val maximum = ranges[range + 1]

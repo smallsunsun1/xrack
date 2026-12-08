@@ -1,4 +1,7 @@
-use crate::{CompilerError, check_output_resources, host_interface, modules, prepare};
+use crate::{
+    CompilerError, MobileBindings, check_output_resources, generate_mobile_bindings,
+    host_interface, modules, prepare,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -16,6 +19,18 @@ pub fn pack_runtime_bundle(
     output: &Path,
     sources: Option<&[PathBuf]>,
     assets: Option<&[PathBuf]>,
+) -> Result<(), CompilerError> {
+    pack_runtime_bundle_with_bindings(input, source_root, output, sources, assets, None)
+}
+
+/// Optionally include typed host sources in the same staged bundle as the module.
+pub fn pack_runtime_bundle_with_bindings(
+    input: &Path,
+    source_root: Option<&Path>,
+    output: &Path,
+    sources: Option<&[PathBuf]>,
+    assets: Option<&[PathBuf]>,
+    bindings: Option<&MobileBindings>,
 ) -> Result<(), CompilerError> {
     let input = at(input, fs::canonicalize(input))?;
     let input_dir = parent(&input);
@@ -40,6 +55,12 @@ pub fn pack_runtime_bundle(
     let (doc, _) = modules::parse_document_with_inputs(&source, filename, sources)?;
     let (module, translations) = prepare(&doc, filename, assets, &BTreeMap::new())?;
     let schema = host_interface(&module).map_err(CompilerError::Resources)?;
+    let generated = bindings
+        .map(|language| {
+            generate_mobile_bindings(&schema, language).map(|source| (language.filename(), source))
+        })
+        .transpose()
+        .map_err(CompilerError::Resources)?;
     let inputs = check_output_resources(&module, filename, assets)?;
     let mut files = BTreeSet::new();
     if let Some(assets) = assets {
@@ -116,6 +137,10 @@ pub fn pack_runtime_bundle(
         ] {
             let file = fresh.join(name);
             at(&file, fs::write(&file, data))?;
+        }
+        if let Some((name, source)) = generated {
+            let file = fresh.join(name);
+            at(&file, fs::write(&file, source))?;
         }
         publish(&staging, &fresh, &absolute_output)
     })();

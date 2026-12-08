@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import plistlib
+import struct
 import subprocess
 import tempfile
 import time
@@ -629,6 +630,90 @@ def exercise_edge_back(ui: Simulator) -> None:
     ui.label("Page summary")
     ui.label("Blocked returns 1")
     print("PASS: iOS edge swipe honors the active overlay and page leave guard")
+
+
+def exercise_stack_edge_feedback(ui: Simulator) -> None:
+    # Use the fixture's iPhone 16 Pro layout so screenshots also cover the
+    # runtime when the Simulator accessibility service has not been enabled.
+    ui.simctl("terminate", ui.udid, ui.bundle, check=False)
+    ui.simctl("launch", ui.udid, ui.bundle)
+    time.sleep(0.6)
+
+    with tempfile.TemporaryDirectory(prefix="xrack-edge-feedback-") as temporary:
+        image = Path(temporary) / "screen.bmp"
+
+        def pixels() -> tuple[bytes, bytes]:
+            image.unlink(missing_ok=True)
+            ui.simctl("io", ui.udid, "screenshot", "--type=bmp", str(image))
+            data = image.read_bytes()
+            first = struct.unpack_from("<I", data, 10)[0]
+            width, height = struct.unpack_from("<ii", data, 18)
+            depth = struct.unpack_from("<H", data, 28)[0]
+            assert width == 1206 and abs(height) == 2622, (
+                "Use an iPhone 16 Pro in portrait"
+            )
+            assert depth in (24, 32), f"Unexpected BMP bit depth {depth}"
+            stride = ((width * depth + 31) // 32) * 4
+
+            def region(top: int, bottom: int) -> bytes:
+                rows = (
+                    abs(height) - 1 - row if height > 0 else row
+                    for row in range(top, bottom)
+                )
+                return b"".join(
+                    data[
+                        first + row * stride : first + row * stride + 940 * (depth // 8)
+                    ]
+                    for row in rows
+                )
+
+            return region(355, 456), region(456, 795)
+
+        root = pixels()
+        ui.ui("tap", "86", "96", "--duration", "0.12")
+        time.sleep(0.45)
+        before = pixels()
+        assert root[1] != before[1], "Open details did not change the page"
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            short = worker.submit(
+                ui.ui,
+                "swipe",
+                "3",
+                "424",
+                "48",
+                "424",
+                "--duration",
+                "2.8",
+                "--delta",
+                "3",
+            )
+            time.sleep(1.4)
+            assert not short.done(), "The gesture finished before sampling the preview"
+            assert pixels()[1] != before[1], (
+                "The active page did not move during the gesture"
+            )
+            short.result()
+        time.sleep(0.2)
+        assert pixels() == before, (
+            "The page and counter did not return to their original pixels"
+        )
+
+        ui.ui("swipe", "3", "424", "185", "424", "--duration", "0.5", "--delta", "5")
+        time.sleep(0.25)
+        blocked = pixels()
+        assert blocked[0] != before[0] and blocked[1] == before[1], (
+            "A guarded swipe should update only the leave count"
+        )
+        ui.ui("tap", "86", "258", "--duration", "0.12")
+        ui.ui("swipe", "3", "424", "185", "424", "--duration", "0.5", "--delta", "5")
+        time.sleep(0.35)
+        returned = pixels()
+        assert returned[0] != blocked[0] and returned[1] == root[1], (
+            "An allowed swipe should update the count and return to the root"
+        )
+    print(
+        "PASS: the iOS stack follows a held edge swipe, cancels, and honors the leave guard"
+    )
 
 
 def exercise_drawer_preview(ui: Simulator) -> None:
@@ -2169,6 +2254,11 @@ def main() -> None:
         help="Swipe from the leading edge through a dialog and guarded StackView",
     )
     mode.add_argument(
+        "--stack-edge-feedback",
+        action="store_true",
+        help="Compare the page during a held edge swipe and after cancellation on iPhone 16 Pro",
+    )
+    mode.add_argument(
         "--edit-menu-escape",
         action="store_true",
         help="Dismiss the UIKit edit menu before its dialog using Escape and edge back",
@@ -2268,6 +2358,8 @@ def main() -> None:
             exercise_native_actions(ui)
         elif args.edge_back:
             exercise_edge_back(ui)
+        elif args.stack_edge_feedback:
+            exercise_stack_edge_feedback(ui)
         elif args.edit_menu_escape:
             exercise_edit_menu_escape(ui)
         elif args.drawer_preview:
@@ -2372,7 +2464,10 @@ def main() -> None:
             if args.group_title_dynamic_type
             else ()
         )
-        ui.launch(ready, *demo_arguments)
+        if args.stack_edge_feedback:
+            ui.simctl("terminate", ui.udid, ui.bundle, check=False)
+        else:
+            ui.launch(ready, *demo_arguments)
 
 
 if __name__ == "__main__":

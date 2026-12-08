@@ -307,9 +307,10 @@ pub use scene::custom_item::{
     CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
 };
 pub use scene::tiles::{
-    TileCells, TileGrid, TileSurfaces, find_tile_path, move_tile_box, move_tile_box_with_surfaces,
-    tile_cell, tile_cell_index, tile_contact_cell, tile_contact_cell_with_surfaces,
-    tile_map_cell_size,
+    TileCells, TileGrid, TileSurfaces, find_tile_path, find_tile_path_with_costs, move_tile_box,
+    move_tile_box_with_surfaces, tile_cell, tile_cell_index, tile_contact_cell,
+    tile_contact_cell_with_surfaces, tile_fog_texture, tile_map_cell_size, tile_visibility_path,
+    tile_visible_cells,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -390,9 +391,10 @@ pub use table_selection::{
 pub use text_input::{InputPurpose, InputType, KeyboardCapitalization, ReturnKey};
 #[doc(hidden)]
 pub use text_input::{
-    NumericTextLimits, SearchInput, SearchUpdate, text_input_validity, text_submission_is_valid,
-    text_submission_with, text_submission_with_mask, try_text_input_validity,
-    try_text_submission_is_valid, try_text_submission_with, try_text_submission_with_mask,
+    KeyboardAssistance, NumericTextLimits, SearchInput, SearchUpdate, text_input_validity,
+    text_submission_is_valid, text_submission_with, text_submission_with_mask,
+    try_text_input_validity, try_text_submission_is_valid, try_text_submission_with,
+    try_text_submission_with_mask,
 };
 pub use time_picker::Time;
 #[doc(hidden)]

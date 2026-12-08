@@ -1,5 +1,7 @@
 # XRack Location
 
+页面会显示系统授予的大致或精确位置权限。点击 **Open location settings** 修改授权，回到应用后精度标签会自动刷新。
+
 点 **Request location access** 请求使用期间的定位权限，再点 **Get location** 读取一次。点 **Track location** 连续更新坐标和水平精度，点 **Stop tracking** 或切出应用可结束追踪。
 
 ## Android

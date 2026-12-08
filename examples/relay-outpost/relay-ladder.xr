@@ -1,0 +1,285 @@
+import { LadderMotion3D, LadderRegion3D, LadderState3D } from "../../crates/xrack/ui/ladder_motion.xr";
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationTriangle3D }
+    from "../../crates/xrack/ui/navigation_mesh.xr";
+
+struct LadderKey { action: string, key: string }
+
+export component RelayLadder inherits Window {
+    title: "XRack · Relay Ladder";
+    width: 796px; height: 552px; background: #15262f;
+
+    in-out property <bool> automatic: true;
+    out property <int> character: 0;
+    out property <point3d> position <- root.character > 0 ? Physics3D.position(root.world, root.character) : root.spawn;
+    out property <bool> climbing <- Physics3D.character-climbing(root.world, root.character);
+    out property <bool> on-deck <- root.deck > 0 && Physics3D.character-support(root.world, root.character) == root.deck;
+    out property <bool> obstructed <- ladder.obstructed;
+    out property <bool> gate-open: false;
+    out property <bool> won: false;
+    out property <float> gravity-y <- root.current-gravity.y;
+    out property <bool> route-active: false;
+    out property <bool> route-arrived <- walker.arrived;
+    out property <bool> route-waiting <- walker.waiting;
+    out property <int> route-ticket <- walker.traversal.ticket;
+    out property <int> route-requests: 0;
+    out property <int> route-completions: 0;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <vector3d> current-gravity <- Physics3D.character-gravity(root.world, root.character);
+    private property <point3d> spawn: Point3D.new(-2.04, 0.706, 0);
+    private property <point3d> floor-center: Point3D.new(0, -0.16, 0);
+    private property <vector3d> floor-size: Vector3D.new(7.8, 0.32, 2.6);
+    private property <point3d> deck-center: Point3D.new(1.90, 1.95, 0);
+    private property <vector3d> deck-size: Vector3D.new(2.9, 0.30, 1.60);
+    private property <point3d> gate-center <- Point3D.new(-0.10, root.gate-open ? 4.03 : 2.30, 0);
+    private property <vector3d> gate-size: Vector3D.new(1.04, 0.24, 1.1);
+    private property <point3d> lower-approach: Point3D.new(-0.42, 0, 0);
+    private property <point3d> upper-approach: Point3D.new(0.94, 2.1, 0);
+    private property <point3d> feet <- Point3D.new(root.position.x, root.position.y - 0.70, root.position.z);
+    private property <point3d> lower-goal: Point3D.new(-2.04, 0, 0);
+    private property <point3d> upper-goal: Point3D.new(2.47, 2.1, 0);
+    private property <vector3d> stationary: Vector3D.new(0, 0, 0);
+    private property <int> floor-body: 0;
+    private property <int> deck: 0;
+    private property <int> gate: 0;
+    private property <int> drops: 0;
+    private property <int> climbed-ticket: 0;
+    private property <bool> route-unavailable: false;
+    private property <LadderRegion3D> region: LadderRegion3D {
+        id: "relay-ladder", origin: Point3D.new(0, 0, 0), height: 2.13,
+        top-exit: Point3D.new(0.94, 2.13, 0), grab-radius: 1.06,
+    };
+
+    ladder := LadderMotion3D {
+        world <- root.world; character <- root.character; body-height: 1.4;
+        ladders <- [root.region];
+    }
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(-3.65, 0, -1) },
+            NavigationPoint3D { position: Point3D.new(0.30, 0, -1) },
+            NavigationPoint3D { position: Point3D.new(-3.65, 0, 1) },
+            NavigationPoint3D { position: Point3D.new(0.30, 0, 1) },
+            NavigationPoint3D { position: Point3D.new(0.65, 2.1, -0.62) },
+            NavigationPoint3D { position: Point3D.new(3.15, 2.1, -0.62) },
+            NavigationPoint3D { position: Point3D.new(0.65, 2.1, 0.62) },
+            NavigationPoint3D { position: Point3D.new(3.15, 2.1, 0.62) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true },
+            NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: true },
+            NavigationTriangle3D { a: 4, b: 5, c: 6, enabled: true },
+            NavigationTriangle3D { a: 5, b: 7, c: 6, enabled: true },
+        ];
+        traversal-links <- [
+            NavigationMeshLink3D { id: "relay-ladder", from: root.lower-approach, to: root.upper-approach,
+                tolerance: 0.08, two-way: true, enabled: root.gate-open, penalty: 1 },
+        ];
+    }
+
+    walker := NavigationGroundFollower3D {
+        speed: 2.5; reach-radius: 0.06; reach-height: 0.08;
+        transfer-requested(request) => { root.route-requests += 1; }
+    }
+
+    callback reset() => {
+        root.stop-route();
+        Physics3D.clear(root.world);
+        root.gate-open = false;
+        root.won = false;
+        root.floor-body = Physics3D.add-box(root.world, root.floor-center, root.floor-size, 0, 0.5, 0);
+        root.deck = Physics3D.add-box(root.world, root.deck-center, root.deck-size, 0, 0.5, 0);
+        root.gate = Physics3D.add-box(root.world, root.gate-center, root.gate-size, 0, 0.5, 0);
+        root.character = Physics3D.add-character(root.world, root.spawn, 0.28, 0.84);
+        // The climbing mode still accepts direction changes when ordinary air control is off.
+        Physics3D.set-character-mid-air-control(root.world, root.character, false);
+        Physics3D.step(root.world);
+        root.drops = keys.action-press-count("drop");
+    }
+
+    callback open-gate() => {
+        if !root.gate-open && root.gate > 0 {
+            root.gate-open = true;
+            Physics3D.remove(root.world, root.gate);
+            root.gate = Physics3D.add-box(root.world, root.gate-center, root.gate-size, 0, 0.5, 0);
+        }
+    }
+
+    callback close-gate() -> bool => {
+        let safe = root.gate-open && root.gate > 0 && root.position.y + 0.7 < 2.10;
+        if safe {
+            root.gate-open = false;
+            Physics3D.remove(root.world, root.gate);
+            root.gate = Physics3D.add-box(root.world, root.gate-center, root.gate-size, 0, 0.5, 0);
+        }
+        safe
+    }
+
+    callback stop-route() => {
+        walker.stop();
+        ladder.release();
+        if root.character > 0 { Physics3D.set-character-movement(root.world, root.character, root.stationary); }
+        root.route-active = false;
+        root.route-unavailable = false;
+        root.climbed-ticket = 0;
+    }
+
+    callback drop() => { if root.route-active { root.stop-route(); } else { ladder.release(); } }
+
+    callback route-to(upper: bool) -> bool => {
+        if root.character == 0 { root.reset(); }
+        let ready = !root.route-active && !ladder.active && Physics3D.character-grounded(root.world, root.character);
+        if ready {
+            let baked = nav.bake();
+            let route = nav.plan(root.feet, upper ? root.upper-goal : root.lower-goal, 0.17);
+            let accepted = baked && walker.follow-route(route, root.feet);
+            root.route-unavailable = !accepted;
+            root.route-active = accepted;
+            root.route-requests = 0;
+            root.route-completions = 0;
+            root.climbed-ticket = 0;
+            if accepted { root.won = false; }
+        } else if !root.route-active { root.route-unavailable = true; }
+        ready && root.route-active
+    }
+
+    callback steer-route() => {
+        let seconds = 1.0 / 60;
+        if walker.waiting {
+            let trip = walker.traversal;
+            if ladder.active || root.climbed-ticket != trip.ticket {
+                let steering = ladder.prepare(trip.transfer.reversed ? -1 : 1, seconds);
+                if steering { root.climbed-ticket = trip.ticket; }
+                else { Physics3D.set-character-movement(root.world, root.character, root.stationary); }
+            } else {
+                let dx = trip.transfer.to.x - root.feet.x;
+                let dz = trip.transfer.to.z - root.feet.z;
+                let distance = Math.hypot(dx, dz);
+                let factor = distance > 0 ? Math.min(2.5, distance / seconds) / distance : 0;
+                Physics3D.set-character-movement(root.world, root.character, Vector3D.new(dx * factor, 0, dz * factor));
+            }
+        } else {
+            ladder.prepare(0, seconds);
+            Physics3D.set-character-movement(root.world, root.character, walker.ground-steer(root.feet, seconds));
+        }
+    }
+
+    callback observe-route() => {
+        walker.observe-ground(root.feet);
+        if walker.waiting && root.climbed-ticket == walker.traversal.ticket && !ladder.active {
+            let trip = walker.traversal;
+            let support = trip.transfer.reversed ? root.floor-body : root.deck;
+            if support == Physics3D.character-support(root.world, root.character) && walker.complete-transfer(trip.ticket, root.feet) {
+                root.route-completions += 1;
+                root.climbed-ticket = 0;
+            }
+        }
+        if walker.arrived {
+            root.route-active = false;
+            root.won = root.on-deck && root.position.x > 2.25;
+        }
+    }
+
+    callback advance(horizontal: float, vertical: float) => {
+        if !root.won && Math.is-finite(horizontal) && Math.is-finite(vertical) {
+            if root.character == 0 || root.position.y < -2 { root.reset(); }
+            if root.route-active { root.steer-route(); }
+            else if !ladder.prepare(vertical, 1.0 / 60) {
+                Physics3D.set-character-movement(root.world, root.character,
+                    Vector3D.new(Math.clamp(horizontal, -1, 1) * 2.5, 0, 0));
+            }
+            if Physics3D.step(root.world) {
+                if root.route-active { root.observe-route(); }
+                else if root.on-deck && root.position.x > 2.25 { root.won = true; }
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.automatic && !root.won;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => {
+            let presses = keys.action-press-count("drop");
+            if presses != root.drops {
+                root.drop();
+                root.drops = presses;
+            }
+            root.advance(keys.action-axis("left", "right"), keys.action-axis("down", "up"));
+        }
+    }
+
+    keys := FocusScope {
+        width: 100%; height: 100%; initial-focus <- restart;
+        game-enabled <- !root.won;
+        game-actions: [
+            LadderKey { action: "left", key: "a" }, LadderKey { action: "left", key: "ArrowLeft" },
+            LadderKey { action: "right", key: "d" }, LadderKey { action: "right", key: "ArrowRight" },
+            LadderKey { action: "up", key: "w" }, LadderKey { action: "up", key: "ArrowUp" },
+            LadderKey { action: "down", key: "s" }, LadderKey { action: "down", key: "ArrowDown" },
+            LadderKey { action: "drop", key: "Space" }, LadderKey { action: "drop", key: " " },
+        ];
+        Text { x: 24px; y: 16px; text: "Relay Ladder"; font-size: 28px; color: #eef8f8; }
+        Text { x: 24px; y: 55px; text: "Climb to the upper deck and reach the relay."; font-size: 14px; color: #adc9cc; }
+        stage := SceneView3D {
+            x: 24px; y: 85px; width: 748px; height: 340px;
+            camera: "ladder-camera"; scene-background: #25404b; ambient-intensity: 0.81;
+            ladder-camera := Camera3D {
+                position: Point3D.new(-4.8, 4.2, 8.3);
+                look-at-point: Point3D.new(0.35, 1.55, 0);
+                orthographic-height: 6.25;
+            }
+            Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(0.42, -0.82, -0.55)); }
+            Model3D { mesh: "primitive:box"; position <- root.floor-center; scale <- root.floor-size; color: #466962; }
+            Model3D { mesh: "primitive:box"; position <- root.deck-center; scale <- root.deck-size; color: #5c8195; }
+            Model3D { mesh: "primitive:box"; position <- root.gate-center; scale <- root.gate-size; color: #a87955; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.10, 1.08, -0.30); scale: Vector3D.new(0.07, 2.16, 0.07); color: #cfb57c; }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0.10, 1.08, 0.30); scale: Vector3D.new(0.07, 2.16, 0.07); color: #cfb57c; }
+            for rung in 8: Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0.10, 0.15 + rung * 0.26, 0);
+                scale: Vector3D.new(0.065, 0.055, 0.60); color: #cfb57c;
+            }
+            Node3D {
+                position <- root.position;
+                Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.56, 0.84, 0.56); color: #84e0d0; }
+                Model3D { mesh: "primitive:sphere"; position: Point3D.new(0, 0.42, 0); scale: Vector3D.new(0.28, 0.28, 0.28); color: #84e0d0; }
+                Model3D { mesh: "primitive:sphere"; position: Point3D.new(0, -0.42, 0); scale: Vector3D.new(0.28, 0.28, 0.28); color: #84e0d0; }
+            }
+            Model3D { mesh: "primitive:cylinder"; position: Point3D.new(2.47, 2.36, 0); scale: Vector3D.new(0.34, 0.52, 0.34); color: #648d9f; }
+            Model3D { mesh: "primitive:sphere"; position: Point3D.new(2.47, 2.74, 0); scale: Vector3D.new(0.18, 0.18, 0.18);
+                color <- root.won ? #a8f5bb : #ffd384;
+            }
+        }
+        view-keys := TouchArea { x: 24px; y: 85px; width: 748px; height: 340px; clicked => { keys.focus(); } }
+        status := Text {
+            x: 24px; y: 449px; width: 401px; height: 35px; font-size: 15px; color: #dcf0ec;
+            text <- root.won ? "Upper relay reached" : root.route-unavailable ? "No available route"
+                : root.obstructed ? "Obstacle stops climbing"
+                : root.route-active && !walker.waiting ? "Walking the planned route"
+                : root.route-arrived ? "Arrived"
+                : match ladder.state {
+                    Free => walker.waiting ? "Reaching the landing" : root.on-deck ? "On upper deck" : "A / D move · W / S climb · Space drops",
+                    Aligning => "Reaching for the ladder", Climbing => "On ladder", Leaving => "Stepping onto upper deck",
+                };
+        }
+        gate-button := Button { x: 431px; y: 447px; width: 115px; height: 38px;
+            text <- root.gate-open ? "Close gate" : "Open gate";
+            enabled <- !root.gate-open || root.position.y + 0.7 < 2.10;
+            clicked => { if root.gate-open { root.close-gate(); } else { root.open-gate(); } keys.focus(); }
+        }
+        drop-button := Button { x: 555px; y: 447px; width: 95px; height: 38px; text: "Drop";
+            enabled <- root.climbing; clicked => { root.drop(); keys.focus(); }
+        }
+        restart := Button { x: 659px; y: 447px; width: 112px; height: 38px; text: "Reset"; clicked => { root.reset(); keys.focus(); } }
+        route-up := Button { x: 24px; y: 498px; width: 107px; height: 36px; text: "Route up";
+            enabled <- !root.route-active && !root.climbing; clicked => { root.route-to(true); keys.focus(); }
+        }
+        route-down := Button { x: 140px; y: 498px; width: 110px; height: 36px; text: "Route down";
+            enabled <- !root.route-active && !root.climbing; clicked => { root.route-to(false); keys.focus(); }
+        }
+        stop-route := Button { x: 259px; y: 498px; width: 113px; height: 36px; text: "Stop route";
+            enabled <- root.route-active; clicked => { root.stop-route(); keys.focus(); }
+        }
+    }
+}

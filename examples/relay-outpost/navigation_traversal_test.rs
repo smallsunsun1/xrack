@@ -45,6 +45,12 @@ fn check(live: &Instance, aot: &NavigationTraversalProbe) -> TestResult {
             ("pending-id", aot.get_pending_id().into()),
             ("position", Value::Point3D(aot.get_position())),
             ("notifications", aot.get_notifications().into()),
+            ("ground-ticket", aot.get_ground_ticket().into()),
+            ("ground-position", Value::Point3D(aot.get_ground_position())),
+            (
+                "ground-notifications",
+                aot.get_ground_notifications().into(),
+            ),
             ("issue", aot.get_issue().into()),
         ],
     )
@@ -178,6 +184,54 @@ fn chained_transfers_wait_and_replanning_invalidates_old_tickets() -> TestResult
     advance(&live, &mut aot)?;
     assert!(!aot.get_waiting());
     assert!(!aot.get_arrived());
+    Ok(())
+}
+
+#[test]
+fn the_ground_follower_accepts_only_the_current_ticket_at_the_landing() -> TestResult {
+    let live = probe()?;
+    let mut aot = NavigationTraversalProbe::new();
+    bake(&live, &mut aot, true)?;
+    plan(&live, &mut aot, false, false)?;
+
+    let departure = aot.get_departure();
+    let start = Point3D::new(0.7, 0.0, 0.7);
+    for (feet, accepted) in [(departure, false), (start, true)] {
+        assert_eq!(aot.invoke_follow_ground(feet), accepted);
+        assert_eq!(
+            live.invoke("follow-ground", &[Value::Point3D(feet)])?,
+            Some(accepted.into())
+        );
+        check(&live, &aot)?;
+    }
+    let above_departure = Point3D::new(departure.x, departure.y + 0.5, departure.z);
+    for (feet, notifications) in [(above_departure, 0), (departure, 1), (departure, 1)] {
+        aot.invoke_observe_ground(feet);
+        live.invoke("observe-ground", &[Value::Point3D(feet)])?;
+        assert_eq!(aot.get_ground_position(), feet);
+        assert_eq!(aot.get_ground_notifications(), notifications);
+        check(&live, &aot)?;
+    }
+
+    let ticket = aot.get_ground_ticket();
+    assert!(ticket > 0);
+    let arrival = aot.get_arrival();
+    let feet = Point3D::new(arrival.x + 0.015, arrival.y + 0.02, arrival.z);
+    for (id, actual, accepted) in [
+        (ticket + 1, feet, false),
+        (ticket, departure, false),
+        (ticket, feet, true),
+        (ticket, feet, false),
+    ] {
+        assert_eq!(aot.invoke_complete_ground(id, actual), accepted);
+        assert_eq!(
+            live.invoke("complete-ground", &[id.into(), Value::Point3D(actual)])?,
+            Some(accepted.into())
+        );
+        check(&live, &aot)?;
+    }
+    assert_eq!(aot.get_ground_position(), feet);
+    assert_eq!(aot.get_ground_ticket(), 0);
     Ok(())
 }
 

@@ -4,8 +4,9 @@ use super::{Context, DropFn, JobFn};
 use std::{cell::RefCell, ptr};
 use xrack_interpreter::Instance;
 use xrack_platform_winit::{
-    EmbeddedAppearance, EmbeddedPoint, EmbeddedPointer, EmbeddedRect, EmbeddedTextCommand,
-    EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView, offscreen_view,
+    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedPoint, EmbeddedPointer, EmbeddedRect,
+    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
+    offscreen_view,
 };
 #[cfg(target_os = "ios")]
 use xrack_platform_winit::{EmbeddedPresent, MobileEmbeddedView, MobileSurfaceTarget};
@@ -148,10 +149,43 @@ pub struct Editor {
     caret: usize,
     keyboard: u8,
     multiline: u8,
+    return_key: u8,
+    field_navigation: u8,
+    purpose: u8,
+    keyboard_assistance: u8,
 }
 
 drop_handle!(xrack_view_drop, View);
 drop_handle!(xrack_bitmap_drop, Bitmap);
+
+#[cfg(target_os = "ios")]
+drop_handle!(
+    xrack_ios_privacy_drop,
+    xrack_platform_winit::IosScreenPrivacy
+);
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_privacy_create(
+    host: *mut std::ffi::c_void,
+) -> *mut Handle<xrack_platform_winit::IosScreenPrivacy> {
+    ffi(ptr::null_mut(), || {
+        let host = ptr::NonNull::new(host).ok_or("missing UIKit privacy view")?;
+        let privacy = unsafe { xrack_platform_winit::IosScreenPrivacy::from_native_view(host) }?;
+        Ok(Handle::new(privacy))
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_ios_privacy_refresh(
+    privacy: *const Handle<xrack_platform_winit::IosScreenPrivacy>,
+) {
+    ffi((), || {
+        unsafe { handle(privacy) }?.refresh();
+        Ok(())
+    });
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_new(
@@ -234,18 +268,135 @@ pub unsafe extern "C" fn xrack_view_set_metal_layer(
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_present(view: *const Handle<View>) -> i32 {
+    unsafe { xrack_view_display_frame(view, 1, std::ptr::null_mut()) }
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_display_frame(
+    view: *const Handle<View>,
+    force: i32,
+    submitted: *mut u64,
+) -> i32 {
     ffi(-1, || {
         with_output(view, |output| {
             let ViewOutput::Metal(view) = output else {
                 return Err("XRack view has no Metal surface".into());
             };
-            Ok(match view.present()? {
-                EmbeddedPresent::Presented => 0,
-                EmbeddedPresent::Retry | EmbeddedPresent::Lost => 1,
-                EmbeddedPresent::Occluded => 2,
+            let result = view.present_display_frame(force != 0)?;
+            if !submitted.is_null() {
+                unsafe { write(submitted, view.input().submitted_frame_count())? };
+            }
+            Ok(match result {
+                Some(EmbeddedPresent::Presented) => 0,
+                None => 3,
+                Some(EmbeddedPresent::Retry | EmbeddedPresent::Lost) => 1,
+                Some(EmbeddedPresent::Occluded) => 2,
             })
         })
     })
+}
+
+#[cfg(target_os = "ios")]
+mod web_view {
+    use super::*;
+    use xrack_platform_winit::{EmbeddedAppleWebView, WebViewOptions};
+
+    type Web = RefCell<EmbeddedAppleWebView>;
+    drop_handle!(xrack_ios_web_view_drop, Web);
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_new(
+        anchor: Bytes,
+        url: Bytes,
+        enable_messages: u8,
+    ) -> *mut Handle<Web> {
+        ffi(ptr::null_mut(), || {
+            let web = EmbeddedAppleWebView::new(WebViewOptions {
+                anchor: unsafe { text(anchor) }?.into(),
+                url: unsafe { text(url) }?.into(),
+                enable_messages: enable_messages != 0,
+            })?;
+            Ok(Handle::new(RefCell::new(web)))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_sync(
+        web: *const Handle<Web>,
+        view: *const Handle<View>,
+        parent: *mut std::ffi::c_void,
+    ) -> i32 {
+        ffi(-1, || {
+            let parent = ptr::NonNull::new(parent).ok_or("missing UIKit WebView host")?;
+            let mut web = unsafe { handle(web) }?
+                .try_borrow_mut()
+                .map_err(|error| error.to_string())?;
+            let bounds = with_output(view, |output| {
+                let ViewOutput::Metal(view) = output else {
+                    return Err("XRack view has no UIKit surface".into());
+                };
+                Ok(view.web_view_bounds(web.anchor()))
+            })?;
+            // SAFETY: The host retains the UIView on its UIKit thread.
+            let visible = unsafe { web.synchronize(parent, bounds) }?;
+            Ok(i32::from(visible))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_navigate(
+        web: *const Handle<Web>,
+        url: Bytes,
+    ) -> i32 {
+        ffi(-1, || {
+            let mut web = unsafe { handle(web) }?
+                .try_borrow_mut()
+                .map_err(|error| error.to_string())?;
+            web.navigate(unsafe { text(url) }?)?;
+            Ok(0)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_post_message(
+        web: *const Handle<Web>,
+        message: Bytes,
+    ) -> i32 {
+        ffi(-1, || {
+            let web = unsafe { handle(web) }?
+                .try_borrow()
+                .map_err(|error| error.to_string())?;
+            web.post_message(unsafe { text(message) }?)?;
+            Ok(0)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_take_message(
+        web: *const Handle<Web>,
+    ) -> *mut Handle<Value> {
+        ffi(ptr::null_mut(), || {
+            let web = unsafe { handle(web) }?
+                .try_borrow()
+                .map_err(|error| error.to_string())?;
+            Ok(web
+                .take_message()
+                .map(|message| Handle::new(Value::from(message)))
+                .unwrap_or(ptr::null_mut()))
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn xrack_ios_web_view_suspend(web: *const Handle<Web>) -> i32 {
+        ffi(-1, || {
+            let mut web = unsafe { handle(web) }?
+                .try_borrow_mut()
+                .map_err(|error| error.to_string())?;
+            web.suspend();
+            Ok(0)
+        })
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -306,6 +457,34 @@ pub unsafe extern "C" fn xrack_view_set_ios_file_drop(
 
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_ios_dialog_host(
+    view: *const Handle<View>,
+    host: *mut std::ffi::c_void,
+    wake: JobFn,
+    user: *mut std::ffi::c_void,
+    release: DropFn,
+) -> i32 {
+    let context = Context { user, release };
+    ffi(-1, || {
+        let host = ptr::NonNull::new(host).ok_or("missing XRack UIKit dialog host")?;
+        with_output(view, |output| {
+            let ViewOutput::Metal(view) = output else {
+                return Err("XRack view has no UIKit dialog host".into());
+            };
+            // SAFETY: The supplied UIView belongs to the main thread.
+            unsafe {
+                view.attach_ios_dialog_host(host, move || {
+                    let _ = &context;
+                    wake(context.user);
+                });
+            }
+            Ok(0)
+        })
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_ios_haptic_feedback(
     host: *mut std::ffi::c_void,
     feedback: u32,
@@ -318,6 +497,16 @@ pub unsafe extern "C" fn xrack_ios_haptic_feedback(
         Ok(i32::from(unsafe {
             xrack_platform_winit::embedded_ios_haptic_feedback(host, feedback)
         }))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_trim_render_caches(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.trim_render_caches();
+            Ok(0)
+        })
     })
 }
 
@@ -653,6 +842,58 @@ pub unsafe extern "C" fn xrack_view_handle_back(view: *const Handle<View>) -> i3
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_edge_back_direction(view: *const Handle<View>) -> i32 {
+    ffi(0, || {
+        with_view(view, |view| {
+            Ok(match view.edge_back_direction() {
+                Some(LayoutDirection::LeftToRight) => 1,
+                Some(LayoutDirection::RightToLeft) => 2,
+                None => 0,
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_begin_edge_back(view: *const Handle<View>) -> i32 {
+    ffi(0, || {
+        with_view(view, |view| {
+            if view.edge_back_direction().is_none() {
+                return Ok(0);
+            }
+            view.begin_back_gesture();
+            Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_update_edge_back(
+    view: *const Handle<View>,
+    displacement: f32,
+) -> i32 {
+    ffi(0, || {
+        with_view(view, |view| {
+            Ok(i32::from(view.update_back_gesture(displacement)))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_end_edge_back(view: *const Handle<View>, commit: u8) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            if commit != 0 {
+                view.commit_back_gesture();
+            } else {
+                view.cancel_back_gesture();
+            }
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_focus(view: *const Handle<View>, focused: u8) -> i32 {
     ffi(-1, || {
         with_view(view, |view| {
@@ -690,15 +931,28 @@ pub unsafe extern "C" fn xrack_view_ime_area(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_pause_frame_animations(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.pause_frame_animations();
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_next_frame(
     view: *const Handle<View>,
     seconds: *mut f64,
 ) -> i32 {
     ffi(-1, || {
-        with_view(view, |view| {
-            let Some(delay) = view.next_frame_delay() else {
-                return Ok(0);
+        with_output(view, |output| {
+            let delay = match output {
+                ViewOutput::Offscreen(view) => view.next_frame_delay(),
+                #[cfg(target_os = "ios")]
+                ViewOutput::Metal(view) => view.input().next_display_frame_delay(),
             };
+            let Some(delay) = delay else { return Ok(0) };
             unsafe { write(seconds, delay.as_secs_f64())? };
             Ok(1)
         })
@@ -745,6 +999,10 @@ pub unsafe extern "C" fn xrack_view_read_editor(
                     out,
                     Editor {
                         session: editor.session,
+                        return_key: editor.return_key_code(),
+                        field_navigation: editor.navigation_flags(),
+                        purpose: editor.purpose_code(),
+                        keyboard_assistance: editor.assistance.native_code(),
                         text: Handle::new(Value::String(editor.text)),
                         anchor,
                         caret,
@@ -754,6 +1012,21 @@ pub unsafe extern "C" fn xrack_view_read_editor(
                 )?;
             }
             Ok(1)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_editor_action(
+    view: *const Handle<View>,
+    session: u64,
+    action: u32,
+) -> i32 {
+    ffi(-1, || {
+        let action =
+            EmbeddedEditorAction::from_code(action).ok_or("unknown XRack editor action")?;
+        with_view(view, |view| {
+            Ok(i32::from(view.native_editor_action(session, action)))
         })
     })
 }

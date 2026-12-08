@@ -1,0 +1,37 @@
+load("@rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_orientation",
+    display_name = "XRack Screen Orientation",
+    ios_bundle_id = "dev.xrack.mobile-orientation",
+    deps = ["//bindings/mobile/consumer:consumer_aot"],
+)
+
+objc_library(
+    name = "ios_memory_warning_test_source",
+    testonly = True,
+    srcs = ["ios_memory_warning_test.m"],
+    hdrs = ["//examples/ios:accessibility_test_support.h"],
+    sdk_frameworks = ["UIKit", "XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_xctestrun_runner(
+    name = "simulator_runner",
+    reuse_simulator = True,
+    tags = ["manual"],
+)
+
+ios_unit_test(
+    name = "ios_memory_warning_test",
+    minimum_os_version = "18.2",
+    runner = ":simulator_runner",
+    tags = ["manual"],
+    test_host = ":ios_app",
+    deps = [":ios_memory_warning_test_source"],
+)

@@ -10,6 +10,7 @@ component Walkway inherits SceneView3D {
     in property <bool> walking: false;
     in property <bool> show-controller: true;
     in property <bool> report-hits: true;
+    in property <bool> platform-inertia: false;
     callback reported(hit: RiderHit);
 
     platform := RigidBody3D {
@@ -29,6 +30,7 @@ component Walkway inherits SceneView3D {
         radius: 0.25;
         segment-height: 0.7;
         movement <- Vector3D.new(root.walking ? 0.9 : 0, 0, 0);
+        inherit-platform-velocity <- root.platform-inertia;
         step-height: 0.15;
         snap-distance: 0.08;
         report-hits <- root.report-hits;
@@ -69,6 +71,7 @@ export component CharacterControllerDemo inherits Window {
     in-out property <bool> walking: false;
     in-out property <bool> show-controller: true;
     in-out property <bool> report-hits: true;
+    in-out property <bool> platform-inertia: false;
     out property <int> hit-count: 0;
     out property <RiderHit> last-hit;
     out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
@@ -83,6 +86,7 @@ export component CharacterControllerDemo inherits Window {
             walking <- root.walking;
             show-controller <- root.show-controller;
             report-hits <- root.report-hits;
+            platform-inertia <- root.platform-inertia;
             reported(hit) => { root.last-hit = hit; root.hit-count += 1; }
         }
     }

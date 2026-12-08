@@ -1,0 +1,110 @@
+export struct ImpactEvent { receiver: int, step: int, contact: physicscontact3d }
+
+struct ImpactPeak { key: string, contact: physicscontact3d }
+struct ImpactLatch { key: string, quiet: int }
+
+export component GameImpactEvents inherits Rectangle {
+    in property <int> receiver: 0;
+    in property <int> step-count: 0;
+    in property <[physicscontact3d]> contacts;
+    in property <float> threshold: 0.5;
+    in property <float> release-threshold: 0.1;
+    in property <int> quiet-samples: 2;
+
+    out property <[ImpactEvent]> impacts;
+    out property <int> latched-count <- Model.count(root.latches);
+
+    private property <[ImpactPeak]> peaks;
+    private property <[ImpactLatch]> latches;
+    private property <[ImpactLatch]> staged-latches;
+    private property <[ImpactEvent]> staged-events;
+    private property <ImpactPeak> missing;
+    private property <int> delivered-receiver: 0;
+    private property <int> delivered-step: 0;
+    private property <bool> delivering: false;
+
+    visible: false;
+
+    pure callback accepts(contact: physicscontact3d) -> bool => { true }
+    callback impacted(event: ImpactEvent);
+
+    pure function valid(contact: physicscontact3d, receiver: int) -> bool {
+        contact.body > 0 && contact.body != receiver && contact.normal-impulse > 0
+            && Math.is-finite(contact.normal-impulse)
+            && Math.is-finite(contact.position.x) && Math.is-finite(contact.position.y) && Math.is-finite(contact.position.z)
+            && Math.is-finite(contact.normal.x) && Math.is-finite(contact.normal.y) && Math.is-finite(contact.normal.z)
+    }
+
+    callback sample(contact: physicscontact3d) => {
+        let key = Strings.format("{}", contact.body);
+        let row = Model.index-of(root.peaks, "key", key);
+        if row < 0 { Model.append(root.peaks, ImpactPeak { key: key, contact: contact }); }
+        else {
+            let previous = Model.at(root.peaks, row, root.missing);
+            if contact.normal-impulse > previous.contact.normal-impulse {
+                Model.set(root.peaks, row, ImpactPeak { key: key, contact: contact });
+            }
+        }
+    }
+
+    callback scan(receiver: int, step: int, threshold: float, release: float, quiet-samples: int) => {
+        root.peaks = [];
+        root.staged-latches = [];
+        root.staged-events = [];
+        for contact in root.contacts {
+            if root.valid(contact, receiver) && root.accepts(contact) { root.sample(contact); }
+        }
+        for latch in root.latches {
+            let peak = Model.at(root.peaks, Model.index-of(root.peaks, "key", latch.key), root.missing);
+            let quiet = peak.contact.normal-impulse > release ? 0 : latch.quiet + 1;
+            if quiet < quiet-samples {
+                Model.append(root.staged-latches, ImpactLatch { key: latch.key, quiet: quiet });
+            }
+        }
+        for row in root.peaks {
+            if row.contact.normal-impulse >= threshold && Model.index-of(root.latches, "key", row.key) < 0 {
+                Model.append(root.staged-latches, ImpactLatch { key: row.key, quiet: 0 });
+                Model.append(root.staged-events, ImpactEvent { receiver: receiver, step: step, contact: row.contact });
+            }
+        }
+        root.latches = root.staged-latches;
+        root.impacts = root.staged-events;
+        root.peaks = [];
+        root.staged-latches = [];
+        root.staged-events = [];
+        for event in root.impacts { root.impacted(event); }
+    }
+
+    callback deliver() -> int => {
+        let receiver = root.receiver;
+        let step = root.step-count;
+        let threshold = root.threshold;
+        let release = root.release-threshold;
+        let quiet = root.quiet-samples;
+        let new-receiver = receiver != root.delivered-receiver;
+        let accepted = !root.delivering && receiver > 0 && step > 0
+            && (new-receiver || step > root.delivered-step)
+            && Math.is-finite(threshold) && Math.is-finite(release)
+            && threshold > release && release >= 0 && quiet > 0;
+        if accepted {
+            root.delivering = true;
+            if new-receiver { root.latches = []; }
+            root.delivered-receiver = receiver;
+            root.delivered-step = step;
+            if !Model.is-empty(root.contacts) || !Model.is-empty(root.latches) {
+                root.scan(receiver, step, threshold, release, quiet);
+            } else if !Model.is-empty(root.impacts) { root.impacts = []; }
+            root.delivering = false;
+        }
+        accepted ? Model.count(root.impacts) : 0
+    }
+
+    callback reset() => {
+        if !root.delivering {
+            root.delivered-receiver = root.receiver;
+            root.delivered-step = root.step-count;
+            root.latches = [];
+            root.impacts = [];
+        }
+    }
+}

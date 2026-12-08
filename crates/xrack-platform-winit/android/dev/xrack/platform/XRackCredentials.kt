@@ -21,6 +21,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal object XRackCredentials {
+    const val READ = 0
+    const val WRITE = 1
+    const val REMOVE = 2
+
     private const val STORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "dev.xrack.credentials.v1"
     private const val VERSION = 1
@@ -44,12 +48,12 @@ internal object XRackCredentials {
                         val temporary = directory.resolve(".pending")
                         Files.deleteIfExists(temporary)
                         return when (operation) {
-                            0 -> read(record, identity)
-                            1 -> {
+                            READ -> read(record, identity)
+                            WRITE -> {
                                 write(record, temporary, identity, requireNotNull(value))
                                 null
                             }
-                            2 -> {
+                            REMOVE -> {
                                 Files.deleteIfExists(record)
                                 null
                             }

@@ -1,0 +1,178 @@
+import { GameControlsCodec, GameKeyboardMapper, GameKeyBinding } from "../../crates/xrack/ui/game_controls.xr";
+import { GameInput, GameInputFrame, GameInputSource, GamepadButtonBinding, GamepadButtons, GamepadInputMapper } from "../../crates/xrack/ui/replay.xr";
+
+export component ControlDeck inherits Window {
+    title: "XRack · Control Deck"; width: 780px; height: 478px; background: #112031;
+
+    in property <bool> realtime: true;
+    out property <int> axis <- scope.action-axis("west", "east");
+    out property <int> right-presses <- scope.action-press-count("east");
+    out property <int> right-releases <- scope.action-release-count("east");
+    out property <int> pulse-presses <- scope.action-press-count("pulse");
+    out property <int> pulses: 0;
+    out property <float> vehicle-x: 0;
+    out property <string> right-key <- keymap.primary-key("east");
+    out property <string> pulse-key <- keymap.primary-key("pulse");
+    out property <int> pad-button <- root.first-pad.button;
+    out property <string> awaiting <- keymap.rebind-action;
+    out property <string> conflict <- keymap.conflicting-action;
+    out property <bool> waiting-pad <- pad.rebind-action != 0;
+    out property <string> status: "Controls ready";
+
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <int> previous-pulse: 0;
+    private property <int> previous-release: 0;
+    private property <[string]> local-profile;
+    private property <GamepadButtonBinding> missing-pad;
+    private property <GamepadButtonBinding> first-pad <- Model.at(pad.button-bindings, 0, root.missing-pad);
+
+    keymap := GameKeyboardMapper {
+        default-bindings: [
+            GameKeyBinding { action: "west", key: "a" },
+            GameKeyBinding { action: "east", key: "d" },
+            GameKeyBinding { action: "east", key: "ArrowRight" },
+            GameKeyBinding { action: "pulse", key: "Space" },
+        ];
+        key-rebound(action, key) => { root.status = Strings.format("Mapped {} to {}", action, key); }
+    }
+    pad := GamepadInputMapper {
+        default-bindings: [GamepadButtonBinding { button: GamepadButtons.south, action: 1 }];
+        button-rebound(device, button, action) => { root.status = Strings.format("Mapped pulse to {}", GamepadButtons.label(button)); }
+    }
+    profiles := GameControlsCodec {}
+
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        pad.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+    }
+
+    callback advance(seconds: float) => {
+        let press = scope.action-press-count("pulse");
+        let release = scope.action-release-count("pulse");
+        pad.submit(GameInputSource {
+            id: "keyboard", dead-zone: 0, input: GameInputFrame {
+                movement: Vector3D.new(root.axis, 0, 0), look: root.zero,
+                held: scope.action-pressed("pulse") ? 1 : 0, pressed: press != root.previous-pulse ? 1 : 0,
+                released: release != root.previous-release ? 1 : 0,
+            },
+        });
+        root.previous-pulse = press;
+        root.previous-release = release;
+        let sample = pad.consume();
+        if GameInput.has(sample.pressed, 1) { root.pulses += 1; }
+        root.vehicle-x = Math.clamp(root.vehicle-x + sample.movement.x * seconds * 1.8, -2.2, 2.2);
+    }
+
+    callback begin-key(action: string) -> bool => {
+        let accepted = keymap.begin-rebind(action);
+        if accepted { root.status = "Waiting for a keyboard key"; }
+        accepted
+    }
+
+    callback capture-key(event: keyevent) -> EventResult => {
+        let waiting = root.awaiting;
+        let result = keymap.capture(event);
+        if waiting != "" && event.key == "Escape" && root.awaiting == "" { root.status = "Binding canceled"; }
+        else if root.conflict != "" { root.status = Strings.format("That key is used by {}", root.conflict); }
+        result
+    }
+
+    callback begin-pad() -> bool => {
+        let accepted = pad.begin-rebind(1);
+        if accepted { root.status = "Waiting for a gamepad button"; }
+        accepted
+    }
+
+    callback simulate-gamepad(button: int) => {
+        pad.submit-gamepad(17, true, root.zero, root.zero, 0);
+        pad.submit-gamepad(17, true, root.zero, root.zero, button);
+        pad.submit-gamepad(17, true, root.zero, root.zero, 0);
+    }
+
+    callback export-profile() -> [string] => { profiles.encode(keymap.save-profile(), pad.save-profile()) }
+
+    callback import-profile(tokens: [string]) -> bool => {
+        let decoded = profiles.decode(tokens);
+        let accepted = decoded.valid && keymap.can-load-profile(decoded.keyboard) && pad.can-load-profile(decoded.gamepad);
+        if accepted {
+            keymap.load-profile(decoded.keyboard);
+            pad.load-profile(decoded.gamepad);
+            pad.cancel-rebind();
+            root.local-profile = [];
+            for token in tokens { Model.append(root.local-profile, token); }
+        }
+        root.status = accepted ? "Input profile loaded" : "Input profile rejected";
+        accepted
+    }
+
+    callback store-profile(tokens: [string]) -> bool => { true }
+    callback read-profile() -> [string] => { root.local-profile }
+
+    callback save-profile() -> bool => {
+        let tokens = root.export-profile();
+        let accepted = !Model.is-empty(tokens) && root.store-profile(tokens);
+        if accepted { root.local-profile = tokens; }
+        root.status = accepted ? "Input profile saved" : "Input profile unavailable";
+        accepted
+    }
+
+    callback load-profile() -> bool => { root.import-profile(root.read-profile()) }
+
+    scope := FocusScope {
+        anchor-fill: parent;
+        game-actions <- keymap.bindings;
+        game-enabled <- root.awaiting == "";
+        capture-key-pressed(event) => { root.capture-key(event) }
+
+        Text { x: 23px; y: 13px; width: 520px; height: 45px; text: "Control Deck"; font-size: 30px; color: #eef8ff; }
+        status-label := Text {
+            x: 414px; y: 26px; width: 342px; height: 28px; horizontal-alignment: right;
+            text <- root.status; color: #acdbd6; font-size: 16px;
+        }
+        Rectangle {
+            x: 23px; y: 78px; width: 350px; height: 224px; background: #274558; border-radius: 10px;
+            Text { x: 14px; y: 10px; text: "2D / ACTION INPUT"; color: #add2df; }
+            Rectangle { x: 35px; y: 100px; width: 279px; height: 5px; background: #537c90; }
+            Rectangle {
+                x <- 161px + root.vehicle-x * 59px; y: 88px; width: 27px; height: 27px; border-radius: 8px;
+                background <- root.pulses % 2 == 0 ? #8bdbbc : #fac281;
+            }
+            input-label := Text {
+                x: 14px; y: 150px; width: 324px; height: 24px; color: #dbeaf1;
+                text <- Strings.format("Right {}   ·   Pulse {}   ·   Count {}",
+                    root.right-key, root.pulse-key, root.pulses);
+            }
+            Text { x: 14px; y: 185px; width: 324px; height: 24px; color: #9bc6d6;
+                text <- Strings.format("Gamepad {}", GamepadButtons.label(root.pad-button)); }
+        }
+        SceneView3D {
+            x: 396px; y: 78px; width: 360px; height: 224px; camera: "eye";
+            scene-background: #274458; scene-tone-map: none; ambient-intensity: 0.8;
+            eye := Camera3D {
+                position: Point3D.new(3.1, 3.7, 6.5); look-at-point: Point3D.new(0, 0.14, 0); orthographic-height: 3.45;
+            }
+            Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -0.8, -0.25)); }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.1, 0); scale: Vector3D.new(4.8, 0.2, 1.5); color: #466c85; }
+            Model3D { mesh: "primitive:box"; position <- Point3D.new(root.vehicle-x, 0.26, 0);
+                scale: Vector3D.new(0.47, 0.47, 0.48); color <- root.pulses % 2 == 0 ? #8bdbbc : #fac281; }
+        }
+        Text { x: 412px; y: 89px; text: "3D / SHARED VEHICLE"; color: #add2df; }
+
+        key-button := Button { x: 23px; y: 328px; width: 132px; height: 38px;
+            text: "Rebind right"; clicked => { root.begin-key("east"); } }
+        pulse-key-button := Button { x: 168px; y: 328px; width: 140px; height: 38px;
+            text: "Rebind pulse key"; clicked => { root.begin-key("pulse"); } }
+        pad-button := Button { x: 321px; y: 328px; width: 153px; height: 38px;
+            text: "Rebind gamepad"; clicked => { root.begin-pad(); } }
+        sim-button := Button { x: 487px; y: 328px; width: 145px; height: 38px;
+            text: "Simulate East"; clicked => { root.simulate-gamepad(GamepadButtons.east); } }
+        save-button := Button { x: 23px; y: 392px; width: 132px; height: 37px;
+            text: "Save controls"; clicked => { root.save-profile(); } }
+        load-button := Button { x: 168px; y: 392px; width: 132px; height: 37px;
+            text: "Load controls"; clicked => { root.load-profile(); } }
+    }
+}
