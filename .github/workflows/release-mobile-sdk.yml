@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
     # The Android cold build also compiles Clang and LLVM host tools.
     timeout-minutes: ${{ matrix.platform == 'android' && 360 || 240 }}
     strategy:
@@ -22,8 +22,10 @@ jobs:
       matrix:
         include:
           - platform: android
+            os: ubuntu-24.04
             rust_target: aarch64-linux-android
           - platform: ios
+            os: macos-26
             rust_target: aarch64-apple-ios
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -54,7 +56,7 @@ jobs:
         if: matrix.platform == 'android'
         # Refresh Bazel's extension metadata on clean hosted runners, as in CI.
         run: |
-          bazel build --config=android --config=mobile-sdk --jobs=3 --repo_env=CARGO_BAZEL_ISOLATED=false \
+          bazel build --config=android --config=mobile-sdk --jobs=4 --repo_env=CARGO_BAZEL_ISOLATED=false \
             --lockfile_mode=update //bindings/mobile:android_sdk_universal //bindings/mobile/consumer:android_sdk_consumer
           aar="$(realpath bazel-bin/bindings/mobile/xrack-mobile-universal.aar)"
           unzip -t "$aar" jni/arm64-v8a/libxrack_mobile_runtime.so jni/x86_64/libxrack_mobile_runtime.so
