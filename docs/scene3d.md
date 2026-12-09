@@ -1,20 +1,20 @@
-# 3D 场景
+# 3D scenes
 
-`SceneView3D` 把 wgpu 绘制的场景放进普通 XRack 窗口。视口和按钮、表格、工具栏一样参与 2D 布局。用 `.xr` 绑定模型、相机和材质，应用逻辑可以通过属性和回调更新场景。
+`SceneView3D` renders a wgpu scene inside a regular XRack window. The viewport takes part in 2D layout alongside buttons, tables, and toolbars. Bind models, cameras, and materials in `.xr`, then update the scene through properties and callbacks.
 
-## 跑起第一个场景
+## Run your first 3D scene
 
-在仓库根目录运行下方命令。示例同时展示矩形、圆柱和圆锥，以及可以切换材质和相机的 2D 控件。
+Run this command from the repository root. The example renders a box, cylinder, and cone, with 2D controls for switching materials and cameras.
 
 ```sh
 bazel run //examples/puzzle3d:play_primitive_meshes
 ```
 
-在 VS Code 中也可以打开 [示例源码](../examples/puzzle3d/primitive_meshes.xr)，运行 **XRack: Open Live Preview**。预览工具栏的 **3D Stats** 显示视口尺寸、网格、阴影、粒子和通道耗时。GPU 耗时依赖设备支持时间戳查询。 [VS Code 与预览](editor.md)
+You can also open the [example source](../examples/puzzle3d/primitive_meshes.xr) in VS Code and run **XRack: Open Live Preview**. The **3D Stats** panel shows viewport size, meshes, shadows, particles, and render passes. GPU timings require timestamp query support. [VS Code and preview](editor.md)
 
-## 用 .xr 搭建视口
+## Compose a viewport in .xr
 
-下面这个组件把一个立方体和一个旋转按钮放进同一列。按钮改变角度时，`model <- …` 会重新计算场景记录。记录名 `Actor` 可以替换，编译器按字段及其类型检查场景接口。
+This component puts a cube and a rotation button in the same column. Clicking the button changes the angle and updates the `model <- …` binding. You can name the `Actor` record differently. The compiler checks scene inputs against the record's field names and types.
 
 ```xr
 struct Actor {
@@ -43,164 +43,164 @@ export component BoxDemo inherits Window {
             }];
         }
         turn := Button {
-            text: "旋转";
+            text: "Rotate";
             clicked => { root.angle += 15; }
         }
     }
 }
 ```
 
-- **模型与资源**。用 `@mesh-url("models/example.glb")` 引用随应用构建的本地模型。在 Bazel 里通过 `xr_ui_library(assets = [...])` 声明资源。需要打开用户选择的本地文件时，可用 `MeshLoader3D` 读取 `asset: meshasset3d`，再在记录字面量中写 `mesh-asset: loader.asset`。
-- **相机与交互**。`view.project(world)` 返回投影结果，`view.pick(point)` 返回物体 ID，`view.hit(point)` 返回命中详情。拾取点相对于视口左上角，单位为逻辑像素。从世界坐标发起的物理查询使用 `Physics3D`，根据可见几何查询可以用视口上的 `ray-hit`。
-- **灯光与材质**。视口接收灯光列表、环境与阴影设置。模型记录接收 PBR 材质和材质槽覆盖，贴图通过 `@texture-url` 引用。可用 `@material-shader-url` 加载可编程材质，用 `@shader-url` 加载视口后处理。
-- **2D 与 3D 合成**。窗口直属的视口可以用 `render-mode: "underlay"` 或 `"overlay"` 选择相对普通内容的绘制层。也能把视口输出作为其他元素的纹理。
-- **物理与粒子**。`Physics3D` 提供刚体世界、关节和空间查询。`particle-emitters` 和 `particle-affectors` 分别描述发射器与影响器，可以给粒子设置拖尾、模型和光照。
+- **Models and resources**. Use `@mesh-url("models/example.glb")` to refer to local models constructed with applications. Declares `xr_ui_library(assets = [...])` resources in Bazel. Available when opening a local file selected by the user `MeshLoader3D` Read `asset: meshasset3d`, write it in the volume of the record `mesh-asset: loader.asset`.
+- **Camera & Interactive**. `view.project(world)` returns the projection, `view.pick(point)` returns the object ID, `view.hit(point)` returns the hit details. The pick-up point is in logical pixels relative to the upper left corner of the view. The physical query `Physics3D` initiated from the world coordinates can be used on visual `ray-hit` depending on the visible geometry query.
+- **Lights and materials**. The viewport receives the list of lights, the environment and the shadow settings. Model records receive PBR materials and material slots, with a reference to the poster `@texture-url`. Available `@material-shader-url` to load programmable materials, with `@shader-url` to load the video mouth after processing.
+- **2D and 3D synthesis**. A window can be used `render-mode: "underlay"` or `"overlay"` to select a drawing layer for a relatively ordinary content. It also uses the visual output as the texture of other elements.
+- **Physics and particles**. `Physics3D` Provides world, joints and space queries. `particle-emitters` and `particle-affectors` describe the launcher and the influencer, respectively, and can set tails, models and light for particles.
 
-## 按功能找示例
+## Find examples by feature
 
-如果数据是柱状、散点或高度网格，可以使用 [3D 图表](controls.md#3d-图表)。`charts3d.xr` 基于相同的 `SceneView3D`，提供坐标轴、数据系列和点击拾取。运行 `bazel run //examples/charts:charts3d` 体验三个组件。
+[3D charts](controls.md#3d-charts) can be used if the data is a column, scatter or height grid. `charts3d.xr` Based on the same `SceneView3D`, provide coordinates, data series and click pick-up. Run `bazel run //examples/charts:charts3d` experience three components.
 
-下表中的 `play_*` 目标可用 `bazel run //examples/puzzle3d:<目标>` 启动。在 VS Code 中也可以直接打开对应的 `.xr` 学习声明和绑定。
+The `play_*` target in the following table can be started `bazel run //examples/puzzle3d:<target>`. You can also open the corresponding `.xr` learning statement and binding directly in VS Code.
 
-| 功能 | 示例源码 | Bazel 目标 |
+| Functions | Example Source | Bazel Target |
 | --- | --- | --- |
-| 基础图元与拾取 | [primitive_meshes.xr](../examples/puzzle3d/primitive_meshes.xr) | `play_primitive_meshes` |
-| 随场景节点移动的坐标轴与三面网格 | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
-| 本地模型加载与点击拾取 | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
-| 按网格源列表分帧预加载，在视口创建前准备 GPU 缓冲 | [resource_preload.xr](../examples/puzzle3d/resource_preload.xr) | VS Code 预览中的 `DirectMeshPreloadDemo` |
-| 按需加载完整 3D 子场景并查看单个挂载实例 | [loader3d.xr](../examples/puzzle3d/loader3d.xr) | `play_loader3d` |
-| 两个独立的 3D 物理子场景，移动和卸载其中一个 | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code 预览 |
-| 装载场景中的局部旋转枢轴、运动接管和释放 | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code 预览中的 `KinematicPivotDemo` |
-| 声明式角色、移动平台、着地状态与 `shape-hit` | [character_controller.xr](../examples/puzzle3d/character_controller.xr) | VS Code 预览，点 **Step** 查看命中计数 |
-| 动态刚体的重力、阻尼和轴锁绑定 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `RigidBodyDynamicsDemo` |
-| 复合碰撞体的质量模式、世界密度与显式惯量 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `RigidBodyMassModesDemo` |
-| 共享物理材质、碰撞过滤和暂停模拟 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `PhysicsBodySettingsDemo` |
-| 双感应区的进入、离开与实体接触回调 | [physics_transitions.xr](../examples/puzzle3d/physics_transitions.xr) | VS Code 预览 |
-| 定向感应报告与按刚体分组的接触点回调 | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code 预览中的 `PhysicsReportsDemo` |
-| 从 GPU 实例表派生可独立交互的 3D 委托 | [instance_repeater.xr](../examples/puzzle3d/instance_repeater.xr) | `play_instance_repeater` |
-| 实例化、重排和按稳定节点引用选取 3D 委托 | [repeater3d.xr](../examples/puzzle3d/repeater3d.xr) | `play_repeater3d` |
-| 按相机距离切换整棵子树 | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
-| 给子树 LOD 指定参考相机和淡变宽度 | [subtree_lod_camera.xr](../examples/puzzle3d/subtree_lod_camera.xr) | `play_subtree_lod_camera` |
-| 子树 LOD 的声明式和导入灯光 | [subtree_lod_lights.xr](../examples/puzzle3d/subtree_lod_lights.xr) | `play_subtree_lod_lights` |
-| 子树 LOD 的粒子、跟随发射与力场 | [subtree_lod_particles.xr](../examples/puzzle3d/subtree_lod_particles.xr) | `play_subtree_lod_particles` |
-| 跟随节点和视口 LOD 的体积雾 | [subtree_lod_fog.xr](../examples/puzzle3d/subtree_lod_fog.xr) | `play_subtree_lod_fog` |
-| 跟随节点和视口 LOD 的反射探针 | [subtree_lod_probes.xr](../examples/puzzle3d/subtree_lod_probes.xr) | `play_subtree_lod_probes` |
-| 独立设置反射探针的清屏色与天空盒 | [probe_background.xr](../examples/puzzle3d/probe_background.xr) | `play_probe_background` |
-| 原尺寸 KTX2 天空盒与独立 IBL | [skybox.xr](../examples/puzzle3d/skybox.xr) | `play_skybox` |
-| KTX2 与六张独立面图驱动的反射探针 | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
-| 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
-| 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
-| 世界平面与任意轴拖拽、行程限制、网格吸附和取消 | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
-| 绕世界轴旋转、多圈累计、角度吸附和取消 | [rotation_drag.xr](../examples/puzzle3d/rotation_drag.xr) | `play_rotation_drag` |
-| 等比缩放、沿模型局部轴缩放、倍率吸附和限位 | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
-| 通过轴、平面和圆环手柄平移、旋转和缩放，支持固定像素尺寸 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
-| 3D 点选、穿透与可见框选、多对象高亮和重排后的稳定选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
-| 用稳定引用拾取被遮挡的同名模型，并跟踪模型重排 | [scene_selection.xr 的 StableNodePickingDemo](../examples/puzzle3d/scene_selection.xr) | VS Code 预览 |
-| 点选多个表面，测量分段距离、累计距离和三点空间夹角 | [measure_scene.xr](../examples/puzzle3d/measure_scene.xr) | `play_measure_scene` |
-| 给移动的 GPU 实例绑定表面标记，并按稳定引用读取实例索引和变换 | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
-| 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
-| 用具名、自动和自定义镜头对准目标，或在预览场景树用 **View through camera** 检查镜头 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
-| 用视角立方体平滑切换朝向，在正交和透视镜头下构图与光标定点缩放 | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
-| 第三人称相机避障、相机相对移动和物理感应终点 | [Relay Outpost](../examples/relay-outpost/outpost.xr) | `bazel run //examples/relay-outpost:play` |
-| 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
-| 读取和保存节点世界位姿并转换局部坐标 | [node_world_pose.xr](../examples/puzzle3d/node_world_pose.xr) | VS Code 预览 |
-| 两个装载实例独立散开、聚合和转移模型三角面 | [spatial_model_blend.xr](../examples/puzzle3d/spatial_model_blend.xr) | `play_model_blend -- --spatial` |
-| 按视锥、视口和剖切面裁剪 3D 包围盒，再绘制 2D 选框 | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |
-| 共享主场景的正交小地图、图层取景和联动拾取 | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
-| 随主相机、模型遮挡和剖切变化的 3D 锚点标注 | [scene_point_visibility.xr](../examples/puzzle3d/scene_point_visibility.xr) | `play_scene_point_visibility` |
-| 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
-| 将同一 SVG 路径绘制为 2D 图形和可拾取的 3D 网格 | [path_geometry.xr](../examples/puzzle3d/path_geometry.xr) | `play_path_geometry` |
-| 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
-| 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
-| 朝向相机的 Item2D、中心锚点和副相机捕获 | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code 预览 |
-| 跟随世界挂点、保持逻辑像素大小并在画面边缘避让的交互式 Item2D | [item2d_screen_pixels.xr](../examples/puzzle3d/item2d_screen_pixels.xr) | `play_item2d_screen_pixels` |
-| 用世界射线向挂载的 Item2D 发送控制器触点 | [spatial_controller.xr](../examples/puzzle3d/spatial_controller.xr) | VS Code 预览 |
-| 世界坐标剖切与捕获深度、面板拾取 | [scene_section.xr](../examples/puzzle3d/scene_section.xr) | `play_scene_section` |
-| 给闭合剖切轮廓封口，并保留孔洞与实例拾取 | [section_caps.xr](../examples/puzzle3d/section_caps.xr) | `play_section_caps` |
-| 多平面剖切、相交封口和动态编辑剖切行 | [section_volume.xr](../examples/puzzle3d/section_volume.xr) | `play_section_volume` |
-| 给各切面独立上色并检查拾取编号 | [section_styles.xr](../examples/puzzle3d/section_styles.xr) | `play_section_styles` |
-| 装载、移动和旋转声明式剖切面 | [declared_section.xr](../examples/puzzle3d/declared_section.xr) | `play_declared_section` |
-| 在两个装载实例中独立裁切模型、挂载分支和 Item2D | [scoped_sections.xr](../examples/puzzle3d/scoped_sections.xr) | `play_scoped_sections` |
-| 检查局部切面、封口与阴影深度 | [section_shadows.xr](../examples/puzzle3d/section_shadows.xr) | `play_section_shadows` |
-| 独立裁切精灵、拖尾和模型粒子 | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
-| 控制 glTF 动画片段的播放、定位、倒放和淡入淡出 | [animation_player.xr](../examples/puzzle3d/animation_player.xr) | `play_animation_player` |
-| 沿直线或样条路径移动和转向，支持闭合循环及调试辅助线 | [path_followers.xr](../examples/puzzle3d/path_followers.xr) | `play_path_followers` |
-| 在多层路点图上行进、关闸改道和等待通行 | [Switchyard](../examples/switchyard/switchyard.xr) | `bazel run //examples/switchyard:play` |
-| 用物理角色跟随路点、被实体箱子挡住，并根据门的实际位置改道 | [Depot Patrol](../examples/depot-patrol/patrol.xr) | `bazel run //examples/depot-patrol:play` |
-| 沿 3D 路径扫掠带状和管状网格并拾取表面 | [path_sweep.xr](../examples/puzzle3d/path_sweep.xr) | `play_path_sweep` |
-| 用反射相机和镜面裁剪呈现平面反射 | [planar_reflections.xr](../examples/puzzle3d/planar_reflections.xr) | `play_planar_reflections` |
-| 将有透明区域的贴图投到平面与斜面并验证具名捕获 | [decals.xr](../examples/puzzle3d/decals.xr) | `play_decals` |
-| 在镜像和非均匀缩放的父节点下编辑 3D 枢轴、旋转和缩放 | [transform_handles.xr](../examples/puzzle3d/transform_handles.xr) | VS Code 预览 |
-| 给反射探针独立启用剖切与封口 | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
-| 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
-| 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
-| 按深度在装载面板和实例化交互贴图之间分配输入，支持穿透装饰面板 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
-| 从近到远选择模型、嵌入面板与交互贴图，并将选中的 2D 命中用于触点 | [viewport_ui_depth.xr 的 UnifiedSceneHitDemo](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
-| 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
-| 多采样颜色、深度、法线与材质附件合并 | [capture_sampled_depth.xr](../examples/puzzle3d/capture_sampled_depth.xr) | VS Code 预览 |
-| 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
-| 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
-| 在原生扩展中接管模型并合成捕获附件 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-route` |
-| 复用主通道的网格、实例和形变进行原生重绘 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-redraw` |
-| 给原生网格重绘指定替换材质 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-material` |
-| 原生扩展用副相机重绘并合并颜色和几何附件 | [native_capture_replay.xr](../examples/puzzle3d/native_capture_replay.xr) | `play_capture_model_outline -- --native-capture` |
-| 命名数据附件的混合与通道写入 | [capture_attachment_blends.xr](../examples/puzzle3d/capture_attachment_blends.xr) | `play_capture_attachment_blends` |
-| 命名渲染捕获 | [scene_capture.xr](../examples/puzzle3d/scene_capture.xr) | `play_scene_capture` |
-| 屏幕空间间接光和第二次漫反射 | [screen_indirect.xr](../examples/puzzle3d/screen_indirect.xr) | `play_screen_indirect` |
-| 环境遮蔽、采样档位和深度引导柔化 | [occlusion.xr](../examples/puzzle3d/occlusion.xr) | `play_occlusion` |
-| 对照点光和聚光灯的常量、线性及平方衰减 | [light_falloff.xr](../examples/puzzle3d/light_falloff.xr) | VS Code 预览 |
-| 光照贴图 | [lightmaps.xr](../examples/puzzle3d/lightmaps.xr) | `play_lightmaps` |
-| 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
-| 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |
-| 粒子拖尾 | [particle_trails.xr](../examples/puzzle3d/particle_trails.xr) | `play_particle_trails` |
-| 独立粒子时钟、局部影响器与 Loader3D 装载 | [particle_systems.xr](../examples/puzzle3d/particle_systems.xr) | VS Code 预览 |
+| Basic figure and pick-up | [primitive_meshes.xr](../examples/puzzle3d/primitive_meshes.xr) | `play_primitive_meshes` |
+| Coordinate axis and three-sided grid moving with scene node | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
+| Local model load and click pick-up | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
+| Preload by grid source list frame to prepare the GPU buffer before creating the view | [resource_preload.xr](../examples/puzzle3d/resource_preload.xr) | VS Code preview `DirectMeshPreloadDemo` |
+| Load a complete 3D subscenary on demand and view single mounted cases | [loader3d.xr](../examples/puzzle3d/loader3d.xr) | `play_loader3d` |
+| Two separate 3D physical sub-scenes, moving and unloading one of them | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code Preview |
+| Local rotation axis, motion takeover and release in the loading scene | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code preview `KinematicPivotDemo` |
+| Declared roles, mobile platforms, ground status and `shape-hit` | [character_controller.xr](../examples/puzzle3d/character_controller.xr) | VS Code preview, dot **Step** to see hit count |
+| Gravity, blockage and axle lock binding of the dynamic remix. | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code preview `RigidBodyDynamicsDemo` |
+| Quality patterns, world density and apparent inertia of complex collisions | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code preview `RigidBodyMassModesDemo` |
+| Sharing of physical materials, impact filtering and pause simulations | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code preview `PhysicsBodySettingsDemo` |
+| Access, departure and physical contact back. | [physics_transitions.xr](../examples/puzzle3d/physics_transitions.xr) | VS Code Preview |
+| Targeted induction reports back to contact points in the rigid grouping | [spatial_physics.xr](../examples/puzzle3d/spatial_physics.xr) | VS Code preview `PhysicsReportsDemo` |
+| Independently interactive 3D commission from the GPU instance | [instance_repeater.xr](../examples/puzzle3d/instance_repeater.xr) | `play_instance_repeater` |
+| Example, reorder and select 3D commission by stable node reference | [repeater3d.xr](../examples/puzzle3d/repeater3d.xr) | `play_repeater3d` |
+| Switch the whole sub-tree by camera distance | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
+| Specify the reference camera and light width for the subtree LOD | [subtree_lod_camera.xr](../examples/puzzle3d/subtree_lod_camera.xr) | `play_subtree_lod_camera` |
+| Declaration and import lights for subtree LOD | [subtree_lod_lights.xr](../examples/puzzle3d/subtree_lod_lights.xr) | `play_subtree_lod_lights` |
+| Subtree LOD particles, follow the launch and force fields | [subtree_lod_particles.xr](../examples/puzzle3d/subtree_lod_particles.xr) | `play_subtree_lod_particles` |
+| Fog following node and viewports for LOD | [subtree_lod_fog.xr](../examples/puzzle3d/subtree_lod_fog.xr) | `play_subtree_lod_fog` |
+| Reflecting probes for LOD following nodes and visions | [subtree_lod_probes.xr](../examples/puzzle3d/subtree_lod_probes.xr) | `play_subtree_lod_probes` |
+| Separately set the screenscreen and sky box of the reflector probe | [probe_background.xr](../examples/puzzle3d/probe_background.xr) | `play_probe_background` |
+| Original size KTX2 Sky Box and Independence IBL | [skybox.xr](../examples/puzzle3d/skybox.xr) | `play_skybox` |
+| KTX2 and six stand-alone image-driven reflectors | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
+| 2D / 3D Collapse | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
+| Viewport Output as Texture | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
+| World plane and any axle drag, schedule restrictions, grid adsorption and cancellation | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
+| Rotation around the world axis, multi-circumulation, aerobic adsorption and cancellation | [rotation_drag.xr](../examples/puzzle3d/rotation_drag.xr) | `play_rotation_drag` |
+| Equal Zoom, Zoom along the model local axis, Multiply adsorption and Limit | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
+| Supporting fixed pixel sizes through axle, plane and circle handles smoothing, rotation and scaling | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
+| 3D pointer, penetrating and visible box selection, multi-object highlight and rearrange stabilization options | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
+| Stable reference to pick up masked models of the same name and track the model reordering | [Stable NodePicking Demo.](../examples/puzzle3d/scene_selection.xr) | VS Code Preview |
+| Click multiple surfaces, measure segment distance, cumulative distance and three point spatial angles | [measure_scene.xr](../examples/puzzle3d/measure_scene.xr) | `play_measure_scene` |
+| Tie surface tags to moving GPU instance, and read the example index and change by stable reference | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
+| Group transformation, cancellation, undo and redo following the box | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
+| Target with a name, automatic and custom lens, or check the lens for the preview scene tree **View through camera** | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
+| Smoothly switch direction with perspective cubes, zoom in the image and cursor fixed points under a positive and peri-view lens | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
+| Third person called camera shielding, camera relative movement and physical sensing endpoints. | [Relay Outpost](../examples/relay-outpost/outpost.xr) | `bazel run //examples/relay-outpost:play` |
+| Query for world encirclement boxes of specified sub-trees and automap them | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
+| Read and save node world position and convert local coordinates | [node_world_pose.xr](../examples/puzzle3d/node_world_pose.xr) | VS Code Preview |
+| Two loading instances separate disperse, aggregate and transfer model triangles | [spatial_model_blend.xr](../examples/puzzle3d/spatial_model_blend.xr) | `play_model_blend -- --spatial` |
+| Cut 3D wrap box by cone, mouth and profile, then draw 2D frames | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |
+| Shared small and regular maps of the main scene, layered images and associated pick-ups | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
+| 3D anchor label with changes in main camera, model mask and cut | [scene_point_visibility.xr](../examples/puzzle3d/scene_point_visibility.xr) | `play_scene_point_visibility` |
+| Every material independent HDR environmental probe | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
+| Draw the same SVG path as 2D graphics and a pickable 3D grid | [path_geometry.xr](../examples/puzzle3d/path_geometry.xr) | `play_path_geometry` |
+| Customised WGSL material | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
+| Declaration 3D Level and Interactive Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
+| Item2D, central anchor, secondary camera. | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code Preview |
+| Interactive Item2D following the world to hang, keep the logical pixels in size and avoid on the edge of the picture | [item2d_screen_pixels.xr](../examples/puzzle3d/item2d_screen_pixels.xr) | `play_item2d_screen_pixels` |
+| Send a control point to the mounted Item2D with a world ray | [spatial_controller.xr](../examples/puzzle3d/spatial_controller.xr) | VS Code Preview |
+| The world coordinates cut and capture depth, panel pick-up | [scene_section.xr](../examples/puzzle3d/scene_section.xr) | `play_scene_section` |
+| Close the contours and keep holes and examples for pick-up | [section_caps.xr](../examples/puzzle3d/section_caps.xr) | `play_section_caps` |
+| Multi-platform cut-off, interlocking locks and dynamic editorial cut-ups | [section_volume.xr](../examples/puzzle3d/section_volume.xr) | `play_section_volume` |
+| Colour all sides independently and check for numbers | [section_styles.xr](../examples/puzzle3d/section_styles.xr) | `play_section_styles` |
+| Load, move and rotate declarative profile | [declared_section.xr](../examples/puzzle3d/declared_section.xr) | `play_declared_section` |
+| Independent tailoring model, mount branch and Item2D in two loading instances | [scoped_sections.xr](../examples/puzzle3d/scoped_sections.xr) | `play_scoped_sections` |
+| Check local cuts, seals and shadow depth | [section_shadows.xr](../examples/puzzle3d/section_shadows.xr) | `play_section_shadows` |
+| Independently cut elfs, drag tails and model particles. | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
+| Controls the play, position, reverse and fade-out of glTF animations | [animation_player.xr](../examples/puzzle3d/animation_player.xr) | `play_animation_player` |
+| Move and turn along a straight line or sample path to support closed loops and debug guides | [path_followers.xr](../examples/puzzle3d/path_followers.xr) | `play_path_followers` |
+| Walking on multiple layers of road map, re-routing the gates and waiting for passage | [Switchyard](../examples/switchyard/switchyard.xr) | `bazel run //examples/switchyard:play` |
+| Follow road points with physical roles, blocked by physical boxes and rerouted according to the physical location of the door | [Depot Patrol](../examples/depot-patrol/patrol.xr) | `bazel run //examples/depot-patrol:play` |
+| Sweeping bands and barrel grids along the 3D path and fetching surfaces | [path_sweep.xr](../examples/puzzle3d/path_sweep.xr) | `play_path_sweep` |
+| Show a plane reflection with a reflection camera and mirror. | [planar_reflections.xr](../examples/puzzle3d/planar_reflections.xr) | `play_planar_reflections` |
+| A map of the transparency area will be dropped on the plane and on the slope and will verify the catch. | [decals.xr](../examples/puzzle3d/decals.xr) | `play_decals` |
+| Edit 3D axis, rotation and scaling under mirror and non-balanced scaling parent nodes | [transform_handles.xr](../examples/puzzle3d/transform_handles.xr) | VS Code Preview |
+| I'm going to do an autopsy and seal for the reflector. | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
+| Operate Item2D and interactive graphs in the image of a named sub-cam | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code Preview |
+| Click Item2D after filtering foreground models and interactive paste | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code Preview |
+| Distribution of inputs by depth between loading panels and case-based interactive tabs to support penetrating decorator panels | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code Preview |
+| Select models, embedded panels and interactive tabs from close to distant and use the selected 2D hit for contact points | [UNifiedSceneHitDemo](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code Preview |
+| Orderd drawing phase in the same catch | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
+| Merge multiple sample colours, depths, method lines and materials attachments | [capture_sampled_depth.xr](../examples/puzzle3d/capture_sampled_depth.xr) | VS Code Preview |
+| Recursively select the scene branch and repeat geometrical drawing of templates | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
+| Stable quote main viewer model and share capture depth | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
+| Take over the model and synthesize the attachments in the primary extension | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-route` |
+| Reuse the grid, examples and shape changes of the main channel for original redrawing | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-redraw` |
+| Specify replacement material for primary grid redrawing | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-material` |
+| Native extension redraws and merges colours and geometric attachments with a secondary camera | [native_capture_replay.xr](../examples/puzzle3d/native_capture_replay.xr) | `play_capture_model_outline -- --native-capture` |
+| Mixing and Channel Writing for Named Data Attachments | [capture_attachment_blends.xr](../examples/puzzle3d/capture_attachment_blends.xr) | `play_capture_attachment_blends` |
+| Named render capture | [scene_capture.xr](../examples/puzzle3d/scene_capture.xr) | `play_scene_capture` |
+| Indirect light and second permutation of screen space | [screen_indirect.xr](../examples/puzzle3d/screen_indirect.xr) | `play_screen_indirect` |
+| Environmental shielding, sampling slots and depth guidance softening | [occlusion.xr](../examples/puzzle3d/occlusion.xr) | `play_occlusion` |
+| Constants, linearity and square decay of contrast light and spotlight | [light_falloff.xr](../examples/puzzle3d/light_falloff.xr) | VS Code Preview |
+| Light Paste | [lightmaps.xr](../examples/puzzle3d/lightmaps.xr) | `play_lightmaps` |
+| Congenital joints | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
+| Stereo effect with scene node | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |
+| Particle tails. | [particle_trails.xr](../examples/puzzle3d/particle_trails.xr) | `play_particle_trails` |
+| Independent particle clock, local influenceor and Loader3D load | [particle_systems.xr](../examples/puzzle3d/particle_systems.xr) | VS Code Preview |
 
-在 VS Code 打开 [Model3D 与共享环境示例](../examples/puzzle3d/model3d_features.xr)，可观察两组视口共用 HDR 环境，以及直接声明的自定义几何、GPU 实例、动画片段和形变权重。视口仍可独立覆盖背景与曝光。
+Opens [Model3D and shared environment examples](../examples/puzzle3d/model3d_features.xr) in VS Code to observe the shared HDR environment of two sets of visuals, as well as the self-defined geometry, GPU examples, animated clips and shape variation weights of the direct statement. The view can still cover the background and exposure independently.
 
-在 VS Code 打开 [Model3D 动画与蒙皮示例](../examples/puzzle3d/model3d_deformation.xr)，可分别推进 glTF 动画层、覆盖导入的关节姿态，以及转动由 `Loader3D` 加载的自定义网格骨架。
+Opens [Model3D Animation and Monpe example](../examples/puzzle3d/model3d_deformation.xr) in VS Code to boost the glTF animation layer, to overwrite imported joints and to load custom grid skeletons by transject `Loader3D`.
 
-[声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr) 把一个可点击的面板、一个标记和一个备用相机挂到 glTF 关节。在 VS Code 预览中点击 **Advance clip** 移动挂点，再点击移动后的面板。**Use model origin** 把同一组节点切回模型坐标系。
+[Example of declaration animated dots](../examples/puzzle3d/model3d_attachments.xr) Hangs a clickable panel, a tag and a backup camera to the glTF joint. Click **Advance clip** on the VS Code preview to move the hanger, and then click on the panel behind the move. **Use model origin** Cut the same node back to the model coordinate system.
 
-[声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr) 用相机、聚光灯和带子节点的指示器跟踪同一个 glTF 动画挂点。**Tracking camera** 切到跟踪镜头，**Hide beacon** 隐藏目标并恢复各节点的声明姿态。
+[Example of a statement towards tracking](../examples/puzzle3d/spatial_look_at.xr) Tracks the same glTF animation hanger with cameras, spotlights and tape nodes. **Tracking camera** Cuts to the tracking lens, **Hide beacon** hides the target and restores the declarative posture of the nodes.
 
-同一文件的 `SpatialPointAimDemo` 展示了坐标跟踪。选中该组件后，点击 **Hide beacon** 从具名目标切换到绑定的坐标，再用 **Move point** 改变坐标。
+The same document `SpatialPointAimDemo` displays coordinates tracking. When this component is selected, click **Hide beacon** to switch from the named target to the bound coordinates and change the coordinates with **Move point**.
 
-[声明式镜头示例](../examples/puzzle3d/spatial_camera_lenses.xr) 在同一场景切换水平视场角、固定宽高的正交镜头、偏轴视锥和 OpenGL 投影矩阵。**Tilt clip** 倾斜透视镜头的裁剪平面，**Reverse Z** 切换深度方向。
+[Example of a statement lens](../examples/puzzle3d/spatial_camera_lenses.xr) Switch horizontal vision angles in the same scene, fixed wide-high positive lens, axle view cone and OpenGL projection matrix. **Tilt clip** Tilt-perceived-perceived cropping plane, **Reverse Z** toggle depth direction.
 
-同一文件的 `CameraCullingDemo` 可分别切换主镜头、视口和具名捕获的视锥裁剪。**Use inherited** 切到继承视口设置的镜头，预览的 **3D Stats** 可用来观察实例提交量。
+The same document `CameraCullingDemo` can be switched to the main lens, to the viewport and to the by-catch by name. **Use inherited** Cuts to the lens of the inheritance visual setup, previewed **3D Stats** and can be used to observe the number of instances submitted.
 
-`CameraViewportMappingDemo` 用当前镜头的归一化坐标将描边叠到世界标记上。**Resize viewport** 调整视口宽度。切换镜头或反向深度时，描边继续使用当前镜头的投影。
+`CameraViewportMappingDemo` Collapse the drawings on the world markers with the current lens ' s normalized coordinates. **Resize viewport** Adjusts the width of the viewport. Toggle the camera or reverse depth, the projection of the current lens continues to be used at the edge of the picture.
 
-[声明式灯光示例](../examples/puzzle3d/spatial_lights.xr) 在 `Loader3D` 装载的场景中配置方向光和独立阴影。**Soften shadow** 修改接收端采样，**Toggle scope** 把灯限制到地面组，**Load right rig** 装载另一个使用相同节点名的灯光实例。
+[Declarative Lights Example](../examples/puzzle3d/spatial_lights.xr) Configures directional light and independent shadows in the `Loader3D` loaded scene. **Soften shadow** Modifys the receiving end sampling, **Toggle scope** limits the light to the ground group, **Load right rig** loads another example of a light using the same node name.
 
-[装载反射探针示例](../examples/puzzle3d/spatial_reflections.xr) 在嵌套装载的场景里使用同名探针，两个镜面各自采样反射。**Unload left** 卸载左侧场景，**Refresh right** 单独刷新右侧贴图，**Move right** 同时移动右侧模型和探针。
+[Example of loading reflector probe](../examples/puzzle3d/spatial_reflections.xr) Use the same name probe in the nested-filled scene, with each mirror sample reflection. **Unload left** Unmounts the left scene, **Refresh right** refreshs the right side sticker separately, **Move right** and moves the right side model and probe.
 
-[声明式雾体示例](../examples/puzzle3d/spatial_fog.xr) 在两个加载实例中分别放置暖色盒状雾和冷色椭球雾。左侧主视口和右侧具名捕获读取同一场景，右侧捕获使用图层 2。下方按钮可以卸载暖色雾、移动和旋转冷色雾，以及单独切换主视口图层。
+[Example of declaration fog](../examples/puzzle3d/spatial_fog.xr) In two loading cases, the warm box fog and the cold elliptical fog are placed. The left main viewer and the right side have a name for reading the same scene and the right side capture uses layer 2. The bottom button will unload the heat, move and rotate the cold fog, and switch the main view layer separately.
 
-[声明式资产控制示例](../examples/puzzle3d/model3d_asset_controls.xr) 在同一个 `Loader3D` 子场景里切换 glTF 涂装和镂空变体，选择导入相机并调暗导入灯。
+[Example of declared asset control](../examples/puzzle3d/model3d_asset_controls.xr) Toggle glTF coating and argon variants in the same `Loader3D` subsituation, select the importing camera and dim the importing light.
 
-[声明式 LOD 示例](../examples/puzzle3d/spatial_lod.xr) 在同一个 `Loader3D` 子场景里切换整组网格与局部雾体，并用 `lod-of` 替换独立模型的网格。左侧是可移动的主相机，右侧是固定相机的具名捕获。两侧可以同时显示不同级别，也可以用同一个参考相机统一选择。
+[Declaration LOD Example](../examples/puzzle3d/spatial_lod.xr) Toggle the entire grid with local aerosols in the same `Loader3D` subsituation and replace the grid of the independent model with `lod-of`. The main moving camera is on the left and the name of the fixed camera is on the right. Both sides can be shown at different levels at the same time, or can be selected using the same reference camera.
 
-[声明式实例示例](../examples/puzzle3d/spatial_instancing.xr) 在同一个加载场景里共享隐藏原型，并用实例数据控制两份模型的 Shader 颜色。下方还有一组绑定到同一坐标根的 GPU 实例表。可移动坐标根、改变实例通道，或用距离范围隐藏左侧实例。
+[Example of a statement](../examples/puzzle3d/spatial_instancing.xr) Shares hidden prototypes in the same loading scene and controls the Shader colour of both models with case data. Below is a list of examples of GPUs bound to the same coordinates. You can move the root of the coordinates, change the instance channel, or hide the example on the left with a distance range.
 
-[声明式随机实例示例](../examples/puzzle3d/spatial_random_instances.xr) 在 `Loader3D` 内直接给 `Model3D` 绑定生成参数。**Instances** 切换实例数量，**Toggle slice** 只显示中间两个实例，**Swap instance source** 切换到业务提供的实例表。
+[Examples of random examples of declarations](../examples/puzzle3d/spatial_random_instances.xr) binds `Model3D` directly to the creation parameters in `Loader3D`. **Instances** Toggle the number of instances, **Toggle slice** shows only two cases in the middle, **Swap instance source** toggle to the list of examples provided by the business.
 
-[实例窗口示例](../examples/puzzle3d/spatial_instance_windows.xr) 共享一张种子实例表，分别用 `Repeater3D` 和 `Model3D` 绘制同一窗口。点 **Pulse second** 修改第二个委托的内部状态，再用 **Count** 或 **Start** 改变范围，可以看到窗口重叠部分如何保留状态。
+[Example of instance window](../examples/puzzle3d/spatial_instance_windows.xr) Shares a list of torrents that draw the same window using `Repeater3D` and `Model3D` respectively. Point **Pulse second** modifys the internal status of the second commission and changes the scope by using **Count** or **Start** to see how the overlapping parts of the window can be preserved.
 
-[声明式光照贴图示例](../examples/puzzle3d/spatial_lightmaps.xr) 用两个 `Model3D` 共享一张图集。**Swap atlas tiles** 交换图块，**Use live light** 切回实时光照，**Load rig** 把同一组模型通过 `Loader3D` 挂载。使用 `xrackc --emit lightmaps --bake-viewport direct` 可以从示例的初始场景烘焙新图集。
+[Example of declarative photograph](../examples/puzzle3d/spatial_lightmaps.xr) Shares an atlas with two `Model3D`. **Swap atlas tiles** Exchange blocks, **Use live light** cut back real-time photos, **Load rig** mount the same group of models through `Loader3D`. Use `xrackc --emit lightmaps --bake-viewport direct` to bake a new atlas from the initial scene of the example.
 
-[声明式碰撞形状示例](../examples/puzzle3d/spatial_colliders.xr) 用 `view.prepared-model()` 查询独立的碰撞几何。右侧路径上的碰撞体随装载场景移动，左侧还有一个非阻挡感应区。勾选 **Colliders** 显示实际查询使用的线框，再隐藏、旋转碰撞体或移动整个场景，观察下方查询结果。
+[Example of a declarative collision shape](../examples/puzzle3d/spatial_colliders.xr) Use `view.prepared-model()` to query independent collision geometry. The collision body on the right path moves with the loading scene and there is a non-stop sensor area on the left. Check **Colliders** to show the line frame used for the actual query, then hide, rotate or move the whole scene, and observe the search results below.
 
-[声明式渲染控制示例](../examples/puzzle3d/spatial_render_controls.xr) 的左侧可以切换红色透明片的绘制顺序，也可以切换到加权透明。右侧每次 **Step motion** 旋转少量角度，**Bar vectors** 和 **Scale** 调整交叉杆的历史重投影。两组模型都通过 `Loader3D` 挂载。
+[Example of declarative rendering control](../examples/puzzle3d/spatial_render_controls.xr) The left side can switch the drawing order of the red transparency tablet to the weighted transparency. Each time the right **Step motion** rotates a small angle, **Bar vectors** and **Scale** adjusts the crossbar's historical projection. Both sets of models are mounted by `Loader3D`.
 
-[动态挂接示例](../examples/puzzle3d/dynamic_scene_attachment.xr) 将 `Loader3D` 的输出挂到 `boom/tip`。**Move boom** 旋转父级，**Detach** 移除挂接，**Spare copy** 把同一个加载场景再挂到支架。**Mark payload** 更新加载组件的状态。可在预览场景树里查看挂接关系。
+[Dynamic Hangup Example](../examples/puzzle3d/dynamic_scene_attachment.xr) Hangs the output `Loader3D` to `boom/tip`. **Move boom** Rotating Father, **Detach** removes the attachment, **Spare copy** and then hangs the same loading scene to the frame. **Mark payload** Updates the status of the load component. You can view the attachments in the preview view tree.
 
-同一示例里的 **ComposedPlacementDemo** 演示对包含挂接关系的组合场景执行 **Mount**、**Repeat** 和 **Repeat rows**。**Reverse parts** 重排组合部件，**Swap rows** 重排重复实例，可在场景树里核对各份实例的父子关系。运行 `bazel run //examples/puzzle3d:play_dynamic_scene_attachment -- --composed` 可打开原生窗口。
+The **ComposedPlacementDemo** demonstration **Mount**, **Repeat** and **Repeat rows** in the same example of the combination scene that contains the attachment. **Reverse parts** Regrouping widgets, **Swap rows** Reordering repeat examples to check parent-child relationships in each instance in the field view tree. Run `bazel run //examples/puzzle3d:play_dynamic_scene_attachment -- --composed` to open a primary window.
 
-在 **Loader3D** 或 **Attach** 模式点选一块方砖，再点击 **Reverse parts**。重排会改变行号，方砖的选中状态跟随原来的节点引用。在 VS Code 的 **3D Edit** 中选中方砖后，按住 Shift 点击 **Reverse parts**，场景树选中项和包围框也会跟随原来的方砖。
+Select a brick in **Loader3D** or **Attach** mode and click **Reverse parts**. Renumbering changes the line number and the selection status of square bricks follows the original node reference. Following the selection brick in VS Code **3D Edit**, hold down Shift click **Reverse parts** and the scene tree selection and encirclement frame will follow the original brick.
 
-[节点属性挂接示例](../examples/puzzle3d/node_scene_attachment.xr) 用 `scene-model` 将同一加载结果绑定到两个节点。**Advance clip** 移动 glTF 动画挂点，**Drop carrier** 推进右侧刚体，**Unload beacons** 卸载两处挂接。预览场景树会在各自的父节点下显示信标。
+[Example of Node Properties](../examples/puzzle3d/node_scene_attachment.xr) To bind the same load result to two nodes with `scene-model`. **Advance clip** Moves the glTF animation wall, **Drop carrier** Pushes the right side of the body, **Unload beacons** unmounts the two attachments. The preview scenario tree displays beacons under each parent node.
 
-[挂接分支的 LOD 与捕获](../examples/puzzle3d/attachment_lod_capture.xr) 左侧按主相机距离切换挂接的近景和远景，右侧的固定相机从同一场景递归捕获 `detail`。切换 **Recursive** 或 **Exclude detail** 可以查看捕获范围，场景树则按各视口的相机标记当前分支。
+[Attached branch LOD and capture](../examples/puzzle3d/attachment_lod_capture.xr) Toggle the close view and viewport of the attached on the left side by the main camera distance, and the fixed camera on the right side is captured from the same scene `detail`. Switch **Recursive** or **Exclude detail** to view the capture range, while the scene tree marks the current branch by the camera of each view.
 
-[完整视口属性与材质参考](controls.md#sceneview3d) · [视口查询方法用法](controls.md#直接查询-sceneview3d) · [全部 3D 示例](../examples/puzzle3d/)
+[Full visual properties and material reference](controls.md#sceneview3d) · [Use of visual search methods](controls.md#direct-query-sceneview3d) · [All 3D Example](../examples/puzzle3d/)

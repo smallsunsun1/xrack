@@ -1,58 +1,58 @@
-# 编译器与运行时架构
+# Compiler and runtime architecture
 
-[返回项目首页](../README.md)
+[Back to the project README](../README.md)
 
-## Crate 分层
+## Crate responsibilities
 
-| Crate | 责任 |
+| Crate | Responsibilities |
 | --- | --- |
-| `xrack-syntax` | AST、类型、源码位置与诊断 |
-| `xrack-parser` | 将 ANTLR4 生成的 Rust 规则上下文转换成拥有所有权的 AST |
-| `xrack-ir` | 前端符号解析、类型检查、循环绑定检测与 HIR 调试视图 |
-| `xrack-mlir` | 将语义分析后的 AST 成员降到 `xr`，运行 MLIR pass 并提供借用原生模块的只读视图 |
-| `xrack-codegen` | 读取优化后的 MLIR 操作与 SSA use-def，用 `quote!` 生成 Rust token stream |
-| `xrack-compiler` | 编译阶段编排与 `xrackc` CLI |
-| `xrack-resources` | 编译器和解释器共用的资源解析、路径和内容校验 |
-| `xrack-interpreter` | 从 xr MLIR 加载共享组件定义，按实例执行绑定和事件 |
-| `xrack-preview` | 常驻编辑器预览宿主，动态加载界面并离屏绘制 |
-| `xrack-runtime` | 惰性属性绑定、重复项缓存和 `Node` 场景快照，无 native 编译器依赖 |
-| `xrack-assets` | PNG 解码、SVG 栅格化和 SVG 路径命令解析 |
-| `xrack-layout` | 逻辑像素布局、容器排布、裁剪、命中测试、鼠标捕获与键盘焦点；文字测量由后端实现 |
-| `xrack-renderer-wgpu` | 绘制列表、字体回退、窗口与离屏合成、3D 渲染及 PNG 读回 |
-| `xrack-painter` | 路径光栅化、文字度量与字形图集、纹理采样、裁剪、混合和 wgpu 命令编码 |
-| `xrack-platform-winit` | 原生窗口、输入事件、DPI、交换链和按需重绘 |
+| `xrack-syntax` | AST, types, source positions, and diagnostics |
+| `xrack-parser` | Converts ANTLR4-generated Rust rule contexts into an owned AST |
+| `xrack-ir` | Name resolution, type checking, binding cycle detection, and the HIR debug view |
+| `xrack-mlir` | Lowers analyzed AST members to the `xr` dialect, runs MLIR passes, and exposes a borrowed read-only view of the native module |
+| `xrack-codegen` | Reads optimized MLIR operations and SSA use-def chains and generates a Rust token stream with `quote!` |
+| `xrack-compiler` | Compiler orchestration and the `xrackc` CLI |
+| `xrack-resources` | Resource resolution, path checks, and content validation shared by the compiler and interpreter |
+| `xrack-interpreter` | Loads shared component definitions from xr MLIR and evaluates bindings and events per instance |
+| `xrack-preview` | Persistent editor preview host with dynamic loading and offscreen rendering |
+| `xrack-runtime` | Lazy property bindings, repeater caches, and `Node` scene snapshots without a native compiler dependency |
+| `xrack-assets` | PNG decoding, SVG rasterization, and SVG path command parsing |
+| `xrack-layout` | Logical-pixel layout, container placement, clipping, hit testing, pointer capture, and keyboard focus. Backends measure text. |
+| `xrack-renderer-wgpu` | Display lists, font fallback, window and offscreen compositing, 3D rendering, and PNG readback |
+| `xrack-painter` | Path rasterization, text metrics and glyph atlases, texture sampling, clipping, blending, and wgpu command encoding |
+| `xrack-platform-winit` | Native windows, input events, DPI, presentation surfaces, and redraw on demand |
 
-MLIR 的 native 实现在 `mlir/`。模块及其 context 由 `xrack-mlir` 管理，操作和 SSA 值引用只在模块存活期间有效。
+The native MLIR implementation lives in `mlir/`. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
 
-## 内建控件的 Item 接口
+## The Item interface for built-in controls
 
-`xrack-layout/src/item/mod.rs` 定义 `Item`。控件通过 `measure`、`arrange`、`paint` 和 `event` 提供尺寸、部件摆放、绘制请求和特有事件。新内建控件在 `item/builtin.rs` 按场景节点的 `kind` 登记，并在相应模块覆盖需要的方法。`item/combo_box.rs` 包含一个同时用到四个方法的例子。使用普通绝对布局和通用绘制的节点共用默认实现。
+`xrack-layout/src/item/mod.rs` Definition `Item`. Controls provide size, widget placement, drawing requests and special events by `measure`, `arrange`, `paint` and `event`. New built-in controls are registered `item/builtin.rs` by scene node `kind` and the required method is covered by the corresponding module. `item/combo_box.rs` contains an example of four methods used simultaneously. The default is achieved using a common absolute layout and generic drawings.
 
-`Item::layout` 为共享排版器选择容器算法。`Item` 也提供焦点资格、命中范围和特殊读取顺序。例如树控件计算展开或选择动作，输入路由器处理焦点、滚动和按下目标的身份校验。菜单项通过 `MenuItem` 提供行类型和键盘导航。拖拽控件声明源或落点角色，捕获和取消由拖拽会话管理。
+`Item::layout` Select container algorithms for shared layoutrs. `Item` also provides focus eligibility, hit range and special reading order. For example, the tree control calculation expands or selects the action, enter the router processing focus, scroll and hit the target identification. menu item provides row type and keyboard navigation through `MenuItem`. Drag the control to declare the source or landing role, and capture and cancel are managed by drag session.
 
-`ItemRef` 借用当前帧中配对的 `Node` 和 `LayoutNode`。普通绘制、批处理、保留层和损伤重绘通过同一个 `ItemPaint` 判断控件的绘制方式。渲染端执行绘制请求，所属 `Component` 执行属性更新和回调。
+`ItemRef` Use pairs `Node` and `LayoutNode` from the current frame. Ordinary drawing, batch processing, layer retention and damage redrawing are done through the same `ItemPaint` judgement control. Render to execute the drawing request, which belongs to `Component` execute properties updates and returns.
 
-`ItemRef::local_rect()` 和 `ItemEvent` 中的指针位置以控件左上角为原点。`local_to_window()` 和 `window_to_local()` 使用准备好的祖先变换。`map_to_item()` 转换同一窗口帧内两项之间的坐标。逆向映射在变换不可逆时返回 `None`。布局和裁剪算法继续通过 `LayoutNode` 访问排版坐标。
+The pointer position in `ItemRef::local_rect()` and `ItemEvent` is the top left corner of the control. `local_to_window()` and `window_to_local()` Use ready ancestor transformation. `map_to_item()` Converts the coordinates between the two in the same window frame. The reverse map returns `None` when the variable is irreversible. Layout and cropping algorithms continue to access layout coordinates via `LayoutNode`.
 
-布局 crate 的 `input/`、`overlay/`、`view/`、`text/` 和 `engine/` 存放这些共用实现。渲染 crate 用 `items/`、`frame/`、`text/`、`image/` 和 `scene3d/` 组织绘制。运行时的选值、模型和回调语义分别可从 `controls/`、`views/` 和 `component/` 找到，例如 `xrack-runtime/src/controls/combo.rs` 处理下拉选项的模型和提交规则。
+The layout crate `input/`, `overlay/`, `view/`, `text/` and `engine/` store these shared realizations. Rendering crime drawings with `items/`, `frame/`, `text/`, `image/` and `scene3d/` tissues. Selective values, models and callback syntax for running time can be found `controls/`, `views/` and `component/`, for example `xrack-runtime/src/controls/combo.rs` models and submission rules for handling drop-down options.
 
-## 实例身份与帧更新
+## Instance identity and frame updates
 
-AOT 和解释器在组件实例及有状态的重复行中分配元素身份。场景节点保存非拥有的身份，静态共享子树可继续跨实例复用。帧内路径可以随重排改变。准备好的帧先校验捕获时的路径，再按实例身份查找新位置。索引只在需要重新定位或按身份查找时构建。 使用位置缓存的重复项通过同一接口按行键和槽位解析，继续复用显示绑定。
+AOT and the interpreter assign the element identity in the example of the component and in the repeated row with the status. The scene node saves non-owned identities and static shared subtrees can continue to be reused across examples. The path within the frame can be changed with the rearrange. The frame is prepared to first verify the path of the capture and then search for new locations by example. The index is only constructed when repositioning or identity search is required. Use the position cache to repeat the attachment by pressing line keys and chute resolution through the same interface.
 
-虚拟行、分节和选项的生成能力由组件实例持有。布局从当前投影查找服务，根据本轮视口和列范围生成子节点。场景节点和保留布局中的弱引用随组件释放而失效。
+The ability to generate virtual lines, subsections and options is held by the example of components. The layout is based on the current projection search service, which produces subnodes according to the current viewer and column range. The weak references in the scene node and in the reserved layout are invalidated with the release of the component.
 
-组件实例持有视口观察属性、双向偏移端点和控件输入绑定。场景和布局借用端点，排队的滚动操作在消费时解析端点。窗口维护当前输入、滚动动量和实际媒体会话。保留旧场景可继续使用已经投影出的绘制数据，例如视频帧和纹理缓存键。
+The component example holds visual observation properties, two-way offset endpoints and control input bindings. The scene and layout borrows the endpoint, and the scrolling in line resolves the endpoint during consumption. Window maintains the current input, scroll and actual media session. Retains old scenes to continue to use already projected drawing data, such as video frames and texture cache keys.
 
-计时器、动画图片、媒体和原生对话框注册由组件实例发布。窗口通过准备好的帧解析当前注册，根据可见性、可用性和裁剪决定调度。旧场景中的注册引用在实例释放或注册被替换后失效。
+Timers, animation pictures, media and raw dialogue boxes are registered and published in the module example. The window resolves the current registration through a ready frame and determines the schedule according to visibility, usability and tailoring. The reference to registration in the old scene lapses after the example has been released or the registration has been replaced.
 
-桌面与预览使用相同的帧接口协调交互和发布几何，并用同一入口逐条处理程序发起的焦点、文本编辑和场景触点请求。回写使用匹配的场景和布局，已提交的新帧阻止旧帧覆盖几何。宿主处理实际呈现以及系统 IME、剪贴板和窗口命令。
+Desktops coordinate the interaction and distribution of geometry with previews using the same frame interface, and focus, text editing and scene-point requests are initiated by the article-by-article processor using the same entry. Write back with matching scenes and layouts, and the submitted new frame prevents the old frame from covering geometry. Host handles physical presentation and system IME, clipboard and window commands.
 
-## MLIR 阶段
+## MLIR pipeline
 
 ```text
-.xr → ANTLR4 Rust 解析树 → Rust AST
-    → 语义分析 → TableGen builders → xr dialect（UI IR）
+.xr → ANTLR4 Rust parse tree → Rust AST
+    → semantic analysis → TableGen builders → xr dialect (UI IR)
     → MLIR verify + XR schema checks
     → xr-collapse-private-aliases → xr-fold-constants → xr-simplify-expressions
     → xr-fold-record-projections → xr-simplify-visuals → canonicalize → CSE
@@ -67,129 +67,129 @@ AOT 和解释器在组件实例及有状态的重复行中分配元素身份。�
     → xr-cache-static-subtrees → xr-specialize-static-repeats → xr-share-static-subtrees
     → xr-hoist-repeat-invariants → xr-hoist-repeat-subexpressions
     → xr-share-visual-bindings → verify
-    → 按 operation 和 SSA use-def 生成 proc_macro2::TokenStream
-    → xrackc 输出 Rust 源码
+    → generate a proc_macro2::TokenStream from operations and SSA use-def chains
+    → xrackc emits Rust source
 ```
 
-`xrack-parser` 调用生成的 `document()`，从类型化的规则上下文直接构造 `xrack-syntax` 定义的 `ast::Document`。它收集词法和语法诊断，并保留一基行列号。`--emit ast` 可以查看单文件的 AST，编译入口还会解析导入并合并文档。
+`xrack-parser` calls the generated `document()` and constructs the `ast::Document` defined directly from the context of the typed rule `xrack-syntax`. It collects syntax and syntax diagnostics and maintains a base type. `--emit ast` allows you to view AST for single files, and the compiler also resolves the import and merges the document.
 
-`xr` 方言是编译主链路的 UI IR。语义分析验证 AST 成员并交给原生 MLIR builder。`xr.instance` 以符号引用指定组件，`xr.read` 和 `xr.assign` 携带解析后的属性所属元素或实例。MLIR 会核对引用目标、属性类型和访问权限。表达式使用 SSA operand/result 和 `!xr.int` 等类型，源码位置保留为 MLIR location。Rust 后端通过 MLIR C API 查找 operand 的定义，在 getter、绑定或赋值的使用位置生成表达式，以保留惰性求值、短路和回调中的读写顺序。`--emit hir` 提供前端调试视图。
+`xr` The dialect is the UI IR for the compilation of the main link. Semantic analysis validates the AST member and gives it to the original MLIR Builder. `xr.instance` Use a symbol to refer to the specified components, `xr.read` and `xr.assign` to carry the attribute-owned elements or examples after the resolution. MLIR checks the reference to the target, the attribute type and access rights. Expressions are of the types SSA Operant/Result and `!xr.int` and the source location is maintained as MLIR location. Rust backends search for definition of operan through MLIR C API, and generate expressions in the position where you get, bind, or assign to keep the reading and writing order of inert requests, short circuits, and echoes. `--emit hir` Provides a front-end debug view.
 
-`mlir/Xrack.td` 使用 TableGen ODS 定义 `xr` 方言。Bazel 通过 `mlir-tblgen` 生成操作和类型的 C++ builder 与校验器。Rust 通过 C ABI 传入 SSA 句柄、类型、属性和位置，C++ 调用生成的 `Op::create` 和 `Type::get`。MLIR printer 负责生成 `--emit mlir-raw` 和 `--emit mlir` 的文本。
+`mlir/Xrack.td` Use the TableGen ODS definition `xr` dialect. Bazel Generates the operation and type of C++ builder and checker by `mlir-tblgen`. Rust transfers the generated `Op::create` and `Type::get` by C ABI to the SSA handle, type, attribute and location. MLIR printer is responsible for generating text `--emit mlir-raw` and `--emit mlir`.
 
-`int` 的加、减、乘和取负按有符号 64 位回绕，解释器和生成的 Rust 使用相同规则。整数除法与取余在除数为零，或最小整数遇到除数 `-1` 时发生求值错误。解释器返回错误，生成的 Rust 触发带相同错误文本的 panic。
+`int` The addition, subtraction, multiplier and weight are marked 64-bit around, and the interpreter and generated Rust use the same rules. An error occurred when the integer division and the balance were divided by zero or the minimum integer was divided `-1`. The interpreter returns an error, the generated Rust triggers a Panic with the same wrong text.
 
-加载文本 MLIR 时，方言校验、常量折叠、解释器和 Rust 代码生成共用浮点字面量解码。有限的十六进制写法（例如 `0x1p-10`）和负零都按原值读取。
+When loading the MLIR text, dialect verification, constant folding, interpreter and Rust code generate a common floating point font decode. Limited hexadecimal writing (for example, `0x1p-10` ) and negative zero are read at original values.
 
-`xr-fold-constants` 按同一规则折叠整数算术，也折叠可表示的浮点和长度算术、比较、布尔表达式、整数转浮点、百分比转比率、整数和布尔值转字符串及常量字符串拼接。会出错的整数除法和取余，以及产生非有限浮点结果的表达式保留原操作。`xr-simplify-expressions` 去掉 `x + 0`、`x && true`、`!!x` 和空串拼接等恒等操作，同时保留动态操作数的求值。`xr-simplify-visuals` 去掉恒真的元素守卫，并保留元素及其事件路径。
+`xr-fold-constants` Collapse integer algorithms based on the same rule and also folds the expressed float and length algorithms, comparison, Boolean expression, integer float, percentage transfer ratio, integer and Boolean spin string and constant string aggregating. The integer division and extraction that causes error, and the expression that produces a non-limited floating point result retains the original operation. `xr-simplify-expressions` Removes the constant operation `x + 0`, `x && true`, `!!x` and empty string aggregating, etc. while retaining the requirement for dynamic operational numbers. `xr-simplify-visuals` Remove the constant element guard and keep the element and its event path.
 
-`canonicalize` 简化常量条件选择，`CSE` 合并同类型的相同字面量。`xr-prune-expressions` 清理优化后没有使用者的表达式，例如常量短路跳过的 `xr.call`。独立调用用 `xr.invoke` 表示，动态条件即使两臂相同也会求值。`--emit mlir-raw` 输出优化前的 lowering 结果，`--emit mlir` 输出 Rust 后端消费的优化结果。编译库返回 token stream，`xrackc` 在写入 `.rs` 文件或标准输出时才将其转成文本。
+`canonicalize` Simplify the constant condition selection, `CSE` Merges the same fonts of the same type. `xr-prune-expressions` Cleanup optimized without user expressions such as constant short-circuited `xr.call`. An independent call `xr.invoke` indicates that dynamic conditions may require value even if they are the same arms. `--emit mlir-raw` The result before the output is optimized, `--emit mlir` the result of the optimization of Rust backend consumption. The compiler returns token stream, `xrackc` only converts to text when writing `.rs` files or standard outputs.
 
-`xr-simplify-expressions` 也会将带布尔字面量分支的选择表达式改写成短路运算，例如 `condition ? value : false` 改为 `condition && value`。被跳过的分支仍保持惰性求值。
+`xr-simplify-expressions` will also recast the selection expression of the Boolean font branch to a short-circuit operation, for example, `condition ? value : false` to `condition && value`. Skipped branches remain inert for value.
 
-`xr-fold-record-projections` 将完全由字面量构造的记录字段读取替换为字面量，也支持通过私有不可写属性读取嵌套字段。替换后继续折叠依赖该字段的算术与绑定，清理阶段移除已无引用的私有常量记录。可写属性、双向链接和含动态字段的记录保留原有求值路径。
+`xr-fold-record-projections` Replaces a record field that is completely constructed from a word to a word, and also supports the reading of embedded fields through private, non-written properties. Replace and continue folding algorithms and bindings that rely on the field, removing unquoted private constant records during the clean-up phase. Keeps the original search path for writing properties, two-way links and records with dynamic fields.
 
-`xr-collapse-private-aliases` 把同组件内、指向根属性存储的私有别名链折叠成直接读写，公开别名仍可通过原名访问。折叠后只经私有别名读取的常量属性也能继续参与常量传播。
+`xr-collapse-private-aliases` Collapse the private aliases chain within the same component, which is stored to the root properties, into a direct reading and writing, and the public aliases can still be accessed by their original name. Corrupted constant properties that are read only by private aliases can also continue to be involved in constant diffusion.
 
-`xr-remove-unused-properties` 删除无人读取且未被写入或链接的私有属性。删除绑定后沿初始化表达式追踪依赖，可一并删除整条无用的私有绑定链。公开属性和可写端点继续保留原有存储。
+`xr-remove-unused-properties` Removes unread private attributes that are not written or linked. The removal of binding followed by initialized expression tracking can remove the useless private chain together. Open attributes and writable endpoints continue to be stored in their original storage.
 
-`xr-plan-fixed-text-updates` 对具有固定绝对宽高的 `Text` 和 `Label` 标记文本内容的更新只需要重绘。符合条件的窗口帧可复用布局，无障碍树仍会读取最新的完整文本。布局测量也直接使用显式宽高，字形排版留给绘制阶段。依赖自然尺寸或尺寸受状态、动画影响的绑定保留常规失效路径。
+`xr-plan-fixed-text-updates` Updates to the content of the marked text with fixed absolute width `Text` and `Label` need only be redrawn. The eligible window frames can be re-engineered and the barrier-free tree can still read the latest complete text. Layout measurements also use a visible width, with font layouts reserved for the drawing phase. Retains the general invalid path by binding on natural sizes or sizes affected by state, animation.
 
-`xr-materialize-static-states` 把编译期无条件选中的字面量视觉状态改写成普通绑定。网格列号、元素尺寸等值可继续参与静态场景规划，被覆盖的旧绑定也可清理。含动态值、组件输入覆盖或状态转场的选择器仍按原路径执行。
+`xr-materialize-static-states` Rewrite the word visual status selected unconditionally for the compilation period into a normal binding. Grids, element size equivalents can continue to be involved in static scenario planning and the old bindings that are covered can be cleaned up. Selectors that contain dynamic values, component input overlay or state transitions continue to follow the original path.
 
-`xr-simplify-state-transitions` 删除恒禁用的转场，并省去恒启用转场的检查。`xr-merge-state-cases` 合并同一选择器中相邻且覆盖目标与 SSA 值相同的状态。合并后的条件按声明顺序短路求值，多个状态只保留一份覆盖操作。仍有转场的状态组保留每个状态的索引。
+`xr-simplify-state-transitions` Deletes the always disabled switch and saves the constant enabler check. `xr-merge-state-cases` Merges the adjacent state of the same selector and overwrites the target with the same SSA value. Merged conditions are short-circuited in the order of the declaration, and only one overlay operation is kept for multiple states. There is still a status group that keeps an index for each state.
 
-`xr-specialize-empty-repeats` 对可证明为空、且子树没有可寻址节点或状态注册的普通重复项生成稳定占位节点，省去 Rust 后端的重复器存储和求值。虚拟视图保留模板。
+`xr-specialize-empty-repeats` Generates a stable placeholder for common duplicate items that can be shown to be empty and for which the subtree has no address node or status registration, and saves the Rust backend for repeater storage and request. Virtual view retains the template.
 
-`xr-specialize-static-repeats` 将最多 128 行、内容为常量且无交互状态的匿名整数重复项编译为惰性场景快照。生成 Rust 和解释器只构造一次模板，复用快照及子节点存储，并保留每行的键和普通布局或定位容器。虚拟视图按可见范围创建行。
+`xr-specialize-static-repeats` Compiles an inert scene snapshot of up to 128 rows of anonymous integers with constant content and no interactive status. Generates Rust and the interpreter to construct templates only once, store them with snapshots and subnodes, and keep the key and normal layout or location container for each row. Virtual view creates rows by visible range.
 
-`xr-plan-static-z-order` 也记录已经按声明顺序排列的静态子项，让布局直接沿用该顺序。修改场景节点会使静态顺序标记失效。
+`xr-plan-static-z-order` also records static sub-items that are already listed in the order of the declaration, so that the layout follows that order directly. Modifys the scene node to invalidates the static sequence tag.
 
-`xr-fold-constants` 可以折叠由字面量构造的 `Date`、`Time` 和 `Font` 的字段读取，含私有不可写属性上的读取。`Time` 按运行时的时、分、秒范围归一化。视觉绑定缓存也识别记录及这些类型的标量字段，可共享等价绑定或提升与行无关的字段读取。
+`xr-fold-constants` can be read by folding fields constructed from a font volume `Date`, `Time` and `Font` containing read on private unwritten properties. `Time` The time, minutes, seconds range at running time is unified. Visual binding caches also identify records and these types of landmark fields, which can be read with an equal price binding or lifting of fields unrelated to the line.
 
-`xr-share-visual-bindings` 在同一组件渲染作用域或同一重复项模板中，为结构相同且可共享的视觉表达式标记 `xr.visual_cache_group`。例如两个 `Text` 的 `text: "Count " + root.count;` 会共用一个惰性 `Property<String>` 缓存。可共享的表达式可以引用常量、根属性和当前行参数。依赖当前行的缓存按行保存，含回调调用或导航读取的表达式仍独立求值。
+`xr-share-visual-bindings` is the same structured and shared visual expression mark `xr.visual_cache_group` in the same component render field or in the same duplicate template. For example, two `Text` `text: "Count " + root.count;` will share an inert `Property<String>` cache. Shared expressions can refer to constants, root properties and current line parameters. Saves by line the cache of the current line, and expressions containing callbacks or navigational readings are still sought independently.
 
-视觉绑定共享和循环不变量提升也识别响应式渐变和 Fluent 翻译。多个使用点可以共用一份色标数组或翻译结果，主题色、翻译参数或语言变化时通过依赖追踪失效。独立于行参数的表达式只在首次实际使用时求值。
+Visual binding sharing and circular non-variant upgrading also recognize responsive gradients and fluent translations. Multiple use points can be used to share a coloured array or translation results, and subject colour, translation parameters or language changes fail by relying on tracking. Expressions that are independent of line parameters only require value when they are actually used for the first time.
 
-`xr-hoist-repeat-invariants` 把完全独立于行参数的视觉绑定放到组件级惰性缓存，同一组件中重复项内外的等价绑定可以共用该缓存。空列表没有行级求值，读取 `item`、`index`、子元素状态或调用回调的表达式保留原有求值位置。`xr-specialize-hidden-visuals` 将恒假条件的渲染降为 `Node::hidden()`，省去生成不可达的渲染子树，并保留节点槽位和事件路径。
+`xr-hoist-repeat-invariants` Place visual bindings fully independent of line parameters on the inert cache of components, which can be shared by repeating intra- and extra-facility bindings in the same component. The empty list does not have a line-level request, read `item`, `index`, or keep the original request in the form of an expression with sub-element status or callback. `xr-specialize-hidden-visuals` Reduces the rendering of constant false conditions to `Node::hidden()`, saves the generation of unattainable rendering subtrees, and maintains node slots and event paths.
 
-`xr-hoist-repeat-subexpressions` 也能提升混合绑定中的公共前缀，例如 `("Caption " + root.caption) + item` 的左侧。生成的缓存仍在原来的分支使用点读取。`xr-plan-update-effects` 标记 `Rectangle.background` 和 `Text.color` 只影响绘制。若帧输入只有已标记的纯绘制属性变化，且上次布局直接使用原始场景，窗口宿主用新场景绘制并复用原有布局。`xr-cache-static-subtrees` 标记仅包含静态视觉元素的子树，生成代码按线程复用场景节点。静态节点克隆共享底层数据，修改副本时再复制受影响的节点。普通动态节点仍直接持有数据。
+`xr-hoist-repeat-subexpressions` also enhances the public prefix in mixed binding, for example `("Caption " + root.caption) + item` to the left. The resulting cache is still read at the point of the original branch. `xr-plan-update-effects` tags `Rectangle.background` and `Text.color` affect painting only. If the frame enters only the marked pure drawing properties changes and the last layout directly uses the original scene, the window host draws and repeats the original layout using the new scene. `xr-cache-static-subtrees` Marks sub-trees that contain only static visual elements and generate code re-uses the scene node on a linear basis. Static node cloning shares the bottom data and changes the copy to copy the affected node. General dynamic nodes still hold data directly.
 
-`xr-precompile-static-paths` 标记常量 `Path.commands`，资源阶段复用已有解析器生成线段和源坐标边界，并嵌入 Rust。绘制阶段仍根据实际尺寸、`fit`、描边和填色变换路径。动态命令继续按运行时值解析。`xr-plan-static-grid` 对子项结构、可见性和跨度固定的 `GridLayout` 预计算单元格占位。布局仍测量文字、分配轨道大小并保留原场景索引。手写节点、动态网格及被编辑的网格快照继续使用同一套运行时占位算法。
+`xr-precompile-static-paths` Mark constant `Path.commands` with the resource phase re-engineered to the existing solver to generate line segments and source coordinate boundaries and embedded in Rust. The drawing phase is still based on the actual size, `fit`, frame and fill transformation paths. The dynamic command continues to be parsed by running-time values. `xr-plan-static-grid` Anticipated cell position for sub-structures, visibility and fixed range `GridLayout`. The layout still measures text, allocates orbital sizes and maintains an index of the original scene. Handwritten nodes, dynamic grids and edited grid snapshots continue to use the same running-time biting algorithm.
 
-`xr-cache-static-gradients` 标记色标和角度都为常量的渐变。相同的常量渐变在生成的 Rust 模块里共享一份惰性初始化的色标数组。依赖响应式属性的渐变仍随属性变化更新。`xr-share-static-subtrees` 让相同的匿名静态子树共享写时复制快照。被布局几何或焦点绑定观察的节点保留实例独立的句柄。
+`xr-cache-static-gradients` The colour marker and angle are constant gradients. The same constant gradient shares an inert initial coloured array in the generated Rust module. Gradients relying on responsive properties are still updated with the properties. `xr-share-static-subtrees` Allows the same anonymous static sub-tree to share a copy of the snapshot while writing. Keeps the independent handle of the example of the node bound by the layout geometry or focus.
 
-`xr-plan-repeat-rows` 允许符合条件的普通重复项和虚拟列表复用按行缓存的场景。绑定和条件分支记录行自己的依赖。模型内容更新或行换位时，重建实际读取了变化值或索引的行。执行到宿主提供的回调时，该行在组件更新时继续求值，以保留对宿主状态的读取和副作用。
+`xr-plan-repeat-rows` Allows eligible common duplicate entries and virtual lists to be used to reset a line cache. The branches of binding and conditionality record their own dependence. Recreates the line that actually reads the change value or index when the model is updated or changed. When executing the callback provided by the host, the line continues to seek value at the time the component is updated to preserve the reading and side effects on the host state.
 
-场景连续变化时，滚动容器复用可独立命中的行布局，跳过每帧都会作废的整块滚动内容缓存。场景稳定后恢复整块缓存，滚动可直接移动已布局的内容。
+When the scene changes continuously, the scrolling container repeats the line layout of the independent life, skips the entire scrolling content cache that is scrapped at each frame. When the scene stabilizes, the whole cache is restored, and the layout is moved directly by rolling.
 
-线性布局用双精度累计自然尺寸和子项位置。容器尺寸与测量得到的自然尺寸相符时，保留子项的首选尺寸，避免把大滚动区域的浮点舍入误差分摊给历史行。
+Linear layouts accumulate natural dimensions and sub-positions with double precision. When the size of the packaging corresponds to the natural size measured, the preferred size of the sub-section is retained to avoid the rounding of the floating points in the large rolling area to the historical rows.
 
-`xr-plan-fixed-image-updates` 在普通 `Image` 的绝对宽高可证明固定时，让换图复用布局，并跳过固有图片尺寸测量。新图的适配、裁剪和绘制仍读取当前资源。依赖图片固有尺寸的节点继续随资源变化更新布局。
+`xr-plan-fixed-image-updates` Reuse the image layout and skip the inherent image size measurement when the absolute width of the normal `Image` can be shown to be fixed. The adaptation, tailoring and mapping of the new map still read the current resource. The nodes that rely on the intrinsic dimensions of the picture continue to update the layout as resources change.
 
-Bazel 使用 `rules_rust_bindgen` 和同一份 LLVM 23 的 clang/libclang 生成 `c_bindings.rs`。`xrack_mlir_bindings` 将它作为 crate 根文件，供 `xrack-mlir` 和 Rust Analyzer 的项目图使用。Rust 持有原生模块，构建和优化都在这个模块上完成。C++ 接口负责注册方言、调用生成的 builder、配置 pass 和跨操作校验。
+Bazel uses `rules_rust_bindgen` and clang/ libclang `c_bindings.rs` of the same LLVM 23. `xrack_mlir_bindings` Use it as a crime root file for project maps `xrack-mlir` and Rust Analyzer. Rust holds a primary module on which construction and optimization are done. The C++ interface is responsible for registering dialects, calling the generated bilder, configuration pass and cross-operation.
 
-MLIR 的 AnalysisManager 缓存属性引用与场景分析。私有标量属性的初值为常量且没有赋值或双向链接时，读取可继续折叠。无引用的常量私有属性会省去存储。状态裁剪保留首个可达的恒真分支，重映射覆盖和转场使用的索引。
+MLIR's AnalysisManager Cache Properties Reference and scene analysis. Read to continue folding when the primary value of the private nominal property is constant and there is no assigned value or two-way link. Unquoted constant private attributes saves storage. State cropping keeps the first constant branch to reach, and remagnifies the index used to overwhelm and rotate the field.
 
-固定的兄弟节点可以带预计算的 `z` 顺序，布局使用该顺序并保留声明索引。合格的组件型虚拟行按 `RowKey` 缓存可见行场景，读取位置索引的模板在行移动时重新求值。
+A fixed brother node can be carried with a precalculated `z` order, which is used in the layout and the index of declarations is maintained. The valid component-type virtual line press `RowKey` caches the visible line scene, and the template that reads the location index is re-claimed when the line moves.
 
-滚动时，布局缓存复用符合条件的列表行和带子树的表格单元格的局部布局。行身份和表格逻辑列决定缓存位置，每帧按当前偏移重新放置并裁剪。视口边缘新出现的项、尺寸变化以及变换或复杂裁剪仍走正常布局。生成 Rust 和解释器都通过共享的渲染器接入这条路径。
+When scrolling, the layout caches the local layout of the table cells of the eligible list row and the tape tree. Line identity and table logic bar determines the cache position, and each frame is repositioned and cropped according to the current deviation. Emerging items on the edges of the vivo, changes in size and transformation or complex tailoring still follow the normal layout. Generates Rust and the interpreter to access this path through shared renderers.
 
-表格在同一场景和相同视口宽度下复用列宽求解结果。生成当前行和列的单元格后，继续使用同一帧已经确定的表头和冻结列几何。编译产物与解释器都共享列定义的存储，绘制表头时先检查列是否与视口相交，再计算该列的精确裁剪范围。
+The table repeats the column width solution under the same scene and the same view width. After generating the cells of the current rows and columns, you continue to use the already defined surface header and frozen column geometry of the same frame. The compiler shares the storage of the column definition with the interpreter, and the tablehead is drawn to check whether the column intersects with the viewer, and then calculates the exact cut range of the column.
 
-单行控件在显示文字时按对齐方式获取需要的文字度量。左对齐直接使用内容区域的起点。编辑、选区和自动补全使用完整的光标与字素几何。
+Single-line controls obtain the required measurement of text in alignment when displaying text. Left alignment directly uses the starting point of the content area. Edit, select and auto-completion using the full cursor and font geometry.
 
-平移或透明度动画中的静态子树也使用局部布局缓存。宿主按当前的位置与裁剪放置缓存布局，命中测试和绘制共同使用更新后的坐标。尺寸、文本、字体和其他布局输入变化会重新测量。绝对定位且宽高均已确定的节点可以直接算出外框，内部布局仍按可用尺寸测量。
+The static sub-tree in a smooth or transparent animation also uses a local layout cache. The host uses the Cache Layout of the Clip place according to its current position, the hit test and the drawing of the updated coordinates. Changes in size, text, font and other layout input are remeasured. The absolute location and width of the nodes can be calculated directly from the outer frame, and the internal layout is still measured at the size available.
 
-`Transform2D<From, To>` 用 nalgebra 的定长矩阵和向量保存二维仿射变换。布局保存节点的局部变换、累计到窗口逻辑像素的变换及其逆矩阵。命中测试和祖先裁剪链使用这份映射。变换后的包围盒用于可见边界，精确裁剪使用变换后的形状。绘制将同一局部变换组合到当前目标像素空间，在绘制接口处转换系数。屏幕与离屏目标的 DPI 都在这个渲染边界生效。
+`Transform2D<From, To>` Saves a 2D imitation transformation with a fixed matrix and vector of nalgebra. The layout saves the local transformation of nodes, accumulates the transformation of logical pixels in windows, and its reverse matrix. The hit test and the ancestral shearing chain use this map. The modified encirclement box is used to see the boundary, and the precise tailoring uses the changed shape. Draws a conversion factor at an interface that combines the same local transformation to the current target pixel space. The screen and the offscreen target DPI are both effective at this rendering border.
 
-原生窗口、预览和测试驱动共用帧准备缓存。窗口和预览通过同一个动画采样入口使用各自的帧时间。准备结果的代次随渲染采样上报，可用来区分布局复用和同一场景的再次绘制。
+Raw windows, previews and test-driven common frame preparation caches. The window and preview use their respective frame time through the same animated sample entry. The results of the preparation are reported in a series of rendering samples, which can be used for re-use by the Regional Distribution Bureau and for re-drawing the same scene.
 
-渲染场景以父实例、声明位置、动态挂载身份和 `RowKey` 对照前一帧。模型中仍存在的离屏行可以在预算内保留节点身份和缓存，模型删除后的身份会退休。开启 `XRACK_PROFILE_UI=1` 的实时附加采样可读取结构、测量输入、变换、裁剪、绘制和输入的变化数。开启 `XRACK_RETAINED_GEOMETRY=1` 后，满足裁剪与画序条件的静态不透明图文组可以跨帧保留合成纹理，移动时核对布局及像素采样位置。
+Rendering scenes with parent example, declared location, dynamically mounted identity and `RowKey` against the previous frame. The remaining off-screen lines in the model can retain node identities and caches in the budget, and the model will be deleted and its identity will retire. Enables `XRACK_PROFILE_UI=1` real-time additional sampling to read structure, measure input, transform, crop, draw and input changes. On `XRACK_RETAINED_GEOMETRY=1`, static non-transparent graphic groups that meet the condition for cropping and drawing can keep composite textures across the frame and check layout and pixel sampling positions when moving.
 
-自定义绘制和保留几何共用有界的临时 GPU 纹理池。纹理在对应的 GPU 提交完成后进入可用列表，复杂场景的纹理仍受各自的渲染生命周期管理。
+Customizes the temporary GPU texture pool for mapping and retaining geometric commons. Texture enters the available list after the corresponding GPU is submitted, and the texture of complex scenes is still managed by their respective rendering life cycle.
 
-共享场景节点缓存子树中是否包含虚拟列表、窗口浮层、连接的滚动条和字体选择器。准备虚拟列表时可以跳过普通消息等无关子树，保留原来的共享节点。场景节点分离并修改时会清除该节点的缓存。滚动条位置、浮层可见性和交互仍由当前帧的布局决定。
+Shares whether virtual lists, window floats, connected scrollbars and font selections are included in the scenario node cache subtree. When you prepare a virtual list, you can skip non-related sub-trees such as General Message and keep the original shared node. When the scene node is separated and modified, the cache of the node is removed. The position of the scrollbar, the visibility of the float and the interaction are still determined by the layout of the current frame.
 
-`StackView` 滑动转场可以把离场页栅格化到 GPU 纹理，后续帧复用纹理并更新位移和裁剪。动画打断会延续已呈现的帧，纹理在离场快照释放后回收。只含静态绘制节点的透明度子树也可以复用 GPU 纹理。完整可见的子树以整物理像素平移时，会核对相对布局和裁剪，复用原纹理并更新位移与透明度。内容、尺寸、采样位置、字体或主题变化会更新纹理。
+`StackView` The slideshows can reset the off-site grid to the GPU texture, then reset the frame texture and update the bit shift and cropping. Animated interruptions continue to present frames and textures are recovered after release from the off-site snapshot. GPU texture can also be used for transparency subtrees with static drawing nodes only. When fully visible sub-trees are moved to the whole physical pixels, the relative layout and cropping is checked, the original texture is used and the bit transfer and transparency is updated. The texture is updated by content, size, sampling location, font or theme change.
 
-静态绘制子树的外阴影可以和正文一起保留在纹理中，纹理范围包含模糊扩展区。合成时按整组透明度混合；平移校验包含阴影范围。阴影参数、子节点内容或所需的裁剪变化时，会重新捕获或走常规绘制。
+The shadows of the static sub-tree can be kept in text with text, and the textual range contains a vague extension. A mixture of the whole set of transparency when synthesized; Altitude verification contains shadow ranges. Shadow parameters, sub-node content, or the required cropping changes are recaptured or general drawings are taken.
 
-外阴影还可以单独缓存覆盖纹理。同样尺寸、圆角、描边与源透明度的轮廓可以共享纹理，着色在合成时应用。扩展为零且不透明度不超过 50% 的宽模糊阴影可以直接线性采样同一张纹理做小数平移。较锐利或对比度较高的阴影与圆角图元在设备像素内以 `1/256` 像素为步长匹配采样位置。正文连续变化时先复用阴影，等正文稳定后再保留整组纹理。只影响绘制的文字更新可以复用固定尺寸节点的局部布局。
+The external shadow can also be separated by the cache over texture. The contours of the same dimensions, round angles, edges and source transparency can be shared textures, and colours are applied in synthesis. The wide and blurry shadow that extends to zero and is not more than 50% transparent allows direct linear sampling and the same texture to be applied in decimals. A sharper or more contrasting shadow matches the sample position with a rounded graph within the device pixels by `1/256` pixels. When the text changes consecutively, the shadow is used and the text is stabilized before the whole text is retained. Only local layouts of fixed size nodes can be used to influence text updates drawn.
 
-桌面渲染器可以把持续变化的多组透明子树记录到同一张临时纹理的独立区域，再按原顺序和各自透明度合成。临时区域以设备像素为边界，保留原始绘制坐标，在合成时应用小数裁剪。图集按上一帧的组数和像素面积启用和分配，单组场景使用常规透明层。临时纹理和常驻纹理共用显存预算。遇到需要立即提交的常驻捕获时，先提交已经记录的临时区域；本帧后续区域可以继续使用同一张纹理。复杂裁剪、超出容量或不受支持的绘制使用常规透明层。
+Desktop renderingers can record the continuously changing sets of transparent sub-trees in a separate area of the same temporary texture, which can then be synthesized in order and in transparency. The temporary area is bounded by the device pixels, where the original drawing coordinates are retained and the decimals are applied to the synthesis. The collection is enabled and distributed according to the number of clusters and pixel area in the previous frame, using the general transparency layer for a single group. Temporary texture and permanent texture shared the visible budget. (a) Submit the recorded temporary area first in case of a resident capture that requires immediate submission; The same texture can continue to be used in the successor area of this frame. Complex shears, excess capacity or unsupported drawings use the general transparency layer.
 
-矩形裁剪下只有一次纯色填充的矩形按原绘制顺序批量提交。像素对齐的直角矩形共享帧内颜色纹理；小型圆角矩形共享保留抗锯齿覆盖的纹理图集。同帧小数位移可以共享处于同一设备像素采样位置的圆角图元。临时透明层也可以使用圆角批处理。超出容量、带额外小数裁剪或使用渐变的图元继续使用路径绘制。
+Rectangular shears a rectangle that is filled with only one pure colour and submitted in batch in the original drawing order. The color texture within the frame of the straight-angle rectangle of pixel alignment; A small rounded rectangle shares texture atlases that retain anti-saw cover. The symmetrical shift allows the sharing of rounded graphs at the same device pixel sampling position. The interim transparency layer can also be processed in a rounded batch. Paths continue to be used for mapping exceeding capacity, cutting with additional decimals or using gradients.
 
-渲染器在布局和 GPU 命令编码之间用绘制列表记录同一裁剪和变换范围内的图元。列表顺序保留画序，材质和资源决定相邻项是否能合并。纯色矩形复用颜色或圆角图集。重复使用同一张普通 PNG 纹理、像素对齐且共享采样状态的图像可以合成一批。普通文字在单个裁剪范围内，将同一画笔、同一静态字体且墨迹互不重叠的兼容字形行合成 glyph run。图像和文字分别复用已有的 GPU 纹理和字体图集。裁剪、变换、复杂控件绘制和自定义 GPU 命令可以结束当前列表，后续图元再开始新的批次。GPU 扩展录制到节点自己的纹理，画布按图元画序采样该纹理。当前范围内保留原顺序，GPU 顶点仍在绘制时生成。
+The rendering records the same cropping and transformation range between the layout and the GPU command code. The list order is maintained and the material and resources determine whether the adjacent items can be merged. Pure rectangle repeats colours or rounded drawings. The same normal PNG texture, pixel alignment and shared sample status images can be used to synthesize a batch. Normal text, within a single cropping range, synthesizes glyph run with compatible lines of the same brush, the same static font and no overlapping ink tracks. Images and text reproduces existing GPU textures and font atlases, respectively. Crop, transform, draw complex controls and customize GPU commands to end the current list and then start a new batch with the next figure. GPU expands its own texture to the node, and the canvas samples the texture in the drawing order by the graph. Keeps the original order within the current range, and the GPU vertex is still generated while you are drawing.
 
-像素对齐、使用矩形裁剪的复杂 `Path` 可以复用填充与描边的 GPU 覆盖纹理。纯色以及具有统一 alpha 的线性和径向渐变共用这一机制。生成覆盖纹理时计入源 alpha，后续帧在 GPU 上按当前位置和色标着色，并保持填充、描边顺序。色标之间存在 alpha 变化的渐变、变换或非矩形裁剪使用直接矢量绘制。覆盖纹理、转场和透明度图层共享显存预算，覆盖纹理还限制每帧新增的数量。以下压测报告滚动帧的场景准备、绘制提交及等待 GPU 完成时间，以及页面转场的合成开销。
+Pixels align, and complex `Path` rectangles can be used to refill gPU over texture. Pure colour and a mechanism of linearity and gradient sharing with uniform alpha. Enter the source alpha when creating the overlay texture, and the frame is coloured by current position and colour on the GPU, and fills and frames in order. There is a gradient, transformation or non-rectraction crop between the colours using a direct vector. Cover texture, transposition and transparency layers share a visible budget, and cover texture also limits the number of additions per frame. The following is a compression of the rolling frame preparation, the drawing of submissions and the waiting time for the completion of the GPU, and the synthesis costs of the page rotation.
 
-桌面长富文本绘制缓存文字局部坐标中的字形墨迹和装饰线范围。滚动、缩放和旋转时复用这些范围，并用当前变换的逆矩阵换算抗锯齿余量，再定位可见片段。完整的段落布局供选区、链接和无障碍使用。字体配置、已注册字体及文本片段变化会更新墨迹测量。布局缓存按实际分配的片段和选区数据计费，以控制长文档的内存占用。
+Desktop long rich text draws the font ink and decorative line ranges in the local coordinates of the cache text. Reuse these ranges on scrolling, scaling and rotation, and convert the anti-saw cortex amount to the current transformationed reverse matrix, repositioning the visible fraction. A complete paragraph layout is available to selections, links and accessibility. Font configuration, registered fonts, and text clip changes update ink track measurements. The layout caches are charged on the basis of the actual allocated footage and selection data to control the memory occupancy of long documents.
 
-富文本的自然尺寸测量和选择共用排版结果。需要选择时，只为缺少选择几何的片段补齐字素位置。同一份布局内，相同文本和样式的片段可以共享这些位置。裁剪缓存按保存的文本和片段元数据占用决定保留哪些文档，长文档也能按可见范围绘制。
+The natural dimensions of the rich text are measured and the results of the shared layout are selected. If you want to choose, fill the word position only for the absence of the geometric selection. In the same layout, the same text and style segments can share these positions. Cuts the cache by which documents are retained, using the saved text and snippet metadata occupation, and long documents can be drawn by visible range.
 
-长文档末尾更新时，文本、样式和链接一致的完整段落可复用布局、选区几何和墨迹范围。有限高度、截断、垂直对齐依赖内容总高度或字体回退发生变化时，按全文重新排版。
+When you update at the end of a long document, a complete paragraph with text, styles and links can be reused with layout, selection geometry and ink range. Re-formulates the full text when the limited height, cut-off, vertical alignment depends on the overall height of the content or the font reverses.
 
 ```sh
 bazel build //tests:gpu_test
 "$(bazel info bazel-bin)/tests/gpu_test" --ignored --nocapture --test-threads=1 benchmark_
 ```
 
-用 `bazel test //tests:mlir_filecheck_test` 运行 LLVM FileCheck。用例放在 `tests/pass_cases/`，支持 `.mlir` 和 `.xr` 文件。用 `CHECK` 验证优化结果，可用 `RAW` 同时验证优化前的 IR。测试通过同一条优化流水线处理原生 IR 和从 DSL 降低的 IR。
+Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests/pass_cases/` example, support `.mlir` and `.xr` files. Validate the optimized result with `CHECK` and `RAW` at the same time verify the IR before the optimization. Tests to optimize primary IR and lower IR from DSL by the same stream line.
 
 
-### 模型索引、字符串拼接与回调默认值
+### Model index, string spell-back defaults
 
-字符串字段的模型投影共享按字段维护的索引。`Model.lookup` 按精确键读取，只订阅对应键组。模型追加或编辑时更新受影响的索引，插入、删除和重排修订相应后缀。子串筛选复用索引中已归一化的键，字符串排序沿用各键组的源行顺序。多个投影共享同一行修订的快照，显式获取拥有所有权的模型快照仍会复制行值。
+The model projection of a string field shares the index maintained by the field. `Model.lookup` Read with precision keys and subscribe only to the corresponding key groups. The model updates the affected index when adding or editing, inserting, deleting and reordering the corresponding suffix. Substrings filters re-incorporated keys in the index, and string sequences follow the line order of the key groups. Multiple projectors share snapshots of changes in the same line, and visible acquisition of model snapshots of ownership continues to copy line values.
 
-`xr-fuse-string-concats` 在视觉缓存规划后收集连续加法片段。两条后端按从左到右求值，静态片段可借用，结果字符串按总长度分配。拼接遇到普通根属性读取时可共享其缓存，不需要先复制每一段文本。已规划的循环不变量仍从原来的缓存读取。运行时场景节点共享属性存储，普通宿主属性及返回值仍使用 Rust `String`。
+`xr-fuse-string-concats` Collect continuous video additions after visual cache planning. The two backends are left-to-right, static clips are available for borrowing, and the result string is assigned to the total length. A collage can be used to share caches when a normal root attribute is read, without having to copy each paragraph of the text first. The planned cycle variable is still read from the original cache. Runtime scene node shared attribute storage, normal host properties and return values are still used for Rust `String`.
 
-场景分析也为经过证明的无实参纯回调标记默认值缓存。候选回调只允许常量和简单表达式，读取限制在直接以字面量初始化的当前组件私有属性。默认值跟踪实际读取的属性。宿主注册的实现照常执行，注册变化会让依赖回调的绑定失效。Label 和 StyledText 的颜色以及 StyledText 的链接颜色可复用布局。
+The scene analysis is also a certified non-synthesis backmark default cache. Candidates are only allowed for constants and simple expressions, and read the private attributes of the current component, which is limited to the direct initialization of a text volume. The default trackes the properties that you actually read. The registration of the host is carried out as usual, and the change in registration would invalidate the binding that relies on recall. The colours of Label and StyledText and the link colours of StyledText can be reused.
 
-设置 `XRACK_RETAINED_GEOMETRY=1` 可启用实验性的 GPU 矩形几何缓存。兼容的像素对齐不透明批次以本地坐标保留顶点缓冲。整数平移且局部几何和颜色相同时可复用缓冲。批次通过独立的 GPU 纹理接回绘制列表，以保留裁剪与画序。该路径当前按局部几何和颜色匹配，纹理仍逐帧生成。
+Set `XRACK_RETAINED_GEOMETRY=1` to enable an experimental GPU rectangular geometry cache. Compatible pixel alignment is not transparent batched to preserve the top point buffer at local coordinates. Integers can be used as buffers when they are flat and local geometry and colours are the same. Batches are drawn back through separate GPU textures to preserve the cropping and drawing sequences. The path is currently matched by local geometry and colour, and texture is still frame-by-frame.
 
 
-不带动画的普通容器也可以参与局部布局缓存。虚拟行跨场景版本按行身份、尺寸、继承状态与布局输入核对缓存。文本变化或其他布局输入变化会重排相关范围。
+Ordinary containers that do not drive can also participate in local layout caches. Virtual line cross-scenario version to check the cache by line identity, size, inheritance status and layout input. Changes in text or other layout changes reorder the relevant range.
 
-矩形几何缓存在虚拟行里区分所在视图的 `RowKey`，并继续验证局部几何、颜色和尺寸。滚出视口的行可在预算内保留 GPU 缓冲，返回时复用。共享属性字符串也用于 `Strings` 操作。带实参的简单纯函数通过经过校验的默认实现计划优化，AOT 内联调用路径，解释器直接求默认表达式。调用仍可由宿主替换。
+Rectangular geometry is present in a virtual line `RowKey` that distinguishes the view and continues to validate local geometry, colours and dimensions. The line that rolls out of the window can be used to retain the GPU buffer within the budget and reuse it when you return. The shared attribute string is also used for `Strings` operations. A simple pure function with a reference achieves the planned optimization by a verified default, the intra-AOT call path, and the interpreter directs the default expression. The call may still be replaced by the host.

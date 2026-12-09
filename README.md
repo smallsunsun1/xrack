@@ -37,7 +37,7 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Use `xrack::include_modules!()` in your Rust module to bring the generated types into scope. With an exported `Counter` component, start the app with `xrack::run(Counter::new())`. Cargo obtains the prebuilt compiler for supported hosts. Enable the `interpreter` feature to load compiled MLIR at runtime. [Starter project](https://smallsunsun1.github.io/xrack/#start) · [Detailed Cargo guide in Chinese](docs/cargo.md)
+Use `xrack::include_modules!()` in your Rust module to bring the generated types into scope. With an exported `Counter` component, start the app with `xrack::run(Counter::new())`. Cargo obtains the prebuilt compiler for supported hosts. Enable the `interpreter` feature to load compiled MLIR at runtime. [Starter project](https://smallsunsun1.github.io/xrack/#start) · [Cargo integration guide](docs/cargo.md)
 
 ### Build from source
 

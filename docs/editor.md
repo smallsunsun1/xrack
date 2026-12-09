@@ -1,173 +1,177 @@
-# VS Code 与预览
+# VS Code and live preview
 
-[返回项目首页](../README.md)
+[Back to the project README](../README.md)
 
 ## VS Code
 
-安装 XRack 扩展后，可以在 `.xr` 中输入 `Math.`、`Strings.`、`Model.`、`Colors.`、`Dates.`、`I18n.` 和 `Log.` 查看内建函数及常量。扩展提供悬停、参数提示与诊断。 [XRack 扩展文档](../crates/xrack-lsp/vscode/README.md)
+When XRack is installed, the internal functions and constants can be viewed by entering `Math.`, `Strings.`, `Model.`, `Colors.`, `Dates.`, `I18n.` and `Log.` in `.xr`. The extension provides suspension, parameter tips and diagnostics. [XRack Extension Document](../crates/xrack-lsp/vscode/README.md)
 
-平台 VSIX 和 C++ SDK 都包含 `Canvas2D` 等内置模块。扩展自带的 LSP 与 SDK 编译器从各自安装目录查找 `share/xrack/ui`。输入 `import { Canvas2D } from "xrack/ui/canvas.xr"` 时，模块路径和导出名都有补全，可以跳转到模块源码。直接在组件位置输入 `Canvas`，也可以选择自动插入导入语句的建议。
+Platform VSIX and C++ SDK both contain embedded modules `Canvas2D`. The extended LSP and SDK compiler find from their respective installer directory `share/xrack/ui`. When entering `import { Canvas2D } from "xrack/ui/canvas.xr"`, both the module path and the export name are completed and you can jump to the module source code. Enter the input `Canvas` directly at the component location, or you can also choose to insert an import statement.
 
-Python 的 `xrack.load_file()` 和 `xrack.stubgen` 支持相同的导入写法，会从当前 Python 环境加载的 `xrack` 包中查找模块。
+Python's `xrack.load_file()` and `xrack.stubgen` support the same import writing and will find modules from the current Python environment load `xrack` package.
 
-如果工程需要锁定某个 C++ SDK 版本，将工作区的 `xrack.server.path` 指向该 SDK 的 `bin/xrack-lsp`，Windows 下使用 `xrack-lsp.exe`。编译器和 LSP 都先查源码的相对路径，再查可选的 `XRACK_IMPORT_PATH`，最后查各自安装目录的 `share`。`XRACK_IMPORT_PATH` 使用系统的路径列表格式，可以为其他模块库追加搜索目录。
+If the project needs to lock a C++ SDK version, point the workspace `xrack.server.path` to the `bin/xrack-lsp` of the SDK and use `xrack-lsp.exe` under Windows. Both compilers and LSP check the relative path of the source code, then the optional `XRACK_IMPORT_PATH` and finally the installed directory `share`. `XRACK_IMPORT_PATH` Use the system path list format to add search directories to other modules libraries.
 
-在 `Button {` 或其他控件体内，可查看该类型可绑定的内置属性和事件，也可以输入属性名前缀筛选。候选由当前控件及继承的内置基类决定。在适用的布局位置输入 `x`、`y` 或 `anchor-r`，可以补全坐标和锚点。使用自定义组件的实例时，补全会提供该组件公开的输入和适用的布局属性。绑定 `Action` 后，按钮的激活逻辑写在 `Action.activated`，按钮仍可补全 `pressed`、`released` 等交互事件。
+In `Button {` or other controls, you can see built-in properties and events of this type that can be bound, or you can enter an attribute prefix filter. Candidates are determined by the current control and the inherited built-in base category. Enter `x`, `y` or `anchor-r` the coordinates and anchors at the applicable layout position. When using the example of a custom component, the plenaries provide the publicly available input and applicable layout properties of the component. After binding `Action`, the activation logic of the button is written in `Action.activated` and the button can still complete interactive events `pressed`, `released`.
 
-选择属性会插入绑定模板。编辑已有绑定时，补全保留原值。选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在表达式中输入 `self.`、`root.` 或控件 ID 加点，可以补全该对象在此处可读取的属性，包括 `frame-count`、`has-focus`、`layout-width` 等只读运行时状态。按 **Ctrl+Space** 可以随时重新打开补全。
+Select the attribute to insert the binding template. Edit has been bound to complete the original value. Select `clicked` or the return of a custom component to insert a processor template. Template follows the parameter name in the statement and shows the type of return. `close-requested` The template has an editable Boolean return value. Enter `self.`, `root.` or control ID points in the expression to complete the readable properties of the object, including `frame-count`, `has-focus` and `layout-width` read-only run-time status. Press **Ctrl+Space** to reopen completion at any time.
 
-当后处理着色器可以通过 `@shader-url` 确定时，LSP 会把 WGSL 的 `EffectUniforms` 与 .xr 参数记录对照。类型不匹配的诊断标在 .xr 的绑定值上，导入组件中的绑定会跳转到组件源文件。保存引用的 `.wgsl` 文件后，编辑器会重新检查受影响的文档。 [3D 后处理参数](controls.md#sceneview3d)
+When the rear processor can be determined by `@shader-url`, the LSP will compare the WGSL `EffectUniforms` with the.xr parameter. The type does not match the diagnostic mark on the.xr binding value, and the binding in the imported component will jump to the component source file. The editor rechecks the affected document after saving the referenced `.wgsl` file. [3D Reprocessing Parameters](controls.md#sceneview3d)
 
-打开仓库根目录，安装推荐的 Rust Analyzer 和 CodeLLDB 扩展。用 **Terminal → Run Task → Bazel: Generate rust-project.json** 生成本机项目图，或在终端运行：
+Opens the repository root directory and installs the recommended Rust Analyzer and CodeLDB extensions. Use **Terminal → Run Task → Bazel: Generate rust-project.json** to generate cost project charts, or to run at the end:
 
 ```sh
 CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test
 ```
 
-Rust Analyzer 读取 Bazel 的 crate 图、标准库源码、生成的 Rust 文件和过程宏。生成器会启动另一层 Bazel，终端命令和 VS Code 任务通过环境变量让两层都沿用模块锁中的 Cargo 隔离设置。项目图包含本机路径，由 Git 忽略。更改 `BUILD.bazel`、依赖或工具链后重新生成。如果编辑器仍显示旧图，运行 **Rust Analyzer: Reload Workspace**。
+Rust Analyzer reads the Krate diagrams of Bazel, the standard repository code, the generated Rust files and process macros. The generator will activate another layer of Bazel, terminal command and VS Code task to use the Cargo isolation settings in the module locks for both layers through environmental variables. The project chart contains the current path, which is ignored by Git. Change `BUILD.bazel`, depend on or regenerate after the tool chain. Run **Rust Analyzer: Reload Workspace** if the editor still shows the old image.
 
-C++ 使用 clangd。运行 **Bazel: Generate compile_commands.json** 或 `python3 tools/compile_commands.py`，从 Bazel 的编译动作导出 MLIR 桥接和方言源码的参数。脚本会先生成 TableGen 文件，并保留 Bazel 的头文件路径、宏、C++20 和 macOS SDK 参数。数据库包含本机路径，由 Git 忽略。
+C++ uses clangd. Run **Bazel: Generate compile_commands.json** or `python3 tools/compile_commands.py`, export parameters for the MLIR bridge and dialect source from the Bazel compilation action. Mr. Script will make the TableGen file and keep the base file path, macro, C+20 and MacOS SDK parameters for Bazel. Database contains the current path, ignored by Git.
 
-本工作区从 `PATH` 选择 clangd。macOS 上请使用与当前 Xcode / SDK 兼容的 clangd，可用 `clangd --version` 检查。过旧的 clangd 可能无法解析 SDK 的 libc++ 头文件，即使 Bazel 构建正常也会出现连带诊断。更改 clangd 路径后，重启 VS Code 的 clangd 服务即可重新诊断。
+This workspace selects clangd from `PATH`. MacOS please use the current Xcode/ SDK compatible clangd, which can be checked `clangd --version`. The old clangd may not be able to parse the libc++ header file of SDK, even if the Bazel construction is normal. Rediagnosing VS Code can be done after changing the clangd path.
 
-Android 宿主代码使用 Kotlin，由 Bazel 的 `kt_android_library` 构建。VS Code 推荐安装 Kotlin by JetBrains。Android SDK、协程、AndroidX 依赖和生成的 `R` 类以 Bazel 构建结果为准。[JetBrains Kotlin 语言服务](https://github.com/Kotlin/kotlin-lsp)
+Android host code is based on Kotlin, built by Bazel `kt_android_library`. VS Code recommends the installation of Kotlin by Jetbrains. Android SDK, Concord, AndroidX dependent and generated `R` classes are based on the Bazel build results. [Jetbrains Kotlin Language Service](https://github.com/Kotlin/kotlin-lsp)
 
-Android Java 测试应用可以继续用 Red Hat Java 扩展。运行 **Bazel: Set up Android Java IntelliSense**，也可执行 `python3 tools/android_java_editor.py`，刷新 Bazel 下载的 `android.jar` 和生成的资源类 JAR。
+Android Java test applications can continue to be extended with Red Hat Java. Run **Bazel: Set up Android Java IntelliSense** or execute `python3 tools/android_java_editor.py`, refresh the `android.jar` download from Bazel and generate resource class JAR.
 
-默认构建任务是 **Bazel: Build Counter**；**Bazel: Run Counter** 打开窗口，**Bazel: Test workspace** 运行常规测试，**Bazel: Test native GPU** 运行需要显卡和字体的测试。F5 使用 **XRack: Debug Counter** 构建调试版本并启动 CodeLLDB。保存时不会执行 Cargo 检查。
+Default build tasks **Bazel: Build Counter**; **Bazel: Run Counter** Opens a window, **Bazel: Test workspace** runs a general test, **Bazel: Test native GPU** runs a test that requires a graphic card and font. F5 Build debug version and start CodeLLDB using **XRack: Debug Counter**. Can not open message
 
-### 调试生成的 MLIR
+### Debug generated MLIR
 
-安装推荐的 LLVM MLIR 扩展，运行 **Bazel: Build XRack MLIR LSP**。工作区的 `mlir.server_path` 指向 `bazel-bin/mlir/xrack-mlir-lsp-server`。Windows 在该路径末尾加 `.exe`。在工作区打开 dump，MLIR 扩展会启动这个由 Bazel LLVM 构建的服务。
+Install recommended LLVM MLIR extension, run **Bazel: Build XRack MLIR LSP**. Workspace `mlir.server_path` pointed to `bazel-bin/mlir/xrack-mlir-lsp-server`. Windows Add `.exe` at the end of this path. The MLIR extension will start this service, built by Bazel LLVM, in the working area.
 
 ```sh
 mkdir -p .tools/ir
 bazel run //:xrackc -- --emit mlir examples/counter/counter.xr -o .tools/ir/counter.mlir
 ```
 
-打开 `.tools/ir/counter.mlir` 可查看组件大纲、SSA 跳转及引用、方言补全和模块级诊断。点击组件、属性、回调和有名称的控件引用可跳到 IR 声明，保留的 `loc` 也可跳回原始 `.xr`。将 `--emit mlir` 换成 `--emit mlir-raw` 可查看优化前的输出。
+Opens `.tools/ir/counter.mlir` to see components outline, SSA jump and reference, dialect completion and modular level diagnosis. Click on the components, properties, echoes and named control references to jump to the IR declaration, and keep `loc` jump back to the original `.xr`. Replace `--emit mlir` with `--emit mlir-raw` to view the output before optimization.
 
-### 实时预览
+### Live preview
 
-在仓库中用 `bazel build //crates/xrack-preview` 构建预览宿主，或安装平台 VSIX。打开 `.xr` 文件后运行 **XRack: Open Live Preview**。宿主会读取当前编辑缓冲区和打开的导入文件，执行校验及优化，再由解释器创建组件。可点击按钮，也可点击文本框后输入或粘贴。预览支持 PNG、SVG、九宫格图像和 GIF 播放。后续编辑复用宿主和 GPU 渲染器，语法错误时保留上一个可交互的画面。使用解释器尚未覆盖的控件、资源或操作时，扩展使用生成 Rust 的预览路径。
+Builds a preview host in the repository `bazel build //crates/xrack-preview`, or installs a platform VSIX. Run **XRack: Open Live Preview** after opening `.xr` file. The host will read the current editing of the buffer zone and the imported files that are open, perform validation and optimization, and create components from the interpreter. You can click the button, or you can click the text box to enter or paste. Preview supports PNG, SVG, Nine Palace Images and GIF. Following the edit of the host and GPU renderer, an interactive image is left when the syntax error occurs. Expands the preview path that generates Rust when using controls, resources or operations that are not yet covered by the interpreter.
 
-带 `gamepad-changed` 回调的窗口可以在预览中接收浏览器识别为标准映射的手柄。点击预览面板让它获得焦点，然后拨动摇杆或按下面键。失焦、切换预览窗口或热重载会释放旧输入。布局刷新稍慢时，预览会保持已采到的短按和释放顺序。可以使用 [Input Relay](../examples/beacon-relay/input-relay.xr) 验证移动、录制和按键捕获，或者用 [Gap Runner](../examples/relay-outpost/gap-runner.xr) 验证 3D 跳跃。
+A window with a `gamepad-changed` correction can receive the handle recognized by the browser as a standard map in the preview. Click on the preview panel to give it focus, and then click the pole or press the bottom button. A loss of focus, switch preview window or heat load releases the old input. When the layout is refreshed, the preview will maintain the short and release order already taken. You can use [Input Relay](../examples/beacon-relay/input-relay.xr) to verify movement, recording and key capture, or [Gap Runner](../examples/relay-outpost/gap-runner.xr) to verify a 3D jump.
 
-在解释器预览中编辑同一文件、同一组件时，交互已写入的兼容公开可写属性会带到新画面，例如 3D 相机角度和机关开关。原地修改过的公开可写列表字面量也会保留内容和行标识，例如用 `Model.append` 记录的 3D 粒子爆发。其余属性按新源码绑定求值。切换文件或组件会使用新场景的初始值。
+When editing the same document and component in the interpreter preview, the interactive written-in publicly acceptable properties are brought to a new image, such as the 3D camera angle and the machine switch. In-situ changes to the publicly written list font volume will also preserve content and line markings, such as the 3D particle eruptions recorded in `Model.append`. The rest of the properties are tied to the new source code. Toggles the initial value of a new scene for a file or component.
 
-预览 `SoundEffect` 或 `MediaPlayer` 时，从源码用 `bazel build --config=media //crates/xrack-preview` 构建宿主。平台 VSIX 已内置媒体后端。打开 [SoundEffect 示例](../examples/sound_effect/sound_effect.xr)，等待音效加载后点击按钮，或聚焦预览面板并按 F2。
+Builds the host from the source code `bazel build --config=media //crates/xrack-preview` when previewing `SoundEffect` or `MediaPlayer`. Platform VSIX is built into the media backend. Opens [SoundEffect Example](../examples/sound_effect/sound_effect.xr), waits for sound to load to click on the button, or focuses on the preview panel and press F2.
 
-解释器预览提供 **Inspect** 按钮。点击可查看当前窗口的场景树、元素 ID、可见边界、禁用状态、当前焦点和主组件的公开属性清单。密码控件的文字不会包含在检查结果中。
+The interpreter preview provides **Inspect** button. Click to view the scene tree of the current window, the element ID, the visible boundary, the disabled state, the current focus and the list of public attributes of the main component. The text of the password control will not be included in the check result.
 
-在 **3D Edit** 中点选模型实例，可查看实际命中的实例索引、glTF 网格节点索引、世界原点、变换基向量、颜色和四个自定义数据通道。也可以先选中场景树里的模型，再输入索引并点击 **Inspect instance**。网格节点索引 `-1` 用于无 glTF 节点的模型。实例计数按当前相机、LOD、图层和模型筛选计算，**Go to source** 会打开拥有该实例的模型声明。 [实例化交互示例](../examples/puzzle3d/viewport_ui_depth.xr)
+Select the example of the model in the medium **3D Edit** by looking at the index of actual hits, the index of the glTF grid node, the world's origin, the variable base vector, the colour and the four custom data channels. You can also select a model from the scene tree, then enter an index and click **Inspect instance**. Grid Node Index `-1` is used for models without glTF nodes. The example count is calculated by current camera, LOD, layer and model filter, **Go to source** opens a model statement with the example. [Case-by-case interactive examples](../examples/puzzle3d/viewport_ui_depth.xr)
 
-Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片、字体和翻译清单按 MLIR 文件所在目录解析，Fluent 文件按清单所在目录解析。用 `Program::create` 创建独立实例，再通过 `Instance::get`、`set`、`on`、`invoke` 操作公开接口。动态实例实现 `xrack_runtime::Component`。宿主回调需要访问组件时，可捕获 `Instance::as_weak()` 返回的弱引用，并在执行时用 `upgrade()` 获取仍存活的实例。宿主已有资源时可通过 `Program::from_module_with_assets` 提供。 用 `Program::create_with_locale` 可在创建时传入共享语言环境。
+Rust host can `xrack_interpreter::load_mlir_file` load the MLIR text. The list of pictures, fonts and translations is broken down by the directory where the MLIR file is located, and the Fluent file by the directory where the list is located. Creates a stand-alone instance `Program::create` and then operates an open interface `Instance::get`, `set`, `on`, and `invoke`. Dynamic instance realization `xrack_runtime::Component`. When host calls require access to components, you can capture a weak reference `Instance::as_weak()` to return and use `upgrade()` to get examples of survival at execution. If the host has available resources, it can be provided through `Program::from_module_with_assets`. Use `Program::create_with_locale` to enter the shared language environment at creation.
 
-`Instance::string_model`、`record_model` 和 `touch_points_model` 返回共享模型。宿主可以通过 `RecordList::from_model` 包装已有的记录模型，再用 `Instance::set` 绑定到可写属性，保留模型和行身份。
+`Instance::string_model`, `record_model` and `touch_points_model` returns the shared model. The host can pass. `RecordList::from_model` Existing record model for packaging, reuse `Instance::set` Bind to writable properties, and keep models and line identities.
 
-### 在预览里打开游戏复现文件
+### Open game replays in preview
 
-打开 [Drift Replay](../examples/beacon-relay/drift-replay.xr) 的实时预览。用工具栏的 **Open Replay…** 选择原生游戏导出的 `.replay.json`，载入后在游戏里点击 **Step** 或 **Play**。如果回放在某一步出现差异，可以直接看游戏报告的字段、预期值和实际值。用 **Save Replay…** 可以把当前录制导出到本地文件。
+Opens [Drift Replay](../examples/beacon-relay/drift-replay.xr) a real-time preview. Select `.replay.json` from the toolbar **Open Replay…** the primary game, and then click **Step** or **Play** in the game after loading. If there is a difference at a given step, you can look directly at the fields, the expected and the actual values of the game report. Use **Save Replay…** to export the current recording to a local file.
 
-组件声明 `callback import-replay(tokens: [string]) -> bool` 和 `callback export-replay() -> [string]` 后，主解释器预览会显示对应的文件按钮。扩展负责选择、读写以及检查 1 MiB 文件上限，再把 JSON 字符串数组交给组件。组件可以用 `GameReplayArchiveCodec` 校验格式与状态，导入时仅在通过校验后提交新回放。
+The main interpreter preview displays the corresponding file button after the component statements `callback import-replay(tokens: [string]) -> bool` and `callback export-replay() -> [string]`. Extension selects, reads and writes, and checks the upper limit of 1 MiB file, and then gives the JSON string array to the component. Components can be verified in format and state `GameReplayArchiveCodec` and only new playbacks are submitted after validation.
 
-### 在预览里打开游戏存档
+### Open game saves in preview
 
-[Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) 支持通过 **Open Game Save…** 和 **Save Game…** 读取或保存 `.save.json`。关闭预览后重新打开存档，可以恢复玩家位置和舱门状态。工具栏按组件的 `import-save(tokens: [string]) -> bool` 和 `export-save() -> [string]` 回调显示对应操作。文件使用带 1 MiB 上限的 JSON 字符串数组。 [分区存档用法](controls.md#分区世界存档-chunkworldsavecodec)
+[Outpost Traverse](../examples/beacon-relay/outpost-traverse.xr) Supports reading or saving `.save.json` through **Open Game Save…** and **Save Game…**. Turns off the preview and reopens the archive to restore the player position and hatch status. The toolbar displays the corresponding operation by the turnback of the component `import-save(tokens: [string]) -> bool` and `export-save() -> [string]`. The file uses a series of JSON strings with a 1 MiB cap. [Partition Archive Usage](controls.md#division-world-archive-chunkworldsavecodec)
 
-### 在预览里编辑和保存关卡
+<a name="在预览里编辑和保存关卡"></a>
 
-打开 [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) 的实时预览。用 **Open Stage…** 打开 `.xrstage`，拖动地图修改墙体，点 **Go to supply** 试跑，再用 **Save Stage…** 写入关卡文件。如果选中的文件在 VS Code 里有未保存的文本，打开时会使用那份草稿。保存到同一文件前，需要先处理编辑器里的未保存改动。
+### Edit and save stages in preview
 
-在关卡中可以切换 **Floor art** 和 **Canopy** 分别绘制角色下方和上方的装饰，**Brush** 挑选帧或擦除，**Rotate** 和 **Mirror brush** 调整方向。保存时装饰一并写入 `.xrstage`。直接打开文件也可以编辑，VS Code 会高亮地形符号、标记、图层标题和图块方向。 [装饰层格式](controls.md#2d-关卡装饰层)
+Opens [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) a real-time preview. Open **Open Stage…** with `.xrstage`, drag the map to modify the wall, dot **Go to supply** try to run and use **Save Stage…** to write to the level file. If the selected file contains unsaved text in VS Code, the draft will be used when it is opened. Before saving to the same document, unsaved changes in the editor need to be processed.
 
-主解释器预览根据入口组件的 `import-stage(contents: string) -> bool` 和 `export-stage() -> string` 回调显示对应操作。VS Code 文件选择器决定读写位置，组件接收或返回最多 1 MiB 的 UTF-8 文本。Marker Workshop 用 `TileStageCodec` 校验导入，再让 2D 地图、3D 场景和碰撞一起刷新。桌面应用可以用 **Open…** 或 `--stage PATH` 打开同一文件。 [关卡格式](controls.md#文本关卡对象-tilestagecodec-与-tilestage3d)
+In the level you can switch **Floor art** and **Canopy** to draw the decorations below and above the characters, **Brush** select frames or erase them, **Rotate** and **Mirror brush** adjust the direction. Write decorations to `.xrstage` while saving. Directly open files can also be edited, and VS Code will highlight topographic symbols, tags, layering titles and the direction of the drawings. [Decorative Format](controls.md#2d-level-decoration)
 
-### 导入 Tiled 地图
+The main interpreter preview displays the corresponding operation according to the callbacks `import-stage(contents: string) -> bool` and `export-stage() -> string` of the entry component. The VS Code file selector determines where to read and write, and the component receives or returns UTF-8 text up to 1 MiB. Marker Workshop validates the import with `TileStageCodec` and updates 2D maps, 3D scenes and collisions. Desktop applications can open the same file **Open…** or `--stage PATH`. [Level Format](controls.md#text-level-objects-tilestagecodec-and-tilestage3d)
 
-在命令面板运行 **XRack: Import Tiled Stage…**，选择 `.tmx`、`.tmj` 或 Tiled JSON 地图及输出父目录。导入器创建一个新的 `-xrack` 目录，写入 `stage.xr`、`stage.xrstage` 和图集，打开生成的 `.xr` 并启动预览。点击地图上的可行走格或 **Go to exit** 试玩。命令行也可以用 `node crates/xrack-lsp/vscode/tiled-stage.js MAP.tmx OUTPUT_DIRECTORY`。
+<a name="导入-tiled-地图"></a>
 
-当前支持最多 4096 格的有限正交地图。TMX 图层可以用 CSV、XML 图块或 base64，JSON 图层可以用数组或 base64。base64 可用 gzip 或 zlib 压缩。命名为 `Collision` 或带有 `xr_role=collision` 的图层用非空格表示墙。通过 `xr_plane=above` 将装饰画在角色前方。图块的翻转和旋转会按 Tiled 的 GID 规则转换。 [Tiled TMX 地图格式](https://doc.mapeditor.org/en/stable/reference/tmx-map-format/) · [Tiled JSON 地图格式](https://doc.mapeditor.org/en/stable/reference/json-map-format/) · [Tiled 全局图块 ID](https://doc.mapeditor.org/en/stable/reference/global-tile-ids/)
+### Import Tiled maps
 
-同一图层可以使用多个 PNG 图集，包括外部 `.tsx` 和 `.tsj`。外部图集声明中的图片路径相对于该声明文件。导入器把用到的等尺寸图块打成一张紧凑图集，并重新编号，保留原图层和方向。VS Code 使用随插件附带的 `xrackc`。用 Node 命令行导入原生 XML 地图、原生 XML 图集或需要合并多张图集的地图时，可以用 `XRACKC` 指向编译器。 [原生 TMX 样例](../examples/beacon-relay/tiled-native.tmx) · [多图集 JSON 样例](../examples/beacon-relay/tiled-multi.tmj)
+Runs **XRack: Import Tiled Stage…** on the command panel, select `.tmx`, `.tmj` or Tiled JSON maps and output parent directory. Importer creates a new `-xrack` directory, writes `stage.xr`, `stage.xrstage` and atlases, opens the generated `.xr` and starts the preview. Click on a feasible walk or **Go to exit** on the map to try. The command line can also be used `node crates/xrack-lsp/vscode/tiled-stage.js MAP.tmx OUTPUT_DIRECTORY`.
 
-用点对象标出 `entry`、`exit`、`spawn`、`pickup`、`trigger` 或 `waypoint`。拾取与触发标记保留名称和可选的 `tag` 属性。入口或出口省略时，导入器选择一对可连通的空地。VS Code 会采用当前地图的未保存草稿，并保留已有的输出目录。 [示例 Tiled 地图](../examples/beacon-relay/tiled-stage.tmj)
+A limited positive map currently supports up to 4096 cells. TMX Layers can be used for CSV, XML diagrams or base64, JSON Layers can be used for arrays or base64. Base64 can be compressed with gzip or zlib. Layers named `Collision` or with `xr_role=collision` represent walls in non-space. By `xr_plane=above` decorating in front of the character. The flipping and rotation of the figure will be converted by the Gild rule of Tiled. [Tiled TMX Map Format](https://doc.mapeditor.org/en/stable/reference/tmx-map-format/) · [Tiled JSON Map Format](https://doc.mapeditor.org/en/stable/reference/json-map-format/) · [Tiled Global Chart ID](https://doc.mapeditor.org/en/stable/reference/global-tile-ids/)
 
-### 逐句调试 .xr
+The same layer can use multiple PNG collections, including external `.tsx` and `.tsj`. The photo path of the external atlas statement relative to the statement document. Importer types the size of the size that is used into a compact image and renumbers it to keep the original layer and direction. VS Code uses the `xrackc` attached to the plugin. Imports native XML maps, original XML Atlass or maps that need to be combined with multiple atlases using the Node command line, you can use `XRACKC` to point to the compiler. [Original TMX sample](../examples/beacon-relay/tiled-native.tmx) · [Multiple Atlas JSON Samples](../examples/beacon-relay/tiled-multi.tmj)
 
-更新 XRack 扩展和预览宿主后，打开 [计数器](../examples/counter/counter.xr)，在「加一」按钮的 `clicked` 语句所在行设置编辑器断点。运行 **XRack: Debug Preview**，在预览里点击「加一」。调试器会停在赋值前，**Variables** 里的 **Cached component properties** 会显示当前的 `count`。
+Mark with point objects `entry`, `exit`, `spawn`, `pickup`, `trigger` or `waypoint`. Retains the name and optional `tag` attribute for pick-up and trigger tags. When the entry or export is omitted, the importer selects a pair of connected open spaces. VS Code uses the unsaved draft of the current map and maintains the existing output directory. [Example: Tiled Map](../examples/beacon-relay/tiled-stage.tmj)
 
-- **Continue** 运行到下一个断点。**Step Over** 执行当前语句，停在同一调用或调用者的下一条语句。
-- **Step Into** 可进入被调用的 XR 回调或函数。**Step Out** 运行到调用者的下一条语句。回调结束后预览会刷新画面。
-- **Call Stack** 可跳到 XR 调用位置。最内层调用的 **Locals** 显示已初始化的局部变量和参数。查看属性只读取缓存，界面绑定仍按原来的时机求值。
+### Step through .xr code
 
-调试预览通过解释器执行启动时的编辑缓冲区。编辑后重新启动调试以使用新的源码位置。调试支持回调和函数内的可执行语句，包括分支及循环，断点按源码行设置。宿主 Rust 逻辑继续通过 CodeLLDB 调试。
+Update the XRack extension and preview host, then open the [counter](../examples/counter/counter.xr). Set a breakpoint on the increment button's `clicked` statement and run **XRack: Debug Preview**. Click the increment button in the preview. The debugger stops before the assignment, and **Variables → Cached component properties** shows the current `count`.
 
-### 预览 3D 场景
+- **Continue** runs to the next breakpoint. **Step Over** executes the current statement and stops on the next statement in the same call or in its caller.
+- **Step Into** enters an XR callback or function. **Step Out** runs to the caller's next statement. The preview redraws when the callback finishes.
+- **Call Stack** navigates to XR call sites. **Locals** shows the initialized local variables and arguments in the innermost call. Inspecting a property reads its cached value and keeps the usual binding evaluation order.
 
-打开 [解谜场景](../examples/puzzle3d/puzzle.xr) 并启动实时预览，在视口内拖动绕视、滚轮缩放、点击选择物体。运行仓库任务 **XRack: Play 3D Puzzle** 可启动原生窗口，再用 **XRack: Sync Editor to Running App** 修改运行中的灯光和布局。[解谜示例说明](../examples/puzzle3d/README.md)
+Debug Preview runs the editor buffer as it existed at launch using the interpreter. Restart after editing to update source locations. Breakpoints are line-based and can stop on executable statements in callbacks and functions, including branches and loops. Use CodeLLDB for Rust host code.
 
-在 [Pilot 驾驶模拟](../examples/driving_sim/driving_sim.xr) 的解释器预览中，点 **3D Edit** 后点击车辆可以检查命中位置。**Go to source** 跳到当前文件中的场景记录。记录里显式写成数字的位移、旋转和缩放可用 **Apply to source** 写入编辑缓冲区，预览会重新渲染。修改可撤销，保存由编辑器处理。可编辑字段以记录的局部坐标为准，面板显示的世界命中点是点击位置。
+### Preview 3D scenes
 
-场景编辑沿视口的模型来源查找直接记录列表、`Scene3D.prepare` 和 `Scene3D.combine` 中能唯一定位的记录。计算绑定、继承值、实例表中的单个实例和无法按源码位置唯一定位的记录以只读方式显示。在 **3D Edit** 中按住 Shift 点击，可以操作应用按钮并保留选中项。退出 **3D Edit** 后恢复应用自身的点击和拖动。
+Opens [The puzzle scene.](../examples/puzzle3d/puzzle.xr) and starts a real-time preview, drags around, spins, clicks on the object. Runs the repository task **XRack: Play 3D Puzzle** to activate the original window and to modify the running light and layout with **XRack: Sync Editor to Running App**. [Example statement for puzzle resolution](../examples/puzzle3d/README.md)
 
-同一组件的主预览窗口刷新源码时，场景树会按命名视口、节点层级和摆放键恢复可唯一匹配的节点，并重新读取选框和可编辑字面量。调整位姿后可继续编辑同一物体。删除、重命名或遇到无法区分的同名副本时会清除选中项。
+In the [Pilot Driving Simulation](../examples/driving_sim/driving_sim.xr) interpreter preview, click on the vehicle to check the hit position after point **3D Edit**. **Go to source** Jumps to the scene record in the current file. The digitization, rotation and scaling in the record can be used **Apply to source** to write to the edit buffer zone, and previews will be recast. Changes can be revoked and saved by the editor. The editable field is based on the local coordinates recorded, and the world hit point shown in the panel is the click position.
 
-选中有显式 `x`、`y` 或 `z` 数值的物体后，可在画面里拖对应的平移轴。轴按父节点坐标投影，父节点的旋转、缩放和镜像都会影响拖动方向及距离。拖动时更新定位标记和数值，松手后一次写入源码并重绘物体。视线与轴重合时可用数值输入。编辑模式会暂停预览的自动帧推进，退出时继续。
+The scene edits the model sources along the viewer mouth to find the only records that can be located in the direct log list, `Scene3D.prepare` and `Scene3D.combine`. Calculates binding, inheritance values, individual examples in the list of examples and records that cannot be uniquely located by source location are shown in read-only format. Press Shift in **3D Edit** to apply the button and keep the selected item. Resumes your own clicks and drags after you exit **3D Edit**.
 
-在 [截面颜色示例](../examples/puzzle3d/section_styles.xr) 中，开启 **3D Edit** 后点选一个封口，面板会切换到对应的剖切面。拖动 **N** 手柄可沿世界空间法线移动平面，松手后只写回 `Point3D.new(...)` 中需要改动的坐标。也可以输入 `offset`，用 **Apply to source** 写入。视线与法线重合时可以使用数值输入。
+When the main preview window of the same component is refreshed with the source code, the scene tree restores the only matching node by naming the viewer, node level, and set key, and rereads the selection box and edits the font volume. The same object can continue to be edited after repositioning. The selected item is removed if it is deleted, renamed or encountered with an undistinguished copy of the same name.
 
-编辑支持单平面的 `section-point`，以及 `section-planes` 的直接记录列表和通过 `root` 引用的直接列表。点和法向量写成字面量且与当前预览帧匹配时可编辑。计算绑定和运行中改过的平面以只读方式显示，仍可用 **Go to source** 定位声明。
+Select an object with a visible `x`, `y` or `z` value to drag the corresponding horizontal axis in the image. The axis is projected by the parent node coordinates, and the rotation, scaling and mirroring of the parent node affect the direction and distance of the drag. Updates the locator markers and values when dragging, and releases the last time to write the source code and redraw the object. Enter the values that are available when the sights and axes overlap. Edit mode will suspend the preview automatic frame advance and continue when you exit.
 
-声明式 `SectionPlane3D` 在场景树中拥有自己的节点。点击其封口会选中剖切节点，可跳到声明，或用普通 3D 位姿控件编辑该节点的字面量。
+In [Cross-Colour Example](../examples/puzzle3d/section_styles.xr), click on a seal after opening **3D Edit** and the panel will switch to the corresponding section. Drag **N** handles can move the plane along the world space law line and then write back only the coordinates that need to be changed `Point3D.new(...)`. You can also enter `offset`, write with **Apply to source**. You can enter a value when the sight overlaps with the method.
 
-启用 **3D Edit** 后，**3D scene tree** 按视口列出准备好的 3D 层级。可展开父节点，直接选中模型、相机、灯光、探针和 `Item2D`。画面点选会在树中标记对应节点。选中的分支、实例或 `Item2D` 会在当前预览帧中显示屏幕选框。选框沿用输入捕获的相机、图层、剖切和裁剪矩形，并随预览缩放和平移。在树中选中带有几何的节点或实例后，点 **Frame selected** 可将它放进当前视口，即使它原先在画面之外。**Reset camera** 恢复该预览窗口的声明视角。构图后开启 **Navigate**，拖动可绕目标旋转，按住 Shift 拖动可平移，滚轮可推拉相机。Alt + 滚轮仍控制预览图像的缩放。这两项操作只改变预览窗口的相机状态。显式隐藏的声明式节点以弱化样式显示，仍可查看属性并跳到源码。导入组件的节点可以跳到定义文件。打开定义文件并重新点选后，可编辑能按源码位置唯一定位的声明式 3D 节点字面量，编辑写入定义文件。绑定字段会标注来源，换模路径以定义文件为基准。
+Edits the list of direct records `section-point` supported by single plane, as well as the list of direct records `section-planes` and the list quoted through `root`. Point and method vectors are editable when they are written into a text volume and match the current preview frame. Calculates that the bound and run-through plane is shown in read-only format and can still be used **Go to source** for positioning statements.
 
-由 `Loader3D` 挂载的 `CollisionShape3D` 会列在自己的父节点下。多个挂载使用相同名字时，点选会保留各自的父场景行，并跳到对应的声明。同一个 `.xr` 文件中定义的挂载组件可以直接定位。跨文件时先打开定义文件，重新点选即可编辑 `size: Vector3D.new(...)` 等字面量，预览会读取定义文件中的未保存改动。尺寸修改写入共享声明，复用该声明的挂载会一起更新。碰撞体属性栏显示局部位置、尺寸、四元数和声明的可见状态。
+Declaration `SectionPlane3D` has its own node in the tree of the scene. Click on its closed mouth to select the section node, jump to the statement, or edit the text of the node with a normal 3D position control.
 
-在场景树中选中当前可用的 `Camera3D`，点击 **View through camera**，可直接查看它声明的姿态和镜头参数。该视口暂时通过选中镜头绘制和点选，适合检查正交、偏轴和自定义镜头。应用设置的镜头构图和捕获画面暂时让位给直接取景。此时仍可选中物体，用 **Frame selected** 沿当前镜头构图。点 **Reset camera** 恢复应用的视口设置。整个过程留在预览窗口。 [具名镜头示例](../examples/puzzle3d/named_camera_fit.xr)
+When enabled **3D Edit**, **3D scene tree** lists the 3D levels that are ready by viewport. Expand parent node to select the model, camera, light, probe and `Item2D` directly. The image dot will mark the corresponding node in the tree. The selected branch, instance or `Item2D` shows the screen box in the current preview frame. The box follows the camera, layer, section, and tailor rectangles that you enter and moves peacefully with the preview. When you select a node or instance with geometry in the tree, the dot **Frame selected** can place it in the current view, even if it was previously outside the image. **Reset camera** Restores the statement perspective of the preview window. Starts **Navigate** after the diagram, drags around the target, holds down Shift drags horizontally, wheel pushes the camera. Alt + Wheel still controls the scaling of preview images. These two operations change the camera status of the preview window only. A visible hidden declaration node is displayed in a weakened style, which can still view properties and jump to the source code. The node of the imported component can jump to the definition file. Opens the definition file and rechecks it so you can edit the 3D node volume of a declaration that can be uniquely located at the source position and edits the writing of the definition file. The bound field will indicate the source, and the modem path will be based on the definition document.
 
-在 **3D Edit** 中点 **Measure** 可直接在现有场景上测量。依次点击可拾取的表面，预览会用标记和线段显示路径，并在工具栏显示最后一段与累计直线距离，单位沿用场景的世界单位。从第三个点开始，工具栏也会显示最近三个点的空间夹角，并在中间点画出角弧。共线时仍可读取角度。用 **Undo point** 移除末点，或点 **Clear points** 开始新测量。一次测量使用同一视口，当前预览的相机、全局剖切面和捕获裁剪也用于投影测量线。切换 **Navigate** 后可继续绕视，测量点保留在原来的世界坐标。同一组件的主预览窗口热重载后保留测量，固定点沿用原来的世界坐标。 [普通 3D 场景](../examples/puzzle3d/named_camera_fit.xr)
+The `Loader3D` mounted `CollisionShape3D` will be listed under its own parent node. When multiple mounts use the same name, the dots keep their respective parent scenes and jump to the corresponding statement. The mounted component defined in the same `.xr` file can be directly located. Opens the definition file when you cross a file, rechecks the amount of words you can edit `size: Vector3D.new(...)`, and previews will read unsaved changes in the definition file. Size changes are written in the shared statement, which is updated with the mount of the statement. The Collision Body Properties bar shows local position, dimensions, four-digits and declared visible state.
 
-在 **Measure** 中勾选 **Follow surfaces**，随后放置的点会跟随命中的三角面。模型移动、旋转、缩放或发生蒙皮变形时，距离和角度按当前姿态更新。退出 **3D Edit** 后可以操作应用或播放动画，测量标记与连线会继续显示。使用有稳定行键的 GPU 实例表时，重排后仍跟随原来的实例。固定点和跟随点可以混用。目标隐藏或三角面无法匹配时，预览会标注该点暂时不可用，缺失点两侧的线段暂停显示，目标恢复后继续更新。热重载后，预览用视口、节点层级和摆放键找回跟随点原来的三角面。实例表沿用原行身份时也可恢复。找不到原表面的点会保留为暂不可用，表面恢复时继续跟随。剖切封口等临时几何可以用固定点测量。 [实例表场景](../examples/puzzle3d/viewport_ui_depth.xr) · [蒙皮示例](../examples/puzzle3d/model3d_deformation.xr)
+Select the currently available `Camera3D` and click **View through camera** in the field view tree to see its stated attitude and lens parameters directly. The mouth is drawn and ticked through selected lenses for the time being, and is suitable for the examination of orthotics, dichotomys and custom lenses. Apply the set lens and capture images to temporarily give way to the direct view. At this point, you can still select objects using **Frame selected** the current lens. Point **Reset camera** restores the applied visualization settings. The whole process is left in the preview window. [Example of famous lens](../examples/puzzle3d/named_camera_fit.xr)
 
-声明式 `Model3D` 可在预览中点选，按住 Option 或 Alt 可选中它的父节点。字面量 `Point3D.new`、`Vector3D.new` 和 `Quaternion3D.from-euler` 参数可以通过 Move、Scale 和 Rotate 手柄回写。手柄以声明的 `pivot` 为中心。Rotate 显示对应欧拉轴的投影环，沿环拖动可连续转过一圈。Scale 沿局部轴按投影距离调整，镜像轴保持原来的符号。含绑定的分量继续由绑定控制，投影接近一条线的旋转环可用数值输入。松手后生成一次可撤销的源码编辑。
+At the midpoint **3D Edit** **Measure** can be measured directly on the existing scene. Click on the pickable surface in turn, the preview displays the path with the tags and lines, and shows the last part of the toolbar with the cumulative straight line distance, using the world unit of the scene. Starting with the third point, the toolbar will also display the space angle for the last three points and draw an arc at the middle point. Common lines are still readable angles. Starts a new measurement with **Undo point** removes the end point, or point **Clear points**. The same view is used for one measurement, and the camera, the global section and the capture cut are also used for the projection line. Toggle **Navigate** and continue to look around and keep the measurement point at the original world coordinates. The measurements are maintained after thermal load of the main preview window of the same component, and the fixed points follow the original world coordinates. [Normal 3D scene](../examples/puzzle3d/named_camera_fit.xr)
 
-[3D 手柄示例](../examples/puzzle3d/transform_handles.xr) 在带镜像和非均匀缩放的父节点下放置一个蓝色模型。选中模型切换 Rotate 或 Scale，黄色标记标出它的枢轴。
+Tick **Follow surfaces** in **Measure** and then the point will follow the triangle of the command. When the model moves, rotates, zooms or deforms a mosaic, distance and angle are updated at the current attitude. After exit **3D Edit**, you can operate or play animations, and measurement marks and links will continue to be displayed. Reset to follow the original example when using the GPU example table with a steady line key. Fixed points and follow points can be used to mix. If the target is hidden or the triangle does not match, the preview will indicate that the point is temporarily unavailable, the missing segment on both sides of the point will be suspended and the target will continue to update as it is restored. After thermal reloading, the preview is retrieved from the original triangle of the point with the viewport, nodal level and set keys. The list of examples can also be restored when the original line of identity is maintained. The point where the original surface cannot be found will be retained as not available for the time being and will continue to be followed when the surface is restored. Temporary geometry such as cut-off can be measured at fixed points. [Example scene](../examples/puzzle3d/viewport_ui_depth.xr) · [Example: Monpi](../examples/puzzle3d/model3d_deformation.xr)
 
-选中能定位到静态网格引用的物体时，面板会显示资源路径，以及 glTF / GLB 清单里的外链资源和嵌入图片数。**Reveal asset** 在资源管理器中定位文件，**Replace mesh…** 选择新的 GLB、glTF、OBJ 或高度图 PNG。直接引用只替换 `@mesh-url` 的路径，`auto-lod` 等选项沿用原设置。继承来的网格在选中记录里写入覆盖。换模会重新渲染预览，并作为一次可撤销的编辑留在缓冲区。Bazel 构建随应用分发的资产仍从 `xr_ui_library(assets = ...)` 读取。
+Declaration `Model3D` can be selected at the preview midpoint, and either Option or Alt can be selected for its parent node. The font amount `Point3D.new`, `Vector3D.new` and `Quaternion3D.from-euler` parameters can be retrieved through the Move, Scale and Rotate handles. The handle is centred on the declared `pivot`. The Rotate displays a projection ring for the Eurax, which can be dragged around a continuous circle. Scale adjusts the projection distance along the local axis and the mirror axis maintains the original symbol. The bound weight continues to be controlled by binding, with a numerical value available for the rotating ring that projectes close to a line. Generates a revocable source editor after you release.
 
-在 **Sync Editor to Running App** 附加到解释器原生窗口后，**3D scene** 显示运行中的视口和模型层级。Option-click 3D 物体可从原生窗口选中该节点，面板显示当前模型行、世界位置和材质槽。面板选中节点时，原生窗口绘制投影位置标记。**Go to Viewport Source** 打开对应视口的源码，可以检查它的模型绑定。由宿主录制生成的行按对象 ID 跟踪，行重排或暂时消失时保留选中的身份。开启视口统计时，采样明细跟随选中的视口。 [Pilot 录制回放](../examples/driving_sim/guide.zh-CN.md#回放外部录制)
+[Example 3D handles](../examples/puzzle3d/transform_handles.xr) Places a blue model under a parent node with mirrors and uneven scaling. Select the model to switch between Rotate or Scale, and yellow tag to mark its axis.
 
-## 3D 视口统计
+When you select objects that can be located in the static grid, the panel displays the resource path, as well as the extra-chain resources in the glTF/GLB list and the number of embedded pictures. **Reveal asset** Position the file in the resource manager, **Replace mesh…** selects a new GLB, glTF, OBJ or height PNG. The direct reference only replaces `@mesh-url` path, `auto-lod` and other options follow the original settings. The inherited grid is written overwrited in the selected record. The remodeling will replay the preview and remain in the buffer zone as a revocable editor. Bazel builds the assets distributed with the application and is still read from `xr_ui_library(assets = ...)`.
 
-在 VS Code 预览工具栏点击 **3D Stats**，可查看当帧各个视口的输出尺寸、光栅尺寸和采样数，以及网格绘制、顶点引用、粒子、阴影、捕获、深度预通道和透明合成等计数。视口用声明 ID 或场景路径标识。复用的纹理和仅重做显示处理的视口会标出各自的状态。面板显示 CPU 录制耗时。支持时间戳查询的设备也会异步回读实际完成的 GPU 通道时间，逐视口显示通道次数和耗时总和。GPU 数据带有独立的帧号，可对应较早的一帧。动态预览的后续帧会随画面更新这些数据，再点一次 **3D Stats** 可关闭采样。
+After attaching **Sync Editor to Running App** to the interpreter primary window, **3D scene** displays the view and model level in operation. Option-click 3D objects can select the node from the original window, and the panel shows the current model line, world position and material slots. panel selects the node, and the original window draws the projection position mark. **Go to Viewport Source** Opens the source code of the corresponding viewport to check its model binding. The line generated by the host recorder tracks the object ID, and retains the selected identity when the line is reset or temporarily disappears. When you open visual statistics, the sample follows the selected view. [Pilot recording back.](../examples/driving_sim/guide.zh-CN.md#回放外部录制)
 
-面板的绘制调用、顶点或索引引用数以及渲染、计算通道数来自 CPU 侧的命令录制，在 GPU 时间戳不可用时也有数据。计数覆盖视口内的阴影、捕获和后处理。开启检查后，同名且同类型的通道合并显示执行次数、绘制数和顶点引用，计算通道显示派发次数。每个视口最多保留 128 个通道分组，超出的命令仍计入总量。面板会标出原生渲染扩展中可能未计入的命令。MCP 的 `viewportStatistics.views[].commandPasses` 提供同一份明细。
+## 3D viewport statistics
 
-每个视口也会列出该帧绘制使用的网格，以及材质和材质着色器绑定的纹理。同一视口内共享的网格缓冲组合和纹理各只列一次。网格显示顶点、索引缓冲的字节数和绘制次数，纹理显示格式、尺寸、mip 层数、估算存储字节和绑定次数。保留帧沿用已渲染的视口纹理；其未重新绘制的网格不会进入该帧清单。每种资源最多记录 128 项，超出时标为截断。MCP 在 `viewportStatistics.views[].assets` 中返回同一组数据。
+Click on the VS Code preview toolbar **3D Stats** to see output sizes, raster sizes and sample numbers for each viewer of the frame, as well as the number of grid drawings, vertex references, particles, shadows, captures, depth pre-channels and transparent synthesis. The mouth is marked with a declaration ID or scene path. Reused textures and re-dos only display treatments will mark the respective state of the view. Panel shows CPU recording time-consuming. The device that supports the time stamp query also moves back to read the actually completed GPU channel time, showing the total number of channels and the time-consuming sum of them by mouth. GPU data have a separate frame number, which corresponds to the earlier frame. The following frame of the dynamic preview will update the data with the image, and then click **3D Stats** to close the sample.
 
-面板还会显示共享的 3D 网格、纹理、保留视口和管线缓存。资源统计按秒刷新并带独立帧号，应用请求指定采样序号时会立即在该帧结束时取样。支持分配器报告的后端同时显示设备级已用和保留字节。
+Panel drawing calls, vertex or index references, and rendering, calculation channel numbers from the CPU side, command recording, and data when the GPU time stamp is not available. Counts cover shadows, capture and reprocessing in the viewport. When the inspection is opened, the same name and the same type of channel is combined to show the number of executions, the number of drawings and the reference at the top, and the number of distributions is calculated. A maximum of 128 channel groups are maintained for each window of view, and the excess orders are still included in the total. The panel will mark the command that may not be included in the original rendering extension. MCP `viewportStatistics.views[].commandPasses` provides the same breakdown.
 
-提交帧和实际呈现帧分别显示每秒帧数、最近间隔和一秒内最大间隔。普通预览显示渲染器的提交帧。macOS 原生窗口可用 `FrameProfileOptions` 选择 `PresentationProfile::Presented`，Metal 回调拿到的实际呈现帧会带独立帧号。
+The grid used for the frame ' s drawing is also listed in each view, as well as textures bound by the material and the material colourer. The grid buffer combinations and textures shared within the same view are shown only once. Grid displays the vertex, the number of bytes of index buffers and the number of drawings, the texture display format, size, number of mip layers, estimated storage bytes and bound times. (b) Retain the frame to follow the rendered visual texture; Its unredrawn grid does not enter the frame list. A maximum of 128 items are recorded for each resource, which exceeds the time mark. MCP returns the same group of data in `viewportStatistics.views[].assets`.
 
-以 `XRACK_PROFILE_UI=1` 启动的实时附加应用也会提供当前窗口的视口统计，附加面板显示同一组字段。MCP 的 `get_update_profile` 也包含 `viewportStatistics`。CPU 录制耗时覆盖命令录制区间。GPU 总和覆盖已采样的 3D 渲染和计算通道。最终的 2D 合成和呈现属于其它阶段，Live Attach 的呈现反馈单独显示。每帧最多收集 64 条视口记录与 512 对通道时间戳，三个读回槽全忙时跳过当帧的 GPU 采样。
+The panel also displays shared 3D grids, textures, retention of view and pipe caches. Resource statistics are updated in seconds with a stand-alone frame, which is immediately sampled at the end of the frame when the application request specifies the sampling serial number. Supports the backend of the partition report to show both the device stage being used and the bytes being kept.
 
-### 检查运行中的应用
+The submission frame and the actual presentation frame show, respectively, the number of frames per second, the latest interval and the maximum interval within one second. A normal preview shows the frame of submission for the renderer. The macOS primary window can be used `FrameProfileOptions` to select `PresentationProfile::Presented`, and the physical frame that metal returns will be accompanied by a stand-alone frame.
 
-以热重载模式启动应用，在 VS Code 运行 **XRack: Sync Editor to Running App**。组件树可以查看组件属性、值的类型与可写性，以及记录和模型的采样。属性旁的 **Definition** 跳到声明。**Recent calls** 保留最近完成的 XR 回调和控件处理器，可查看调用链、耗时、参数类型，以及当前源码版本对应的调用位置和定义位置。
+The real-time additional application `XRACK_PROFILE_UI=1` started will also provide visual statistics for the current window, with the additional panel showing the same field. MCP `get_update_profile` also contains `viewportStatistics`. CPU records over time over the command recording slot. GPU totals and overwhelms the sampled 3D rendering and calculation channel. The final 2D synthesis and presentation is at other stages, and the Live Attach presentation feedback is shown separately. A maximum of 64 video-port records per frame and 512 channel timetamps, with three retorts skipping the frame during full-time GPU sampling.
 
-用 Bazel 运行仓库异步搜索示例时，可以显式指定会话发现目录。
+### Inspect a running application
+
+Start application in the heat load mode, running **XRack: Sync Editor to Running App** in VS Code. Component trees can see component properties, type and writeability of values, and sampling of records and models. attribute next to **Definition** jumps to the statement. **Recent calls** Keeps the recently completed XR Recon Control Processor, which can view the call chain, time-consuming, parameter type, and the corresponding call and defined position of the current source version.
+
+When searching for examples using Bazel, you can clearly specify the session discovery directory.
 
 ```sh
 XRACK_LIVE_PROJECT="$PWD" XRACK_DEBUG_VALUES=1 bazel run //examples/async_demo:async_demo_live
 ```
 
-Live Reload 生成的 Rust 组件提供 `try_new()`、`try_get_*` 和 `try_invoke_*`，分别返回启动、属性求值和回调调用的错误。异步搜索示例用 `try_new()` 报告首次加载失败。已有便利方法保留原来的 panic 行为。可变宿主回调重入会触发 AOT panic，解释器的动态调用接口返回重入错误。
+The Live Reload-generated Rust component provides `try_new()`, `try_get_*` and `try_invoke_*` and returns the error of startup, attribute demand and callback, respectively. The step search example `try_new()` reports that the initial loading failed. There are convenient ways to retain the original panic behaviour. The variable host return call triggers AOT Panic, and the interpreter's dynamic call interface returns the re-entry error.
 
-用 `XRACK_DEBUG_VALUES=1` 启动应用可额外捕获回调实参、返回值和已有缓存的私有属性值。未求值或已失效的私有绑定显示为无缓存。调用历史有容量上限。热重载前的帧仍可查看，源码跳转仅开放给当前版本。这个面板展示解释器里的 XR 调用帧。Rust 和 Python 宿主内部的堆栈及断点由各自的调试器提供。
+Starts with `XRACK_DEBUG_VALUES=1` the application to capture additional values of the adjuster, the return value and the existing cache of private properties. Private bindings that have not been requested or that have lapsed are shown to be no caches. Call history has a capacity cap. The frame before the heat load is still visible and the source jump is open only to the current version. This panel shows the XR call frame in the interpreter. The stacks and breakpoints within Rust and Python hosts are provided by their respective debuggers.
 
-在 macOS 或 Linux 上，可以把同一个开发会话接到 MCP 客户端。配置 `stdio` 启动命令及参数，例如：
+On MacOS or Linux, you can send the same development session to the MCP client. Configure `stdio` start-up commands and parameters such as:
 
 ```json
 {
@@ -180,20 +184,20 @@ Live Reload 生成的 Rust 组件提供 `try_new()`、`try_get_*` 和 `try_invok
 }
 ```
 
-先用 `list_sessions` 选择应用，再用 `get_ui_tree` 或 `get_node` 查值。用 `read_model` 分页读取公开的字符串或记录模型，继续翻页时核对 `modelRevision` 是否一致。用 `get_calls` 和 `get_call_stack` 查最近的调用，用 `get_diagnostics` 核对热重载错误和应用中的源码版本。这些查询工具只读取工作区里正在运行的开发会话。开启值捕获时，请使用适合共享给调试客户端的数据。
+Select the application first `list_sessions` and then use `get_ui_tree` or `get_node` values. Reads a public string or log model using `read_model` page breaks, checking whether `modelRevision` is consistent when continuing to turn over the page. Checks the latest calls with `get_calls` and `get_call_stack` and the source version of the heat load error and application with `get_diagnostics`. These query tools only read the development sessions that are running in the workspace. When the open value is captured, use data suitable for sharing to debug the client.
 
-`get_update_profile` 的 `renderSamples` 包含布局准备代次 `preparedRevision` 和当前帧的 `sceneChanges`。例如，`pooledRows` 和 `reusedRows` 可用于观察虚拟行离开与再次进入视口时的身份变化。`measure` 统计测量输入变化的节点，实际布局次数仍看 `layoutRuns`。
+`get_update_profile` `renderSamples` contains layout preparation subrogation `preparedRevision` and current frame `sceneChanges`. For example, `pooledRows` and `reusedRows` can be used to observe changes in identity when virtual lines leave and re-enter the view. `measure` The number of actual layouts `layoutRuns` for statistical measurement of input changes.
 
-### 录制交互和分析更新
+### Record interactions and analyze updates
 
-启动热重载示例时开启录制和采样。文本录制额外要求 `XRACK_DEBUG_VALUES=1`，会跳过密码输入。
+Starts the recording and sampling when thermal load example is activated. Text recording additional requirements `XRACK_DEBUG_VALUES=1` will skip password input.
 
 ```sh
 XRACK_LIVE_PROJECT="$PWD" XRACK_RECORD_UI=1 XRACK_PROFILE_UI=1 XRACK_DEBUG_VALUES=1 \
   bazel run //examples/async_demo:async_demo_live
 ```
 
-在 **Sync Editor to Running App** 面板点 **Copy Recording**，或用 MCP 的 `get_recording` 导出 JSON。首版记录主窗口中 ID 唯一的按钮点击、文本框的提交文本，以及成功应用的热重载代次。重复行、触摸手势和未命名目标需要单独验证。录制达到上限会标记为截断。在开发应用上额外设置 `XRACK_CONTROL_UI=1`，MCP 可按当前源码代次调用 `click` 和 `fill`。动作通过窗口的命中测试和输入交互处理。用 `wait_for_property` 等待属性值或模型行数达到预期，也可以把断言写进回放。
+Export JSON to **Sync Editor to Running App** panel point **Copy Recording**, or to MCP `get_recording`. The first record of the only ID button clicks in the main window, the text box submission text, and thermal reloading of the successful application. Repeating lines, touching gestures and unnamed targets need to be independently validated. Recording the upper limit will mark the cut. Additional settings for development applications `XRACK_CONTROL_UI=1` MCP can be called `click` and `fill` by the current source code. Actions are interactively processed through the hit test and input of the window. An assertion can also be written back with the `wait_for_property` waiting attribute value or model line number.
 
 ```sh
 bazel test //tests:ui_replay_test
@@ -201,11 +205,11 @@ XRACK_REPLAY_FILE=/absolute/path/recording.json \
   bazel run //tests:ui_replay_test -- replay_recorded_actions
 ```
 
-要把同一源码版本里的点击和填值变成可独立运行的测试，在 Attach 面板点 **Save UI Test**。选定保存位置后，可以为生成的 `.xrtest` 加上公开属性或焦点断言。打开测试文件并运行 **XRack: Run UI Test**，输出面板会显示通过的步骤数和首个失败的现场。带热重载步骤的录制仍可用 **Copy Recording** 导出供专用回放使用。参见 [声明式 UI 测试](testing.md#声明式-ui-测试)。
+To convert clicks and fills in the same source version into independently run tests at the Attach panel point **Save UI Test**. When you select a saving position, you can add an open attribute or focus to the generated `.xrtest`. Opens the test file and runs **XRack: Run UI Test**, the output panel will show the number of steps passed and the first failed site. Recording with thermal load steps is still available **Copy Recording** for export for exclusive playback. See [Declared UI Test](testing.md#declarative-ui-tests).
 
-### 回放异步搜索场景
+### Replay an asynchronous search
 
-异步搜索的 [回归场景](../tests/async_search_scene.json) 先后查询 `cloud` 和 `sensor`，再把结果行从 30px 改成 42px。场景先交付请求 2 的结果，然后交付迟到的请求 1。两种后端在每步都对照查询、加载状态与结果。在解释器中，源码版本 1 保存重载后的 42px 布局。Rust AOT 执行相同的输入和业务断言，使用它构建时生成的布局。
+[Return to scene](../tests/async_search_scene.json) search sequence `cloud` and `sensor` and change the result line from 30px to 42px. The scene delivers the result of request 2 and then the late request 1. Both backends cross-reference the query, load the status and results at each step. In the interpreter, source version 1 saves 42px layouts after reloading. Rust AOT performs the same input and business assertion, using the layout that it generates when it is constructed.
 
 ```sh
 mkdir -p .tools
@@ -214,25 +218,25 @@ XRACK_REPLAY_REPORT="$PWD/.tools/async-search-replay.html" \
   bazel run //tests:ui_replay_test -- replay_recorded_actions --exact
 ```
 
-用浏览器打开生成的 HTML。拖动滑块或按左右方向键，查看同一步的两个后端、实际物化结果的标签和行高。报告里的列表根据走过布局流程的节点生成，适合核对文本和状态。
+Opens the generated HTML with a browser. Drag the slider or press the left and right arrow keys to see the labels and row heights of the two backends of the same step, the actual materialization results. The list in the report is based on the nodes that walk through the layout process and is suitable for checking text and status.
 
-展开 **Changes and update counters**，可以把当前操作与前后的 `query`、`loading`、`result-query` 和 `results` 关联起来。报告同时记录该步骤的实际属性求值、缓存命中、无窗口布局次数、行实例化和命名视觉绑定读取。旧请求被拒绝的那一步可以直接检查属性差异为空，且没有重新布局。
+Expand **Changes and update counters** to link the current operation to the previous and subsequent `query`, `loading`, `result-query` and `results`. The report records the actual attribute value of the step, the Cache Cache, the number of window-free layouts, line exemplification and naming visual binding readings. The step in which the old request was rejected could directly check that the properties were empty and not re-programmed.
 
-**Structured events** 显示同一步收到的 `tracing` 事件。可以沿 `request_id` 查询请求发出与处理时的源码代次、处理结果、宿主调用了哪些属性写入，以及对应的更新计数。写入事件记录属性名和 Rust 调用位置，实际前后值从步骤快照读取。
+**Structured events** Shows the events `tracing` received at the same step. You can write down the source code id, the processing results, the properties used by the host for sending and processing the query along `request_id` and the corresponding updates. Writes the event record attribute and Rust call position, with actual back-to-back values read from the step snapshot.
 
-可从 **Copy Recording** 导出的 JSON 开始制作新场景。将 `version` 设为 `2`，给每次 `complete_search` 指定从 1 开始的请求编号，按想复现的顺序填入 `rows`。用 `expect_searches` 确认请求顺序，再加上 `expect_property` 和 `expect_results` 断言。给 `reload_layout` 写入 `edits` 列表，每项用 `before` 和 `after` 指定一个在当前源码中唯一的替换位置。保存 JSON 即可重新执行，也可以作为测试夹具提交。原来的版本 1 录制文件仍可直接回放。
+It can be. **Copy Recording** Exported JSON started making new scenes. Set `version` to `2` and assign each `complete_search` a request number starting with 1 and fill in `rows` in the order in which you want to repeat it. `expect_searches` The order of the confirmation request plus `expect_property` and `expect_results` assertions. Specifies `reload_layout` the only replacement position in the current source code for each of the `before` and `after` lists for writing `edits`. Saves JSON to re-execut and can also be submitted as a test kit. The original version 1 recorded files can still be played back directly.
 
-### 检查实时搜索请求
+### Inspect live search requests
 
 ```sh
 XRACK_LIVE_PROJECT="$PWD" XRACK_PROFILE_UI=1 bazel run //examples/async_demo:async_demo_live -- --trace
 ```
 
-附加运行中的应用后，在 **Request traces** 里选择请求编号，检查后台完成、UI 处理结果和属性写入。终端会输出同一个 `xrack::diagnostics` 事件流。窗口合并多次结果写入时，一条 UI 更新会列出当批次关联的请求编号。该模式也会开启窗口更新采样。事件字段包括请求编号、源码代次、处理结果及写入的属性名和源码位置。
+Appends a running application, select the request number in **Request traces**, check the background completion, UI processing results and properties written. The terminal will output the same `xrack::diagnostics` event stream., a UI update lists the number of requests associated with the batch. This model will also open the window to update sampling. Event fields include the requested number, the source id, the attribute name and the source location of the processing result and the writing.
 
-### 查看动效逐帧布局
+### Inspect layout frame by frame
 
-动效时间轴使用 [AnimationsDemo](../examples/layout/layout.xr) 中的线性条和延迟缓动条。XRack 按 10 毫秒采样过渡，检查两个后端的布局坐标一致，再用 GPU 导出解释器画面。拖动滑块可以查看该时刻的原始渲染和两个元素的布局边界。
+Dynamic time axis uses [AnimationsDemo](../examples/layout/layout.xr) linear strips and delay slow bars. XRack transitions by 10 milliseconds to check the alignment of layout coordinates at both back ends, and then export the image of the interpreter with GPU. Drag the slider to see the original rendering and the layout boundary of the two elements at the time.
 
 ```sh
 mkdir -p .tools
@@ -240,11 +244,11 @@ XRACK_MOTION_REPORT="$PWD/.tools/motion-timeline.html" \
   bazel run //tests:ui_motion_timeline_test -- sample_animation_timeline --exact
 ```
 
-每个采样帧的表格也会显示插值、布局、绘制与 GPU 读回、PNG 编码的耗时。绘制与读回按整段操作的墙钟时间计，包括 CPU 提交和等待。修改示例中 `animate` 的时长、延迟或 `cubic-bezier` 后，可重新生成报告进行对照。调用常规 `bazel test //tests:ui_motion_timeline_test` 会验证采样坐标。
+Each sample frame table also shows the time-consuming values of plugins, layouts, drawings and GPU reading back, and PNG coding. Draws and reads back a wall clock time count that is operated by the whole section, including CPU submission and waiting. Modifying examples `animate` of time, delay or `cubic-bezier` The report can then be regenerated for comparison. Call General `bazel test //tests:ui_motion_timeline_test` will verify the sampling coordinates.
 
-**UI updates** 和 MCP 的 `get_update_profile` 显示当前源码版本的 MLIR 计划和窗口更新样本。选择节点后可以查看该 ID 对应的编译决策和最近更新中的命名视觉绑定读取、行实例化数。窗口样本还包含属性实际求值数、缓存命中数、布局执行与复用次数，以及更新阶段的 CPU 耗时。视觉绑定读取包含取缓存的调用，CPU 耗时不含 GPU 绘制。列表行计数累加本次布局的实例化工作，同一行可能在多次准备中出现。
+**UI updates** and MCP `get_update_profile` displays the MLIR program and window update sample of the current source version. Select the node to see the corresponding decision of the ID to compile and the number of named visual bound readings, examples of lines in the most recent update. The window sample also contains the actual value of the attribute, the Cache Cache, the number of layout execution and reuses, and the CPU time-consuming phase of the update. Visual binding to read calls containing caches, CPU time-consuming without GPU drawings. Lists the number of rows that add to the illustrative work of this layout, and the same row may appear in multiple preparations.
 
-也可从编译器直接导出计划，带回源位置按控件核对重绘标记、静态子树和行缓存决策。
+You can also export the plan directly from the compiler and take it back to the source position to check the repainting tags, static sub-trees and line cache decisions by control.
 
 ```sh
 bazel run //:xrackc -- --emit update-plan examples/async_demo/async.xr

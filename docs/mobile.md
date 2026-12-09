@@ -1,10 +1,10 @@
-# 用 XRack 开发移动 App
+# Build mobile apps with XRack
 
-已有 Kotlin 或 Swift 应用可以使用 [XRack 移动 SDK](mobile-sdk.md)。以下内容适用于从同一份 Rust 和 `.xr` 源码构建两端的应用。
+Existing Kotlin and Swift apps can use the [XRack mobile SDK](mobile-sdk.md). This guide covers building standalone apps for both platforms from the same Rust and `.xr` sources.
 
-## 新建独立应用
+## Create a standalone app
 
-在 XRack 仓库中运行脚手架，目标目录会成为独立的 Bazel 工作区。生成的 `MODULE.bazel` 通过 `local_path_override` 引用当前 XRack 源码，应用逻辑在自己的 `main.rs` 和 `main.xr` 中。
+Run scaffolding in the XRack repository, and the target directory becomes a separate Bazel workspace. The generated `MODULE.bazel` refers to the current XRack source code by `local_path_override` and applies logic in its own `main.rs` and `main.xr`.
 
 ```sh
 python3 tools/new_mobile_app.py ../my-xrack-app
@@ -15,13 +15,13 @@ bazel run --config=ios-sim //:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-在 macOS 上用 Xcode 编译 iOS 应用。Android SDK、NDK 和 JDK 由 Bazel 提供，编译器的 LLVM 和 MLIR 也由 Bazel 提供。应用的根模块配置了目标 Rust 工具链和 Bazel 规则补丁。移动 XRack 源码后，在应用的 `MODULE.bazel` 更新引用路径。[脚手架模块配置](../tools/mobile_app_template/MODULE.bazel.in) · [Bazel 模块覆盖](https://bazel.build/versions/9.2.0/external/module#overrides)
+Compile iOS applications with Xcode on MacOS. Android SDK, NDK and JDK are provided by Bazel, and the compiler's LLVM and MLIR are also provided by Bazel. The applied root module configures the target Rust tool chain and the Bazel rule patch. Updates the reference path after moving the XRack source code in the applied `MODULE.bazel`. [Scaffolder module configuration](../tools/mobile_app_template/MODULE.bazel.in) · [Bazel Module Overwrite](https://bazel.build/versions/9.2.0/external/module#overrides)
 
-要从视频应用起步，用 `python3 tools/new_mobile_app.py --media ../my-xrack-player`。生成的项目带有 [移动 MediaPlayer 示例](../examples/video/MOBILE.md)、一段本地 MP4 和 `--config=mobile-media`，仍使用上面的 Android、iOS 构建命令。普通脚手架也提供 `--config=mobile-media`，可在自己的界面加上 `MediaPlayer` 后启用。应用根模块与 XRack 共用 FFmpeg 版本、补丁和解码配置。
+Use `python3 tools/new_mobile_app.py --media ../my-xrack-player` to start with video application. The generated items have [Move MediaPlayer Example](../examples/video/MOBILE.md), a local MP4 and `--config=mobile-media` and still use the Android, iOS command above. The normal scaffolding is also available `--config=mobile-media` and can be enabled after adding `MediaPlayer` to your interface. Apply the root module to share the FFmpeg version, patch and code configuration with XRack.
 
-`--config=android` 面向 `arm64-v8a`。在 Intel 模拟器上开发时，可用 `bazel build --config=android-x86_64 //:android_app` 构建 `x86_64` APK。保持平台目标名与实际 ABI 一致，`rules_android` 用它命名 APK 和 AAB 的原生库目录。主仓库和脚手架使用相同的 NDK 规则补丁。
+`--config=android` Face `arm64-v8a`. When developed on an Intel emulator, you can build `bazel build --config=android-x86_64 //:android_app` APK `x86_64`. Keeps the platform 's target name in line with the actual ABI, `rules_android` and uses it to name the original library directories of APK and AAB. The main repository and scaffolding use the same NDK rule patch.
 
-在独立应用目录中，可用 Bazel 下载的 ADB 安装调试 APK。先在 `BUILD.bazel` 修改应用标识和显示名称，若已修改标识，也更新启动命令中的包名。
+In a stand-alone application directory, you can debug AAPK with ADB downloadable from Bazel. Changes the name of the application and the name of the display first `BUILD.bazel` and updates the name of the package in the start-up order if the marking has been changed.
 
 ```sh
 adb_path="$(bazel cquery --output=files @androidsdk//:platform-tools/adb)"
@@ -30,13 +30,13 @@ adb="$(bazel info execution_root)/$adb_path"
 "$adb" shell am start -W -n dev.xrack.starter/dev.xrack.platform.XRackActivity
 ```
 
-应用可以在自己的 `MODULE.bazel` 中声明 Rust 依赖。使用 crate_universe 时为应用的 crate 仓库取独立名称，例如 `app_crates`。把应用 crate 的 Bazel 目标放入 `xr_mobile_application` 的 `deps`。
+Apply to declare Rust dependency in your own `MODULE.bazel`. Take a separate name `app_crates` for the crate repository that is applied when using the crate_universe. Place `deps` an application for the Krate Bazel target `xr_mobile_application`.
 
-## 规则用法
+## Bazel rule usage
 
-`xr_ui_library` 编译 `.xr` 界面，`xr_mobile_application` 用同一份 Rust 入口打包 Android APK、Android App Bundle 和 iOS App。从独立模块调用时，从 `@xrack` 加载相同规则。[仓库内的计数器源码](../examples/counter/BUILD.bazel)
+`xr_ui_library` Compile `.xr` interface, `xr_mobile_application` packs Android APK, Android App Bundle and iOS App with the same Rust entrance. Loads the same rules from `@xrack` when calling from a stand-alone module. [The counter source in the repository](../examples/counter/BUILD.bazel)
 
-`xr_ui_library` 默认从 XRack 源码构建编译器。已经有同版本、适配构建宿主的预编译 `xrackc` 时，可以把它放在应用工程中，用 `exports_files(["xrackc"])` 声明为工具文件，再为 `xr_ui_library` 设置 `compiler = ":xrackc"`。
+`xr_ui_library` Default to build a compiler from XRack source. If you already have the same version of the pre-compilation `xrackc` suitable to build the host, you can place it in the application project, declare it `exports_files(["xrackc"])` as a tool file and set it `xr_ui_library` `compiler = ":xrackc"`.
 
 ```python
 load("//bazel:mobile_app.bzl", "xr_mobile_application")
@@ -69,11 +69,11 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
 }
 ```
 
-`setup` 负责创建窗口和绑定业务回调。`srcs` 可以添加其他 Rust 模块，`compile_data` 可声明 `include_str!` 等编译期输入，`deps` 用于添加 Rust 依赖。`.xr` 导入和图片资源分别在 `xr_ui_library` 中用 `sources` 和 `assets` 声明。
+`setup` Creates windows and binds business calls. `srcs` You can add other Rust modules, `compile_data` enter compilation periods such as declaration `include_str!`, `deps` to add Rust dependency. `.xr` Imports and uses `sources` and `assets` declarations for photographic resources `xr_ui_library`.
 
 ## Android
 
-仓库的 `--config=android` 构建 arm64-v8a。规则生成的默认 Manifest 使用最低 API 26 和目标 API 36。
+Repository `--config=android` builds arm64-v8a. The default Manifest generated by the rule uses the lowest API 26 and the target API 36.
 
 ```sh
 bazel build --config=android --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -86,13 +86,13 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- \
   -s emulator-5570 shell am start -W -n dev.xrack.counter/dev.xrack.platform.XRackActivity
 ```
 
-替换设备编号后，上述 APK 可用于调试安装。`android_counter_bundle` 生成 `android_counter_bundle_unsigned.aab`，默认配置要求拆分包里的原生库按 16 KB 对齐。`bazel run //bazel:bundletool` 使用 Bazel 下载的 AAPT2 和 ADB 来生成、安装拆分包。上传 Play 时用项目的上传密钥签署 AAB。[Android 打包验证](../examples/android/README.md) · [bundletool](https://developer.android.com/tools/bundletool) · [Play 签名](https://developer.android.com/studio/publish/app-signing)
+The above-mentioned APK can be used for debugging installation with replacement device numbering. `android_counter_bundle` Generates `android_counter_bundle_unsigned.aab`. The default configuration requires that the primary bank in the subcontract be aligned with 16 KB. `bazel run //bazel:bundletool` Generates and installs subcontracts using APT2 and ADB downloads from Bazel. When uploading Play, sign AAB with the project upload key. [Android, pack and verify.](../examples/android/README.md) · [bundletool](https://developer.android.com/tools/bundletool) · [Play Signature](https://developer.android.com/studio/publish/app-signing)
 
-默认 Manifest 声明启动 Activity 和配置变更，并为生成的原生库填好 `android.app.lib_name`。独立 Rust 应用在运行时接收主题、字体大小、粗体文本、布局方向、对比度和动画偏好。自定义 Manifest 时，为应用保留 `android:supportsRtl="true"`，并在 Activity 的 `android:configChanges` 中保留 `uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection`，让这些设置可以在同一 Activity 中更新。[系统外观示例](../examples/mobile-appearance/README.md)
+Default Manifest declaration to start Activity and configuration changes and fill out the generated primary bank `android.app.lib_name`. Independent Rust applies the theme, font size, bold text, layout direction, contrast and animation preferences when running. Custom Manifest is reserved for application `android:supportsRtl="true"`, in Activity `android:configChanges` Retain `uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection`, so that these settings can be updated in the same Activity. [Example of system appearance](../examples/mobile-appearance/README.md)
 
-用生成的 Manifest 时，可在 `xr_mobile_application` 传入 `android_permissions = ["android.permission.INTERNET"]` 来允许联网。使用自定义 Manifest 的应用在 XML 中声明对应的 `<uses-permission>`。
+Use the generated Manifest to allow connection to `xr_mobile_application` in `android_permissions = ["android.permission.INTERNET"]`. Use custom Manifest applications to declare the corresponding `<uses-permission>` in XML.
 
-需要权限、深层链接、重启接收器或主题时，传入自己的 `android_manifest`，并在 `XRackActivity` 中保留如下元数据。`android_resources` 接收图标和主题等 Android 资源。`android_apk_options` 与 `android_bundle_options` 可分别设置底层 Bazel 规则的参数。[提醒示例 Manifest](../examples/mobile-notifications/AndroidManifest.xml)
+If permissions, deep links, rebooting receivers or themes are required, enter your own `android_manifest` and keep the following metadata in `XRackActivity`. `android_resources` Receives icons and themes, etc. Android resources. `android_apk_options` and `android_bundle_options` can set the parameters for the bottom Bazel rule, respectively. [Synchronising folder](../examples/mobile-notifications/AndroidManifest.xml)
 
 ```xml
 <meta-data android:name="android.app.lib_name" android:value="${xrackNativeLibrary}" />
@@ -107,51 +107,53 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-默认打包为 iPhone 和 iPad 应用，最低系统为 iOS 18.2。规则负责合入 XRack 的 UIKit 场景配置。用 `ios_infoplists` 传入自己的 plist，可以声明用量说明、URL Scheme 和应用配置。`ios_options` 可传入图标、entitlements 或 provisioning profile。[提醒示例配置](../examples/mobile-notifications/BUILD.bazel)
+The default package is iPhone and iPad applications, and the minimum system is iOS 18.2. The rule is for the UIKit scene configuration of XRack. Use `ios_infoplists` to upload your plist to declare a quantity description, URL Scheme and application configuration. `ios_options` Available icons, entitlements or proviviging profile. [Alarm Example Configuration](../examples/mobile-notifications/BUILD.bazel)
 
-真机打包用同一个目标和 `--config=ios-device`。在 `ios_options` 中设置 `provisioning_profile`，并让 Xcode 可访问与 Bundle ID、描述文件及目标设备匹配的签名身份。开发安装和 App Store 分发使用各自匹配的签名材料。[rules_apple 真机打包](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
+The real machine packs with the same goal and `--config=ios-device`. Sets `provisioning_profile` in `ios_options` and allows Xcode to access signature identities matching Bundle ID, description files and target devices. Develops the installation and App Store distribution of signature materials that match each. [I'm sorry, rules_apple, the real thing is packed.](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
 
-调用 `Desktop::credential_store()` 的应用可以在 `xr_mobile_application` 中设置 `ios_keychain = True`。未提供签名设置时，规则根据 Bundle ID 提供模拟器 Keychain 的应用身份。传入 `entitlements` 或 `provisioning_profile` 后，由应用的签名配置提供身份。[凭据示例配置](../examples/mobile-credentials/BUILD.bazel) · [Apple Keychain 访问组](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)
+The call `Desktop::credential_store()` application can be set `ios_keychain = True` in `xr_mobile_application`. When the signature setting is not provided, the rules provide the application identity of the simulator Keychain according to the Bundle ID. An identity is provided by the application signature configuration after entering `entitlements` or `provisioning_profile`. [Evidentiary Configuration](../examples/mobile-credentials/BUILD.bazel) · [Apple Keychain Access Group](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)
 
-`version` 和 `build_number` 分别设置规则生成的 Manifest 与 plist 中的版本和构建号。使用自己的文件时，在其中维护对应的版本字段。
+`version` and `build_number` set the version and build numbers of Manifest and plist that are generated by the rules. Maintains the corresponding version field in your own file when you use it.
 
-## 界面语言
+<a name="界面语言"></a>
 
-独立 Rust 应用默认使用系统提供的应用语言偏好。Fluent 语言包按偏好顺序协商，数字格式使用首选语言的地区规则。需要在组件初始化时读取翻译时，使用 `MyApp::new_with_locale(desktop.locale_context()?)`。应用内的语言选择使用 `Desktop::set_locale`，再用 `Desktop::follow_system_locale` 恢复系统偏好。Android 可在当前 Activity 中更新语言，前提是清单处理 `locale|layoutDirection`。在默认 Android Manifest 中可用 `android_locale_config = "@xml/app_locales"` 注册应用语言，并通过 `android_resources` 提供 XML。iOS 根据系统和应用声明的语言偏好选择语言。[移动语言示例](../examples/mobile-localization/README.md)
+## App language
 
-## 独立窗口的动画调度
+Independent Rust applies the application language preferences provided by the default use system. Fluent language packages are negotiated in preference order, and the number format uses the regional rules for the preferred language. Use `MyApp::new_with_locale(desktop.locale_context()?)` to read translations when components are initialised. Select the language in application `Desktop::set_locale` and use `Desktop::follow_system_locale` to restore the system preference. Android can update the language in the current Activity if the list is processed `locale|layoutDirection`. Available `android_locale_config = "@xml/app_locales"` for the default Android Manifest to register an application language and make XML available by `android_resources`. iOS selects the language according to the system and the language preferred by the application of the declaration. [Example of moving language](../examples/mobile-localization/README.md)
 
-Android 和 iOS 的独立窗口通过系统刷新回调推进连续动画和绘制。延迟开始的动画和画面和视图尺寸未变化时，帧回调可以继续推进动画时钟。系统请求重绘或画面变化时，独立窗口会提交新帧。普通定时器仍按各自的截止时间唤醒。应用退到后台时会暂停待处理的刷新，回来后重新建立帧动画的时间基准。惯性滚动、边界回弹、滑动翻页和选择轮吸附也会在显示刷新时按实际经过的时间采样。可以用帧采样示例检查绘制前回调，并试用松手后的惯性滚动。[帧采样示例](../examples/mobile-frame-pacing/README.md)
+## Animation scheduling in standalone windows
 
-## 移动端内存压力
+Standalone Android and iOS windows advance continuous animation and draw on display refresh callbacks. While an animation is waiting to start, or when the scene and view size are unchanged, a callback can advance the animation clock without submitting a frame. A system redraw or a visual change submits a new frame. Ordinary timers still wake at their deadlines. Backgrounding pauses pending refreshes. Returning to the foreground resets the frame animation time base. Inertial scrolling, overscroll bounce, page swipes, and picker snapping also use elapsed time at display refresh. The [frame sampling example](../examples/mobile-frame-pacing/README.md) shows the pre-draw callbacks and inertial scrolling after release.
 
-独立应用收到 Android 的内存裁剪回调或 iOS 的内存警告时，会回收可以重建的渲染缓存，包括图片纹理、复用的图层、字形遮罩和临时绘制目标。进入后台时也会回收这些缓存。组件属性、业务数据和当前编辑不因这次回收而重置，下一次绘制按需重建资源。应用进程被系统结束时，由[应用会话恢复](../examples/mobile-session/README.md)保存业务状态。[Android 内存回调](https://developer.android.com/reference/android/content/ComponentCallbacks2) · [UIKit 内存警告](https://developer.apple.com/documentation/uikit/responding-to-memory-warnings)
+## Memory pressure on mobile
 
-## 接入系统功能
+When independent applications receive a memory cutback from Android or a memory warning from iOS, recreateable rendering caches, including graphic texture, reused layers, font masks and temporary drawing targets. These caches are also recovered when you enter the background. Component properties, business data and current editing are not reset for this recovery, and the next mapping will recreate resources as needed. The application process is saved by [Apply Session Restore](../examples/mobile-session/README.md) at the end of the system. [Android memory logbacks](https://developer.android.com/reference/android/content/ComponentCallbacks2) · [UIKit Memory Warning](https://developer.apple.com/documentation/uikit/responding-to-memory-warnings)
 
-需要打开系统面板或申请授权时，在界面回调中用 `spawn_local` 等待 `DesktopWindow` 的异步接口。系统面板关闭后，可以在同一个任务中更新界面状态。
+## Integrate platform services
 
-| 应用场景 | Android 和 iOS 用法 |
+Use back in interface when opening the system panel or requesting authorization `spawn_local` Wait. `DesktopWindow` The walk-through interface. When the system panel is closed, you can update the interface status in the same task.
+
+| Apply scene | Android and iOS usage |
 | --- | --- |
-| 恢复被系统重建的应用会话和导航位置 | [会话恢复示例](../examples/mobile-session/README.md) |
-| 保存并恢复离线草稿，用私有缓存暂存导出副本 | [离线笔记示例](../examples/mobile-notebook/README.md) |
-| 保存刷新令牌，在退出登录时清除本地凭据 | [移动端凭据存储](desktop.md#移动端凭据存储) |
-| 自动填充登录信息、联系人和收货地址 | [移动端自动填充示例](../examples/mobile-autofill/) |
-| 打开敏感页面前让系统验证设备所有者 | [设备认证示例](../examples/mobile-authentication/README.md) |
-| 拍照、从相册多选、保存照片 | [相机与相册示例](../examples/mobile-camera/README.md) |
-| 从系统「打开方式」接收文档 | [接收文档示例](../examples/mobile-documents/README.md) |
-| 从分屏中的其他应用拖入文件 | [系统文件拖放示例](../examples/mobile-file-drop/README.md) |
-| 读取文件、记住目录、导出或分享文件 | [文件与分享接口](desktop.md#ios-文件与相册) |
-| 用 `.xr` 的 `FileDialog` 导入项目目录和其中的相对路径资源 | [Android 目录导入](../examples/android/guide.zh-CN.md#声明式目录导入) · [iOS 目录导入](../examples/ios/guide.zh-CN.md#声明式目录导入) |
-| 播放点击、确认和提示音 | [移动 SoundEffect 示例](../examples/sound_effect/MOBILE.md) |
-| 播放本地视频和 HTTPS HLS、暂停和拖动进度 | [移动 MediaPlayer 示例](../examples/video/MOBILE.md) |
-| 申请麦克风权限、接入语音输入 | [移动端语音输入](desktop.md#移动端语音输入) · [权限示例](../examples/mobile-permissions/README.md) |
-| 打开浏览器、其他应用或当前应用的系统设置 | [外部链接和设置接口](desktop.md#打开外部链接和应用设置) |
-| 进入播放页时请求横屏，退出时恢复系统旋转策略 | [屏幕方向示例](../examples/mobile-orientation/README.md) |
-| 切换系统栏图标明暗和沉浸模式 | [系统栏示例](../examples/mobile-system-bars/README.md) |
-| 显示离线状态，在按流量计费时调整同步策略 | [网络状态示例](../examples/mobile-network/README.md) |
-| 在导航、阅读或播放期间保持屏幕常亮 | [屏幕常亮接口](desktop.md#移动端屏幕常亮) |
-| 签到时读取当前坐标，在地图页面持续追踪位置 | [前台单次和连续定位](desktop.md#移动端定位) |
-| 在前后台切换时保存状态、从链接打开指定页面 | [应用事件](desktop.md#移动端应用事件) |
-| 计划本地提醒、点击通知跳转 | [本地通知示例](../examples/mobile-notifications/README.md) |
-| 在选择变化、确认或错误时请求系统触觉反馈 | [触觉反馈示例](../examples/mobile-feedback/README.md) |
+| Restore application sessions and navigation positions rebuilt by the system | [Session Restoration Example](../examples/mobile-session/README.md) |
+| Save and restore the offline draft and export copies with the private cache hold | [Example of offline notes](../examples/mobile-notebook/README.md) |
+| Save refreshing tokens and clear local documents when exiting login | [Move End Certificate Storage](desktop.md#mobile-credential-storage) |
+| Automatically fill login information, contacts and receiving addresses | [Auto-fill examples of moving-ends](../examples/mobile-autofill/) |
+| Open sensitive pages and get the system to verify the device owner. | [Example of Device Authentication](../examples/mobile-authentication/README.md) |
+| Photos, multiple selections from photo albums, preservation of photographs | [Example of camera and album](../examples/mobile-camera/README.md) |
+| Receive documents from the system Open Method | [Example of document received](../examples/mobile-documents/README.md) |
+| Receive a file dragged from another app in split-screen mode | [System file drag and drop](../examples/mobile-file-drop/README.md) |
+| Read files, remember directories, export or share files | [File & Sharing Interface](desktop.md#ios-files-and-photos) |
+| Import project directories and relative path resources from `.xr` `FileDialog` | [Android Directory Import](../examples/android/guide.zh-CN.md#声明式目录导入) · [iOS Directory Import](../examples/ios/guide.zh-CN.md#声明式目录导入) |
+| Play clicks, confirmations and beeps | [Move SoundEffect Example](../examples/sound_effect/MOBILE.md) |
+| Play local videos and HTTPS HLS, pause and drag progress | [Move MediaPlayer Example](../examples/video/MOBILE.md) |
+| Request microphone access, access voice input | [Mobile voice input](desktop.md#mobile-voice-input) · [Example of competence](../examples/mobile-permissions/README.md) |
+| Open system settings for browsers, other applications or current applications | [External links and setting interfaces](desktop.md#open-external-links-and-settings) |
+| Request screen screens when entering the playpage, restore system rotation policy when exiting | [Example of screen orientation](../examples/mobile-orientation/README.md) |
+| Toggle system column diagrams to indicate dark and immersion patterns | [Examples of system columns](../examples/mobile-system-bars/README.md) |
+| Show the offline status and adjust the sync strategy to traffic-based hours | [Example of network status](../examples/mobile-network/README.md) |
+| Keep screen bright during navigation, reading or playing | [Screen Lighting Interface](desktop.md#keep-the-display-awake-on-mobile) |
+| Read current coordinates on arrival and keep track of positions on the map page | [foreground single and continuous positioning](desktop.md#mobile-location) |
+| Save status on back-to-back switch, open specified page from link | [Apply Events](desktop.md#mobile-app-events) |
+| Schedule local alarms, click notifications jump | [Examples of local notifications](../examples/mobile-notifications/README.md) |
+| Request system touchback when selecting changes, confirmations or errors | [Example of tactile feedback](../examples/mobile-feedback/README.md) |

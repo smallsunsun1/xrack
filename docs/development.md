@@ -1,27 +1,27 @@
-# 项目构建与验证
+# Build and verify XRack
 
-## 打包 UI 模块
+## Package UI modules
 
-用 `xrackc path/to/library.xr --emit package --output dist/library` 生成可移动的目录。目录包含 `xrack-module.json`、AOT Rust 源码、优化后的 MLIR，以及编译中读取的源码和资源。输出路径是一个新目录。
+Run `xrackc path/to/library.xr --emit package --output dist/library` to create a relocatable directory. It contains `xrack-module.json`, generated Rust for AOT, optimized MLIR, and the source and asset files read during compilation. Choose an output directory that does not exist yet.
 
-在 XRack 源码中可通过 `import { Panel } from "dist/library/xrack-module.json";` 引用导出的组件。LSP 跳转到清单中的源码入口。Rust 宿主可以用 `xrack_interpreter::load_module_package("dist/library")` 读取解释器产物，也可以将清单列出的生成 Rust 文件放入原有 AOT 构建。
+Use `import { Panel } from "dist/library/xrack-module.json";` in `.xr` to reference an exported component. The language server can navigate to the source entry in the manifest. Rust hosts can call `xrack_interpreter::load_module_package("dist/library")` to use the interpreter artifact, or add the generated Rust listed in the manifest to an AOT build.
 
-[返回项目首页](../README.md)
+[Back to the project README](../README.md)
 
-## 构建和运行
+## Build and run
 
-要求 Bazel 9.2.0 / Bazelisk 和 JDK 17+（用于 ANTLR generator）。Bazel 通过 Bzlmod 获取 LLVM 提供的 **C++20** 编译器、链接器和目标平台 SDK。首次构建会从源码编译 LLVM/MLIR，耗时明显多于增量构建。
+Install Bazel 9.2.0 or Bazelisk and JDK 17 or later for the ANTLR generator. Bazel uses Bzlmod to provide the LLVM C++20 compiler, linker, and platform SDK. A cold build compiles LLVM and MLIR from source and takes significantly longer than an incremental build.
 
-`Cargo.Bazel.lock` 记录 crate_universe 的依赖图，供独立 Bazel 应用引用 XRack 时使用。修改 Cargo 依赖、crate 注解或支持的 Rust 目标后，更新 `Cargo.lock`，再重新生成 Bazel 的 Rust 依赖锁文件。
+`Cargo.Bazel.lock` contains the crate_universe dependency graph used by standalone Bazel apps that depend on XRack. When changing Cargo dependencies, crate annotations, or Rust targets, update `Cargo.lock` and regenerate the Bazel Rust dependency lockfile.
 
 ```sh
 CARGO_BAZEL_REPIN=workspace CARGO_BAZEL_REPIN_ONLY=crates \
   bazel query --repo_env=CARGO_BAZEL_ISOLATED=false @crates//:tokio
 ```
 
-更新移动端工具链版本或规则补丁时，一并检查 `tools/mobile_app_template/MODULE.bazel.in` 和 `tools/new_mobile_app.py` 里的独立项目配置。
+When updating the mobile toolchain or rule patches, also check the standalone configuration in `tools/mobile_app_template/MODULE.bazel.in` and `tools/new_mobile_app.py`.
 
-移动应用脚手架复制 `bazel/media.MODULE.bazel`、`bazel/media.bazelrc` 及配套补丁。新增媒体解码开关时修改共享 Bazel 配置，再从新生成的独立工程验证 `--config=mobile-media`。
+The mobile scaffolder copies `bazel/media.MODULE.bazel`, `bazel/media.bazelrc`, and their patches. Update the shared Bazel configuration when adding media decoder flags and verify `--config=mobile-media` in a newly generated standalone project.
 
 ```sh
 bazel build //:xrackc
@@ -54,11 +54,11 @@ bazel run //examples/tooltip:tooltip
 bazel run //examples/tree:tree
 bazel run //examples/async_demo:async_demo
 
-# 在真实 GPU 上运行离屏验证和导出 PNG
+# Run offscreen checks and export PNGs on a hardware GPU
 bazel test //tests:gpu_test --test_output=all
 bazel run //examples/counter:counter_snapshot -- /tmp/counter.png
 
-# 默认输出 Rust；-o 指定输出路径
+# Emit Rust by default. Use -o to choose the output path.
 bazel run //:xrackc -- examples/counter/counter.xr -o /tmp/counter.rs
 bazel run //:xrackc -- --emit mlir examples/counter/counter.xr
 bazel run //:xrackc -- --emit mlir-raw examples/counter/counter.xr
@@ -67,15 +67,15 @@ bazel run //:xrackc -- --emit hir examples/counter/counter.xr
 bazel run //:xrackc -- --check examples/counter/counter.xr
 ```
 
-系统、`rust-toolchain.toml`、`Cargo.toml` 和 `rules_rust` toolchain 使用 Rust **1.99.1**、edition **2024**；`rules_rust` 固定为 **0.75.0**。依赖版本由 `Cargo.lock` 与 `MODULE.bazel.lock` 锁定。
+The system toolchain, `rust-toolchain.toml`, `Cargo.toml`, and the `rules_rust` toolchain use Rust **1.99.1** and edition **2024**. `rules_rust` is pinned to **0.75.0**. `Cargo.lock` and `MODULE.bazel.lock` pin dependencies.
 
-MLIR 通过 `llvm` module **0.8.26** 导出的 `@llvm-project` 构建，LLVM 版本固定为 **23.1.2**。目标与执行阶段都由 `@llvm//toolchain:all` 提供 C++ 工具链。Linux 使用 glibc 2.28 目标平台，macOS 使用 LLVM module 管理的 Apple SDK，Windows 保持 MSVC ABI。
+Bazel builds MLIR from `@llvm-project`, exported by the `llvm` module **0.8.26**, with LLVM pinned to **23.1.2**. `@llvm//toolchain:all` supplies the target and execution C++ toolchains. Linux targets glibc 2.28, macOS uses the Apple SDK managed by the LLVM module, and Windows uses the MSVC ABI.
 
-Windows 的 Bazel genrule 需要 Bash。下载 MSVC runtime 和 Windows SDK 前，请核对 [Microsoft 组件许可要求](https://github.com/hermeticbuild/windows_support)，并在有权使用这些组件时设置 `BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1` 和 `BAZEL_WINDOWS_SDK_EULA=1`。
+Bazel genrules on Windows require Bash. Before downloading the MSVC runtime and Windows SDK, review the [Microsoft component license requirements](https://github.com/hermeticbuild/windows_support). If you are authorized to use them, set `BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1` and `BAZEL_WINDOWS_SDK_EULA=1`.
 
-Bazel 使用配套的 Rust 目标生成器和 `antlr4rust 0.6.0` runtime。`.g4` 变化后，Bazel 通过 JDK 重新生成 Rust lexer、parser 和 listener。JDK 只用于生成源码。
+Bazel uses the matching Rust target generator and `antlr4rust 0.6.0` runtime. When `.g4` changes, Bazel uses the JDK to regenerate the Rust lexer, parser, and listener. Only source generation needs the JDK.
 
-Cargo workspace 为依赖管理和可选 Rust 静态检查提供支持。`.cargo/config.toml` 将构建产物放到 `.tools/cargo-build/`。静态检查读取 Bazel 生成的 Rust parser 和 MLIR C bindings。
+The Cargo workspace provides dependency management and optional Rust static checks. `.cargo/config.toml` puts artifacts in `.tools/cargo-build/`. The checks use the Rust parser and MLIR C bindings generated by Bazel.
 
 ```sh
 bazel build //grammar:generate_rust //mlir:c_bindings_out_dir
@@ -84,7 +84,7 @@ export XRACK_MLIR_BINDINGS="$(pwd)/bazel-bin/mlir/c_bindings_out_dir"
 cargo check --workspace --exclude 'xrack-mlir-bin-*' --locked
 ```
 
-Rust 格式检查和 Clippy 使用 Bazel 的 Rust 工具链。Clippy 检查手写 Rust，并将 correctness 类诊断作为构建错误。生成的 UI 代码通过编译器测试验证。
+Rust formatting and Clippy use the Bazel Rust toolchain. Clippy checks handwritten Rust code and treats correctness diagnostics as build errors. Compiler tests verify generated UI code.
 
 ```sh
 bazel build --config=fmt //... //tests:gpu_test
@@ -92,23 +92,23 @@ bazel build --config=lint //... //tests:gpu_test
 bazel build --config=lint --config=media //crates/xrack-media:xrack_media
 ```
 
-`--config=lint` 将生产代码中的 `unwrap()` 和 `expect()` 视为构建错误。CI 在各平台运行相同的检查，并显式检查媒体后端。`--config=lint-strict` 是兼容别名。测试断言由 Clippy 配置放行。若函数已建立可核实的不变量，可用带 `reason` 的局部 `#[expect(clippy::expect_used)]`。
+`--config=lint` treats `unwrap()` and `expect()` in production code as build errors. CI runs the same checks across platforms and checks the media backend explicitly. `--config=lint-strict` is a compatibility alias. The Clippy configuration allows assertions in tests. A function with a verified invariant can use a scoped `#[expect(clippy::expect_used)]` with a `reason`.
 
-依赖 MLIR 原生库的可执行文件和测试通过 Bazel 构建。Cargo 可用于运行独立的 parser 测试，执行 `cargo test -p xrack-parser --locked` 前先按上文生成 Rust parser 并设置 `XRACK_ANTLR_DIR`。
+Build executables and tests that depend on native MLIR libraries using Bazel. Cargo can run the standalone parser tests. Generate the Rust parser as described above and set `XRACK_ANTLR_DIR` before running `cargo test -p xrack-parser --locked`.
 
-## Bazel 磁盘缓存
+## Bazel disk cache
 
-仓库 `.bazelrc` 默认启用 `--disk_cache=~/.cache/bazel/xrack`。此缓存保存构建动作输出，可以跨 Bazel 重启、不同 output base 和兼容的 worktree 复用；它与下载源码包的 repository cache、当前 output base 的增量缓存分开。
+The repository's `.bazelrc` enables `--disk_cache=~/.cache/bazel/xrack` by default. This cache stores build action outputs and can be reused across restarts, output bases, and compatible worktrees. The repository cache for downloaded sources and the current output base's incremental cache are separate.
 
-本地并发数由 Bazel 根据宿主资源自动确定，需要临时调整时可传 `--jobs=N`。GitHub Actions 为 Linux 和 Windows runner 设置 4 个 job，为 macOS arm64 runner 设置 3 个。
+Bazel chooses local concurrency based on host resources. Override it with `--jobs=N` when needed. GitHub Actions uses four jobs on Linux and Windows and three on macOS arm64.
 
-本地回收策略为 `--experimental_disk_cache_gc_max_size=60G` 和 `--experimental_disk_cache_gc_max_age=30d`，给 LLVM/MLIR 及不同目标平台的产物留出空间。GitHub Actions 将 runner 的 Bazel 缓存清理目标设为 100 GiB，实际可用空间由 runner 提供。空间有限时可在命令上覆盖，例如 `--experimental_disk_cache_gc_max_size=30G`。
+The local cache uses `--experimental_disk_cache_gc_max_size=60G` and `--experimental_disk_cache_gc_max_age=30d` to allow space for LLVM, MLIR, and multiple target platforms. GitHub Actions targets 100 GiB for runner cache collection, subject to available runner storage. You can lower the limit on the command line, for example with `--experimental_disk_cache_gc_max_size=30G`.
 
-可用 `bazel info --announce_rc output_base` 检查实际加载的配置。构建摘要里的 `disk cache hit` 表示从共享磁盘缓存取回产物，`action cache hit` 表示当前 output base 已有产物。Bazel 在命中磁盘缓存时也会回放动作保存的编译警告，可用摘要里的 sandbox 执行数确认实际执行量。切换编译模式、目标平台、工具链或编译选项会形成不同的动作缓存键。
+Use `bazel info --announce_rc output_base` to see the loaded configuration. In the build summary, a `disk cache hit` restores outputs from the shared disk cache and an `action cache hit` uses outputs already present in the current output base. Bazel can replay saved compiler warnings on a cache hit. Check the sandbox execution count for live work. Changing the build mode, platform, toolchain, or compiler options produces different cache keys.
 
-GitHub Actions 由 `main` 的 push 构建保存缓存，PR 和发布 tag 可以恢复该缓存。合并后的首次 `main` 构建负责填充缓存。CI 的 Bazel 构建使用默认 `opt` 模式，Cargo 运行时测试和独立消费示例使用 `--release`。
+GitHub Actions saves the cache from pushes to `main`. Pull requests and release tags can restore it. The first `main` build after a merge fills the cache. Bazel CI uses the default `opt` mode. Cargo runtime tests and standalone consumers use `--release`.
 
-## Bazel 中使用 UI 文件
+## Use UI files from Bazel
 
 ```python
 load("//bazel:xrack.bzl", "xr_ui_library")
@@ -119,43 +119,43 @@ xr_ui_library(
 )
 ```
 
-该宏创建代码生成 action 和正常的 `rust_library`。Rust 应用依赖 `:counter_ui`，使用 `counter_ui::Counter`；不需要 `build.rs` 或手动管理生成路径。生成代码只依赖 `xrack-runtime`。
+The macro defines a code generation action and a regular `rust_library`. A Rust app depends on `:counter_ui` and uses `counter_ui::Counter`. It needs neither `build.rs` nor a generated source path. Generated code depends only on `xrack-runtime`.
 
-内建控件在 XR dialect 中使用 `#xr.item_kind<ComboBox>` 这样的枚举属性。控件编号和名称来自同一份 Rust 清单，生成 TableGen 定义供 MLIR 优化和验证使用。读入旧模块时，`kind = "ComboBox"` 会转换成对应的枚举属性。用户组件实例继续引用模块中的组件符号。
+Built-in controls use enum attributes such as `#xr.item_kind<ComboBox>` in the XR dialect. Control IDs and names come from a shared Rust catalog, which also generates the TableGen definitions used for verification and optimization. Loading an older module converts `kind = "ComboBox"` to the enum attribute. User components still reference symbols in the module.
 
-生成的 Rust 源码带有 `CODEGEN_ABI_VERSION` 断言，编译器和运行时需要来自兼容的构建。索引模型投影、融合字符串拼接和 3D 球体查询使用对应的运行时入口，场景材质、贴图和槽位覆盖使用配套的运行时类型。场景投影按值接收模型。运行时节点类型使用 `ItemKind`，生成代码 ABI 为 115。Bazel 会重新生成受影响的 UI。复用外部 AOT 源码的项目需要同步更新运行时，并使用配套 `xrackc` 重新生成源码。
+Generated Rust asserts `CODEGEN_ABI_VERSION`, so the compiler and runtime must come from compatible builds. Indexed model projections, fused string concatenation, and 3D sphere queries use their corresponding runtime operations. Scene materials, textures, and slot overrides use version-matched runtime types. Scene projections take models by value. Runtime nodes use `ItemKind`, and the generated ABI is 115. Bazel regenerates affected UI code. If you build external AOT sources, update the runtime and regenerate them with the matching `xrackc`.
 
-嵌入式浏览器宿主可从 `WindowEffects::collect` 取得经过可见性筛选的计时器注册。收到浏览器帧通知后，用宿主的时钟构造 `FrameTick`，调用 `TimerRegistration::frame_delivery` 收集这一帧的交付，再逐个触发。Canvas 和 `FrameAnimation` 的回调沿用运行时的实例与注册版本检查。在 Canvas 回调中同步读取像素或测量文字时，用 `Renderer::canvas_callback_scope` 为交付绑定窗口上下文。
+A browser host can call `WindowEffects::collect` for visible timer registrations. On a browser frame notification, build a `FrameTick` from the host clock, collect deliveries with `TimerRegistration::frame_delivery`, and dispatch them. Canvas and `FrameAnimation` callbacks keep the runtime checks for instance identity and registration version. To read pixels or measure text synchronously in a Canvas callback, attach the window context to the delivery with `Renderer::canvas_callback_scope`.
 
-带图片的目标在 `xr_ui_library` 里用 `assets = ["assets/icon.svg"]` 声明每个资源。Bazel 会在资源内容变化时重新运行代码生成。编译后的程序可以脱离源目录运行。
+In an `xr_ui_library` with images, declare each resource with `assets = ["assets/icon.svg"]`. Bazel reruns code generation when an asset changes. The compiled application can run outside the source directory.
 
-移动应用可用 `xr_mobile_application` 配置 Android 和 iOS 打包，并用 `mobile_main!` 从同一个 Rust `setup` 函数启动两端宿主。[移动 App 开发](mobile.md)
+Configure Android and iOS packages with `xr_mobile_application` and use `mobile_main!` to launch both hosts from a shared Rust `setup` function. [Mobile app development](mobile.md)
 
-`import { Card as BaseCard } from "widgets.xr";` 可导入相对路径文件中导出的组件。Bazel 目标用 `sources = ["widgets.xr"]` 声明每个直接或间接导入文件。自定义组件可继承导入的组件，复用子树并覆盖可写输入与根元素绑定。
+`import { Card as BaseCard } from "widgets.xr";` imports an exported component from a relative path. List every direct and transitive import in the Bazel target's `sources = ["widgets.xr"]`. A custom component can inherit an imported component, reuse its subtree, and override writable inputs and root element bindings.
 
-组件实例的 `in-out` 属性支持双向链接，例如 `editor := Editor { draft <-> root.document; }`。初值来自右侧，父组件、子组件的控件事件和后续赋值都通过同一属性读写。也可链接到兄弟实例的可写属性，或在多层封装中继续传递链接。编译器要求两端类型一致，并拒绝循环。单向输入仍可按原有方式绑定和覆盖。
+An instance's `in-out` properties support two-way links such as `editor := Editor { draft <-> root.document; }`. The right side supplies the initial value. Parent code, child events, and subsequent assignments access the same property. You can link to a writable sibling property or forward the link through nested components. The compiler requires matching types and rejects cycles. One-way inputs continue to support bindings and overrides.
 
-声明也可以用 `in-out property <string> draft <-> entry.text;` 把内部属性公开为组件 API。目标可以是静态可寻址的可写声明，或文本框、双态复选框和开关、数值框及滑块的编辑属性。别名继承目标的默认值；调用方传入绑定时，编译器将其转发到最终存储位置。多个别名可以公开同一属性，同一个实例初始化该存储位置时只接受一个输入绑定。
+A declaration such as `in-out property <string> draft <-> entry.text;` exposes an internal property as component API. The target can be a statically addressable writable declaration or the editable property of a text field, binary checkbox, switch, number field, or slider. The alias inherits the target default. The compiler forwards caller bindings to the final storage location. Several aliases can expose one property, but an instance can initialize that storage location with only one input binding.
 
-虚拟列表和网格中的组件实例可将输入链接到可写模型的字符串项、整条记录或记录字段，例如 `for task in root.tasks : Editor { draft <-> task.name; }`。写入按行标识定位并合并到当前记录，保留其他字段。排序、插删和模型替换后，旧场景的事件会核对行标识。运行 `bazel run //examples/stepper:stepper -- --linked` 体验跨组件编辑和模型行编辑。
+A component instance in a virtual list or grid can link an input to a string item, a whole record, or a record field in a writable model, as in `for task in root.tasks : Editor { draft <-> task.name; }`. Writes find the row by identity and merge into the current record, preserving other fields. Events from an older scene check the row identity after sorting, insertion, deletion, or model replacement. Run `bazel run //examples/stepper:stepper -- --linked` to try cross-component and model row editing.
 
-## 测试
+## Tests
 
-内置属性的补全和控件参考页共用 `xrack-ir` 的属性目录。新增或删除公开属性时，同步更新 `crates/xrack-ir/src/builtin_properties.rs` 中的名称。属性所属控件、类型和绑定权限由 `semantic.rs` 中的语义查询决定。`bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` 会检查目录覆盖，并逐个控件核对可绑定属性的补全。
+Built-in property completion and the generated reference share the `xrack-ir` property catalog. When adding or removing a public property, update `crates/xrack-ir/src/builtin_properties.rs`. Semantic queries in `semantic.rs` determine which controls own the property, its type, and its binding permissions. `bazel test //crates/xrack-ir:builtin_properties_test //crates/xrack-lsp:xrack_lsp_test` checks catalog coverage and bindable property completion for each control.
 
-`bazel test //crates/xrack-parser:parser_test` 对照迁移时从 C++ 前端采集的完整 AST 和诊断快照。用例覆盖表达式、Unicode、BOM、CRLF 和错误恢复。JSON 快照只用于回归测试。
+`bazel test //crates/xrack-parser:parser_test` compares full AST and diagnostic snapshots collected from the C++ frontend during migration. Tests cover expressions, Unicode, BOM, CRLF, and error recovery. JSON snapshots are used only for regression tests.
 
-`bazel test //tests:mlir_pass_test` 对同一原生模块断言优化前后的 SSA 和操作结构。用例覆盖常量折叠、CSE、动态分支及跨赋值的读取顺序。
+`bazel test //tests:mlir_pass_test` checks SSA and operation structure before and after optimization in the same native module. The tests cover constant folding, CSE, dynamic branches, and read order across assignments.
 
-`bazel test //tests:ui_interaction_test` 用控件 ID 驱动点击、键盘导航和文本输入，在确定性的布局下验证计数器、模态对话框与选择控件。该目标可在无 GPU 的 CI 中运行。`bazel test //tests:gpu_test` 额外使用原生图形适配器验证离屏像素和绘制路径。
+`bazel test //tests:ui_interaction_test` drives clicks, keyboard navigation, and text input by control ID in a deterministic layout. It covers counters, modal dialogs, and selection controls, and can run in CI without a GPU. `bazel test //tests:gpu_test` uses a native adapter to check offscreen pixels and draw paths.
 
-`bazel test //tests:ui_text_benchmark --nocache_test_results` 测中英混排长文档在 73 个不同宽度下的重排，以及固定宽度中文文档的纵向滚动。两个用例都在 2× 离屏纹理上逐帧等待 GPU 完成，之后报告第 17 帧起的 P50、P95 和 P99。比较时保持设备、GPU 后端和系统字体一致。
+`bazel test //tests:ui_text_benchmark --nocache_test_results` measures reflow at 73 widths for a long document mixing Chinese and English, and vertical scrolling of a fixed-width Chinese document. Both cases draw to a 2× offscreen texture and wait for the GPU per frame. They report P50, P95, and P99 starting at frame 17. Keep the device, GPU backend, and system fonts consistent when comparing results.
 
-在 `bazel-testlogs/tests/ui_text_benchmark/test.outputs/` 查看 `wrapped-document-benchmark.json` 和 `wrapped-document-scroll-benchmark.json`。报告分别记录 73 帧重排和 112 帧滚动的输入位置、场景准备、绘制和提交、GPU 等待及整帧时间。单测滚动时可以加 `--test_arg=wrapped_document_scrolls_at_fixed_width`。
+See `wrapped-document-benchmark.json` and `wrapped-document-scroll-benchmark.json` in `bazel-testlogs/tests/ui_text_benchmark/test.outputs/`. The reports cover 73 reflow frames and 112 scroll frames respectively, including input position, scene preparation, drawing and submission, GPU wait, and total frame time. To measure only scrolling, pass `--test_arg=wrapped_document_scrolls_at_fixed_width`.
 
-### 3D 实机验收
+### 3D hardware verification
 
-在带硬件 GPU 的开发机上验证前后玻璃、空间面板的点击、具名捕获和探针。测试比对 AOT 与解释器像素，并在固定场景打印 AOT 首次绘制、稳态和连续更新的渲染到读回耗时。GitHub 的 CI 支持用 `spatial-gpu` 手动启用相同的验收。
+Use a hardware GPU to verify layered glass, clicks on spatial panels, named captures, and probes. The test compares AOT and interpreter pixels and reports AOT render-to-readback times for first draw, steady state, and continuous updates in a fixed scene. Select `spatial-gpu` in a manual GitHub CI run to perform the same check.
 
 ```sh
 bazel test //tests:spatial_3d_test --nocache_test_results --test_output=all --test_arg=--nocapture \

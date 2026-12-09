@@ -251,7 +251,7 @@ fn guides() -> Result<String, std::fmt::Error> {
     for (id, title, markdown) in GUIDES {
         writeln!(
             rendered,
-            "<article id=\"{id}\" class=\"guide\"><h2>{title}</h2><div lang=\"zh-Hans\">"
+            "<article id=\"{id}\" class=\"guide\"><h2>{title}</h2>"
         )?;
         let body = markdown.split_once('\n').map_or(markdown, |(_, body)| body);
         let events = Parser::new_ext(body, options).map(|event| match event {
@@ -269,7 +269,7 @@ fn guides() -> Result<String, std::fmt::Error> {
             other => other,
         });
         html::push_html(&mut rendered, events);
-        rendered.push_str("</div></article>\n");
+        rendered.push_str("</article>\n");
     }
     Ok(rendered)
 }
