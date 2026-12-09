@@ -1,0 +1,19 @@
+export component Counter inherits Window {
+    title <- "Hello XRack";
+    width <- 320px;
+    height <- 180px;
+
+    in-out property <int> count: 0;
+    callback increment();
+
+    VerticalLayout {
+        padding <- 20px;
+        spacing <- 12px;
+
+        Label { text <- "Count: " + root.count; }
+        increment-button := Button {
+            text <- "Increment";
+            clicked => { root.increment(); }
+        }
+    }
+}

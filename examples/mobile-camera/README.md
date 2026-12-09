@@ -1,6 +1,6 @@
-# XRack 相机与相册示例
+# Camera and photo library
 
-**Take photo** 打开系统相机。**Choose photos** 从系统相册导入最多三张图片。**Save to Files** 导出当前照片。**Save to Photos** 把当前图片复制到系统相册。多图保存逐张进行，遇到错误时界面会显示已经保存的数量。取消拍摄、选图或文件导出后，原来的选择仍可继续使用。
+**Take photo** opens the system camera. **Choose photos** imports up to three photos. **Save to Files** exports the current photo, and **Save to Photos** copies the selection into the photo library. If saving multiple photos stops with an error, the UI shows how many succeeded. Canceling capture, selection, or export preserves the previous selection.
 
 ```sh
 bazel build --config=android --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -11,9 +11,9 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- shell am start -W
   -n dev.xrack.mobile_camera/dev.xrack.platform.XRackActivity
 ```
 
-Android 示例使用系统相机代拍，默认 Manifest 无需声明 `CAMERA`。系统相机通过临时 URI 写入原尺寸照片。[Android 相机 Intent](https://developer.android.com/guide/components/intents-common#Camera)
+The Android example delegates capture to the system camera, so the default manifest does not declare `CAMERA`. The camera writes the full-size image to a temporary URI. [Android camera intent](https://developer.android.com/guide/components/intents-common#Camera)
 
-可在专用 Android 模拟器用 `//examples/mobile-camera:android_gallery_test` 验证系统相机、保存和读回 JPEG。传入 `--test_arg=--apk="$apk"` 与 `--test_arg=--serial=emulator-5570`。
+Run `//examples/mobile-camera:android_gallery_test` on a dedicated emulator to verify capture, saving, and reading the JPEG back. Pass `--test_arg=--apk="$apk"` and `--test_arg=--serial=emulator-5570`.
 
 ```sh
 bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -22,8 +22,8 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-iOS 在运行时检查相机可用性，可用时由 UIKit 打开系统相机界面。应用通过 Info.plist 的 `NSCameraUsageDescription` 说明相机用途。`bazel build --config=ios-device-check //examples/mobile-camera:ios_camera_device_binary` 可检查 arm64 真机可执行文件的链接。[UIKit 相机可用性](https://developer.apple.com/documentation/uikit/uiimagepickercontroller/issourcetypeavailable%28_%3A%29) · [iOS 真机打包](../../docs/mobile.md#ios)
+On iOS, XRack checks camera availability at runtime and presents the system camera through UIKit. The app declares its purpose in `NSCameraUsageDescription` in Info.plist. Use `bazel build --config=ios-device-check //examples/mobile-camera:ios_camera_device_binary` to verify ARM64 device linking. [UIKit camera availability](https://developer.apple.com/documentation/uikit/uiimagepickercontroller/issourcetypeavailable%28_%3A%29) · [iOS device packaging](../../docs/mobile.md#ios)
 
-iOS 用 `bazel test --config=ios-sim //examples/mobile-camera:ios_gallery_test` 验证拒绝授权和保存后可从系统选择器读回。测试启动专用模拟器并注入一张合成图片，无需相机。权限弹窗测试建议选择 iPhone Duo 的 iOS 27.2 模拟器运行时。
+Run `bazel test --config=ios-sim //examples/mobile-camera:ios_gallery_test` to verify permission denial and reading a saved photo through the system picker. It starts a dedicated simulator and injects a synthetic image. Use the iPhone Duo simulator with the iOS 27.2 runtime for the permission sheet test.
 
-`bazel test //examples/mobile-camera:parity_test` 对照 AOT 与解释器的按钮状态，以及拍照、选图、导出和保存到相册的回调。[拍照 API](../../docs/desktop.md#移动端拍照) · [保存到系统相册 API](../../docs/desktop.md#保存到系统相册)
+`bazel test //examples/mobile-camera:parity_test` compares AOT and interpreter button state and the capture, picker, export, and photo library callbacks. [Camera API](../../docs/desktop.md#移动端拍照) · [Photo library API](../../docs/desktop.md#保存到系统相册)

@@ -86,11 +86,11 @@ iOS 增大系统字号时，标准列表行和内置分段标题会按固定行�
 
 虚拟视图可用 `preserve-scroll-anchor: true;` 保留阅读位置。模型插入、删除、排序、树折叠或网格列数变化时，视口优先保留首个可见记录及其相对视口的位置。该记录消失后，尝试保留原来同屏的下一条记录。无可用记录时沿用现有偏移并按新边界裁剪。选中项跟随和显式定位仍可移动视口。绑定了 `content-y` 的轴由绑定源决定，行锚定本身也不会触发 `scrolled()`。默认关闭。运行 `bazel run //examples/list:list -- --anchor` 可比较两种行为。
 
-Android 库存示例的 **Open log** 演示自定义分段标题随触摸滚动吸顶和接替，也可在视口前插入或筛掉记录，观察标题条数和当前阅读位置。设备回归目标为 `//examples/android:inspection_log_ui_test`。[Android 示例](../examples/android/README.md#检查记录分段回归)
+Android 库存示例的 **Open log** 演示自定义分段标题随触摸滚动吸顶和接替，也可在视口前插入或筛掉记录，观察标题条数和当前阅读位置。设备回归目标为 `//examples/android:inspection_log_ui_test`。[Android 示例](../examples/android/guide.zh-CN.md#检查记录分段回归)
 
 `GridView` 接收一个 `for` 模板，支持整数、字符串列表和记录模型，也支持使用自定义组件作为单元格。用 `cell-width`、`cell-height` 和 `spacing` 设置单元格，按布局方向逐行排列，列数随视口宽度变化。RTL 下第一列在右侧，左键选择屏幕左边的相邻项，模型索引保持原顺序。只构建与垂直视口相交的网格行。自定义组件的状态按模型记录标识保存，滚出视口或在模型中移动后仍属于原记录。
 
-Android 库存示例的 **Open catalog** 演示按业务键选择零件。卡片滚出视口、在模型中移动或暂时被过滤后，卡片内的收藏状态仍随原记录保留。运行 `//examples/android:catalog_ui_test` 验证触摸交互，构建和运行方式见 [Android 示例](../examples/android/README.md#零件网格回归)。
+Android 库存示例的 **Open catalog** 演示按业务键选择零件。卡片滚出视口、在模型中移动或暂时被过滤后，卡片内的收藏状态仍随原记录保留。运行 `//examples/android:catalog_ui_test` 验证触摸交互，构建和运行方式见 [Android 示例](../examples/android/guide.zh-CN.md#零件网格回归)。
 
 `SwipeDelegate` 用一个 `SwipeContent` 声明行内容，再用 `SwipeLeft` 和 `SwipeRight` 声明一侧或两侧的操作区。操作区可设宽度，也可按子项尺寸测量。触摸或鼠标从行内容横向拖动时会预览操作区，松手时越过半宽才展开。纵向手势交给外层列表，预览期间操作按钮不能点击。聚焦行后可用左右方向键滑动，Escape 收起。行末的三点按钮也可用鼠标或辅助技术展开和收起，优先展开右侧。`open-side` 可双向绑定 `SwipeSide`，用户提交切换时触发 `changed(side)`。虚拟列表中的展开状态随记录标识保留。运行 `bazel run //examples/delegates:delegates -- --swipe` 体验。
 
@@ -98,7 +98,7 @@ iOS 上，行本身的 VoiceOver 操作列表提供 **Show left actions**、**Sh
 
 SwipeContent 和操作区可以包含按钮。短按仍交给按钮，横向拖动会寻找所在的最近一层 SwipeDelegate，纵向拖动交给外层滚动容器。手势开始后换掉同一虚拟位置上的记录时，旧手势会取消。iOS 的无障碍树会单独公开展开按钮和已露出的操作区，让辅助技术可以直接选中操作按钮。见 [Pocket Tasks](../examples/ios/README.md) 的任务列表。
 
-Android 系统返回键可收起当前聚焦任务行的操作区。[Android 任务列表回归](../examples/android/README.md#模拟器测试) 检查横拖预览和吸附、从露出按钮处纵向滚动，以及按记录标识保留操作区并完成或重新打开正确的任务。
+Android 系统返回键可收起当前聚焦任务行的操作区。[Android 任务列表回归](../examples/android/guide.zh-CN.md#模拟器测试) 检查横拖预览和吸附、从露出按钮处纵向滚动，以及按记录标识保留操作区并完成或重新打开正确的任务。
 
 焦点位于行内按钮时，左右方向键和 Escape 仍操作最近一层 `SwipeDelegate`，并遵守当前模态弹层的焦点范围。iOS 外接键盘沿用同一套规则，Tab / Shift+Tab 切换焦点，回车或空格激活按钮；文本编辑的 `Primary` 修饰键为 Command。输入法组字期间，编辑器把文字和候选操作交给 UIKit，避免抢走候选选择按键。
 
@@ -126,7 +126,7 @@ Android 系统返回键可收起当前聚焦任务行的操作区。[Android 任
 
 弹层默认非模态，点击外部会收起最上层弹层，并把这次按下交给背景。点直接触发按钮时由按钮处理。设置 `modal: true;` 会阻断背景输入并默认显示遮罩。`focus`、`close-on-outside` 和 `close-on-escape` 可控制焦点及关闭方式。弹层内按 Tab 循环，关闭后恢复此前焦点。运行 `bazel run //examples/dialog:dialog -- --popup` 体验。
 
-Android 导航示例的 **Open popup** 覆盖打开时移动锚点、边缘翻转、外部触摸和返回键关闭层级。设备回归目标为 `//examples/android:popup_window_ui_test`。[Android 示例](../examples/android/README.md#锚定弹层回归)
+Android 导航示例的 **Open popup** 覆盖打开时移动锚点、边缘翻转、外部触摸和返回键关闭层级。设备回归目标为 `//examples/android:popup_window_ui_test`。[Android 示例](../examples/android/guide.zh-CN.md#锚定弹层回归)
 
 `StandardButton` 的 `kind` 使用 `StandardButtonKind`，例如 `kind: save;`。控件有默认英文标签，也可用 `text` 覆盖。独立使用时通过 `clicked()` 处理操作。在 `Dialog` 中，确认和取消类按钮派发 `accepted()` 或 `rejected()`。`apply`、`reset` 和 `help` 分别触发 `applied()`、`reset()` 和 `help-requested()` 并保持对话框打开。`discard` 使用危险样式，明确激活后关闭并触发 `discarded()`。默认 Enter 只走可用的确认操作，丢弃按钮不会自动获得初始焦点。`primary` 强调按钮，并在初始焦点落在按钮区时优先选择可用的确认按钮。
 
@@ -204,7 +204,7 @@ iOS 在系统无障碍树中提供树节点名称、展开状态以及 **Expand*
 
 `selection-count` 和 `has-selection` 可绑定到工具栏。`is-row-selected(index)` 查询展开和筛选后的显示行，包含视口外的行。`is-key-selected(key)` 查询业务键，也能读取折叠、筛选或切换分支前保留的选区。多选计数包含这些保留项。
 
-[Android 树形目录回归](../examples/android/README.md#树形目录回归) 检查通过触摸操作自定义展开按钮、折叠后回退光标、插入同级记录后保留选区，以及 RTL 下从右侧展开分支。
+[Android 树形目录回归](../examples/android/guide.zh-CN.md#树形目录回归) 检查通过触摸操作自定义展开按钮、折叠后回退光标、插入同级记录后保留选区，以及 RTL 下从右侧展开分支。
 
 回调可用 `select-row(index)`、`select-key(key)` 或 `select-source-index(index)` 选中当前树投影中的记录并替换选区。选隐藏的节点前，可先用 `expand-to(key)` 展开路径。多选模式还支持 `toggle-row(index)`、`select-all()` 和 `clear-selection()`。全选替换为当前投影中的全部记录，清空和全选都保留光标。运行 `bazel run //examples/tree:tree -- --commands`，可按业务键选中节点，再折叠或筛选目录观察选区。
 
@@ -299,7 +299,7 @@ iOS 增大系统字号时，默认表头可加高，并给数据行留出空间�
 
 标准表格的列可用 `editable: true;` 或布尔绑定启用内置文本编辑器。声明可编辑列时，`model` 须直接引用可写的记录列表属性。编辑器按 `field` 的类型解析文本，也支持嵌套字段。整数和有限浮点数接受十进制文本，布尔值接受 `true`、`false`、`1` 和 `0`，日期和时间使用 `YYYY-MM-DD` 与 `HH:MM:SS`。无效草稿显示错误边框，按 Enter 或 Tab 后仍可修正。提交核对行标识与原字段值，只修改目标字段。辅助技术设置单元格值时使用同一写回路径。运行 `bazel run //examples/table:table -- --editable` 体验。
 
-Android 软键盘的提交操作沿用表格的类型校验。有效值写回后关闭单元格编辑器，无效草稿保留供修改。[库存表格回归](../examples/android/README.md#库存表格回归) 还覆盖冻结列、长按框选和 TSV 剪贴板往返。
+Android 软键盘的提交操作沿用表格的类型校验。有效值写回后关闭单元格编辑器，无效草稿保留供修改。[库存表格回归](../examples/android/guide.zh-CN.md#库存表格回归) 还覆盖冻结列、长按框选和 TSV 剪贴板往返。
 
 `StandardTableView` 可设置 `auto-sort: true;`，由控件按排序列的 `field` 对视图排序，排序回调仍会收到通知。多个视图可共享模型并使用不同顺序。排序保留记录标识、行高和多选，显式排序与清除排序时会按记录标识重定位当前行。排序字段更新时重新计算顺序，同值项保持源顺序，`current-row` 此时按新的显示顺序解释。清除排序后恢复源顺序，手动移动行可在此时使用。运行 `bazel run //examples/table:table -- --sorted-views` 体验。
 
@@ -377,7 +377,7 @@ Android 软键盘的提交操作沿用表格的类型校验。有效值写回后
 
 `ScaleRotateGestureHandler` 把触屏双指手势、macOS 和 iPadOS 触控板手势统一成 `started()`、`updated()`、`ended()` 和 `cancelled()`。在 `started()` 保存初始状态，在 `updated()` 读取累计 `scale`、顺时针角度 `rotation` 和局部逻辑像素中心 `center-x/y`，再更新内容变换。手势结束或取消时，`active` 变回 `false`，读数回到默认值。两指须从同一个可用区域开始。第二指接管待提交的单指输入时，会取消原来的点击候选。关闭 `enabled` 会取消该区域的手势，子控件仍可接收单指操作。运行 `bazel run //examples/layout:layout -- --scale-rotate`。
 
-[Android 控件示例](../examples/android/README.md#独立控件回归) 的 **Open gestures** 面板可验证双指接管、松手保留变换、后台取消和恢复后重新点击。应用在 `cancelled()` 中将图形恢复到本次手势开始前的状态。
+[Android 控件示例](../examples/android/guide.zh-CN.md#独立控件回归) 的 **Open gestures** 面板可验证双指接管、松手保留变换、后台取消和恢复后重新点击。应用在 `cancelled()` 中将图形恢复到本次手势开始前的状态。
 
 `SwipeGestureHandler` 用 `handle-swipe-left/right/up/down` 选择接收的方向，默认全部关闭。鼠标左键或单指触屏移动达到 8 逻辑像素后，最内层接受主方向的区域接管输入。其他方向可继续由滚动视图处理。`moved()` 中可读 `swiping` 与 `pressed-x/y`、`current-x/y`。坐标以按下时的局部坐标系计算。松手触发 `swiped()`，此时可以读取最终坐标。滑动期间调用 `cancel()`、禁用区域或失去窗口焦点会触发 `cancelled()`。轻触仍可点击内部按钮。运行 `bazel run //examples/layout:layout -- --swipe-gesture`，横拖移动卡片，竖拖滚动画布。
 

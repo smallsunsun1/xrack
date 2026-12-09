@@ -1,10 +1,10 @@
-# XRack 系统文件拖放
+# Native file drag and drop
 
-这个示例使用 `DropArea { accept-files: true; file-extensions: ["txt", "md"]; }` 接收系统拖入的文档。把文件拖到 **Drop text files** 后，界面显示接收批次、文件名和文本开头。Rust AOT 示例与 Kotlin、Swift SDK 的验证项目使用同一份组件。[共用 .xr 界面](../../bindings/mobile/consumer/file_drop.xr)
+This example accepts documents from the system with `DropArea { accept-files: true; file-extensions: ["txt", "md"]; }`. Drag files onto **Drop text files** to see the batch, filenames, and the start of each document. The Rust AOT example and the Kotlin and Swift SDK tests use the [same .xr component](../../bindings/mobile/consumer/file_drop.xr).
 
 ## Android
 
-下面的测试启动两个独立应用并进入分屏。SDK 消费示例作为文件来源，独立 Rust 应用作为目标。测试覆盖触摸松手位置、混合扩展名拒绝、跨应用文件的内容与顺序，以及目标应用退到后台再回来时重新读取文件。
+The test below runs the SDK consumer as the file source and the standalone Rust app as the destination in split-screen mode. It checks the touch release position, rejection of mixed file extensions, file contents and order across apps, and reading files again after the destination returns from the background.
 
 ```sh
 bazel build --config=android --config=mobile-sdk \
@@ -18,7 +18,7 @@ bazel test --config=mobile-sdk //examples/mobile-file-drop:android_file_drop_ui_
   --test_arg="--probe-apk=$bin/examples/android/accessibility_probe.apk"
 ```
 
-手动验证时，把两个应用安装到支持分屏的设备。为 SDK 消费示例的 `.EmbeddedActivity` 传入 `--ez xrack-file-drop true`，并从 **Drag two documents** 拖到独立应用的 **Drop text files**。也可以用能通过系统拖放分享文档的其他应用作为来源，例如系统文件管理器。[Android 多窗口拖放](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window)
+For a manual check, install both apps on a device that supports split-screen mode. Pass `--ez xrack-file-drop true` to the SDK consumer's `.EmbeddedActivity`. Drag from **Drag two documents** to **Drop text files** in the standalone app. Any app that exports documents through system drag and drop, such as the system file manager, can also act as the source. [Android multi-window drag and drop](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window)
 
 ## iOS
 
@@ -28,4 +28,4 @@ bazel run --config=ios-sim //examples/mobile-file-drop:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-可在支持分屏的 iPad 上把「文件」App 放在一侧，再拖入 `.txt` 或 `.md` 文件。UIKit 宿主接收文件提供方交付的副本。[iPad 文件拖放回归](../ios/README.md#文件拖放)
+On an iPad that supports split-screen mode, open Files alongside the example and drag in a `.txt` or `.md` file. The UIKit host receives a copy from the document provider. [iPad drag and drop test](../ios/guide.zh-CN.md#文件拖放)

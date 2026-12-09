@@ -142,7 +142,7 @@ Android 和 iOS 的独立窗口通过系统刷新回调推进连续动画和绘�
 | 从系统「打开方式」接收文档 | [接收文档示例](../examples/mobile-documents/README.md) |
 | 从分屏中的其他应用拖入文件 | [系统文件拖放示例](../examples/mobile-file-drop/README.md) |
 | 读取文件、记住目录、导出或分享文件 | [文件与分享接口](desktop.md#ios-文件与相册) |
-| 用 `.xr` 的 `FileDialog` 导入项目目录和其中的相对路径资源 | [Android 目录导入](../examples/android/README.md#声明式目录导入) · [iOS 目录导入](../examples/ios/README.md#声明式目录导入) |
+| 用 `.xr` 的 `FileDialog` 导入项目目录和其中的相对路径资源 | [Android 目录导入](../examples/android/guide.zh-CN.md#声明式目录导入) · [iOS 目录导入](../examples/ios/guide.zh-CN.md#声明式目录导入) |
 | 播放点击、确认和提示音 | [移动 SoundEffect 示例](../examples/sound_effect/MOBILE.md) |
 | 播放本地视频和 HTTPS HLS、暂停和拖动进度 | [移动 MediaPlayer 示例](../examples/video/MOBILE.md) |
 | 申请麦克风权限、接入语音输入 | [移动端语音输入](desktop.md#移动端语音输入) · [权限示例](../examples/mobile-permissions/README.md) |

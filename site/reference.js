@@ -12,7 +12,7 @@ function applyFilter() {
     element.hidden = !terms.every(term => text.includes(term));
     if (!element.hidden) hits += 1;
   }
-  status.textContent = hits ? `显示 ${hits} 个内建元素` : '未找到匹配的控件';
+  status.textContent = hits ? `Matching controls: ${hits}` : 'No matching controls.';
 }
 
 function openLinkedControl() {

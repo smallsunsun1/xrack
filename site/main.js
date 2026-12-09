@@ -9,8 +9,7 @@ const translatedAttributes = [
   })));
 const languageButton = document.getElementById('language');
 const query = new URLSearchParams(location.search);
-let chinese = query.get('lang') === 'zh'
-  || (!query.has('lang') && navigator.language.toLowerCase().startsWith('zh'));
+let chinese = query.get('lang') === 'zh';
 
 function applyLanguage() {
   document.documentElement.lang = chinese ? 'zh-Hans' : 'en';

@@ -16,22 +16,22 @@ use xrack_syntax::builtins::{
 const TEMPLATE: &str = include_str!("reference-template.html");
 const CATALOG: &str = include_str!("../crates/xrack-lsp/src/catalog.rs");
 const GUIDES: [(&str, &str, &str); 6] = [
-    ("scene3d", "3D 场景", include_str!("../docs/scene3d.md")),
-    ("language", ".xr 语言", include_str!("../docs/language.md")),
+    ("scene3d", "3D scenes", include_str!("../docs/scene3d.md")),
+    ("language", ".xr language", include_str!("../docs/language.md")),
     (
         "controls-guide",
-        "控件用法",
+        "Controls guide",
         include_str!("../docs/controls.md"),
     ),
     (
         "models",
-        "列表、表格与树",
+        "Lists, tables, and trees",
         include_str!("../docs/models.md"),
     ),
-    ("desktop", "桌面应用", include_str!("../docs/desktop.md")),
+    ("desktop", "Desktop applications", include_str!("../docs/desktop.md")),
     (
         "editor",
-        "VS Code 与预览",
+        "VS Code and preview",
         include_str!("../docs/editor.md"),
     ),
 ];
@@ -73,7 +73,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             kind,
             "SceneView3D" | "MeshLoader3D" | "Loader3D" | "Repeater3D"
         ) {
-            rendered.push_str("<p><a href=\"#scene3d\">3D 场景入门与可运行示例</a></p>");
+            rendered.push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
         }
         let mut fields = builtin_property_names()
             .filter_map(|property| {
@@ -81,34 +81,34 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             })
             .peekable();
         if fields.peek().is_some() {
-            rendered.push_str("<h3>属性</h3><table><thead><tr><th scope=\"col\">名称</th><th scope=\"col\">类型</th></tr></thead><tbody>");
+            rendered.push_str("<h3>Properties</h3><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Type</th></tr></thead><tbody>");
             for (property, info) in fields {
                 let ty = info.ty;
                 writeln!(
                     rendered,
                     "<tr><td><code>{}</code>{}</td><td><code>{}</code></td></tr>",
                     escape(property),
-                    if info.writable { "" } else { "（只读）" },
+                    if info.writable { "" } else { " (read-only)" },
                     if property == "action" {
-                        "Action 引用".into()
+                        "Action reference".into()
                     } else if matches!(kind, "ComboBox" | "Tumbler" | "PathView")
                         && property == "current-value"
                     {
-                        "由 value-role 决定".into()
+                        "determined by value-role".into()
                     } else if matches!(kind, "Tumbler" | "PathView") && property == "model" {
-                        "[string] 或记录列表".into()
+                        "[string] or a record list".into()
                     } else if kind == "SceneView3D" && property == "model" {
-                        "符合场景字段约束的记录列表，或 scenemodel3d".into()
+                        "scene record list or scenemodel3d".into()
                     } else if kind == "SceneView3D" && matches!(ty, Type::RecordList(_)) {
-                        "符合字段约束的记录列表".into()
+                        "record list matching the required fields".into()
                     } else if kind == "SceneView3D" && matches!(ty, Type::Record(_)) {
-                        "符合字段约束的记录".into()
+                        "record matching the required fields".into()
                     } else if kind == "RigidBody3D" && property == "inertia-matrix" {
-                        "含列向量的记录".into()
+                        "record containing column vectors".into()
                     } else if property == "physics-material" {
-                        "物理材质记录".into()
+                        "physics material record".into()
                     } else if property == "game-actions" {
-                        "包含 action 和 key 字符串字段的记录列表".into()
+                        "record list with string fields action and key".into()
                     } else if ty == Type::StringList {
                         "[string]".into()
                     } else {
@@ -119,7 +119,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             rendered.push_str("</tbody></table>");
         }
         if let Some(parameters) = visual_template_inputs(kind) {
-            rendered.push_str("<h3>模板参数</h3><ul>");
+            rendered.push_str("<h3>Template parameters</h3><ul>");
             for (name, ty) in parameters {
                 write!(
                     rendered,
@@ -129,7 +129,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 )?;
             }
             if matches!(kind, "ComboOption" | "TumblerOption" | "PathViewOption") {
-                rendered.push_str("<li><code>option-data</code> · 由模型项类型决定</li>");
+                rendered.push_str("<li><code>option-data</code> · determined by the model item type</li>");
             }
             rendered.push_str("</ul>");
         }
@@ -138,10 +138,10 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .filter(|event| builtin_event(kind, event))
             .peekable();
         if callbacks.peek().is_some() {
-            rendered.push_str("<h3>回调</h3><ul>");
+            rendered.push_str("<h3>Callbacks</h3><ul>");
             for event in callbacks {
                 let args = if kind == "Repeater3D" {
-                    "index: int, item: 委托组件句柄".into()
+                    "index: int, item: delegate component handle".into()
                 } else if kind == "Area2D" {
                     "other: string, handle: int".into()
                 } else if kind == "GameClock" && *event == "step" {
@@ -157,7 +157,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         })
-                        .unwrap_or_else(|_| "由模型字段类型决定".into())
+                        .unwrap_or_else(|_| "determined by the model field types".into())
                 };
                 let result = event_return_type(kind, event)
                     .map(|ty| format!(" → {}", ty.name()))
@@ -196,7 +196,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))
             .peekable();
         if methods.peek().is_some() {
-            rendered.push_str("<h3>方法</h3><ul>");
+            rendered.push_str("<h3>Methods</h3><ul>");
             for method in methods {
                 writeln!(
                     rendered,
@@ -251,7 +251,7 @@ fn guides() -> Result<String, std::fmt::Error> {
     for (id, title, markdown) in GUIDES {
         writeln!(
             rendered,
-            "<article id=\"{id}\" class=\"guide\"><h2>{title}</h2>"
+            "<article id=\"{id}\" class=\"guide\"><h2>{title}</h2><div lang=\"zh-Hans\">"
         )?;
         let body = markdown.split_once('\n').map_or(markdown, |(_, body)| body);
         let events = Parser::new_ext(body, options).map(|event| match event {
@@ -269,7 +269,7 @@ fn guides() -> Result<String, std::fmt::Error> {
             other => other,
         });
         html::push_html(&mut rendered, events);
-        rendered.push_str("</article>\n");
+        rendered.push_str("</div></article>\n");
     }
     Ok(rendered)
 }

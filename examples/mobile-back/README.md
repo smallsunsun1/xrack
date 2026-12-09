@@ -1,8 +1,8 @@
-# 系统返回手势
+# System back gestures
 
-这个 Rust 示例和 Android SDK 消费者加载同一个 `BackConsumer`。进入 **Open details** 后从屏幕边缘拖动，可以观察当前内容移动。拖回边缘会取消，松手完成时会执行离页守卫。点 **Allow leaving** 后才能回到根页。
+The Rust app and the Android SDK consumer load the same `BackConsumer`. Choose **Open details**, then drag from the screen edge to see the content follow your gesture. Drag back to cancel or finish the gesture to invoke the navigation guard. Select **Allow leaving** to return to the root page.
 
-默认 Android 应用模板启用系统预测返回。使用自定义 Manifest 时，可以在 `XRackActivity` 上设置 `android:enableOnBackInvokedCallback="true"`。
+The default Android template enables predictive back. In a custom manifest, set `android:enableOnBackInvokedCallback="true"` on `XRackActivity`.
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -14,6 +14,6 @@ bazel run --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --serial=emulator-5570 --apk="$apk" --embedded-apk="$embedded_apk"
 ```
 
-设备用例使用 Android 14 或更新版本的专用模拟器，通过模拟器控制台注入带有拖动阶段的触摸事件，并在测试结束时恢复导航模式。
+The device test uses a dedicated Android 14 or later emulator. It injects a drag gesture through the emulator console and restores navigation mode afterward.
 
-在 iPhone 16 Pro 模拟器上，可把 Bazel 构建的 `//examples/mobile-back:ios_app` 交给 [iOS HID 测试驱动](../ios/README.md#测试)，使用 `--stack-edge-feedback` 检查拖动中的像素、取消后的画面和离页守卫。
+On the iPhone 16 Pro simulator, pass the built `//examples/mobile-back:ios_app` to the [iOS HID test driver](../ios/guide.zh-CN.md#测试). Use `--stack-edge-feedback` to verify pixels during the drag, cancellation, and the navigation guard.

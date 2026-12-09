@@ -48,6 +48,59 @@
       </div>
     </section>
 
+    <section class="start" id="start" aria-labelledby="start-title">
+      <div class="wrap">
+        <div class="section-title">
+          <h2 id="start-title" data-zh="打开第一个原生窗口">Open your first native window</h2>
+          <p data-zh="下载并解压一个计数器项目，在解压目录运行命令。按钮点击会调用 Rust 或 Python 回调，再更新 .xr 界面。">Download and unzip a counter project, then run the commands in the extracted folder. The button calls a Rust or Python handler that updates the <code>.xr</code> interface.</p>
+        </div>
+        <div class="starter-grid">
+          <article class="starter-card" aria-labelledby="rust-starter-title">
+            <div class="starter-heading">
+              <h3 id="rust-starter-title">Rust</h3>
+              <p data-zh="需要 Rust 1.99.1 或更新版本。Cargo 会获取适配宿主平台的预编译 xrackc。">Requires Rust 1.99.1 or later. Cargo fetches the prebuilt <code>xrackc</code> for your host.</p>
+            </div>
+            <div class="terminal">
+              <div class="terminal-bar">
+                <span>Cargo</span>
+                <button type="button" data-copy="rust-starter-command" data-zh="复制" aria-label="Copy Rust command" data-aria-label-zh="复制 Rust 命令" disabled>Copy</button>
+              </div>
+              <pre><code id="rust-starter-command">cargo run</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+            <div class="starter-actions">
+              <a class="button button-primary" href="./starters/xrack-rust-starter.zip" download><span data-zh="下载 Rust 示例">Download Rust starter</span></a>
+              <a class="text-link" href="https://github.com/smallsunsun1/xrack#add-xrack-to-a-cargo-project"><span data-zh="接入已有项目">Add to an existing project</span><span aria-hidden="true">↗</span></a>
+            </div>
+          </article>
+          <article class="starter-card" aria-labelledby="python-starter-title">
+            <div class="starter-heading">
+              <h3 id="python-starter-title">Python</h3>
+              <p data-zh="需要 Python 3.11 或更新版本。建议在虚拟环境中安装 PyPI 上的 XRack。">Requires Python 3.11 or later. Use a virtual environment to install XRack from PyPI.</p>
+            </div>
+            <div class="terminal">
+              <div class="terminal-bar">
+                <span>pip</span>
+                <button type="button" data-copy="python-starter-command" data-zh="复制" aria-label="Copy Python commands" data-aria-label-zh="复制 Python 命令" disabled>Copy</button>
+              </div>
+              <pre><code id="python-starter-command">python -m pip install -r requirements.txt
+python app.py</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+            <div class="starter-actions">
+              <a class="button button-primary" href="./starters/xrack-python-starter.zip" download><span data-zh="下载 Python 示例">Download Python starter</span></a>
+              <a class="text-link" href="https://pypi.org/project/xrack/#files"><span data-zh="查看平台和安装包">Supported wheels</span><span aria-hidden="true">↗</span></a>
+            </div>
+          </article>
+        </div>
+        <p class="starter-preview" data-zh="安装 XRack 的 VS Code 扩展，打开 ui/counter.xr，运行 XRack: Open Live Preview 查看布局。运行原生应用可测试宿主回调。">Install the XRack extension for VS Code, open <code>ui/counter.xr</code>, and run <strong>XRack: Open Live Preview</strong> to inspect the layout. Run the native app to try the host callback.</p>
+        <div class="doc-links">
+          <a href="https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack"><span>Install the VS Code extension</span> ↗</a>
+          <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/development.md"><span data-zh="用 Bazel 构建 XRack 源码">Build XRack from source with Bazel</span> ↗</a>
+        </div>
+      </div>
+    </section>
+
     <section class="components" id="components" aria-labelledby="components-title">
       <div class="wrap">
         <div class="section-title centered">
@@ -201,8 +254,11 @@
         </article>
         <article class="sdk-card">
           <h3>Android &amp; iOS</h3>
-          <p data-zh="用 Rust 构建独立移动应用，或通过 Android AAR 和 iOS Swift Package 在现有应用中嵌入视图。">Build a standalone mobile app in Rust or embed a view in an existing app through the Android AAR or iOS Swift Package.</p>
-          <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/mobile-sdk.md" data-zh="移动 SDK ↗">Mobile SDK ↗</a>
+          <p data-zh="通过 Gradle 或 SwiftPM 把 .xr 页面嵌入 Compose 和 SwiftUI，也可用 Rust 构建独立移动应用。">Embed an <code>.xr</code> view in Compose or SwiftUI with Gradle or SwiftPM, or build a standalone mobile app in Rust.</p>
+          <div class="sdk-links">
+            <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/mobile-sdk.md#android" data-zh="Android 接入 ↗">Android SDK ↗</a>
+            <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/mobile-sdk.md#ios" data-zh="iOS 接入 ↗">iOS SDK ↗</a>
+          </div>
         </article>
       </div>
     </section>
@@ -241,37 +297,12 @@
       <a class="text-link" href="https://github.com/smallsunsun1/xrack/blob/main/docs/architecture.md"><span data-zh="查看编译和渲染过程">Explore compilation and rendering</span><span aria-hidden="true">↗</span></a>
     </section>
 
-    <section class="start" id="start" aria-labelledby="start-title">
-      <div class="wrap start-inner">
-        <div class="start-copy">
-          <p class="eyebrow" data-zh="快速开始">Get started</p>
-          <h2 id="start-title" data-zh="打开第一个原生窗口。">Open your first native window.</h2>
-          <p data-zh="安装 Bazel 或 Bazelisk 和 JDK 17+，然后运行仓库里的计数器。已有 Rust 应用可以直接用 Cargo 接入。">With Bazel or Bazelisk and JDK 17+, run the counter from the repository. For an existing Rust app, follow the Cargo guide.</p>
-          <p class="platforms"><span>macOS</span><span>Linux</span><span>Windows</span></p>
-          <div class="doc-links">
-            <a href="https://github.com/smallsunsun1/xrack/blob/main/docs/cargo.md"><span data-zh="Cargo 接入">Cargo guide</span> ↗</a>
-            <a href="https://github.com/smallsunsun1/xrack/tree/main/bindings/python"><span data-zh="Python 绑定">Python bindings</span> ↗</a>
-            <a href="https://github.com/smallsunsun1/xrack/tree/main/examples"><span data-zh="全部示例">All examples</span> ↗</a>
-          </div>
-        </div>
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span data-zh="计数器示例">Counter example</span>
-            <button type="button" data-copy="commands" data-zh="复制" disabled>Copy</button>
-          </div>
-          <pre><code id="commands">git clone https://github.com/smallsunsun1/xrack.git
-cd xrack
-bazel run //examples/counter:counter</code></pre>
-          <p class="copy-status" role="status"></p>
-        </div>
-      </div>
-    </section>
   </main>
 
   <footer class="wrap footer">
     <a class="brand" href="#top" aria-label="XRack"><img src="./assets/xrack.png" width="27" height="27" alt=""><span>XRack</span></a>
     <span class="license" data-zh="MIT 或 Apache-2.0 许可">MIT or Apache-2.0 license</span>
-    <a href="https://github.com/smallsunsun1/xrack/blob/main/README.en.md"><span data-zh="英文 README">English README</span> ↗</a>
+    <a href="https://github.com/smallsunsun1/xrack/blob/main/README.md"><span>README</span> ↗</a>
     <a href="./reference.html"><span data-zh="参考文档">Reference</span> ↗</a>
     <a href="https://github.com/smallsunsun1/xrack/releases"><span data-zh="发行版本">Releases</span> ↗</a>
     <a href="https://github.com/smallsunsun1/xrack">GitHub ↗</a>

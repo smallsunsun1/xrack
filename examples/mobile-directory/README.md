@@ -1,6 +1,6 @@
-# 目录笔记
+# Directory Notes
 
-这个独立 Rust 应用使用两端系统的目录选择器。点 **Remember writable folder** 后可以退出进程，重启并点 **Restore folder**，再保存并读回报告。报告保存在所选目录的 `exports/report.txt`。重复保存会提示重名，原报告保留。
+This standalone Rust app uses the system folder picker on both platforms. Click **Remember writable folder**, quit and reopen the app, then click **Restore folder** to save and read a report. It writes to `exports/report.txt` in the chosen folder. Saving again reports a name conflict and keeps the original report.
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -11,7 +11,7 @@ bazel run //bazel:adb -- shell am start -W \
   -n dev.xrack.mobile_directory/dev.xrack.platform.XRackActivity
 ```
 
-Android 设备回归会准备独立的测试目录，验证只读和读写两种授权，再检查重复写入与移动目录后的错误。模拟器编号用实际设备替换。
+The Android test prepares an isolated folder and verifies read-only and read-write access. It also checks duplicate writes and errors after the folder is moved. Replace the emulator serial with the device under test.
 
 ```sh
 bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \

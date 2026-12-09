@@ -1,6 +1,6 @@
-# XRack 移动触觉反馈
+# Mobile haptic feedback
 
-示例用同一个 `.xr` 组件发出选择、轻冲击、成功和错误回调。Rust 宿主调用 `DesktopWindow::perform_haptic_feedback(HapticFeedback::Selection)`，请求在窗口所属的事件循环中交给系统。界面显示回调次数和排队结果。真机上的触觉取决于硬件和系统设置。
+The same `.xr` component emits selection, light impact, success, and error callbacks. The Rust host calls `DesktopWindow::perform_haptic_feedback(HapticFeedback::Selection)` to request feedback on the window's event loop. The UI shows callback counts and whether the request was queued. Haptic output depends on the device and system settings.
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -15,4 +15,4 @@ bazel run --config=ios-sim //examples/mobile-feedback:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-Kotlin 或 Swift 应用可用[移动 SDK 的触觉反馈入口](../../docs/mobile-sdk.md#系统触觉反馈)，在同一个组件回调中发起请求。
+Kotlin and Swift apps can request feedback from the same component callbacks using the [mobile SDK haptics API](../../docs/mobile-sdk.md#系统触觉反馈).

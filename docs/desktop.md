@@ -202,7 +202,7 @@ Android 应用可以在自己的 Manifest 中声明 `RECEIVE_BOOT_COMPLETED`，�
 
 ### iPad 指针输入
 
-iPadOS 上，UIKit 将鼠标和触控板悬停送入 `HoverHandler`，滚轮和双指滚动使用 XRack 的 `WheelHandler` 与视口滚动路径。鼠标右键、触控板次要点击和 Control-click 可打开 `ContextMenuArea`。手指也可以长按打开菜单或滑动列表。[Pointer inspection 示例](../examples/ios/README.md#ipad-鼠标与触控板)
+iPadOS 上，UIKit 将鼠标和触控板悬停送入 `HoverHandler`，滚轮和双指滚动使用 XRack 的 `WheelHandler` 与视口滚动路径。鼠标右键、触控板次要点击和 Control-click 可打开 `ContextMenuArea`。手指也可以长按打开菜单或滑动列表。[Pointer inspection 示例](../examples/ios/guide.zh-CN.md#ipad-鼠标与触控板)
 
 ### iOS 文件与相册
 
@@ -235,7 +235,7 @@ iOS 上，同一 XRack 窗口的 `.xr` 原生对话框与 Rust 发起的 Files�
 
 Android 优先使用系统 Photo Picker，不需要整个相册的读取权限。设备缺少 Photo Picker 时，使用只显示图片的系统文件选择器。文件选择器返回的数量超过 `limit` 时，XRack 会报错并让应用重新提示选择。[Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
 
-iOS 上，`IosPhotoSelection` 是同一类型的现有名称。`selection.thumbnail(index, maximum_edge)` 可在后台线程用 ImageIO 解码预览，再把结果交回 UI 线程。调用缩略图的 `into_image()` 得到可写入 `.xr` 图像属性的 `Image`。Bazel 构建的 iOS 应用应链接 `PhotosUI` 和 `ImageIO`。[Pocket Tasks 相册示例](../examples/ios/README.md#系统相册选图)
+iOS 上，`IosPhotoSelection` 是同一类型的现有名称。`selection.thumbnail(index, maximum_edge)` 可在后台线程用 ImageIO 解码预览，再把结果交回 UI 线程。调用缩略图的 `into_image()` 得到可写入 `.xr` 图像属性的 `Image`。Bazel 构建的 iOS 应用应链接 `PhotosUI` 和 `ImageIO`。[Pocket Tasks 相册示例](../examples/ios/guide.zh-CN.md#系统相册选图)
 
 ### Android 和 iOS 分享文件
 

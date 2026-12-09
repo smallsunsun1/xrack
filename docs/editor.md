@@ -137,7 +137,7 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 选中能定位到静态网格引用的物体时，面板会显示资源路径，以及 glTF / GLB 清单里的外链资源和嵌入图片数。**Reveal asset** 在资源管理器中定位文件，**Replace mesh…** 选择新的 GLB、glTF、OBJ 或高度图 PNG。直接引用只替换 `@mesh-url` 的路径，`auto-lod` 等选项沿用原设置。继承来的网格在选中记录里写入覆盖。换模会重新渲染预览，并作为一次可撤销的编辑留在缓冲区。Bazel 构建随应用分发的资产仍从 `xr_ui_library(assets = ...)` 读取。
 
-在 **Sync Editor to Running App** 附加到解释器原生窗口后，**3D scene** 显示运行中的视口和模型层级。Option-click 3D 物体可从原生窗口选中该节点，面板显示当前模型行、世界位置和材质槽。面板选中节点时，原生窗口绘制投影位置标记。**Go to Viewport Source** 打开对应视口的源码，可以检查它的模型绑定。由宿主录制生成的行按对象 ID 跟踪，行重排或暂时消失时保留选中的身份。开启视口统计时，采样明细跟随选中的视口。 [Pilot 录制回放](../examples/driving_sim/README.md#回放外部录制)
+在 **Sync Editor to Running App** 附加到解释器原生窗口后，**3D scene** 显示运行中的视口和模型层级。Option-click 3D 物体可从原生窗口选中该节点，面板显示当前模型行、世界位置和材质槽。面板选中节点时，原生窗口绘制投影位置标记。**Go to Viewport Source** 打开对应视口的源码，可以检查它的模型绑定。由宿主录制生成的行按对象 ID 跟踪，行重排或暂时消失时保留选中的身份。开启视口统计时，采样明细跟随选中的视口。 [Pilot 录制回放](../examples/driving_sim/guide.zh-CN.md#回放外部录制)
 
 ## 3D 视口统计
 

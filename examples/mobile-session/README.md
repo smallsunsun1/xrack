@@ -1,6 +1,6 @@
-# XRack 移动会话恢复
+# Mobile session restoration
 
-示例复用移动 SDK 的 `RestorationConsumer`。点 **Prepare draft** 后，界面写入包含中文和 emoji 的草稿、添加订单并进入详情页。系统保存的会话快照包含草稿、订单和页面栈。临时计数用于识别两种生命周期：回到原进程时继续计数，恢复到新进程时从零开始。
+This example reuses the SDK's `RestorationConsumer`. **Prepare draft** writes a draft with Chinese text and emoji, adds an order, and opens its detail page. The snapshot contains the draft, orders, and page stack. The transient counter keeps counting in the same process and starts from zero after restoration into a new process.
 
 ## Android
 
@@ -13,7 +13,7 @@ bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --test_arg="--apk=$apk"
 ```
 
-测试使用专用 Android 模拟器。先回到桌面再返回同一任务，确认进程和临时计数保留。接着让 `am kill` 回收后台进程，再从原任务恢复，核对进程和快照。
+Use a dedicated Android emulator. Go to the home screen and return to the same task to verify that the process and transient counter survive. Then use `am kill` on the background process and resume from the same task to verify the new process and restored snapshot.
 
 ## iOS
 
@@ -23,13 +23,13 @@ bazel run --config=ios-sim //examples/mobile-session:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-将示例装到模拟器后，可用本地 SwiftPM 包生成 XCUITest 消费项目。测试操作的是已安装的独立应用。
+After installing the example on the simulator, generate the XCTest consumer from a local SwiftPM package. The test drives the installed standalone app.
 
 ```sh
 python3 bindings/mobile/verification/make_ios_consumer.py --session-restoration \
   --out /tmp/xrack-session-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 
-在 `XRackConsumer` scheme 运行 `testStandaloneSceneRecoversStateAfterProcessDeath`。测试先验证现有进程回到前台，再终止已退入后台的应用并重新启动。
+Run `testStandaloneSceneRecoversStateAfterProcessDeath` in the `XRackConsumer` scheme. It first checks the existing process returning to the foreground, and then stops the background app and launches it again.
 
-[Rust 会话接口](../../docs/desktop.md#移动端会话恢复) · [嵌入 SDK 的页面状态恢复](../../docs/mobile-sdk.md#页面状态恢复)
+[Rust session API](../../docs/desktop.md#移动端会话恢复) · [Embedded view restoration](../../docs/mobile-sdk.md#页面状态恢复)

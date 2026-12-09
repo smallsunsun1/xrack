@@ -29,6 +29,42 @@ genrule(
 )
 
 genrule(
+    name = "rust_starter",
+    srcs = [
+        "starters/counter.xr",
+        "starters/rust/Cargo.toml",
+        "starters/rust/build.rs",
+        "starters/rust/main.rs",
+    ],
+    outs = ["xrack-rust-starter.zip"],
+    cmd = """
+        $(location @bazel_tools//tools/zip:zipper) c $@ \
+            Cargo.toml=$(location starters/rust/Cargo.toml) \
+            build.rs=$(location starters/rust/build.rs) \
+            src/main.rs=$(location starters/rust/main.rs) \
+            ui/counter.xr=$(location starters/counter.xr)
+    """,
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+genrule(
+    name = "python_starter",
+    srcs = [
+        "starters/counter.xr",
+        "starters/python/app.py",
+        "starters/python/requirements.txt",
+    ],
+    outs = ["xrack-python-starter.zip"],
+    cmd = """
+        $(location @bazel_tools//tools/zip:zipper) c $@ \
+            app.py=$(location starters/python/app.py) \
+            requirements.txt=$(location starters/python/requirements.txt) \
+            ui/counter.xr=$(location starters/counter.xr)
+    """,
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+genrule(
     name = "pages",
     srcs = [
         "assets/beacon-relay.webp",
@@ -43,6 +79,8 @@ genrule(
         "reference.html",
         "reference.js",
         "theme.css",
+        ":python_starter",
+        ":rust_starter",
     ],
     outs = ["xrack-pages.zip"],
     cmd = """
@@ -53,6 +91,8 @@ genrule(
             reference.html=$(location reference.html) \\
             reference.js=$(location reference.js) \\
             theme.css=$(location theme.css) \\
+            starters/xrack-python-starter.zip=$(location :python_starter) \\
+            starters/xrack-rust-starter.zip=$(location :rust_starter) \\
             assets/xrack.png=$(location assets/xrack.png) \\
             assets/live-preview.png=$(location assets/live-preview.png) \\
             assets/primitive-meshes.webp=$(location assets/primitive-meshes.webp) \\

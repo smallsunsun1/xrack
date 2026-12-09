@@ -1,44 +1,94 @@
 # XRack
 
-XRack 是受 Slint 启发的声明式 UI 框架。用 `.xr` 定义组件、属性绑定和回调，用 Rust 编写应用逻辑。ANTLR4 前端将界面降低到 MLIR 的 `xr` 方言，同一份优化后的 IR 可交给解释器运行或生成 Rust。桌面宿主使用 winit，XRack 使用自己的 wgpu 渲染器绘制。
+[Project website](https://smallsunsun1.github.io/xrack/) · [Control and language reference](https://smallsunsun1.github.io/xrack/reference.html)
 
-[English](README.en.md) · [项目网站](https://smallsunsun1.github.io/xrack/) · [控件与语法参考](https://smallsunsun1.github.io/xrack/reference.html)
+XRack is a declarative framework for native apps, inspired by Slint. Describe components, reactive properties, and callbacks in `.xr` files, then connect them to your application code. The ANTLR4 frontend lowers the UI to the MLIR `xr` dialect. The same optimized IR powers the interpreter and ahead-of-time Rust generation. XRack uses its own wgpu renderer and a winit desktop host.
 
-## 快速开始
+## What you can build
 
-在已有 Rust 项目中，用 `xrack-build` 在构建时编译 `.xr`。需要在运行时加载 `.mlir` 时，启用 `xrack` 的 `interpreter` feature。 [Cargo 完整用例](docs/cargo.md) · [可运行示例](examples/cargo-consumer)
+- **Desktop applications.** Compose forms, charts, Canvas, and virtualized tables in a native window. Use the desktop host for multiple windows, native dialogs, and background work that updates the UI on its owning thread. [Desktop guide](docs/desktop.md) · [Models and virtualization](docs/models.md)
+- **Interactive 3D tools.** Put `SceneView3D` next to ordinary controls and bind cameras, lights, models, and materials in `.xr`. Load glTF scenes, pick objects, edit transforms, or build custom WGSL materials and render captures. [3D guide](docs/scene3d.md)
+- **2D and 3D games.** Use fixed-step updates, game actions, tile-based movement, and a 2D camera. Beacon Relay displays one game state in both a tile map and a 3D scene. [Beacon Relay source](examples/beacon-relay/relay.xr)
+- **Mobile applications.** Build an Android or iOS app from the same Rust and `.xr` sources, or embed an XRack view in an existing Android or iOS project with the mobile SDK. [Mobile app guide](docs/mobile.md) · [Mobile SDK guide](docs/mobile-sdk.md)
 
-开发框架自身需要 Bazel 9.2.0 或 Bazelisk，以及用于生成 ANTLR 源码的 JDK 17+。Bazel 会构建锁定版本的 LLVM/MLIR。
+## Get started
 
-```sh
-bazel run //examples/counter:counter
-bazel run //examples/counter:counter_headless
-bazel test //...
+[Download a Rust or Python starter](https://smallsunsun1.github.io/xrack/#start) to open a native window from a standalone project. Both starters use the same `.xr` interface and connect its button callback to the host language.
+
+In VS Code, install the [XRack extension](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack), open an `.xr` file, and run **XRack: Open Live Preview**. The preview follows the current editor buffer.
+
+### Add XRack to a Cargo project
+
+Add matching versions of the runtime and build helper to `Cargo.toml`.
+
+```toml
+[dependencies]
+xrack = "=0.13.0"
+
+[build-dependencies]
+xrack-build = "=0.13.0"
 ```
 
-在 VS Code 安装 [XRack 扩展](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack)，打开 `.xr` 后运行 **XRack: Open Live Preview**。预览会读取当前编辑缓冲区，并随修改更新。 [编辑器配置](docs/editor.md)
+Put your interface in `ui/counter.xr` and compile it from `build.rs`.
 
-## 文档
+```rust
+fn main() -> std::io::Result<()> {
+    xrack_build::compile("ui/counter.xr")
+}
+```
 
-| 主题 | 内容 |
+Use `xrack::include_modules!()` in your Rust module to bring the generated types into scope. With an exported `Counter` component, start the app with `xrack::run(Counter::new())`. Cargo obtains the prebuilt compiler for supported hosts. Enable the `interpreter` feature to load compiled MLIR at runtime. [Starter project](https://smallsunsun1.github.io/xrack/#start) · [Detailed Cargo guide in Chinese](docs/cargo.md)
+
+### Build from source
+
+To build XRack and its in-repository examples, install Bazel 9.2.0 or Bazelisk and JDK 17 or later. Bazel builds the pinned LLVM/MLIR toolchain.
+
+```sh
+git clone https://github.com/smallsunsun1/xrack.git
+cd xrack
+bazel run //examples/counter:counter
+```
+
+`bazel run //examples/counter:counter_headless` exercises the counter without a window. Run `bazel test //...` for the standard repository tests. [Build and test guide](docs/development.md)
+
+## Host language bindings
+
+| Host | Integration |
 | --- | --- |
-| [Cargo 接入](docs/cargo.md) | 构建时生成 Rust、运行时加载 MLIR |
-| [.xr 语言参考](docs/language.md) | 语法、属性、回调、内建函数和翻译 |
-| [控件与布局参考](docs/controls.md) | 布局、表单、图像与交互 |
-| [3D 场景](docs/scene3d.md) | 视口、材质、模型加载、物理与粒子示例 |
-| [模型与虚拟视图](docs/models.md) | 滚动、列表、树和表格 |
-| [桌面宿主与异步](docs/desktop.md) | UI 线程、多窗口、托盘 |
-| [VS Code 与预览](docs/editor.md) | .xr LSP、MLIR 调试、项目图和编译数据库 |
-| [编译器与运行时架构](docs/architecture.md) | Crate 分层、MLIR 降低和优化 |
-| [项目构建与验证](docs/development.md) | 工具链、Bazel 目标、缓存和测试 |
-| [iOS 模拟器示例](examples/ios/README.md) | 用 Bazel 构建并运行触屏待办应用 |
-| [Android 模拟器示例](examples/android/README.md) | 用 Bazel 打包同一份触屏待办应用的 arm64 APK |
-| [开发移动 App](docs/mobile.md) | 用同一份 Rust 和 `.xr` 构建 Android APK、AAB 和 iOS App |
-| [移动 SDK](docs/mobile-sdk.md) | 在 Android Gradle 项目或 iOS Swift Package 项目中接入 XRack |
-| [巡检工作台](examples/inspection-workbench/README.md) | 万行虚拟表格、详情表单与后台项目读写 |
-| [桌面应用示例](examples/desktop-notes/README.md) | 笔记编辑、原生文件面板、Cargo 测试与 macOS 应用包 |
-| [应用 UI 测试](docs/testing.md) | Cargo 无窗口测试、双后端回归与 GPU 基准 |
-| [发布与 CI](docs/release.md) | crates.io、编译器归档与平台矩阵 |
-| [仓库开发约定](AGENTS.md) | 双后端一致性和语法同步 LSP 的工作流程 |
+| Rust | Generate typed components with `xrack-build` or load compiled MLIR at runtime. [Cargo quickstart](#add-xrack-to-a-cargo-project) |
+| Python | Load `.xr` with `xrack.load_file()`, handle callbacks with `asyncio`, or generate typed wrappers with `xrack.stubgen`. [Python bindings](bindings/python/README.md) |
+| C++20 | Use the CMake SDK to compile `.xr` and generate typed C++ headers. [C++ SDK](bindings/cpp/README.md) |
+| Android and iOS | Use the Android AAR from Gradle or the iOS XCFramework from Swift Package Manager. [Mobile SDK](docs/mobile-sdk.md) |
 
-项目采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可。
+## Examples
+
+| Example | What it demonstrates |
+| --- | --- |
+| [3D primitives](examples/puzzle3d/primitive_meshes.xr) | A 3D viewport and ordinary controls, with materials, lighting, and particles. |
+| [Transform gizmo](examples/puzzle3d/gizmo3d.xr) | Interactive translation, rotation, and scaling in a 3D viewport. |
+| [Render capture](examples/puzzle3d/capture_data_outputs.xr) | Named texture outputs that later passes can sample. |
+| [Beacon Relay](examples/beacon-relay/relay.xr) | Camera following, tile collisions, and pathfinding with 2D and 3D views. |
+| [Inspection Workbench](examples/inspection-workbench/README.md) | A virtualized 10,000-row table, record editing, and background project saves. |
+| [Desktop Notes](examples/desktop-notes/README.md) | A note editor with native file dialogs, Cargo tests, and macOS app packaging. |
+
+## Documentation
+
+| Topic | Contents |
+| --- | --- |
+| [Language reference](docs/language.md) | Syntax, properties, callbacks, built-in functions, and localization |
+| [Controls and layout](docs/controls.md) | Layout, forms, images, and interaction |
+| [3D scenes](docs/scene3d.md) | Viewports, materials, asset loading, physics, particles, and examples |
+| [Models and virtual views](docs/models.md) | Scrolling, lists, trees, and tables |
+| [Desktop and async](docs/desktop.md) | UI threads, multiple windows, and system integration |
+| [VS Code and preview](docs/editor.md) | Language tooling, MLIR debugging, project configuration, and live preview |
+| [Compiler and runtime architecture](docs/architecture.md) | Crate boundaries, MLIR lowering, and optimization |
+| [Build and verification](docs/development.md) | Toolchains, Bazel targets, caches, and tests |
+| [Mobile development](docs/mobile.md) | Build Android APKs, App Bundles, and iOS apps with Rust and `.xr` |
+| [Mobile SDK](docs/mobile-sdk.md) | Embed XRack in an Android Gradle or iOS Swift Package project |
+| [Android emulator example](examples/android/README.md) | Build and install the touch-friendly to-do app as an ARM64 APK |
+| [iOS simulator example](examples/ios/README.md) | Build and run the touch-friendly to-do app on an iOS simulator |
+| [App UI testing](docs/testing.md) | Headless Cargo tests, interpreter and AOT regression tests, and GPU benchmarks |
+| [Release and CI](docs/release.md) | Cargo packages, compiler archives, and the platform matrix |
+| [Repository development conventions](AGENTS.md) | Backend parity and language-server updates |
+
+XRack is licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

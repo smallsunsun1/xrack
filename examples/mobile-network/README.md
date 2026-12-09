@@ -1,6 +1,6 @@
-# XRack 移动网络状态
+# Mobile network status
 
-同一个 `NetworkConsumer` 展示独立 Rust 应用和嵌入 SDK 的默认网络路径、计费提示、低数据模式与样本次数。业务可用这些信息显示离线提示，或在流量受限时推迟后台同步。**Stop monitoring** 关闭观察并保留最后一个样本。
+The same `NetworkConsumer` shows the default network path, metered status, low data mode, and sample count in the standalone Rust app and embedded SDK. An app can show an offline notice or defer background sync on a constrained connection. **Stop monitoring** ends observation and keeps the last sample.
 
 ## Android
 
@@ -14,7 +14,7 @@ bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --test_arg="--apk=$apk" --test_arg="--embedded-apk=$sdk_apk"
 ```
 
-设备回归面向专用 Android 36 模拟器。测试会切换飞行模式、Wi-Fi 和蜂窝数据，结束后恢复原来的开关。手动运行可启动 `dev.xrack.mobile_network/dev.xrack.platform.XRackActivity`，或给 SDK 示例的 `.EmbeddedActivity` 传入 `--ez xrack-network true`。
+Use a dedicated Android 36 emulator. The regression toggles airplane mode, Wi-Fi, and mobile data and restores the original settings. To run manually, launch `dev.xrack.mobile_network/dev.xrack.platform.XRackActivity` or pass `--ez xrack-network true` to the SDK sample's `.EmbeddedActivity`.
 
 ## iOS
 
@@ -24,6 +24,6 @@ bazel run --config=ios-sim //examples/mobile-network:ios_app \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-SwiftPM 消费示例用 `--network` 打开相同的界面。Xcode 的消费项目包含 `testEmbeddedNetworkMonitorStopsOnRequest`。
+The SwiftPM consumer opens the same screen with `--network`. Its Xcode project includes `testEmbeddedNetworkMonitorStopsOnRequest`.
 
-[Rust 接口](../../docs/desktop.md#移动端网络状态) · [Kotlin 和 Swift 接口](../../docs/mobile-sdk.md#网络状态)
+[Rust API](../../docs/desktop.md#移动端网络状态) · [Kotlin and Swift API](../../docs/mobile-sdk.md#网络状态)

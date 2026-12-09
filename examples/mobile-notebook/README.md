@@ -1,12 +1,12 @@
 # XRack Notebook
 
-阅读时点 **Keep screen awake** 发起常亮请求，点 **Allow screen sleep** 释放它。应用在前台活跃期间保持屏幕常亮，退到后台或关闭窗口时恢复系统的息屏行为。
+Click **Keep screen awake** while reading and **Allow screen sleep** to release the request. The app keeps the display awake while active and restores the system's sleep policy when it goes into the background or closes.
 
-在编辑器写一段笔记，点 **Save draft**。看到 **Draft saved** 后关闭并重新启动应用，笔记会从应用私有存储恢复。清空编辑器再保存可以清空已保存的笔记。
+Enter a note and click **Save draft**. After **Draft saved** appears, quit and reopen the app to restore the draft from private app storage. Clear the editor and save again to clear the stored draft.
 
-**Export copy** 把当前编辑内容作为 `note.txt` 交给系统文件面板。Android 可以修改文件名，iOS 可以选保存目录。导出和取消都保留原稿及其保存状态。示例用 `spawn_local` 等待工作线程写出待导出的文件，再由 `.xr` 中 `mode: save-file` 的 `FileDialog` 接管文件面板和结果回调。[Notebook 界面](notebook.xr) · [FileDialog 导出配置](../../docs/controls.md#原生对话框)
+**Export copy** hands the current text to the system file dialog as `note.txt`. Android lets you change the filename. iOS lets you choose the destination directory. Export and cancellation both preserve the draft and its save state. The sample uses `spawn_local` to wait for a worker to write the export, then uses an `.xr` `FileDialog` with `mode: save-file` for the picker and its result callback. [Notebook UI](notebook.xr) · [FileDialog export settings](../../docs/controls.md#原生对话框)
 
-`Desktop::application_data_dir()` 保存原稿，`Desktop::application_cache_dir()` 暂存导出文件。每次导出创建唯一的临时目录，系统面板结束后释放。缓存被清除后，下一次导出会重新创建所需目录。[移动应用开发](../../docs/mobile.md)
+`Desktop::application_data_dir()` stores the draft. `Desktop::application_cache_dir()` stages each export in a unique temporary directory, which is released after the dialog closes. The next export recreates the directory if the cache was cleared. [Mobile development](../../docs/mobile.md)
 
 ## Android
 
@@ -28,4 +28,4 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-`bazel test //examples/mobile-notebook:notebook_test` 验证缓存清除后原稿可恢复，并对照 Rust AOT 和 MLIR 解释器的编辑、保存和导出行为。
+`bazel test //examples/mobile-notebook:notebook_test` checks that clearing the cache does not lose the stored draft, and compares edit, save, and export behavior across Rust AOT and the MLIR interpreter.
