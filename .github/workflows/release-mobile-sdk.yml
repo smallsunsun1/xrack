@@ -4,16 +4,21 @@ on:
   push:
     tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      maven-release-tag:
+        description: Publish the Android SDK from an existing GitHub Release to Maven Central
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: xrack-mobile-sdk-${{ github.ref }}
+  group: xrack-mobile-sdk-${{ inputs.maven-release-tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: '!inputs.maven-release-tag'
     runs-on: ${{ matrix.os }}
     # The Android cold build also compiles Clang and LLVM host tools.
     timeout-minutes: ${{ matrix.platform == 'android' && 360 || 240 }}
@@ -154,21 +159,47 @@ jobs:
 
   maven-central:
     needs: publish
+    if: >-
+      !cancelled() &&
+      (needs.publish.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.maven-release-tag))
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     environment: maven-central
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: '!inputs.maven-release-tag'
         with:
           name: mobile-sdk-android
           path: dist
+      - name: Download the SDK for the existing release tag
+        if: inputs.maven-release-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.maven-release-tag }}
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a version tag such as v0.13.0."
+            exit 1
+          fi
+          commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          git merge-base --is-ancestor "$commit" origin/main
+          release_version="$(git show "$commit:Cargo.toml" | sed -n 's/^version = "\([0-9][^"]*\)"$/\1/p' | head -1)"
+          test "$RELEASE_TAG" = "v$release_version"
+          archive="xrack-android-sdk-$release_version.zip"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "$archive" --pattern "$archive.sha256"
+          cd dist
+          sha256sum --check "$archive.sha256"
       - name: Wait for the same tag's compiler downloads
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
           for attempt in {1..90}; do
@@ -190,7 +221,7 @@ jobs:
           XRACK_MAVEN_SIGNING_PASSPHRASE: ${{ secrets.XRACK_MAVEN_SIGNING_PASSPHRASE }}
           XRACK_MAVEN_USERNAME: ${{ secrets.XRACK_MAVEN_USERNAME }}
           XRACK_MAVEN_TOKEN: ${{ secrets.XRACK_MAVEN_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
           bash bindings/mobile/publish_maven.sh "$version" "$PWD/dist/xrack-android-sdk-$version.zip"
@@ -226,13 +257,14 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.maven-release-tag || github.sha }}
           persist-credentials: false
       - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
         with:
           bazelisk-cache: true
       - name: Resolve the published Maven dependency and compile .xr from a clean cache
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
           uri="https://repo.maven.apache.org/maven2/io/github/smallsunsun1/xrack-mobile/$version/xrack-mobile-$version.pom"

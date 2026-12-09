@@ -10,9 +10,22 @@ unzip -q "$archive" 'maven/*' -d "$work"
 module="io/github/smallsunsun1/xrack-mobile/$version/xrack-mobile-$version"
 cd "$work/maven"
 
-central="https://repo.maven.apache.org/maven2/$module"
 files=(.pom .aar -gradle.gradle -sources.jar -javadoc.jar)
-status=$(curl -sSL --retry 3 -o "$work/existing.aar" -w '%{http_code}' "$central.aar")
+status=
+for host in repo.maven.apache.org repo1.maven.org; do
+  central="https://$host/maven2/$module"
+  if status=$(curl -sSL --retry 2 --retry-max-time 30 --max-time 120 \
+      -o "$work/existing.aar" -w '%{http_code}' "$central.aar") &&
+      [[ "$status" == 200 || "$status" == 404 ]]; then
+    break
+  fi
+  printf 'Maven Central check at %s failed (HTTP %s).\n' "$host" "${status:-000}" >&2
+  status=
+done
+if [[ -z "$status" ]]; then
+  printf 'Could not check whether xrack-mobile %s already exists on Maven Central.\n' "$version" >&2
+  exit 1
+fi
 if [[ "$status" == 200 ]]; then
   cmp "$module.aar" "$work/existing.aar"
   for suffix in "${files[@]}"; do
@@ -21,7 +34,6 @@ if [[ "$status" == 200 ]]; then
   done
   exit 0
 fi
-test "$status" = 404
 
 printf '%s' "$XRACK_MAVEN_SIGNING_KEY" | gpg --batch --import
 for suffix in "${files[@]}"; do
@@ -42,7 +54,10 @@ portal() {
 }
 deployment=$(portal -F "bundle=@$work/deployment.zip;type=application/octet-stream" \
     "$api/upload?name=xrack-mobile-$version&publishingType=AUTOMATIC")
-[[ "$deployment" =~ ^[a-fA-F0-9-]+$ ]]
+if [[ ! "$deployment" =~ ^[a-fA-F0-9-]+$ ]]; then
+  printf 'Maven Central did not return a deployment ID.\n' >&2
+  exit 1
+fi
 printf 'Maven Central deployment %s\n' "$deployment"
 for attempt in {1..60}; do
   result=$(portal -X POST "$api/status?id=$deployment")
