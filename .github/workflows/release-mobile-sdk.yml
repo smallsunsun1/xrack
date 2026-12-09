@@ -252,6 +252,7 @@ jobs:
 
   verify-gradle:
     needs: maven-central
+    if: "!cancelled() && needs.maven-central.result == 'success'"
     runs-on: macos-26
     timeout-minutes: 40
     steps:
