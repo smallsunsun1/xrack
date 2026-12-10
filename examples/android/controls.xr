@@ -315,6 +315,7 @@ component ConnectionDraft inherits VerticalLayout {
     spacing <- 8px;
     out property <string> draft: "";
     out property <bool> editing <- endpoint.has-focus;
+    private property <bool> tls-enabled: false;
     callback saved();
 
     endpoint := LineEdit {
@@ -323,10 +324,18 @@ component ConnectionDraft inherits VerticalLayout {
         accessible-name <- "Server target";
         placeholder-text <- "Server target";
     }
-    apply-target := Button {
+    HorizontalLayout {
         height <- 44px;
-        text <- "Apply target";
-        clicked => { root.saved(); }
+        spacing <- 8px;
+        toggle-tls := Button {
+            text <- root.tls-enabled ? "Disable TLS" : "Enable TLS";
+            focus-on-click <- false;
+            clicked => { root.tls-enabled = !root.tls-enabled; }
+        }
+        apply-target := Button {
+            text <- "Apply target";
+            clicked => { root.saved(); }
+        }
     }
 }
 
@@ -385,6 +394,7 @@ component ConnectionPanel inherits Rectangle {
     private property <int> folds: 0;
     private property <int> group-edits: 0;
     private property <int> saves: 0;
+    private property <string> applied-target: "";
 
     fold-shortcut := Shortcut {
         sequence <- "F8";
@@ -419,7 +429,10 @@ component ConnectionPanel inherits Rectangle {
                 expanded-changed(value) => { root.folds += 1; }
                 content-padding <- 8px;
                 profile := ConnectionDraft {
-                    saved => { root.saves += 1; }
+                    saved => {
+                        root.applied-target = profile.draft;
+                        root.saves += 1;
+                    }
                 }
             }
         }
@@ -440,6 +453,10 @@ component ConnectionPanel inherits Rectangle {
         }
         connection-saves := Text {
             height <- 24px; font-size <- 17px; color <- #173047; text <- "Saves " + root.saves;
+        }
+        if root.saves > 0 : connection-applied-target := Text {
+            height <- 24px; font-size <- 17px; color <- #173047;
+            text <- "Applied " + root.applied-target;
         }
     }
 }

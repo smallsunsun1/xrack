@@ -21,6 +21,8 @@ from examples.android.uiautomator import Device
 
 PACKAGE = "dev.xrack.sdk.consumer"
 ACTIVITY = f"{PACKAGE}/.EmbeddedActivity"
+RESTORATION_ACTIVITY = f"{PACKAGE}/.RestorationActivity"
+RESTORATION_HOME_LINK = "xrack-sdk-restore://home"
 
 
 def tap_surface(device: Device) -> int:
@@ -42,9 +44,36 @@ def tap_surface(device: Device) -> int:
 
 
 def verify_saved_state_after_process_death(device: Device) -> None:
-    device.call(
-        "shell", "am", "start", "-W", "-n", ACTIVITY, "--ez", "xrack-restore", "true"
-    )
+    def resume(*, open_home: bool = False) -> None:
+        target: tuple[str, ...] = (
+            (
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                RESTORATION_HOME_LINK,
+                "-p",
+                PACKAGE,
+            )
+            if open_home
+            else ("-n", RESTORATION_ACTIVITY)
+        )
+        device.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "--activity-reorder-to-front",
+            *target,
+        )
+
+    def verify_cleared_draft(transient: int) -> None:
+        device.find("Draft: []")
+        device.find("Saved count: 18")
+        device.find("Orders: 0")
+        device.find("Restoration home")
+        device.find(f"Transient: {transient}")
+
+    device.call("shell", "am", "start", "-W", "-n", RESTORATION_ACTIVITY)
     device.find("Fresh Android activity")
     device.tap("Prepare draft")
     device.find("Restoration details")
@@ -52,29 +81,8 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     original_pid: str = device.call("shell", "pidof", PACKAGE)
     assert original_pid, "the consumer has no process"
 
-    device.call("shell", "input", "keyevent", "KEYCODE_HOME")
-    deadline: float = time.monotonic() + 10
-    while True:
-        device.call("shell", "am", "kill", PACKAGE)
-        if not device.call("shell", "pidof", PACKAGE, "||", "true"):
-            break
-        assert time.monotonic() < deadline, (
-            "Android did not reclaim the background process"
-        )
-        time.sleep(0.2)
-
-    device.call(
-        "shell",
-        "am",
-        "start",
-        "-W",
-        "--activity-reorder-to-front",
-        "-n",
-        ACTIVITY,
-        "--ez",
-        "xrack-restore",
-        "true",
-    )
+    device.kill_background_process(PACKAGE)
+    resume()
     device.find("Android activity restored")
     new_pid: str = device.call("shell", "pidof", PACKAGE)
     assert new_pid and new_pid != original_pid, "the consumer process did not change"
@@ -85,6 +93,34 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     device.find("Restoration details")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration home")
+
+    device.tap("Prepare draft")
+    device.find("Restoration details")
+    device.kill_background_process(PACKAGE)
+    resume(open_home=True)
+    device.find("Android activity restored")
+    device.find("Link saw draft: [草稿🚀]")
+    device.find("Orders: 2")
+    device.find("Restoration home")
+    linked_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert linked_pid and linked_pid not in (original_pid, new_pid)
+    print("PASS Android embedded link read the restored draft and selected Home")
+
+    device.tap("Clear draft")
+    verify_cleared_draft(transient=1)
+    device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+    resume(open_home=True)
+    device.find("Link saw draft: []")
+    verify_cleared_draft(transient=1)
+    assert device.call("shell", "pidof", PACKAGE) == linked_pid
+
+    device.kill_background_process(PACKAGE)
+    resume()
+    device.find("Android activity restored")
+    cleared_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert cleared_pid and cleared_pid not in (original_pid, new_pid, linked_pid)
+    verify_cleared_draft(transient=0)
+    assert "Link saw draft:" not in device.call("exec-out", "cat", device.dump)
 
 
 def verify_file_drop(device: Device) -> None:
@@ -1019,13 +1055,22 @@ def verify_record_models(device: Device) -> None:
     device.find("Fresh row: 0")
 
 
-def verify_live_status(device: Device, probe: Path) -> None:
-    device.call("install", "-r", str(probe.resolve()))
+def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
+    if ime:
+        launch = (ACTIVITY, "--ez", "xrack-accessibility-ime", "true")
+        scenario = "embedded-accessibility-ime"
+        expected = "PASS accessibility embedded SDK commits marked text before accessibility click"
+    else:
+        launch = (f"{PACKAGE}/.LiveStatusActivity",)
+        scenario = "embedded-live-status"
+        expected = "PASS accessibility embedded SDK live region"
+    device.call("install", "-r", "-t", str(probe.resolve()))
     try:
         device.call("shell", "am", "force-stop", PACKAGE)
-        device.call(
-            "shell", "am", "start", "-W", "-n", f"{PACKAGE}/.LiveStatusActivity"
-        )
+        device.call("shell", "am", "start", "-W", "-n", *launch)
+        if ime:
+            # Activity launch can finish before the embedded view publishes its first tree.
+            device.find("Embedded input")
         result = device.call(
             "shell",
             "am",
@@ -1034,12 +1079,13 @@ def verify_live_status(device: Device, probe: Path) -> None:
             "-r",
             "-e",
             "scenario",
-            "embedded-live-status",
+            scenario,
             "dev.xrack.accessibility_test/.ControlsProbe",
+            timeout=120.0,
         )
         print(result, flush=True)
-        assert "PASS accessibility embedded SDK live region" in result, result
-        assert "INSTRUMENTATION_CODE: -1" in result, result
+        assert expected in result, result
+        assert "INSTRUMENTATION_CODE: -1" in result.splitlines(), result
     finally:
         device.call("uninstall", "dev.xrack.accessibility_test")
 
@@ -1462,7 +1508,9 @@ def main() -> None:
     parser.add_argument("--web-view", action="store_true")
     parser.add_argument("--visual-values", action="store_true")
     parser.add_argument("--record-models", action="store_true")
-    parser.add_argument("--live-status", action="store_true")
+    accessibility = parser.add_mutually_exclusive_group()
+    accessibility.add_argument("--live-status", action="store_true")
+    accessibility.add_argument("--accessibility-ime", action="store_true")
     parser.add_argument("--screen-orientation", action="store_true")
     parser.add_argument("--frame-pacing", action="store_true")
     parser.add_argument("--frame-pacing-standalone-apk", type=Path)
@@ -1580,11 +1628,12 @@ def main() -> None:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)
         return
-    if args.live_status:
+    if args.live_status or args.accessibility_ime:
         if args.probe_apk is None:
-            parser.error("--live-status requires --probe-apk")
+            mode = "--accessibility-ime" if args.accessibility_ime else "--live-status"
+            parser.error(f"{mode} requires --probe-apk")
         try:
-            verify_live_status(device, args.probe_apk)
+            verify_accessibility(device, args.probe_apk, ime=args.accessibility_ime)
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
         return

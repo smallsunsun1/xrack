@@ -1,0 +1,209 @@
+import { PolylineRoute2D, RouteBoundary, RouteMarker, RouteMode, RouteMotion, RoutePose2D, RouteWaypoint2D } from "../../crates/xrack/ui/route_motion.xr";
+
+struct TrackWaypoint { position: point3d }
+
+export component SignalRail inherits Window {
+    title: "XRack · Signal Rail"; width: 794px; height: 449px; background: #132029;
+
+    in-out property <RouteMode> travel-mode: RouteMode::PingPong;
+    out property <float> progress <- motion.progress;
+    out property <int> direction <- motion.direction;
+    out property <float> route-length <- Scene3D.path-length(view.prepared-model(), "rail");
+    out property <point2d> map-position <- root.ready ? root.pose.position : root.origin;
+    out property <point3d> rail-position <- Scene3D.path-position(
+        view.prepared-model(), "rail", motion.progress, Point3D.new(0, 0, 0));
+    out property <int> markers-passed: 0;
+    out property <int> boundaries: 0;
+    out property <string> last-marker: "—";
+
+    private property <bool> ready: false;
+    private property <bool> running: false;
+    private property <point2d> origin: Point2D.new(42px, 126px);
+    private property <RoutePose2D> pose <- map.sample(motion.progress, motion.direction);
+    private property <[RouteMarker]> markers: [
+        RouteMarker { id: "Depot", progress: 0.25 },
+        RouteMarker { id: "Switch", progress: 0.5 },
+        RouteMarker { id: "Gantry", progress: 0.75 },
+    ];
+
+    map := PolylineRoute2D {}
+    motion := RouteMotion {
+        path-length <- root.route-length;
+        traversed(batch) => {
+            for segment in batch.passes {
+                root.markers-passed += Model.count(segment.markers) * batch.repetitions;
+                for marker in segment.markers { root.last-marker = marker.id; }
+                if segment.boundary != RouteBoundary::None { root.boundaries += batch.repetitions; }
+            }
+        }
+    }
+    clock := GameClock {
+        running <- root.running && motion.active;
+        step(delta, elapsed, tick) => { motion.advance(1.4 * delta); }
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            map.configure([
+                RouteWaypoint2D { position: root.origin },
+                RouteWaypoint2D { position: Point2D.new(145px, 126px) },
+                RouteWaypoint2D { position: Point2D.new(145px, 63px) },
+                RouteWaypoint2D { position: Point2D.new(313px, 63px) },
+            ]);
+            root.ready = true;
+            root.restart-route();
+        }
+    }
+
+    callback restart-route() => {
+        motion.begin(root.travel-mode, 0, 1, root.markers);
+        root.markers-passed = 0; root.boundaries = 0; root.last-marker = "—";
+        root.running = false;
+    }
+
+    callback next-mode() => {
+        root.prepare();
+        root.travel-mode = match root.travel-mode {
+            PingPong => RouteMode::Loop, Loop => RouteMode::Once, Once => RouteMode::PingPong,
+        };
+        root.restart-route();
+    }
+
+    callback toggle-run() => {
+        root.prepare();
+        if !motion.active { root.restart-route(); }
+        root.running = !root.running;
+    }
+
+    callback advance(fraction: float) => {
+        root.prepare();
+        root.running = false;
+        motion.advance(root.route-length * fraction);
+    }
+
+    pure function mode-label() -> string {
+        match root.travel-mode { Once => "Single trip", Loop => "Loop", PingPong => "Ping-pong" }
+    }
+
+    Text { x: 24px; y: 14px; text: "Signal Rail"; font-size: 32px; color: #eff6f6; }
+    rail-status := Text {
+        x: 24px; y: 62px; color: #adc5cb;
+        text <- Strings.format("{}%    ·    {}", Math.round(root.progress * 100), root.direction > 0 ? "Forward" : "Reverse");
+    }
+    rail-summary := Text {
+        x: 386px; y: 62px; width: 384px; horizontal-alignment: right; color: #ffc77f;
+        text <- Strings.format("{} markers    ·    {} end crossings", root.markers-passed, root.boundaries);
+    }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 240px; border-radius: 10px; background: #203642;
+        Text { x: 15px; y: 12px; text: "2D · Route map"; color: #b8d4dc; }
+        Path { width: 364px; height: 240px; commands: "M 42 126 L 145 126 L 145 63 L 313 63";
+            viewbox-width: 364; viewbox-height: 240; fill: #00000000; stroke: #6c939e; stroke-width: 5px; }
+        Rectangle {
+            x <- root.map-position.x - 10px;
+            y <- root.map-position.y - 10px;
+            width: 20px; height: 20px; border-radius: 10px; background: #ffc77f;
+        }
+        marker-note := Text { x: 15px; y: 196px; width: 330px; color: #e9f6f6;
+            text <- Strings.format("Last marker  {}", root.last-marker); }
+    }
+    view := SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 240px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.88;
+        eye := Camera3D {
+            position: Point3D.new(0.4, 3.1, 4.35); look-at-point: Point3D.new(0, 0.18, 0);
+            orthographic-height: 2.8;
+        }
+        Light3D { kind: "directional"; intensity: 1.26;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.14, 0);
+            scale: Vector3D.new(3.3, 0.09, 1.4); color: #3d5b67; }
+        rail := Path3D {
+            path-points: [
+                TrackWaypoint { position: Point3D.new(-1.33, 0.25, 0.34) },
+                TrackWaypoint { position: Point3D.new(-0.30, 0.25, 0.34) },
+                TrackWaypoint { position: Point3D.new(-0.30, 0.25, -0.29) },
+                TrackWaypoint { position: Point3D.new(1.38, 0.25, -0.29) },
+            ];
+            sweep-profile: "tube"; sweep-width: 0.035; color: #6c939e;
+        }
+        PathFollower3D {
+            path: "rail"; progress <- motion.progress;
+            Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.11, 0.11, 0.11); color: #ffc77f; }
+        }
+    }
+    Text { x: 421px; y: 112px; text: "3D · Route deck"; color: #b8d4dc; }
+    Text { x: 421px; y: 296px; width: 330px; height: 24px; color: #e9f6f6;
+        text <- Strings.format("{} m route", I18n.format-number(root.route-length, 2)); }
+    run-button := Button { x: 24px; y: 373px; width: 176px; height: 41px;
+        text <- root.running && motion.active ? "Pause" : "Run"; clicked => { root.toggle-run(); } }
+    step-button := Button { x: 214px; y: 373px; width: 176px; height: 41px;
+        text: "Advance half route"; clicked => { root.advance(0.5); } }
+    jump-button := Button { x: 404px; y: 373px; width: 176px; height: 41px;
+        text: "Advance 3 routes"; clicked => { root.advance(3); } }
+    mode-button := Button { x: 594px; y: 373px; width: 176px; height: 41px;
+        text <- root.mode-label(); clicked => { root.next-mode(); } }
+}
+
+export component RouteMotionProbe inherits Window {
+    in-out property <float> length: 8;
+    out property <float> progress <- motion.progress;
+    out property <int> direction <- motion.direction;
+    out property <bool> active <- motion.active;
+    out property <string> trace;
+    out property <int> groups <- Model.count(motion.batches);
+    out property <float> progress-in-event: -1;
+    out property <float> map-length <- map.path-length / 1px;
+    out property <float> sample-x: 0;
+    out property <float> sample-y: 0;
+    out property <float> tangent-x: 0;
+    out property <float> tangent-y: 0;
+    private property <[RouteMarker]> markers: [
+        RouteMarker { id: "A", progress: 0.25 }, RouteMarker { id: "B", progress: 0.5 },
+        RouteMarker { id: "C", progress: 0.75 },
+    ];
+
+    motion := RouteMotion {
+        path-length <- root.length;
+        traversed(batch) => {
+            root.progress-in-event = motion.progress;
+            root.trace += Strings.format("{}[", batch.repetitions);
+            for leg in batch.passes {
+                root.trace += leg.direction > 0 ? "+" : "-";
+                for marker in leg.markers { root.trace += marker.id; }
+                root.trace += match leg.boundary { None => ".", Finished => "!", Wrapped => "w", Turned => "t" };
+            }
+            root.trace += "]";
+        }
+    }
+    map := PolylineRoute2D {}
+
+    callback begin(mode: int, progress: float, direction: int) -> bool => {
+        let playback = mode == 1 ? RouteMode::Loop : mode == 2 ? RouteMode::PingPong : RouteMode::Once;
+        motion.begin(playback, progress, direction, root.markers)
+    }
+
+    callback reject-markers() -> bool => {
+        motion.begin(RouteMode::Once, 0, 1, [RouteMarker { id: "A", progress: 0.2 }, RouteMarker { id: "A", progress: 0.5 }])
+    }
+
+    callback advance(distance: float) -> bool => {
+        root.trace = "";
+        motion.advance(distance)
+    }
+
+    callback prepare-map(valid: bool) -> bool => {
+        let start = RouteWaypoint2D { position: Point2D.new(0px, 0px) };
+        map.configure(valid ? [start, start,
+            RouteWaypoint2D { position: Point2D.new(30px, 0px) },
+            RouteWaypoint2D { position: Point2D.new(30px, 40px) },
+        ] : [start, start])
+    }
+
+    callback sample(progress: float, direction: int) => {
+        let pose = map.sample(progress, direction);
+        root.sample-x = pose.position.x / 1px; root.sample-y = pose.position.y / 1px;
+        root.tangent-x = pose.tangent.x / 1px; root.tangent-y = pose.tangent.y / 1px;
+    }
+}

@@ -152,6 +152,18 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         );
     }
 
+    /// Advance the clock and deliver a frame to FrameAnimation and GameClock.
+    pub fn advance_frame(&mut self, elapsed: Duration) {
+        self.advance_time(elapsed);
+        for delivery in self.timers.frame_deliveries(self.now) {
+            if self.timers.frame_delivery_is_current(&delivery) {
+                self.update(|_| {
+                    delivery.fire();
+                });
+            }
+        }
+    }
+
     fn refresh(&mut self) {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();

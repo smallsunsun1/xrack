@@ -38,6 +38,7 @@ export component PatrolProbe inherits Window {
     }
 
     callback start(node: int) -> bool => { guard.start(node) }
+    callback investigate() -> bool => { guard.investigate(root.reported-position) }
     callback advance(seconds: float) => { guard.step(seconds); }
     callback stop() => { guard.stop(); }
 }

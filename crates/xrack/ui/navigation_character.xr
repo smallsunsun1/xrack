@@ -1,0 +1,329 @@
+import { LadderMotion3D, LadderRegion3D } from "ladder_motion.xr";
+import { NavigationJump3D, NavigationJumpIssue3D, NavigationJumpState3D } from "navigation_jump.xr";
+import { NavigationGroundFollower3D, NavigationRoute3D, NavigationTraversal3D } from "navigation_mesh.xr";
+import { CharacterPortal3D, PortalMouth3D, PortalTransit } from "physics_portal.xr";
+
+export struct NavigationCharacterPortal3D {
+    entrance: PortalMouth3D, exit: PortalMouth3D, radius: float, segment-height: float,
+    aperture-margin: float, exit-offset: float,
+}
+export enum NavigationCharacterAction3D { Jump, Ladder(LadderRegion3D), Portal(NavigationCharacterPortal3D) }
+export struct NavigationCharacterLink3D {
+    id: string, action: NavigationCharacterAction3D, forward-support: int, reverse-support: int, enabled: bool,
+}
+export enum NavigationCharacterState3D { Idle, Walking, Jumping, Climbing, Settling, Arrived, Failed, CrossingPortal }
+export enum NavigationCharacterIssue3D {
+    Clear, Interrupted, MissingLink, ChangedLink, LadderUnavailable, LadderBlocked,
+    WrongLanding, TimedOut, Jump(NavigationJumpIssue3D),
+    PortalUnavailable, PortalBlocked, PortalTimedOut,
+}
+
+struct NavigationCharacterBody3D { world: physicsworld3d, body: int, foot-offset: float }
+
+export component NavigationCharacter3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    in property <[NavigationCharacterLink3D]> links;
+    in property <bool> enabled: true;
+    in property <float> foot-offset: 0.5;
+    in property <float> speed: 2.5;
+    in property <float> reach-radius: 0.09;
+    in property <float> reach-height: 0.12;
+    in property <float> jump-clearance: 0.45;
+    in property <float> max-air-speed: 4.5;
+    in property <float> climb-speed: 2.1;
+    in property <float> ladder-timeout: 5;
+    in property <float> portal-timeout: 2;
+
+    out property <NavigationCharacterState3D> state: NavigationCharacterState3D::Idle;
+    out property <NavigationCharacterIssue3D> issue: NavigationCharacterIssue3D::Clear;
+    out property <bool> active <- root.state == NavigationCharacterState3D::Walking
+        || root.state == NavigationCharacterState3D::Jumping || root.state == NavigationCharacterState3D::Climbing
+        || root.state == NavigationCharacterState3D::Settling || root.state == NavigationCharacterState3D::CrossingPortal;
+    out property <point3d> feet <- root.to-feet(Physics3D.position(root.world, root.body));
+    out property <NavigationTraversal3D> traversal <- root.trip;
+    out property <NavigationTraversal3D> failed-transfer;
+
+    private property <NavigationCharacterBody3D> controlled;
+    private property <NavigationCharacterBody3D> no-body;
+    private property <NavigationTraversal3D> trip;
+    private property <NavigationTraversal3D> no-trip;
+    private property <NavigationCharacterLink3D> link;
+    private property <NavigationCharacterLink3D> no-link;
+    private property <[LadderRegion3D]> active-ladder;
+    private property <NavigationCharacterPortal3D> portal-profile;
+    private property <NavigationCharacterPortal3D> no-portal;
+    private property <vector3d> portal-motion;
+    private property <bool> portal-crossed;
+    private property <int> support;
+    private property <int> start-tick;
+    private property <float> axis;
+    private property <vector3d> still: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    walker := NavigationGroundFollower3D {
+        speed <- root.speed; reach-radius <- root.reach-radius; reach-height <- root.reach-height;
+    }
+    jump := NavigationJump3D {
+        world <- root.world; body <- root.body; foot-offset <- root.foot-offset;
+        apex-clearance <- root.jump-clearance; max-air-speed <- root.max-air-speed;
+        reach-radius <- root.reach-radius; reach-height <- root.reach-height;
+    }
+    ladder := LadderMotion3D {
+        world <- root.world; character <- root.body; body-height <- 2 * root.foot-offset;
+        climb-speed <- root.climb-speed; ladders <- root.active-ladder;
+    }
+    portal := CharacterPortal3D {
+        world <- root.world; character <- root.body;
+        entrance <- root.trip.transfer.reversed ? root.portal-profile.exit : root.portal-profile.entrance;
+        exit <- root.trip.transfer.reversed ? root.portal-profile.entrance : root.portal-profile.exit;
+        radius <- root.portal-profile.radius; segment-height <- root.portal-profile.segment-height;
+        aperture-margin <- root.portal-profile.aperture-margin; exit-offset <- root.portal-profile.exit-offset;
+        two-way: false;
+    }
+
+    callback transfer-started(request: NavigationTraversal3D);
+    callback transfer-completed(request: NavigationTraversal3D);
+    callback route-failed(reason: NavigationCharacterIssue3D);
+
+    pure function positive(value: float) -> bool { Math.is-finite(value) && value > 0 }
+    pure function to-feet(center: point3d) -> point3d {
+        Point3D.new(center.x, center.y - root.foot-offset, center.z)
+    }
+
+    pure function lookup(id: string) -> NavigationCharacterLink3D {
+        let matches = Model.lookup(root.links, "id", id);
+        Model.count(matches) == 1 ? Model.at(matches, 0, root.no-link) : root.no-link
+    }
+
+    pure function bound() -> bool {
+        root.enabled && root.controlled.world == root.world && root.controlled.body == root.body
+            && root.controlled.foot-offset == root.foot-offset
+    }
+
+    pure function correct-support() -> bool {
+        root.support == 0 || Physics3D.character-support(root.world, root.body) == root.support
+    }
+
+    callback clear-action() => {
+        if jump.active { jump.cancel(jump.ticket); }
+        ladder.release();
+        root.active-ladder = [];
+        root.portal-profile = root.no-portal;
+        root.portal-crossed = false;
+        root.trip = root.no-trip;
+        root.link = root.no-link;
+    }
+
+    callback halt() => {
+        root.clear-action();
+        walker.stop();
+        let control = root.controlled;
+        if control.body > 0 { Physics3D.set-character-movement(control.world, control.body, root.still); }
+        root.controlled = root.no-body;
+    }
+
+    callback stop() => {
+        root.state = NavigationCharacterState3D::Idle;
+        root.issue = NavigationCharacterIssue3D::Clear;
+        root.failed-transfer = root.no-trip;
+        root.halt();
+    }
+
+    callback fail(reason: NavigationCharacterIssue3D) => {
+        root.state = NavigationCharacterState3D::Failed;
+        root.issue = reason;
+        root.failed-transfer = root.trip;
+        root.halt();
+        root.route-failed(reason);
+    }
+
+    callback follow-route(route: NavigationRoute3D) -> bool => {
+        let accepted = root.enabled && !jump.active && !ladder.active
+            && root.state != NavigationCharacterState3D::CrossingPortal
+            && root.positive(root.foot-offset) && root.positive(root.speed)
+            && root.positive(root.reach-radius) && root.positive(root.reach-height)
+            && root.positive(Physics3D.timestep(root.world)) && Physics3D.character-grounded(root.world, root.body)
+            && walker.follow-route(route, root.feet);
+        if accepted {
+            let previous = root.controlled;
+            root.clear-action();
+            root.failed-transfer = root.no-trip;
+            if previous.body > 0 && (previous.world != root.world || previous.body != root.body) {
+                Physics3D.set-character-movement(previous.world, previous.body, root.still);
+            }
+            root.controlled = NavigationCharacterBody3D { world: root.world, body: root.body, foot-offset: root.foot-offset };
+            root.issue = NavigationCharacterIssue3D::Clear;
+            root.state = NavigationCharacterState3D::Walking;
+            root.check-arrived();
+        }
+        accepted
+    }
+
+    callback check-arrived() => {
+        if walker.arrived && Physics3D.character-grounded(root.world, root.body) {
+            root.state = NavigationCharacterState3D::Arrived;
+            root.halt();
+        }
+    }
+
+    callback begin-ladder(region: LadderRegion3D, seconds: float) -> bool => {
+        let rise = root.trip.transfer.to.y - root.trip.transfer.from.y;
+        root.axis = rise > 0 ? 1 : -1;
+        root.active-ladder = [region];
+        ladder.prepare(0, seconds);
+        rise != 0 && root.positive(root.ladder-timeout) && ladder.prepare(root.axis, seconds)
+    }
+
+    callback begin-portal(profile: NavigationCharacterPortal3D) -> bool => {
+        root.portal-profile = profile;
+        let mouth = portal.entrance;
+        let normal = Quaternion3D.rotate(mouth.orientation, Vector3D.new(1, 0, 0));
+        let from = Physics3D.position(root.world, root.body);
+        let front = (from.x - mouth.center.x) * normal.x + (from.z - mouth.center.z) * normal.z;
+        let ready = root.positive(root.portal-timeout) && Math.abs(normal.y) < 0.000001
+            && root.positive(front) && portal.arm();
+        if ready { root.portal-motion = Vector3D.new(-normal.x * root.speed, 0, -normal.z * root.speed); }
+        ready && Physics3D.set-character-movement(root.world, root.body, root.portal-motion)
+    }
+
+    callback begin-transfer(request: NavigationTraversal3D, seconds: float) => {
+        let link = root.lookup(request.transfer.id);
+        if link.id == "" || !link.enabled {
+            root.trip = request;
+            root.fail(NavigationCharacterIssue3D::MissingLink);
+        } else {
+            root.trip = request;
+            root.link = link;
+            root.support = request.transfer.reversed ? link.reverse-support : link.forward-support;
+            root.start-tick = Physics3D.step-count(root.world);
+            let started = match link.action {
+                Jump => jump.begin(request, root.support),
+                Ladder(region) => root.begin-ladder(region, seconds),
+                Portal(profile) => root.begin-portal(profile),
+            };
+            if started {
+                root.state = match link.action {
+                    Jump => NavigationCharacterState3D::Jumping,
+                    Ladder(_) => NavigationCharacterState3D::Climbing,
+                    Portal(_) => NavigationCharacterState3D::CrossingPortal,
+                };
+                root.transfer-started(request);
+            } else {
+                let issue = match link.action {
+                    Jump => NavigationCharacterIssue3D::Jump(jump.issue),
+                    Ladder(_) => NavigationCharacterIssue3D::LadderUnavailable,
+                    Portal(_) => NavigationCharacterIssue3D::PortalUnavailable,
+                };
+                root.fail(issue);
+            }
+        }
+    }
+
+    callback complete(actual: point3d) => {
+        let request = root.trip;
+        if walker.complete-transfer(request.ticket, actual) {
+            root.state = NavigationCharacterState3D::Walking;
+            root.clear-action();
+            root.check-arrived();
+            root.transfer-completed(request);
+        } else { root.fail(NavigationCharacterIssue3D::WrongLanding); }
+    }
+
+    callback check-link() -> bool => {
+        let same = root.trip.ticket == 0 || root.lookup(root.trip.transfer.id) == root.link;
+        if !same { root.fail(NavigationCharacterIssue3D::ChangedLink); }
+        same
+    }
+
+    callback prepare() -> bool => {
+        if root.active {
+            if !root.bound() { root.fail(NavigationCharacterIssue3D::Interrupted); }
+            else if root.check-link() {
+                let seconds = Physics3D.timestep(root.world);
+                if root.state == NavigationCharacterState3D::Walking {
+                    let movement = walker.ground-steer(root.feet, seconds);
+                    if walker.waiting { root.begin-transfer(walker.traversal, seconds); }
+                    else if !Physics3D.set-character-movement(root.world, root.body, movement) {
+                        root.fail(NavigationCharacterIssue3D::Interrupted);
+                    }
+                } else if root.state == NavigationCharacterState3D::Jumping {
+                    if !jump.prepare() { root.fail(NavigationCharacterIssue3D::Jump(jump.issue)); }
+                } else if root.state == NavigationCharacterState3D::CrossingPortal {
+                    let motion = root.portal-crossed ? root.still : root.portal-motion;
+                    if !Physics3D.set-character-movement(root.world, root.body, motion) {
+                        root.fail(NavigationCharacterIssue3D::Interrupted);
+                    }
+                } else {
+                    if root.state == NavigationCharacterState3D::Climbing && !ladder.prepare(root.axis, seconds) {
+                        root.state = NavigationCharacterState3D::Settling;
+                    }
+                    if root.state == NavigationCharacterState3D::Settling
+                        && !ladder.steer(root.feet, root.trip.transfer.to, root.speed, seconds) {
+                        root.fail(NavigationCharacterIssue3D::Interrupted);
+                    }
+                }
+            }
+        }
+        root.active
+    }
+
+    callback observe-ladder() => {
+        let feet = root.feet;
+        let target = root.trip.transfer.to;
+        let elapsed = (Physics3D.step-count(root.world) - root.start-tick) * Physics3D.timestep(root.world);
+        let near = Math.hypot(feet.x - target.x, feet.z - target.z) <= root.reach-radius
+            && Math.abs(feet.y - target.y) <= root.reach-height;
+        if root.state == NavigationCharacterState3D::Climbing && ladder.obstructed {
+            root.fail(NavigationCharacterIssue3D::LadderBlocked);
+        } else if root.state == NavigationCharacterState3D::Settling && Physics3D.character-grounded(root.world, root.body) {
+            if near && root.correct-support() { root.complete(feet); }
+            else if near || feet.y < target.y - root.reach-height { root.fail(NavigationCharacterIssue3D::WrongLanding); }
+        }
+        if (root.state == NavigationCharacterState3D::Climbing || root.state == NavigationCharacterState3D::Settling)
+            && elapsed > root.ladder-timeout {
+            root.fail(NavigationCharacterIssue3D::TimedOut);
+        }
+    }
+
+    callback observe-portal() => {
+        let elapsed = (Physics3D.step-count(root.world) - root.start-tick) * Physics3D.timestep(root.world);
+        if elapsed > root.portal-timeout {
+            root.fail(NavigationCharacterIssue3D::PortalTimedOut);
+        } else if root.portal-crossed {
+            if Physics3D.character-grounded(root.world, root.body) {
+                if root.correct-support() { root.complete(root.feet); }
+                else { root.fail(NavigationCharacterIssue3D::WrongLanding); }
+            } else if root.feet.y < root.trip.transfer.to.y - root.reach-height {
+                root.fail(NavigationCharacterIssue3D::WrongLanding);
+            }
+        } else {
+            let transit = portal.observe();
+            if transit == PortalTransit::Forward {
+                root.portal-crossed = true;
+                Physics3D.set-character-movement(root.world, root.body, root.still);
+            } else if transit == PortalTransit::Rejected || Physics3D.character-hit-wall(root.world, root.body) {
+                root.fail(NavigationCharacterIssue3D::PortalBlocked);
+            }
+        }
+    }
+
+    callback observe() => {
+        if root.active {
+            if !root.bound() { root.fail(NavigationCharacterIssue3D::Interrupted); }
+            else if root.check-link() {
+                if root.state == NavigationCharacterState3D::Walking {
+                    walker.observe-ground(root.feet);
+                    root.check-arrived();
+                } else if root.state == NavigationCharacterState3D::Jumping {
+                    jump.observe();
+                    if jump.state == NavigationJumpState3D::Landed { root.complete(root.feet); }
+                    else if jump.state == NavigationJumpState3D::Failed { root.fail(NavigationCharacterIssue3D::Jump(jump.issue)); }
+                } else if root.state == NavigationCharacterState3D::CrossingPortal {
+                    root.observe-portal();
+                } else { root.observe-ladder(); }
+            }
+        }
+    }
+}

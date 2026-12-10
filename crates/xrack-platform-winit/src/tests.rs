@@ -1244,6 +1244,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     struct View {
         clicks: usize,
         text: String,
+        saved: String,
         slider: f64,
     }
     impl Component for View {
@@ -1271,6 +1272,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
         fn dispatch(&mut self, id: &str, event: &str) -> bool {
             assert_eq!((id, event), ("save", "clicked"));
             self.clicks += 1;
+            self.saved.clone_from(&self.text);
             true
         }
         fn adjust_range_at(&mut self, scene: &Node, path: &[usize], action: RangeAction) -> bool {
@@ -1363,12 +1365,54 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
         Some("editor")
     );
 
+    app.set_test_scene(app.component.render_shared());
+    let editor = app.input.editor.as_mut().unwrap();
+    editor.set_selection(
+        "工作区",
+        0,
+        xrack_layout::TextPosition {
+            offset: "工作区".len(),
+            trailing: false,
+        },
+    );
+    editor.set_preedit("候選🚀".into(), None);
+    app.edit_test_scene(|scene| {
+        scene.children[0].properties.insert("enabled", false.into());
+    });
+    app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
+    app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
+    assert_eq!(app.component.clicks, 1);
+    assert_eq!(app.component.text, "工作区");
+    assert_eq!(app.input.editor.as_ref().unwrap().preedit, "候選🚀");
+
+    app.edit_test_scene(|scene| {
+        scene.children[0].properties.insert("enabled", true.into());
+        scene.children[0]
+            .properties
+            .insert("focus-on-click", false.into());
+    });
+    app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
+    app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
+    assert_eq!(app.component.clicks, 2);
+    assert_eq!(app.component.saved, "工作区");
+    assert_eq!(app.input.editor.as_ref().unwrap().preedit, "候選🚀");
+
+    app.edit_test_scene(|scene| {
+        scene.children[0]
+            .properties
+            .insert("focus-on-click", true.into());
+    });
+    app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
+    app.accessibility_action(route.clone(), request(click, AccessibleAction::Click, None));
+    assert_eq!(app.component.clicks, 3);
+    assert_eq!(app.component.saved, "候選🚀");
+
     app.edit_test_scene(|scene| {
         scene.children[0].id = Some("recycled");
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route, request(click, AccessibleAction::Click, None));
-    assert_eq!(app.component.clicks, 1);
+    assert_eq!(app.component.clicks, 3);
 }
 
 #[test]

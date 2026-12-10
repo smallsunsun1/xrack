@@ -1,0 +1,59 @@
+export component SpatialRepeatProbe inherits Window {
+    width: 360px; height: 260px;
+
+    private property <[int]> positions: [-2, 0, 2];
+    in property <int> light-count: 2;
+    in property <float> origin-x: 0;
+    out property <int> clicked-row: -100;
+    out property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 0.01);
+
+    callback edit-model() => {
+        Model.remove(root.positions, 0);
+        Model.set(root.positions, 0, -1);
+        Model.append(root.positions, 3);
+    }
+
+    view := SceneView3D {
+        width: 360px; height: 260px;
+        camera: "eye";
+        physics-world: root.world;
+        eye := Camera3D {
+            position: Point3D.new(0, 1, 8);
+            look-at-point: Point3D.new(0, 1, 0);
+            orthographic-height: 4;
+        }
+        stage := Node3D {
+            position <- Point3D.new(root.origin-x, 0, 0);
+            for x in root.positions : Node3D {
+                position <- Point3D.new(x, 0, 0);
+                Model3D {
+                    mesh: "primitive:box";
+                    position: Point3D.new(0, 0.35, 0);
+                    scale: Vector3D.new(0.45, 0.45, 0.45);
+                }
+                for slot in 2 : Item2D {
+                    position <- Point3D.new(0, 1.0 + slot * 0.6, 0.5);
+                    width: 56px; height: 24px;
+                    units-per-pixel: 0.015;
+                    Button {
+                        width: 56px; height: 24px; text: "Pick";
+                        checkable: true;
+                        clicked => { root.clicked-row = x * 10 + slot; }
+                    }
+                }
+            }
+            for slot in root.light-count : Light3D {
+                position <- Point3D.new(slot, 3, 2);
+                kind: "point"; intensity: 0.75;
+            }
+        }
+        for body in 2 : RigidBody3D {
+            body-kind: "fixed";
+            position <- Point3D.new(body * 2 - 1, -2, 0);
+            for shape in 2 : CollisionShape3D {
+                position <- Point3D.new(0, 0, shape);
+                size: Vector3D.new(0.5, 0.5, 0.5);
+            }
+        }
+    }
+}

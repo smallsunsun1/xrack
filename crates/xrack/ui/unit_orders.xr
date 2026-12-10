@@ -1,0 +1,134 @@
+export enum UnitOrderMode { Replace, Append }
+export enum UnitOrderEnd { Arrived, Failed, Superseded, Cancelled, UnitRemoved }
+export struct UnitMoveRequest { unit: string, destination: point3d }
+export struct UnitMoveOrder { unit: string, ticket: int, destination: point3d }
+struct OrderUnit { id: string }
+struct OrderEvent { order: UnitMoveOrder, reason: UnitOrderEnd }
+enum OrderRemoval { Orphaned, Replaced, ForUnit(string) }
+
+export component GameUnitOrders inherits Rectangle {
+    out property <[UnitMoveOrder]> orders <- root.queue;
+    out property <int> pending-count <- Model.count(root.queue);
+
+    private property <[OrderUnit]> roster;
+    private property <[OrderUnit]> roster-draft;
+    private property <[UnitMoveRequest]> batch;
+    private property <[UnitMoveOrder]> queue;
+    private property <[OrderEvent]> events;
+    private property <UnitMoveOrder> absent;
+    private property <int> sequence: 0;
+    private property <int> cursor: 0;
+    private property <bool> valid;
+    private property <bool> delivering;
+
+    visible: false;
+
+    callback finished(order: UnitMoveOrder, reason: UnitOrderEnd);
+
+    pure function current(unit: string) -> UnitMoveOrder {
+        Model.at(root.queue, Model.index-of(root.queue, "unit", unit), root.absent)
+    }
+
+    pure function matches(order: UnitMoveOrder, removal: OrderRemoval) -> bool {
+        match removal {
+            Orphaned => Model.index-of(root.roster, "id", order.unit) < 0,
+            Replaced => Model.index-of(root.batch, "unit", order.unit) >= 0,
+            ForUnit(unit) => order.unit == unit,
+        }
+    }
+
+    callback retire(removal: OrderRemoval, reason: UnitOrderEnd) => {
+        root.cursor = 0;
+        for index in Model.count(root.queue) {
+            let current = Model.at(root.queue, root.cursor, root.absent);
+            if root.matches(current, removal) {
+                Model.append(root.events, OrderEvent { order: current, reason: reason });
+                Model.remove(root.queue, root.cursor);
+            } else { root.cursor += 1; }
+        }
+    }
+
+    callback deliver() => {
+        if !Model.is-empty(root.events) {
+            root.delivering = true;
+            for event in root.events { root.finished(event.order, event.reason); }
+            root.events = [];
+            root.delivering = false;
+        }
+    }
+
+    callback sync-roster(units: [string]) -> bool => {
+        let ready = !root.delivering;
+        if ready {
+            root.roster-draft = [];
+            root.valid = true;
+            for id in units {
+                if root.valid {
+                    root.valid = id != "" && Model.index-of(root.roster-draft, "id", id) < 0;
+                    if root.valid { Model.append(root.roster-draft, OrderUnit { id: id }); }
+                }
+            }
+            if root.valid {
+                root.roster = root.roster-draft;
+                root.retire(OrderRemoval::Orphaned, UnitOrderEnd::UnitRemoved);
+                root.deliver();
+            }
+            root.roster-draft = [];
+        }
+        ready && root.valid
+    }
+
+    callback prepare-orders(requests: [UnitMoveRequest]) -> bool => {
+        let count = Model.count(requests);
+        root.valid = count > 0 && count <= 9223372036854775807 - root.sequence;
+        root.batch = [];
+        for request in requests {
+            if root.valid {
+                let point = request.destination;
+                root.valid = Model.index-of(root.roster, "id", request.unit) >= 0
+                    && Model.index-of(root.batch, "unit", request.unit) < 0
+                    && Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z);
+                if root.valid { Model.append(root.batch, request); }
+            }
+        }
+        root.valid
+    }
+
+    callback issue(requests: [UnitMoveRequest], mode: UnitOrderMode) -> bool => {
+        let accepted = !root.delivering && root.prepare-orders(requests);
+        if accepted {
+            if mode == UnitOrderMode::Replace { root.retire(OrderRemoval::Replaced, UnitOrderEnd::Superseded); }
+            for request in root.batch {
+                root.sequence += 1;
+                Model.append(root.queue, UnitMoveOrder {
+                    unit: request.unit, ticket: root.sequence, destination: request.destination,
+                });
+            }
+            root.deliver();
+        }
+        if !root.delivering { root.batch = []; }
+        accepted
+    }
+
+    callback complete(unit: string, ticket: int, arrived: bool) -> bool => {
+        let row = Model.index-of(root.queue, "unit", unit);
+        let current = Model.at(root.queue, row, root.absent);
+        let accepted = !root.delivering && ticket > 0 && current.ticket == ticket;
+        if accepted {
+            Model.remove(root.queue, row);
+            Model.append(root.events, OrderEvent { order: current,
+                reason: arrived ? UnitOrderEnd::Arrived : UnitOrderEnd::Failed });
+            root.deliver();
+        }
+        accepted
+    }
+
+    callback cancel(unit: string) -> bool => {
+        let accepted = !root.delivering && Model.index-of(root.queue, "unit", unit) >= 0;
+        if accepted {
+            root.retire(OrderRemoval::ForUnit(unit), UnitOrderEnd::Cancelled);
+            root.deliver();
+        }
+        accepted
+    }
+}

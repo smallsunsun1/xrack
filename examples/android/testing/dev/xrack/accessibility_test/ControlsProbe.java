@@ -34,7 +34,8 @@ public final class ControlsProbe extends Instrumentation {
         super.onCreate(arguments);
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
-            case "embedded-sdk", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
+            case "embedded-sdk", "embedded-accessibility-ime", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
+            case "anchored-file-drag" -> arguments.getString("source", "dev.xrack.sdk.consumer");
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
             default -> "dev.xrack.android_controls";
@@ -51,6 +52,17 @@ public final class ControlsProbe extends Instrumentation {
                 case "embedded-sdk" -> {
                     verifyEmbeddedSdk();
                     coverage = "embedded SDK button, slider, native IME, host callbacks and record models";
+                }
+                case "embedded-accessibility-ime" -> {
+                    verifyEmbeddedAccessibilityIme();
+                    coverage = "embedded SDK commits marked text before accessibility click";
+                }
+                case "standalone-accessibility-ime" -> {
+                    AccessibilityServiceInfo service = automation.getServiceInfo();
+                    service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    automation.setServiceInfo(service);
+                    verifyStandaloneAccessibilityIme();
+                    coverage = "standalone IME preserves composition while configuring and commits before apply";
                 }
                 case "embedded-live-status" -> {
                     verifyEmbeddedLiveStatus();
@@ -76,12 +88,19 @@ public final class ControlsProbe extends Instrumentation {
                     verifyEmbeddedWindows();
                     coverage = "embedded SDK split windows, independent drafts and counts, retired input connection";
                 }
-                case "native-file-drop" -> {
+                case "native-file-drop", "anchored-file-drag" -> {
                     AccessibilityServiceInfo service = automation.getServiceInfo();
                     service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
                     automation.setServiceInfo(service);
-                    verifyNativeFileDrop();
-                    coverage = "Android cross-app file drop, target clipping, extension filtering and ordered copies";
+                    if (scenario.equals("anchored-file-drag")) {
+                        dragFiles(packageName, "Drag two documents", "Drop text files", 760);
+                        waitForWindowNode("dev.xrack.file_drop", "Batches: 1");
+                        waitForWindowNode("dev.xrack.file_drop", "巡检.TXT: first | next.md: second");
+                        coverage = "Android cross-app file drag from an XRack layout anchor";
+                    } else {
+                        verifyNativeFileDrop();
+                        coverage = "Android cross-app file drop, target clipping, extension filtering and ordered copies";
+                    }
                 }
                 case "embedded-restore" -> {
                     verifyEmbeddedRestoration();
@@ -225,6 +244,51 @@ public final class ControlsProbe extends Instrumentation {
         click(waitFor("Probe XRack input method", AccessibilityNodeInfo::isClickable));
         waitFor("XRack input method passed", node -> true);
         waitFor("Embedded input", node -> "a你好cd".contentEquals(node.getText()));
+    }
+
+    private void verifyEmbeddedAccessibilityIme() {
+        AccessibilityNodeInfo editor = waitFor("Embedded input", AccessibilityNodeInfo::isEditable);
+        require(editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS), "could not focus SDK editor");
+        waitFor("Embedded input", AccessibilityNodeInfo::isFocused);
+        click(waitFor("Probe XRack input method", AccessibilityNodeInfo::isClickable));
+        waitFor("XRack composition pending", node -> true);
+        waitFor("Embedded input", node -> "ab🚀cd".contentEquals(node.getText()));
+        AccessibilityNodeInfo submit = waitFor("Increment", AccessibilityNodeInfo::isClickable);
+        if (!submit.isAccessibilityFocused()) {
+            require(submit.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS),
+                    "could not move accessibility focus to the button");
+        }
+        click(submit);
+        waitFor("Count: 1", node -> true);
+        waitFor("a候選🚀cd", node -> !node.isEditable());
+    }
+
+    private void verifyStandaloneAccessibilityIme() throws TimeoutException {
+        String keyboard = "dev.xrack.share_test";
+        String committed = "你好🚰";
+        click(waitFor("Open profile", AccessibilityNodeInfo::isClickable));
+        changeExpansion(waitFor("Advanced target", node -> hasAction(node, AccessibilityAction.ACTION_EXPAND)),
+                "Advanced target", true);
+        tapWindowNode(waitFor("Server target", AccessibilityNodeInfo::isEditable));
+        click(waitForWindowNode(keyboard, "Commit Unicode"));
+        waitFor("Server target", node -> committed.contentEquals(node.getText()));
+        click(waitForWindowNode(keyboard, "Reverse select"));
+        waitFor("Server target", node -> hasAction(node, AccessibilityAction.ACTION_COPY));
+        click(waitForWindowNode(keyboard, "Compose ni"));
+        waitFor("Server target", node -> node.isFocused() && committed.contentEquals(node.getText())
+                && !hasAction(node, AccessibilityAction.ACTION_COPY));
+
+        click(waitFor("Enable TLS", AccessibilityNodeInfo::isClickable));
+        waitFor("Disable TLS", AccessibilityNodeInfo::isClickable);
+        waitFor("Server target", node -> node.isFocused() && committed.contentEquals(node.getText())
+                && !hasAction(node, AccessibilityAction.ACTION_COPY));
+        click(waitForWindowNode(keyboard, "Read buffer"));
+        waitForWindowNode(keyboard, "At end with 2 chars ni");
+
+        click(waitFor("Apply target", AccessibilityNodeInfo::isClickable));
+        waitFor("Saves 1", node -> true);
+        waitFor("Draft ni", node -> true);
+        waitFor("Applied ni", node -> true);
     }
 
     private void verifyEmbeddedGestures() {
@@ -371,25 +435,29 @@ public final class ControlsProbe extends Instrumentation {
         String[] starts = {"Drag two documents", "Drag mixed batch", "Drag two documents"};
         String[] ends = {"Batches: 0", "Drop text files", "Drop text files"};
         for (int trial = 0; trial < starts.length; trial++) {
-            Rect origin = bounds(waitForWindowNode(source, starts[trial]));
-            Rect destination = bounds(waitForWindowNode(target, ends[trial]));
-            require(!Rect.intersects(origin, destination), "source and receiver overlap");
-            PointF from = pointIn(origin, 0.5f, 0.5f);
-            PointF to = pointIn(destination, 0.5f, 0.5f);
-            long down = SystemClock.uptimeMillis();
-            touch(down, MotionEvent.ACTION_DOWN, 0, from);
-            SystemClock.sleep(120);
-            for (int step = 1; step <= 32; step++) {
-                float progress = step / 32f;
-                touch(down, MotionEvent.ACTION_MOVE, 0, new PointF(
-                        from.x + (to.x - from.x) * progress,
-                        from.y + (to.y - from.y) * progress));
-            }
-            touch(down, MotionEvent.ACTION_UP, 0, to);
+            dragFiles(source, starts[trial], ends[trial], 120);
             if (trial < 2) SystemClock.sleep(300);
             waitForWindowNode(target, trial == 2 ? "Batches: 1" : "Batches: 0");
         }
         waitForWindowNode(target, "巡检.TXT: first | next.md: second");
+    }
+
+    private void dragFiles(String source, String start, String end, long holdMillis) {
+        Rect origin = bounds(waitForWindowNode(source, start));
+        Rect destination = bounds(waitForWindowNode("dev.xrack.file_drop", end));
+        require(!Rect.intersects(origin, destination), "source and receiver overlap");
+        PointF from = pointIn(origin, 0.5f, 0.5f);
+        PointF to = pointIn(destination, 0.5f, 0.5f);
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, 0, from);
+        SystemClock.sleep(holdMillis);
+        for (int step = 1; step <= 32; step++) {
+            float progress = step / 32f;
+            touch(down, MotionEvent.ACTION_MOVE, 0, new PointF(
+                    from.x + (to.x - from.x) * progress,
+                    from.y + (to.y - from.y) * progress));
+        }
+        touch(down, MotionEvent.ACTION_UP, 0, to);
     }
 
     private AccessibilityNodeInfo waitForWindowNode(String owner, String label) {
@@ -983,7 +1051,7 @@ public final class ControlsProbe extends Instrumentation {
     private AccessibilityNodeInfo find(String label, Predicate<AccessibilityNodeInfo> state) {
         AccessibilityNodeInfo match = findInWindow(automation.getRootInActiveWindow(), label, state);
         if (match != null || !("embedded-edit-menu".equals(scenario) || "embedded-selection".equals(scenario)
-                || "embedded-windows".equals(scenario))) return match;
+                || "embedded-windows".equals(scenario) || "standalone-accessibility-ime".equals(scenario))) return match;
         // Android's floating ActionMode has a separate window from the focused editor.
         for (AccessibilityWindowInfo window : automation.getWindows()) {
             match = findInWindow(window.getRoot(), label, state);

@@ -72,11 +72,11 @@ export component LadderMotion3D inherits Rectangle {
         }
     }
 
-    callback steer(at: point3d, to: point3d, speed: float, seconds: float) => {
+    callback steer(at: point3d, to: point3d, speed: float, seconds: float) -> bool => {
         let distance = root.horizontal(at, to);
         let scale = distance > 0 ? Math.min(speed, distance / seconds) / distance : 0;
         Physics3D.set-character-movement(root.world, root.character,
-            Vector3D.new((to.x - at.x) * scale, 0, (to.z - at.z) * scale));
+            Vector3D.new((to.x - at.x) * scale, 0, (to.z - at.z) * scale))
     }
 
     callback climb(at: point3d, axis: float, seconds: float) => {

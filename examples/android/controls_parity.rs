@@ -789,6 +789,9 @@ fn exercise_connection_profile(app: impl Component) {
     assert!(expanded_y - collapsed_y > 80.0);
     ui.click("endpoint");
     assert!(ui.edit_focused(EditAction::Insert("devhost")));
+    ui.click("toggle-tls");
+    assert_eq!(ui.focused(), Some("endpoint"));
+    assert_eq!(ui.node("toggle-tls").text("text"), Some("Disable TLS"));
     let stale = ui.scene().clone();
     let apply = ui.path("apply-target");
 
@@ -823,6 +826,10 @@ fn exercise_connection_profile(app: impl Component) {
     assert_eq!(ui.node("connection-groups").text("text"), Some("Groups 1"));
     ui.click("apply-target");
     assert_eq!(ui.node("connection-saves").text("text"), Some("Saves 1"));
+    assert_eq!(
+        ui.node("connection-applied-target").text("text"),
+        Some("Applied devhost")
+    );
     ui.escape();
     assert!(ui.can_hit("open-connection"));
 }

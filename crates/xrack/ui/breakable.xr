@@ -1,0 +1,106 @@
+export enum BreakableBuild { Built, Attached, Occupied, Invalid, Busy }
+export enum BreakableHitKind { Ignored, Damaged, Broken }
+
+export struct BreakableState { body: int, integrity: int, max-integrity: int }
+export struct BreakableHit {
+    kind: BreakableHitKind, body: int, damage: int, source: string, state: BreakableState,
+}
+
+struct BreakableShape { shape: string, position: point3d, size: vector3d }
+struct BreakableAssembly {
+    world: physicsworld3d, center: point3d, rotation: vector3d, shape: [BreakableShape],
+    state: BreakableState,
+}
+
+export component PhysicsBreakable inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <point3d> center;
+    in property <vector3d> size: Vector3D.new(1, 1, 1);
+    in property <vector3d> rotation;
+    in property <int> durability: 30;
+
+    out property <BreakableState> state <- root.assembly.state;
+    out property <bool> intact <- root.state.body > 0;
+
+    private property <BreakableAssembly> assembly;
+    private property <BreakableAssembly> empty;
+    private property <bool> delivering;
+    private property <bool> found-body;
+
+    visible: false;
+
+    callback rebuilt(state: BreakableState);
+    callback hit(change: BreakableHit);
+
+    pure function valid-vector(value: vector3d) -> bool {
+        Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
+    }
+
+    callback body-present() -> bool => {
+        let assembly = root.assembly;
+        root.found-body = false;
+        for body in Physics3D.shape-overlap(assembly.world, assembly.center, assembly.rotation, assembly.shape) {
+            if body == assembly.state.body { root.found-body = true; }
+        }
+        root.found-body
+    }
+
+    callback rebuild() -> BreakableBuild => {
+        let world = root.world;
+        let center = root.center;
+        let size = root.size;
+        let rotation = root.rotation;
+        let durability = root.durability;
+        let shape = [BreakableShape { shape: "box", position: Point3D.new(0, 0, 0), size: size }];
+        let valid = durability > 0 && root.valid-vector(size)
+            && size.x > 0 && size.y > 0 && size.z > 0 && root.valid-vector(rotation)
+            && Math.is-finite(center.x) && Math.is-finite(center.y) && Math.is-finite(center.z);
+        let verdict = root.delivering ? BreakableBuild::Busy
+            : root.intact && (root.assembly.world != world || root.body-present()) ? BreakableBuild::Attached
+            : !valid ? BreakableBuild::Invalid
+            : !Model.is-empty(Physics3D.shape-overlap(world, center, rotation, shape)) ? BreakableBuild::Occupied
+            : BreakableBuild::Built;
+        let body = verdict == BreakableBuild::Built ? Physics3D.add-body(world, center, rotation, shape, 0, 0.4, 0) : 0;
+        if body > 0 {
+            let state = BreakableState { body: body, integrity: durability, max-integrity: durability };
+            root.delivering = true;
+            root.assembly = BreakableAssembly {
+                world: world, center: center, rotation: rotation, shape: shape, state: state,
+            };
+            root.rebuilt(state);
+            root.delivering = false;
+        }
+        verdict == BreakableBuild::Built && body == 0 ? BreakableBuild::Invalid : verdict
+    }
+
+    callback strike(world: physicsworld3d, body: int, amount: int, source: string) -> BreakableHit => {
+        let before = root.state;
+        let assembly = root.assembly;
+        let valid = !root.delivering && body > 0 && body == before.body && amount > 0
+            && world == root.world && world == assembly.world && root.body-present();
+        let broken = valid && amount >= before.integrity && Physics3D.remove(world, body);
+        let chipped = valid && amount < before.integrity;
+        let kind = broken ? BreakableHitKind::Broken : chipped ? BreakableHitKind::Damaged : BreakableHitKind::Ignored;
+        let damage = broken ? before.integrity : chipped ? amount : 0;
+        let state = BreakableState {
+            body: broken ? 0 : before.body, integrity: before.integrity - damage, max-integrity: before.max-integrity,
+        };
+        let change = BreakableHit { kind: kind, body: body, damage: damage, source: source, state: state };
+        if damage > 0 {
+            root.delivering = true;
+            root.assembly = BreakableAssembly { state: state, ..assembly };
+            root.hit(change);
+            root.delivering = false;
+        }
+        change
+    }
+
+    callback clear() -> bool => {
+        let accepted = !root.delivering && root.state.max-integrity > 0;
+        if accepted {
+            if root.intact { Physics3D.remove(root.assembly.world, root.state.body); }
+            root.assembly = root.empty;
+        }
+        accepted
+    }
+}

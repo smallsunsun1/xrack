@@ -516,7 +516,30 @@ fn covered(scene: &Node, layout: &LayoutNode, input: &Interaction) -> bool {
 }
 
 fn anchor_bounds(scene: &Node, layout: &LayoutNode, id: &str) -> Option<Rect> {
-    if !layout.visible {
+    resolve_anchor_bounds(scene, layout, id, false)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(crate) fn file_drag_anchor_bounds(
+    scene: &Node,
+    layout: &LayoutNode,
+    input: &Interaction,
+    id: &str,
+) -> Option<Rect> {
+    if covered(scene, layout, input) {
+        None
+    } else {
+        resolve_anchor_bounds(scene, layout, id, true)
+    }
+}
+
+fn resolve_anchor_bounds(
+    scene: &Node,
+    layout: &LayoutNode,
+    id: &str,
+    require_enabled: bool,
+) -> Option<Rect> {
+    if !layout.visible || (require_enabled && !layout.enabled) {
         return None;
     }
     if scene.element_id() == Some(id) {
@@ -528,9 +551,9 @@ fn anchor_bounds(scene: &Node, layout: &LayoutNode, id: &str) -> Option<Rect> {
             && bounds.height > 0.0)
             .then_some(bounds);
     }
-    scene
-        .materialized_children()
-        .find_map(|(index, child)| anchor_bounds(child, layout.children.get(index)?, id))
+    scene.materialized_children().find_map(|(index, child)| {
+        resolve_anchor_bounds(child, layout.children.get(index)?, id, require_enabled)
+    })
 }
 
 #[cfg(not(any(
@@ -567,6 +590,31 @@ impl NativeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_or_hidden_region_cannot_start_a_file_drag() {
+        use xrack_layout::{Size, TextMeasurer, layout};
+
+        struct Measure;
+        impl TextMeasurer for Measure {
+            fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+                Size::new(0.0, 0.0)
+            }
+        }
+        let scene = Node::new("Rectangle", Some("drag-handle"));
+        let bounds = Rect::new(0.0, 0.0, 88.0, 32.0);
+        let mut layout = layout(&scene, Size::new(bounds.width, bounds.height), &mut Measure);
+        let input = Interaction::default();
+        assert_eq!(
+            file_drag_anchor_bounds(&scene, &layout, &input, "drag-handle"),
+            Some(bounds)
+        );
+        layout.enabled = false;
+        assert!(file_drag_anchor_bounds(&scene, &layout, &input, "drag-handle").is_none());
+        layout.enabled = true;
+        layout.visible = false;
+        assert!(file_drag_anchor_bounds(&scene, &layout, &input, "drag-handle").is_none());
+    }
 
     #[test]
     fn scaled_web_bounds_snap_edges_together() {

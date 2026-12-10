@@ -1058,7 +1058,7 @@ def exercise_tag_format(ui: Emulator, initial: Screen, keyboard_apk: Path) -> No
         )
         ui.wait_for(report, lambda screen: any(screen.find(text) for text in spellings))
 
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         ui.tap(initial, "Open dial")
         ui.tap(ui.visible("Dial controls", "Tags"), "Tags")
         ui.visible(

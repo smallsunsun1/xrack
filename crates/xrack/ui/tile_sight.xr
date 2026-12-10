@@ -1,0 +1,119 @@
+export enum SightState2D { Hidden, Acquiring, Tracking, Remembering }
+
+export component TileSightSensor2D inherits Rectangle {
+    in property <[int]> tiles;
+    in property <[int]> blocking: [1];
+    in property <int> map-columns: 1;
+    in property <length> tile-width: 32px;
+    in property <length> tile-height: 32px;
+    in property <point2d> origin;
+    in property <vector2d> forward: Vector2D.new(1px, 0px);
+    in property <point2d> target;
+    in property <string> target-key: "target";
+    in property <float> field-of-view: 90;
+    in property <length> max-distance: 224px;
+    in property <float> acquire-delay: 0.25;
+    in property <float> forget-delay: 0.5;
+    in property <bool> enabled: true;
+
+    private property <float> dx <- (root.target.x - root.origin.x) / 1px;
+    private property <float> dy <- (root.target.y - root.origin.y) / 1px;
+    private property <float> fx <- root.forward.x / 1px;
+    private property <float> fy <- root.forward.y / 1px;
+    private property <float> forward-length <- Math.hypot(root.fx, root.fy);
+    private property <float> distance-pixels <- Math.hypot(root.dx, root.dy);
+    private property <bool> valid-view <- root.enabled
+        && root.max-distance > 0px && Math.is-finite(root.max-distance / 1px)
+        && root.field-of-view > 0 && root.field-of-view <= 360
+        && root.forward-length > 0 && Math.is-finite(root.forward-length)
+        && Math.is-finite(root.origin.x / 1px) && Math.is-finite(root.origin.y / 1px);
+    private property <string> sampled-key;
+    private property <bool> current <- root.enabled && root.target-key != "" && root.target-key == root.sampled-key;
+    private property <bool> sample-visible;
+    private property <bool> tracked;
+    private property <bool> observed;
+    private property <point2d> memory;
+    private property <float> seen-for;
+    private property <float> unseen-for;
+
+    out property <length> distance <- root.distance-pixels * 1px;
+    out property <bool> in-cone <- root.valid-view && Math.is-finite(root.distance-pixels)
+        && root.distance <= root.max-distance
+        && (root.distance-pixels == 0 || root.field-of-view == 360
+            || (root.dx / root.distance-pixels) * (root.fx / root.forward-length)
+                + (root.dy / root.distance-pixels) * (root.fy / root.forward-length)
+                >= Math.cos(Math.to-radians(root.field-of-view) / 2) - 0.000000000001);
+    out property <bool> sees-target <- root.target-key != "" && root.in-cone
+        && Tiles2D.line-of-sight(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            root.origin, root.target, root.blocking);
+    out property <bool> tracking <- root.current && root.tracked;
+    out property <bool> has-last-seen <- root.current && root.observed;
+    out property <point2d> last-seen <- root.has-last-seen ? root.memory : Point2D.new(0px, 0px);
+    out property <SightState2D> state <- !root.current ? SightState2D::Hidden
+        : root.tracked ? (root.sample-visible ? SightState2D::Tracking : SightState2D::Remembering)
+        : (root.sample-visible ? SightState2D::Acquiring : SightState2D::Hidden);
+    out property <string> occlusion-path <- root.valid-view
+        ? Tiles2D.visibility-path(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            root.origin, root.max-distance, root.blocking) : "";
+    out property <string> cone-path <- root.valid-view ? root.draw-cone() : "";
+
+    visible: false;
+
+    pure function draw-cone() -> string {
+        let direction = Math.to-degrees(Math.atan2(root.fy, root.fx));
+        let half = root.field-of-view / 2;
+        if root.field-of-view == 360 {
+            PathGeometry.arc(root.origin, root.max-distance, 0, 360, true, false) + " Z"
+        } else {
+            Strings.format("M {} {} ", root.origin.x / 1px, root.origin.y / 1px)
+                + PathGeometry.arc(root.origin, root.max-distance, direction - half, direction + half, true, true) + " Z"
+        }
+    }
+
+    pure function delay(value: float) -> float {
+        Math.is-finite(value) ? Math.max(0, value) : 0
+    }
+
+    callback acquired(position: point2d);
+    callback lost(last-position: point2d);
+
+    callback reset() => {
+        root.sampled-key = root.target-key;
+        root.sample-visible = false;
+        root.tracked = false;
+        root.observed = false;
+        root.memory = Point2D.new(0px, 0px);
+        root.seen-for = 0;
+        root.unseen-for = 0;
+    }
+
+    callback step(seconds: float) => {
+        if !root.current { root.reset(); }
+        if root.current && seconds > 0 && Math.is-finite(seconds) {
+            root.sample-visible = root.sees-target;
+            if root.sample-visible {
+                root.memory = root.target;
+                root.observed = true;
+                root.unseen-for = 0;
+                if !root.tracked {
+                    let limit = root.delay(root.acquire-delay);
+                    root.seen-for = Math.min(limit, root.seen-for + seconds);
+                    if root.seen-for >= limit {
+                        root.tracked = true;
+                        root.acquired(root.memory);
+                    }
+                }
+            } else {
+                root.seen-for = 0;
+                if root.tracked {
+                    let limit = root.delay(root.forget-delay);
+                    root.unseen-for = Math.min(limit, root.unseen-for + seconds);
+                    if root.unseen-for >= limit {
+                        root.tracked = false;
+                        root.lost(root.memory);
+                    }
+                }
+            }
+        }
+    }
+}

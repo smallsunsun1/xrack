@@ -94,15 +94,7 @@ impl<'a> Workspace<'a> {
     ) {
         let imports = self.import_targets(tokens);
         let mut modules = BTreeMap::new();
-        let (members, bases) = self.interfaces(&imports, &mut modules);
-        let globals = imports
-            .iter()
-            .filter_map(|(alias, target)| {
-                let module = self.module(&target.file, &mut modules);
-                let component = module.components.get(&target.name)?;
-                (component.exported && component.base == "global").then(|| alias.clone())
-            })
-            .collect();
+        let (members, bases, globals) = self.interfaces(&imports, &mut modules);
         let fields = record.and_then(|alias| {
             let target = imports.get(alias)?;
             let module = self.module(&target.file, &mut modules);
@@ -119,19 +111,24 @@ impl<'a> Workspace<'a> {
     ) -> (
         BTreeMap<String, Vec<Member>>,
         BTreeMap<String, builtins::ItemKind>,
+        BTreeSet<String>,
     ) {
         let mut bases = BTreeMap::new();
+        let mut globals = BTreeSet::new();
         let interfaces = imports
             .iter()
             .filter_map(|(alias, target)| {
-                let (members, root) = self.interface(target.clone(), modules)?;
+                let (members, root, global) = self.interface(target.clone(), modules)?;
                 if let Some(root) = root {
                     bases.insert(alias.clone(), root);
+                }
+                if global {
+                    globals.insert(alias.clone());
                 }
                 Some((alias.clone(), members))
             })
             .collect();
-        (interfaces, bases)
+        (interfaces, bases, globals)
     }
 
     pub(super) fn import_symbols(
@@ -282,12 +279,13 @@ impl<'a> Workspace<'a> {
         &self,
         mut target: Target,
         modules: &mut BTreeMap<PathBuf, Module>,
-    ) -> Option<(Vec<Member>, Option<builtins::ItemKind>)> {
+    ) -> Option<(Vec<Member>, Option<builtins::ItemKind>, bool)> {
         let mut members = Vec::new();
         let mut root = None;
         let mut visited = BTreeSet::new();
         let mut exported = true;
         let mut resolved = false;
+        let mut global = false;
         loop {
             let canonical = normalize(&target.file);
             if !visited.insert((canonical.clone(), target.name.clone())) {
@@ -299,6 +297,9 @@ impl<'a> Workspace<'a> {
             };
             if exported && !component.exported {
                 break;
+            }
+            if !resolved {
+                global = component.base == "global";
             }
             resolved = true;
             members.extend(
@@ -319,7 +320,7 @@ impl<'a> Workspace<'a> {
                 break;
             }
         }
-        resolved.then_some((members, root))
+        resolved.then_some((members, root, global))
     }
 }
 

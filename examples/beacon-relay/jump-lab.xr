@@ -1,0 +1,215 @@
+import { TileCharacter2D, TouchActionButton2D } from "../../crates/xrack/ui/game2d.xr";
+
+struct JumpMarker { height: float, tone: color }
+struct JumpMarkerMaterial { unlit: bool }
+
+export component JumpLab inherits Window {
+    title: "XRack · Jump Lab"; width: 748px; height: 422px; background: #111d27;
+
+    in property <bool> realtime: true;
+    in property <float> cut-factor: 0.42;
+    in-out property <int> extra-jumps: 0;
+    out property <bool> running: false;
+    out property <bool> settled: false;
+    out property <float> planar-peak: 0;
+    out property <float> spatial-peak: 0;
+    out property <int> planar-jumps <- avatar.jump-count;
+    out property <bool> planar-pending <- avatar.jump-pending;
+    out property <int> spatial-jumps <- Physics3D.character-jump-count(root.world, root.pilot);
+    out property <int> planar-air-jumps <- avatar.air-jump-count;
+    out property <int> spatial-air-jumps <- Physics3D.character-air-jump-count(root.world, root.pilot);
+    out property <int> planar-left <- avatar.air-jumps-left;
+    out property <int> spatial-left <- Physics3D.character-air-jumps-left(root.world, root.pilot);
+    out property <int> air-events: 0;
+    out property <point2d> planar-position <- avatar.position;
+    out property <point3d> spatial-position <- root.pilot == 0 ? Point3D.new(0, 0.225, 0)
+        : Physics3D.position(root.world, root.pilot);
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> pilot;
+    private property <bool> press-pending: false;
+    private property <bool> release-pending: false;
+    private property <float> second-jump-in: -1;
+    private property <int> configured-extra-jumps: -1;
+    private property <string> trial: "Choose a jump";
+    private property <JumpMarkerMaterial> marker-material: JumpMarkerMaterial { unlit: true };
+    private property <[JumpMarker]> markers: [
+        JumpMarker { height: 0.25, tone: #89dec9 },
+        JumpMarker { height: 0.80, tone: #e6b681 },
+        JumpMarker { height: 1.50, tone: #c1a6ed },
+    ];
+
+    callback reset(drop: bool) => {
+        if root.pilot == 0 {
+            Physics3D.add-box(root.world, Point3D.new(0, -0.08, 0), Vector3D.new(3.6, 0.16, 1.35), 0, 0.5, 0);
+            root.pilot = Physics3D.add-character(root.world, Point3D.new(0, 0.225, 0), 0.22, 0);
+        }
+        root.sync-air-jumps();
+        avatar.teleport(Point2D.new(171px, drop ? 138px : 198px));
+        Physics3D.teleport-character(root.world, root.pilot, Point3D.new(0, drop ? 0.825 : 0.225, 0));
+        if !drop {
+            avatar.step(1.0 / 60, 0, false);
+            Physics3D.step(root.world);
+        }
+        root.press-pending = false;
+        root.release-pending = false;
+        root.second-jump-in = -1;
+        root.air-events = 0;
+        root.planar-peak = 0;
+        root.spatial-peak = 0;
+        root.settled = false;
+        root.running = root.pilot > 0;
+    }
+
+    callback start(short: bool, buffered: bool) => {
+        root.extra-jumps = 0;
+        root.reset(buffered);
+        root.trial = buffered ? "Buffered tap" : short ? "Short hop" : "Full jump";
+        root.press-pending = true;
+        root.release-pending = short || buffered;
+    }
+
+    callback start-double() => {
+        root.extra-jumps = 1;
+        root.reset(false);
+        root.trial = "Double jump";
+        root.press-pending = true;
+        root.second-jump-in = 0.32;
+    }
+
+    callback sync-air-jumps() => {
+        let count = Math.max(0, root.extra-jumps);
+        if root.configured-extra-jumps != count
+            && Physics3D.set-character-air-jumps(root.world, root.pilot, count, 3.8) {
+            root.configured-extra-jumps = count;
+        }
+    }
+
+    callback advance(press: bool, release: bool) => {
+        if root.running && !root.settled {
+            root.sync-air-jumps();
+            avatar.step-input(1.0 / 60, 0, 0, press, release);
+            if press { Physics3D.request-character-jump(root.world, root.pilot, 4.7, 0.48, 0); }
+            if release { Physics3D.release-character-jump(root.world, root.pilot, root.cut-factor); }
+            Physics3D.step(root.world);
+            if root.planar-jumps > 0 {
+                root.planar-peak = Math.max(root.planar-peak, (198px - avatar.position.y) / 100px);
+            }
+            if root.spatial-jumps > 0 {
+                root.spatial-peak = Math.max(root.spatial-peak, root.spatial-position.y - 0.225);
+            }
+            root.settled = root.planar-jumps > 0 && root.spatial-jumps > 0
+                && !root.planar-pending && root.second-jump-in < 0
+                && avatar.on-floor && Physics3D.character-grounded(root.world, root.pilot);
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.running && !root.settled;
+        step(delta, elapsed, tick) => {
+            if root.second-jump-in >= 0 {
+                if root.second-jump-in <= delta {
+                    root.press-pending = true;
+                    root.second-jump-in = -1;
+                } else { root.second-jump-in -= delta; }
+            }
+            let press = root.press-pending;
+            let release = root.release-pending;
+            root.press-pending = false;
+            root.release-pending = false;
+            root.advance(press, release);
+        }
+    }
+
+    Text { x: 22px; y: 12px; width: 440px; height: 40px; text: "Jump Lab"; font-size: 28px; color: #edf7fc; }
+    air-readout := Text {
+        x: 445px; y: 20px; width: 281px; height: 28px; color: #a7d6c7;
+        horizontal-alignment: right;
+        text <- Strings.format("Extra jumps left   ·   2D {}   ·   3D {}", root.planar-left, root.spatial-left);
+    }
+    readout := Text {
+        x: 22px; y: 55px; width: 706px; height: 24px; color: #b3cedd;
+        text <- Strings.format("{}   ·   2D {} cm   ·   3D {} cm", root.trial,
+            Math.round(root.planar-peak * 100), Math.round(root.spatial-peak * 100));
+    }
+    Rectangle {
+        x: 22px; y: 92px; width: 344px; height: 240px; background: #1d3547; clip: true; border-radius: 10px;
+        Text { x: 12px; y: 9px; text: "2D · Tile controller"; color: #adcddd; }
+        for marker in root.markers : Rectangle {
+            x: 31px; y <- 198px - marker.height * 100px;
+            width: 282px; height: 2px; background <- marker.tone;
+        }
+        Rectangle { x: 0px; y: 220px; width: 344px; height: 20px; background: #46677d; }
+        avatar := TileCharacter2D {
+            map-columns: 4; tile-width: 86px; tile-height: 44px;
+            tiles: [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 1,1,1,1];
+            body-width: 44px; body-height: 44px; gravity: 981px; jump-speed: 470px;
+            jump-buffer-seconds: 0.48; jump-cut-factor <- root.cut-factor;
+            air-jumps <- root.extra-jumps; air-jump-speed: 380px;
+            position: Point2D.new(171px, 198px);
+            air-jumped(remaining) => { root.air-events += 1; }
+            Rectangle { anchor-fill: parent; border-radius: 11px; background: #f3c276; }
+        }
+    }
+    SceneView3D {
+        x: 382px; y: 92px; width: 344px; height: 240px; camera: "eye";
+        scene-background: #1d3547; scene-tone-map: none; ambient-intensity: 0.85;
+        eye := Camera3D {
+            position: Point3D.new(2.4, 2.5, 6.5); look-at-point: Point3D.new(0, 0.86, 0);
+            orthographic-height: 3.05;
+        }
+        Light3D { kind: "directional"; intensity: 1.55; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.3, -0.8, -0.4)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.08, 0);
+            scale: Vector3D.new(3.6, 0.16, 1.35); color: #46677d; }
+        for marker in root.markers : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, 0.225 + marker.height, -0.48);
+            scale: Vector3D.new(3.0, 0.018, 0.025); color <- marker.tone; material <- root.marker-material;
+        }
+        Model3D { mesh: "primitive:sphere"; position <- root.spatial-position;
+            scale: Vector3D.new(0.44, 0.44, 0.44); color: #f3c276; }
+    }
+    Text { x: 394px; y: 101px; text: "3D · Capsule controller"; color: #adcddd; }
+
+    short-button := Button { x: 22px; y: 352px; width: 126px; height: 40px; text: "Short hop"; clicked => { root.start(true, false); } }
+    full-button := Button { x: 160px; y: 352px; width: 126px; height: 40px; text: "Full jump"; clicked => { root.start(false, false); } }
+    buffered-button := Button { x: 298px; y: 352px; width: 140px; height: 40px; text: "Buffered tap"; clicked => { root.start(true, true); } }
+    double-button := Button { x: 450px; y: 352px; width: 126px; height: 40px; text: "Double jump"; clicked => { root.start-double(); } }
+    Text {
+        x: 587px; y: 358px; width: 68px; height: 28px; text: "Manual";
+        horizontal-alignment: right; color: #adcddd;
+    }
+    manual-pad := TouchActionButton2D {
+        x: 672px; y: 345px; diameter: 54px; label: "Jump";
+        button-color: #34536b; pressed-color: #48677f; rim-color: #7ea5b8;
+        pressed => {
+            if root.trial != "Manual jump" || root.settled || !root.running { root.reset(false); }
+            root.trial = "Manual jump";
+            root.press-pending = true;
+        }
+        released(cancelled) => { root.release-pending = true; }
+    }
+}
+
+export component AuthoredAirJumpProbe inherits Window {
+    width: 320px; height: 240px;
+    in property <int> charges: 1;
+    out property <int> remaining <- pilot.air-jumps-left;
+    out property <int> launches <- pilot.air-jump-count;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+
+    callback jump() -> bool => { Physics3D.jump-character(root.world, pilot.body-handle, 4.7) }
+    callback advance() => { Physics3D.step(root.world); }
+
+    SceneView3D {
+        width: 320px; height: 240px;
+        physics-world <- root.world;
+        floor := RigidBody3D {
+            body-kind: "fixed"; position: Point3D.new(0, -0.08, 0);
+            CollisionShape3D { size: Vector3D.new(4, 0.16, 4); }
+        }
+        pilot := CharacterController3D {
+            position: Point3D.new(0, 0.225, 0); radius: 0.22; segment-height: 0;
+            air-jumps <- root.charges; air-jump-speed: 3.8;
+        }
+    }
+}

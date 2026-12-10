@@ -258,11 +258,15 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 20), app.debugDescription)
         for _ in 0..<2 {
             export.tap()
-            let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"])).firstMatch
+            let recents = app.tabBars.buttons["Recents"]
+            XCTAssertTrue(recents.waitForExistence(timeout: 8), app.debugDescription)
+            if !recents.isSelected { recents.tap() }
+            let cancel = app.navigationBars.buttons["Cancel"].firstMatch
             XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
             cancel.tap()
             XCTAssertTrue(app.staticTexts["Report export canceled"].waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(export.isEnabled)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: export)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
         }
     }
 
@@ -386,6 +390,23 @@ final class ConsumerUITests: XCTestCase {
     @MainActor
     func testEmbeddedEditorCommitsWhileUIKitMarkedBufferIsCleared() {
         verifyMarkedTextCommit(arguments: ["--ime-cleared-mark"])
+    }
+
+    @MainActor
+    func testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--consumer", "--ime-accessibility-submit"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["XRack rendered in UIKit"].waitForExistence(timeout: 30))
+        let editor = app.descendants(matching: .any)["Embedded input"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        app.buttons["Probe XRack input method"].tap()
+        XCTAssertTrue(app.staticTexts["XRack composition activation requested"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Count: 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["a你好cd"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(editor.value as? String, "a你好cd")
     }
 
     @MainActor
@@ -681,13 +702,41 @@ final class ConsumerUITests: XCTestCase {
         app.launch()
         let restored = app.staticTexts["iOS scene restored"]
         XCTAssertTrue(restored.waitForExistence(timeout: 30))
-        XCTAssertTrue(restored.identifier.hasPrefix("xrack-restoration-"))
-        XCTAssertNotEqual(originalProcess, restored.identifier)
+        let restoredProcess = restored.identifier
+        XCTAssertTrue(restoredProcess.hasPrefix("xrack-restoration-"))
+        XCTAssertNotEqual(originalProcess, restoredProcess)
         XCTAssertTrue(app.staticTexts["Draft: [草稿🚀]"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Saved count: 17"].exists)
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
         XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+
+        func verifyClearedDraft(transient: Int) {
+            XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Draft: []"].exists)
+            XCTAssertTrue(app.staticTexts["Saved count: 18"].exists)
+            XCTAssertTrue(app.staticTexts["Orders: 0"].exists)
+            XCTAssertTrue(app.staticTexts["Transient: \(transient)"].exists)
+        }
+
+        app.buttons["Clear draft"].tap()
+        verifyClearedDraft(transient: 1)
+        background(app)
+        app.activate()
+        XCTAssertTrue(restored.waitForExistence(timeout: 15))
+        XCTAssertEqual(restored.identifier, restoredProcess)
+        verifyClearedDraft(transient: 1)
+
+        background(app)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+        app.launch()
+        XCTAssertTrue(restored.waitForExistence(timeout: 30))
+        let clearedProcess = restored.identifier
+        XCTAssertTrue(clearedProcess.hasPrefix("xrack-restoration-"))
+        XCTAssertNotEqual(clearedProcess, restoredProcess)
+        XCTAssertNotEqual(clearedProcess, originalProcess)
+        verifyClearedDraft(transient: 0)
     }
 
     @MainActor

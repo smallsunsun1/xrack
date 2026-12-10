@@ -984,7 +984,7 @@ def main() -> None:
                 exercise_bulletin(ui)
             else:
                 exercise(ui)
-                with test_input_method(ui, args.keyboard_apk.resolve(strict=True)):
+                with test_input_method(ui.call, args.keyboard_apk.resolve(strict=True)):
                     exercise_cell_edit(ui)
         finally:
             ui.call("shell", "cmd", "window", "user-rotation", *rotation)

@@ -9,6 +9,7 @@ import time
 from examples.android.uiautomator import Device
 
 SOURCE: str = "dev.xrack.sdk.consumer"
+STANDALONE_SOURCE: str = "dev.xrack.file_drag"
 TARGET: str = "dev.xrack.file_drop"
 
 
@@ -28,24 +29,24 @@ def task_id(
     return None
 
 
-def verify(device: Device) -> None:
+def verify(device: Device, source: str, source_mode: str) -> None:
     activity = f"{TARGET}/dev.xrack.platform.XRackActivity"
     device.call("shell", "am", "start", "-W", "-n", activity)
     device.find("Batches: 0")
-    device.call(
-        "shell",
-        "am",
-        "start",
-        "-W",
-        "-n",
-        f"{SOURCE}/.EmbeddedActivity",
-        "--ez",
-        "xrack-file-drop",
-        "true",
+    source_activity = (
+        f"{source}/dev.xrack.platform.XRackActivity"
+        if source_mode == "standalone"
+        else f"{source}/.EmbeddedActivity"
     )
+    extras = {
+        "fixture": ("--ez", "xrack-file-drop", "true"),
+        "sdk": ("--ez", "xrack-file-drag", "true"),
+        "standalone": (),
+    }[source_mode]
+    device.call("shell", "am", "start", "-W", "-n", source_activity, *extras)
     device.find("Drag two documents")
-    source_task = task_id(device, SOURCE)
-    assert source_task is not None, "No SDK source task"
+    source_task = task_id(device, source)
+    assert source_task is not None, "No source task"
     device.call(
         "shell", "wm", "shell", "splitscreen", "moveToSideStage", source_task, "1"
     )
@@ -53,7 +54,7 @@ def verify(device: Device) -> None:
     deadline = time.monotonic() + 15
     while (
         task_id(device, TARGET, split=True) is None
-        or task_id(device, SOURCE, split=True) is None
+        or task_id(device, source, split=True) is None
     ):
         assert time.monotonic() < deadline, (
             "Android did not show both apps in split screen"
@@ -72,15 +73,19 @@ def verify(device: Device) -> None:
             "-r",
             "-e",
             "scenario",
-            "native-file-drop",
+            "native-file-drop" if source_mode == "fixture" else "anchored-file-drag",
+            "-e",
+            "source",
+            source,
             "dev.xrack.accessibility_test/.ControlsProbe",
         ],
         text=True,
         timeout=105,
     )
     print(result, flush=True)
+    operation = "drop" if source_mode == "fixture" else "drag"
     assert (
-        "PASS accessibility Android cross-app file drop" in result
+        f"PASS accessibility Android cross-app file {operation}" in result
         and "INSTRUMENTATION_CODE: -1" in result
     ), result
 
@@ -104,6 +109,9 @@ def main() -> None:
     parser.add_argument("--serial", required=True)
     parser.add_argument("--target-apk", required=True, type=Path)
     parser.add_argument("--source-apk", required=True, type=Path)
+    parser.add_argument(
+        "--source-mode", choices=("fixture", "sdk", "standalone"), default="fixture"
+    )
     parser.add_argument("--probe-apk", required=True, type=Path)
     args = parser.parse_args()
     device = Device(args.adb, args.serial)
@@ -113,19 +121,20 @@ def main() -> None:
     ):
         parser.error("this test requires a dedicated Android emulator")
 
-    for package, apk in ((TARGET, args.target_apk), (SOURCE, args.source_apk)):
+    source = STANDALONE_SOURCE if args.source_mode == "standalone" else SOURCE
+    for package, apk in ((TARGET, args.target_apk), (source, args.source_apk)):
         device.call("install", "-r", str(apk.resolve()))
         device.call("shell", "am", "force-stop", package)
     device.call("install", "-r", "-t", str(args.probe_apk.resolve()))
     try:
-        verify(device)
+        verify(device, source, args.source_mode)
     finally:
         target_task = task_id(device, TARGET, split=True)
         if target_task is not None:
             device.call(
                 "shell", "wm", "shell", "splitscreen", "exitSplitScreen", target_task
             )
-        for package in (TARGET, SOURCE):
+        for package in (TARGET, source):
             device.call("shell", "am", "force-stop", package)
         device.call("shell", "rm", "-f", device.dump)
 

@@ -1,0 +1,242 @@
+import { PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { PhysicsBreakable } from "../../crates/xrack/ui/breakable.xr";
+import { PhysicsRadialPulse, RadialFalloff, RadialPulseHit, RadialPulseSpec } from "../../crates/xrack/ui/radial_pulse.xr";
+
+export component EchoRelay inherits Window {
+    title: "XRack · Echo Relay"; width: 794px; height: 453px; background: #132029;
+
+    in-out property <RadialFalloff> falloff: RadialFalloff::Linear;
+    out property <bool> shielded <- !root.ready || cover-2d.intact && cover-3d.intact;
+    out property <int> flat-near: 0;
+    out property <int> flat-far: 0;
+    out property <int> depth-near: 0;
+    out property <int> depth-far: 0;
+    out property <string> flat-order;
+    out property <string> depth-order;
+    out property <float> flat-far-x <- root.flat-far-pose.x;
+    out property <float> depth-far-x <- root.depth-far-pose.x;
+    out property <int> pushes-ready: 0;
+
+    private property <bool> ready: false;
+    private property <bool> breach-shot: false;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <physicsworld3d> world: Physics3D.new(root.zero, 1.0 / 60);
+    private property <point3d> flat-near-start: Point3D.new(-0.7, -0.55, 0);
+    private property <point3d> flat-far-start: Point3D.new(0.55, 0, 0);
+    private property <point3d> depth-near-start: Point3D.new(-0.7, 0.35, -0.55);
+    private property <point3d> depth-far-start: Point3D.new(0.55, 0.35, 0);
+    private property <int> flat-near-body;
+    private property <int> flat-far-body;
+    private property <int> depth-near-body;
+    private property <int> depth-far-body;
+    private property <point3d> flat-near-pose <- root.ready
+        ? Physics3D.position(planar.physics-world, root.flat-near-body) : root.flat-near-start;
+    private property <point3d> flat-far-pose <- root.ready
+        ? Physics3D.position(planar.physics-world, root.flat-far-body) : root.flat-far-start;
+    private property <point3d> depth-near-pose <- root.ready
+        ? Physics3D.position(root.world, root.depth-near-body) : root.depth-near-start;
+    private property <point3d> depth-far-pose <- root.ready
+        ? Physics3D.position(root.world, root.depth-far-body) : root.depth-far-start;
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    cover-2d := PhysicsBreakable {
+        world <- planar.physics-world; center: Point3D.new(-0.06, 0, 0);
+        size <- planar.planar-box-size(Vector2D.new(22px, 62px)); durability: 1;
+    }
+    cover-3d := PhysicsBreakable {
+        world <- root.world; center: Point3D.new(-0.06, 0.35, 0);
+        size: Vector3D.new(0.22, 0.46, 0.62); durability: 1;
+    }
+    pulse-2d := PhysicsRadialPulse {
+        world <- planar.physics-world;
+        reached(hit) => {
+            if hit.body == root.flat-near-body {
+                root.flat-near = Math.round(hit.strength * 100); root.flat-order += "near;";
+            } else if hit.body == root.flat-far-body {
+                root.flat-far = Math.round(hit.strength * 100); root.flat-order += "far;";
+            } else if root.breach-shot && hit.body == cover-2d.state.body {
+                let velocity = planar.velocity(root.flat-near-body);
+                if velocity.x > 0px { root.pushes-ready += 1; }
+                cover-2d.strike(planar.physics-world, hit.body, 1, "echo");
+                root.flat-order += "cover;";
+            }
+        }
+    }
+    pulse-3d := PhysicsRadialPulse {
+        world <- root.world;
+        reached(hit) => {
+            if hit.body == root.depth-near-body {
+                root.depth-near = Math.round(hit.strength * 100); root.depth-order += "near;";
+            } else if hit.body == root.depth-far-body {
+                root.depth-far = Math.round(hit.strength * 100); root.depth-order += "far;";
+            } else if root.breach-shot && hit.body == cover-3d.state.body {
+                let velocity = Physics3D.velocity(root.world, root.depth-near-body);
+                if velocity.x > 0 { root.pushes-ready += 1; }
+                cover-3d.strike(root.world, hit.body, 1, "echo");
+                root.depth-order += "cover;";
+            }
+        }
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            cover-2d.rebuild(); cover-3d.rebuild();
+            root.flat-near-body = planar.add-circle(Point2D.new(-70px, -55px), 10px, 1, 0, 0);
+            root.flat-far-body = planar.add-circle(Point2D.new(55px, 0px), 10px, 1, 0, 0);
+            root.depth-near-body = Physics3D.add-sphere(root.world, root.depth-near-start, 0.1, 1, 0, 0);
+            root.depth-far-body = Physics3D.add-sphere(root.world, root.depth-far-start, 0.1, 1, 0, 0);
+            planar.set-collision-filter(root.flat-near-body, 1, 0);
+            planar.set-collision-filter(root.flat-far-body, 1, 0);
+            Physics3D.set-collision-filter(root.world, root.depth-near-body, 1, 0);
+            Physics3D.set-collision-filter(root.world, root.depth-far-body, 1, 0);
+            root.ready = true;
+        }
+    }
+
+    callback cover(enabled: bool) => {
+        root.prepare();
+        if enabled { cover-2d.rebuild(); cover-3d.rebuild(); }
+        else { cover-2d.clear(); cover-3d.clear(); }
+    }
+
+    pure function pulse-at(height: float, breach: bool) -> RadialPulseSpec {
+        RadialPulseSpec {
+            center: Point3D.new(-1.3, height, 0), radius: 2.4, full-radius: 0.5, impulse: 2,
+            falloff: root.falloff, target-mask: breach ? 3 : 2, cover-mask: 1, source-body: 0,
+        }
+    }
+
+    callback emit(breach: bool) => {
+        root.prepare();
+        root.breach-shot = breach;
+        Physics3D.reset-body(planar.physics-world, root.flat-near-body, root.flat-near-start, root.zero);
+        Physics3D.reset-body(planar.physics-world, root.flat-far-body, root.flat-far-start, root.zero);
+        Physics3D.reset-body(root.world, root.depth-near-body, root.depth-near-start, root.zero);
+        Physics3D.reset-body(root.world, root.depth-far-body, root.depth-far-start, root.zero);
+        root.flat-near = 0; root.flat-far = 0; root.depth-near = 0; root.depth-far = 0; root.pushes-ready = 0;
+        root.flat-order = ""; root.depth-order = "";
+        pulse-2d.emit(root.pulse-at(0, breach));
+        pulse-3d.emit(root.pulse-at(0.35, breach));
+        for index in 18 { planar.step(); Physics3D.step(root.world); }
+        root.breach-shot = false;
+    }
+
+    callback next-falloff() => {
+        root.falloff = match root.falloff { Linear => RadialFalloff::Smooth, Smooth => RadialFalloff::Constant,
+            Constant => RadialFalloff::Linear };
+    }
+
+    pure function display(near: int, far: int) -> string {
+        Strings.format("Near {}%    ·    Far {}%", near, far)
+    }
+
+    Text { x: 24px; y: 14px; text: "Echo Relay"; font-size: 32px; color: #eff6f6; }
+    Text { x: 24px; y: 61px; text: "Compare distance falloff and cover in two physics worlds."; color: #adc5cb; }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 251px; border-radius: 10px; background: #203642;
+        Text { x: 15px; y: 12px; text: "2D · Signal corridor"; color: #b8d4dc; }
+        Rectangle { x: 28px; y: 49px; width: 307px; height: 138px; border-radius: 8px; background: #334e58; }
+        Rectangle { x: 68px; y: 114px; width: 230px; height: 2px; background: #496773; }
+        Rectangle { x: 63px; y: 108px; width: 14px; height: 14px; border-radius: 7px; background: #ffc77f; }
+        Rectangle {
+            x: 165px; y: 89px; width: 18px; height: 52px; border-radius: 2px; background: #b57d54;
+            visible <- cover-2d.intact || !root.ready;
+        }
+        Rectangle {
+            x <- 174px + root.flat-near-pose.x * 84px; y <- 105px + root.flat-near-pose.y * 68px;
+            width: 20px; height: 20px; border-radius: 10px; background: #b3e6e4;
+        }
+        Rectangle {
+            x <- 174px + root.flat-far-pose.x * 84px; y <- 105px + root.flat-far-pose.y * 68px;
+            width: 20px; height: 20px; border-radius: 10px; background: #93bac6;
+        }
+        flat-score := Text {
+            x: 15px; y: 207px; width: 330px; color: #e9f6f6;
+            text <- root.display(root.flat-near, root.flat-far);
+        }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 251px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+        eye := Camera3D {
+            position: Point3D.new(0.45, 2.55, 4); look-at-point: Point3D.new(-0.1, 0.2, 0);
+            orthographic-height: 2.75;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.26;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32));
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.16, -0.16);
+            scale: Vector3D.new(3.45, 0.07, 1.65); color: #527582; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(-1.3, 0.35, 0);
+            scale: Vector3D.new(0.085, 0.085, 0.085); color: #ffc77f; }
+        if cover-3d.intact || !root.ready : Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-0.06, 0.35, 0);
+            scale: Vector3D.new(0.22, 0.46, 0.62); color: #df9c65;
+        }
+        Model3D { mesh: "primitive:sphere"; position <- root.depth-near-pose;
+            scale: Vector3D.new(0.1, 0.1, 0.1); color: #b3e6e4; }
+        Model3D { mesh: "primitive:sphere"; position <- root.depth-far-pose;
+            scale: Vector3D.new(0.1, 0.1, 0.1); color: #93bac6; }
+    }
+    Text { x: 421px; y: 112px; text: "3D · Signal deck"; color: #b8d4dc; }
+    depth-score := Text {
+        x: 421px; y: 307px; width: 330px; color: #e9f6f6;
+        text <- root.display(root.depth-near, root.depth-far);
+    }
+    pulse-button := Button { x: 24px; y: 379px; width: 176px; height: 41px; text: "Emit pulse"; clicked => { root.emit(false); } }
+    breach-button := Button { x: 214px; y: 379px; width: 176px; height: 41px; text: "Breach pulse"; clicked => { root.emit(true); } }
+    cover-button := Button { x: 404px; y: 379px; width: 176px; height: 41px;
+        text <- root.shielded ? "Remove cover" : "Restore cover"; clicked => { root.cover(!root.shielded); } }
+    falloff-button := Button { x: 594px; y: 379px; width: 176px; height: 41px;
+        text <- match root.falloff { Linear => "Linear falloff", Smooth => "Smooth falloff", Constant => "Constant strength" };
+        clicked => { root.next-falloff(); } }
+}
+
+export component RadialPulseProbe inherits Window {
+    out property <int> count <- Model.count(emitter.hits);
+    out property <int> pushed: 0;
+    out property <string> batch;
+    out property <float> first-strength <- root.first.strength;
+    out property <float> first-impulse-x <- root.first.impulse.x;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <point3d> origin: Point3D.new(0, 0, 0);
+    private property <int> centered;
+    private property <int> mobile;
+    private property <int> fixed;
+    private property <RadialPulseHit> absent;
+    private property <RadialPulseHit> first <- Model.at(emitter.hits, 0, root.absent);
+
+    emitter := PhysicsRadialPulse {
+        world <- root.world;
+        reached(hit) => {
+            root.batch += hit.body == root.centered ? "center;" : hit.body == root.mobile ? "mobile;"
+                : hit.body == root.fixed ? "fixed;" : "unexpected;";
+            if hit.pushed { root.pushed += 1; }
+        }
+    }
+
+    callback prepare() => {
+        root.centered = Physics3D.add-sphere(root.world, root.origin, 0.05, 1, 0, 0);
+        root.mobile = Physics3D.add-sphere(root.world, Point3D.new(1, 0, 0), 0.05, 1, 0, 0);
+        root.fixed = Physics3D.add-sphere(root.world, Point3D.new(-1.5, 0, 0), 0.05, 0, 0, 0);
+        Physics3D.add-sphere(root.world, Point3D.new(2, 0, 0), 0.05, 1, 0, 0);
+        Physics3D.add-box-trigger(root.world, Point3D.new(0, 1, 0), Vector3D.new(0.1, 0.1, 0.1), Vector3D.new(0, 0, 0));
+        let other = Physics3D.add-sphere(root.world, Point3D.new(0, -1, 0), 0.05, 1, 0, 0);
+        Physics3D.set-collision-filter(root.world, other, 1, 0);
+    }
+
+    pure function spec(source: int, mask: int) -> RadialPulseSpec {
+        RadialPulseSpec {
+            center: root.origin, radius: 2, full-radius: 0, impulse: 4, falloff: RadialFalloff::Linear,
+            target-mask: mask, source-body: source, cover-mask: 0,
+        }
+    }
+
+    callback sample(ignore-source: bool, mask: int) -> bool => {
+        root.batch = ""; root.pushed = 0;
+        emitter.emit(root.spec(ignore-source ? root.centered : 0, mask))
+    }
+}

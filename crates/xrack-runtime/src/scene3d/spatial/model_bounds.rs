@@ -21,11 +21,12 @@ pub(super) fn collect(
         parent: &str,
         models: &mut BTreeMap<String, Option<&'a Node>>,
     ) {
-        for (index, node) in children.iter().enumerate() {
-            if !node.kind.is_spatial() || node.kind == ItemKind::Item2D {
+        for child in super::spatial_children(children) {
+            let node = child.node;
+            if node.kind == ItemKind::Item2D {
                 continue;
             }
-            let name = node.spatial_child_name(parent, index);
+            let name = child.name(parent);
             if node.kind == ItemKind::Model3D {
                 models
                     .entry(name.clone())
@@ -43,9 +44,9 @@ pub(super) fn collect(
         imported: &impl Fn(&str) -> Option<MeshAsset>,
         results: &mut BTreeMap<ModelBoundsTarget, Bounds3D>,
     ) {
-        for node in children {
-            if !node.kind.is_spatial()
-                || node.kind == ItemKind::Item2D
+        for child in super::spatial_children(children) {
+            let node = child.node;
+            if node.kind == ItemKind::Item2D
                 || !node.contains_scene_feature(SceneFeature::ModelBoundsObservation)
             {
                 continue;

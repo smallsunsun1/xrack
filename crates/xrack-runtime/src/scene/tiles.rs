@@ -5,7 +5,9 @@ use crate::{Length, Node, Point2D, Value, VecModel, Vector2D};
 mod navigation;
 mod visibility;
 pub use navigation::{find_tile_path, find_tile_path_with_costs, tile_cell_index};
-pub use visibility::{tile_fog_texture, tile_visibility_path, tile_visible_cells};
+pub use visibility::{
+    tile_fog_texture, tile_line_of_sight, tile_visibility_path, tile_visible_cells,
+};
 
 #[doc(hidden)]
 #[derive(Clone, Copy)]

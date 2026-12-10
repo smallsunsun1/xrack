@@ -29,7 +29,7 @@ fn append_members(node: &Node, path: &str, system: &mut SpatialParticleSystem) {
 
 impl SpatialParticleSystem {
     pub(super) fn collect(children: &[Node], systems: &mut Vec<Self>) {
-        for child in children {
+        for child in super::spatial_children(children).map(|child| child.node) {
             let Some(path) = child.text("__xr-spatial-name") else {
                 continue;
             };
@@ -49,7 +49,7 @@ impl SpatialParticleSystem {
                         affectors: Vec::new(),
                     };
                     append_members(child, path, &mut system);
-                    for member in &child.children {
+                    for member in child.spatial_children().map(|member| member.node) {
                         if let Some(path) = member.text("__xr-spatial-name") {
                             append_members(member, path, &mut system);
                         }

@@ -4,7 +4,7 @@ use crate::{Point3D, Quaternion3D, Vector3D};
 
 use super::{
     Simulation,
-    character::Character,
+    character::{AirJumpOptions, Character},
     character_wall::WallOptions,
     dynamics::{axis_locks, install_axis_locks},
     kinematic::pose_about_pivot,
@@ -50,6 +50,8 @@ pub(in crate::scene3d) struct CharacterControl {
     pub wall_slide_speed: f64,
     pub wall_jump_speed: f64,
     pub wall_jump_lock_seconds: f64,
+    pub air_jumps: i64,
+    pub air_jump_speed: f64,
     pub step_height: Option<f64>,
     pub snap_distance: Option<f64>,
     pub max_slope: Option<f64>,
@@ -92,6 +94,7 @@ pub(super) struct CharacterInput {
     pub mid_air_control: bool,
     pub inherit_platform_velocity: bool,
     pub wall: WallOptions,
+    pub air: AirJumpOptions,
     pub step_height: f32,
     pub snap_distance: Option<f32>,
     pub slope: Option<f32>,
@@ -199,6 +202,7 @@ impl CharacterControl {
                 self.wall_jump_speed,
                 self.wall_jump_lock_seconds,
             )?,
+            air: AirJumpOptions::new(self.air_jumps, self.air_jump_speed).unwrap_or_default(),
             step_height: nonnegative(self.step_height.unwrap_or(height * 0.25))?,
             snap_distance: optional(self.snap_distance, nonnegative)?,
             slope: optional(self.max_slope, |value| {
@@ -288,11 +292,13 @@ impl PreparedBodyControl {
                 false
             }
             Self::Character(input) => {
+                let mut changed = false;
                 if let Some(character) = simulation.characters.get_mut(&body) {
+                    changed = character.set_air_jump_options(input.air);
                     simulation.character_hits_changed |=
                         character.apply_input(input, simulation.world.gravity);
                 }
-                false
+                changed
             }
         })
     }

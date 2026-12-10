@@ -21,6 +21,7 @@ def make_project(
     local_notifications: bool = False,
     location: bool = False,
     app_links: bool = False,
+    restoration_links: bool = False,
     camera: bool = False,
     permission_observation: bool = False,
     photo_library: bool = False,
@@ -43,6 +44,8 @@ def make_project(
         bundle_identifier += ".notifications"
     elif app_links:
         bundle_identifier += ".links"
+    elif restoration_links:
+        bundle_identifier += ".restoration-links"
     elif camera:
         bundle_identifier += ".camera"
     elif permission_observation:
@@ -138,6 +141,19 @@ def make_project(
                         ],
                     }
                     if app_links
+                    else {}
+                ),
+                **(
+                    {
+                        "XRackRestorationLinksFixture": True,
+                        "CFBundleURLTypes": [
+                            {
+                                "CFBundleTypeRole": "Viewer",
+                                "CFBundleURLSchemes": ["xrack-sdk-restore"],
+                            }
+                        ],
+                    }
+                    if restoration_links
                     else {}
                 ),
                 **(
@@ -386,6 +402,11 @@ def main() -> None:
         help="Generate the restoration test. Install the standalone Session IPA before testing.",
     )
     source.add_argument(
+        "--restoration-links",
+        action="store_true",
+        help="Generate the SwiftPM host fixture for opening a link after scene restoration.",
+    )
+    source.add_argument(
         "--sound-effect",
         action="store_true",
         help="Generate the SoundEffect fixture and its playback test.",
@@ -536,6 +557,8 @@ def main() -> None:
         tests = "DocumentHandoffUITests.swift"
     elif args.session_restoration:
         tests = "SessionRestorationUITests.swift"
+    elif args.restoration_links:
+        tests = "RestorationLinksUITests.swift"
     elif args.sound_effect:
         tests = "SoundEffectUITests.swift"
     elif args.media_player:
@@ -698,6 +721,7 @@ public enum UIResources {
         local_notifications=args.local_notifications,
         location=args.location,
         app_links=args.app_links,
+        restoration_links=args.restoration_links,
         camera=args.camera,
         permission_observation=args.permission_observation,
         photo_library=args.photo_library,

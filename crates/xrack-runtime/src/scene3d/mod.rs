@@ -42,12 +42,12 @@ mod sky_uniforms;
 mod spatial;
 mod transform;
 pub(crate) use spatial::SpatialPoseTarget;
-pub(crate) use spatial::{
-    SpatialFrameProjection, SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel,
-};
 #[doc(hidden)]
 pub use spatial::{
-    SpatialPanelPlane, SpatialPhysicsFrame, SpatialPose, prepare_spatial_model_list,
+    SpatialChild, SpatialPanelPlane, SpatialPhysicsFrame, SpatialPose, prepare_spatial_model_list,
+};
+pub(crate) use spatial::{
+    SpatialFrameProjection, SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel,
 };
 pub use transform::Transform3D;
 pub(crate) mod section;

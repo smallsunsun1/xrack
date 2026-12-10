@@ -157,6 +157,31 @@ fn jumping_uses_the_last_applied_carry_and_can_disable_it_in_the_air() -> TestRe
 }
 
 #[test]
+fn jump_release_keeps_the_last_applied_platform_carry_and_only_cuts_once() -> TestResult {
+    let (mut aot, interpreted) = instances()?;
+    advance(&mut aot, &interpreted, 0.25, false)?;
+    move_platform(&mut aot, &interpreted, 38.0, 66.0)?;
+    advance(&mut aot, &interpreted, 0.05, false)?;
+    aot.set_platform_inertia(true);
+    interpreted.set("platform-inertia", true.into())?;
+    aot.set_jump_cut_factor(0.5);
+    interpreted.set("jump-cut-factor", 0.5.into())?;
+    advance(&mut aot, &interpreted, 0.025, true)?;
+    assert_eq!(aot.get_velocity().y, Length(-420.0));
+    for expected in [true, false] {
+        assert_eq!(aot.invoke_release_jump(), expected);
+        assert_eq!(
+            interpreted.invoke("release-jump", &[])?,
+            Some(expected.into())
+        );
+        parity(&aot, &interpreted)?;
+        assert_eq!(aot.get_velocity().x, Length(160.0));
+        assert_eq!(aot.get_velocity().y, Length(-250.0));
+    }
+    Ok(())
+}
+
+#[test]
 fn walking_off_the_moving_platform_keeps_velocity_until_the_next_landing() -> TestResult {
     let (mut aot, interpreted) = instances()?;
     aot.set_platform_inertia(true);

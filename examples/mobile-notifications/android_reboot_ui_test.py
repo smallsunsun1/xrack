@@ -81,6 +81,31 @@ def select_delay(device: Device, seconds: int) -> None:
     device.tap(target)
 
 
+def test_launch_route_is_consumed_once(device: Device) -> None:
+    device.call("shell", "am", "force-stop", PACKAGE)
+    device.call(
+        "shell",
+        "am",
+        "start",
+        "-W",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        "xrack-reminders://plants",
+        "-n",
+        ACTIVITY,
+    )
+    device.find("Opened plant reminder")
+    original_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert original_pid
+    device.kill_background_process(PACKAGE)
+    device.call("shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", ACTIVITY)
+    device.find("No reminder opened")
+    restored_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert restored_pid and restored_pid != original_pid
+    print("PASS Android resumed the task without replaying its reminder route", flush=True)
+
+
 def test_reboot(device: Device) -> None:
     launch(device)
     device.tap("Cancel reminder")
@@ -188,6 +213,7 @@ def main() -> None:
     if int(device.call("shell", "getprop", "ro.build.version.sdk")) >= 33:
         device.call("shell", "pm", "grant", PACKAGE, NOTIFICATIONS)
     try:
+        test_launch_route_is_consumed_once(device)
         test_reboot(device)
     finally:
         with suppress(subprocess.CalledProcessError, subprocess.TimeoutExpired):

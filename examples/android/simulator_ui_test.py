@@ -800,36 +800,36 @@ def exercise_sharing(ui: Emulator, receiver: Path) -> None:
 
 
 @contextmanager
-def test_input_method(ui: Emulator, keyboard_apk: Path) -> Iterator[None]:
+def test_input_method(adb: Callable[..., bytes], keyboard_apk: Path) -> Iterator[None]:
     keyboard = "dev.xrack.share_test/.TestInputMethodService"
     previous = (
-        ui.call("shell", "settings", "get", "secure", "default_input_method")
+        adb("shell", "settings", "get", "secure", "default_input_method")
         .decode()
         .strip()
     )
-    ui.call("install", "-r", str(keyboard_apk))
+    adb("install", "-r", str(keyboard_apk))
     try:
         deadline = time.monotonic() + 15
         while (
             keyboard
-            not in ui.call("shell", "ime", "list", "-a", "-s").decode().splitlines()
+            not in adb("shell", "ime", "list", "-a", "-s").decode().splitlines()
         ):
             if time.monotonic() >= deadline:
                 raise AssertionError(
                     "Android did not register the installed test input method"
                 )
             time.sleep(0.2)
-        ui.call("shell", "ime", "enable", keyboard)
-        ui.call("shell", "ime", "set", keyboard)
+        adb("shell", "ime", "enable", keyboard)
+        adb("shell", "ime", "set", keyboard)
         yield
     finally:
-        ui.call("shell", "ime", "set", previous)
-        ui.call("shell", "ime", "disable", keyboard)
-        ui.call("uninstall", "dev.xrack.share_test")
+        adb("shell", "ime", "set", previous)
+        adb("shell", "ime", "disable", keyboard)
+        adb("uninstall", "dev.xrack.share_test")
 
 
 def exercise_ime(ui: Emulator, keyboard_apk: Path) -> None:
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
         placeholder = "Record findings and follow-up steps"
         empty = ui.visible(placeholder)
@@ -902,7 +902,7 @@ def exercise_ime(ui: Emulator, keyboard_apk: Path) -> None:
 
 
 def exercise_multiline_ime(ui: Emulator, keyboard_apk: Path) -> None:
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         placeholder = "Record findings and follow-up steps"
         ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
         ui.tap(ui.visible("Field notes", placeholder), placeholder)
@@ -1003,7 +1003,7 @@ def exercise_emoji(ui: Emulator, keyboard_apk: Path) -> None:
                 )
         return False
 
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
         placeholder = "Record findings and follow-up steps"
         ui.tap(ui.visible("Field notes", placeholder), placeholder)
@@ -1027,7 +1027,7 @@ def exercise_emoji(ui: Emulator, keyboard_apk: Path) -> None:
 
 
 def exercise_contact_ime(ui: Emulator, keyboard_apk: Path) -> None:
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         ui.tap(ui.visible("Open 9", "Readings", timeout=75), "Readings")
         readings = ui.visible("Code", "Reading")
         if readings.find("Contact details") is None:
@@ -1079,7 +1079,7 @@ def exercise_contact_ime(ui: Emulator, keyboard_apk: Path) -> None:
 
 
 def exercise_numeric_ime(ui: Emulator, keyboard_apk: Path) -> None:
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         ui.tap(ui.visible("Open 9", "Readings", timeout=75), "Readings")
         density = re.findall(
             r"density:\s*(\d+)", ui.call("shell", "wm", "density").decode()

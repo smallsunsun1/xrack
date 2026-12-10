@@ -66,11 +66,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private val pendingApplicationIntents = ArrayDeque<Intent>()
     private var acceptsDocuments = false
     private val webViews = LongSparseArray<XRackWebView>()
+    private val fileDrags = LongSparseArray<XRackFileDragView>()
     private var fileDropToken = 0L
     private var fileDrop: XRackFileDrop? = null
     private var fileDropView: View? = null
 
     external fun webViewEvent(token: Long, kind: Int, message: String)
+    private external fun fileDragPrepared(token: Long, error: String?)
     private external fun trimXrackRenderCaches(token: Long)
     private external fun openUrl(token: Long, url: String): Boolean
     private external fun openDocuments(token: Long, intent: Intent): Boolean
@@ -113,7 +115,9 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        receiveApplicationIntent(intent)
+        // Android can retain the original launch Intent when rebuilding the task.
+        // A new open request for that task is delivered separately in onNewIntent.
+        if (savedInstanceState == null) receiveApplicationIntent(intent)
         super.onCreate(savedInstanceState)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     }
@@ -167,6 +171,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             removeWebView(token)
             webViewEvent(token, 3, "")
         }
+        for (index in 0 until fileDrags.size()) fileDrags.valueAt(index).dispose()
+        fileDrags.clear()
         complete(pending, -1, "The Android activity was closed.")
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
@@ -328,6 +334,37 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private fun removeWebView(token: Long) {
         val child = webViews[token] ?: return
         webViews.remove(token)
+        child.dispose()
+    }
+
+    private fun mountFileDrag(token: Long, paths: Array<String>, maxTotalBytes: Long) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                fileDragPrepared(token, "The Android activity is closing.")
+                return@runOnUiThread
+            }
+            try {
+                val child = XRackFileDragView(this, paths, maxTotalBytes) { error -> fileDragPrepared(token, error) }
+                fileDrags.put(token, child)
+                addContentView(child, FrameLayout.LayoutParams(1, 1))
+            } catch (failure: RuntimeException) {
+                removeFileDrag(token)
+                fileDragPrepared(token, failure.message ?: "Cannot mount the file drag region.")
+            }
+        }
+    }
+
+    private fun placeFileDrag(token: Long, x: Int, y: Int, width: Int, height: Int, visible: Boolean) {
+        runOnUiThread { fileDrags[token]?.place(x, y, width, height, visible) }
+    }
+
+    private fun beginFileDrag(token: Long) { runOnUiThread { fileDrags[token]?.startFileDrag() } }
+
+    private fun unmountFileDrag(token: Long) { runOnUiThread { removeFileDrag(token) } }
+
+    private fun removeFileDrag(token: Long) {
+        val child = fileDrags[token] ?: return
+        fileDrags.remove(token)
         child.dispose()
     }
 

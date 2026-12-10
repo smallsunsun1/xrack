@@ -45,6 +45,27 @@ rust_test(
 )
 
 xr_ui_library(
+    name = "spatial_repeat_ui",
+    src = "spatial_repeat.xr",
+)
+
+rust_test(
+    name = "spatial_repeat_test",
+    size = "small",
+    srcs = ["spatial_repeat_test.rs"],
+    compile_data = ["spatial_repeat.xr"],
+    edition = "2024",
+    deps = [
+        ":spatial_repeat_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
     name = "transform2d_ui",
     src = "transform2d.xr",
 )

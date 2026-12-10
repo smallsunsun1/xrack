@@ -16,6 +16,18 @@ xr_mobile_application(
     deps = [":file_drop_ui"],
 )
 
+xr_mobile_application(
+    name = "source",
+    src = "source.rs",
+    android_application_id = "dev.xrack.file_drag",
+    display_name = "XRack File Drag",
+    ios_bundle_id = "dev.xrack.file-drag",
+    deps = [
+        ":file_drop_ui",
+        "@crates//:tempfile",
+    ],
+)
+
 py_test(
     name = "android_file_drop_ui_test",
     size = "medium",

@@ -10,6 +10,7 @@ export component Consumer inherits Window {
     height <- 300px;
     in-out property <int> count: 0;
     in-out property <bool> can-increment: true;
+    in-out property <bool> focus-on-increment: true;
     in-out property <float> level: 20.0;
     in-out property <string> draft: "ab🚀cd";
     out property <int> text-edits: 0;
@@ -50,6 +51,7 @@ export component Consumer inherits Window {
         height <- 44px;
         text <- "Increment";
         enabled <- root.can-increment;
+        focus-on-click <- root.focus-on-increment;
         clicked => {
             root.count = root.count + 1;
             if root.requests-enabled {
@@ -568,8 +570,14 @@ export component RestorationConsumer inherits Window {
     in-out property <[string]> route-path: ["home"];
     out property <int> transient-count: 0;
     out property <string> page <- navigation.current-page;
+    out property <string> link-result: "";
     callback restore-navigation();
     restore-navigation => { navigation.reset-to(root.route-path); }
+    callback open-home-from-link();
+    open-home-from-link => {
+        root.link-result = "Link saw draft: [" + root.draft + "]";
+        navigation.reset-to(["home"]);
+    }
 
     prepare := Button {
         x <- 16px; y <- 16px; width <- 212px; height <- 40px;
@@ -584,6 +592,18 @@ export component RestorationConsumer inherits Window {
             });
             root.transient-count += 1;
             navigation.push("details");
+        }
+    }
+    clear-draft := Button {
+        x <- 236px; y <- 16px; width <- 108px; height <- 40px;
+        text <- "Clear draft";
+        enabled <- root.draft != "" || Model.count(root.orders) > 0 || root.page == "details";
+        clicked => {
+            root.draft = "";
+            root.save-count += 1;
+            Model.clear(root.orders);
+            navigation.reset-to(["home"]);
+            root.transient-count += 1;
         }
     }
     Label { x <- 16px; y <- 64px; text <- "Draft: [" + root.draft + "]"; }
@@ -605,6 +625,11 @@ export component RestorationConsumer inherits Window {
         details := StackPage {
             Label { text <- "Restoration details"; }
         }
+    }
+    Label {
+        x <- 16px; y <- 293px; height <- 17px;
+        text <- root.link-result;
+        visible <- root.link-result != "";
     }
 }
 

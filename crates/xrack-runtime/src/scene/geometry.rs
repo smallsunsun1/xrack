@@ -423,6 +423,16 @@ impl GeometryHandle {
     }
 
     #[doc(hidden)]
+    pub fn character_air_jumps_left(&self) -> i64 {
+        self.read_character_state(CharacterBodyObservation::air_jumps_left)
+    }
+
+    #[doc(hidden)]
+    pub fn character_air_jump_count(&self) -> i64 {
+        self.read_character_state(CharacterBodyObservation::air_jump_count)
+    }
+
+    #[doc(hidden)]
     pub fn with_spatial_bounds(self, local: bool, world: bool) -> Self {
         let observation = self.0.spatial_pose.get_or_init(Box::default);
         if local {

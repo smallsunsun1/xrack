@@ -1008,6 +1008,9 @@ export component TileCharacter2D inherits Rectangle {
     in property <length> speed: 160px;
     in property <length> gravity: 900px;
     in property <length> jump-speed: 340px;
+    in property <float> jump-cut-factor: 1;
+    in property <int> air-jumps: 0;
+    in property <length> air-jump-speed: 0px;
     in property <float> jump-buffer-seconds: 0;
     in property <float> coyote-seconds: 0;
     in property <length> wall-slide-speed: 0px;
@@ -1031,6 +1034,11 @@ export component TileCharacter2D inherits Rectangle {
     private property <float> ground-age: -1;
     private property <float> pending-jump-age: -1;
     private property <float> pending-jump-window: 0;
+    private property <float> pending-jump-factor: 1;
+    private property <bool> jump-release-open: false;
+    private property <int> air-jumps-used: 0;
+    private property <int> air-jump-limit <- root.air-jump-speed >= 0px
+        && Math.is-finite(root.air-jump-speed / 1px) ? Math.max(0, root.air-jumps) : 0;
     private property <bool> wall-slide-enabled <- root.wall-slide-speed > 0px && Math.is-finite(root.wall-slide-speed / 1px);
     private property <bool> wall-jump-enabled <- root.wall-jump-speed > 0px && Math.is-finite(root.wall-jump-speed / 1px);
     private property <length> wall-kick: 0px;
@@ -1038,6 +1046,7 @@ export component TileCharacter2D inherits Rectangle {
     private property <LadderRegion2D> missing-ladder;
     private property <LadderRegion2D> selected-ladder;
     private property <string> ignored-ladder: "";
+    private property <bool> teleport-clear;
     out property <string> climbing-ladder: "";
     out property <bool> climbing <- root.climbing-ladder != "";
     out property <string> supporting-platform: "";
@@ -1056,6 +1065,8 @@ export component TileCharacter2D inherits Rectangle {
     out property <bool> wall-sliding: false;
     out property <bool> jump-pending <- root.pending-jump-age >= 0;
     out property <int> jump-count: 0;
+    out property <int> air-jumps-left <- Math.max(0, root.air-jump-limit - root.air-jumps-used);
+    out property <int> air-jump-count: 0;
 
     width <- root.body-width;
     height <- root.body-height;
@@ -1132,6 +1143,7 @@ export component TileCharacter2D inherits Rectangle {
         root.ignored-platform-row = -1;
         root.ignored-platform = "";
         root.pending-jump-age = -1;
+        root.jump-release-open = false;
         root.ground-age = -1;
         root.hit-wall = false;
         root.hit-ceiling = vertical < 0 && next.y > goal + 0.000001px;
@@ -1176,6 +1188,24 @@ export component TileCharacter2D inherits Rectangle {
     callback landed(cell: int);
     callback jumped();
     callback wall-jumped(side: int);
+    callback air-jumped(remaining: int);
+    pure function cut-factor() -> float {
+        root.jump-cut-factor >= 0 && root.jump-cut-factor < 1 ? root.jump-cut-factor : 1
+    }
+
+    callback release-jump() -> bool => {
+        let factor = root.cut-factor();
+        let intrinsic = root.velocity.y - root.departure-velocity.y;
+        let buffered = factor < 1 && root.jump-pending && root.pending-jump-factor == 1;
+        let rising = factor < 1 && !root.jump-pending && root.jump-release-open && intrinsic < 0px;
+        if buffered { root.pending-jump-factor = factor; }
+        if rising {
+            root.jump-release-open = false;
+            root.velocity = Vector2D.new(root.velocity.x, intrinsic * factor + root.departure-velocity.y);
+        }
+        buffered || rising
+    }
+
     callback release-ladder() -> bool => {
         let released = root.climbing;
         if released {
@@ -1203,6 +1233,7 @@ export component TileCharacter2D inherits Rectangle {
             root.clear-wall-motion();
             root.ground-age = -1;
             root.pending-jump-age = -1;
+            root.jump-release-open = false;
         }
         can-drop
     }
@@ -1222,7 +1253,72 @@ export component TileCharacter2D inherits Rectangle {
         root.ignored-ladder = "";
         root.ground-age = -1;
         root.pending-jump-age = -1;
+        root.jump-release-open = false;
         root.jump-count = 0;
+        root.air-jumps-used = 0;
+        root.air-jump-count = 0;
+    }
+
+    pure function valid-teleport-grid() -> bool {
+        root.map-columns > 0 && root.tile-width > 0px && root.tile-height > 0px
+            && root.body-width > 0px && root.body-height > 0px
+            && Math.is-finite(root.tile-width / 1px) && Math.is-finite(root.tile-height / 1px)
+            && Math.is-finite(root.body-width / 1px) && Math.is-finite(root.body-height / 1px)
+    }
+
+    callback free-at(center: point2d) -> bool => {
+        root.teleport-clear = root.valid-teleport-grid() && Math.is-finite(center.x / 1px)
+            && Math.is-finite(center.y / 1px);
+        if root.teleport-clear {
+            let count = Model.count(root.tiles);
+            let rows = count > 0 ? 1 + (count - 1) / root.map-columns : 0;
+            let epsilon = 0.000001px;
+            let left = Math.clamp(Math.floor((center.x - root.half-size.x + epsilon) / root.tile-width), 0, root.map-columns);
+            let right = Math.clamp(Math.ceil((center.x + root.half-size.x - epsilon) / root.tile-width), 0, root.map-columns);
+            let top = Math.clamp(Math.floor((center.y - root.half-size.y + epsilon) / root.tile-height), 0, rows);
+            let bottom = Math.clamp(Math.ceil((center.y + root.half-size.y - epsilon) / root.tile-height), 0, rows);
+            for row in Math.max(0, bottom - top) {
+                for column in Math.max(0, right - left) {
+                    if root.teleport-clear {
+                        let cell = Tiles2D.cell(root.tiles, root.map-columns, left + column, top + row);
+                        if cell >= 0 {
+                            for solid in root.blocking {
+                                if cell == solid { root.teleport-clear = false; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        root.teleport-clear
+    }
+
+    callback try-teleport(arrival: point2d, destination: point2d, velocity: vector2d) -> bool => {
+        let dx = destination.x - arrival.x;
+        let dy = destination.y - arrival.y;
+        let valid = Math.is-finite(dx / 1px) && Math.is-finite(dy / 1px)
+            && Math.is-finite(velocity.x / 1px) && Math.is-finite(velocity.y / 1px);
+        let vacant = valid && root.free-at(arrival) && root.free-at(destination);
+        let resolved = vacant ? Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            arrival, root.half-size, Vector2D.new(dx, dy), root.blocking, root.one-way, -1) : arrival;
+        let epsilon = 0.000001px;
+        root.teleport-clear = vacant && Math.abs(resolved.x - destination.x) <= epsilon
+            && Math.abs(resolved.y - destination.y) <= epsilon;
+        if root.teleport-clear && dy > 0px {
+            for platform in root.moving-platforms {
+                if platform.id != "" && root.spans(destination.x, platform.position.x, platform.width)
+                    && arrival.y + root.half-size.y <= platform.position.y + epsilon
+                    && destination.y + root.half-size.y > platform.position.y + epsilon {
+                    root.teleport-clear = false;
+                }
+            }
+        }
+        let accepted = root.teleport-clear;
+        if accepted {
+            root.teleport(destination);
+            root.velocity = velocity;
+        }
+        accepted
     }
 
     callback step(seconds: float, horizontal: float, jump: bool);
@@ -1231,7 +1327,13 @@ export component TileCharacter2D inherits Rectangle {
     }
 
     callback step-axis(seconds: float, horizontal: float, vertical: float, jump: bool) => {
+        root.step-input(seconds, horizontal, vertical, jump, false);
+    }
+
+    callback step-input(seconds: float, horizontal: float, vertical: float, jump: bool, jump-released: bool) => {
         if seconds > 0 && Math.is-finite(seconds) && Math.is-finite(horizontal) && Math.is-finite(vertical) {
+            if jump-released && !jump { root.release-jump(); }
+            let factor = jump-released && jump ? root.cut-factor() : 1;
             if root.ignored-ladder != "" && (vertical == 0 || !root.touches-ladder(root.ladder(root.ignored-ladder), root.position)) {
                 root.ignored-ladder = "";
             }
@@ -1249,12 +1351,16 @@ export component TileCharacter2D inherits Rectangle {
                     root.climbing-ladder = "";
                 }
                 if jumping { root.ignored-ladder = active.id; }
-                root.step-ground(seconds, horizontal, jump, jumping);
+                root.move-ground(seconds, horizontal, jump, jumping, factor);
             }
         }
     }
 
     callback step-ground(seconds: float, horizontal: float, jump: bool, ladder-jump: bool) => {
+        root.move-ground(seconds, horizontal, jump, ladder-jump, 1);
+    }
+
+    callback move-ground(seconds: float, horizontal: float, jump: bool, ladder-jump: bool, factor: float) => {
         let before = root.position;
         let support = root.platform(root.supporting-platform);
         let riding = support.id != "" && (support.previous == root.supported-at || support.position == root.supported-at)
@@ -1268,12 +1374,16 @@ export component TileCharacter2D inherits Rectangle {
         let locked = !grounded && !ladder-jump && root.wall-jump-enabled && root.wall-lock > 0;
         let jumping-off-wall = valid-jump && root.wall-jump-enabled && !locked && side != 0
             && (jump || root.jump-pending);
-        let jumping = valid-jump && (ladder-jump || jumping-off-wall || jump && (grounded || grace)
+        let regular-jump = valid-jump && (ladder-jump || jumping-off-wall || jump && (grounded || grace)
             || grounded && root.jump-pending);
+        let air-jump = valid-jump && jump && !regular-jump && root.air-jumps-left > 0;
+        let jumping = regular-jump || air-jump;
+        let launch-factor = jump || ladder-jump ? factor : root.pending-jump-factor;
         if jumping || !valid-jump { root.pending-jump-age = -1; }
         else if jump && Math.is-finite(root.jump-buffer-seconds) && root.jump-buffer-seconds > 0 {
             root.pending-jump-window = root.jump-buffer-seconds;
             root.pending-jump-age = 0;
+            root.pending-jump-factor = factor;
         }
         if root.jump-pending {
             root.pending-jump-age += seconds;
@@ -1292,8 +1402,9 @@ export component TileCharacter2D inherits Rectangle {
         let input-x = jumping-off-wall ? -side * root.wall-jump-speed
             : locked ? root.wall-kick : Math.clamp(horizontal, -1.0, 1.0) * Math.max(0px, root.speed);
         let vx = input-x + inherited.x;
+        let takeoff-speed = air-jump && root.air-jump-speed > 0px ? root.air-jump-speed : root.jump-speed;
         let fall = jumping
-            ? -root.jump-speed + inherited.y
+            ? -takeoff-speed * launch-factor + inherited.y
             : Math.min(root.velocity.y - root.departure-velocity.y + inherited.y + Math.max(0px, root.gravity) * seconds,
                 Math.max(0px, root.max-fall-speed));
         let slide = root.wall-slide-enabled && !locked && side * horizontal > 0 && fall > 0px;
@@ -1327,11 +1438,18 @@ export component TileCharacter2D inherits Rectangle {
         root.hit-wall = wall;
         root.hit-ceiling = ceiling;
         let grounded-after = on-platform || (vy >= 0px && root.surface-floor >= 0);
+        if air-jump {
+            root.air-jumps-used += 1;
+            if root.air-jump-count < 9223372036854775807 { root.air-jump-count += 1; }
+        }
+        if grounded-after { root.air-jumps-used = 0; }
         let departure = !root.inherit-platform-velocity || grounded-after ? root.no-platform-motion
             : carrying ? applied-carry : inherited;
         root.departure-velocity = Vector2D.new(wall ? 0px : departure.x, ceiling ? 0px : departure.y);
         root.velocity = Vector2D.new(wall ? 0px : input-x + root.departure-velocity.x,
             ceiling || grounded-after ? 0px : vy - inherited.y + root.departure-velocity.y);
+        root.jump-release-open = !ceiling && !grounded-after && vy - inherited.y < 0px
+            && (jumping ? launch-factor == 1 : root.jump-release-open);
         if jumping-off-wall {
             root.wall-kick = input-x;
             root.wall-lock = Math.is-finite(root.wall-jump-lock-seconds) ? root.wall-jump-lock-seconds : 0;
@@ -1345,6 +1463,7 @@ export component TileCharacter2D inherits Rectangle {
             root.ground-age = -1;
             root.jump-count += 1;
             if jumping-off-wall { root.wall-jumped(side); }
+            if air-jump { root.air-jumped(root.air-jumps-left); }
             root.jumped();
         } else {
             if root.on-floor { root.ground-age = 0; }

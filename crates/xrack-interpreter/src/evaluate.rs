@@ -2946,6 +2946,8 @@ impl Instance {
                     "collisions" => Value::Int(handle.character_collisions()),
                     "grounded" => Value::Bool(handle.character_grounded()),
                     "support-body" => Value::Int(handle.character_support_body()),
+                    "air-jumps-left" => Value::Int(handle.character_air_jumps_left()),
+                    "air-jump-count" => Value::Int(handle.character_air_jump_count()),
                     _ => {
                         return Err(Error::Invalid(format!(
                             "unknown character state property {property}"
@@ -9001,6 +9003,17 @@ fn physics_function(
         (JointBroken, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
             world.joint_broken(*joint).into()
         }
+        (JointActive, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
+            world.joint_active(*joint).into()
+        }
+        (
+            JointAnchor,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(joint),
+                Value::Int(endpoint),
+            ],
+        ) => world.joint_anchor(*joint, *endpoint).into(),
         (BrokenJoints, [Value::PhysicsWorld3D(world)]) => Value::IntList(world.broken_joints()),
         (JointPosition, [Value::PhysicsWorld3D(world), Value::Int(joint)]) => {
             world.joint_position(*joint).into()
@@ -9136,6 +9149,7 @@ fn physics_function(
         (IsRunning, [Value::PhysicsWorld3D(world)]) => world.is_running().into(),
         (TimeScale, [Value::PhysicsWorld3D(world)]) => world.time_scale().into(),
         (SimulationTime, [Value::PhysicsWorld3D(world)]) => world.simulation_time().into(),
+        (Timestep, [Value::PhysicsWorld3D(world)]) => world.timestep().into(),
         (StepCount, [Value::PhysicsWorld3D(world)]) => world.step_count().into(),
         (DroppedTime, [Value::PhysicsWorld3D(world)]) => world.dropped_time().into(),
         (InterpolationAlpha, [Value::PhysicsWorld3D(world)]) => world.interpolation_alpha().into(),
@@ -9206,6 +9220,23 @@ fn physics_function(
                 Value::Vector3D(rotation),
             ],
         ) => world.reset_body(*body, *center, *rotation).into(),
+        (
+            WarpBody,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Point3D(center),
+                Value::Quaternion3D(rotation_delta),
+                tail @ ..,
+            ],
+        ) => match tail {
+            [] => world.warp_body(*body, *center, *rotation_delta),
+            [Value::Point3D(arrival)] => {
+                world.warp_body_through(*body, *center, *rotation_delta, *arrival)
+            }
+            _ => return Err(evaluation("invalid warp arrival point")),
+        }
+        .into(),
         (
             SetMass,
             [
@@ -9475,6 +9506,29 @@ fn physics_function(
             .request_character_jump(*body, *speed, *buffer_seconds, *coyote_seconds)
             .into(),
         (
+            ReleaseCharacterJump,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Float(factor),
+            ],
+        ) => world.release_character_jump(*body, *factor).into(),
+        (
+            SetCharacterAirJumps,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Int(count),
+                Value::Float(speed),
+            ],
+        ) => world.set_character_air_jumps(*body, *count, *speed).into(),
+        (CharacterAirJumpsLeft, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_air_jumps_left(*body).into()
+        }
+        (CharacterAirJumpCount, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
+            world.character_air_jump_count(*body).into()
+        }
+        (
             TeleportCharacter,
             [
                 Value::PhysicsWorld3D(world),
@@ -9517,6 +9571,154 @@ fn physics_function(
                 Value::Bool(enabled),
             ],
         ) => world.set_character_hit_reports(*body, *enabled).into(),
+        (
+            SightExposure,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Point3D(origin),
+                Value::Vector3D(forward),
+                Value::Float(fov),
+                Value::Float(distance),
+                Value::RecordList(samples),
+                Value::Int(mask),
+                Value::Int(ignore),
+                Value::Int(target),
+            ],
+        ) => {
+            let model = samples.model();
+            if model.len() > xrack_runtime::MAX_PHYSICS_SIGHT_SAMPLES {
+                return Ok(0.0.into());
+            }
+            let samples = model
+                .snapshot()
+                .into_iter()
+                .map(|row| match (row.field("position"), row.field("weight")) {
+                    (Some(Value::Point3D(position)), Some(Value::Float(weight))) => {
+                        Some(xrack_runtime::PhysicsSightSample3D {
+                            position: *position,
+                            weight: *weight,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| evaluation("invalid sight sample position or weight"))?;
+            world
+                .sight_exposure(
+                    *origin,
+                    *forward,
+                    [*fov, *distance],
+                    samples,
+                    xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, false),
+                    *target,
+                )
+                .into()
+        }
+        (
+            ApplyBuoyancy,
+            [
+                Value::PhysicsWorld3D(world),
+                Value::Int(body),
+                Value::Point3D(center),
+                Value::Vector3D(size),
+                Value::Float(density),
+                Value::Float(drag),
+                Value::Vector3D(flow),
+                Value::RecordList(samples),
+            ],
+        ) => {
+            let model = samples.model();
+            if model.len() > xrack_runtime::MAX_BUOYANCY_SAMPLES {
+                return Ok((-1.0).into());
+            }
+            let samples = model
+                .snapshot()
+                .into_iter()
+                .map(|row| {
+                    match (
+                        row.field("position"),
+                        row.field("height"),
+                        row.field("volume"),
+                    ) {
+                        (
+                            Some(Value::Point3D(position)),
+                            Some(Value::Float(height)),
+                            Some(Value::Float(volume)),
+                        ) => Some(xrack_runtime::PhysicsBuoyancySample3D {
+                            position: *position,
+                            height: *height,
+                            volume: *volume,
+                        }),
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| evaluation("invalid buoyancy sample"))?;
+            world
+                .apply_buoyancy(
+                    *body,
+                    xrack_runtime::PhysicsFluid3D {
+                        center: *center,
+                        size: *size,
+                        density: *density,
+                        drag: *drag,
+                        flow: *flow,
+                    },
+                    samples,
+                )
+                .into()
+        }
+        (SetForceFields, [Value::PhysicsWorld3D(world), Value::RecordList(fields)]) => {
+            let model = fields.model();
+            if model.len() > xrack_runtime::MAX_PHYSICS_FORCE_FIELDS {
+                return Ok(false.into());
+            }
+            let fields = model
+                .snapshot()
+                .into_iter()
+                .map(|row| {
+                    let (
+                        Some(Value::Point3D(center)),
+                        Some(Value::Vector3D(size)),
+                        Some(Value::Vector3D(rotation)),
+                        Some(Value::Float(radius)),
+                        Some(Value::Vector3D(acceleration)),
+                        Some(Value::Float(attraction)),
+                        Some(Value::Float(drag)),
+                        Some(Value::Int(group_mask)),
+                        Some(Value::Int(priority)),
+                        Some(Value::Bool(replace_gravity)),
+                    ) = (
+                        row.field("center"),
+                        row.field("size"),
+                        row.field("rotation"),
+                        row.field("radius"),
+                        row.field("acceleration"),
+                        row.field("attraction"),
+                        row.field("drag"),
+                        row.field("group-mask"),
+                        row.field("priority"),
+                        row.field("replace-gravity"),
+                    )
+                    else {
+                        return Err(evaluation("invalid force field record"));
+                    };
+                    Ok(xrack_runtime::PhysicsForceField3D {
+                        center: *center,
+                        size: *size,
+                        rotation: *rotation,
+                        radius: *radius,
+                        acceleration: *acceleration,
+                        attraction: *attraction,
+                        drag: *drag,
+                        group_mask: *group_mask,
+                        priority: *priority,
+                        replace_gravity: *replace_gravity,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            world.set_force_fields(fields).into()
+        }
         (
             RayCast | RayCastAll,
             [
@@ -10180,6 +10382,26 @@ fn geometry_function(
             ],
         ) => xrack_runtime::tile_fog_texture(tile_cells(states)?, *columns, *hidden, *remembered)
             .into(),
+        (
+            TileLineOfSight,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Length(width),
+                Value::Length(height),
+                Value::Point2D(source),
+                Value::Point2D(target),
+                blocking,
+            ],
+        ) => xrack_runtime::tile_line_of_sight(
+            tile_cells(cells)?,
+            *columns,
+            [*width, *height],
+            *source,
+            *target,
+            tile_cells(blocking)?,
+        )
+        .into(),
         (
             TileFindPath,
             [
@@ -11243,6 +11465,8 @@ fn math_function(kind: xrack_syntax::builtins::MathFunction, inputs: &[Value]) -
             (Clamp, [Value::Int(b), Value::Int(c)]) => xrack_runtime::clamp_int(*a, *b, *c),
             (Abs, []) => a.saturating_abs(),
             (Mod, [Value::Int(b)]) => xrack_runtime::modulo_int(*a, *b),
+            (BitAnd, [Value::Int(b)]) => a & b,
+            (BitOr, [Value::Int(b)]) => a | b,
             _ => return Err(invalid()),
         }));
     }

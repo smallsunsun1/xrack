@@ -5932,11 +5932,80 @@ impl<'a> Generator<'a> {
                         );
                     }
                 }
-                if kind == PhysicsFunction::New {
+                if kind == PhysicsFunction::SightExposure {
+                    let [
+                        world,
+                        origin,
+                        forward,
+                        fov,
+                        distance,
+                        samples,
+                        mask,
+                        ignore,
+                        target,
+                    ] = args.as_slice()
+                    else {
+                        return Err("invalid sight exposure arguments".into());
+                    };
+                    quote!({
+                        let __xr_samples = #samples;
+                        if __xr_samples.len() > ::xrack_runtime::MAX_PHYSICS_SIGHT_SAMPLES {
+                            0.0
+                        } else {
+                            (#world).sight_exposure(
+                                #origin, #forward, [#fov, #distance],
+                                __xr_samples.snapshot().into_iter().map(
+                                    |row| ::xrack_runtime::PhysicsSightSample3D {
+                                        position: row.position,
+                                        weight: row.weight,
+                                    }),
+                                ::xrack_runtime::PhysicsQueryFilter3D::new(#mask, #ignore, false),
+                                #target,
+                            )
+                        }
+                    })
+                } else if kind == PhysicsFunction::ApplyBuoyancy {
+                    quote!({
+                        let (__xr_world, __xr_body, center, size, density, drag, flow, __xr_samples) =
+                            (#(#args),*);
+                        if __xr_samples.len() > ::xrack_runtime::MAX_BUOYANCY_SAMPLES {
+                            -1.0
+                        } else {
+                            __xr_world.apply_buoyancy(
+                                __xr_body,
+                                ::xrack_runtime::PhysicsFluid3D { center, size, density, drag, flow },
+                                __xr_samples.snapshot().into_iter().map(
+                                    |row| ::xrack_runtime::PhysicsBuoyancySample3D {
+                                        position: row.position, height: row.height, volume: row.volume,
+                                    }),
+                            )
+                        }
+                    })
+                } else if kind == PhysicsFunction::SetForceFields {
+                    quote!({
+                        let (__xr_world, __xr_fields) = (#(#args),*);
+                        __xr_fields.len() <= ::xrack_runtime::MAX_PHYSICS_FORCE_FIELDS
+                            && __xr_world.set_force_fields(
+                                __xr_fields.snapshot().into_iter().map(|row| {
+                                    ::xrack_runtime::PhysicsForceField3D {
+                                        center: row.center, size: row.size, rotation: row.rotation,
+                                        radius: row.radius, acceleration: row.acceleration,
+                                        attraction: row.attraction, drag: row.drag,
+                                        group_mask: row.group_mask, priority: row.priority,
+                                        replace_gravity: row.replace_gravity,
+                                    }
+                                }),
+                            )
+                    })
+                } else if kind == PhysicsFunction::New {
                     quote!(::xrack_runtime::PhysicsWorld3D::new(#(#args),*))
                 } else {
                     let (world, inputs) = args.split_first().ok_or("missing physics world")?;
-                    let method = ident(&kind.name().replace('-', "_"));
+                    let method = if kind == PhysicsFunction::WarpBody && inputs.len() == 4 {
+                        ident("warp_body_through")
+                    } else {
+                        ident(&kind.name().replace('-', "_"))
+                    };
                     let call = quote!((#world).#method(#(#inputs),*));
                     if kind.result().list_item().is_some() {
                         quote!(::xrack_runtime::VecModel::from(#call))
@@ -6410,6 +6479,15 @@ impl<'a> Generator<'a> {
                     (TileFogTexture, [states, columns, hidden, remembered]) => {
                         quote!(::xrack_runtime::tile_fog_texture(
                             ::xrack_runtime::TileCells::Model(&(#states)), #columns, #hidden, #remembered,
+                        ))
+                    }
+                    (
+                        TileLineOfSight,
+                        [tiles, columns, width, height, source, target, blocking],
+                    ) => {
+                        quote!(::xrack_runtime::tile_line_of_sight(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
+                            #source, #target, ::xrack_runtime::TileCells::Model(&(#blocking)),
                         ))
                     }
                     (TileFindPath, [tiles, columns, start, goal, blocking, optional @ ..])
@@ -6980,6 +7058,14 @@ impl<'a> Generator<'a> {
                         } else {
                             quote!((#a).rem_euclid(#b))
                         }
+                    }
+                    MathFunction::BitAnd => {
+                        let b = operand(1)?;
+                        quote!((#a) & (#b))
+                    }
+                    MathFunction::BitOr => {
+                        let b = operand(1)?;
+                        quote!((#a) | (#b))
                     }
                     MathFunction::Sign => quote!(::xrack_runtime::number_sign(#a)),
                     MathFunction::Sqrt => quote!((#a).sqrt()),

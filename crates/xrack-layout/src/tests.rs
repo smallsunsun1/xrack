@@ -6939,6 +6939,80 @@ fn rotated_rectangle_visibility_respects_a_rounded_ancestor() {
 }
 
 #[test]
+fn file_drop_snapshot_matches_live_hits_through_transforms_and_scopes() {
+    let mut window = node("Window", "window");
+    let mut back = node("DropArea", "back");
+    let mut front = node("DropArea", "front");
+    for region in [&mut back, &mut front] {
+        length(region, "width", 56.0);
+        length(region, "height", 48.0);
+        region.properties.insert("accept-files", true.into());
+    }
+    front.properties.insert(
+        "transform",
+        xrack_runtime::Transform2D::rotation(15.0).into(),
+    );
+    let mut clip = node("Rectangle", "clip");
+    length(&mut clip, "x", 16.0);
+    length(&mut clip, "y", 12.0);
+    length(&mut clip, "width", 42.0);
+    length(&mut clip, "height", 36.0);
+    length(&mut clip, "border-radius", 18.0);
+    clip.properties.insert("clip", true.into());
+    clip.children.push(front);
+    window.children.extend([back, clip]);
+    let layout = layout(&window, Size::new(80.0, 64.0), &mut Text);
+
+    let scopes = [
+        FileDropScope::default(),
+        FileDropScope {
+            modal: Some(vec![1]),
+            ..FileDropScope::default()
+        },
+        FileDropScope {
+            popups: vec![vec![1]],
+            ..FileDropScope::default()
+        },
+        FileDropScope {
+            transitions: [vec![1]].into(),
+            ..FileDropScope::default()
+        },
+        FileDropScope {
+            blocked: true,
+            ..FileDropScope::default()
+        },
+    ];
+    let normal = scopes[0].snapshot(&window, &layout);
+    assert_eq!(
+        normal.target(Point { x: 4.0, y: 4.0 }).unwrap().id,
+        Some("back")
+    );
+    assert_eq!(
+        normal.target(Point { x: 32.0, y: 30.0 }).unwrap().id,
+        Some("front")
+    );
+    assert!(normal.target(Point { x: 79.0, y: 63.0 }).is_none());
+    for scope in scopes {
+        let snapshot = scope.snapshot(&window, &layout);
+        for x in 0..80 {
+            for y in 0..64 {
+                let point = Point {
+                    x: x as f32,
+                    y: y as f32,
+                };
+                assert_eq!(
+                    snapshot.target(point),
+                    scope
+                        .target_for_extensions(&window, &layout, point, &[None])
+                        .as_ref(),
+                    "point {point:?}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn nested_rounded_clips_require_a_shared_visible_area() {
     let mut root = node("Window", "window");
     let mut outer = node("Rectangle", "outer-clip");

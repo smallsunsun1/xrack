@@ -160,11 +160,12 @@ struct Authored<'a> {
 
 fn authored_scene(view: &Node) -> BTreeMap<String, Authored<'_>> {
     fn collect<'a>(parent: &str, node: &'a Node, result: &mut BTreeMap<String, Authored<'a>>) {
-        for (index, child) in node.children.iter().enumerate() {
-            if !child.kind.is_spatial() || child.mounted_spatial_reference().is_some() {
+        for child in node.spatial_children() {
+            if child.node.mounted_spatial_reference().is_some() {
                 continue;
             }
-            let name = child.spatial_child_name(parent, index);
+            let name = child.name(parent);
+            let child = child.node;
             if child.kind != ItemKind::Item2D {
                 collect(&name, child, result);
             }

@@ -153,6 +153,18 @@ copy_file(
 )
 
 copy_file(
+    name = "navigation_jump_module",
+    src = "//crates/xrack:ui/navigation_jump.xr",
+    out = "xrack/ui/navigation_jump.xr",
+)
+
+copy_file(
+    name = "navigation_character_module",
+    src = "//crates/xrack:ui/navigation_character.xr",
+    out = "xrack/ui/navigation_character.xr",
+)
+
+copy_file(
     name = "platform_navigation_module",
     src = "//crates/xrack:ui/platform_navigation.xr",
     out = "xrack/ui/platform_navigation.xr",
@@ -249,6 +261,42 @@ copy_file(
 )
 
 copy_file(
+    name = "hearing_module",
+    src = "//crates/xrack:ui/hearing.xr",
+    out = "xrack/ui/hearing.xr",
+)
+
+copy_file(
+    name = "force_fields_module",
+    src = "//crates/xrack:ui/force_fields.xr",
+    out = "xrack/ui/force_fields.xr",
+)
+
+copy_file(
+    name = "physics_portal_module",
+    src = "//crates/xrack:ui/physics_portal.xr",
+    out = "xrack/ui/physics_portal.xr",
+)
+
+copy_file(
+    name = "grapple_module",
+    src = "//crates/xrack:ui/grapple.xr",
+    out = "xrack/ui/grapple.xr",
+)
+
+copy_file(
+    name = "buoyancy_module",
+    src = "//crates/xrack:ui/buoyancy.xr",
+    out = "xrack/ui/buoyancy.xr",
+)
+
+copy_file(
+    name = "input_commands_module",
+    src = "//crates/xrack:ui/input_commands.xr",
+    out = "xrack/ui/input_commands.xr",
+)
+
+copy_file(
     name = "game_loot_module",
     src = "//crates/xrack:ui/game_loot.xr",
     out = "xrack/ui/game_loot.xr",
@@ -264,6 +312,60 @@ copy_file(
     name = "impact_events_module",
     src = "//crates/xrack:ui/impact_events.xr",
     out = "xrack/ui/impact_events.xr",
+)
+
+copy_file(
+    name = "trigger_zone_module",
+    src = "//crates/xrack:ui/trigger_zone.xr",
+    out = "xrack/ui/trigger_zone.xr",
+)
+
+copy_file(
+    name = "breakable_module",
+    src = "//crates/xrack:ui/breakable.xr",
+    out = "xrack/ui/breakable.xr",
+)
+
+copy_file(
+    name = "radial_pulse_module",
+    src = "//crates/xrack:ui/radial_pulse.xr",
+    out = "xrack/ui/radial_pulse.xr",
+)
+
+copy_file(
+    name = "game_time_module",
+    src = "//crates/xrack:ui/game_time.xr",
+    out = "xrack/ui/game_time.xr",
+)
+
+copy_file(
+    name = "route_motion_module",
+    src = "//crates/xrack:ui/route_motion.xr",
+    out = "xrack/ui/route_motion.xr",
+)
+
+copy_file(
+    name = "game_transit_module",
+    src = "//crates/xrack:ui/game_transit.xr",
+    out = "xrack/ui/game_transit.xr",
+)
+
+copy_file(
+    name = "group_camera_module",
+    src = "//crates/xrack:ui/group_camera.xr",
+    out = "xrack/ui/group_camera.xr",
+)
+
+copy_file(
+    name = "game_selection_module",
+    src = "//crates/xrack:ui/game_selection.xr",
+    out = "xrack/ui/game_selection.xr",
+)
+
+copy_file(
+    name = "formation_module",
+    src = "//crates/xrack:ui/formation.xr",
+    out = "xrack/ui/formation.xr",
 )
 
 copy_file(
@@ -414,6 +516,7 @@ filegroup(
     name = "ui_modules",
     srcs = [
         ":animation3d_module",
+        ":buoyancy_module",
         ":animation_timeline_module",
         ":audio_zones_module",
         ":camera3d_module",
@@ -428,6 +531,8 @@ filegroup(
         ":chunk_walker_module",
         ":scene_navigation_module",
         ":navigation_mesh_module",
+        ":navigation_jump_module",
+        ":navigation_character_module",
         ":platform_navigation_module",
         ":capsule_vault_module",
         ":capsule_stance_module",
@@ -448,7 +553,21 @@ filegroup(
         ":game_run_module",
         ":game_controls_module",
         ":game_save_module",
+        ":grapple_module",
+        ":force_fields_module",
+        ":physics_portal_module",
+        ":hearing_module",
         ":impact_events_module",
+        ":trigger_zone_module",
+        ":breakable_module",
+        ":radial_pulse_module",
+        ":game_time_module",
+        ":route_motion_module",
+        ":game_transit_module",
+        ":group_camera_module",
+        ":game_selection_module",
+        ":formation_module",
+        ":input_commands_module",
         ":inventory_module",
         ":measure3d_module",
         ":minimap3d_module",

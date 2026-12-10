@@ -1,4 +1,6 @@
-import { PlatformNavigator2D, PlatformPlanState2D, PlatformRoute2D } from "../../crates/xrack/ui/platform_navigation.xr";
+import { PlatformNavigator2D, PlatformPlanState2D, PlatformPortalLink2D, PlatformRoute2D,
+    PlatformRouteExclusions2D, PlatformRouteMotion2D } from "../../crates/xrack/ui/platform_navigation.xr";
+import { PortalMouth2D } from "../../crates/xrack/ui/physics_portal.xr";
 
 export component PlatformPlanningProbe inherits Rectangle {
     in-out property <int> revision: 0;
@@ -29,5 +31,109 @@ export component PlatformPlanningProbe inherits Rectangle {
         root.leg-count = Model.count(route.legs);
         root.last-x = route.start.x;
         for leg in route.legs { root.last-x = leg.destination.x; }
+    }
+}
+
+export component PlatformAirPlanningProbe inherits Rectangle {
+    in property <length> air-jump-speed: 390px;
+    out property <bool> planning <- nav.planning;
+    out property <bool> invalidated <- nav.plan-state == PlatformPlanState2D::Invalidated;
+    out property <bool> found: false;
+    out property <int> jumps: 0;
+    out property <int> first-tick: -1;
+    out property <int> next-tick: -1;
+    out property <int> travel-ticks: 0;
+
+    private property <[int]> tiles: [-1, -1, 2, -1, -1, -1, -1, 2, -1, -1, -1, -1, 1];
+    private property <point2d> origin: Point2D.new(12px, 275px);
+    private property <point2d> top: Point2D.new(12px, 35px);
+
+    nav := PlatformNavigator2D {
+        tiles <- root.tiles; map-columns: 1; one-way: [2];
+        double-jump-enabled: true; air-jump-speed <- root.air-jump-speed;
+    }
+
+    callback begin() -> int => { nav.begin-plan(root.origin, root.top) }
+    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
+    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
+    callback solve() => { root.observe(nav.plan(root.origin, root.top)); }
+    callback block() => { Model.set(root.tiles, 9, 1); }
+
+    callback observe(route: PlatformRoute2D) => {
+        root.found = route.found;
+        root.jumps = 0;
+        root.first-tick = -1;
+        root.next-tick = -1;
+        root.travel-ticks = 0;
+        for leg in route.legs {
+            root.travel-ticks += leg.ticks;
+            let arc = PlatformRouteMotion2D.double-jump(leg.kind);
+            if arc.second-tick > 0 {
+                if root.jumps == 0 { root.first-tick = arc.second-tick; }
+                else { root.next-tick = arc.second-tick; }
+                root.jumps += 1;
+            }
+        }
+    }
+}
+
+export component PlatformPortalPlanningProbe inherits Rectangle {
+    in-out property <bool> enabled: true;
+    out property <bool> planning <- nav.planning;
+    out property <bool> invalidated <- nav.plan-state == PlatformPlanState2D::Invalidated;
+    out property <bool> found: false;
+    out property <int> portals: 0;
+    out property <int> travel-ticks: 0;
+    private property <point2d> origin: Point2D.new(36px, 59px);
+    private property <point2d> relay: Point2D.new(348px, 59px);
+    private property <point2d> goal: Point2D.new(108px, 59px);
+    private property <[string]> avoided-portals;
+    private property <PlatformRouteExclusions2D> exclusions <- PlatformRouteExclusions2D {
+        lifts: ["out"], portals: root.avoided-portals,
+    };
+
+    nav := PlatformNavigator2D {
+        map-columns: 16;
+        tiles: [
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+             1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        ];
+        portal-links <- [
+            PlatformPortalLink2D {
+                id: "out", from: root.origin, to: root.relay,
+                entrance: PortalMouth2D { center: Point2D.new(44px, 59px), angle: 180, aperture: 36px },
+                exit: PortalMouth2D { center: Point2D.new(339px, 59px), angle: 0, aperture: 36px },
+                aperture-margin: 13px, exit-offset: 5px, enabled: root.enabled, two-way: false,
+            },
+            PlatformPortalLink2D {
+                id: "back", from: root.relay, to: root.goal,
+                entrance: PortalMouth2D { center: Point2D.new(340px, 59px), angle: 0, aperture: 36px },
+                exit: PortalMouth2D { center: Point2D.new(100px, 59px), angle: 0, aperture: 36px },
+                aperture-margin: 13px, exit-offset: 5px, enabled: root.enabled, two-way: false,
+            },
+        ];
+    }
+
+    callback begin() -> int => { nav.begin-plan(root.origin, root.goal) }
+    callback begin-avoiding() -> int => { nav.begin-plan-avoiding(root.origin, root.goal, root.exclusions) }
+    callback exclude-portal(id: string) => { Model.append(root.avoided-portals, id); }
+    callback work(ticket: int, budget: int) -> bool => { nav.advance-plan(ticket, budget) }
+    callback read-route(ticket: int) => { root.observe(nav.result(ticket)); }
+    callback solve() => { root.observe(nav.plan(root.origin, root.goal)); }
+    callback solve-avoiding() => { root.observe(nav.plan-avoiding(root.origin, root.goal, root.exclusions)); }
+
+    callback observe(route: PlatformRoute2D) => {
+        root.found = route.found;
+        root.portals = 0;
+        root.travel-ticks = 0;
+        for leg in route.legs {
+            root.travel-ticks += leg.ticks;
+            root.portals += match leg.kind {
+                Portal(_) => 1,
+                Walk => 0, Jump => 0, DoubleJump(_) => 0, Climb => 0, Drop => 0, Lift(_) => 0,
+            };
+        }
     }
 }

@@ -23,6 +23,8 @@ export component Counter inherits Window {
 
 An `.xr` file can define multiple components and use forward references to properties. It supports `int`, `float`, `bool`, `string`, `length`, and `color`, the `px` unit, JSON-style string escapes and Unicode, `#RGB`, `#RGBA`, `#RRGGBB`, and `#RRGGBBAA` colors, comments, parentheses, arithmetic, comparisons, logical operators, and ternary expressions. Write subtraction as `a - b` because identifiers can contain hyphens and `a-b` is a single identifier.
 
+`Math.bit-and(left: int, right: int) -> int` intersects two bit masks. `Math.bit-or(left: int, right: int) -> int` combines them. Both operate on signed 64-bit integers, including the sign bit. The compiler folds constant calls without converting the operands to floating point.
+
 String `+` can concatenate `int`, `float`, and `bool` values. Type checking inserts `xr.stringify` explicitly, and the Rust backend formats the scalar during evaluation.
 
 `root.property` refers to a property of the current component's root. `self.property` refers to a property declared on the current element. `id.property` names a specific element or component instance. Unqualified names are resolved outward from the current element, with callback parameters taking precedence. Child elements can declare properties of their own.

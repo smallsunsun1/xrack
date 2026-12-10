@@ -1,0 +1,161 @@
+import { ForceField2D, ForceField3D, ForceFields2D, ForceFields3D } from "../../crates/xrack/ui/force_fields.xr";
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+
+enum FieldMode { Off, Lift, Magnet, Coast }
+struct ZoneMaterial { base-color: color, alpha-mode: string, unlit: bool }
+
+export component FieldRelay inherits Window {
+    title: "XRack · Field Relay"; width: 826px; height: 492px; background: #10201f;
+
+    in property <bool> realtime: true;
+    out property <bool> running: false;
+    out property <bool> delivered <- root.position-2d.x >= 313px && root.position-3d.x >= 1.48
+        && root.position-2d.y < 122px && root.position-3d.y > 0.31;
+    out property <point2d> position-2d <- root.body-2d > 0 ? root.planar-pose.position
+        : Point2D.new(36px, 100px);
+    out property <point3d> position-3d <- root.body-3d > 0 ? Physics3D.position(root.world, root.body-3d)
+        : Point3D.new(-1.32, 0.53, 0);
+    out property <vector2d> velocity-2d <- planar.velocity(root.body-2d);
+    out property <vector3d> velocity-3d <- Physics3D.velocity(root.world, root.body-3d);
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -5, 0), 1.0 / 60);
+    private property <int> body-2d;
+    private property <int> body-3d;
+    private property <BodyPose2D> planar-pose <- planar.pose(root.body-2d);
+    private property <FieldMode> mode: FieldMode::Lift;
+    private property <float> acceleration <- root.mode == FieldMode::Lift ? 9.5 : 0;
+    private property <float> attraction <- root.mode == FieldMode::Magnet ? 16 : 0;
+    private property <float> drag <- root.mode == FieldMode::Magnet ? 5 : root.mode == FieldMode::Coast ? 1.5 : 0;
+    private property <color> field-color <- match root.mode {
+        Off => #58615a, Lift => #64d7aa, Magnet => #ce9df3, Coast => #8ebeed,
+    };
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 500px); }
+    fields-2d := ForceFields2D { world <- planar.physics-world; }
+    fields-3d := ForceFields3D { world <- root.world; }
+    clock := GameClock {
+        running <- root.running && root.realtime;
+        step(_delta, _elapsed, _tick) => { root.advance(1); }
+    }
+
+    callback lift() => { root.mode = FieldMode::Lift; root.configure(); }
+    callback magnet() => { root.mode = FieldMode::Magnet; root.configure(); }
+    callback coast() => { root.mode = FieldMode::Coast; root.configure(); }
+    callback power-off() => { root.mode = FieldMode::Off; root.configure(); }
+
+    callback configure() -> bool => {
+        let replace = root.mode == FieldMode::Coast;
+        if root.mode == FieldMode::Off {
+            fields-2d.configure([]) && fields-3d.configure([])
+        } else {
+            fields-2d.configure([ForceField2D {
+                center: Point2D.new(166px, 115px), size: Vector2D.new(156px, 200px), angle: 0,
+                radius: root.mode == FieldMode::Magnet ? 104px : 0px,
+                acceleration: Vector2D.new(0px, -root.acceleration * 100px),
+                attraction: root.attraction * 100px, drag: root.drag,
+                group-mask: 2, priority: 0, replace-gravity: replace,
+            }]) && fields-3d.configure([ForceField3D {
+                center: Point3D.new(0, 0.38, 0), size: Vector3D.new(1.56, 2, 1.4), rotation: Vector3D.new(0, 0, 0),
+                radius: root.mode == FieldMode::Magnet ? 1.04 : 0,
+                acceleration: Vector3D.new(0, root.acceleration, 0),
+                attraction: root.attraction, drag: root.drag,
+                group-mask: 2, priority: 0, replace-gravity: replace,
+            }])
+        }
+    }
+
+    callback launch() => {
+        planar.clear();
+        Physics3D.clear(root.world);
+        planar.add-box(Point2D.new(174px, 230px), Vector2D.new(332px, 10px), 0, 0.8, 0);
+        Physics3D.add-box(root.world, Point3D.new(0.08, -0.77, 0), Vector3D.new(3.32, 0.10, 1.6), 0, 0.8, 0);
+        root.body-2d = planar.add-circle(Point2D.new(36px, 100px), 11px, 1, 0.7, 0);
+        root.body-3d = Physics3D.add-sphere(root.world, Point3D.new(-1.3, 0.53, 0), 0.11, 1, 0.7, 0);
+        Physics3D.set-collision-filter(planar.physics-world, root.body-2d, 1, 0);
+        Physics3D.set-collision-filter(root.world, root.body-3d, 1, 0);
+        Physics3D.set-linear-velocity(planar.physics-world, root.body-2d, Vector3D.new(3.8, 0, 0));
+        Physics3D.set-linear-velocity(root.world, root.body-3d, Vector3D.new(3.8, 0, 0));
+        root.running = root.body-2d > 0 && root.body-3d > 0 && root.configure();
+        clock.restart();
+    }
+
+    callback advance(steps: int) => {
+        if root.running {
+            Physics3D.advance(planar.physics-world, steps / 60.0, steps);
+            Physics3D.advance(root.world, steps / 60.0, steps);
+            if root.realtime && (root.delivered || root.position-2d.x > 347px || root.position-3d.x > 1.9) {
+                root.running = false;
+            }
+        }
+    }
+
+    Text { x: 24px; y: 14px; text: "Field Relay"; font-size: 32px; color: #eff9f3; }
+    Text { x: 24px; y: 60px; text: "Guide the cargo through the elevated checkpoint."; color: #a6c5b9; }
+    status := Text {
+        x: 558px; y: 57px; width: 240px; height: 25px; horizontal-alignment: right;
+        color <- root.field-color;
+        text <- root.delivered ? "Cargo delivered" : match root.mode {
+            Off => "Field offline", Lift => "Lift armed", Magnet => "Magnet armed", Coast => "Gravity override",
+        };
+    }
+    Rectangle {
+        x: 24px; y: 104px; width: 366px; height: 290px; background: #18302e; border-radius: 9px; clip: true;
+        Rectangle {
+            x <- root.mode == FieldMode::Magnet ? 62px : 88px; y <- root.mode == FieldMode::Magnet ? 11px : 15px;
+            width <- root.mode == FieldMode::Magnet ? 208px : 156px;
+            height <- root.mode == FieldMode::Magnet ? 208px : 200px; border-width: 2px;
+            border-color <- root.field-color; border-radius <- root.mode == FieldMode::Magnet ? 104px : 6px;
+            background: #243d36;
+        }
+        Rectangle { x: 307px; y: 74px; width: 12px; height: 48px; border-radius: 3px; background: #bee4cc; }
+        Rectangle { x: 8px; y: 225px; width: 332px; height: 10px; border-radius: 3px; background: #487165; }
+        Rectangle {
+            x <- root.position-2d.x - 11px; y <- root.position-2d.y - 11px;
+            width: 22px; height: 22px; border-radius: 11px;
+            background: #f4c37c; border-width: 2px; border-color: #fae1ab;
+        }
+        Text { x: 14px; y: 251px; color: #b3d7c9; text: "2D · Cargo section"; }
+    }
+    SceneView3D {
+        x: 414px; y: 104px; width: 388px; height: 290px; camera: "eye";
+        scene-background: #18302e; scene-tone-map: none; ambient-intensity: 0.85;
+        eye := Camera3D {
+            position: Point3D.new(0.6, 2.05, 6.55); look-at-point: Point3D.new(0, 0.4, 0);
+            orthographic-height: 3.35;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.28;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.8, -0.3));
+        }
+        Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(3.32, 0.10, 1.6);
+            position: Point3D.new(0.08, -0.77, 0); color: #487165;
+        }
+        Model3D {
+            mesh <- root.mode == FieldMode::Magnet ? "primitive:sphere" : "primitive:box";
+            position: Point3D.new(0, 0.38, 0); casts-shadow: false;
+            scale <- root.mode == FieldMode::Magnet ? Vector3D.new(1.04, 1.04, 1.04) : Vector3D.new(1.56, 2, 1.4);
+            material <- ZoneMaterial { base-color: Colors.with-alpha(root.field-color, 0.16),
+                alpha-mode: "blend", unlit: true };
+        }
+        for post in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(1.48, -0.15, post == 0 ? -0.55 : 0.55);
+            scale: Vector3D.new(0.075, 1.14, 0.075); color: #bee4cc;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.48, 0.42, 0);
+            scale: Vector3D.new(0.075, 0.075, 1.17); color: #bee4cc;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.position-3d;
+            scale: Vector3D.new(0.11, 0.11, 0.11); color: #f4c37c;
+        }
+    }
+    Text { x: 429px; y: 355px; color: #b3d7c9; text: "3D · Cargo chamber"; }
+
+    launch-button := Button { x: 24px; y: 422px; width: 166px; height: 42px; text: "Launch cargo"; clicked => { root.launch(); } }
+    lift-button := Button { x: 210px; y: 422px; width: 123px; height: 42px; text: "Lift"; clicked => { root.lift(); } }
+    magnet-button := Button { x: 347px; y: 422px; width: 123px; height: 42px; text: "Magnet"; clicked => { root.magnet(); } }
+    coast-button := Button { x: 484px; y: 422px; width: 123px; height: 42px; text: "Zero gravity"; clicked => { root.coast(); } }
+    off-button := Button { x: 621px; y: 422px; width: 123px; height: 42px; text: "Power off"; clicked => { root.power-off(); } }
+}

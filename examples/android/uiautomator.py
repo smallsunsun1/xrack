@@ -16,10 +16,23 @@ class Device:
         self.serial = serial
         self.dump = f"/data/local/tmp/xrack-ui-{os.getpid()}.xml"
 
-    def call(self, *args: str) -> str:
+    def call(self, *args: str, timeout: float = 30.0) -> str:
         return subprocess.check_output(
-            [str(self.adb), "-s", self.serial, *args], text=True, timeout=30
+            [str(self.adb), "-s", self.serial, *args], text=True, timeout=timeout
         ).strip()
+
+    def kill_background_process(self, package: str, timeout: float = 15.0) -> None:
+        self.call("shell", "input", "keyevent", "KEYCODE_HOME")
+        deadline: float = time.monotonic() + timeout
+        while True:
+            self.call("shell", "am", "kill", package)
+            if not self.call("shell", "pidof", package, "||", "true"):
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"Android kept the background process {package} alive"
+                )
+            time.sleep(0.2)
 
     def find(self, *labels: str) -> tuple[int, int]:
         return self.find_label(*labels)[1]

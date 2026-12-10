@@ -945,6 +945,8 @@ mod tests {
                         wall_slide_speed: 0.0,
                         wall_jump_speed: 0.0,
                         wall_jump_lock_seconds: 0.12,
+                        air_jumps: 0,
+                        air_jump_speed: 0.0,
                         step_height: None,
                         snap_distance: None,
                         max_slope: None,

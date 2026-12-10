@@ -1,0 +1,174 @@
+import { MovingPlatform2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameTransit, TransitPhase, TransitStop } from "../../crates/xrack/ui/game_transit.xr";
+
+export component FerryRelay inherits Window {
+    title: "XRack · Ferry Relay"; width: 794px; height: 449px; background: #132029;
+
+    in-out property <bool> realtime: true;
+    out property <float> progress <- ferry.progress;
+    out property <string> station <- ferry.station;
+    out property <string> destination <- ferry.destination;
+    out property <int> pending <- Model.count(ferry.queue);
+    out property <string> visits;
+    out property <bool> flat-aboard <- passenger.supporting-platform == "ferry";
+    out property <bool> depth-aboard <- root.cabin > 0 && Physics3D.character-support(root.world, root.rider) == root.cabin;
+    out property <float> flat-rider-x <- passenger.position.x / 1px;
+    out property <float> depth-rider-x <- root.rider-pose.x;
+    out property <float> cabin-x <- root.cabin-pose.x;
+
+    private property <bool> ready: false;
+    private property <int> cabin;
+    private property <int> rider;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <point3d> cabin-pose <- root.ready
+        ? Physics3D.position(root.world, root.cabin) : root.deck-at(0);
+    private property <point3d> rider-pose <- root.ready
+        ? Physics3D.position(root.world, root.rider) : Point3D.new(-1.1, 0.73, 0);
+    private property <[TransitStop]> docks: [
+        TransitStop { id: "West", progress: 0, dwell: 0.30 },
+        TransitStop { id: "Center", progress: 0.5, dwell: 0.44 },
+        TransitStop { id: "East", progress: 1, dwell: 0.34 },
+    ];
+
+    ferry := GameTransit {
+        path-length: 2.2; speed: 2.2;
+        arrived(stop) => { root.visits += stop.id + ";"; }
+    }
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, tick) => { root.step-worlds(); }
+    }
+
+    pure function flat-at(progress: float) -> point2d { Point2D.new(42px + progress * 220px, 132px) }
+    pure function deck-at(progress: float) -> point3d { Point3D.new(-1.1 + progress * 2.2, 0.36, 0) }
+
+    callback prepare() => {
+        if !root.ready {
+            ferry.configure(root.docks, "West");
+            raft.teleport(root.flat-at(0));
+            passenger.teleport(Point2D.new(72px, 118px));
+            root.cabin = Physics3D.add-kinematic-box(root.world, root.deck-at(0),
+                Vector3D.new(0.60, 0.16, 0.62), root.zero, 0.55, 0);
+            root.rider = Physics3D.add-character(root.world, Point3D.new(-1.1, 0.73, 0), 0.12, 0.3);
+            root.ready = root.cabin > 0 && root.rider > 0;
+        }
+    }
+
+    callback step-worlds() => {
+        root.prepare();
+        if root.ready {
+            ferry.step(1.0 / 60);
+            raft.move-to(root.flat-at(ferry.progress));
+            passenger.step(1.0 / 60, 0, false);
+            Physics3D.set-kinematic-target(root.world, root.cabin, root.deck-at(ferry.progress), root.zero);
+            Physics3D.step(root.world);
+        }
+    }
+
+    callback request(dock: string) => { root.prepare(); ferry.request(dock); }
+    callback queue-eastbound() => { root.request("Center"); root.request("East"); }
+    callback advance(steps: int) => { for tick in Math.clamp(steps, 0, 120) { root.step-worlds(); } }
+
+    pure function status() -> string {
+        ferry.phase == TransitPhase::Moving ? Strings.format("Approaching {}", ferry.destination)
+            : ferry.phase == TransitPhase::Dwelling ? Strings.format("Doors open · {}", ferry.station)
+            : Strings.format("Docked · {}", root.ready ? ferry.station : "West")
+    }
+
+    Text { x: 24px; y: 14px; text: "Ferry Relay"; font-size: 32px; color: #eff6f6; }
+    ferry-status := Text {
+        x: 24px; y: 62px; color: #adc5cb; text <- root.status();
+    }
+    ferry-queue := Text {
+        x: 405px; y: 62px; width: 365px; horizontal-alignment: right; color: #ffc77f;
+        text <- Strings.format("{} queued stops", root.pending);
+    }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 240px; border-radius: 10px; background: #203642;
+        Text { x: 15px; y: 12px; text: "2D · Service line"; color: #b8d4dc; }
+        Rectangle { x: 40px; y: 144px; width: 281px; height: 3px; background: #55737e; }
+        for tick in 3: Rectangle {
+            x <- 71px + tick * 110px; y: 149px; width: 2px; height: 10px; background: #6c939e;
+        }
+        Text { x: 53px; y: 167px; text: "West"; color: #adc5cb; }
+        Text { x: 155px; y: 167px; text: "Center"; color: #adc5cb; }
+        Text { x: 275px; y: 167px; text: "East"; color: #adc5cb; }
+        raft := MovingPlatform2D {
+            platform-id: "ferry"; position: root.flat-at(0); platform-width: 60px; platform-height: 12px; tint: #dca166;
+        }
+        passenger := TileCharacter2D {
+            position: Point2D.new(72px, 118px); map-columns: 16; body-width: 18px; body-height: 22px;
+            moving-platforms <- [raft.surface];
+            Rectangle { width: 18px; height: 22px; background: #b3e6e4; border-radius: 8px; }
+        }
+        flat-rider := Text { x: 15px; y: 205px; width: 330px; color: #e9f6f6;
+            text <- root.flat-aboard ? "Rider aboard" : "Rider boarding"; }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 240px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+        eye := Camera3D { position: Point3D.new(0.35, 2.15, 4.1); look-at-point: Point3D.new(0, 0.38, 0);
+            orthographic-height: 2.75; }
+        Light3D { kind: "directional"; intensity: 1.26;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.18, 0);
+            scale: Vector3D.new(3.18, 0.08, 1.05); color: #527582; }
+        for i in 3: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-1.1 + i * 1.1, 0.235, 0.38);
+            scale: Vector3D.new(0.03, 0.025, 0.18); color: #8fb5be;
+        }
+        Model3D { mesh: "primitive:box"; position <- root.cabin-pose;
+            scale: Vector3D.new(0.60, 0.16, 0.62); color: #dca166; }
+        Model3D { mesh: "primitive:sphere"; position <- root.rider-pose;
+            scale: Vector3D.new(0.12, 0.21, 0.12); color: #b3e6e4; }
+    }
+    Text { x: 421px; y: 112px; text: "3D · Shuttle deck"; color: #b8d4dc; }
+    depth-rider := Text { x: 421px; y: 305px; width: 330px; color: #e9f6f6;
+        text <- root.depth-aboard ? "Rider aboard" : "Rider boarding"; }
+    west-button := Button { x: 24px; y: 373px; width: 176px; height: 41px; text: "Call West"; clicked => { root.request("West"); } }
+    center-button := Button { x: 214px; y: 373px; width: 176px; height: 41px; text: "Call Center"; clicked => { root.request("Center"); } }
+    east-button := Button { x: 404px; y: 373px; width: 176px; height: 41px; text: "Call East"; clicked => { root.request("East"); } }
+    queue-button := Button { x: 594px; y: 373px; width: 176px; height: 41px;
+        text: "Queue eastbound"; clicked => { root.queue-eastbound(); } }
+}
+
+export component TransitProbe inherits Window {
+    out property <float> progress <- ferry.progress;
+    out property <float> dwell <- ferry.dwell-left;
+    out property <string> station <- ferry.station;
+    out property <string> destination <- ferry.destination;
+    out property <int> pending <- Model.count(ferry.queue);
+    out property <string> events;
+    out property <bool> arrival-committed: false;
+
+    private property <[TransitStop]> stops: [
+        TransitStop { id: "West", progress: 0, dwell: 0.125 },
+        TransitStop { id: "Center", progress: 0.5, dwell: 0.5 },
+        TransitStop { id: "East", progress: 1, dwell: 0.25 },
+    ];
+
+    ferry := GameTransit {
+        path-length: 4; speed: 2;
+        departed(from, towards) => { root.events += from + ">" + towards.id + ";"; }
+        arrived(stop) => {
+            root.events += "at " + stop.id + ";";
+            root.arrival-committed = ferry.station == stop.id && ferry.destination == ""
+                && ferry.progress == stop.progress && ferry.dwell-left == stop.dwell;
+        }
+    }
+
+    callback configure(initial: string) -> bool => { ferry.configure(root.stops, initial) }
+    callback reject-duplicate() -> bool => {
+        ferry.configure([TransitStop { id: "West", progress: 0, dwell: 0 },
+            TransitStop { id: "West", progress: 1, dwell: 0 }], "West")
+    }
+    callback cancel(id: string) -> bool => { ferry.cancel(id) }
+    callback step(seconds: float) -> bool => { ferry.step(seconds) }
+    callback request(id: string) -> string => {
+        match ferry.request(id) {
+            Queued => "queued", Pending => "pending", AtStation => "at station", UnknownStation => "unknown",
+        }
+    }
+}

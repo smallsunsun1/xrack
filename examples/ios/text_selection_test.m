@@ -143,7 +143,7 @@ static BOOL WaitForCondition(BOOL (^condition)(void)) {
   [notes setMarkedText:@"other" selectedRange:NSMakeRange(5, 0)];
   XCTAssertNotNil(notes.markedTextRange);
   Await(^BOOL { return AccessibleElement(host, @"Notes copy blocked") != nil; });
-  XCTAssertTrue([AccessibleElement(host, @"Focus line") accessibilityActivate]);
+  XCTAssertTrue([AccessibleElement(host, @"Selection line") accessibilityActivate]);
   [notes unmarkText];
   Await(^BOOL {
     return [ActiveTextInput(host.window) isKindOfClass:UITextField.class];
@@ -219,7 +219,7 @@ static BOOL WaitForCondition(BOOL (^condition)(void)) {
   XCTAssertEqualObjects([AccessibleElement(host, @"Selection notes") accessibilityValue],
                         @"Updated notes!");
 
-  XCTAssertTrue([AccessibleElement(host, @"Focus line") accessibilityActivate]);
+  XCTAssertTrue([AccessibleElement(host, @"Selection line") accessibilityActivate]);
   Await(^BOOL { return [ActiveTextInput(host.window) isKindOfClass:UITextField.class]; });
   XCTAssertFalse([notes canPerformAction:@selector(paste:) withSender:nil]);
   UIView<UITextInput> *line = ActiveTextInput(host.window);

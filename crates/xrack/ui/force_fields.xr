@@ -1,0 +1,62 @@
+export struct ForceField3D {
+    center: point3d,
+    size: vector3d,
+    rotation: vector3d,
+    radius: float,
+    acceleration: vector3d,
+    attraction: float,
+    drag: float,
+    group-mask: int,
+    priority: int,
+    replace-gravity: bool,
+}
+
+export struct ForceField2D {
+    center: point2d,
+    size: vector2d,
+    angle: float,
+    radius: length,
+    acceleration: vector2d,
+    attraction: length,
+    drag: float,
+    group-mask: int,
+    priority: int,
+    replace-gravity: bool,
+}
+
+export component ForceFields3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    visible: false;
+
+    callback configure(fields: [ForceField3D]) -> bool => {
+        Physics3D.set-force-fields(root.world, fields)
+    }
+}
+
+export component ForceFields2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    private property <[ForceField3D]> spatial;
+    visible: false;
+
+    callback configure(fields: [ForceField2D]) -> bool => {
+        let within-limit = Model.count(fields) <= 64;
+        if within-limit {
+            root.spatial = [];
+            for field in fields {
+                Model.append(root.spatial, ForceField3D {
+                    center: Point3D.new(field.center.x / 100px, field.center.y / 100px, 0),
+                    size: Vector3D.new(field.size.x / 100px, field.size.y / 100px, 1),
+                    rotation: Vector3D.new(0, 0, field.angle),
+                    radius: field.radius / 100px,
+                    acceleration: Vector3D.new(field.acceleration.x / 100px, field.acceleration.y / 100px, 0),
+                    attraction: field.attraction / 100px,
+                    drag: field.drag, group-mask: field.group-mask, priority: field.priority,
+                    replace-gravity: field.replace-gravity,
+                });
+            }
+        }
+        let accepted = within-limit && Physics3D.set-force-fields(root.world, root.spatial);
+        root.spatial = [];
+        accepted
+    }
+}

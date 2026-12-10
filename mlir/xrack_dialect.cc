@@ -218,7 +218,8 @@ static Type spatialPoseType(llvm::StringRef property, MLIRContext *ctx) {
 static Type characterStateType(llvm::StringRef name, MLIRContext *ctx) {
   if (name == "grounded")
     return BoolType::get(ctx);
-  if (name == "body-handle" || name == "collisions" || name == "support-body")
+  if (name == "body-handle" || name == "collisions" || name == "support-body" ||
+      name == "air-jumps-left" || name == "air-jump-count")
     return IntType::get(ctx);
   return {};
 }
@@ -2373,8 +2374,10 @@ LogicalResult ElementOp::verify() {
       if (kind == ItemKind::CharacterController3D &&
           (((name == "radius" || name == "segment-height" || name == "step-height" ||
              name == "snap-distance" || name == "max-slope" || name == "push-mass" ||
-             name == "wall-slide-speed" || name == "wall-jump-speed" || name == "wall-jump-lock-seconds") &&
+             name == "wall-slide-speed" || name == "wall-jump-speed" ||
+             name == "wall-jump-lock-seconds" || name == "air-jump-speed") &&
             !isa<FloatType>(type)) ||
+           (name == "air-jumps" && !isa<IntType>(type)) ||
            ((name == "movement" || name == "gravity") && !isa<Vector3DType>(type)) ||
            (name == "position" && !isa<Point3DType>(type)) ||
            ((name == "visible" || name == "mid-air-control" || name == "inherit-platform-velocity" ||
@@ -5231,7 +5234,8 @@ LogicalResult MathFunctionOp::verify() {
                     .Default(false);
   unsigned arity = llvm::StringSwitch<unsigned>(operation)
                        .Case("clamp", 3)
-                       .Cases({"min", "max", "mod", "pow", "log", "atan2", "hypot"}, 2)
+                       .Cases({"min", "max", "mod", "pow", "log", "atan2", "hypot",
+                               "bit-and", "bit-or"}, 2)
                        .Cases({"abs", "floor", "ceil"}, 1)
                        .Default(scalar ? 1 : 0);
   if (!arity || getInputs().size() != arity)
@@ -5243,6 +5247,9 @@ LogicalResult MathFunctionOp::verify() {
   if (operation == "floor" || operation == "ceil") {
     if (!isa<FloatType>(input) || !isa<IntType>(result))
       return emitOpError("expected float input and int result");
+  } else if (operation == "bit-and" || operation == "bit-or") {
+    if (!isa<IntType>(input) || !isa<IntType>(result))
+      return emitOpError("expected int inputs and result");
   } else if (scalar) {
     if (!isa<FloatType>(input) ||
         (operation == "is-finite" ? !isa<BoolType>(result) : input != result))
@@ -5259,7 +5266,8 @@ void GeometryFunctionOp::getEffects(
   if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" || getValue() == "tile-visible-cells" ||
       getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
-  if (getValue() == "tile-visibility-path" || getValue() == "tile-visible-cells" || getValue() == "tile-fog-texture" ||
+  if (getValue() == "tile-visibility-path" || getValue() == "tile-visible-cells" ||
+      getValue() == "tile-fog-texture" || getValue() == "tile-line-of-sight" ||
       getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
       getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff" ||
@@ -5299,16 +5307,18 @@ static bool writesPhysics(llvm::StringRef operation) {
                      "advance", "advance-realtime", "set-running", "set-time-scale", "set-pose-interpolation",
                      "set-ccd-substeps", "set-body-ccd", "set-soft-ccd", "set-length-unit",
                      "set-gravity", "use-character-world-gravity",
-                     "apply-force", "apply-force-at", "apply-torque", "set-continuous-load",
+                     "apply-force", "apply-force-at", "apply-buoyancy", "set-force-fields", "apply-torque", "set-continuous-load",
                      "clear-forces", "apply-impulse-at", "apply-torque-impulse",
-                     "set-linear-velocity", "set-angular-velocity", "reset-body",
+                     "set-linear-velocity", "set-angular-velocity", "reset-body", "warp-body",
                      "set-gravity-scale", "set-damping", "set-axis-locks", "set-material",
                      "set-mass", "set-density", "use-default-density", "set-default-density",
                      "set-mass-properties", "set-inertia-matrix",
                      "add-character", "set-character-movement", "set-character-gravity",
                      "set-character-mid-air-control", "set-character-inherit-platform-velocity",
                      "set-character-shape", "set-character-climbing", "set-character-options", "set-character-wall-options",
-                     "jump-character", "request-character-jump", "teleport-character", "set-character-hit-reports"}, true)
+                     "jump-character", "request-character-jump", "release-character-jump",
+                     "set-character-air-jumps",
+                     "teleport-character", "set-character-hit-reports"}, true)
              .Default(false);
 }
 
@@ -5317,7 +5327,9 @@ void PhysicsFunctionOp::getEffects(
   if (getValue() == "new")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   else if (writesPhysics(getValue())) {
-    if (physicsUsesShapeList(getValue()) || getValue() == "sync-bodies" || getValue() == "sync-scene")
+    if (physicsUsesShapeList(getValue()) || getValue() == "sync-bodies" ||
+        getValue() == "sync-scene" || getValue() == "apply-buoyancy" ||
+        getValue() == "set-force-fields" || getValue() == "warp-body")
       effects.emplace_back(MemoryEffects::Read::get());
     effects.emplace_back(MemoryEffects::Write::get());
   } else
@@ -5396,6 +5408,21 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, number, number, number, number};
   } else if (operation == "set-character-wall-options") {
     expected = {world, integer, number, number, number};
+  } else if (operation == "sight-exposure") {
+    if (getInputs().size() != 9 || !isa<RecordListType>(getInputs()[5].getType()))
+      return emitOpError("expected a sight sample record list");
+    expected = {world, point, vector, number, number, getInputs()[5].getType(),
+                integer, integer, integer};
+    result = number;
+  } else if (operation == "apply-buoyancy") {
+    if (getInputs().size() != 8 || !isa<RecordListType>(getInputs()[7].getType()))
+      return emitOpError("expected a buoyancy sample record list");
+    expected = {world, integer, point, vector, number, number, vector, getInputs()[7].getType()};
+    result = number;
+  } else if (operation == "set-force-fields") {
+    if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("expected a force field record list");
+    expected = {world, getInputs()[1].getType()};
   } else if (operation == "ray-cast" || operation == "ray-cast-all") {
     expected = {world, point, vector, number, integer, integer, result};
     if (operation == "ray-cast")
@@ -5437,7 +5464,7 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else if (operation == "set-running") {
     expected = {world, result};
   } else if (operation == "default-density" || operation == "time-scale" ||
-             operation == "simulation-time" || operation == "dropped-time" ||
+             operation == "simulation-time" || operation == "timestep" || operation == "dropped-time" ||
              operation == "interpolation-alpha" || operation == "length-unit") {
     expected = {world};
     result = number;
@@ -5454,7 +5481,11 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "mass" || operation == "soft-ccd") {
     expected = {world, integer};
     result = number;
-  } else if (operation == "remove-joint" || operation == "joint-broken" || operation == "use-default-density" ||
+  } else if (operation == "joint-anchor") {
+    expected = {world, integer, integer};
+    result = point;
+  } else if (operation == "remove-joint" || operation == "joint-broken" ||
+             operation == "joint-active" || operation == "use-default-density" ||
              operation == "use-character-world-gravity" || operation == "body-ccd") {
     expected = {world, integer};
   } else if (operation == "broken-joints") {
@@ -5465,6 +5496,10 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "contact-entered" || operation == "contact-exited") {
     expected = {world, integer};
     result = operation == "trigger-count" ? integer : Type(IntListType::get(getContext()));
+  } else if (operation == "warp-body") {
+    expected = {world, integer, point, Quaternion3DType::get(getContext())};
+    if (getInputs().size() == 5)
+      expected.push_back(point);
   } else if (operation == "set-kinematic-target" || operation == "reset-body") {
     expected = {world, integer, point, vector};
   } else if (operation == "set-kinematic-target-with-pivot") {
@@ -5493,6 +5528,10 @@ LogicalResult PhysicsFunctionOp::verify() {
     expected = {world, integer, vector, vector};
   } else if (operation == "request-character-jump") {
     expected = {world, integer, number, number, number};
+  } else if (operation == "release-character-jump") {
+    expected = {world, integer, number};
+  } else if (operation == "set-character-air-jumps") {
+    expected = {world, integer, integer, number};
   } else if (operation == "set-gravity-scale" || operation == "jump-character" ||
              operation == "set-mass" || operation == "set-density" || operation == "set-soft-ccd") {
     expected = {world, integer, number};
@@ -5508,6 +5547,7 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "character-climbing" || operation == "character-grounded" || operation == "character-hit-wall" ||
              operation == "character-hit-ceiling" || operation == "character-collisions" ||
              operation == "character-support" || operation == "character-jump-count" ||
+             operation == "character-air-jumps-left" || operation == "character-air-jump-count" ||
              operation == "character-wall-normal" || operation == "character-wall-sliding" ||
              operation == "character-wall-jump-count") {
     expected = {world, integer};
@@ -5520,7 +5560,8 @@ LogicalResult PhysicsFunctionOp::verify() {
              operation == "character-wall-normal")
       result = vector;
     else if (operation == "character-collisions" || operation == "character-support" ||
-             operation == "character-jump-count" || operation == "character-wall-jump-count")
+             operation == "character-jump-count" || operation == "character-wall-jump-count" ||
+             operation == "character-air-jumps-left" || operation == "character-air-jump-count")
       result = integer;
   } else {
     return emitOpError("unknown physics function");
@@ -5939,6 +5980,10 @@ LogicalResult GeometryFunctionOp::verify() {
   } else if (operation == "tile-fog-texture") {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()), ColorType::get(getContext()), ColorType::get(getContext())};
     output = TextureData2DType::get(getContext());
+  } else if (operation == "tile-line-of-sight") {
+    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
+              length, length, point, point, IntListType::get(getContext())};
+    output = BoolType::get(getContext());
   } else if (operation == "tile-find-path") {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()),
               IntType::get(getContext()), IntType::get(getContext()),
@@ -10106,6 +10151,22 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
           return WalkResult::interrupt();
       }
       auto kind = physics.getValue();
+      if (kind == "sight-exposure" && inputs.size() == 9 &&
+          failed(verifySceneRecords(op, inputs[5].getType(), records, enums,
+              "3D sight samples", {{"position", "point3d"}, {"weight", "float"}}, {})))
+        return WalkResult::interrupt();
+      if (kind == "apply-buoyancy" && inputs.size() == 8 &&
+          failed(verifySceneRecords(op, inputs[7].getType(), records, enums,
+              "buoyancy samples", {{"position", "point3d"}, {"height", "float"}, {"volume", "float"}}, {})))
+        return WalkResult::interrupt();
+      if (kind == "set-force-fields" && inputs.size() == 2 &&
+          failed(verifySceneRecords(op, inputs[1].getType(), records, enums,
+              "force fields",
+              {{"center", "point3d"}, {"size", "vector3d"}, {"rotation", "vector3d"},
+               {"radius", "float"}, {"acceleration", "vector3d"}, {"attraction", "float"},
+               {"drag", "float"}, {"group-mask", "int"}, {"priority", "int"},
+               {"replace-gravity", "bool"}}, {})))
+        return WalkResult::interrupt();
       if ((kind == "sync-bodies" || kind == "sync-scene") && inputs.size() >= 2 &&
           failed(verifyPhysicsBodies(op, inputs[1].getType(), records, enums)))
         return WalkResult::interrupt();

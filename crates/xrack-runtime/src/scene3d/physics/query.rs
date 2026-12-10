@@ -4,12 +4,12 @@ use std::{cmp::Ordering, collections::BTreeMap};
 
 use rapier3d::{
     parry::{
-        bounding_volume::Aabb,
+        bounding_volume::{Aabb, BoundingVolume},
         partitioning::{Bvh, BvhBuildStrategy, TraversalAction},
         query::{RayCast, RayIntersection, ShapeCastOptions},
         shape::SharedShape,
     },
-    prelude::{Collider, Pose, QueryFilter, QueryPipeline, Ray, Vector},
+    prelude::{Collider, Pose, QueryFilter, QueryPipeline, Ray, RigidBodyHandle, Vector},
 };
 
 use super::{
@@ -26,6 +26,16 @@ pub struct PhysicsHit3D {
     pub normal: Vector3D,
     pub sensor: bool,
 }
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct PhysicsSightSample3D {
+    pub position: Point3D,
+    pub weight: f64,
+}
+
+#[doc(hidden)]
+pub const MAX_PHYSICS_SIGHT_SAMPLES: usize = 64;
 
 /// Select which colliders a physics query will consider.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +180,35 @@ impl RaySegment {
         let point = self.ray.point_at(distance);
         contact_hit(collider, distance, point, intersection.normal)
     }
+
+    fn nearest_hit(&self, query: &QueryPipeline<'_>) -> PhysicsHit3D {
+        let mut best = None::<(PhysicsHit3D, u32)>;
+        let mut limit = self.max_distance;
+        query.bvh.traverse(|node| {
+            if !node.aabb().intersects_local_ray(&self.ray, limit) {
+                return TraversalAction::Prune;
+            }
+            if let Some(leaf) = node.leaf_data()
+                && let Some((collider, handle)) = query.colliders.get_unknown_gen(leaf)
+                && query.filter.test(query.bodies, handle, collider)
+                && let Some(contact) = collider.shape().cast_ray_and_get_normal(
+                    collider.position(),
+                    &self.ray,
+                    limit,
+                    false,
+                )
+                && let Some(hit) = self.hit(collider, contact)
+                && best
+                    .as_ref()
+                    .is_none_or(|best| hit_order(&(hit, leaf), best).is_lt())
+            {
+                limit = contact.time_of_impact;
+                best = Some((hit, leaf));
+            }
+            TraversalAction::Continue
+        });
+        best.map(|(hit, _)| hit).unwrap_or_default()
+    }
 }
 
 impl PhysicsWorld3D {
@@ -187,35 +226,108 @@ impl PhysicsWorld3D {
             return PhysicsHit3D::default();
         };
         let filter = PhysicsQueryFilter3D::new(group_mask, ignore_body, include_sensors);
-        self.with_query(filter, |query| {
-            let mut best = None::<(PhysicsHit3D, u32)>;
-            let mut limit = ray.max_distance;
-            query.bvh.traverse(|node| {
-                if !node.aabb().intersects_local_ray(&ray.ray, limit) {
-                    return TraversalAction::Prune;
+        self.with_query(filter, |query| ray.nearest_hit(&query))
+            .unwrap_or_default()
+    }
+
+    /// Visible weight divided by total weight. The samples share one spatial query.
+    #[doc(hidden)]
+    pub fn sight_exposure(
+        &self,
+        origin: Point3D,
+        forward: Vector3D,
+        view: [f64; 2],
+        samples: impl IntoIterator<Item = PhysicsSightSample3D>,
+        filter: PhysicsQueryFilter3D,
+        target_body: i64,
+    ) -> f64 {
+        let [fov, max_distance] = view;
+        let forward_length = forward.x.hypot(forward.y).hypot(forward.z);
+        let Some(ray_origin) = vector([origin.x, origin.y, origin.z]) else {
+            return 0.0;
+        };
+        let Ok(mask) = u32::try_from(filter.group_mask) else {
+            return 0.0;
+        };
+        if !(fov > 0.0
+            && fov <= 360.0
+            && max_distance.is_finite()
+            && max_distance > 0.0
+            && forward_length.is_finite()
+            && forward_length > 0.0)
+        {
+            return 0.0;
+        }
+        let samples: Vec<_> = samples
+            .into_iter()
+            .take(MAX_PHYSICS_SIGHT_SAMPLES + 1)
+            .collect();
+        if samples.len() > MAX_PHYSICS_SIGHT_SAMPLES
+            || samples.iter().any(|sample| {
+                !sample.weight.is_finite()
+                    || sample.weight < 0.0
+                    || sample.weight > 0.0
+                        && ![sample.position.x, sample.position.y, sample.position.z]
+                            .into_iter()
+                            .all(f64::is_finite)
+            })
+        {
+            return 0.0;
+        }
+        let max_weight = samples
+            .iter()
+            .map(|sample| sample.weight)
+            .fold(0.0, f64::max);
+        if max_weight == 0.0 {
+            return 0.0;
+        }
+        let [fx, fy, fz] = [forward.x, forward.y, forward.z].map(|axis| axis / forward_length);
+        let cone = (fov.to_radians() / 2.0).cos() - 1e-12;
+        let measure = |query: Option<&QueryPipeline<'_>>| {
+            let mut visible = 0.0;
+            let mut total = 0.0;
+            for sample in samples.iter().filter(|sample| sample.weight > 0.0) {
+                let weight = sample.weight / max_weight;
+                total += weight;
+                let [dx, dy, dz] = [
+                    sample.position.x - origin.x,
+                    sample.position.y - origin.y,
+                    sample.position.z - origin.z,
+                ];
+                let distance = dx.hypot(dy).hypot(dz);
+                if !distance.is_finite() || distance > max_distance {
+                    continue;
                 }
-                if let Some(leaf) = node.leaf_data()
-                    && let Some((collider, handle)) = query.colliders.get_unknown_gen(leaf)
-                    && query.filter.test(query.bodies, handle, collider)
-                    && let Some(contact) = collider.shape().cast_ray_and_get_normal(
-                        collider.position(),
-                        &ray.ray,
-                        limit,
-                        false,
-                    )
-                    && let Some(hit) = ray.hit(collider, contact)
-                    && best
-                        .as_ref()
-                        .is_none_or(|best| hit_order(&(hit, leaf), best).is_lt())
-                {
-                    limit = contact.time_of_impact;
-                    best = Some((hit, leaf));
+                if distance > 0.0 {
+                    if fov < 360.0
+                        && (dx / distance) * fx + (dy / distance) * fy + (dz / distance) * fz < cone
+                    {
+                        continue;
+                    }
+                    if let Some(query) = query {
+                        let Some(ray) = RaySegment::from_vector(
+                            ray_origin,
+                            Vector3D::new(dx, dy, dz),
+                            distance,
+                        ) else {
+                            continue;
+                        };
+                        let body = ray.nearest_hit(query).body;
+                        if body != 0 && body != target_body {
+                            continue;
+                        }
+                    }
                 }
-                TraversalAction::Continue
-            });
-            best.map(|(hit, _)| hit).unwrap_or_default()
-        })
-        .unwrap_or_default()
+                visible += weight;
+            }
+            visible / total
+        };
+        if mask == 0 {
+            measure(None)
+        } else {
+            self.with_query(filter, |query| measure(Some(&query)))
+                .unwrap_or_default()
+        }
     }
 
     /// Return one nearest surface per intersected body, ordered by distance and body handle.
@@ -360,6 +472,53 @@ impl PhysicsWorld3D {
 }
 
 impl Simulation {
+    pub(super) fn body_can_arrive(
+        &mut self,
+        handle: RigidBodyHandle,
+        destination: Pose,
+        arrival: Vector,
+    ) -> bool {
+        let travel = destination.translation - arrival;
+        if !travel.is_finite() {
+            return false;
+        }
+        let start = Pose::from_parts(arrival, destination.rotation);
+        self.prepare_query_bvh();
+        let query = self.query_pipeline(QueryFilter::default().exclude_sensors());
+        let Some(body) = query.bodies.get(handle) else {
+            return false;
+        };
+        body.colliders()
+            .iter()
+            .filter_map(|&collider| query.colliders.get(collider))
+            .filter(|collider| collider.is_enabled() && !collider.is_sensor())
+            .all(|collider| {
+                let Some(local_pose) = collider.position_wrt_parent() else {
+                    return false;
+                };
+                let first = start * *local_pose;
+                let last = destination * *local_pose;
+                let bounds = collider
+                    .shape()
+                    .compute_aabb(&first)
+                    .merged(&collider.shape().compute_aabb(&last));
+                if !bounds.mins.is_finite() || !bounds.maxs.is_finite() {
+                    return false;
+                }
+                query
+                    .bvh
+                    .leaves(|node| node.aabb().intersects(&bounds))
+                    .filter_map(|leaf| query.colliders.get_unknown_gen(leaf))
+                    .filter(|(other, other_handle)| {
+                        other.parent() != Some(handle)
+                            && other.is_enabled()
+                            && query.filter.test(query.bodies, *other_handle, other)
+                            && collider.collision_groups().test(other.collision_groups())
+                    })
+                    .all(|(other, _)| exit_path_clear(&query, collider, other, first, last, travel))
+            })
+    }
+
     pub(super) fn query_pipeline<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
         let world = &self.world;
         let mut pipeline = world.broad_phase.as_query_pipeline(
@@ -417,6 +576,55 @@ impl Simulation {
             self.query_bvh = Some(tree);
         }
     }
+}
+
+fn exit_path_clear(
+    query: &QueryPipeline<'_>,
+    mover: &Collider,
+    obstacle: &Collider,
+    start: Pose,
+    end: Pose,
+    travel: Vector,
+) -> bool {
+    let surface = obstacle.position();
+    let fits = |pose| {
+        query
+            .dispatcher
+            .contact(
+                &surface.inv_mul(&pose),
+                obstacle.shape(),
+                mover.shape(),
+                0.0,
+            )
+            .is_ok_and(|contact| contact.is_none_or(|hit| hit.dist >= -1.0e-4))
+    };
+    if !fits(end) {
+        return false;
+    }
+    if travel == Vector::ZERO {
+        return true;
+    }
+    let velocity = surface.rotation.inverse() * travel;
+    let options = ShapeCastOptions {
+        stop_at_penetration: false,
+        ..ShapeCastOptions::with_max_time_of_impact(1.0)
+    };
+    fits(start)
+        && query
+            .dispatcher
+            .cast_shapes(
+                &surface.inv_mul(&start),
+                velocity,
+                obstacle.shape(),
+                mover.shape(),
+                options,
+            )
+            .is_ok_and(|hit| {
+                hit.is_none_or(|hit| {
+                    hit.time_of_impact >= 1.0 - 1.0e-5
+                        || (hit.time_of_impact <= 1.0e-5 && hit.normal1.dot(velocity) >= -1.0e-6)
+                })
+            })
 }
 
 fn contact_hit(
@@ -539,6 +747,51 @@ mod tests {
                 .ray_cast_all(origin, direction, 9.0, ALL, 0, true)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn sight_exposure_weights_visible_samples_and_keeps_target_contacts_visible() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.016);
+        let screen = world.add_box(
+            Point3D::new(0.0, 0.6, -0.2),
+            Vector3D::new(3.0, 1.2, 0.3),
+            0.0,
+            0.0,
+            0.0,
+        );
+        let target = world.add_character(Point3D::new(0.0, 0.89, 1.0), 0.26, 1.26);
+        let origin = Point3D::new(0.0, 1.4, -3.0);
+        let forward = Vector3D::new(0.0, 0.0, 1.0);
+        let measure = |samples, filter| {
+            world.sight_exposure(origin, forward, [90.0, 8.0], samples, filter, target)
+        };
+        let samples = [
+            PhysicsSightSample3D {
+                position: Point3D::new(0.0, 1.65, 1.0),
+                weight: 2.0,
+            },
+            PhysicsSightSample3D {
+                position: Point3D::new(0.0, 0.85, 1.0),
+                weight: 2.0,
+            },
+            PhysicsSightSample3D {
+                position: Point3D::new(0.0, 0.3, 1.0),
+                weight: 1.0,
+            },
+        ];
+        assert_eq!(measure(samples, PhysicsQueryFilter3D::default()), 0.4);
+        assert_eq!(
+            measure(samples, PhysicsQueryFilter3D::new(0, 0, false)),
+            1.0
+        );
+        assert!(world.remove(screen));
+        assert_eq!(measure(samples, PhysicsQueryFilter3D::default()), 1.0);
+        let mut outside = samples;
+        outside[0].position = Point3D::new(0.0, 1.65, -5.0);
+        outside[1].weight = 0.0;
+        assert_eq!(measure(outside, PhysicsQueryFilter3D::default()), 1.0 / 3.0);
+        outside[2].weight = f64::NAN;
+        assert_eq!(measure(outside, PhysicsQueryFilter3D::default()), 0.0);
     }
 
     #[test]

@@ -1408,6 +1408,55 @@ impl PreviewScene {
         true
     }
 
+    /// Return `None` when a control leaves the current composition active.
+    pub(crate) fn preedit_commit_for_pointer(&self, point: Point) -> Option<bool> {
+        let frame = self.frame.as_ref()?;
+        let target = self.input.target_at(frame.scene(), frame.layout(), point);
+        if target.as_ref() == self.input.focused.as_ref() {
+            return Some(false);
+        }
+        if target
+            .as_ref()
+            .and_then(|target| target.node_in(frame.scene()))
+            .is_some_and(|node| !node.boolean("focus-on-click", true))
+        {
+            return None;
+        }
+        Some(true)
+    }
+
+    pub(crate) fn commit_native_preedit(
+        &mut self,
+        renderer: &mut Renderer,
+        session: u64,
+        expected: &str,
+    ) -> bool {
+        let Some(editor) = self
+            .input
+            .editor
+            .as_ref()
+            .filter(|edit| !edit.preedit.is_empty())
+        else {
+            return false;
+        };
+        // Commit the displayed buffer through the same validators and callbacks as an IME commit.
+        let selection = editor.selection(expected);
+        let caret = selection.start + editor.preedit_cursor.unwrap_or(editor.preedit.len());
+        let mut text = expected.to_owned();
+        text.replace_range(selection, &editor.preedit);
+        let caret = text[..caret].encode_utf16().count();
+        self.apply_native_edit(
+            renderer,
+            EmbeddedTextEdit {
+                session,
+                expected,
+                text: &text,
+                selection: [caret; 2],
+                marked: None,
+            },
+        )
+    }
+
     pub(crate) fn clear_native_preedit(&mut self) {
         if let Some(editor) = &mut self.input.editor {
             editor.set_preedit(String::new(), None);
@@ -3256,27 +3305,32 @@ impl PreviewScene {
         &self.input
     }
 
+    pub(crate) fn embedded_accessibility_frame(
+        &self,
+        target: &Target,
+    ) -> Option<(&Node, &LayoutNode)> {
+        let (scene, layout) = self.prepared_frame()?.parts();
+        (self
+            .input
+            .accessibility_target(scene, layout, &target.path)
+            .as_ref()
+            == Some(target)
+            && layout
+                .at_path(&target.path)
+                .is_some_and(|item| item.enabled))
+        .then_some((scene, layout))
+    }
+
     pub(crate) fn embedded_accessibility_action(
         &mut self,
         target: xrack_layout::Target,
         action: crate::EmbeddedAccessAction<'_>,
     ) -> bool {
         use crate::EmbeddedAccessAction;
-        let Some((scene, layout)) = self.prepared_frame().map(PreparedFrame::parts) else {
+        let Some((scene, layout)) = self.embedded_accessibility_frame(&target) else {
             return false;
         };
         let (scene, layout) = (scene.clone(), layout.clone());
-        if self
-            .input
-            .accessibility_target(&scene, &layout, &target.path)
-            .as_ref()
-            != Some(&target)
-            || !layout
-                .at_path(&target.path)
-                .is_some_and(|item| item.enabled)
-        {
-            return false;
-        }
         let Some(node) = target.node_in(&scene) else {
             return false;
         };

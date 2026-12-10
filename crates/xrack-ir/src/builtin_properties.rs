@@ -17,7 +17,7 @@ const NAMES: &str = "
     game-actions game-enabled game-key-capture
     accent-color accept-files accept-text acceptable-input accepted-buttons accessible-description
     accessible-heading-level accessible-live accessible-name action active active-index
-    active-touch-count affector-kind alignment allow-copy allow-link allow-move ambient-color
+    active-touch-count affector-kind air-jump-speed air-jumps alignment allow-copy allow-link allow-move ambient-color
     ambient-intensity ambient-occlusion anchor-baseline anchor-bottom anchor-bottom-margin
     anchor-center-in anchor-fill anchor-gap anchor-horizontal-center anchor-left anchor-left-margin
     anchor-margin anchor-right anchor-right-margin anchor-top anchor-top-margin

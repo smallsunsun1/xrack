@@ -11,25 +11,24 @@ use std::{
     ffi::c_void,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicI64, Ordering},
-        mpsc::{SyncSender, sync_channel},
+        atomic::{AtomicI64, Ordering},
     },
-    time::Duration,
 };
-use xrack_layout::{FileDragInput, Point, Target};
+use xrack_layout::{FileDragInput, FileDropTargets, Point, Target};
 use xrack_runtime::Component;
-
-// Android requests the target's answer before it releases the native drag event.
-// Decline a drop if the layout thread is stalled instead of stalling the Activity.
-const DROP_DECISION_TIMEOUT: Duration = Duration::from_millis(48);
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
 static REGISTRY: LazyLock<Mutex<HashMap<i64, Arc<Callbacks>>>> = LazyLock::new(Mutex::default);
 
 struct Callbacks {
     events: WindowEvents,
-    enabled: AtomicBool,
+    targets: Mutex<DropFrame>,
     hover: Mutex<Option<Hover>>,
+}
+
+struct DropFrame {
+    scale: f32,
+    targets: FileDropTargets,
 }
 
 struct Hover {
@@ -39,11 +38,7 @@ struct Hover {
 
 pub(crate) enum Event {
     Hover,
-    Drop {
-        sequence: u64,
-        pixels: Point,
-        reply: SyncSender<bool>,
-    },
+    Drop(Destination),
     Finished {
         sequence: u64,
         result: Result<Copies, String>,
@@ -65,7 +60,7 @@ impl Drop for Copies {
     }
 }
 
-struct Destination {
+pub(crate) struct Destination {
     sequence: u64,
     point: Point,
     target: Target,
@@ -79,11 +74,11 @@ pub(crate) struct Bridge {
 }
 
 impl Bridge {
-    pub(crate) fn new(app: AndroidApp, events: WindowEvents) -> Result<Self, String> {
+    fn new(app: AndroidApp, events: WindowEvents, frame: DropFrame) -> Result<Self, String> {
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         let callbacks = Arc::new(Callbacks {
             events,
-            enabled: AtomicBool::new(true),
+            targets: Mutex::new(frame),
             hover: Mutex::default(),
         });
         REGISTRY
@@ -116,10 +111,6 @@ impl Bridge {
             Ok(())
         })?;
         Ok(bridge)
-    }
-
-    pub(crate) fn set_enabled(&self, enabled: bool) {
-        self.callbacks.enabled.store(enabled, Ordering::Relaxed);
     }
 }
 
@@ -159,7 +150,12 @@ impl Callbacks {
 }
 
 extern "system" fn can_start(_: EnvUnowned<'_>, _: JObject<'_>, token: i64) -> bool {
-    callbacks(token).is_some_and(|callbacks| callbacks.enabled.load(Ordering::Relaxed))
+    callbacks(token).is_some_and(|callbacks| {
+        callbacks
+            .targets
+            .lock()
+            .is_ok_and(|frame| !frame.targets.is_empty())
+    })
 }
 
 extern "system" fn offer(
@@ -169,7 +165,7 @@ extern "system" fn offer(
     sequence: i64,
     x: f32,
     y: f32,
-    drop: bool,
+    is_drop: bool,
 ) -> bool {
     let Some(callbacks) = callbacks(token) else {
         return false;
@@ -179,7 +175,7 @@ extern "system" fn offer(
     }
     let sequence = sequence as u64;
     let pixels = Point { x, y };
-    if !drop {
+    if !is_drop {
         callbacks.hover(
             token,
             Hover {
@@ -189,15 +185,27 @@ extern "system" fn offer(
         );
         return true;
     }
-    let (reply, answer) = sync_channel(1);
+    // Android needs the answer before it releases the drag event and its URI grants.
+    // Pick from the last prepared frame without waiting for the UI thread to render.
+    let Ok(frame) = callbacks.targets.lock() else {
+        return false;
+    };
+    let point = Point {
+        x: x / frame.scale,
+        y: y / frame.scale,
+    };
+    let Some(target) = frame.targets.target(point).cloned() else {
+        return false;
+    };
+    drop(frame);
     callbacks.events.post(UserEvent::AndroidFileDrop(
         token,
-        Event::Drop {
+        Event::Drop(Destination {
             sequence,
-            pixels,
-            reply,
-        },
-    )) && answer.recv_timeout(DROP_DECISION_TIMEOUT).unwrap_or(false)
+            point,
+            target,
+        }),
+    ))
 }
 
 extern "system" fn leave(_: EnvUnowned<'_>, _: JObject<'_>, token: i64, sequence: i64) {
@@ -289,29 +297,9 @@ impl<C: Component> Application<C> {
                 };
                 self.update_native_file_drag(window, input);
             }
-            Event::Drop {
-                sequence,
-                pixels,
-                reply,
-            } => {
-                let point = logical(pixels);
-                let target = self.frame.layout().and_then(|layout| {
-                    self.input.file_drop_scope(layout).target_for_extensions(
-                        self.frame.scene(),
-                        layout,
-                        point,
-                        &[None],
-                    )
-                });
-                let accepted = target.is_some();
-                // Complete the Activity's handshake before dispatching any XRack callbacks.
-                if reply.send(accepted).is_ok() {
-                    bridge.destination = target.map(|target| Destination {
-                        sequence,
-                        point,
-                        target,
-                    });
-                }
+            Event::Drop(destination) => {
+                let sequence = destination.sequence;
+                bridge.destination = Some(destination);
                 self.update_native_file_drag(window, FileDragInput::Left { sequence });
             }
             Event::Finished { sequence, result } => {
@@ -352,15 +340,32 @@ impl<C: Component> Application<C> {
         }
     }
 
-    pub(crate) fn sync_android_file_drop(&mut self) {
+    pub(crate) fn sync_android_file_drop(&mut self, scene_changed: bool) {
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        let enabled = has_file_drop_target(self.frame.scene());
+        if state.android_file_drop.is_none()
+            && (!scene_changed || !has_file_drop_target(self.frame.scene()))
+        {
+            return;
+        }
+        let frame = DropFrame {
+            scale: state.window.scale_factor() as f32,
+            targets: self
+                .frame
+                .layout()
+                .map_or_else(FileDropTargets::default, |layout| {
+                    self.input
+                        .file_drop_scope(layout)
+                        .snapshot(self.frame.scene(), layout)
+                }),
+        };
         if let Some(bridge) = &state.android_file_drop {
-            bridge.set_enabled(enabled);
-        } else if enabled && let Some(events) = self.events.clone() {
-            match Bridge::new(state.android_app.clone(), events) {
+            if let Ok(mut targets) = bridge.callbacks.targets.lock() {
+                *targets = frame;
+            }
+        } else if let Some(events) = self.events.clone() {
+            match Bridge::new(state.android_app.clone(), events, frame) {
                 Ok(bridge) => state.android_file_drop = Some(bridge),
                 Err(error) => self.fail(error),
             }

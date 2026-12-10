@@ -1,0 +1,12 @@
+// RAW: "xr.math_function"{{.*}}value = "bit-or"
+// RAW: "xr.math_function"{{.*}}value = "bit-and"
+// CHECK: %[[BITS:[0-9]+]] = "xr.literal"() <{value = "4611686018427387907"}> : () -> !xr.int
+// CHECK-NEXT: "xr.property"(%[[BITS]]) <{mode = "formula", name = "folded", visibility = "out"}>
+// CHECK: "xr.math_function"{{.*}}value = "bit-and"{{.*}}(!xr.int, !xr.int) -> !xr.int
+
+export component IntegerBits inherits Window {
+    in property <int> left: 0;
+    in property <int> right: 0;
+    out property <int> folded <- Math.bit-and(-1, Math.bit-or(4611686018427387904, 3));
+    out property <int> dynamic <- Math.bit-and(root.left, root.right);
+}

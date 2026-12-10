@@ -1,6 +1,48 @@
 import XCTest
 
 final class CompositionHostUITests: XCTestCase {
+    @MainActor func testSwiftUIKeyboardLayoutKeepsDraftAndSubmitDuringHostResize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--composition-keyboard", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let draft = app.descendants(matching: .any)["Embedded draft"].firstMatch
+        let submit = app.buttons["Save embedded draft"]
+        let keyboard = app.keyboards.firstMatch
+        let onboarding = app.buttons["Continue"]
+        func key(_ label: String) -> XCUIElement {
+            keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", label)).firstMatch
+        }
+        XCTAssertTrue(draft.waitForExistence(timeout: 20), app.debugDescription)
+        draft.tap()
+        let keyboardOrOnboarding = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            key("q").isHittable || onboarding.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [keyboardOrOnboarding], timeout: 12), .completed, app.debugDescription)
+        if onboarding.isHittable { onboarding.tap() }
+        for letter in ["m", "e", "i"] {
+            let letterKey = key(letter)
+            XCTAssertTrue(letterKey.waitForExistence(timeout: 5))
+            XCTAssertTrue(letterKey.isHittable, app.debugDescription)
+            letterKey.tap()
+        }
+        let entered = try? XCTUnwrap(draft.value as? String)
+        XCTAssertEqual(entered?.lowercased(), "mei")
+        guard let entered else { return }
+        XCTAssertTrue(submit.isHittable, app.debugDescription)
+        XCTAssertLessThanOrEqual(submit.frame.maxY, keyboard.frame.minY + 2)
+
+        app.buttons["Toggle host header"].tap()
+        XCTAssertTrue(app.staticTexts["Host header visible"].waitForExistence(timeout: 5))
+        XCTAssertEqual(draft.value as? String, entered)
+        XCTAssertTrue(key("q").isHittable, app.debugDescription)
+        XCTAssertTrue(submit.isHittable, app.debugDescription)
+        XCTAssertLessThanOrEqual(submit.frame.maxY, keyboard.frame.minY + 2)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["Saved draft: \(entered)"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testSwiftUIUpdateReplacementAndUnmount() {
         let app = XCUIApplication()
         app.launchArguments = ["--composition-host"]

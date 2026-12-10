@@ -289,7 +289,7 @@ declare_class!(
     }
 );
 
-fn text_preview(text: &str) -> *mut UIDragPreview {
+pub(super) fn text_preview(text: &str) -> *mut UIDragPreview {
     let Some(mtm) = MainThreadMarker::new() else {
         return std::ptr::null_mut();
     };

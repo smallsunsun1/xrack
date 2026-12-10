@@ -10,7 +10,7 @@ pub use physics::SpatialPhysicsFrame;
 pub(super) use physics::scoped_id;
 pub(crate) use physics::{PhysicsDeclarations, SpatialPhysicsPlan};
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, iter, rc::Rc, sync::Arc};
 
 use crate::{
     Color, Component, GeometryHandle, GeometryTarget, ItemKind, MountedItem, MountedItemId, Node,
@@ -37,6 +37,58 @@ const SPATIAL_FRAME_INPUTS: [&str; 4] = [
     "particle-affectors",
     "particle-instance-models",
 ];
+
+/// An authored child of a viewport or spatial node, with its original scene path.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct SpatialChild<'a> {
+    pub node: &'a Node,
+    slot: usize,
+    repeat_row: Option<usize>,
+}
+
+impl SpatialChild<'_> {
+    pub fn slots(self) -> impl Iterator<Item = usize> {
+        iter::once(self.slot).chain(self.repeat_row)
+    }
+
+    pub fn name(self, parent: &str) -> String {
+        let Some(row) = self.repeat_row else {
+            return self.node.spatial_child_name(parent, self.slot);
+        };
+        // The declaration slot disambiguates separate loops over the same model.
+        // The row key keeps retained rows named consistently when a model is edited.
+        let key = self.node.routing_row_key().map_or_else(
+            || row.to_string(),
+            |key| format!("{:x}:{:x}:{:x}", key.model, key.row, key.scope),
+        );
+        let local = format!("@{}[{key}]", self.slot);
+        if parent.is_empty() {
+            local
+        } else {
+            format!("{parent}/{local}")
+        }
+    }
+}
+
+fn spatial_children(children: &[Node]) -> impl Iterator<Item = SpatialChild<'_>> {
+    children.iter().enumerate().flat_map(|(slot, child)| {
+        let (nodes, repeated) = if child.is_repeat_group() && child.is_visible() {
+            (child.children.as_slice(), true)
+        } else {
+            (std::slice::from_ref(child), false)
+        };
+        nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.kind.is_spatial())
+            .map(move |(row, node)| SpatialChild {
+                node,
+                slot,
+                repeat_row: repeated.then_some(row),
+            })
+    })
+}
 
 /// The inputs needed to project a visual frame after spatial properties are sampled.
 #[derive(Debug)]
@@ -89,10 +141,8 @@ fn has_spatial_animation(view: &Node) -> bool {
     matches!(view.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion())
         || matches!(view.properties.get("scene-model"), Some(Value::SceneObjects(model)) if model.has_mounted_motion() || model.has_unplaced_motion())
         || view
-            .children
-            .iter()
-            .filter(|child| child.kind.is_spatial())
-            .any(|child| {
+            .spatial_children()
+            .any(|SpatialChild { node: child, .. }| {
                 !child.animations.is_empty()
                     || child.state_timings.is_some()
                     || has_spatial_animation(child)
@@ -166,11 +216,13 @@ fn publish_spatial_panels<T: Component + 'static>(
     path: &mut Vec<usize>,
     component: &WeakComponent<T>,
 ) {
-    for (index, node) in parent.materialized_children() {
-        if !node.kind.is_spatial() || node.text("__xr-spatial-name").is_none() {
+    for child in parent.spatial_children() {
+        let node = child.node;
+        if node.text("__xr-spatial-name").is_none() {
             continue;
         }
-        path.push(index);
+        let depth = path.len();
+        path.extend(child.slots());
         if node.kind != ItemKind::Item2D {
             publish_spatial_panels(node, path, component);
         } else if node.mounted_spatial_reference().is_none()
@@ -214,7 +266,7 @@ fn publish_spatial_panels<T: Component + 'static>(
                 SPATIAL_PANELS.with(|panels| panels.borrow_mut().insert(id, item.clone()));
             }
         }
-        path.pop();
+        path.truncate(depth);
     }
 }
 
@@ -582,6 +634,12 @@ impl Node {
         }
     }
 
+    /// Spatial children in declaration order, passing through ordinary repeat groups.
+    #[doc(hidden)]
+    pub fn spatial_children(&self) -> impl Iterator<Item = SpatialChild<'_>> {
+        spatial_children(&self.children)
+    }
+
     #[doc(hidden)]
     pub fn prepare_spatial_view(
         &mut self,
@@ -685,7 +743,7 @@ impl Node {
             impl Fn(&str) -> Option<TextureAsset3D>,
         ),
     ) {
-        if !self.children.iter().any(|child| child.kind.is_spatial()) {
+        if self.spatial_children().next().is_none() {
             if self.spatial_pose_targets.is_some() {
                 self.data_mut().spatial_pose_targets = None;
             }
@@ -796,7 +854,7 @@ fn collect_lighting_and_fog(
     probes: &mut Vec<ReflectionProbe>,
     fog: &mut Vec<FogVolume3D>,
 ) {
-    for child in children {
+    for SpatialChild { node: child, .. } in spatial_children(children) {
         let Some(name) = child.text("__xr-spatial-name") else {
             continue;
         };
@@ -941,88 +999,107 @@ fn collect(
     collected: &mut SpatialChildren,
 ) -> bool {
     let mut has_items = false;
-    for (index, child) in children.iter_mut().enumerate() {
-        if !child.kind.is_spatial() || !child.is_visible() || collected.nodes.len() == MAX_NODES {
-            continue;
-        }
-        let name = child.spatial_child_name(parent, index);
-        if matches!(
-            child.kind,
-            ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D
-        ) {
-            child.properties.insert("__xr-spatial-name", name.into());
-            continue;
-        }
-        let physics_id = matches!(
-            child.kind,
-            ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
-        )
-        .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
-        if let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) {
-            let scope = child.text("scope").unwrap_or("scene");
-            if child.kind == ItemKind::SectionPlane3D
-                && matches!(scope, "scene" | "parent")
-                && let Some(anchor) =
-                    super::hierarchy::SceneNodeAttachment::new(name.clone(), String::new())
-            {
-                let normal = match child.properties.get("normal") {
-                    Some(Value::Vector3D(normal)) => *normal,
-                    _ => Vector3D::default(),
-                };
-                collected
-                    .sections
-                    .push(super::section::SpatialSectionPlane {
-                        anchor,
-                        row: collected.nodes.len() as u32,
-                        layers: child.int("layers").unwrap_or(-1) as u64,
-                        normal,
-                        color: child.color("cap-color"),
-                        parent_scope: scope == "parent",
-                        root_prefix: 0,
-                    });
+    for (slot, child) in children.iter_mut().enumerate() {
+        if child.is_repeat_group() && child.is_visible() {
+            for (row, child) in child.children.iter_mut().enumerate() {
+                has_items |=
+                    collect_child(child, (slot, Some(row)), parent, owner, imported, collected);
             }
-            let row = collected.nodes.len() as u32;
-            collected
-                .pose_targets
-                .extend(child.geometry_targets().filter_map(|target| {
-                    target
-                        .resolve()
-                        .filter(GeometryHandle::observes_spatial_pose)
-                        .map(|_| SpatialPoseTarget {
-                            name: name.clone(),
-                            row,
-                            camera: child.kind == ItemKind::Camera3D,
-                            target: target.clone(),
-                        })
-                }));
-            collected.nodes.push(node);
-            if matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)
-                && let Some(Value::SceneObjects(scene)) = child.properties.get("scene-model")
-            {
-                collected.attachments.push((
-                    name.clone(),
-                    scene.clone(),
-                    child.mounted_item().cloned(),
-                ));
-            }
-            // A replacement contributes mesh data to its primary, rather than a scene subtree.
-            if child
-                .text("lod-of")
-                .is_some_and(|target| !target.is_empty())
-            {
-                continue;
-            }
-            child
-                .properties
-                .insert("__xr-spatial-name", Value::from(name.clone()));
-            if child.kind == ItemKind::Item2D {
-                has_items = true;
-            } else {
-                has_items |= collect(&mut child.children, &name, owner, imported, collected);
-            }
+        } else {
+            has_items |= collect_child(child, (slot, None), parent, owner, imported, collected);
         }
     }
     has_items
+}
+
+fn collect_child(
+    child: &mut Node,
+    (slot, repeat_row): (usize, Option<usize>),
+    parent: &str,
+    owner: Option<MountedItemId>,
+    imported: &impl Fn(&str) -> Option<MeshAsset>,
+    collected: &mut SpatialChildren,
+) -> bool {
+    if !child.kind.is_spatial() || !child.is_visible() || collected.nodes.len() == MAX_NODES {
+        return false;
+    }
+    let name = SpatialChild {
+        node: child,
+        slot,
+        repeat_row,
+    }
+    .name(parent);
+    if matches!(
+        child.kind,
+        ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D
+    ) {
+        child.properties.insert("__xr-spatial-name", name.into());
+        return false;
+    }
+    let physics_id = matches!(
+        child.kind,
+        ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
+    )
+    .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
+    let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) else {
+        return false;
+    };
+    let scope = child.text("scope").unwrap_or("scene");
+    if child.kind == ItemKind::SectionPlane3D
+        && matches!(scope, "scene" | "parent")
+        && let Some(anchor) =
+            super::hierarchy::SceneNodeAttachment::new(name.clone(), String::new())
+    {
+        let normal = match child.properties.get("normal") {
+            Some(Value::Vector3D(normal)) => *normal,
+            _ => Vector3D::default(),
+        };
+        collected
+            .sections
+            .push(super::section::SpatialSectionPlane {
+                anchor,
+                row: collected.nodes.len() as u32,
+                layers: child.int("layers").unwrap_or(-1) as u64,
+                normal,
+                color: child.color("cap-color"),
+                parent_scope: scope == "parent",
+                root_prefix: 0,
+            });
+    }
+    let row = collected.nodes.len() as u32;
+    collected
+        .pose_targets
+        .extend(child.geometry_targets().filter_map(|target| {
+            target
+                .resolve()
+                .filter(GeometryHandle::observes_spatial_pose)
+                .map(|_| SpatialPoseTarget {
+                    name: name.clone(),
+                    row,
+                    camera: child.kind == ItemKind::Camera3D,
+                    target: target.clone(),
+                })
+        }));
+    collected.nodes.push(node);
+    if matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)
+        && let Some(Value::SceneObjects(scene)) = child.properties.get("scene-model")
+    {
+        collected
+            .attachments
+            .push((name.clone(), scene.clone(), child.mounted_item().cloned()));
+    }
+    // A replacement contributes mesh data to its primary, rather than a scene subtree.
+    if child
+        .text("lod-of")
+        .is_some_and(|target| !target.is_empty())
+    {
+        return false;
+    }
+    child
+        .properties
+        .insert("__xr-spatial-name", Value::from(name.clone()));
+    child.kind == ItemKind::Item2D
+        || collect(&mut child.children, &name, owner, imported, collected)
 }
 
 fn custom_spatial_camera_settings(node: &Node) -> Option<SceneCameraSettings> {
@@ -1085,28 +1162,29 @@ fn spatial_node(
         _ => Vec::new(),
     };
     let mut colliders: Vec<_> = child
-        .children
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.kind == ItemKind::CollisionShape3D)
-        .map(|(index, node)| SceneInspectionCollider {
-            name: node.spatial_child_name("", index),
-            shape: node.text("shape").unwrap_or("box").to_owned(),
-            mesh: node.text("mesh").unwrap_or_default().to_owned(),
-            position: match node.properties.get("position") {
-                Some(Value::Point3D(point)) => *point,
-                _ => Point3D::default(),
-            },
-            size: match node.properties.get("size") {
-                Some(Value::Vector3D(size)) => *size,
-                _ => Vector3D::new(1.0, 1.0, 1.0),
-            },
-            orientation: match node.properties.get("orientation") {
-                Some(Value::Quaternion3D(rotation)) => *rotation,
-                _ => Quaternion3D::IDENTITY,
-            },
-            visible: node.is_visible(),
-            source: SceneInspectionSource::from_node(node),
+        .spatial_children()
+        .filter(|child| child.node.kind == ItemKind::CollisionShape3D)
+        .map(|child| {
+            let node = child.node;
+            SceneInspectionCollider {
+                name: child.name(""),
+                shape: node.text("shape").unwrap_or("box").to_owned(),
+                mesh: node.text("mesh").unwrap_or_default().to_owned(),
+                position: match node.properties.get("position") {
+                    Some(Value::Point3D(point)) => *point,
+                    _ => Point3D::default(),
+                },
+                size: match node.properties.get("size") {
+                    Some(Value::Vector3D(size)) => *size,
+                    _ => Vector3D::new(1.0, 1.0, 1.0),
+                },
+                orientation: match node.properties.get("orientation") {
+                    Some(Value::Quaternion3D(rotation)) => *rotation,
+                    _ => Quaternion3D::IDENTITY,
+                },
+                visible: node.is_visible(),
+                source: SceneInspectionSource::from_node(node),
+            }
         })
         .collect();
     let collision_shapes = (matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)

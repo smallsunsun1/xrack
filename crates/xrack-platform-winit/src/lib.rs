@@ -29,6 +29,8 @@ mod macos_gamepad;
 mod windows_gamepad;
 #[cfg(target_os = "ios")]
 use ios::file_drop;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod file_drag;
 use xrack_runtime::ItemKind;
 mod keyboard;
 mod local_task;
@@ -48,6 +50,8 @@ mod mobile_view;
 mod native_dialog;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod network;
+#[cfg(any(target_os = "ios", test))]
+mod notification_delivery;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod open_documents;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -105,11 +109,16 @@ pub use desktop::{
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use device_authentication::DeviceAuthentication;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use file_drag::{FileDrag, FileDragOptions, FileDragStatus};
 pub use frame_profiler::{FrameProfileOptions, PresentationProfile};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use haptics::HapticFeedback;
 #[cfg(target_os = "ios")]
 pub use haptics::embedded_ios_haptic_feedback;
+#[cfg(target_os = "ios")]
+#[doc(hidden)]
+pub use ios::file_drag::NativeFileDrag as EmbeddedIosFileDrag;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::screen_privacy::IosScreenPrivacy;
@@ -371,6 +380,8 @@ struct WindowState {
     _ios_accessibility_observer: Option<ios::AccessibilityObserver>,
     #[cfg(target_os = "ios")]
     _ios_scene_binding: Option<ios::scene::SceneBinding>,
+    #[cfg(target_os = "ios")]
+    _ios_content_geometry_observer: Option<ios::ContentGeometryObserver>,
     #[cfg(target_os = "ios")]
     _ios_scroll_to_top: Option<ios::ScrollToTop>,
     #[cfg(target_os = "ios")]
@@ -691,6 +702,8 @@ impl WindowState {
             #[cfg(target_os = "ios")]
             _ios_scene_binding: None,
             #[cfg(target_os = "ios")]
+            _ios_content_geometry_observer: None,
+            #[cfg(target_os = "ios")]
             _ios_scroll_to_top: None,
             #[cfg(target_os = "ios")]
             ios_edge_back: None,
@@ -829,6 +842,8 @@ impl WindowState {
 pub(crate) enum UserEvent {
     PollTasks,
     WebView(web_view::Command),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    FileDrag(file_drag::Command),
     Clipboard(ClipboardReply),
     #[cfg(target_os = "ios")]
     IosReadClipboard(u64),
@@ -843,7 +858,7 @@ pub(crate) enum UserEvent {
     #[cfg(target_os = "ios")]
     IosPointer(ios::pointer::PointerInputEvent),
     #[cfg(target_os = "ios")]
-    IosKeyboardGeometry,
+    IosContentGeometryChanged,
     #[cfg(target_os = "ios")]
     IosAccessibilityPreferencesChanged,
     #[cfg(target_os = "ios")]
@@ -1145,9 +1160,14 @@ struct CapturedPointer {
 
 enum TouchHoldKind {
     Editor(Target),
-    SelectingText { target: Target, value: String },
+    SelectingText {
+        target: Target,
+        value: String,
+    },
     ContextMenu(Target),
     Tooltip(TouchTooltip),
+    #[cfg(target_os = "android")]
+    FileDrag(u64),
 }
 
 const TOUCH_HOLD_SLOP: f32 = 8.0;
@@ -1212,6 +1232,22 @@ impl WindowFrame {
 
     fn layout(&self) -> Option<&Rc<LayoutNode>> {
         self.prepared().map(PreparedFrame::layout)
+    }
+
+    fn accessibility_target(
+        &self,
+        input: &Interaction,
+        target: &Target,
+    ) -> Option<(&LayoutNode, &Node)> {
+        let layout = self.layout()?.as_ref();
+        let scene = self.scene();
+        let node = scene.at_path(&target.path)?;
+        (input
+            .accessibility_target(scene, layout, &target.path)
+            .as_ref()
+            == Some(target)
+            && (!input.menu_open() || node.kind == ItemKind::Menu))
+            .then_some((layout, node))
     }
 
     fn replace(&mut self, frame: PreparedFrame) -> Rc<Node> {
@@ -1307,6 +1343,8 @@ struct Application<C> {
     list_ime_focus: Option<xrack_layout::Target>,
     inspection_press: bool,
     web_views: web_view::NativeViews,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    file_drags: file_drag::FileDrags,
     state: Option<WindowState>,
     error: Option<String>,
     tasks: Rc<LocalExecutor>,
@@ -1409,6 +1447,8 @@ impl<C: Component> Application<C> {
             list_ime_focus: None,
             inspection_press: false,
             web_views: web_view::NativeViews::default(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            file_drags: file_drag::FileDrags::default(),
             state: None,
             error: None,
             tasks,
@@ -1441,6 +1481,22 @@ impl<C: Component> Application<C> {
             }
             UserEvent::Clipboard(reply) => {
                 self.finish_clipboard(reply);
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::FileDrag(command) => {
+                self.file_drags.command(command);
+                if let Some(state) = &self.state {
+                    if let Some(layout) = self.frame.layout() {
+                        self.file_drags.sync(
+                            &state.window,
+                            self.frame.scene(),
+                            layout,
+                            &self.input,
+                        );
+                    }
+                    state.window.request_redraw();
+                }
                 false
             }
             #[cfg(target_os = "ios")]
@@ -1504,7 +1560,7 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(target_os = "ios")]
-            UserEvent::IosKeyboardGeometry => {
+            UserEvent::IosContentGeometryChanged => {
                 self.publish_viewport();
                 self.relayout();
                 false
@@ -2427,20 +2483,51 @@ impl<C: Component> Application<C> {
                 return;
             }
         };
-        if self
-            .input
-            .accessibility_target(self.frame.scene(), layout, &target.path)
-            .as_ref()
-            != Some(target)
-        {
-            return;
-        }
-        let Some(node) = self.frame.scene().at_path(&target.path) else {
+        let Some((layout, node)) = self.frame.accessibility_target(&self.input, target) else {
             return;
         };
-        if self.input.menu_open() && node.kind != ItemKind::Menu {
-            return;
-        }
+        #[cfg(any(target_os = "android", target_os = "ios", test))]
+        let (layout, node) = if request.action == AccessibleAction::Click
+            && target.focusable
+            && node.boolean("focus-on-click", true)
+            && self
+                .input
+                .focused
+                .as_ref()
+                .is_some_and(|focused| focused != target)
+            && self
+                .input
+                .editor
+                .as_ref()
+                .is_some_and(|editor| !editor.preedit.is_empty())
+            && matches!(
+                &route,
+                Route::Element { kind, standard_kind, .. }
+                    if *kind == node.kind
+                        && *standard_kind == node.standard_button_kind()
+                        && accessibility::supports_click(node)
+            ) {
+            if !layout
+                .at_path(&target.path)
+                .is_some_and(|item| item.enabled)
+            {
+                return;
+            }
+            self.commit_text_preedit();
+            // The edited callback may have replaced or disabled the clicked control.
+            let Some((layout, node)) = self.frame.accessibility_target(&self.input, target) else {
+                return;
+            };
+            if !layout
+                .at_path(&target.path)
+                .is_some_and(|item| item.enabled)
+            {
+                return;
+            }
+            (layout, node)
+        } else {
+            (layout, node)
+        };
         match route {
             Route::SplitHandle {
                 target,
@@ -3365,6 +3452,9 @@ impl<C: Component> Application<C> {
         if let Some(state) = &self.state {
             self.web_views
                 .sync(scene, layout, &self.input, state.window.scale_factor());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.file_drags
+                .sync(&state.window, scene, layout, &self.input);
         }
         #[cfg(target_os = "android")]
         let first_frame = self.frame.prepared().is_none();
@@ -3373,9 +3463,7 @@ impl<C: Component> Application<C> {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         self.install_file_drop();
         #[cfg(target_os = "android")]
-        if first_frame || !Rc::ptr_eq(&previous, self.frame.scene()) {
-            self.sync_android_file_drop();
-        }
+        self.sync_android_file_drop(first_frame || !Rc::ptr_eq(&previous, self.frame.scene()));
         self.dispatch_drag(drag);
         self.dispatch_drag(files);
         if let Some((previous, event)) = cancelled_gesture {
@@ -5588,7 +5676,7 @@ impl<C: Component> Application<C> {
             .replay_text_edit(&mut self.component, self.frame.scene(), redo)
     }
 
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn commit_text_preedit(&mut self) {
         let Some(target) = self.input.focused.clone() else {
             return;
@@ -8325,6 +8413,18 @@ impl<C: Component> Application<C> {
         }
         self.touch_hold = self.frame.layout().and_then(|layout| {
             let hold_deadline = now + Duration::from_millis(500);
+            #[cfg(target_os = "android")]
+            if let Some(source) =
+                self.file_drags
+                    .source_at(self.frame.scene(), layout, &self.input, point)
+            {
+                return Some(TouchHold {
+                    contact,
+                    origin: point,
+                    deadline: Some(hold_deadline),
+                    kind: TouchHoldKind::FileDrag(source),
+                });
+            }
             let (kind, deadline) = if let Some(target) =
                 self.input
                     .touch_context_menu_target(self.frame.scene(), layout, point)
@@ -8382,6 +8482,24 @@ impl<C: Component> Application<C> {
             return;
         }
         let target = match selection.kind {
+            #[cfg(target_os = "android")]
+            TouchHoldKind::FileDrag(source) => {
+                // NativeActivity sends touches to winit before ordinary Android children see them.
+                let current = self.frame.layout().and_then(|layout| {
+                    self.file_drags.source_at(
+                        self.frame.scene(),
+                        layout,
+                        &self.input,
+                        selection.origin,
+                    )
+                });
+                if current == Some(source) && self.file_drags.begin(source) {
+                    self.cancel_pointer_contact(selection.contact);
+                    self.cancel_drag();
+                    self.cancel_direct_scroll();
+                }
+                return;
+            }
             TouchHoldKind::ContextMenu(target) => {
                 if self.input.delay_deadline().is_none()
                     && self.input.button_hold_deadline().is_none()
@@ -9656,6 +9774,8 @@ impl<C: Component> HostedWindow for Application<C> {
         {
             state.ios_frame_clock = ios::frame_clock::FrameClock::new(events.clone());
             state._ios_scene_binding = ios::scene::SceneBinding::new(&state.window, events.clone());
+            state._ios_content_geometry_observer =
+                ios::ContentGeometryObserver::new(&state.window, events.clone());
             state._ios_accessibility_observer =
                 Some(ios::AccessibilityObserver::new(events.clone()));
             state._ios_scroll_to_top = ios::ScrollToTop::new(&state.window, events.clone());
@@ -9704,6 +9824,8 @@ impl<C: Component> HostedWindow for Application<C> {
     }
     fn suspend(&mut self) {
         self.web_views.suspend();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.file_drags.suspend();
         #[cfg(target_os = "ios")]
         self.input.set_system_back_offset(None);
         #[cfg(target_os = "android")]

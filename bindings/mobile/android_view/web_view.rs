@@ -39,19 +39,46 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeWebMessage
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeWebPlacement<'local>(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _: JObject<'local>,
     handle: i64,
     anchor: JString<'local>,
+) -> JIntArray<'local> {
+    placement(
+        env,
+        handle,
+        anchor,
+        xrack_platform_winit::MobileEmbeddedView::web_view_placement,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeFileDragPlacement<'local>(
+    env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    handle: i64,
+    anchor: JString<'local>,
+) -> JIntArray<'local> {
+    placement(
+        env,
+        handle,
+        anchor,
+        xrack_platform_winit::MobileEmbeddedView::file_drag_placement,
+    )
+}
+
+fn placement<'local>(
+    mut env: EnvUnowned<'local>,
+    handle: i64,
+    anchor: JString<'local>,
+    bounds: impl FnOnce(&xrack_platform_winit::MobileEmbeddedView, &str) -> Option<[i32; 4]>,
 ) -> JIntArray<'local> {
     env.with_env(|env| -> jni::errors::Result<_> {
         let anchor = anchor.try_to_string(env)?;
         let placement = jni_result(
             env,
             with_view(handle, |_, view| {
-                Ok(view
-                    .as_ref()
-                    .and_then(|view| view.web_view_placement(&anchor)))
+                Ok(view.as_ref().and_then(|view| bounds(view, &anchor)))
             }),
         )?;
         let Some(placement) = placement else {

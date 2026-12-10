@@ -100,6 +100,7 @@ export component Projectile3D inherits Rectangle {
 }
 
 export enum SightState3D { Hidden, Acquiring, Tracking, Remembering }
+export struct SightSample3D { position: point3d, weight: float }
 
 export component SightSensor3D inherits Rectangle {
     in property <physicsworld3d> world;
@@ -111,6 +112,8 @@ export component SightSensor3D inherits Rectangle {
     in property <int> group-mask: 4294967295;
     in property <float> field-of-view: 90;
     in property <float> max-distance: 8;
+    in property <[SightSample3D]> samples;
+    in property <float> minimum-exposure: 0;
     in property <float> acquire-delay: 0.25;
     in property <float> forget-delay: 0.5;
     in property <bool> enabled: true;
@@ -138,8 +141,14 @@ export component SightSensor3D inherits Rectangle {
         ? Physics3D.ray-cast(root.world, root.origin, root.unit(root.offset, root.distance), root.distance,
             root.group-mask, root.ignore-body, false) : root.miss;
     out property <physicshit3d> occluder <- root.hit.body == root.target-body ? root.miss : root.hit;
-    out property <bool> sees-target <- root.in-cone && root.occluder.body == 0
+    private property <bool> center-visible <- root.in-cone && root.occluder.body == 0
         && root.group-mask >= 0 && root.group-mask <= 4294967295;
+    out property <float> exposure <- !root.enabled ? 0 : Model.is-empty(root.samples)
+        ? (root.center-visible ? 1 : 0)
+        : Physics3D.sight-exposure(root.world, root.origin, root.forward, root.field-of-view,
+            root.max-distance, root.samples, root.group-mask, root.ignore-body, root.target-body);
+    out property <bool> sees-target <- root.minimum-exposure >= 0 && root.minimum-exposure <= 1
+        && root.exposure > 0 && root.exposure >= root.minimum-exposure;
     out property <bool> tracking: false;
     out property <point3d> last-seen;
     out property <bool> has-last-seen: false;
@@ -839,6 +848,19 @@ export component PatrolAgent3D inherits Rectangle {
         root.active = false;
         root.remaining = 0;
         root.change-state(PatrolState3D::Idle);
+    }
+
+    callback investigate(position: point3d) -> bool => {
+        let accepted = root.active && root.sight-state != SightState3D::Tracking
+            && Navigation3D.nearest-reachable(root.points, root.links, guide.anchor,
+                position, root.projection-radius) >= 0;
+        if accepted {
+            root.investigation-point = position;
+            root.has-investigated-point = true;
+            root.remaining = 0;
+            root.change-state(PatrolState3D::Investigating);
+        }
+        accepted
     }
 
     callback walk(seconds: float) => {

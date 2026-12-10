@@ -1,0 +1,214 @@
+import { SceneSelection3D, SelectionOperation3D } from "../../crates/xrack/ui/drag3d.xr";
+import { GameSelection, SelectableUnit, SelectedUnit, SelectionGroup } from "../../crates/xrack/ui/game_selection.xr";
+
+struct CrewPilot { id: string, x: float, z: float, goal: float, tint: color }
+
+export component CrewRelay inherits Window {
+    title: "XRack · Crew Relay"; width: 794px; height: 448px; background: #132029;
+
+    in-out property <bool> realtime: true;
+    out property <[string]> selected <- crew.ids;
+    out property <string> primary <- crew.primary;
+    out property <int> moves-issued: 0;
+    out property <float> alpha-position <- root.alpha.z;
+    out property <float> beta-position <- root.beta.z;
+    out property <float> gamma-position <- root.gamma.z;
+    out property <bool> moving: false;
+
+    private property <bool> ready: false;
+    private property <bool> adding: false;
+    private property <[string]> picks;
+    private property <[CrewPilot]> pilots: [
+        CrewPilot { id: "Alpha", x: -1.05, z: 0.3, goal: 0.3, tint: #85ddd2 },
+        CrewPilot { id: "Beta", x: 0, z: -0.18, goal: -0.18, tint: #a6b9f8 },
+        CrewPilot { id: "Gamma", x: 1.05, z: 0.32, goal: 0.32, tint: #ffc583 },
+    ];
+    private property <CrewPilot> missing;
+    private property <CrewPilot> alpha <- Model.at(root.pilots, 0, root.missing);
+    private property <CrewPilot> beta <- Model.at(root.pilots, 1, root.missing);
+    private property <CrewPilot> gamma <- Model.at(root.pilots, 2, root.missing);
+    private property <point2d> outside: Point2D.new(-1000px, -1000px);
+    private property <scenemodel3d> scene <- deck.prepared-model();
+    private property <string> alpha-node <- Scene3D.node-reference(root.scene, 0);
+    private property <string> beta-node <- Scene3D.node-reference(root.scene, 1);
+    private property <string> gamma-node <- Scene3D.node-reference(root.scene, 2);
+    private property <[string]> spatial-selection <- [
+        root.node-for(Model.at(crew.ids, 0, "")),
+        root.node-for(Model.at(crew.ids, 1, "")),
+        root.node-for(Model.at(crew.ids, 2, "")),
+    ];
+
+    crew := GameSelection {}
+    clock := GameClock {
+        running <- root.realtime && root.moving;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            root.ready = crew.sync-roster([
+                SelectableUnit { id: "Alpha", enabled: true }, SelectableUnit { id: "Beta", enabled: true },
+                SelectableUnit { id: "Gamma", enabled: true },
+            ]);
+        }
+    }
+
+    callback commit(ids: [string]) => { root.prepare(); crew.commit(ids); }
+    callback commit-spatial(nodes: [string]) => {
+        root.picks = [];
+        for node in nodes {
+            let id = node == root.alpha-node ? "Alpha" : node == root.beta-node ? "Beta"
+                : node == root.gamma-node ? "Gamma" : "";
+            if id != "" { Model.append(root.picks, id); }
+        }
+        root.commit(root.picks);
+        root.picks = [];
+    }
+
+    callback save() => { root.prepare(); crew.save-group("Team A"); }
+    callback recall() => { root.prepare(); crew.recall-group("Team A"); }
+
+    callback send() => {
+        for pilot[row] in root.pilots {
+            if crew.contains(pilot.id) {
+                Model.set(root.pilots, row, CrewPilot { goal: -0.65, ..pilot });
+                root.moves-issued += 1;
+                root.moving = true;
+            }
+        }
+    }
+
+    callback advance(seconds: float) => {
+        if Math.is-finite(seconds) && seconds > 0 {
+            root.moving = false;
+            for pilot[row] in root.pilots {
+                let next = Math.max(pilot.goal, pilot.z - 1.4 * seconds);
+                if next != pilot.z {
+                    Model.set(root.pilots, row, CrewPilot { z: next, ..pilot });
+                }
+                if next != pilot.goal { root.moving = true; }
+            }
+        }
+    }
+
+    pure function map-point(pilot: CrewPilot) -> point2d { Point2D.new(pilot.x * 100px, pilot.z * 100px) }
+    pure function world-point(pilot: CrewPilot) -> point3d { Point3D.new(pilot.x, 0.18, pilot.z) }
+    pure function node-for(id: string) -> string {
+        id == "Alpha" ? root.alpha-node : id == "Beta" ? root.beta-node : id == "Gamma" ? root.gamma-node : ""
+    }
+
+    pure function in-map(pilot: CrewPilot, first: point2d, last: point2d) -> string {
+        let point = map.map-from-world(root.map-point(pilot), root.outside);
+        let intersects = point.x + 15px >= Math.min(first.x, last.x) && point.x - 15px <= Math.max(first.x, last.x)
+            && point.y + 15px >= Math.min(first.y, last.y) && point.y - 15px <= Math.max(first.y, last.y);
+        intersects ? pilot.id : ""
+    }
+
+    pure function map-pick(point: point2d) -> string {
+        let first = root.in-map(root.alpha, point, point);
+        let second = root.in-map(root.beta, point, point);
+        first != "" ? first : second != "" ? second : root.in-map(root.gamma, point, point)
+    }
+
+    Text { x: 24px; y: 14px; text: "Crew Relay"; font-size: 32px; color: #eff6f6; }
+    crew-status := Text {
+        x: 24px; y: 62px; color: #adc5cb;
+        text <- Strings.format("{} selected    ·    Lead {}", Model.count(crew.selection), crew.primary == "" ? "—" : crew.primary);
+    }
+    group-status := Text {
+        x: 494px; y: 62px; width: 276px; horizontal-alignment: right; color: #ffc77f;
+        text <- Model.is-empty(crew.groups) ? "Team A · empty" : "Team A · saved";
+    }
+
+    flat-picker := SceneSelection3D {
+        x: 24px; y: 100px; width: 364px; height: 241px;
+        selection <- crew.ids;
+        operation <- root.adding ? SelectionOperation3D::Add : SelectionOperation3D::Replace;
+        pick-at(point) => { root.map-pick(point) }
+        pick-in(first, last) => { [
+            root.in-map(root.alpha, first, last), root.in-map(root.beta, first, last), root.in-map(root.gamma, first, last),
+        ] }
+        selection-committed(ids) => { root.commit(ids); }
+        map := Camera2D {
+            width: 364px; height: 241px; center: Point2D.new(0px, 0px); background: #203642;
+            Rectangle { x: -160px; y: -78px; width: 320px; height: 153px; border-radius: 6px; background: #314e59; }
+            Rectangle { x: -155px; y: -66px; width: 310px; height: 2px; background: #69a19b; }
+            for pilot in root.pilots: Rectangle {
+                x <- pilot.x * 100px - 15px; y <- pilot.z * 100px - 15px;
+                width: 30px; height: 30px; border-radius: 7px; background <- pilot.tint;
+                border-width <- crew.contains(pilot.id) ? 3px : 0px; border-color: #fffce7;
+            }
+        }
+    }
+    deck := SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 241px;
+        camera: "eye"; scene-background: #203642; scene-tone-map: none; ambient-intensity: 1;
+        // The first three scene rows represent the three selectable pilots.
+        alpha-model := Model3D { mesh: "primitive:box"; position <- root.world-point(root.alpha);
+            scale: Vector3D.new(0.30, 0.30, 0.30); color <- root.pilot-color(root.alpha); }
+        beta-model := Model3D { mesh: "primitive:box"; position <- root.world-point(root.beta);
+            scale: Vector3D.new(0.30, 0.30, 0.30); color <- root.pilot-color(root.beta); }
+        gamma-model := Model3D { mesh: "primitive:box"; position <- root.world-point(root.gamma);
+            scale: Vector3D.new(0.30, 0.30, 0.30); color <- root.pilot-color(root.gamma); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.015, 0);
+            scale: Vector3D.new(3.2, 0.035, 1.53); color: #527582; pickable: false; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.04, -0.65);
+            scale: Vector3D.new(3.10, 0.02, 0.021); color: #69a19b; pickable: false; }
+        eye := Camera3D {
+            position: Point3D.new(0, 5, 0); orthographic-height: 2.41;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0, -1, 0), Vector3D.new(0, 0, -1));
+        }
+        Light3D { kind: "directional"; intensity: 1.1;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.8, -0.32)); }
+    }
+    depth-picker := SceneSelection3D {
+        x: 406px; y: 100px; width: 364px; height: 241px;
+        selection <- root.spatial-selection;
+        operation <- root.adding ? SelectionOperation3D::Add : SelectionOperation3D::Replace;
+        accept-node(node) => { node == root.alpha-node || node == root.beta-node || node == root.gamma-node }
+        pick-at(point) => { deck.pick-node(point) }
+        pick-in(first, last) => { deck.pick-visible-nodes-in-rect(first, last) }
+        selection-committed(nodes) => { root.commit-spatial(nodes); }
+    }
+    Text { x: 37px; y: 110px; text: "2D · Crew map"; color: #e0f2f2; }
+    Text { x: 421px; y: 110px; text: "3D · Deck view"; color: #e0f2f2; }
+
+    mode-button := Button { x: 24px; y: 372px; width: 176px; height: 41px;
+        text <- root.adding ? "Add picks" : "Replace picks"; clicked => { root.adding = !root.adding; } }
+    save-button := Button { x: 214px; y: 372px; width: 176px; height: 41px; text: "Save Team A"; clicked => { root.save(); } }
+    recall-button := Button { x: 404px; y: 372px; width: 176px; height: 41px; text: "Recall Team A";
+        enabled <- !Model.is-empty(crew.groups); clicked => { root.recall(); } }
+    send-button := Button { x: 594px; y: 372px; width: 176px; height: 41px; text: "Send to signal";
+        enabled <- !Model.is-empty(crew.selection); clicked => { root.send(); } }
+
+    pure function pilot-color(pilot: CrewPilot) -> color {
+        crew.contains(pilot.id) ? Colors.mix(pilot.tint, #fffce7, 0.55) : pilot.tint
+    }
+}
+
+export component SelectionProbe inherits Window {
+    out property <[SelectedUnit]> selection <- crew.selection;
+    out property <[string]> selected <- crew.ids;
+    out property <string> primary <- crew.primary;
+    out property <int> group-size <- Model.count(root.team.members);
+    out property <int> changes: 0;
+
+    private property <SelectionGroup> missing;
+    private property <SelectionGroup> team <- Model.at(crew.groups, 0, root.missing);
+    private property <SelectableUnit> a: SelectableUnit { id: "a", enabled: true };
+    private property <SelectableUnit> b: SelectableUnit { id: "b", enabled: true };
+    private property <SelectableUnit> c: SelectableUnit { id: "c", enabled: true };
+    private property <SelectableUnit> disabled: SelectableUnit { id: "c", enabled: false };
+
+    crew := GameSelection { changed(ids) => { root.changes += 1; } }
+
+    callback sync(profile: int) -> bool => {
+        crew.sync-roster(profile == 1 ? [root.c, root.b, root.a] : profile == 2 ? [root.a, root.c]
+            : profile == 3 ? [root.a, root.a] : profile == 4 ? [root.a, root.b, root.disabled]
+            : [root.a, root.b, root.c])
+    }
+    callback commit(ids: [string]) -> bool => { crew.commit(ids) }
+    callback save() -> bool => { crew.save-group("team") }
+    callback recall() -> bool => { crew.recall-group("team") }
+    callback forget() -> bool => { crew.forget-group("team") }
+}

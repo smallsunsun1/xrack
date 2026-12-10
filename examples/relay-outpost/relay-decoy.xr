@@ -1,4 +1,5 @@
-import { NavigationLink3D, NavigationPoint3D, PatrolAgent3D, PatrolState3D, SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
+import { AcousticOcclusion3D, NavigationLink3D, NavigationPoint3D, PatrolAgent3D, PatrolState3D, SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
+import { GameHearing, HearingPosition, NoiseCue, NoiseRange } from "../../crates/xrack/ui/hearing.xr";
 
 struct DecoyFinish { unlit: bool }
 
@@ -16,14 +17,18 @@ export component RelayDecoy inherits Window {
     out property <int> destination <- guard.destination;
     out property <point3d> guard-position <- guard.anchor >= 0 ? guard.position : root.guard-start;
     out property <point3d> investigation-point <- guard.investigation-point;
+    out property <float> heard-strength <- ears.last-heard.strength;
+    out property <bool> sound-blocked <- acoustics.occluded;
 
     private property <float> beacon-time: 0;
     private property <bool> beacon-active <- root.beacon-time > 0;
+    private property <string> sound-status: "Quiet lane";
     private property <int> obstacle: 0;
     private property <point3d> guard-start: Point3D.new(-3.3, 0.52, -1.35);
     private property <point3d> beacon: Point3D.new(2.78, 0.72, 1.5);
+    private property <point3d> sound-source: Point3D.new(2.6, 0.72, 0.66);
     private property <point3d> housing: Point3D.new(0, 0.8, -1.05);
-    private property <vector3d> housing-size: Vector3D.new(0.56, 1.6, 1.12);
+    private property <vector3d> housing-size: Vector3D.new(0.56, 1.6, 1.8);
     private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
     private property <DecoyFinish> unlit: DecoyFinish { unlit: true };
     private property <NavigationPoint3D> missing;
@@ -50,6 +55,8 @@ export component RelayDecoy inherits Window {
         root.beacon-time = 0;
         root.recovered = false;
         root.visits = 0;
+        root.sound-status = "Quiet lane";
+        ears.reset();
         observer.reset();
         guard.start(0);
         clock.restart();
@@ -69,10 +76,20 @@ export component RelayDecoy inherits Window {
         accepted
     }
 
+    callback tap(loudness: float) -> bool => {
+        if guard.anchor < 0 { root.reset(); }
+        let heard = !root.recovered && ears.step(0, [
+            NoiseCue { id: "decoy", range: NoiseRange::Spatial(root.sound-source, 12), loudness: loudness },
+        ]);
+        root.sound-status = heard ? "Decoy heard" : "Tap went unheard";
+        heard
+    }
+
     callback advance(seconds: float) => {
         if seconds > 0 && Math.is-finite(seconds) {
             if guard.anchor < 0 { root.reset(); }
             observer.step(seconds);
+            ears.step(seconds, []);
             guard.step(seconds);
             if root.beacon-active {
                 root.beacon-time = Math.max(0, root.beacon-time - seconds);
@@ -89,6 +106,22 @@ export component RelayDecoy inherits Window {
         field-of-view: 100;
         max-distance: 8;
         acquire-delay: 0.18;
+    }
+
+    acoustics := AcousticOcclusion3D {
+        world <- root.world;
+        listener-position <- Point3D.new(root.guard-position.x, root.guard-position.y + 0.46, root.guard-position.z);
+        source-position <- root.sound-source;
+        blocked-gain: 0.45;
+    }
+
+    ears := GameHearing {
+        listener <- HearingPosition::At3D(acoustics.listener-position);
+        transmission(cue) => { acoustics.attenuation }
+        heard(noise) => {
+            let target = match noise.position { At3D(point) => point, At2D(_) => root.guard-position };
+            guard.investigate(target);
+        }
     }
 
     guard := PatrolAgent3D {
@@ -131,7 +164,7 @@ export component RelayDecoy inherits Window {
     }
     supply-status := Text {
         x: 451px; y: 54px; width: 258px; height: 22px; horizontal-alignment: right; color: #b9ecfa;
-        text <- root.recovered ? "Supply recovered" : root.can-recover ? "Supply lane clear" : "Deploy a decoy to clear the lane";
+        text <- root.recovered ? "Supply recovered" : root.can-recover ? "Supply lane clear" : root.sound-status;
     }
 
     viewport := SceneView3D {
@@ -181,6 +214,11 @@ export component RelayDecoy inherits Window {
             mesh: "primitive:sphere"; position <- root.beacon; scale: Vector3D.new(0.21, 0.21, 0.21);
             color: #8ff4e9; material <- root.unlit;
         }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.sound-source;
+            scale: Vector3D.new(0.15, 0.15, 0.15);
+            color <- root.heard-strength > 0 ? #f3c481 : #9e866d; material <- root.unlit;
+        }
         if guard.has-investigated-point : Model3D {
             mesh: "primitive:box";
             position <- Point3D.new(root.investigation-point.x, 0.043, root.investigation-point.z);
@@ -189,13 +227,21 @@ export component RelayDecoy inherits Window {
     }
 
     deploy-button := Button {
-        x: 22px; y: 417px; width: 136px; height: 39px; text: "Deploy decoy";
+        x: 22px; y: 417px; width: 116px; height: 39px; text: "Flash decoy";
         enabled <- !root.beacon-active && !root.recovered
             && (guard.anchor < 0 || guard.state == PatrolState3D::Patrolling || guard.state == PatrolState3D::Dwelling);
         clicked => { root.deploy(); }
     }
+    quiet-button := Button {
+        x: 148px; y: 417px; width: 96px; height: 39px; text: "Quiet tap";
+        enabled <- !root.recovered; clicked => { root.tap(0.5); }
+    }
+    loud-button := Button {
+        x: 254px; y: 417px; width: 96px; height: 39px; text: "Loud tap";
+        enabled <- !root.recovered; clicked => { root.tap(1); }
+    }
     supply-button := Button {
-        x: 169px; y: 417px; width: 153px; height: 39px; text: "Collect supply";
+        x: 360px; y: 417px; width: 128px; height: 39px; text: "Collect supply";
         enabled <- root.can-recover; clicked => { root.recover(); }
     }
     reset-button := Button {

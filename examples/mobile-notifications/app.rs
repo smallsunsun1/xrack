@@ -1,5 +1,5 @@
 use reminders_ui::RemindersDemo;
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 use xrack_platform_winit::{
     Desktop, LocalNotification, MobileNotificationSettings, MobilePermission,
     NotificationPreference, PermissionStatus, ReminderChannel, spawn_local,
@@ -50,11 +50,19 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
         });
     });
     let route_ui = weak.clone();
+    let delivery_count = Cell::new(0u32);
     desktop.on_open_url(move |url| {
         if url == ROUTE
             && let Some(mut ui) = route_ui.upgrade()
         {
-            ui.set_opened("Opened plant reminder".into());
+            let count = delivery_count.get().saturating_add(1);
+            delivery_count.set(count);
+            let status = if count == 1 {
+                "Opened plant reminder".to_owned()
+            } else {
+                format!("Opened plant reminder ({count})")
+            };
+            ui.set_opened(status.into());
         }
     })?;
     let perform = Rc::new(move |action| {

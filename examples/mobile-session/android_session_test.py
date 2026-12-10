@@ -2,22 +2,38 @@
 
 import argparse
 from pathlib import Path
-import time
 
 from examples.android.uiautomator import Device
 
 PACKAGE = "dev.xrack.mobile_session"
 ACTIVITY = f"{PACKAGE}/dev.xrack.platform.XRackActivity"
+HOME_LINK = "xrack-session://home"
 
 
-def resume(device: Device) -> None:
+def resume(device: Device, *, open_home: bool = False) -> None:
+    intent = ("-a", "android.intent.action.VIEW", "-d", HOME_LINK) if open_home else ()
     device.call(
-        "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", ACTIVITY
+        "shell",
+        "am",
+        "start",
+        "-W",
+        "--activity-reorder-to-front",
+        *intent,
+        "-n",
+        ACTIVITY,
     )
 
 
 def background(device: Device) -> None:
     device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+
+
+def verify_cleared_draft(device: Device, transient: int) -> None:
+    device.find("Draft: []")
+    device.find("Saved count: 18")
+    device.find("Orders: 0")
+    device.find("Restoration home")
+    device.find(f"Transient: {transient}")
 
 
 def verify(device: Device) -> None:
@@ -37,16 +53,7 @@ def verify(device: Device) -> None:
     if device.call("shell", "pidof", PACKAGE) != original_pid:
         raise AssertionError("The live-resume check created another process")
 
-    background(device)
-    deadline = time.monotonic() + 15
-    while True:
-        device.call("shell", "am", "kill", PACKAGE)
-        if not device.call("shell", "pidof", PACKAGE, "||", "true"):
-            break
-        if time.monotonic() >= deadline:
-            raise AssertionError("Android kept the background process alive")
-        time.sleep(0.2)
-
+    device.kill_background_process(PACKAGE)
     resume(device)
     device.find("Draft: [草稿🚀]")
     device.find("Saved count: 17")
@@ -58,6 +65,35 @@ def verify(device: Device) -> None:
         raise AssertionError("The restored activity must run in a new process")
     print(
         f"PASS native Android live resume and process restoration ({original_pid} → {restored_pid})"
+    )
+
+    device.kill_background_process(PACKAGE)
+    resume(device, open_home=True)
+    device.find("Link saw draft: [草稿🚀]")
+    device.find("Draft: [草稿🚀]")
+    device.find("Orders: 1")
+    device.find("Restoration home")
+    linked_pid: str = device.call("shell", "pidof", PACKAGE)
+    if not linked_pid or linked_pid in (original_pid, restored_pid):
+        raise AssertionError("The startup link must open in a new process")
+    print("PASS Android delivered the launch URL against the restored draft")
+
+    device.tap("Clear draft")
+    verify_cleared_draft(device, transient=1)
+    background(device)
+    resume(device)
+    verify_cleared_draft(device, transient=1)
+    if device.call("shell", "pidof", PACKAGE) != linked_pid:
+        raise AssertionError("The cleared draft did not resume in the same process")
+
+    device.kill_background_process(PACKAGE)
+    resume(device)
+    verify_cleared_draft(device, transient=0)
+    cleared_pid: str = device.call("shell", "pidof", PACKAGE)
+    if not cleared_pid or cleared_pid in (original_pid, restored_pid, linked_pid):
+        raise AssertionError("The cleared snapshot must restore into another process")
+    print(
+        f"PASS Android restored the cleared draft and new revision ({linked_pid} → {cleared_pid})"
     )
 
 

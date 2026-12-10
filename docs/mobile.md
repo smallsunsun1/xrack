@@ -107,7 +107,9 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 ```
 
-The default package is iPhone and iPad applications, and the minimum system is iOS 18.2. The rule is for the UIKit scene configuration of XRack. Use `ios_infoplists` to upload your plist to declare a quantity description, URL Scheme and application configuration. `ios_options` Available icons, entitlements or proviviging profile. [Alarm Example Configuration](../examples/mobile-notifications/BUILD.bazel)
+The default package supports iPhone and iPad with iOS 18.2 or later. The rule supplies XRack's UIKit scene configuration, a launch screen, and all four iPad interface orientations for multitasking. Use `ios_infoplists` to supply app settings such as permission descriptions and URL schemes. Include a launch screen and all four iPad orientations in a custom plist when you want your app to participate in Split View. Use `ios_options` for icons, entitlements, or a provisioning profile. [Notification example configuration](../examples/mobile-notifications/BUILD.bazel) · [Apple orientation requirements for multitasking](https://developer.apple.com/documentation/uikit/uiviewcontroller/supportedinterfaceorientations)
+
+Standalone iOS windows use the UIKit rendering view's safe-area insets in logical points. Layout and input follow changes to those insets, including changes made by the host view controller while the window keeps the same size. Reserve application-specific margins with the usual `.xr` padding properties. [UIKit safe-area insets](https://developer.apple.com/documentation/uikit/uiview/safeareainsets)
 
 The real machine packs with the same goal and `--config=ios-device`. Sets `provisioning_profile` in `ios_options` and allows Xcode to access signature identities matching Bundle ID, description files and target devices. Develops the installation and App Store distribution of signature materials that match each. [I'm sorry, rules_apple, the real thing is packed.](https://github.com/bazelbuild/rules_apple/blob/main/doc/tutorials/ios-app.md)
 
@@ -120,6 +122,16 @@ The call `Desktop::credential_store()` application can be set `ios_keychain = Tr
 ## App language
 
 Independent Rust applies the application language preferences provided by the default use system. Fluent language packages are negotiated in preference order, and the number format uses the regional rules for the preferred language. Use `MyApp::new_with_locale(desktop.locale_context()?)` to read translations when components are initialised. Select the language in application `Desktop::set_locale` and use `Desktop::follow_system_locale` to restore the system preference. Android can update the language in the current Activity if the list is processed `locale|layoutDirection`. Available `android_locale_config = "@xml/app_locales"` for the default Android Manifest to register an application language and make XML available by `android_resources`. iOS selects the language according to the system and the language preferred by the application of the declaration. [Example of moving language](../examples/mobile-localization/README.md)
+
+## Input methods and accessibility
+
+In a standalone Android or iOS window, an accessibility click that moves input focus to a control commits the editor's marked text before the click handler runs. The edit goes through the editor's validation and `edited` callback. XRack checks the clicked control again after the edit, since the callback may have disabled or replaced it. A button with `focus-on-click: false` can act while composition continues. See the [embedded SDK input guide](mobile-sdk.md#input-methods-in-embedded-views) for the SDK fixtures.
+
+The Android device suite checks this behavior in the standalone controls app. It uses XRack's test keyboard to send marked text and Android's accessibility API to switch a setting and apply the draft. Run the test on a dedicated emulator.
+
+```sh
+bazel run //examples/android:device_suite -- --serial emulator-5570 ime_accessibility_ui_test
+```
 
 ## Animation scheduling in standalone windows
 
@@ -142,7 +154,7 @@ Use back in interface when opening the system panel or requesting authorization 
 | Open sensitive pages and get the system to verify the device owner. | [Example of Device Authentication](../examples/mobile-authentication/README.md) |
 | Photos, multiple selections from photo albums, preservation of photographs | [Example of camera and album](../examples/mobile-camera/README.md) |
 | Receive documents from the system Open Method | [Example of document received](../examples/mobile-documents/README.md) |
-| Receive a file dragged from another app in split-screen mode | [System file drag and drop](../examples/mobile-file-drop/README.md) |
+| Drag files into or out of apps in split-screen mode | [System file drag and drop](../examples/mobile-file-drop/README.md) |
 | Read files, remember directories, export or share files | [File & Sharing Interface](desktop.md#ios-files-and-photos) |
 | Import project directories and relative path resources from `.xr` `FileDialog` | [Android Directory Import](../examples/android/guide.zh-CN.md#声明式目录导入) · [iOS Directory Import](../examples/ios/guide.zh-CN.md#声明式目录导入) |
 | Play clicks, confirmations and beeps | [Move SoundEffect Example](../examples/sound_effect/MOBILE.md) |

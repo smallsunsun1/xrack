@@ -49,6 +49,15 @@ impl SessionState {
         }
     }
 
+    pub(crate) fn defer_open_request<T>(&self, request: T, pending: &mut Vec<T>) -> Option<T> {
+        if self.startup.get() {
+            pending.push(request);
+            None
+        } else {
+            Some(request)
+        }
+    }
+
     pub(crate) fn finish_startup(&self) {
         self.startup.set(false);
     }
@@ -79,6 +88,40 @@ mod tests {
             SessionState::new(|| Ok(None), |_| panic!("late restore changed live state"));
         unfinished.finish_startup();
         unfinished.restore(b"late");
+    }
+
+    #[test]
+    fn launch_requests_wait_for_restore_and_keep_arrival_order() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let state = SessionState::new(
+            || Ok(None),
+            move |_| {
+                observed.borrow_mut().push("snapshot");
+                Ok(())
+            },
+        );
+        let mut pending = Vec::new();
+        assert_eq!(state.defer_open_request("url", &mut pending), None);
+        assert_eq!(state.defer_open_request("document", &mut pending), None);
+        assert!(events.borrow().is_empty());
+
+        state.restore(b"draft");
+        events.borrow_mut().append(&mut pending);
+        assert_eq!(*events.borrow(), ["snapshot", "url", "document"]);
+        assert_eq!(
+            state.defer_open_request("next URL", &mut pending),
+            Some("next URL")
+        );
+
+        let no_snapshot = SessionState::new(|| Ok(None), |_| Ok(()));
+        assert_eq!(no_snapshot.defer_open_request("url", &mut pending), None);
+        no_snapshot.finish_startup();
+        assert_eq!(pending, ["url"]);
+        assert_eq!(
+            no_snapshot.defer_open_request("next URL", &mut pending),
+            Some("next URL")
+        );
     }
 
     #[test]

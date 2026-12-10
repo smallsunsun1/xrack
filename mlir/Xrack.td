@@ -688,7 +688,7 @@ def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
     AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float, XR_Length, XR_Bool, XR_Color, XR_Brush]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
 def XR_PhysicsFunctionOp : XR_ExpressionOp<"physics_function",
-    (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_RecordList]>>:$inputs),
+    (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_RecordList]>>:$inputs),
     AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Int, XR_Float, XR_Bool, XR_IntList, XR_PhysicsContact3DList, XR_PhysicsHit3D, XR_PhysicsHit3DList]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
 def XR_PhysicsContact3DFieldOp : XR_ExpressionOp<"physics_contact3d_field", (ins XR_PhysicsContact3D:$input),

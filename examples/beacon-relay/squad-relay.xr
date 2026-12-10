@@ -1,0 +1,149 @@
+import { CameraSubject, GroupCamera } from "../../crates/xrack/ui/group_camera.xr";
+
+export component SquadRelay inherits Window {
+    title: "XRack · Squad Relay"; width: 794px; height: 449px; background: #132029;
+
+    in-out property <bool> realtime: true;
+    out property <float> flat-height <- flat.frame.height;
+    out property <float> depth-height <- deck.frame.height;
+    out property <bool> flat-framed <- root.contains(root.flat-west) && root.contains(root.flat-east);
+    out property <bool> depth-framed <- root.depth-west.inside && root.depth-east.inside;
+
+    private property <length> viewport-width: 364px;
+    private property <length> viewport-height: 240px;
+    private property <bool> spread: false;
+    private property <bool> shifted: false;
+    private property <bool> rotated: false;
+    private property <float> offset <- root.shifted ? 1.6 : 0;
+    private property <float> separation <- root.spread ? 2.6 : 0.56;
+    private property <point3d> west <- Point3D.new(root.offset - root.separation, 0.23, -0.28);
+    private property <point3d> east <- Point3D.new(root.offset + root.separation, 0.23, 0.28);
+    private property <point2d> west-map <- root.map-point(root.west);
+    private property <point2d> east-map <- root.map-point(root.east);
+    private property <point2d> offscreen: Point2D.new(-1000px, -1000px);
+    private property <point2d> flat-west <- map.map-from-world(root.west-map, root.offscreen);
+    private property <point2d> flat-east <- map.map-from-world(root.east-map, root.offscreen);
+    private property <projectedpoint3d> depth-west <- view.project(root.west);
+    private property <projectedpoint3d> depth-east <- view.project(root.east);
+
+    flat := GroupCamera {
+        aspect <- root.viewport-width / root.viewport-height;
+        minimum-height: 100; padding: 24; center-half-life: 0.18; zoom-half-life: 0.30;
+        subjects <- [root.flat-subject(root.west-map), root.flat-subject(root.east-map)];
+    }
+    deck := GroupCamera {
+        aspect <- root.viewport-width / root.viewport-height;
+        minimum-height: 1; padding: 0.24; depth-padding: 3; center-half-life: 0.18; zoom-half-life: 0.30;
+        orientation <- Quaternion3D.look-rotation(root.rotated ? Vector3D.new(0.85, -1, -0.7)
+            : Vector3D.new(0.22, -0.9, -1.1), Vector3D.new(0, 1, 0));
+        subjects <- [
+            CameraSubject { position: root.west, radius: 0.19 },
+            CameraSubject { position: root.east, radius: 0.19 },
+        ];
+    }
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    pure function map-point(world: point3d) -> point2d { Point2D.new(world.x * 100px, world.z * 100px) }
+    pure function flat-subject(point: point2d) -> CameraSubject {
+        CameraSubject { position: Point3D.new(point.x / 1px, point.y / 1px, 0), radius: 18 }
+    }
+    pure function contains(point: point2d) -> bool {
+        point.x >= 0px && point.x <= root.viewport-width && point.y >= 0px && point.y <= root.viewport-height
+    }
+
+    callback advance(seconds: float) => { flat.step(seconds); deck.step(seconds); }
+    callback toggle-spread() => { root.spread = !root.spread; root.advance(0); }
+    callback toggle-shift() => { root.shifted = !root.shifted; root.advance(0); }
+    callback toggle-orbit() => { root.rotated = !root.rotated; root.advance(0); }
+    callback snap() => { flat.snap(); deck.snap(); }
+
+    Text { x: 24px; y: 14px; text: "Squad Relay"; font-size: 32px; color: #eff6f6; }
+    squad-status := Text {
+        x: 24px; y: 62px; width: 420px; height: 24px; color: #adc5cb;
+        text <- root.flat-framed && root.depth-framed ? "Both pilots in frame" : "Preparing cameras";
+    }
+
+    map := Camera2D {
+        x: 24px; y: 100px; width: root.viewport-width; height: root.viewport-height; background: #203642;
+        center <- Point2D.new(flat.frame.center.x * 1px, flat.frame.center.y * 1px);
+        zoom <- (root.viewport-height / 1px) / (flat.initialized ? flat.frame.height : 100);
+        Rectangle { x: -500px; y: -44px; width: 1120px; height: 88px; background: #314e59; }
+        for tick in 22: Rectangle {
+            x <- -490px + tick * 50px; y: -4px; width: 2px; height: 8px; background: #6a8c96;
+        }
+        Rectangle { x <- root.west-map.x - 11px; y <- root.west-map.y - 11px;
+            width: 22px; height: 22px; border-radius: 11px; background: #83dfd1; }
+        Rectangle { x <- root.east-map.x - 11px; y <- root.east-map.y - 11px;
+            width: 22px; height: 22px; border-radius: 11px; background: #ffbf78; }
+    }
+    view := SceneView3D {
+        x: 406px; y: 100px; width: root.viewport-width; height: root.viewport-height; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+        eye := Camera3D {
+            position <- deck.frame.eye; orientation <- deck.frame.orientation;
+            orthographic-height <- deck.frame.height;
+            near-clip <- deck.frame.near-clip; far-clip <- deck.frame.far-clip;
+        }
+        Light3D { kind: "directional"; intensity: 1.25;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0.6, 0, 0);
+            scale: Vector3D.new(11.2, 0.08, 0.88); color: #527582; }
+        for tick in 22: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-4.90 + tick * 0.5, 0.05, 0);
+            scale: Vector3D.new(0.024, 0.016, 0.08); color: #8fb5be;
+        }
+        Model3D { mesh: "primitive:sphere"; position <- root.west;
+            scale: Vector3D.new(0.15, 0.15, 0.15); color: #83dfd1; }
+        Model3D { mesh: "primitive:sphere"; position <- root.east;
+            scale: Vector3D.new(0.15, 0.15, 0.15); color: #ffbf78; }
+    }
+    Text { x: 38px; y: 112px; text: "2D · Ground plan"; color: #e0f2f2; }
+    Text { x: 421px; y: 112px; text: "3D · Orthographic"; color: #e0f2f2; }
+    flat-height-label := Text { x: 38px; y: 304px; width: 330px; color: #e9f6f6;
+        text <- Strings.format("View height {} px", Math.round(root.flat-height)); }
+    depth-height-label := Text { x: 421px; y: 304px; width: 330px; color: #e9f6f6;
+        text <- Strings.format("View height {} m", I18n.format-number(root.depth-height, 2)); }
+    spread-button := Button { x: 24px; y: 373px; width: 176px; height: 41px;
+        text <- root.spread ? "Gather squad" : "Spread squad"; clicked => { root.toggle-spread(); } }
+    shift-button := Button { x: 214px; y: 373px; width: 176px; height: 41px;
+        text: "Shift squad"; clicked => { root.toggle-shift(); } }
+    orbit-button := Button { x: 404px; y: 373px; width: 176px; height: 41px;
+        text: "Rotate 3D view"; clicked => { root.toggle-orbit(); } }
+    snap-button := Button { x: 594px; y: 373px; width: 176px; height: 41px;
+        text: "Snap framing"; clicked => { root.snap(); } }
+}
+
+export component CameraGroupProbe inherits Window {
+    in-out property <int> profile: 0;
+    in-out property <float> aspect: 2;
+    in-out property <bool> rotated: false;
+    out property <float> width-result <- rig.frame.width;
+    out property <float> height-result <- rig.frame.height;
+    out property <float> center-x <- rig.frame.center.x;
+    out property <float> eye-z <- rig.frame.eye.z;
+    out property <float> near <- rig.frame.near-clip;
+    out property <float> far <- rig.frame.far-clip;
+    private property <[CameraSubject]> empty;
+
+    rig := GroupCamera {
+        aspect <- root.aspect;
+        orientation <- root.rotated ? Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 90) : Quaternion3D.identity();
+        padding: 0.5; minimum-height: 1; depth-padding: 2;
+        center-half-life: 0.25; zoom-half-life: 0.5;
+        subjects <- root.profile == 1 ? [root.subject(-0.5, 0, 0.5), root.subject(0.5, 0, 0.5)]
+            : root.profile == 2 ? [root.subject(2, 0, 0.5), root.subject(6, 0, 0.5)]
+            : root.profile == 3 ? root.empty : root.profile == 4 ? [root.subject(0, 0, -1)]
+            : root.profile == 5 ? [root.subject(0, -5, 0.5), root.subject(0, 5, 0.5)]
+            : [root.subject(-2, 0, 0.5), root.subject(2, 0, 0.5)];
+    }
+
+    pure function subject(x: float, z: float, radius: float) -> CameraSubject {
+        CameraSubject { position: Point3D.new(x, 0, z), radius: radius }
+    }
+
+    callback snap() -> bool => { rig.snap() }
+    callback step(seconds: float) -> bool => { rig.step(seconds) }
+}

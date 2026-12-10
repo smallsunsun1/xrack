@@ -97,7 +97,9 @@ XRackContent(
 )
 ```
 
-Compose recomposition preserves the view and component state for the same `identity`. Use `onUpdate` to synchronize host state with XRack. When `identity` changes or the view leaves the composition, the adapter invokes the cleanup returned by `onMount` and closes the native view. The internal `FrameLayout` can hold an anchored WebView.
+Compose recomposition preserves the view and component state for the same `identity`. Use `onUpdate` to synchronize host state with XRack. When `identity` changes or the view leaves the composition, the adapter invokes the cleanup returned by `onMount` and closes the native view. The internal `FrameLayout` can hold anchored WebViews and file drag regions.
+
+For a host layout that should keep its controls clear of the system bars and the software keyboard, apply `Modifier.safeDrawingPadding()` to the surrounding Compose layout. If the view still overlaps the keyboard, XRack insets the remaining overlap. [Compose window insets](https://developer.android.com/develop/ui/compose/system/insets-ui)
 
 SwiftUI's `XRackContent` passes the UIKit view to `onMount`. When the `XRackComponent` changes or leaves the view tree, the adapter runs that mount's cleanup function. [UIKit view lifecycle in SwiftUI](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
 
@@ -111,6 +113,8 @@ XRackContent(component, onMount: { view in
 ```
 
 [Shared lifecycle example](../bindings/mobile/consumer/composition_host.xr)
+
+The same example includes a form with a bottom-anchored Save button. Resize the host while the keyboard is open to try how the form retains the focused editor and keeps the button above the keyboard.
 
 ## Properties and host callbacks
 
@@ -325,6 +329,10 @@ The notification opens the action to schedule the alarm. Call `XRackLocalNotific
 
 iOS uses `authorizationStatus()` search permissions, and `requestAuthorization()` requests permissions. The delay unit is the second. The host sets its own `UNUserNotificationCenterDelegate` on application startup, calls `XRackLocalNotifications.activation(from: response)` in `didReceive` and determines how the foreground is displayed by `willPresent`. You can also process cold startup from `UIScene.ConnectionOptions.notificationResponse` when using the UIKit scene. [Apple local announcement](https://developer.apple.com/documentation/usernotifications/scheduling-a-notification-locally-from-your-app) · [Notification Agent](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate)
 
+For a UIKit app with multiple windows, keep one `XRackLocalNotifications.ActivationQueue` on the main actor. Pass the scene's `session.persistentIdentifier` to `enqueue(_:forScene:)` when a response provides `targetScene` or arrives in the scene's connection options. Once the component is mounted, use `take(forScene:)` to consume its taps. The queue matches duplicate responses from both paths, preserves newly delivered reminders that reuse the same notification ID, and keeps up to 32 pending taps and 32 recent deliveries. Pass `includingUntargeted: true` after the host selects a destination for a response with no scene. [Notification response target scene](https://developer.apple.com/documentation/usernotifications/unnotificationresponse/targetscene)
+
+Set `Request.targetContentIdentifier` and a matching `UISceneActivationConditions` preference to help UIKit select the right window. When a route requires a particular open session, resolve `Activation.targetContentIdentifier` against the app's sessions and request activation of that session if UIKit chose a different scene. The iPad SwiftPM example uses the scheduling window's session identifier, opens a second window before tapping the notification, and checks that an ordinary new window starts without a previous tap. [UIKit scene activation conditions](https://developer.apple.com/documentation/uikit/uisceneactivationconditions)
+
 ```swift
 if try await XRackLocalNotifications.requestAuthorization() {
     try await XRackLocalNotifications.schedule(.init(
@@ -496,7 +504,9 @@ activity.requiredUserInfoKeys = [stateKey]
 scene.userActivity = activity
 ```
 
-To restore the full stack, you can save the list of defined routers, call an executive `navigation.reset-to(route-path)` public call on the new component and then mount the view. Moves the `RestorationConsumer` demonstration draft of the SDK example, the record list, and the two-stage stack. Android Example Support `--ez xrack-restore true` with host side test added `--test_arg=--restoration` to verify the recovery of the original task after the background process is recovered. The iOS `XRackConsumer` scheme uses `--restore-state` to save and restore scene activity by `UIWindowSceneDelegate`. Validates first by entering the application background, then closing the process from Xcode and restarting.
+To restore navigation, save `route-path` with the other properties, then call `navigation.reset-to(route-path)` on the new component before mounting the view. The SDK's `RestorationConsumer` example restores a draft, a record list, and a two-page stack. Run the Android host test with `--test_arg=--restoration`, or run `testSavedSceneRestoresDraftAndStackInANewProcess` in the generated iOS `XRackConsumer` project. Both tests restart the app with a saved draft, clear it, and restart again to verify the latest snapshot.
+
+When a link opens the host, apply the saved values and restore navigation before dispatching the route. In Android's `RestorationActivity` example, restore in `onCreate` before handling the initial Intent, and handle new links in `onNewIntent`. In the UIKit example, hold the route while waiting for scene restoration and dispatch it once the snapshot has been applied or the scene becomes active without one. Both examples use `xrack-sdk-restore://home` to read the recovered draft and select Home even if Details was the saved page. The Android `--restoration` test includes this case. Generate the SwiftPM consumer with `make_ios_consumer.py --restoration-links` and run `RestorationLinksUITests` to exercise the corresponding UIKit flow. [Android Activity.onNewIntent](https://developer.android.com/reference/android/app/Activity#onNewIntent(android.content.Intent)) · [UIKit scene restoration callback](https://developer.apple.com/documentation/uikit/uiscenedelegate/scene%28_%3Arestoreinteractionstatewith%3A%29)
 
 <a name="屏幕方向"></a>
 
@@ -525,7 +535,7 @@ Each Android Activity or iPadOS `UIWindowScene` can hold its own XRack component
 
 ## Accessibility in embedded views
 
-`XRackSurfaceView` and `XRackView` generate barrier-free trees from layouts and drawing shared scenes for delivery to the original node provider in Android and to the iOS barrier-free containers. You can use `accessible-name` in `.xr` to name controls such as buttons, sliders, etc. Embedded view to support focus, button activation, text value editing, range adjustment and scroll viewing. Accessibility moves into the same component state and back, and homeowners can read changed properties as they normally do.
+`XRackSurfaceView` and `XRackView` use the same scene and layout for rendering and accessibility. They expose virtual nodes on Android and UIKit accessibility elements on iOS. Use `accessible-name` in `.xr` to label controls for screen readers. Accessibility focus, button activation, text edits, range adjustments, and scroll actions use the same component state as touch and keyboard input.
 
 You can set the status text `accessible-live: polite;` or `accessible-live: assertive;`. Android maps priority to the live region of the virtual node of the system and uses it to send text change events. iOS By AccessKit to UIKit. The normal state `polite` of sync completion is suitable for the state of emergency `assertive`. The updated text does not need to move the focus, and the empty state does not generate new broadcast content. [Example of status alert for the same.xr](../bindings/mobile/consumer/live_status.xr)
 
@@ -533,9 +543,9 @@ Android's `//examples/android:accessibility_probe` activates the virtual button 
 
 ## Input methods in embedded views
 
-The host will connect to the system keyboard when editing controls such as `XRackSurfaceView` or `XRackView` focus `LineEdit`, `TextEdit`. Keyboard type follows control `input-type` and the input method allows you to read the selection, submit the group text or edit on both sides of the current cursor. The Chinese input method group contents are drawn in the control to confirm that the text of the `.xr` update is bound and triggered `edited`.
+When a `LineEdit` or `TextEdit` gains focus, `XRackSurfaceView` and `XRackView` connect it to the system keyboard. The keyboard type follows `input-type`. The editor displays the IME's marked text during composition. When a tap or accessibility activation moves input focus away from the editor, XRack commits the displayed composition through the editor's validation and `edited` callback before dispatching the action. A button with `focus-on-click: false` can be used while composition continues.
 
-Android `embedded-sdk` probes and iOS `XRackConsumer` UI tests can verify the number of calls across the emoji selection, Chinese combination input, post-submission cursors, and `.xr` returns.
+The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callback order. For the accessibility and IME regression on Android, run `//bindings/mobile/consumer:embedded_android_ui_test` with `--test_arg=--accessibility-ime`, the consumer APK, the probe APK from `//examples/android:accessibility_probe`, and the emulator serial. On iOS, run `ConsumerUITests.testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick` in the generated consumer project.
 
 ### Hardware Keyboard
 
@@ -615,6 +625,10 @@ On Android 13 or more test simulators, you can use `bazel run //bazel:adb -- -s 
 <a name="嵌入视图的文件拖放"></a>
 
 ## File drag and drop in embedded views
+
+To drag files out of XRack, assign an ID to a dedicated region such as `file-drag-handle := TouchArea { ... }`. On Android, embed `XRackSurfaceView` directly in a `FrameLayout` so the system gesture surface can follow the region. Call `view.attachFileDrag("file-drag-handle", files)` in Kotlin and use `awaitReady()` to wait for the copies. In Swift, call `try await view.attachFileDrag(anchor: "file-drag-handle", files: urls)`. Press and hold the region, then drag to a system destination to deliver copies. Keep the returned handle to manage the region and call `close()` to detach it. A hidden, disabled, or popup-covered region cannot start a new drag. [Shared example](../examples/mobile-file-drop/README.md) · [Android drag permissions](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/enable-drag-drop) · [UIKit item provider](https://developer.apple.com/documentation/foundation/nsitemprovider)
+
+With Compose, call `attachFileDrag` in `XRackContent.onMount` after opening the component. Use the cleanup function to cancel any coroutine waiting for preparation. With SwiftUI, start a `Task` in `XRackContent.onMount` and cancel it in the cleanup function. SwiftUI teardown closes the drag regions registered on that view, and a pending copy from an earlier mount cannot attach to a replacement component. [SwiftUI fixture](../bindings/mobile/verification/ios/ConsumerApp.swift)
 
 Declare `DropArea { accept-files: true; }` in an `XRackSurfaceView` or `XRackView` to receive system file drops. Android grants temporary `content://` read access through the drag event. On iOS, `UIDropInteraction` obtains copies from the item providers. Use `file-extensions` to filter drops and `position-changed` and `exited` for drag feedback. [Android multi-window drag and drop](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window) · [UIKit drop destinations](https://developer.apple.com/documentation/uikit/making-a-view-into-a-drop-destination)
 

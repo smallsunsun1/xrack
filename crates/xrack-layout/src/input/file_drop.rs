@@ -1,10 +1,11 @@
 use crate::{
-    Interaction, LayoutNode, Point, Target, TextEditContext,
+    Interaction, LayoutNode, LayoutSpace, Point, Rect, RoundedClip, Target, TextEditContext,
+    Transform2D, WindowSpace,
     drag::{Context, DragUpdate, send},
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 use xrack_runtime::ItemKind;
-use xrack_runtime::{DragAction, DragEvent, Length, Node, Value};
+use xrack_runtime::{DragAction, DragEvent, Length, Node, Value, is_window_overlay};
 
 /// Native file drags carry a batch and a window-local position.
 #[derive(Debug)]
@@ -153,6 +154,43 @@ impl FileDropScope {
             .map(|hit| hit.target)
     }
 
+    /// Capture the file targets in the current frame without retaining UI-thread state.
+    #[doc(hidden)]
+    pub fn snapshot(&self, scene: &Node, layout: &LayoutNode) -> FileDropTargets {
+        if self.blocked {
+            return FileDropTargets::default();
+        }
+        FileDropTargets {
+            normal: self.regions(scene, layout, self.modal.as_deref().unwrap_or_default()),
+            popups: self
+                .popups
+                .iter()
+                .filter_map(|path| {
+                    Some((
+                        layout.at_path(path)?.bounds,
+                        self.regions(scene, layout, path),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    fn regions(&self, scene: &Node, layout: &LayoutNode, scope: &[usize]) -> Vec<DropRegion> {
+        let mut regions = Vec::new();
+        if let (Some(node), Some(item)) = (scene.at_path(scope), layout.at_path(scope)) {
+            collect_regions(
+                scene,
+                node,
+                item,
+                &self.transitions,
+                &mut scope.to_vec(),
+                &mut Vec::new(),
+                &mut regions,
+            );
+        }
+        regions
+    }
+
     fn hit_paths(
         &self,
         scene: &Node,
@@ -208,17 +246,133 @@ impl FileDropScope {
         };
         let (target, local) = context.find(point, &|node, item| {
             let point = item.map_from_window(point)?;
-            (node.kind == ItemKind::DropArea
-                && node.boolean("accept-files", false)
-                && !matches!(node.properties.get("drop-action"), Some(Value::DragAction(action)) if *action != DragAction::Copy)
-                && extensions_match(node.strings("file-extensions")))
-            .then_some(Point {
-                x: point.x - item.bounds.x,
-                y: point.y - item.bounds.y,
-            })
+            (accepts_file_copy(node) && extensions_match(node.strings("file-extensions")))
+                .then_some(Point {
+                    x: point.x - item.bounds.x,
+                    y: point.y - item.bounds.y,
+                })
         })?;
         Some(FileHit { target, local })
     }
+}
+
+fn accepts_file_copy(node: &Node) -> bool {
+    node.kind == ItemKind::DropArea
+        && node.boolean("accept-files", false)
+        && !matches!(node.properties.get("drop-action"), Some(Value::DragAction(action)) if *action != DragAction::Copy)
+}
+
+/// A read-only projection of the prepared file-drop hit regions.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FileDropTargets {
+    normal: Vec<DropRegion>,
+    popups: Vec<(Rect, Vec<DropRegion>)>,
+}
+
+impl FileDropTargets {
+    pub fn is_empty(&self) -> bool {
+        self.normal.is_empty() && self.popups.iter().all(|(_, regions)| regions.is_empty())
+    }
+
+    pub fn target(&self, point: Point) -> Option<&Target> {
+        self.popups
+            .iter()
+            .find(|(bounds, _)| bounds.contains(point))
+            .map_or(&self.normal, |(_, regions)| regions)
+            .iter()
+            .find(|region| region.clips.iter().all(|clip| clip.contains(point)))
+            .map(|region| &region.target)
+    }
+}
+
+struct DropRegion {
+    target: Target,
+    clips: Vec<DropClip>,
+}
+
+#[derive(Clone, Copy)]
+struct DropClip {
+    shape: RoundedClip,
+    inverse: Transform2D<WindowSpace, LayoutSpace>,
+}
+
+impl DropClip {
+    fn rect(bounds: Rect, inverse: Transform2D<WindowSpace, LayoutSpace>) -> Self {
+        Self {
+            shape: RoundedClip {
+                bounds,
+                radii: [0.0; 4],
+            },
+            inverse,
+        }
+    }
+
+    fn contains(self, point: Point) -> bool {
+        self.shape.contains(self.inverse.map_point(point))
+    }
+}
+
+fn collect_regions(
+    scene: &Node,
+    node: &Node,
+    item: &LayoutNode,
+    transitions: &BTreeSet<Vec<usize>>,
+    path: &mut Vec<usize>,
+    clips: &mut Vec<DropClip>,
+    regions: &mut Vec<DropRegion>,
+) {
+    if !item.visible || !item.enabled || transitions.contains(path) {
+        return;
+    }
+    let Some(inverse) = item.inverse_transform() else {
+        return;
+    };
+    let clip_count = clips.len();
+    clips.push(DropClip::rect(item.clip, inverse));
+    if !item.overflow {
+        clips.push(DropClip::rect(item.bounds, inverse));
+    }
+    let chain = std::iter::successors(item.ancestor_shapes.as_deref(), |clip| {
+        clip.parent.as_deref()
+    });
+    for clip in chain {
+        let inverse = clip
+            .space
+            .as_deref()
+            .map_or(Some(Transform2D::IDENTITY), |space| space.inverse);
+        let Some(inverse) = inverse else {
+            clips.truncate(clip_count);
+            return;
+        };
+        clips.push(DropClip {
+            shape: clip.shape,
+            inverse,
+        });
+    }
+    for (index, child, child_item) in item.paint_entries(node).rev() {
+        if is_window_overlay(child.kind) {
+            continue;
+        }
+        let depth = path.len();
+        path.extend_from_slice(index.as_slice());
+        collect_regions(scene, child, child_item, transitions, path, clips, regions);
+        path.truncate(depth);
+    }
+    if node.boolean("enabled", true)
+        && accepts_file_copy(node)
+        && let Some(node) = scene.at_path(path)
+    {
+        let mut constraints = clips.clone();
+        if item.overflow {
+            constraints.push(DropClip::rect(item.bounds, inverse));
+        }
+        regions.push(DropRegion {
+            target: Target::from_node(path.clone(), node, false, scene.row_key_at(path)),
+            clips: constraints,
+        });
+    }
+    clips.truncate(clip_count);
 }
 
 fn accepts_extension(filters: &[String], extension: Option<&str>) -> bool {

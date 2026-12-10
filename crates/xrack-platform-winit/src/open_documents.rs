@@ -3,7 +3,10 @@
 use crate::desktop::DesktopEvent;
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{self, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, SyncSender},
+    },
 };
 use tempfile::TempDir;
 
@@ -19,15 +22,16 @@ pub(crate) type Documents = Vec<objc2::rc::Retained<objc2_foundation::NSURL>>;
 
 /// App-owned copies of a single document-open event. Keep this object alive
 /// while accessing its files. Dropping it releases the temporary copies.
+#[derive(Clone)]
 pub struct OpenedDocuments {
-    _directory: TempDir,
+    _directory: Arc<TempDir>,
     paths: Vec<PathBuf>,
 }
 
 impl OpenedDocuments {
     pub(crate) fn new(directory: TempDir, paths: Vec<PathBuf>) -> Self {
         Self {
-            _directory: directory,
+            _directory: Arc::new(directory),
             paths,
         }
     }

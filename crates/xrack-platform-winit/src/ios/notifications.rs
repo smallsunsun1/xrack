@@ -2,7 +2,7 @@ use super::native_dialog::ModalQueue;
 use crate::{
     MobileNotificationSettings, NotificationAuthorization, NotificationPreference,
     PermissionStatus, desktop::DesktopEvent, local_notification, native_dialog::until_canceled,
-    permission,
+    notification_delivery::RecentDeliveries, permission,
 };
 use block2::{Block, RcBlock};
 use objc2::{
@@ -13,7 +13,10 @@ use objc2::{
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSDictionary, NSError, NSString};
-use std::{ptr::NonNull, sync::Mutex};
+use std::{
+    ptr::NonNull,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
@@ -258,7 +261,7 @@ declare_class!(
     }
 
     impl DeclaredClass for NotificationDelegate {
-        type Ivars = EventLoopProxy<DesktopEvent>;
+        type Ivars = ResponseRouter;
     }
 
     unsafe impl NSObjectProtocol for NotificationDelegate {}
@@ -272,15 +275,40 @@ declare_class!(
 
         #[method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)]
         fn did_receive(&self, _: &AnyObject, response: &AnyObject, complete: &Block<dyn Fn()>) {
-            if let Some(route) = response_route(response) {
-                let _ = self.ivars().send_event(DesktopEvent::OpenUrl(route));
-            }
+            self.ivars().open(response);
             complete.call(());
         }
     }
 );
 
-fn response_route(response: &AnyObject) -> Option<String> {
+#[derive(Clone)]
+pub(crate) struct ResponseRouter {
+    events: EventLoopProxy<DesktopEvent>,
+    recent: Arc<Mutex<RecentDeliveries>>,
+}
+
+impl ResponseRouter {
+    pub(super) fn new(events: EventLoopProxy<DesktopEvent>) -> Self {
+        Self {
+            events,
+            recent: Arc::default(),
+        }
+    }
+
+    pub(super) fn open(&self, response: &AnyObject) {
+        let Some((id, delivered_at, route)) = response_route(response) else {
+            return;
+        };
+        // A cold tap may reach both the notification center and the UIKit scene.
+        if let Ok(mut recent) = self.recent.lock()
+            && recent.record(id, delivered_at)
+        {
+            let _ = self.events.send_event(DesktopEvent::OpenUrl(route));
+        }
+    }
+}
+
+fn response_route(response: &AnyObject) -> Option<(String, f64, String)> {
     // SAFETY: This object is the UNNotificationResponse passed to the delegate.
     unsafe {
         let action: Retained<NSString> = msg_send_id![response, actionIdentifier];
@@ -293,15 +321,21 @@ fn response_route(response: &AnyObject) -> Option<String> {
         let info: Retained<NSDictionary<NSString, AnyObject>> = msg_send_id![&*content, userInfo];
         let route = info.objectForKey(&NSString::from_str(ROUTE_KEY))?;
         let is_string: Bool = msg_send![&*route, isKindOfClass: class!(NSString)];
-        is_string
-            .as_bool()
-            .then(|| Retained::<AnyObject>::cast::<NSString>(route).to_string())
+        if !is_string.as_bool() {
+            return None;
+        }
+        let identifier: Retained<NSString> = msg_send_id![&*request, identifier];
+        let delivered: Retained<AnyObject> = msg_send_id![&*notification, date];
+        let delivered_at: f64 = msg_send![&*delivered, timeIntervalSinceReferenceDate];
+        Some((
+            identifier.to_string(),
+            delivered_at,
+            Retained::<AnyObject>::cast::<NSString>(route).to_string(),
+        ))
     }
 }
 
-pub(crate) fn install(
-    events: EventLoopProxy<DesktopEvent>,
-) -> Option<Retained<NotificationDelegate>> {
+pub(super) fn install(router: ResponseRouter) -> Option<Retained<NotificationDelegate>> {
     let center = center();
     let mtm = MainThreadMarker::new()?;
     // SAFETY: The delegate is installed before UIKit launches the app. Keep an existing native
@@ -311,7 +345,7 @@ pub(crate) fn install(
         if previous.is_some() {
             return None;
         }
-        let delegate = mtm.alloc::<NotificationDelegate>().set_ivars(events);
+        let delegate = mtm.alloc::<NotificationDelegate>().set_ivars(router);
         let delegate: Retained<NotificationDelegate> = msg_send_id![super(delegate), init];
         let protocol: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =
             ProtocolObject::from_ref(&*delegate);

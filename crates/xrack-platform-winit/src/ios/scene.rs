@@ -37,7 +37,7 @@ impl SceneBinding {
                 && let Some(scene) = application_scene(&object)
             {
                 connect(&window, scene);
-                connection_events.post(UserEvent::IosKeyboardGeometry);
+                connection_events.post(UserEvent::IosContentGeometryChanged);
             }
         });
         let activity_callback = |active| {
@@ -130,8 +130,15 @@ fn connect(window: &UIWindow, scene: &UIWindowScene) {
             return;
         }
         let visible = !window.isHidden();
+        let controller = window.rootViewController();
         window.setWindowScene(Some(scene));
         window.setFrame(scene.coordinateSpace().bounds());
+        if let Some(controller) = controller {
+            // Winit installs its root controller before UIKit connects the scene.
+            // Reinstall it in the scene so the native keyboard follows scene rotations.
+            window.setRootViewController(None);
+            window.setRootViewController(Some(&controller));
+        }
         if visible {
             window.makeKeyAndVisible();
         }

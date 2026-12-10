@@ -1,0 +1,168 @@
+import { PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameTimeControl } from "../../crates/xrack/ui/game_time.xr";
+
+export component TempoRelay inherits Window {
+    title: "XRack · Tempo Relay"; width: 794px; height: 444px; background: #132029;
+
+    out property <float> scale <- time.scale;
+    out property <int> unscaled-tick <- time.unscaled-tick;
+    out property <int> flat-step <- planar.step-count;
+    out property <int> depth-step <- Physics3D.step-count(root.world);
+    out property <bool> menu-open <- root.menu != "";
+    out property <bool> impact-active <- root.impact != "";
+    out property <bool> slow-active <- root.slow != "";
+    out property <int> impacts-ended: 0;
+
+    private property <string> menu;
+    private property <string> slow;
+    private property <string> impact;
+    private property <bool> ready: false;
+    private property <int> flat-body;
+    private property <int> depth-body;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <physicsworld3d> world: Physics3D.new(root.zero, 1.0 / 60);
+    private property <point3d> flat-origin: Point3D.new(-1.46, 0, 0);
+    private property <point3d> depth-origin: Point3D.new(-1.46, 0.35, 0);
+    private property <point3d> flat-pose <- root.ready
+        ? Physics3D.position(planar.physics-world, root.flat-body) : root.flat-origin;
+    private property <point3d> depth-pose <- root.ready
+        ? Physics3D.position(root.world, root.depth-body) : root.depth-origin;
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    time := GameTimeControl {
+        expired(lease) => {
+            if lease.ticket == root.impact { root.impact = ""; root.impacts-ended += 1; }
+        }
+    }
+    wall-clock := GameClock {
+        running: true; steps-per-second: 30;
+        step(delta, elapsed, tick) => { time.advance(tick); }
+    }
+    play-clock := GameClock {
+        running: true; steps-per-second: 60;
+        time-scale <- time.scale;
+        step(delta, elapsed, tick) => {
+            root.prepare();
+            planar.step();
+            Physics3D.step(root.world);
+            if root.flat-pose.x > 1.45 { root.launch(planar.physics-world, root.flat-body, root.flat-origin); }
+            if root.depth-pose.x > 1.45 { root.launch(root.world, root.depth-body, root.depth-origin); }
+        }
+    }
+
+    callback launch(world: physicsworld3d, body: int, origin: point3d) => {
+        Physics3D.reset-body(world, body, origin, root.zero);
+        Physics3D.set-linear-velocity(world, body, Vector3D.new(1, 0, 0));
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            root.flat-body = planar.add-circle(Point2D.new(-146px, 0px), 12px, 1, 0, 0);
+            root.depth-body = Physics3D.add-sphere(root.world, root.depth-origin, 0.12, 1, 0, 0);
+            root.launch(planar.physics-world, root.flat-body, root.flat-origin);
+            root.launch(root.world, root.depth-body, root.depth-origin);
+            root.ready = true;
+        }
+    }
+
+    callback toggle-menu() => {
+        if root.menu-open { time.release(root.menu); root.menu = ""; }
+        else { root.menu = time.acquire("menu", 0, 0); }
+    }
+
+    callback toggle-slow() => {
+        if root.slow-active { time.release(root.slow); root.slow = ""; }
+        else { root.slow = time.acquire("slow field", 0.35, 0); }
+    }
+
+    callback strike() => {
+        root.prepare();
+        let ticket = time.acquire("impact", 0, 18);
+        if ticket != "" {
+            let impulse = Vector3D.new(0.5, 0, 0);
+            Physics3D.apply-impulse(planar.physics-world, root.flat-body, impulse);
+            Physics3D.apply-impulse(root.world, root.depth-body, impulse);
+            time.release(root.impact);
+            root.impact = ticket;
+        }
+    }
+
+    callback reset() => {
+        time.reset();
+        root.menu = ""; root.impact = ""; root.slow = ""; root.impacts-ended = 0;
+        planar.clear(); Physics3D.clear(root.world);
+        root.ready = false;
+        wall-clock.restart(); play-clock.restart();
+    }
+
+    Text { x: 24px; y: 14px; text: "Tempo Relay"; font-size: 32px; color: #eff6f6; }
+    Text {
+        x: 24px; y: 65px; color: #adc5cb;
+        text <- Strings.format("Unscaled tick {}    ·    Simulation rate {}%", root.unscaled-tick, Math.round(root.scale * 100));
+    }
+    time-state := Text {
+        x: 474px; y: 65px; width: 296px; horizontal-alignment: right; color: #ffc77f;
+        text <- root.menu-open ? "Menu paused" : root.impact-active ? "Impact hold" : root.slow-active ? "Slow field" : "Running";
+    }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 241px; border-radius: 10px; background: #203642;
+        Text { x: 15px; y: 12px; text: "2D · Timing track"; color: #b8d4dc; }
+        Rectangle { x: 23px; y: 78px; width: 318px; height: 65px; border-radius: 6px; background: #334e58; }
+        Rectangle { x: 35px; y: 111px; width: 294px; height: 2px; background: #496773; }
+        Rectangle {
+            x <- 170px + root.flat-pose.x * 95px; y: 98px; width: 24px; height: 24px; border-radius: 12px;
+            background <- root.impact-active ? #ffc77f : #b3e6e4;
+        }
+        flat-steps := Text { x: 15px; y: 197px; width: 330px; color: #e9f6f6;
+            text <- Strings.format("Physics step {}", root.flat-step); }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 241px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+        eye := Camera3D { position: Point3D.new(0.45, 2.2, 4.1); look-at-point: Point3D.new(0, 0.2, 0);
+            orthographic-height: 2.75; }
+        Light3D { kind: "directional"; intensity: 1.26;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.17, 0);
+            scale: Vector3D.new(3.45, 0.07, 1.12); color: #527582; }
+        Model3D { mesh: "primitive:sphere"; position <- root.depth-pose;
+            scale: Vector3D.new(0.12, 0.12, 0.12); color <- root.impact-active ? #ffc77f : #b3e6e4; }
+    }
+    Text { x: 421px; y: 112px; text: "3D · Timing deck"; color: #b8d4dc; }
+    depth-steps := Text { x: 421px; y: 297px; width: 330px; color: #e9f6f6;
+        text <- Strings.format("Physics step {}", root.depth-step); }
+    menu-button := Button { x: 24px; y: 371px; width: 176px; height: 41px;
+        text <- root.menu-open ? "Close menu" : "Pause menu"; clicked => { root.toggle-menu(); } }
+    slow-button := Button { x: 214px; y: 371px; width: 176px; height: 41px;
+        text <- root.slow-active ? "Leave slow field" : "Enter slow field"; clicked => { root.toggle-slow(); } }
+    impact-button := Button { x: 404px; y: 371px; width: 176px; height: 41px;
+        text: "Impact freeze"; clicked => { root.strike(); } }
+    reset-button := Button { x: 594px; y: 371px; width: 176px; height: 41px;
+        text: "Reset"; clicked => { root.reset(); } }
+}
+
+export component GameTimeProbe inherits Window {
+    in-out property <float> base: 1;
+    out property <float> scale <- time.scale;
+    out property <bool> paused <- time.paused;
+    out property <int> count <- Model.count(time.leases);
+    out property <int> tick <- time.unscaled-tick;
+    out property <string> batch;
+    out property <int> count-at-notification: -1;
+    out property <float> scale-at-notification: -1;
+
+    time := GameTimeControl {
+        base-scale <- root.base;
+        expired(lease) => {
+            root.batch += lease.reason + ";";
+            root.count-at-notification = root.count;
+            root.scale-at-notification = root.scale;
+        }
+    }
+
+    callback acquire(reason: string, scale: float, ticks: int) -> string => { time.acquire(reason, scale, ticks) }
+    callback release(ticket: string) -> bool => { time.release(ticket) }
+    callback advance(tick: int) -> bool => { root.batch = ""; time.advance(tick) }
+    callback reset() -> bool => { time.reset() }
+}

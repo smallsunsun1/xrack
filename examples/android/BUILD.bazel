@@ -1311,6 +1311,34 @@ android_device_test(
 )
 
 android_device_test(
+    name = "ime_accessibility_ui_test",
+    size = "medium",
+    srcs = [
+        "accessibility_ui_test.py",
+        "simulator_ui_test.py",
+    ],
+    apk = "controls_app",
+    args = [
+        "--adb=$(rootpath @androidsdk//:platform-tools/adb)",
+        "--accessibility-ime",
+    ],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    extra_apks = {
+        "keyboard-apk": "share_receiver",
+        "probe-apk": "accessibility_probe",
+    },
+    main = "accessibility_ui_test.py",
+    python_version = "3.11",
+    tags = [
+        "external",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+android_device_test(
     name = "collections_accessibility_ui_test",
     size = "medium",
     srcs = ["accessibility_ui_test.py"],

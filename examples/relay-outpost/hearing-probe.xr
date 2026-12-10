@@ -1,0 +1,58 @@
+import { GameHearing, HearingPosition, NoiseCue, NoiseRange } from "../../crates/xrack/ui/hearing.xr";
+
+export component HearingProbe inherits Window {
+    in property <bool> wall-closed: true;
+    in property <bool> enabled: true;
+    in property <float> threshold: 0.2;
+    in property <float> memory-time: 1;
+    out property <int> events: 0;
+    out property <bool> committed: true;
+    out property <string> source <- ears.last-heard.id;
+    out property <float> strength <- ears.last-heard.strength;
+    out property <float> remaining <- ears.remaining;
+    out property <point2d> position <- match ears.last-heard.position {
+        At2D(point) => point,
+        At3D(_) => Point2D.new(0px, 0px),
+    };
+
+    private property <[int]> tiles <- [0, root.wall-closed ? 1 : 0, 0];
+    private property <point2d> listener: Point2D.new(16px, 16px);
+    private property <point2d> other-side: Point2D.new(80px, 16px);
+
+    ears := GameHearing {
+        listener <- HearingPosition::At2D(root.listener);
+        enabled <- root.enabled;
+        threshold <- root.threshold;
+        memory-time <- root.memory-time;
+        transmission(cue) => {
+            match cue.range {
+                Planar(point, _) => Tiles2D.line-of-sight(root.tiles, 3, 32px, 32px, root.listener, point, [1]) ? 1 : 0.25,
+                Spatial(_, _) => 0,
+            }
+        }
+        heard(noise) => {
+            root.events += 1;
+            root.committed = root.committed && ears.has-last-heard && ears.last-heard.id == noise.id
+                && ears.last-heard.strength == noise.strength;
+        }
+    }
+
+    callback sample(loudness: float, seconds: float) -> bool => {
+        ears.step(seconds, [
+            NoiseCue { id: "wrong dimension", range: NoiseRange::Spatial(Point3D.new(0, 0, 0), 10), loudness: 1 },
+            NoiseCue { id: "outside", range: NoiseRange::Planar(root.other-side, 64px), loudness: 1 },
+            NoiseCue { id: "first", range: NoiseRange::Planar(root.other-side, 128px), loudness: loudness },
+            NoiseCue { id: "second", range: NoiseRange::Planar(root.other-side, 128px), loudness: loudness },
+        ])
+    }
+
+    callback competing() -> bool => {
+        ears.step(0, [
+            NoiseCue { id: "far", range: NoiseRange::Planar(root.other-side, 128px), loudness: 1 },
+            NoiseCue { id: "near", range: NoiseRange::Planar(root.listener, 32px), loudness: 0.75 },
+        ])
+    }
+
+    callback advance(seconds: float) => { ears.step(seconds, []); }
+    callback reset() => { ears.reset(); }
+}

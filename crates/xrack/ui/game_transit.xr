@@ -1,0 +1,124 @@
+export enum TransitPhase { Unconfigured, Docked, Moving, Dwelling }
+export enum TransitRequest { Queued, Pending, AtStation, UnknownStation }
+
+export struct TransitStop { id: string, progress: float, dwell: float }
+
+export component GameTransit inherits Rectangle {
+    in property <float> path-length: 1;
+    in property <float> speed: 1;
+
+    out property <float> progress: 0;
+    out property <string> station: "";
+    out property <string> destination <- root.target.id;
+    out property <float> dwell-left: 0;
+    out property <[TransitStop]> queue <- root.pending;
+    out property <TransitPhase> phase <- root.station == "" ? TransitPhase::Unconfigured
+        : root.destination != "" ? TransitPhase::Moving
+        : root.dwell-left > 0 ? TransitPhase::Dwelling : TransitPhase::Docked;
+
+    private property <[TransitStop]> stops;
+    private property <[TransitStop]> staged;
+    private property <[TransitStop]> pending;
+    private property <TransitStop> missing;
+    private property <TransitStop> target;
+    private property <bool> valid-stops;
+    private property <float> previous-progress;
+    private property <bool> stepping;
+
+    visible: false;
+
+    callback departed(from: string, towards: TransitStop);
+    callback arrived(stop: TransitStop);
+
+    callback prepare-stops(stops: [TransitStop]) -> bool => {
+        root.staged = [];
+        root.previous-progress = -1;
+        root.valid-stops = !Model.is-empty(stops);
+        for stop in stops {
+            if root.valid-stops {
+                root.valid-stops = stop.id != "" && stop.progress >= 0 && stop.progress <= 1
+                    && stop.progress > root.previous-progress && Math.is-finite(stop.dwell) && stop.dwell >= 0
+                    && Model.index-of(root.staged, "id", stop.id) < 0;
+                if root.valid-stops {
+                    Model.append(root.staged, stop);
+                    root.previous-progress = stop.progress;
+                }
+            }
+        }
+        root.valid-stops
+    }
+
+    callback configure(stops: [TransitStop], initial: string) -> bool => {
+        let prepared = !root.stepping && root.prepare-stops(stops);
+        let start = Model.at(root.staged, prepared ? Model.index-of(root.staged, "id", initial) : -1, root.missing);
+        let accepted = prepared && start.id != "";
+        if accepted {
+            root.stops = root.staged;
+            root.pending = [];
+            root.target = root.missing;
+            root.station = start.id;
+            root.progress = start.progress;
+            root.dwell-left = 0;
+        }
+        if !root.stepping { root.staged = []; }
+        accepted
+    }
+
+    callback request(id: string) -> TransitRequest => {
+        let stop = Model.at(root.stops, Model.index-of(root.stops, "id", id), root.missing);
+        let result = stop.id == "" ? TransitRequest::UnknownStation
+            : root.destination == id || Model.index-of(root.pending, "id", id) >= 0 ? TransitRequest::Pending
+            : root.destination == "" && root.station == id ? TransitRequest::AtStation
+            : TransitRequest::Queued;
+        if result == TransitRequest::Queued { Model.append(root.pending, stop); }
+        result
+    }
+
+    callback cancel(id: string) -> bool => {
+        let row = Model.index-of(root.pending, "id", id);
+        if row >= 0 { Model.remove(root.pending, row); }
+        row >= 0
+    }
+
+    callback depart-next() => {
+        if root.destination == "" && !Model.is-empty(root.pending) {
+            let next = Model.at(root.pending, 0, root.missing);
+            Model.remove(root.pending, 0);
+            root.target = next;
+            root.departed(root.station, next);
+        }
+    }
+
+    callback travel(distance: float, length: float) => {
+        let stop = root.target;
+        let offset = stop.progress - root.progress;
+        if Math.abs(offset) * length <= distance {
+            root.progress = stop.progress;
+            root.station = stop.id;
+            root.target = root.missing;
+            root.dwell-left = stop.dwell;
+            root.arrived(stop);
+        } else {
+            let fraction = distance / length;
+            root.progress += offset > 0 ? fraction : -fraction;
+        }
+    }
+
+    callback step(seconds: float) -> bool => {
+        let length = root.path-length;
+        let speed = root.speed;
+        let ready = !root.stepping && root.station != "" && Math.is-finite(seconds) && seconds > 0
+            && Math.is-finite(length) && length > 0 && Math.is-finite(speed) && speed > 0;
+        if ready {
+            root.stepping = true;
+            if root.dwell-left > 0 {
+                root.dwell-left = Math.max(0, root.dwell-left - seconds);
+            } else {
+                root.depart-next();
+                if root.destination != "" { root.travel(seconds * speed, length); }
+            }
+            root.stepping = false;
+        }
+        ready
+    }
+}

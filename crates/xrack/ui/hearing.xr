@@ -1,0 +1,101 @@
+export enum HearingPosition { At2D(point2d), At3D(point3d) }
+export enum NoiseRange { Planar(point2d, length), Spatial(point3d, float) }
+export struct NoiseCue { id: string, range: NoiseRange, loudness: float }
+export struct HeardNoise { id: string, position: HearingPosition, strength: float }
+
+struct HearingMemory { noise: HeardNoise, remaining: float }
+
+export component GameHearing inherits Rectangle {
+    in property <HearingPosition> listener: HearingPosition::At3D(Point3D.new(0, 0, 0));
+    in property <float> threshold: 0.2;
+    in property <float> memory-time: 1;
+    in property <bool> enabled: true;
+
+    out property <bool> has-last-heard <- root.enabled && root.memory.noise.id != "";
+    out property <HeardNoise> last-heard <- root.has-last-heard ? root.memory.noise : root.silence;
+    out property <float> remaining <- root.has-last-heard ? root.memory.remaining : 0;
+
+    private property <HeardNoise> silence: HeardNoise { id: "", strength: 0,
+        position: HearingPosition::At3D(Point3D.new(0, 0, 0)) };
+    private property <HearingMemory> memory: HearingMemory { noise: root.silence, remaining: 0 };
+    private property <HeardNoise> candidate;
+
+    visible: false;
+
+    pure callback transmission(cue: NoiseCue) -> float => { 1 }
+    callback heard(noise: HeardNoise);
+
+    pure function position(range: NoiseRange) -> HearingPosition {
+        match range {
+            Planar(center, _) => HearingPosition::At2D(center),
+            Spatial(center, _) => HearingPosition::At3D(center),
+        }
+    }
+
+    pure function falloff(distance: float, radius: float) -> float {
+        Math.is-finite(distance) && Math.is-finite(radius) && radius > 0 && distance < radius
+            ? 1 - distance / radius : 0
+    }
+
+    pure function planar-weight(center: point2d, radius: length) -> float {
+        match root.listener {
+            At2D(ear) => root.falloff(Math.hypot((center.x - ear.x) / 1px,
+                (center.y - ear.y) / 1px), radius / 1px),
+            At3D(_) => 0,
+        }
+    }
+
+    pure function spatial-weight(center: point3d, radius: float) -> float {
+        match root.listener {
+            At3D(ear) => root.falloff(Math.hypot(Math.hypot(center.x - ear.x, center.y - ear.y),
+                center.z - ear.z), radius),
+            At2D(_) => 0,
+        }
+    }
+
+    pure function weight(range: NoiseRange) -> float {
+        match range {
+            Planar(center, radius) => root.planar-weight(center, radius),
+            Spatial(center, radius) => root.spatial-weight(center, radius),
+        }
+    }
+
+    pure function strength(cue: NoiseCue) -> float {
+        let unblocked = cue.id != "" && Math.is-finite(cue.loudness) && cue.loudness > 0
+            ? root.weight(cue.range) * Math.min(cue.loudness, 1) : 0;
+        let factor = unblocked > 0 && unblocked >= root.threshold ? root.transmission(cue) : 0;
+        Math.is-finite(factor) ? unblocked * Math.clamp(factor, 0, 1) : 0
+    }
+
+    callback reset() => {
+        root.memory = HearingMemory { noise: root.silence, remaining: 0 };
+    }
+
+    callback step(seconds: float, cues: [NoiseCue]) -> bool => {
+        root.candidate = root.silence;
+        if !root.enabled { root.reset(); }
+        let valid-time = root.enabled && Math.is-finite(seconds) && seconds >= 0;
+        if valid-time && Math.is-finite(root.threshold) && root.threshold >= 0 && root.threshold <= 1 {
+            for cue in cues {
+                let strength = root.strength(cue);
+                if strength > root.candidate.strength && strength >= root.threshold {
+                    root.candidate = HeardNoise { id: cue.id, position: root.position(cue.range),
+                        strength: strength };
+                }
+            }
+        }
+        let selected = root.candidate;
+        if valid-time {
+            if selected.id != "" {
+                let duration = Math.is-finite(root.memory-time) ? Math.max(0, root.memory-time) : 0;
+                root.memory = HearingMemory { noise: selected, remaining: duration };
+                root.heard(selected);
+            } else if seconds > 0 && root.has-last-heard {
+                let remaining = Math.max(0, root.memory.remaining - seconds);
+                root.memory = remaining > 0 ? HearingMemory { noise: root.memory.noise, remaining: remaining }
+                    : HearingMemory { noise: root.silence, remaining: 0 };
+            }
+        }
+        selected.id != ""
+    }
+}

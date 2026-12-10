@@ -974,6 +974,8 @@ pub const CHARACTER_STATE_PROPERTIES: &[(&str, Type)] = &[
     ("collisions", Type::Int),
     ("grounded", Type::Bool),
     ("support-body", Type::Int),
+    ("air-jumps-left", Type::Int),
+    ("air-jump-count", Type::Int),
 ];
 
 pub fn character_state_property(name: &str) -> Option<Type> {
@@ -2063,6 +2065,7 @@ operations!(GeometryFunction {
     TileCellIndex => "tile-cell-index",
     TileVisibilityPath => "tile-visibility-path",
     TileVisibleCells => "tile-visible-cells",
+    TileLineOfSight => "tile-line-of-sight",
     TileFogTexture => "tile-fog-texture",
     TileFindPath => "tile-find-path",
     FindNavigationPath3D => "find-navigation-path-3d",
@@ -2170,6 +2173,7 @@ impl GeometryFunction {
             | Self::IsNonsingular2D
             | Self::InvertibleTransform3D
             | Self::CanvasSave
+            | Self::TileLineOfSight
             | Self::CanvasPinSource => Type::Bool,
             Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
             Self::CanvasTextWidth => Type::Length,
@@ -2430,6 +2434,8 @@ operations!(PhysicsFunction {
     SetJointPositionMotor => "set-joint-position-motor",
     SetJointBreakImpulse => "set-joint-break-impulse",
     JointPosition => "joint-position",
+    JointActive => "joint-active",
+    JointAnchor => "joint-anchor",
     JointLinearImpulse => "joint-linear-impulse",
     JointAngularImpulse => "joint-angular-impulse",
     JointBroken => "joint-broken",
@@ -2453,6 +2459,7 @@ operations!(PhysicsFunction {
     IsRunning => "is-running",
     TimeScale => "time-scale",
     SimulationTime => "simulation-time",
+    Timestep => "timestep",
     StepCount => "step-count",
     DroppedTime => "dropped-time",
     InterpolationAlpha => "interpolation-alpha",
@@ -2464,6 +2471,8 @@ operations!(PhysicsFunction {
     ApplyImpulse => "apply-impulse",
     ApplyForce => "apply-force",
     ApplyForceAt => "apply-force-at",
+    ApplyBuoyancy => "apply-buoyancy",
+    SetForceFields => "set-force-fields",
     ApplyTorque => "apply-torque",
     SetContinuousLoad => "set-continuous-load",
     ClearForces => "clear-forces",
@@ -2472,6 +2481,7 @@ operations!(PhysicsFunction {
     SetLinearVelocity => "set-linear-velocity",
     SetAngularVelocity => "set-angular-velocity",
     ResetBody => "reset-body",
+    WarpBody => "warp-body",
     SetGravityScale => "set-gravity-scale",
     SetDamping => "set-damping",
     SetMass => "set-mass",
@@ -2517,6 +2527,10 @@ operations!(PhysicsFunction {
     SetCharacterWallOptions => "set-character-wall-options",
     JumpCharacter => "jump-character",
     RequestCharacterJump => "request-character-jump",
+    SetCharacterAirJumps => "set-character-air-jumps",
+    CharacterAirJumpsLeft => "character-air-jumps-left",
+    CharacterAirJumpCount => "character-air-jump-count",
+    ReleaseCharacterJump => "release-character-jump",
     TeleportCharacter => "teleport-character",
     CharacterGrounded => "character-grounded",
     CharacterHitWall => "character-hit-wall",
@@ -2531,6 +2545,7 @@ operations!(PhysicsFunction {
     CharacterHits => "character-hits",
     RayCast => "ray-cast",
     RayCastAll => "ray-cast-all",
+    SightExposure => "sight-exposure",
     ShapeCast => "shape-cast",
     ShapeCastAll => "shape-cast-all",
     ShapeOverlap => "shape-overlap",
@@ -2560,6 +2575,8 @@ impl PhysicsFunction {
             | Self::CharacterCollisions
             | Self::CharacterSupport
             | Self::CharacterJumpCount
+            | Self::CharacterAirJumpsLeft
+            | Self::CharacterAirJumpCount
             | Self::CharacterWallJumpCount
             | Self::TriggerCount
             | Self::StepCount
@@ -2576,8 +2593,11 @@ impl PhysicsFunction {
             | Self::DefaultDensity
             | Self::TimeScale
             | Self::SimulationTime
+            | Self::Timestep
             | Self::DroppedTime
             | Self::InterpolationAlpha
+            | Self::SightExposure
+            | Self::ApplyBuoyancy
             | Self::SoftCcd
             | Self::LengthUnit => Type::Float,
             Self::Contacts | Self::CharacterHits => Type::PhysicsContact3DList,
@@ -2592,6 +2612,7 @@ impl PhysicsFunction {
             | Self::BrokenJoints
             | Self::ContactExited => Type::IntList,
             Self::Position
+            | Self::JointAnchor
             | Self::CenterOfMass
             | Self::LocalCenterOfMass
             | Self::InterpolatedPosition => Type::Point3D,
@@ -2619,6 +2640,7 @@ impl PhysicsFunction {
             | Self::SetJointPositionMotor
             | Self::SetJointBreakImpulse
             | Self::JointBroken
+            | Self::JointActive
             | Self::RemoveJoint
             | Self::SetKinematicTarget
             | Self::SetKinematicTargetWithPivot
@@ -2632,6 +2654,7 @@ impl PhysicsFunction {
             | Self::ApplyImpulse
             | Self::ApplyForce
             | Self::ApplyForceAt
+            | Self::SetForceFields
             | Self::ApplyTorque
             | Self::SetContinuousLoad
             | Self::ClearForces
@@ -2640,6 +2663,7 @@ impl PhysicsFunction {
             | Self::SetLinearVelocity
             | Self::SetAngularVelocity
             | Self::ResetBody
+            | Self::WarpBody
             | Self::SetGravityScale
             | Self::SetDamping
             | Self::SetMass
@@ -2669,6 +2693,8 @@ impl PhysicsFunction {
             | Self::SetCharacterWallOptions
             | Self::JumpCharacter
             | Self::RequestCharacterJump
+            | Self::SetCharacterAirJumps
+            | Self::ReleaseCharacterJump
             | Self::TeleportCharacter
             | Self::CharacterGrounded
             | Self::CharacterWallSliding
@@ -2727,9 +2753,13 @@ impl PhysicsFunction {
                 | Self::SetCharacterWallOptions
                 | Self::JumpCharacter
                 | Self::RequestCharacterJump
+                | Self::SetCharacterAirJumps
+                | Self::ReleaseCharacterJump
                 | Self::TeleportCharacter
                 | Self::ApplyForce
                 | Self::ApplyForceAt
+                | Self::ApplyBuoyancy
+                | Self::SetForceFields
                 | Self::ApplyTorque
                 | Self::SetContinuousLoad
                 | Self::ClearForces
@@ -2738,6 +2768,7 @@ impl PhysicsFunction {
                 | Self::SetLinearVelocity
                 | Self::SetAngularVelocity
                 | Self::ResetBody
+                | Self::WarpBody
                 | Self::SetGravityScale
                 | Self::SetDamping
                 | Self::SetMass
@@ -2783,6 +2814,7 @@ impl PhysicsFunction {
 operations!(MathFunction {
     Min => "min", Max => "max", Clamp => "clamp", Abs => "abs",
     Floor => "floor", Ceil => "ceil", Mod => "mod",
+    BitAnd => "bit-and", BitOr => "bit-or",
     Sign => "sign", Sqrt => "sqrt", Pow => "pow", Exp => "exp", Ln => "ln", Log => "log",
     Sin => "sin", Cos => "cos", Tan => "tan", Asin => "asin", Acos => "acos",
     Atan => "atan", Atan2 => "atan2", Hypot => "hypot",
@@ -4358,6 +4390,25 @@ pub const SECTION_PLANE_SCOPES: &[(&str, &str)] = &[
 ];
 
 pub const PATH3D_WAYPOINT_FIELDS: &[(&str, Type)] = &[("position", Type::Point3D)];
+pub const SIGHT_SAMPLE3D_FIELDS: &[(&str, Type)] =
+    &[("position", Type::Point3D), ("weight", Type::Float)];
+pub const BUOYANCY_SAMPLE3D_FIELDS: &[(&str, Type)] = &[
+    ("position", Type::Point3D),
+    ("height", Type::Float),
+    ("volume", Type::Float),
+];
+pub const PHYSICS_FORCE_FIELD3D_FIELDS: &[(&str, Type)] = &[
+    ("center", Type::Point3D),
+    ("size", Type::Vector3D),
+    ("rotation", Type::Vector3D),
+    ("radius", Type::Float),
+    ("acceleration", Type::Vector3D),
+    ("attraction", Type::Float),
+    ("drag", Type::Float),
+    ("group-mask", Type::Int),
+    ("priority", Type::Int),
+    ("replace-gravity", Type::Bool),
+];
 pub const NAVIGATION_LINK3D_FIELDS: &[(&str, Type)] =
     &[("from-node", Type::Int), ("to-node", Type::Int)];
 pub const NAVIGATION_LINK3D_OPTIONS: &[(&str, Type)] = &[
@@ -4586,6 +4637,8 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "wall-slide-speed",
     "wall-jump-speed",
     "wall-jump-lock-seconds",
+    "air-jumps",
+    "air-jump-speed",
     "step-height",
     "snap-distance",
     "max-slope",
@@ -4850,6 +4903,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         ItemKind::CharacterController3D => {
             return Some(match name {
                 "position" => Type::Point3D,
+                "air-jumps" => Type::Int,
                 "movement" | "gravity" => Type::Vector3D,
                 "visible" | "mid-air-control" | "inherit-platform-velocity" | "report-hits" => {
                     Type::Bool
@@ -4862,6 +4916,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
                 | "push-mass"
                 | "wall-slide-speed"
                 | "wall-jump-speed"
+                | "air-jump-speed"
                 | "wall-jump-lock-seconds" => Type::Float,
                 _ => return None,
             });
@@ -5623,6 +5678,7 @@ const fn geometry(
         GeometryFunction::TileCellIndex => ("Tiles2D", "cell-index", "int"),
         GeometryFunction::TileVisibilityPath => ("Tiles2D", "visibility-path", "string"),
         GeometryFunction::TileVisibleCells => ("Tiles2D", "visible-cells", "[int]"),
+        GeometryFunction::TileLineOfSight => ("Tiles2D", "line-of-sight", "bool"),
         GeometryFunction::TileFogTexture => ("Tiles2D", "fog-texture", "texturedata2d"),
         GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
@@ -5875,6 +5931,8 @@ const fn physics(
         | PhysicsFunction::CharacterCollisions
         | PhysicsFunction::CharacterSupport
         | PhysicsFunction::CharacterJumpCount
+        | PhysicsFunction::CharacterAirJumpsLeft
+        | PhysicsFunction::CharacterAirJumpCount
         | PhysicsFunction::TriggerCount
         | PhysicsFunction::StepCount
         | PhysicsFunction::Advance
@@ -5890,8 +5948,11 @@ const fn physics(
         | PhysicsFunction::DefaultDensity
         | PhysicsFunction::TimeScale
         | PhysicsFunction::SimulationTime
+        | PhysicsFunction::Timestep
         | PhysicsFunction::DroppedTime
         | PhysicsFunction::InterpolationAlpha
+        | PhysicsFunction::SightExposure
+        | PhysicsFunction::ApplyBuoyancy
         | PhysicsFunction::SoftCcd
         | PhysicsFunction::LengthUnit => "float",
         PhysicsFunction::Contacts | PhysicsFunction::CharacterHits => "[physicscontact3d]",
@@ -5906,6 +5967,7 @@ const fn physics(
         | PhysicsFunction::BrokenJoints
         | PhysicsFunction::ContactExited => "[int]",
         PhysicsFunction::Position
+        | PhysicsFunction::JointAnchor
         | PhysicsFunction::CenterOfMass
         | PhysicsFunction::LocalCenterOfMass
         | PhysicsFunction::InterpolatedPosition => "point3d",
@@ -6463,6 +6525,20 @@ pub const FUNCTIONS: &[Function] = &[
         "Read the relative hinge angle in degrees, slider travel, or distance between anchors.",
     ),
     physics(
+        PhysicsFunction::JointActive,
+        &[PHYSICS_WORLD, PHYSICS_JOINT],
+        "Check whether a joint still connects two bodies in the world.",
+    ),
+    physics(
+        PhysicsFunction::JointAnchor,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_JOINT,
+            Parameter::with_type("endpoint: int", &Type::Int),
+        ],
+        "Read a world-space joint anchor. Endpoint 0 selects the first body, 1 selects the second.",
+    ),
+    physics(
         PhysicsFunction::RemoveJoint,
         &[PHYSICS_WORLD, PHYSICS_JOINT],
         "Remove a joint while keeping the connected bodies.",
@@ -6538,6 +6614,11 @@ pub const FUNCTIONS: &[Function] = &[
         "Read the committed simulation time in seconds.",
     ),
     physics(
+        PhysicsFunction::Timestep,
+        &[PHYSICS_WORLD],
+        "Read the world's fixed physics step in seconds.",
+    ),
+    physics(
         PhysicsFunction::StepCount,
         &[PHYSICS_WORLD],
         "Read the number of fixed steps committed since the world was created or cleared.",
@@ -6607,9 +6688,28 @@ pub const FUNCTIONS: &[Function] = &[
         "Apply a force at a world-space point for the next step, including torque about the center of mass.",
     ),
     physics(
+        PhysicsFunction::ApplyBuoyancy,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("center: point3d", &Type::Point3D),
+            Parameter::with_type("size: vector3d", &Type::Vector3D),
+            Parameter::with_type("density: float", &Type::Float),
+            Parameter::with_type("drag: float", &Type::Float),
+            Parameter::with_type("flow: vector3d", &Type::Vector3D),
+            Parameter::new("samples: [record]"),
+        ],
+        "Queue buoyancy, current drag, and torque for the next physics step. Returns the submerged fraction, or -1 for invalid input.",
+    ),
+    physics(
         PhysicsFunction::ApplyTorque,
         &[PHYSICS_WORLD, PHYSICS_BODY, PHYSICS_TORQUE],
         "Apply a world-space torque for the next step.",
+    ),
+    physics(
+        PhysicsFunction::SetForceFields,
+        &[PHYSICS_WORLD, Parameter::new("fields: [record]")],
+        "Replace the local acceleration and drag fields evaluated at each physics substep. An invalid field list leaves the current configuration intact.",
     ),
     physics(
         PhysicsFunction::SetContinuousLoad,
@@ -6645,6 +6745,17 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::AngularVelocity,
         &[PHYSICS_WORLD, PHYSICS_BODY],
         "Read the world XYZ angular velocity in radians per second.",
+    ),
+    physics(
+        PhysicsFunction::WarpBody,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("center: point3d", &Type::Point3D),
+            Parameter::with_type("rotation-delta: quaternion3d", &Type::Quaternion3D),
+            Parameter::optional("arrival?: point3d", &Type::Point3D),
+        ],
+        "Move a free dynamic body to a clear destination. With arrival, sweep the exit segment. Rotate the body's facing and velocities and keep its world-space forces.",
     ),
     physics(
         PhysicsFunction::ResetBody,
@@ -6982,6 +7093,35 @@ pub const FUNCTIONS: &[Function] = &[
         "Jump immediately from support, within the grace window, or from a valid wall when enabled. A buffered request can wait for ground or an eligible wall.",
     ),
     physics(
+        PhysicsFunction::ReleaseCharacterJump,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("factor: float", &Type::Float),
+        ],
+        "Keep a fraction of the newest jump's upward speed on release. A queued jump launches with reduced speed. Accepts a factor from zero up to, but excluding, one.",
+    ),
+    physics(
+        PhysicsFunction::SetCharacterAirJumps,
+        &[
+            PHYSICS_WORLD,
+            PHYSICS_BODY,
+            Parameter::with_type("count: int", &Type::Int),
+            Parameter::with_type("speed: float", &Type::Float),
+        ],
+        "Set the number of additional jumps between landings. Zero speed uses the requested jump speed.",
+    ),
+    physics(
+        PhysicsFunction::CharacterAirJumpsLeft,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Read the number of extra jumps remaining before the next landing.",
+    ),
+    physics(
+        PhysicsFunction::CharacterAirJumpCount,
+        &[PHYSICS_WORLD, PHYSICS_BODY],
+        "Count extra jumps launched since creation or teleportation.",
+    ),
+    physics(
         PhysicsFunction::TeleportCharacter,
         &[PHYSICS_WORLD, PHYSICS_BODY, PHYSICS_CENTER],
         "Move the character directly to a center and clear falling speed and contact state.",
@@ -7049,6 +7189,21 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::RayCastAll,
         PHYSICS_RAY,
         "Find one collider surface per body in world space, sorted by distance and body handle.",
+    ),
+    physics(
+        PhysicsFunction::SightExposure,
+        &[
+            PHYSICS_WORLD,
+            Parameter::with_type("origin: point3d", &Type::Point3D),
+            Parameter::with_type("forward: vector3d", &Type::Vector3D),
+            Parameter::with_type("field-of-view: float", &Type::Float),
+            Parameter::with_type("max-distance: float", &Type::Float),
+            Parameter::new("samples: [record]"),
+            Parameter::with_type("group-mask: int", &Type::Int),
+            Parameter::with_type("ignore-body: int", &Type::Int),
+            Parameter::with_type("target-body: int", &Type::Int),
+        ],
+        "Return the visible fraction of up to 64 weighted sample positions. Each record has a point3d position and a float weight. Positive weights outside the cone count toward the total. A hit on the target body counts as visible.",
     ),
     physics(
         PhysicsFunction::ShapeCast,
@@ -7750,6 +7905,19 @@ pub const FUNCTIONS: &[Function] = &[
         "List cells visible within a map-local radius, in row-major order. A ray can reveal its first opaque cell. The source cell is included when valid. Query limits match visibility-path.",
     ),
     geometry(
+        GeometryFunction::TileLineOfSight,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("source: point2d", &Type::Point2D),
+            Parameter::with_type("target: point2d", &Type::Point2D),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+        ],
+        "Test the exact segment between two map-local positions. Blocking or absent cells obstruct sight, including at diagonal seams. Both endpoints must be in clear cells.",
+    ),
+    geometry(
         GeometryFunction::TileFogTexture,
         &[
             Parameter::with_type("states: [int]", &Type::IntList),
@@ -8369,6 +8537,24 @@ pub const FUNCTIONS: &[Function] = &[
         &[Parameter::new("value: T"), Parameter::new("divisor: T")],
         "T",
         "Returns the Euclidean remainder. T can be int, float, length or percent. For a zero divisor, returns 0 for integers and NaN otherwise.",
+    ),
+    math(
+        MathFunction::BitAnd,
+        &[
+            Parameter::with_type("left: int", &Type::Int),
+            Parameter::with_type("right: int", &Type::Int),
+        ],
+        "int",
+        "Intersects the bits of two signed 64-bit integers.",
+    ),
+    math(
+        MathFunction::BitOr,
+        &[
+            Parameter::with_type("left: int", &Type::Int),
+            Parameter::with_type("right: int", &Type::Int),
+        ],
+        "int",
+        "Combines the bits of two signed 64-bit integers.",
     ),
     math(
         MathFunction::Sign,

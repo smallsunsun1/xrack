@@ -1,0 +1,340 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { LadderRegion3D } from "../../crates/xrack/ui/ladder_motion.xr";
+import { NavigationCharacter3D, NavigationCharacterAction3D, NavigationCharacterIssue3D, NavigationCharacterLink3D, NavigationCharacterPortal3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
+import { NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { PortalMouth3D } from "../../crates/xrack/ui/physics_portal.xr";
+
+export component TraverseRelay inherits Window {
+    title: "XRack · Traverse Relay"; width: 776px; height: 523px; background: #132430;
+
+    in property <bool> realtime: true;
+    in-out property <bool> gap-enabled: true;
+    in-out property <bool> portal-enabled: false;
+    in-out property <bool> slow-gate: false;
+    in-out property <bool> recover-route: false;
+    out property <bool> active <- pilot.active || root.replan-pending;
+    out property <bool> arrived <- pilot.state == NavigationCharacterState3D::Arrived;
+    out property <bool> climbing <- pilot.state == NavigationCharacterState3D::Climbing;
+    out property <bool> attached-to-ladder <- Physics3D.character-climbing(root.world, root.body);
+    out property <bool> jumping <- pilot.state == NavigationCharacterState3D::Jumping;
+    out property <bool> crossing-portal <- pilot.state == NavigationCharacterState3D::CrossingPortal;
+    out property <point3d> feet <- root.body > 0 ? pilot.feet : root.start;
+    out property <bool> ladder-blocked <- root.shutter > 0;
+    out property <int> ladder-transfers: 0;
+    out property <int> jump-transfers: 0;
+    out property <int> portal-transfers: 0;
+    out property <int> failures: 0;
+    out property <int> reroutes: 0;
+    out property <string> last-excluded;
+    out property <bool> recovery-failed;
+    out property <int> support <- Physics3D.character-support(root.world, root.body);
+    out property <string> phase <- root.replan-pending ? "Finding a route around the blockage"
+        : root.recovery-failed ? "No route around the blockage" : match pilot.state {
+        Idle => root.hint,
+        Walking => "Walking along the route",
+        Jumping => "Jumping the gap",
+        Climbing => "Climbing the ladder",
+        Settling => "Finding ground at the ladder exit",
+        CrossingPortal => "Crossing the phase gate",
+        Arrived => "Route complete",
+        Failed => match pilot.issue {
+            Clear => "Route stopped",
+            Interrupted => "Route interrupted",
+            MissingLink => "Traversal action unavailable",
+            ChangedLink => "Traversal action changed",
+            LadderUnavailable => "Could not grip the ladder",
+            LadderBlocked => "Ladder blocked by collision",
+            WrongLanding => "Landed outside the transfer end",
+            TimedOut => "Ladder transfer timed out",
+            Jump(_) => "Jump transfer failed",
+            PortalUnavailable => "The phase gate is misaligned",
+            PortalBlocked => "Phase gate blocked by collision",
+            PortalTimedOut => "Phase gate transfer timed out",
+        },
+    };
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> body;
+    private property <int> floor;
+    private property <int> middle;
+    private property <int> east;
+    private property <int> shutter;
+    private property <int> portal-shutter;
+    private property <[string]> excluded-links;
+    private property <point3d> destination;
+    private property <bool> replan-pending;
+    private property <point3d> start: Point3D.new(-2.04, 0, 0);
+    private property <point3d> north: Point3D.new(6.55, 2.48, 0);
+    private property <point3d> ladder-low: Point3D.new(-0.42, 0, 0);
+    private property <point3d> ladder-high: Point3D.new(0.94, 2.1, 0);
+    private property <point3d> takeoff: Point3D.new(3.06, 2.1, 0);
+    private property <point3d> landing: Point3D.new(5.30, 2.48, 0);
+    private property <point3d> base-center: Point3D.new(1.65, -0.12, 0);
+    private property <vector3d> base-size: Vector3D.new(10.6, 0.24, 2.60);
+    private property <point3d> deck-center: Point3D.new(1.90, 1.95, 0);
+    private property <vector3d> deck-size: Vector3D.new(2.90, 0.30, 1.60);
+    private property <point3d> east-center: Point3D.new(6.04, 2.33, 0);
+    private property <vector3d> east-size: Vector3D.new(2.18, 0.30, 1.60);
+    private property <point3d> shutter-center: Point3D.new(-0.10, 2.30, 0);
+    private property <vector3d> shutter-size: Vector3D.new(1.04, 0.24, 1.1);
+    private property <point3d> portal-near: Point3D.new(-2.95, 0, -0.40);
+    private property <point3d> portal-far: Point3D.new(5.85, 2.48, -0.40);
+    private property <point3d> portal-shutter-center: Point3D.new(5.84, 3.17, -0.48);
+    private property <vector3d> portal-shutter-size: Vector3D.new(0.22, 1.4, 0.27);
+    private property <NavigationCharacterPortal3D> portal-profile: NavigationCharacterPortal3D {
+        entrance: PortalMouth3D {
+            center: Point3D.new(-2.7, 0.706, -0.40),
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 180),
+            width: 1.22, height: 1.62,
+        },
+        exit: PortalMouth3D {
+            center: Point3D.new(5.6, 3.186, -0.40),
+            orientation: Quaternion3D.identity(), width: 1.22, height: 1.62,
+        },
+        radius: 0.28, segment-height: 0.84, aperture-margin: 0.28, exit-offset: 0.23,
+    };
+    private property <string> hint: "Climb to the middle deck, then jump to the beacon";
+    private property <LadderRegion3D> region: LadderRegion3D {
+        id: "rungs", origin: Point3D.new(0, 0, 0), height: 2.13,
+        top-exit: Point3D.new(0.94, 2.13, 0), grab-radius: 1.06,
+    };
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(-3.65, 0, -1) },
+            NavigationPoint3D { position: Point3D.new(0.30, 0, -1) },
+            NavigationPoint3D { position: Point3D.new(-3.65, 0, 1) },
+            NavigationPoint3D { position: Point3D.new(0.30, 0, 1) },
+            NavigationPoint3D { position: Point3D.new(0.65, 2.1, -0.62) },
+            NavigationPoint3D { position: Point3D.new(3.15, 2.1, -0.62) },
+            NavigationPoint3D { position: Point3D.new(0.65, 2.1, 0.62) },
+            NavigationPoint3D { position: Point3D.new(3.15, 2.1, 0.62) },
+            NavigationPoint3D { position: Point3D.new(4.98, 2.48, -0.62) },
+            NavigationPoint3D { position: Point3D.new(6.99, 2.48, -0.62) },
+            NavigationPoint3D { position: Point3D.new(4.98, 2.48, 0.62) },
+            NavigationPoint3D { position: Point3D.new(6.99, 2.48, 0.62) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true },
+            NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: true },
+            NavigationTriangle3D { a: 4, b: 5, c: 6, enabled: true },
+            NavigationTriangle3D { a: 5, b: 7, c: 6, enabled: true },
+            NavigationTriangle3D { a: 8, b: 9, c: 10, enabled: true },
+            NavigationTriangle3D { a: 9, b: 11, c: 10, enabled: true },
+        ];
+        traversal-links <- [
+            NavigationMeshLink3D { id: "ladder", from: root.ladder-low, to: root.ladder-high,
+                tolerance: 0.08, two-way: true, enabled: true, penalty: 1 },
+            NavigationMeshLink3D { id: "gap", from: root.takeoff, to: root.landing,
+                tolerance: 0.08, two-way: true, enabled: root.gap-enabled, penalty: 1 },
+            NavigationMeshLink3D { id: "phase", from: root.portal-near, to: root.portal-far,
+                tolerance: 0.08, two-way: true, enabled: root.portal-enabled, penalty: 0 },
+        ];
+        traversal-costs <- [NavigationMeshLinkCost3D { id: "phase", cost: root.slow-gate ? 30 : 0.35 }];
+    }
+
+    pilot := NavigationCharacter3D {
+        world <- root.world; body <- root.body; foot-offset: 0.70;
+        reach-radius: 0.09; reach-height: 0.12;
+        links <- [
+            NavigationCharacterLink3D { id: "ladder", action: NavigationCharacterAction3D::Ladder(root.region),
+                forward-support: root.middle, reverse-support: root.floor, enabled: true },
+            NavigationCharacterLink3D { id: "gap", action: NavigationCharacterAction3D::Jump,
+                forward-support: root.east, reverse-support: root.middle, enabled: root.gap-enabled },
+            NavigationCharacterLink3D { id: "phase", action: NavigationCharacterAction3D::Portal(root.portal-profile),
+                forward-support: root.east, reverse-support: root.floor, enabled: root.portal-enabled },
+        ];
+        transfer-completed(request) => {
+            if request.transfer.id == "ladder" { root.ladder-transfers += 1; }
+            else if request.transfer.id == "gap" { root.jump-transfers += 1; }
+            else if request.transfer.id == "phase" { root.portal-transfers += 1; }
+        }
+        route-failed(reason) => {
+            root.failures += 1;
+            let failed = pilot.failed-transfer.transfer.id;
+            if root.recover-route && reason != NavigationCharacterIssue3D::Interrupted && failed != "" {
+                Model.append(root.excluded-links, failed);
+                root.last-excluded = failed;
+                root.replan-pending = true;
+            }
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.body > 0
+            && (root.active || !Physics3D.character-grounded(root.world, root.body));
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    callback reset() => {
+        pilot.stop();
+        Physics3D.clear(root.world);
+        root.floor = Physics3D.add-box(root.world, root.base-center, root.base-size, 0, 0.5, 0);
+        root.middle = Physics3D.add-box(root.world, root.deck-center, root.deck-size, 0, 0.5, 0);
+        root.east = Physics3D.add-box(root.world, root.east-center, root.east-size, 0, 0.5, 0);
+        root.body = Physics3D.add-character(root.world, Point3D.new(root.start.x, 0.706, 0), 0.28, 0.84);
+        root.shutter = 0;
+        root.portal-shutter = 0;
+        root.gap-enabled = true;
+        root.portal-enabled = false;
+        root.slow-gate = false;
+        root.ladder-transfers = 0;
+        root.jump-transfers = 0;
+        root.portal-transfers = 0;
+        root.failures = 0;
+        root.reroutes = 0;
+        root.last-excluded = "";
+        root.excluded-links = [];
+        root.replan-pending = false;
+        root.recovery-failed = false;
+        root.hint = "Climb to the middle deck, then jump to the beacon";
+        Physics3D.step(root.world);
+        clock.restart();
+    }
+
+    callback send(back: bool) -> bool => {
+        if root.body == 0 { root.reset(); }
+        let ready = !root.active && nav.bake();
+        if ready {
+            root.excluded-links = [];
+            root.last-excluded = "";
+            root.recovery-failed = false;
+            root.destination = back ? root.start : root.north;
+        }
+        let accepted = ready && pilot.follow-route(nav.plan(root.feet, root.destination, 0.17));
+        if ready && !accepted { root.hint = "No route to this destination"; }
+        accepted
+    }
+
+    callback stop() => {
+        root.replan-pending = false;
+        root.recovery-failed = false;
+        pilot.stop();
+        root.hint = "Route cancelled";
+    }
+
+    callback reroute() => {
+        root.replan-pending = false;
+        let accepted = nav.bake()
+            && pilot.follow-route(nav.plan-avoiding(root.feet, root.destination, 0.17, root.excluded-links));
+        if accepted { root.reroutes += 1; }
+        else { root.recovery-failed = true; }
+    }
+
+    callback toggle-shutter() => {
+        if root.body == 0 { root.reset(); }
+        if root.shutter > 0 { Physics3D.remove(root.world, root.shutter); root.shutter = 0; }
+        else { root.shutter = Physics3D.add-box(root.world, root.shutter-center, root.shutter-size, 0, 0.5, 0); }
+    }
+
+    callback toggle-portal() => {
+        if root.body == 0 { root.reset(); }
+        root.portal-enabled = !root.portal-enabled;
+        if !root.active { root.hint = root.portal-enabled ? "Phase gate ready" : "Phase gate disabled"; }
+    }
+
+    callback toggle-portal-shutter() => {
+        if root.portal-shutter > 0 {
+            Physics3D.remove(root.world, root.portal-shutter);
+            root.portal-shutter = 0;
+        } else if root.portal-enabled {
+            root.portal-shutter = Physics3D.add-box(root.world, root.portal-shutter-center,
+                root.portal-shutter-size, 0, 0.5, 0);
+        }
+    }
+
+    callback advance() => {
+        if root.body > 0 {
+            if root.replan-pending && !root.recover-route { root.replan-pending = false; }
+            if root.replan-pending && Physics3D.character-grounded(root.world, root.body) { root.reroute(); }
+            pilot.prepare();
+            if Physics3D.step(root.world) { pilot.observe(); }
+        }
+    }
+
+    Text { x: 22px; y: 13px; width: 440px; height: 37px; text: "Traverse Relay"; font-size: 28px; color: #edf8fa; }
+    status := Text { x: 22px; y: 55px; width: 398px; height: 26px; text <- root.phase; color: #b8d4db; }
+    Text {
+        x: 430px; y: 55px; width: 326px; height: 26px; horizontal-alignment: right; color: #96ccbe;
+        text <- Strings.format("Ladders {}   ·   Jumps {}   ·   Gates {}",
+            root.ladder-transfers, root.jump-transfers, root.portal-transfers);
+    }
+    stage := SceneView3D {
+        x: 22px; y: 90px; width: 732px; height: 312px;
+        scene-background: #1b3445; scene-tone-map: none; ambient-intensity: 0.8; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(-2.6, 5.7, 10.0);
+            look-at-point: Point3D.new(1.55, 1.96, 0);
+            orthographic-height: 5.7;
+        }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.86, -0.24)); }
+        Model3D { mesh: "primitive:box"; position <- root.base-center; scale <- root.base-size; color: #3c5f6d; }
+        Model3D { mesh: "primitive:box"; position <- root.deck-center; scale <- root.deck-size; color: #527c92; }
+        Model3D { mesh: "primitive:box"; position <- root.east-center; scale <- root.east-size; color: #658fa3; }
+        Model3D { mesh: "primitive:box"; position <- root.shutter-center; scale <- root.shutter-size;
+            visible <- root.ladder-blocked; color: #d58474; }
+        for gate in 2 : Node3D {
+            visible <- root.portal-enabled;
+            position <- gate == 0 ? root.portal-profile.entrance.center : root.portal-profile.exit.center;
+            for post in 2 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0, 0.05, (post * 2 - 1) * 0.61);
+                scale: Vector3D.new(0.10, 1.55, 0.08); color: #85c9ce;
+            }
+            Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.82, 0);
+                scale: Vector3D.new(0.10, 0.08, 1.30); color: #85c9ce; }
+        }
+        Model3D { mesh: "primitive:box"; position <- root.portal-shutter-center; scale <- root.portal-shutter-size;
+            visible <- root.portal-shutter > 0; color: #ca816e; }
+        for rail in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, 1.06, (2 * rail - 1) * 0.28);
+            scale: Vector3D.new(0.07, 2.12, 0.07); color: #d4ac78;
+        }
+        for rung in 8 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, 0.14 + rung * 0.26, 0);
+            scale: Vector3D.new(0.065, 0.055, 0.56); color: #d4ac78;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(3.06, 2.13, 0); scale: Vector3D.new(0.13, 0.025, 1.12);
+            color <- root.gap-enabled ? #f3bc79 : #b07376;
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(5.3, 2.51, 0);
+            scale: Vector3D.new(0.13, 0.025, 1.12); color: #96dcca; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(6.55, 2.77, 0);
+            scale: Vector3D.new(0.38, 0.50, 0.38); color <- root.arrived ? #a3edba : #f3cc88; }
+        Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(root.feet.x, root.feet.y + 0.70, root.feet.z);
+            scale: Vector3D.new(0.28, 0.70, 0.28); color: #92c7da;
+        }
+    }
+
+    go := Button { x: 22px; y: 420px; width: 125px; height: 37px; text: "Go to beacon";
+        enabled <- !root.active; clicked => { root.send(false); } }
+    back := Button { x: 157px; y: 420px; width: 102px; height: 37px; text: "Return";
+        enabled <- !root.active; clicked => { root.send(true); } }
+    shutter-button := Button { x: 269px; y: 420px; width: 128px; height: 37px;
+        text <- root.ladder-blocked ? "Open ladder" : "Block ladder"; clicked => { root.toggle-shutter(); } }
+    gap-button := Button { x: 407px; y: 420px; width: 126px; height: 37px;
+        text <- root.gap-enabled ? "Disable gap" : "Enable gap"; clicked => { root.gap-enabled = !root.gap-enabled; } }
+    stop-button := Button { x: 543px; y: 420px; width: 93px; height: 37px; text: "Stop";
+        enabled <- root.active; clicked => { root.stop(); } }
+    reset-button := Button { x: 646px; y: 420px; width: 108px; height: 37px; text: "Reset";
+        clicked => { root.reset(); } }
+    phase-button := Button { x: 22px; y: 470px; width: 153px; height: 37px;
+        text <- root.portal-enabled ? "Disable gate" : "Enable gate";
+        clicked => { root.toggle-portal(); } }
+    phase-shutter-button := Button { x: 185px; y: 470px; width: 144px; height: 37px;
+        enabled <- root.portal-enabled || root.portal-shutter > 0;
+        text <- root.portal-shutter > 0 ? "Open gate" : "Block gate";
+        clicked => { root.toggle-portal-shutter(); } }
+    phase-speed-button := Button { x: 339px; y: 470px; width: 144px; height: 37px;
+        enabled <- root.portal-enabled && !root.active;
+        text <- root.slow-gate ? "Speed up gate" : "Slow gate";
+        clicked => { root.slow-gate = !root.slow-gate; } }
+    recovery-button := Button { x: 493px; y: 470px; width: 145px; height: 37px;
+        text <- root.recover-route ? "Disable reroute" : "Enable reroute";
+        clicked => { root.recover-route = !root.recover-route; } }
+    Text {
+        x: 648px; y: 476px; width: 106px; height: 25px; horizontal-alignment: right;
+        text <- Strings.format("Reroutes {}", root.reroutes); color: #96ccbe;
+    }
+}

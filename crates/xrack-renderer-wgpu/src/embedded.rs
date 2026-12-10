@@ -494,13 +494,13 @@ impl EmbeddedView {
     }
 
     pub fn pointer(&mut self, event: EmbeddedPointer) -> bool {
-        if matches!(event, EmbeddedPointer::Down(_)) {
-            self.discard_native_preedit();
-        }
         let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
         match event {
             EmbeddedPointer::Move(point) => self.scene.move_pointer(point),
-            EmbeddedPointer::Down(point) => self.scene.begin_pointer(point),
+            EmbeddedPointer::Down(point) => {
+                self.finish_native_preedit_for_pointer(point);
+                self.scene.begin_pointer(point)
+            }
             EmbeddedPointer::Up(point) => self.scene.release_pointer(point, true),
             EmbeddedPointer::Cancel if self.touches.is_empty() => self.scene.cancel_pointer(),
             EmbeddedPointer::Cancel => {
@@ -523,9 +523,6 @@ impl EmbeddedView {
                 }
                 let primary = self.touches.is_empty();
                 self.touches.insert(id, primary);
-                if primary {
-                    self.discard_native_preedit();
-                }
                 primary
             }
             EmbeddedTouchPhase::Move => match self.touches.get(&id) {
@@ -552,10 +549,18 @@ impl EmbeddedView {
             .scene
             .embedded_selection_touch(&mut self.renderer, contact, phase, point)
         {
+            if primary && phase == EmbeddedTouchPhase::Begin {
+                self.discard_native_preedit();
+            }
             return true;
         }
         match phase {
-            EmbeddedTouchPhase::Begin => self.scene.press_contact(contact, point, false),
+            EmbeddedTouchPhase::Begin => {
+                if primary {
+                    self.finish_native_preedit_for_pointer(point);
+                }
+                self.scene.press_contact(contact, point, false)
+            }
             EmbeddedTouchPhase::Move => self.scene.move_contact(contact, point),
             EmbeddedTouchPhase::End => self.scene.finish_contact(contact, point, true, false),
             EmbeddedTouchPhase::Cancel => self.scene.finish_contact(contact, point, false, true),
@@ -743,6 +748,41 @@ impl EmbeddedView {
         }
     }
 
+    fn finish_native_preedit_for_pointer(&mut self, point: Point) {
+        if point.x.is_finite()
+            && point.y.is_finite()
+            && self.refresh_native_preedit()
+            && let Some(commit) = self.scene.preedit_commit_for_pointer(point)
+        {
+            self.finish_native_preedit(commit);
+        }
+    }
+
+    fn refresh_native_preedit(&mut self) -> bool {
+        if self.native_preedit.is_none() {
+            return false;
+        }
+        // The focused item or its committed value may have changed since the IME update.
+        self.scene.refresh_native_editor(&mut self.renderer);
+        let _ = self.editor();
+        self.native_preedit.is_some()
+    }
+
+    fn finish_native_preedit(&mut self, commit: bool) {
+        let Some(expected) = self.native_preedit.take() else {
+            return;
+        };
+        if !commit
+            || !self
+                .scene
+                .commit_native_preedit(&mut self.renderer, self.editor_session, &expected)
+        {
+            self.scene.clear_native_preedit();
+        }
+        // Late IME updates from this composition must not edit the newly focused field.
+        self.editor_session = self.editor_session.wrapping_add(1);
+    }
+
     pub fn insert_text(&mut self, text: &str) {
         self.scene.edit(EditAction::Insert(text));
     }
@@ -867,6 +907,19 @@ impl EmbeddedView {
         action: EmbeddedAccessAction<'_>,
     ) -> bool {
         let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
+        if matches!(action, EmbeddedAccessAction::Activate)
+            && target.focusable
+            && self.refresh_native_preedit()
+            && self.scene.interaction().focused.as_ref() != Some(&target)
+            && self
+                .scene
+                .embedded_accessibility_frame(&target)
+                .and_then(|(scene, _)| target.node_in(scene))
+                .is_some_and(|node| node.boolean("focus-on-click", true))
+        {
+            self.finish_native_preedit(true);
+        }
+        // Committing may run an edited callback that disables or removes the target.
         self.scene.embedded_accessibility_action(target, action)
     }
 

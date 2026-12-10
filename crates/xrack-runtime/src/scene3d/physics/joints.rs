@@ -283,25 +283,18 @@ impl PhysicsWorld3D {
 
     /// Read the relative angle in degrees, slider travel, or distance between anchors.
     pub fn joint_position(&self, joint: i64) -> f64 {
-        let read = || {
-            let state = self.0.as_ref()?;
-            state.changed.track();
-            let simulation = state.state.try_borrow().ok()?;
-            let entry = simulation.joints.get(&joint)?;
-            let joint = simulation.world.impulse_joints.get(entry.handle)?;
-            let first = simulation.world.bodies.get(joint.body1())?.position();
-            let second = simulation.world.bodies.get(joint.body2())?.position();
-            let value = match entry.kind {
+        self.with_live_joint(joint, |joint, kind, [first, second]| {
+            let value = match kind {
                 JointKind::Revolute => joint
                     .data
                     .as_revolute()?
                     .angle(&first.rotation, &second.rotation)
                     .to_degrees(),
                 JointKind::Prismatic | JointKind::Distance => {
-                    let first = *first * joint.data.local_frame1;
-                    let second = *second * joint.data.local_frame2;
+                    let first = first * joint.data.local_frame1;
+                    let second = second * joint.data.local_frame2;
                     let delta = second.translation - first.translation;
-                    if entry.kind == JointKind::Prismatic {
+                    if kind == JointKind::Prismatic {
                         delta.dot(first.rotation * Vector::X)
                     } else {
                         delta.length()
@@ -310,8 +303,42 @@ impl PhysicsWorld3D {
                 _ => 0.0,
             };
             Some(f64::from(value))
-        };
-        read().unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether this handle still refers to a joint connecting two bodies.
+    pub fn joint_active(&self, joint: i64) -> bool {
+        self.with_live_joint(joint, |_, _, _| Some(())).is_some()
+    }
+
+    /// Read a joint anchor in world coordinates. Endpoint zero is the first body.
+    pub fn joint_anchor(&self, joint: i64, endpoint: i64) -> Point3D {
+        self.with_live_joint(joint, |joint, _, [first, second]| {
+            let pose = match endpoint {
+                0 => first * joint.data.local_frame1,
+                1 => second * joint.data.local_frame2,
+                _ => return None,
+            };
+            let point = pose.translation;
+            Some(Point3D::new(point.x.into(), point.y.into(), point.z.into()))
+        })
+        .unwrap_or_default()
+    }
+
+    fn with_live_joint<T>(
+        &self,
+        joint: i64,
+        read: impl FnOnce(&ImpulseJoint, JointKind, [Pose; 2]) -> Option<T>,
+    ) -> Option<T> {
+        let state = self.0.as_ref()?;
+        state.changed.track();
+        let simulation = state.state.try_borrow().ok()?;
+        let entry = simulation.joints.get(&joint)?;
+        let joint = simulation.world.impulse_joints.get(entry.handle)?;
+        let first = *simulation.world.bodies.get(joint.body1())?.position();
+        let second = *simulation.world.bodies.get(joint.body2())?.position();
+        read(joint, entry.kind, [first, second])
     }
 
     /// Set the limits for impulse values written back at the end of each fixed step.

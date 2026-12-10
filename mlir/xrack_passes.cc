@@ -369,8 +369,9 @@ struct FoldMathFunction : OpRewritePattern<MathFunctionOp> {
                                 PatternRewriter &rewriter) const override {
     Type input = op.getInputs().front().getType();
     auto operation = op.getValue();
+    bool bitwise = operation == "bit-and" || operation == "bit-or";
     if (operation != "min" && operation != "max" && operation != "clamp" &&
-        operation != "abs")
+        operation != "abs" && !bitwise)
       return failure();
     if (isa<IntType>(input)) {
       llvm::SmallVector<int64_t, 3> values;
@@ -390,6 +391,8 @@ struct FoldMathFunction : OpRewritePattern<MathFunctionOp> {
       } else if (operation == "clamp") {
         auto [min, max] = std::minmax(values[1], values[2]);
         result = std::clamp(a, min, max);
+      } else if (bitwise) {
+        result = operation == "bit-and" ? a & values[1] : a | values[1];
       } else {
         result = operation == "min" ? std::min(a, values[1])
                                     : std::max(a, values[1]);
@@ -401,7 +404,7 @@ struct FoldMathFunction : OpRewritePattern<MathFunctionOp> {
     // Percent literals are stored in display units, while runtime percent
     // operands hold ratios. Keep these operations at runtime to avoid changing
     // precision by introducing an extra conversion.
-    if (isa<PercentType>(input))
+    if (bitwise || isa<PercentType>(input))
       return failure();
     llvm::SmallVector<double, 3> values;
     for (Value operand : op.getInputs()) {

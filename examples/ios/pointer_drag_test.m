@@ -97,6 +97,17 @@ static BOOL SoftwareKeyboardVisible(XCUIApplication *app) {
   XCUIElement *save = app.buttons[@"Save drafts"];
   XCTAssertTrue([title waitForExistenceWithTimeout:15], @"%@", app.debugDescription);
   [title tap];
+  XCUIElement *continueButton = app.buttons[@"Continue"];
+  NSPredicate *keyboardOrOnboarding = [NSPredicate predicateWithBlock:^BOOL(XCUIApplication *screen, NSDictionary *bindings) {
+    return SoftwareKeyboardVisible(screen) || continueButton.hittable;
+  }];
+  XCTNSPredicateExpectation *keyboardReady = [[XCTNSPredicateExpectation alloc]
+      initWithPredicate:keyboardOrOnboarding object:app];
+  XCTAssertEqual([XCTWaiter waitForExpectations:@[keyboardReady] timeout:12], XCTWaiterResultCompleted,
+                 @"The software keyboard or its first-run prompt should appear. %@", app.debugDescription);
+  if (continueButton.hittable) {
+    [continueButton tap];
+  }
   NSPredicate *softwareKeyboardVisible = [NSPredicate predicateWithBlock:^BOOL(XCUIApplication *screen, NSDictionary *bindings) {
     return SoftwareKeyboardVisible(screen);
   }];
@@ -104,10 +115,6 @@ static BOOL SoftwareKeyboardVisible(XCUIApplication *app) {
       initWithPredicate:softwareKeyboardVisible object:app];
   XCTAssertEqual([XCTWaiter waitForExpectations:@[softwareKeyboard] timeout:12], XCTWaiterResultCompleted,
                  @"The simulator must show the onscreen keyboard before rotating. %@", app.debugDescription);
-  XCUIElement *continueButton = app.buttons[@"Continue"];
-  if (continueButton.exists) {
-    [continueButton tap];
-  }
 
   device.orientation = UIDeviceOrientationLandscapeLeft;
   NSPredicate *fits = [NSPredicate predicateWithBlock:^BOOL(NSString *label, NSDictionary *bindings) {

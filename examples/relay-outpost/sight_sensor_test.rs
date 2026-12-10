@@ -1,3 +1,4 @@
+use cover_relay_ui::CoverRelay;
 use shadow_relay_ui::ShadowRelay;
 use sight_probe_ui::SightProbe;
 use xrack_interpreter::{Instance, Program};
@@ -24,6 +25,80 @@ fn probe_instances() -> Result<(SightProbe, Instance), Box<dyn std::error::Error
     aot.invoke_setup();
     interpreted.invoke("setup", &[])?;
     Ok((aot, interpreted))
+}
+
+#[test]
+fn changing_sample_rows_recomputes_exposure_without_a_simulation_step() -> TestResult {
+    let (mut native, live) = probe_instances()?;
+    for (visible, hidden, expected) in [(1.0, 1.0, 0.5), (3.0, 1.0, 0.75), (0.0, 1.0, 0.0)] {
+        native.invoke_set_sample_weights(visible, hidden);
+        live.invoke("set-sample-weights", &[visible.into(), hidden.into()])?;
+        assert_eq!(native.get_exposure(), expected);
+        assert_eq!(live.get("exposure")?, expected.into());
+        assert_eq!(native.get_sees_target(), expected > 0.0);
+        assert_eq!(live.get("sees-target")?, (expected > 0.0).into());
+    }
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn low_cover_exposes_a_standing_courier_and_protects_a_crouching_one() -> TestResult {
+    let live = interpreter(
+        include_str!("cover-relay.xr"),
+        "examples/relay-outpost/cover-relay.xr",
+        "CoverRelay",
+    )?;
+    let mut native = CoverRelay::new();
+    native.set_realtime(false);
+    live.set("realtime", false.into())?;
+    let step = |native: &mut CoverRelay| -> TestResult {
+        native.invoke_advance(0.125);
+        live.invoke("advance", &[0.125.into()])?;
+        for (name, expected) in [
+            ("exposure", native.get_exposure().into()),
+            ("center-occluded", native.get_center_occluded().into()),
+            ("courier-position", native.get_courier_position().into()),
+            ("caught", native.get_caught().into()),
+            ("escaped", native.get_escaped().into()),
+        ] {
+            assert_eq!(live.get(name)?, expected, "{name}");
+        }
+        assert_eq!(live.take_error(), None);
+        Ok(())
+    };
+    native.invoke_reset();
+    live.invoke("reset", &[])?;
+    assert!(native.get_center_occluded());
+    assert_eq!(native.get_exposure(), 0.4);
+    assert_eq!(live.get("exposure")?, 0.4.into());
+    step(&mut native)?;
+    assert!(!native.get_caught());
+    step(&mut native)?;
+    assert!(native.get_caught());
+
+    native.invoke_reset();
+    live.invoke("reset", &[])?;
+    assert!(native.invoke_set_crouched(true));
+    assert_eq!(
+        live.invoke("set-crouched", &[true.into()])?,
+        Some(true.into())
+    );
+    assert!(native.get_center_occluded());
+    assert_eq!(native.get_exposure(), 0.0);
+    assert_eq!(live.get("exposure")?, 0.0.into());
+    native.invoke_cross();
+    live.invoke("cross", &[])?;
+    for _ in 0..24 {
+        step(&mut native)?;
+        assert_eq!(native.get_exposure(), 0.0);
+        assert!(!native.get_caught());
+        if native.get_escaped() {
+            break;
+        }
+    }
+    assert!(native.get_escaped());
+    Ok(())
 }
 
 fn parity(probe: &SightProbe, interpreted: &Instance) -> TestResult {

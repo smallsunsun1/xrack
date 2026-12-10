@@ -1,4 +1,4 @@
-import { SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
+import { SightSample3D, SightSensor3D } from "../../crates/xrack/ui/game3d.xr";
 
 export component SightProbe inherits Window {
     in property <point3d> target: Point3D.new(0, 1, 4);
@@ -11,6 +11,7 @@ export component SightProbe inherits Window {
 
     out property <bool> in-cone <- sight.in-cone;
     out property <bool> sees-target <- sight.sees-target;
+    out property <float> exposure <- sight.exposure;
     out property <int> occluder <- sight.occluder.body;
     out property <bool> tracking <- sight.tracking;
     out property <int> state-code <- match sight.state {
@@ -28,6 +29,7 @@ export component SightProbe inherits Window {
     private property <int> self-body: 0;
     private property <int> target-body: 0;
     private property <int> wall: 0;
+    private property <[SightSample3D]> samples;
 
     sight := SightSensor3D {
         world <- root.world;
@@ -42,6 +44,7 @@ export component SightProbe inherits Window {
         acquire-delay: 0.3;
         forget-delay: 0.4;
         enabled <- root.enabled;
+        samples <- root.samples;
         acquired(position) => {
             root.committed-before-event = root.committed-before-event && sight.tracking && sight.has-last-seen;
             root.acquisitions += 1;
@@ -71,4 +74,14 @@ export component SightProbe inherits Window {
     }
 
     callback advance(seconds: float) => { sight.step(seconds); }
+    callback set-sample-weights(visible-weight: float, hidden-weight: float) => {
+        let visible = SightSample3D { position: root.target, weight: visible-weight };
+        let hidden = SightSample3D { position: Point3D.new(0, 1, -4), weight: hidden-weight };
+        if Model.is-empty(root.samples) {
+            root.samples = [visible, hidden];
+        } else {
+            Model.set(root.samples, 0, visible);
+            Model.set(root.samples, 1, hidden);
+        }
+    }
 }

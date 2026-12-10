@@ -1,4 +1,4 @@
-use super::native_dialog::ModalQueue;
+use super::{native_dialog::ModalQueue, notifications::ResponseRouter};
 use crate::{
     ApplicationState, desktop::DesktopEvent, mobile_navigation, native_dialog::until_canceled,
 };
@@ -7,7 +7,7 @@ use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
     mutability::MainThreadOnly,
     rc::Retained,
-    runtime::{NSObject, NSObjectProtocol},
+    runtime::{AnyObject, NSObject, NSObjectProtocol},
 };
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSLocale, NSSet, NSString, NSURL, NSUserActivity,
@@ -33,6 +33,7 @@ struct Routing {
     proxy: EventLoopProxy<DesktopEvent>,
     documents: bool,
     session: Option<Rc<crate::session_state::SessionState>>,
+    notification_responses: Option<ResponseRouter>,
 }
 
 pub(crate) struct Registration {
@@ -56,15 +57,18 @@ pub(crate) fn install(
 ) -> Registration {
     // UIKit resolves the name in SceneInfo.plist when creating the first scene.
     let _ = ApplicationSceneDelegate::class();
+    let notification_responses = ResponseRouter::new(proxy.clone());
+    let notifications = super::notifications::install(notification_responses.clone());
     EVENTS.with(|events| {
         events.replace(Some(Routing {
-            proxy: proxy.clone(),
+            proxy,
             documents,
             session,
+            notification_responses: notifications.as_ref().map(|_| notification_responses),
         }))
     });
     Registration {
-        _notifications: super::notifications::install(proxy),
+        _notifications: notifications,
     }
 }
 
@@ -226,7 +230,7 @@ declare_class!(
             notify(DesktopEvent::ApplicationState(ApplicationState::Inactive));
             // UIKit can return nil for an empty set on iOS 27. The generated
             // bindings declare these getters non-null.
-            // SAFETY: These public selectors return sets retained by UIKit.
+            // SAFETY: These public selectors return objects held by the scene options.
             unsafe {
                 let urls: Option<Retained<NSSet<UIOpenURLContext>>> =
                     msg_send_id![options, URLContexts];
@@ -239,6 +243,19 @@ declare_class!(
                     for activity in activities.allObjects().iter() {
                         open_browsing_activity(&activity);
                     }
+                }
+                let response: Option<Retained<AnyObject>> =
+                    msg_send_id![options, notificationResponse];
+                if let Some(response) = response {
+                    EVENTS.with(|events| {
+                        let events = events.borrow();
+                        if let Some(router) = events
+                            .as_ref()
+                            .and_then(|routing| routing.notification_responses.as_ref())
+                        {
+                            router.open(&response);
+                        }
+                    });
                 }
             }
         }

@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.FileTime
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** Serves copies of files explicitly shared by the app under temporary read-only grants. */
@@ -27,6 +28,7 @@ class XRackShareProvider : ContentProvider() {
         private val batchName = Regex("[0-9a-f-]{36}")
         private val itemName = Regex("[0-9]+")
         private val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        private val heldDragBatches = ConcurrentHashMap.newKeySet<File>()
 
         @JvmStatic
         fun prepare(context: Context, sources: Array<String>): Intent = prepare(context, sources, null)
@@ -86,15 +88,33 @@ class XRackShareProvider : ContentProvider() {
 
         @JvmStatic
         fun discard(context: Context, target: Intent) {
-            val clip = target.clipData ?: return
-            if (clip.itemCount == 0) return
-            val uri = clip.getItemAt(0).uri ?: return
-            if (isShareUri(context, uri)) removeBatch(File(root(context), uri.pathSegments[0]))
+            batchFor(context, target)?.let(::removeBatch)
+        }
+
+        internal fun holdForDrag(context: Context, target: Intent) {
+            batchFor(context, target)?.let { heldDragBatches.add(it) }
+        }
+
+        internal fun releaseDrag(context: Context, target: Intent, offered: Boolean) {
+            val batch = batchFor(context, target) ?: return
+            if (offered) {
+                batch.setLastModified(System.currentTimeMillis())
+            } else {
+                removeBatch(batch)
+            }
+            heldDragBatches.remove(batch)
+        }
+
+        private fun batchFor(context: Context, target: Intent): File? {
+            val clip = target.clipData ?: return null
+            if (clip.itemCount == 0) return null
+            val uri = clip.getItemAt(0).uri ?: return null
+            return if (isShareUri(context, uri)) File(root(context), uri.pathSegments[0]) else null
         }
 
         private fun root(context: Context) = File(context.cacheDir, "xrack-shares")
         private fun authority(context: Context) = "${context.packageName}.xrack.share"
-        private fun expired(batch: File) = System.currentTimeMillis() - batch.lastModified() >= keepMillis
+        private fun expired(batch: File) = batch !in heldDragBatches && System.currentTimeMillis() - batch.lastModified() >= keepMillis
 
         private fun removeBatch(batch: File) {
             if (!Files.isSymbolicLink(batch.toPath())) {

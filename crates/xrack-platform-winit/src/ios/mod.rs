@@ -9,6 +9,7 @@ pub(super) mod edit_menu;
 pub(crate) mod embedded_accessibility;
 pub(crate) mod embedded_dialog;
 pub(crate) mod embedded_file_drop;
+pub(super) mod file_drag;
 pub(super) mod file_drop;
 pub(super) mod frame_clock;
 pub(super) mod keyboard;
@@ -30,7 +31,7 @@ use accesskit::{Action, ActionHandler, ActivationHandler, DeactivationHandler, T
 use accesskit_ios::SubclassingAdapter;
 use block2::RcBlock;
 use objc2::{
-    ClassType, DeclaredClass, class, declare_class, msg_send_id,
+    ClassType, DeclaredClass, class, declare_class, msg_send, msg_send_id,
     mutability::MainThreadOnly,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
@@ -355,6 +356,60 @@ declare_class!(
     }
 );
 
+declare_class!(
+    struct ContentGeometryView;
+
+    unsafe impl ClassType for ContentGeometryView {
+        type Super = UIView;
+        type Mutability = MainThreadOnly;
+        const NAME: &'static str = "XRackContentGeometryView";
+    }
+
+    impl DeclaredClass for ContentGeometryView {
+        type Ivars = WindowEvents;
+    }
+
+    unsafe impl NSObjectProtocol for ContentGeometryView {}
+
+    unsafe impl ContentGeometryView {
+        #[method(safeAreaInsetsDidChange)]
+        fn safe_area_changed(&self) {
+            // SAFETY: UIKit invokes this override on the main thread.
+            let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
+            self.ivars().post(UserEvent::IosContentGeometryChanged);
+        }
+    }
+);
+
+pub(super) struct ContentGeometryObserver(Retained<ContentGeometryView>);
+
+impl ContentGeometryObserver {
+    pub(super) fn new(window: &Window, events: WindowEvents) -> Option<Self> {
+        let parent = view(window)?;
+        let mtm = MainThreadMarker::new()?;
+        let observer = mtm.alloc::<ContentGeometryView>().set_ivars(events);
+        // SAFETY: The observer and parent belong to the UIKit main thread.
+        unsafe {
+            let observer: Retained<ContentGeometryView> =
+                msg_send_id![super(observer), initWithFrame: parent.bounds()];
+            observer.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
+            observer.setUserInteractionEnabled(false);
+            observer.setAccessibilityElementsHidden(true);
+            parent.addSubview(&observer);
+            Some(Self(observer))
+        }
+    }
+}
+
+impl Drop for ContentGeometryObserver {
+    fn drop(&mut self) {
+        // SAFETY: WindowState owns and drops the view on the UIKit main thread.
+        unsafe { self.0.removeFromSuperview() };
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum KeyboardOcclusion {
     None,
@@ -371,34 +426,22 @@ impl KeyboardOcclusion {
     }
 }
 
-/// Physical touch positions and the Metal layer use the full window. UIKit
-/// reports the safe content rectangle separately through winit's inner bounds.
+/// Resolve the safe area and keyboard in the rendering view's logical coordinates.
 pub(super) fn content_geometry(
     window: &Window,
     editor: Option<&text::TextInput>,
 ) -> ([f64; 4], KeyboardOcclusion) {
-    let Ok(inner) = window.inner_position() else {
-        return ([0.0; 4], KeyboardOcclusion::None);
-    };
-    let Ok(outer) = window.outer_position() else {
-        return ([0.0; 4], KeyboardOcclusion::None);
-    };
-    let left = inner.x.saturating_sub(outer.x).max(0) as u32;
-    let top = inner.y.saturating_sub(outer.y).max(0) as u32;
-    let size = window.outer_size();
-    let content = window.inner_size();
-    let right = size
-        .width
-        .saturating_sub(content.width.saturating_add(left));
-    let bottom = size
-        .height
-        .saturating_sub(content.height.saturating_add(top));
-    let mut insets =
-        [left, top, right, bottom].map(|pixels| f64::from(pixels) / window.scale_factor());
+    let mut insets = [0.0; 4];
     let mut occlusion = KeyboardOcclusion::None;
     if let Some(view) = view(window) {
         // SAFETY: view() verifies the UIKit main thread and keeps the window borrowed.
-        let keyboard = unsafe { view.keyboardLayoutGuide().layoutFrame() };
+        let (safe, keyboard) = unsafe {
+            (
+                view.safeAreaInsets(),
+                view.keyboardLayoutGuide().layoutFrame(),
+            )
+        };
+        insets = [safe.left, safe.top, safe.right, safe.bottom];
         let bounds = view.bounds();
         let bottom = bounds.origin.y + bounds.size.height;
         if keyboard.size.width >= bounds.size.width - 1.0

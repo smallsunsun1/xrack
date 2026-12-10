@@ -1,0 +1,110 @@
+export struct CameraSubject { position: point3d, radius: float }
+export struct CameraGroupFrame {
+    center: point3d, eye: point3d, orientation: quaternion3d,
+    width: float, height: float, near-clip: float, far-clip: float,
+}
+struct CameraGroupBounds { low: vector3d, high: vector3d }
+
+export component GroupCamera inherits Rectangle {
+    in property <[CameraSubject]> subjects;
+    in property <quaternion3d> orientation: Quaternion3D.identity();
+    in property <float> aspect: 1;
+    in property <float> padding: 0.25;
+    in property <float> minimum-height: 1;
+    in property <float> depth-padding: 1;
+    in property <float> center-half-life: 0.12;
+    in property <float> zoom-half-life: 0.24;
+
+    out property <bool> initialized: false;
+    out property <CameraGroupFrame> frame: CameraGroupFrame {
+        center: Point3D.new(0, 0, 0), eye: Point3D.new(0, 0, 1), orientation: Quaternion3D.identity(),
+        width: 1, height: 1, near-clip: 0.1, far-clip: 100,
+    };
+
+    private property <CameraGroupBounds> bounds;
+    private property <bool> valid-bounds;
+
+    visible: false;
+
+    pure function point(vector: vector3d) -> point3d { Point3D.new(vector.x, vector.y, vector.z) }
+    pure function vector(point: point3d) -> vector3d { Vector3D.new(point.x, point.y, point.z) }
+    pure function finite(vector: vector3d) -> bool {
+        Math.is-finite(vector.x) && Math.is-finite(vector.y) && Math.is-finite(vector.z)
+    }
+
+    callback measure(inverse: quaternion3d) -> bool => {
+        root.valid-bounds = !Model.is-empty(root.subjects);
+        for subject[index] in root.subjects {
+            if root.valid-bounds {
+                let local = Quaternion3D.rotate(inverse, root.vector(subject.position));
+                let radius = subject.radius;
+                let low = Vector3D.new(local.x - radius, local.y - radius, local.z - radius);
+                let high = Vector3D.new(local.x + radius, local.y + radius, local.z + radius);
+                root.valid-bounds = radius >= 0 && root.finite(low) && root.finite(high);
+                if root.valid-bounds {
+                    let previous = root.bounds;
+                    root.bounds = index == 0 ? CameraGroupBounds { low: low, high: high } : CameraGroupBounds {
+                        low: Vector3D.new(Math.min(low.x, previous.low.x), Math.min(low.y, previous.low.y), Math.min(low.z, previous.low.z)),
+                        high: Vector3D.new(Math.max(high.x, previous.high.x), Math.max(high.y, previous.high.y), Math.max(high.z, previous.high.z)),
+                    };
+                }
+            }
+        }
+        root.valid-bounds
+    }
+
+    pure function weight(seconds: float, half-life: float) -> float {
+        half-life == 0 ? 1 : 1 - Math.pow(0.5, seconds / half-life)
+    }
+
+    pure function blend(from: float, to: float, weight: float) -> float {
+        from * (1 - weight) + to * weight
+    }
+
+    callback update-frame(seconds: float, snap: bool) -> bool => {
+        let valid = Math.is-finite(seconds) && seconds >= 0
+            && Math.is-finite(root.aspect) && root.aspect > 0 && Math.is-finite(root.padding) && root.padding >= 0
+            && Math.is-finite(root.minimum-height) && root.minimum-height > 0
+            && Math.is-finite(root.depth-padding) && root.depth-padding > 0
+            && Math.is-finite(root.center-half-life) && root.center-half-life >= 0
+            && Math.is-finite(root.zoom-half-life) && root.zoom-half-life >= 0;
+        let orientation = root.orientation;
+        let inverse = Quaternion3D.inverse(orientation);
+        let measured = valid && root.measure(inverse);
+        if measured {
+            let low = root.bounds.low;
+            let high = root.bounds.high;
+            let target = Vector3D.new(low.x * 0.5 + high.x * 0.5, low.y * 0.5 + high.y * 0.5, low.z * 0.5 + high.z * 0.5);
+            let previous = Quaternion3D.rotate(inverse, root.vector(root.frame.center));
+            let immediate = snap || !root.initialized;
+            let w = immediate ? 1 : root.weight(seconds, root.center-half-life);
+            let center = Vector3D.new(
+                root.blend(previous.x, target.x, w), root.blend(previous.y, target.y, w), root.blend(previous.z, target.z, w));
+            // Expand to the farthest edge from the smoothed center, not just the group's midpoint.
+            let half-width = Math.max(center.x - low.x, high.x - center.x) + root.padding;
+            let half-height = Math.max(center.y - low.y, high.y - center.y) + root.padding;
+            let required = Math.max(root.minimum-height, Math.max(half-width / root.aspect, half-height) * 2);
+            let height = immediate ? required : Math.max(required,
+                root.blend(root.frame.height, required, root.weight(seconds, root.zoom-half-life)));
+            let width = height * root.aspect;
+            let eye-z = Math.max(center.z, high.z) + root.depth-padding;
+            let near = root.depth-padding / 2;
+            let far = eye-z - low.z + root.depth-padding;
+            let world-center = Quaternion3D.rotate(orientation, center);
+            let world-eye = Quaternion3D.rotate(orientation, Vector3D.new(center.x, center.y, eye-z));
+            root.valid-bounds = Math.is-finite(width) && width > 0 && Math.is-finite(height)
+                && near > 0 && Math.is-finite(far) && far > near && root.finite(world-center) && root.finite(world-eye);
+            if root.valid-bounds {
+                root.frame = CameraGroupFrame {
+                    center: root.point(world-center), eye: root.point(world-eye), orientation: orientation,
+                    width: width, height: height, near-clip: near, far-clip: far,
+                };
+                root.initialized = true;
+            }
+        }
+        measured && root.valid-bounds
+    }
+
+    callback snap() -> bool => { root.update-frame(0, true) }
+    callback step(seconds: float) -> bool => { root.update-frame(seconds, false) }
+}

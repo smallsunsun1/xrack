@@ -24,6 +24,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let ui = RestorationConsumer::new();
     let save = ui.as_weak();
     let restore = ui.as_weak();
+    let links = ui.as_weak();
     let fresh = std::env::args_os().any(|argument| argument == "--fresh-session");
     desktop.on_session_state(
         move || {
@@ -42,6 +43,13 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
             restore_state(&mut ui, bytes)
         },
     )?;
+    desktop.on_open_url(move |url| {
+        if url == "xrack-session://home"
+            && let Some(mut ui) = links.upgrade()
+        {
+            ui.invoke_open_home_from_link();
+        }
+    })?;
     desktop.open(ui)?;
     Ok(())
 }

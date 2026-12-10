@@ -32,6 +32,38 @@ struct BufferedJump {
     speed: f32,
     seconds: f64,
     waited_steps: u64,
+    released: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct AirJumpOptions {
+    limit: i64,
+    speed: f32,
+}
+
+impl AirJumpOptions {
+    pub(super) fn new(limit: i64, speed: f64) -> Option<Self> {
+        let narrowed = speed as f32;
+        (limit >= 0 && speed >= 0.0 && narrowed.is_finite() && (speed == 0.0 || narrowed > 0.0))
+            .then_some(Self {
+                limit,
+                speed: narrowed,
+            })
+    }
+}
+
+#[derive(Default)]
+struct AirJumps {
+    options: AirJumpOptions,
+    used: i64,
+    count: i64,
+    launched_since_step: bool,
+}
+
+impl AirJumps {
+    fn remaining(&self) -> i64 {
+        (self.options.limit - self.used).max(0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +128,14 @@ impl CharacterBodyObservation {
     pub(crate) fn support(&self) -> i64 {
         self.world().character_support(self.body)
     }
+
+    pub(crate) fn air_jumps_left(&self) -> i64 {
+        self.world().character_air_jumps_left(self.body)
+    }
+
+    pub(crate) fn air_jump_count(&self) -> i64 {
+        self.world().character_air_jump_count(self.body)
+    }
 }
 
 pub(super) struct Character {
@@ -118,7 +158,9 @@ pub(super) struct Character {
     support: i64,
     steps_since_ground: Option<u64>,
     buffered_jump: Option<BufferedJump>,
+    jump_release_open: bool,
     jump_count: i64,
+    air: AirJumps,
     wall: WallMotion,
     hits: Vec<CharacterCollision>,
     report_hits: bool,
@@ -243,7 +285,19 @@ impl PhysicsWorld3D {
         self.request_character_jump(body, speed, 0.0, 0.0)
     }
 
-    /// Jump from support, within the grace window, or from an enabled wall contact.
+    /// Set the air-jump allowance and speed. Zero speed uses the requested jump speed.
+    pub fn set_character_air_jumps(&self, body: i64, count: i64, speed: f64) -> bool {
+        let Some(options) = AirJumpOptions::new(count, speed) else {
+            return false;
+        };
+        self.update_selectively(|simulation| {
+            let character = simulation.characters.get_mut(&body)?;
+            Some(((), character.set_air_jump_options(options)))
+        })
+        .is_some()
+    }
+
+    /// Jump from support, within the grace window, from a wall, or using an air jump.
     /// Both windows are measured in simulated seconds. A newer accepted request replaces a queued one.
     pub fn request_character_jump(
         &self,
@@ -263,7 +317,9 @@ impl PhysicsWorld3D {
         self.update_selectively(|simulation| {
             let timestep = simulation.clock.timestep();
             let character = simulation.characters.get(&body)?;
-            if character.climbing {
+            if character.climbing
+                || (character.air.options.limit > 0 && character.air.launched_since_step)
+            {
                 return None;
             }
             let in_grace = coyote_seconds > 0.0
@@ -283,16 +339,46 @@ impl PhysicsWorld3D {
             } else if let Some(normal) = wall {
                 character.launch_wall_jump(speed, normal);
                 Some(((), true))
+            } else if character.air.remaining() > 0 {
+                character.launch_air_jump(speed);
+                Some(((), true))
             } else if buffer_seconds > 0.0 {
                 character.buffered_jump = Some(BufferedJump {
                     speed,
                     seconds: buffer_seconds,
                     waited_steps: 0,
+                    released: false,
                 });
                 Some(((), false))
             } else {
                 None
             }
+        })
+        .is_some()
+    }
+
+    /// Shorten the newest accepted jump once, including a jump still in the buffer.
+    pub fn release_character_jump(&self, body: i64, factor: f64) -> bool {
+        if !(0.0..1.0).contains(&factor) {
+            return false;
+        }
+        let factor = factor as f32;
+        self.update_selectively(|simulation| {
+            let character = simulation.characters.get_mut(&body)?;
+            if let Some(pending) = &mut character.buffered_jump {
+                if pending.released {
+                    return None;
+                }
+                pending.speed *= factor;
+                pending.released = true;
+                return Some(((), false));
+            }
+            if !character.jump_release_open || character.gravity_velocity.y <= 0.0 {
+                return None;
+            }
+            character.gravity_velocity.y *= factor;
+            character.jump_release_open = false;
+            Some(((), true))
         })
         .is_some()
     }
@@ -318,7 +404,11 @@ impl PhysicsWorld3D {
             character.support = 0;
             character.steps_since_ground = None;
             character.buffered_jump = None;
+            character.jump_release_open = false;
             character.jump_count = 0;
+            character.air.used = 0;
+            character.air.count = 0;
+            character.air.launched_since_step = false;
             character.wall.clear();
             character.wall.jump_count = 0;
             simulation.character_hits_changed |= !character.reports.is_empty();
@@ -370,6 +460,14 @@ impl PhysicsWorld3D {
     /// Number of jumps initiated since the character was created or teleported.
     pub fn character_jump_count(&self, body: i64) -> i64 {
         self.read_character(body, |character| character.jump_count)
+    }
+
+    pub fn character_air_jumps_left(&self, body: i64) -> i64 {
+        self.read_character(body, |character| character.air.remaining())
+    }
+
+    pub fn character_air_jump_count(&self, body: i64) -> i64 {
+        self.read_character(body, |character| character.air.count)
     }
 
     pub(in crate::scene3d) fn observe_character(
@@ -672,7 +770,9 @@ impl Character {
                 support: 0,
                 steps_since_ground: None,
                 buffered_jump: None,
+                jump_release_open: false,
                 jump_count: 0,
+                air: AirJumps::default(),
                 wall: WallMotion::default(),
                 hits: Vec::new(),
                 report_hits: false,
@@ -708,6 +808,10 @@ impl Character {
         false
     }
 
+    pub(super) fn set_air_jump_options(&mut self, options: AirJumpOptions) -> bool {
+        std::mem::replace(&mut self.air.options, options) != options
+    }
+
     pub(super) fn reframe(&mut self, delta: Pose) {
         self.movement = delta.rotation * self.movement;
         self.airborne_movement = delta.rotation * self.airborne_movement;
@@ -722,6 +826,7 @@ impl Character {
         self.gravity = gravity;
         if gravity == Vector::ZERO {
             self.gravity_velocity = Vector::ZERO;
+            self.jump_release_open = false;
         }
     }
 
@@ -758,6 +863,7 @@ impl Character {
         self.platform_velocity = Vector::ZERO;
         self.departure_velocity = Vector::ZERO;
         self.buffered_jump = None;
+        self.jump_release_open = false;
         self.wall.clear();
         self.steps_since_ground = None;
         true
@@ -765,11 +871,26 @@ impl Character {
 
     fn launch_jump(&mut self, speed: f32) {
         self.gravity_velocity.y = speed;
+        self.jump_release_open = speed > 0.0;
         self.airborne_movement = self.movement;
         self.leave_support();
         self.steps_since_ground = None;
         self.buffered_jump = None;
         self.jump_count = self.jump_count.saturating_add(1);
+        self.air.launched_since_step = true;
+    }
+
+    fn launch_air_jump(&mut self, requested_speed: f32) {
+        let speed = if self.air.options.speed > 0.0 {
+            self.air.options.speed
+        } else {
+            requested_speed
+        };
+        let horizontal = self.airborne_movement;
+        self.launch_jump(speed);
+        self.airborne_movement = horizontal;
+        self.air.used += 1;
+        self.air.count = self.air.count.saturating_add(1);
     }
 
     fn launch_wall_jump(&mut self, speed: f32, normal: Vector) {
@@ -802,10 +923,12 @@ impl Character {
         if let Some(mut pending) = self.buffered_jump.take() {
             if self.flags & DOWN != 0 {
                 self.launch_jump(pending.speed);
+                self.jump_release_open &= !pending.released;
             } else if self.wall.can_jump()
                 && let Some(normal) = wall
             {
                 self.launch_wall_jump(pending.speed, normal);
+                self.jump_release_open &= !pending.released;
             } else {
                 pending.waited_steps = pending.waited_steps.saturating_add(1);
                 // A request can still use support reached exactly at the expiry boundary.
@@ -827,6 +950,7 @@ impl Character {
         let dt = timestep as f32;
         let wall = self.wall_contact(&queries.as_ref(), shape, pose, self.movement);
         self.advance_jump_windows(timestep, wall);
+        self.air.launched_since_step = false;
         let was_grounded = self.flags & DOWN != 0;
         let previous_platform_velocity = std::mem::take(&mut self.platform_velocity);
         self.hits.clear();
@@ -858,6 +982,7 @@ impl Character {
         if !desired.is_finite() {
             self.gravity_velocity = Vector::ZERO;
             self.departure_velocity = Vector::ZERO;
+            self.jump_release_open = false;
             return pose;
         }
         let controller = if self.climbing {
@@ -989,6 +1114,7 @@ impl Character {
             }
         }
         if !self.climbing && self.flags & DOWN != 0 {
+            self.air.used = 0;
             self.departure_velocity = Vector::ZERO;
             self.steps_since_ground = Some(0);
             if self.gravity_velocity.y < 0.0 {
@@ -996,6 +1122,9 @@ impl Character {
             }
         } else if was_grounded {
             self.inherit_departure(previous_platform_velocity);
+        }
+        if self.flags & (UP | DOWN) != 0 || self.gravity_velocity.y <= 0.0 {
+            self.jump_release_open = false;
         }
         let solve_impulses = self.push_mass > 0.0
             && self.hits.iter().any(|hit| {
@@ -1224,6 +1353,39 @@ fn shape_hit_report(body: i64, hit: ShapeCastHit, impulse: Vector) -> Option<Phy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_release_cuts_intrinsic_rise_once_and_keeps_platform_departure() {
+        let world = world();
+        let platform = world.add_kinematic_box(
+            Point3D::new(0.0, 0.15, 0.0),
+            Vector3D::new(3.0, 0.3, 3.0),
+            Vector3D::default(),
+            0.5,
+            0.0,
+        );
+        let actor = world.add_character(Point3D::new(0.0, 1.006, 0.0), 0.28, 0.84);
+        assert!(world.step());
+        assert_eq!(world.character_support(actor), platform);
+        assert!(!world.release_character_jump(actor, 0.5));
+        assert!(world.set_character_inherit_platform_velocity(actor, true));
+        assert!(world.set_kinematic_target(
+            platform,
+            Point3D::new(0.024, 0.175, 0.0),
+            Vector3D::default(),
+        ));
+        assert!(world.step());
+        let before = world.position(actor);
+        assert!(world.jump_character(actor, 3.2));
+        assert!(!world.release_character_jump(actor, 1.0));
+        assert!(!world.release_character_jump(actor, f64::NAN));
+        assert!(world.release_character_jump(actor, 0.5));
+        assert!(!world.release_character_jump(actor, 0.5));
+        assert!(world.step());
+        let after = world.position(actor);
+        assert!((after.x - before.x - 0.024).abs() < 0.001);
+        assert!((after.y - before.y - ((1.6 - 9.81 * 0.016) * 0.016 + 0.025)).abs() < 0.004);
+    }
 
     #[test]
     fn climbing_holds_and_sweeps_the_capsule_then_resumes_configured_gravity() {
@@ -1696,6 +1858,56 @@ mod tests {
         assert!((airborne.z - launch.z - normal.z * 0.016 * 5.0).abs() < 0.002);
         assert!(airborne.y > launch.y + 0.06);
         assert!(!world.character_wall_sliding(rider));
+    }
+
+    #[test]
+    fn wall_and_coyote_jumps_do_not_spend_an_air_jump() {
+        let (world, _, rider) = wall_chamber();
+        assert!(world.set_character_air_jumps(rider, 1, 3.0));
+        for _ in 0..40 {
+            assert!(world.step());
+            if world.character_wall_sliding(rider) {
+                break;
+            }
+        }
+        assert!(world.character_wall_sliding(rider));
+        assert!(world.jump_character(rider, 4.6));
+        assert!(!world.jump_character(rider, 4.6));
+        assert_eq!(world.character_wall_jump_count(rider), 1);
+        assert_eq!(world.character_air_jumps_left(rider), 1);
+
+        let world = self::world();
+        world.add_box(
+            Point3D::new(0.0, -0.1, 0.0),
+            Vector3D::new(2.0, 0.2, 2.0),
+            0.0,
+            0.5,
+            0.0,
+        );
+        let rider = world.add_character(Point3D::new(0.8, 0.456, 0.0), 0.22, 0.45);
+        assert!(world.set_character_air_jumps(rider, 1, 3.0));
+        assert!(!world.set_character_air_jumps(rider, 2, f64::NAN));
+        assert!(world.step());
+        assert!(world.character_grounded(rider));
+        assert!(world.set_character_movement(rider, Vector3D::new(3.5, 0.0, 0.0)));
+        for _ in 0..20 {
+            assert!(world.step());
+            if !world.character_grounded(rider) {
+                break;
+            }
+        }
+        assert!(!world.character_grounded(rider));
+        assert!(world.request_character_jump(rider, 4.6, 0.0, 0.08));
+        assert_eq!(world.character_air_jumps_left(rider), 1);
+        assert!(world.step());
+        assert!(world.jump_character(rider, 4.6));
+        assert_eq!(world.character_air_jumps_left(rider), 0);
+        assert_eq!(world.character_air_jump_count(rider), 1);
+        assert_eq!(
+            world.read_character(rider, |character| character.gravity_velocity.y),
+            3.0
+        );
+        assert!(!world.jump_character(rider, 4.6));
     }
 
     #[test]

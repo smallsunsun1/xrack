@@ -196,6 +196,10 @@ impl PhysicsWorld3D {
         self.read_clock(|clock| clock.committed_steps as f64 * clock.timestep)
     }
 
+    pub fn timestep(&self) -> f64 {
+        self.read_clock(PhysicsClock::timestep)
+    }
+
     pub fn dropped_time(&self) -> f64 {
         self.read_clock(|clock| clock.dropped_time)
     }
@@ -286,6 +290,7 @@ impl Simulation {
             self.snapshot_pose_history();
             self.prepare_character_step();
             self.align_distance_joints();
+            self.queue_field_loads();
             self.apply_queued_loads();
             self.triggers.step(
                 &mut self.world,

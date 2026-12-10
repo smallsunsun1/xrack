@@ -79,6 +79,12 @@ pub(crate) enum DesktopEvent {
     Tray(WindowKey, TrayEvent),
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+enum MobileOpenRequest {
+    Url(String),
+    Documents(crate::open_documents::Documents),
+}
+
 pub(crate) enum TrayEvent {
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
@@ -1397,6 +1403,21 @@ impl DesktopWindow {
         crate::web_view::attach(events, options)
     }
 
+    /// Offer a private snapshot of files from a dedicated region of a mobile window.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn attach_file_drag(
+        &self,
+        options: crate::FileDragOptions,
+    ) -> Result<crate::FileDrag, String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        crate::file_drag::attach(events, options).await
+    }
+
     /// Queue a close request for the window's close handler.
     pub fn close(&self) -> Result<(), String> {
         self.desktop
@@ -1449,6 +1470,8 @@ struct DesktopRuntime {
     idle_timer: crate::screen_awake::IdleTimer,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     document_inbox: Option<crate::open_documents::Inbox>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pending_open_requests: Option<Vec<MobileOpenRequest>>,
 }
 
 struct OwnedWindow {
@@ -1547,6 +1570,8 @@ impl DesktopRuntime {
             idle_timer: crate::screen_awake::IdleTimer::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             document_inbox: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            pending_open_requests: Some(Vec::new()),
         }
     }
 
@@ -1647,11 +1672,51 @@ impl DesktopRuntime {
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn apply_session_state(&mut self, bytes: &[u8]) {
+        if self.pending_open_requests.is_none() {
+            return;
+        }
         let session = self.commands.session_state.borrow().clone();
         if let Some(session) = session {
             let _scope = self.tasks.enter();
             session.restore(bytes);
             self.refresh_windows();
+        }
+        self.finish_session_startup();
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn finish_session_startup(&mut self) {
+        let Some(pending) = self.pending_open_requests.take() else {
+            return;
+        };
+        if let Some(session) = self.commands.session_state.borrow().as_ref() {
+            session.finish_startup();
+        }
+        for request in pending {
+            self.deliver_open_request(request);
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn receive_open_request(&mut self, request: MobileOpenRequest) {
+        // The platform can deliver launch input before the saved scene is available.
+        let request = match (
+            self.pending_open_requests.as_mut(),
+            self.commands.session_state.borrow().as_ref(),
+        ) {
+            (Some(pending), Some(session)) => session.defer_open_request(request, pending),
+            _ => Some(request),
+        };
+        if let Some(request) = request {
+            self.deliver_open_request(request);
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn deliver_open_request(&mut self, request: MobileOpenRequest) {
+        match request {
+            MobileOpenRequest::Url(url) => self.deliver_url(url),
+            MobileOpenRequest::Documents(files) => self.enqueue_documents(files),
         }
     }
 
@@ -1982,9 +2047,8 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
     fn restore_initial_session_state(&mut self, bytes: Option<Vec<u8>>) {
         if let Some(bytes) = bytes {
             self.apply_session_state(&bytes);
-        }
-        if let Some(session) = self.commands.session_state.borrow().as_ref() {
-            session.finish_startup();
+        } else {
+            self.finish_session_startup();
         }
     }
 
@@ -2113,9 +2177,7 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             #[cfg(target_os = "ios")]
             DesktopEvent::ApplicationState(state) => {
                 if state == ApplicationState::Active {
-                    if let Some(session) = self.commands.session_state.borrow().as_ref() {
-                        session.finish_startup();
-                    }
+                    self.finish_session_startup();
                     if self
                         .commands
                         .locale
@@ -2134,12 +2196,12 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             DesktopEvent::OpenUrl(url) => {
-                self.deliver_url(url);
+                self.receive_open_request(MobileOpenRequest::Url(url));
                 return;
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             DesktopEvent::OpenDocuments(files) => {
-                self.enqueue_documents(files);
+                self.receive_open_request(MobileOpenRequest::Documents(files));
                 return;
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]

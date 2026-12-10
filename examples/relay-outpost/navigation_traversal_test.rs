@@ -1,5 +1,5 @@
 use lift_relay_ui::LiftRelay;
-use navigation_traversal_probe_ui::NavigationTraversalProbe;
+use navigation_traversal_probe_ui::{NavigationCostProbe3D, NavigationTraversalProbe};
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Point3D, Value};
 
@@ -141,6 +141,116 @@ fn routing_keeps_the_selected_link_identity_and_direction() -> TestResult {
     plan(&live, &mut aot, false, false)?;
     assert!(!aot.get_found());
     assert_eq!(aot.get_edges(), 0);
+    Ok(())
+}
+
+#[test]
+fn fixed_cost_links_compete_with_in_face_walking_and_keep_the_previous_bake() -> TestResult {
+    let live = interpret(
+        "NavigationCostProbe3D",
+        "navigation-traversal-probe.xr",
+        include_str!("navigation-traversal-probe.xr"),
+    )?;
+    let mut aot = NavigationCostProbe3D::new();
+    let bake = |app: &mut NavigationCostProbe3D, accepted: bool| -> TestResult {
+        assert_eq!(app.invoke_bake(), accepted);
+        assert_eq!(live.invoke("bake", &[])?, Some(accepted.into()));
+        assert_eq!(live.get("links")?, app.get_links().into());
+        Ok(())
+    };
+    let plan = |app: &mut NavigationCostProbe3D,
+                back: bool,
+                selected: &str,
+                reversed: bool|
+     -> TestResult {
+        app.invoke_plan(back);
+        live.invoke("plan", &[back.into()])?;
+        assert!(app.get_found());
+        assert_eq!(app.get_faces(), 1);
+        assert_eq!(app.get_transfers(), i64::from(!selected.is_empty()));
+        assert_eq!(app.get_selected(), selected);
+        assert_eq!(app.get_reversed(), reversed);
+        compare(
+            &live,
+            &[
+                ("found", app.get_found().into()),
+                ("faces", app.get_faces().into()),
+                ("transfers", app.get_transfers().into()),
+                ("selected", app.get_selected().into()),
+                ("reversed", app.get_reversed().into()),
+            ],
+        )
+    };
+
+    bake(&mut aot, true)?;
+    assert_eq!(aot.get_links(), 2);
+    plan(&mut aot, false, "near", false)?;
+    plan(&mut aot, true, "near", true)?;
+
+    aot.set_near_cost(120.0);
+    live.set("near-cost", 120.0.into())?;
+    bake(&mut aot, true)?;
+    plan(&mut aot, false, "service", false)?;
+    plan(&mut aot, true, "", false)?;
+
+    aot.set_wrong_id(true);
+    live.set("wrong-id", true.into())?;
+    bake(&mut aot, false)?;
+    plan(&mut aot, false, "service", false)?;
+    aot.set_wrong_id(false);
+    live.set("wrong-id", false.into())?;
+
+    aot.set_near_cost(-1.0);
+    live.set("near-cost", (-1.0).into())?;
+    bake(&mut aot, false)?;
+    plan(&mut aot, false, "service", false)?;
+
+    aot.set_fixed(false);
+    live.set("fixed", false.into())?;
+    bake(&mut aot, true)?;
+    assert_eq!(aot.get_links(), 0);
+    plan(&mut aot, false, "", false)?;
+    Ok(())
+}
+
+#[test]
+fn per_query_exclusions_preserve_the_baked_mesh_and_apply_in_both_directions() -> TestResult {
+    let live = probe()?;
+    let mut aot = NavigationTraversalProbe::new();
+    bake(&live, &mut aot, true)?;
+    for (back, id, expected) in [(false, "direct", "service"), (true, "service", "")] {
+        let avoiding = vec![id.to_owned()];
+        aot.invoke_plan_avoiding(back, avoiding.clone());
+        live.invoke("plan-avoiding", &[back.into(), Value::StringList(avoiding)])?;
+        check(&live, &aot)?;
+        assert_eq!(aot.get_found(), !expected.is_empty());
+        assert_eq!(aot.get_first_link(), expected);
+        assert_eq!(aot.get_edges(), 3);
+    }
+    plan(&live, &mut aot, false, false)?;
+    assert_eq!(aot.get_first_link(), "direct");
+
+    let live = interpret(
+        "NavigationCostProbe3D",
+        "navigation-traversal-probe.xr",
+        include_str!("navigation-traversal-probe.xr"),
+    )?;
+    let mut aot = NavigationCostProbe3D::new();
+    assert!(aot.invoke_bake());
+    assert_eq!(live.invoke("bake", &[])?, Some(true.into()));
+    let avoiding = vec!["near".to_owned()];
+    aot.invoke_plan_avoiding(false, avoiding.clone());
+    live.invoke(
+        "plan-avoiding",
+        &[false.into(), Value::StringList(avoiding)],
+    )?;
+    assert_eq!(aot.get_selected(), "service");
+    assert_eq!(live.get("selected")?, aot.get_selected().into());
+    aot.invoke_plan(false);
+    live.invoke("plan", &[false.into()])?;
+    assert_eq!(aot.get_selected(), "near");
+    assert_eq!(live.get("selected")?, aot.get_selected().into());
+    assert_eq!(live.take_error(), None);
     Ok(())
 }
 

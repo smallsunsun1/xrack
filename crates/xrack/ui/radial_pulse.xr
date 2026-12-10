@@ -1,0 +1,84 @@
+export enum RadialFalloff { Constant, Linear, Smooth }
+
+export struct RadialPulseSpec {
+    center: point3d, radius: float, full-radius: float, impulse: float, falloff: RadialFalloff,
+    target-mask: int, cover-mask: int, source-body: int,
+}
+
+export struct RadialPulseHit {
+    body: int, position: point3d, distance: float, strength: float, impulse: vector3d, pushed: bool,
+}
+
+struct RadialPulseShape { shape: string, position: point3d, size: vector3d }
+
+export component PhysicsRadialPulse inherits Rectangle {
+    in property <physicsworld3d> world;
+    out property <[RadialPulseHit]> hits;
+
+    private property <[RadialPulseHit]> staged;
+    private property <bool> delivering;
+    private property <physicshit3d> no-hit;
+
+    visible: false;
+
+    callback reached(hit: RadialPulseHit);
+
+    pure function strength(pulse: RadialPulseSpec, distance: float) -> float {
+        let linear = distance <= pulse.full-radius ? 1 : Math.clamp(
+            (pulse.radius - distance) / (pulse.radius - pulse.full-radius), 0, 1);
+        match pulse.falloff {
+            Constant => 1,
+            Linear => linear,
+            Smooth => linear * linear * (3 - 2 * linear),
+        }
+    }
+
+    pure function exposed(world: physicsworld3d, pulse: RadialPulseSpec, body: int,
+        offset: vector3d, distance: float) -> bool {
+        let hit = distance > 0 && pulse.cover-mask != 0 ? Physics3D.ray-cast(world, pulse.center, offset, distance,
+            pulse.cover-mask, pulse.source-body, false) : root.no-hit;
+        hit.body == 0 || hit.body == body
+    }
+
+    callback collect(world: physicsworld3d, pulse: RadialPulseSpec, body: int) => {
+        let position = Physics3D.position(world, body);
+        let offset = Vector3D.new(position.x - pulse.center.x, position.y - pulse.center.y, position.z - pulse.center.z);
+        let distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
+        if distance < pulse.radius && root.exposed(world, pulse, body, offset, distance) {
+            let strength = root.strength(pulse, distance);
+            let magnitude = pulse.impulse * strength;
+            let impulse = distance == 0 ? Vector3D.new(0, 0, 0) : Vector3D.new(
+                (offset.x / distance) * magnitude, (offset.y / distance) * magnitude, (offset.z / distance) * magnitude);
+            let pushed = distance > 0 && magnitude > 0 && Physics3D.apply-impulse(world, body, impulse);
+            Model.append(root.staged, RadialPulseHit {
+                body: body, position: position, distance: distance, strength: strength, impulse: impulse, pushed: pushed,
+            });
+        }
+    }
+
+    callback emit(pulse: RadialPulseSpec) -> bool => {
+        let diameter = pulse.radius * 2;
+        let valid = !root.delivering && Math.is-finite(diameter) && pulse.radius > 0
+            && Math.is-finite(pulse.full-radius) && pulse.full-radius >= 0 && pulse.full-radius <= pulse.radius
+            && Math.is-finite(pulse.impulse) && pulse.impulse >= 0 && pulse.source-body >= 0
+            && pulse.target-mask >= 0 && pulse.target-mask <= 4294967295
+            && pulse.cover-mask >= 0 && pulse.cover-mask <= 4294967295
+            && Math.is-finite(pulse.center.x) && Math.is-finite(pulse.center.y) && Math.is-finite(pulse.center.z);
+        if valid {
+            let world = root.world;
+            let shape = RadialPulseShape { shape: "sphere", position: Point3D.new(0, 0, 0),
+                size: Vector3D.new(diameter, diameter, diameter) };
+            root.delivering = true;
+            root.staged = [];
+            for body in Physics3D.shape-overlap(world, pulse.center, Vector3D.new(0, 0, 0),
+                [shape], pulse.target-mask, pulse.source-body, false) {
+                root.collect(world, pulse, body);
+            }
+            root.hits = root.staged;
+            root.staged = [];
+            for hit in root.hits { root.reached(hit); }
+            root.delivering = false;
+        }
+        valid
+    }
+}

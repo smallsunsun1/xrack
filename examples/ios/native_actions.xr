@@ -6,6 +6,9 @@ struct Sample {
 export component KeyboardOptionsDemo inherits Dialog {
     title <- "Keyboard assistance";
     in-out property <bool> shown: true;
+    private property <string> draft-value: "Survey";
+    callback saved(string);
+    accepted => { root.saved(root.draft-value); }
     open <-> root.shown;
     width <- 350px; height <- 320px;
     private property <bool> identifier-mode: false;
@@ -22,7 +25,7 @@ export component KeyboardOptionsDemo inherits Dialog {
             draft-title := LineEdit {
                 height <- 44px;
                 accessible-name <- "Draft title";
-                text: "Survey";
+                text <-> root.draft-value;
                 return-key <- next;
                 keyboard-capitalization <- root.identifier-mode ? KeyboardCapitalization.characters : KeyboardCapitalization.words;
                 auto-correct <- !root.identifier-mode;
@@ -1420,6 +1423,7 @@ export component NativeActionsDemo inherits Window {
     private property <bool> show-report-pages: false;
     private property <bool> show-sign-in: false;
     private property <bool> show-keyboard-options: false;
+    private property <string> saved-keyboard-draft: "";
     private property <bool> show-popup-choices: false;
     private property <bool> show-adjustable-values: false;
     private property <bool> resize-table-headers: false;
@@ -1465,6 +1469,9 @@ export component NativeActionsDemo inherits Window {
             font-size <- 26px;
             font-weight <- 700;
             color <- #173e32;
+        }
+        if root.saved-keyboard-draft != "" : Label {
+            text <- "Saved draft: " + root.saved-keyboard-draft;
         }
         ContextMenuArea {
             height <- 44px;
@@ -1664,7 +1671,10 @@ export component NativeActionsDemo inherits Window {
         }
     }
 
-    keyboard-options := KeyboardOptionsDemo { shown <-> root.show-keyboard-options; }
+    keyboard-options := KeyboardOptionsDemo {
+        shown <-> root.show-keyboard-options;
+        saved(value) => { root.saved-keyboard-draft = value; }
+    }
     popup-choices := ChoicePopupDemo { shown <-> root.show-popup-choices; }
     long-note-demo := LongNoteDemo { shown <-> root.show-long-note; }
 

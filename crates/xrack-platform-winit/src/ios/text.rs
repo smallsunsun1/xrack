@@ -646,7 +646,7 @@ impl TextInput {
             let geometry_update = {
                 let events = events.clone();
                 RcBlock::new(move |_: NonNull<NSNotification>| {
-                    events.post(UserEvent::IosKeyboardGeometry);
+                    events.post(UserEvent::IosContentGeometryChanged);
                 })
             };
             let observers = [

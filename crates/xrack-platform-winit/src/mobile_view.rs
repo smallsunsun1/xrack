@@ -227,6 +227,20 @@ impl MobileEmbeddedView {
         crate::web_view::embedded_anchor_bounds(frame.scene(), frame.layout(), input, anchor)
     }
 
+    #[doc(hidden)]
+    pub fn file_drag_bounds(&self, anchor: &str) -> Option<crate::EmbeddedRect> {
+        self.attachment.as_ref()?;
+        let (frame, input, _) = self.view.frame_context()?;
+        crate::web_view::file_drag_anchor_bounds(frame.scene(), frame.layout(), input, anchor)
+    }
+
+    #[cfg(target_os = "android")]
+    #[doc(hidden)]
+    pub fn file_drag_placement(&self, anchor: &str) -> Option<[i32; 4]> {
+        self.file_drag_bounds(anchor)
+            .map(|bounds| crate::web_view::pixel_bounds(bounds, f64::from(self.view.scale())))
+    }
+
     #[cfg(target_os = "android")]
     pub fn web_view_placement(&self, anchor: &str) -> Option<[i32; 4]> {
         self.web_view_bounds(anchor)

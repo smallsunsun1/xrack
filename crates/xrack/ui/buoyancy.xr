@@ -1,0 +1,102 @@
+export struct BuoyancySample3D { position: point3d, height: float, volume: float }
+export struct BuoyancySample2D { position: point2d, height: length, volume: float }
+
+export component Buoyancy3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    in property <point3d> center;
+    in property <vector3d> size;
+    in property <float> density: 1;
+    in property <float> drag: 2;
+    in property <vector3d> flow;
+    in property <[BuoyancySample3D]> samples;
+    in property <bool> enabled: true;
+
+    out property <bool> valid <- root.enabled && root.latest >= 0
+        && root.sampled-world == root.world && root.sampled-body == root.body;
+    out property <float> submerged <- root.valid ? root.latest : 0;
+
+    private property <physicsworld3d> sampled-world;
+    private property <int> sampled-body;
+    private property <int> sampled-step: -1;
+    private property <float> last-fraction: -1;
+    private property <float> latest: -1;
+
+    visible: false;
+
+    callback prepare() -> bool => {
+        let frame = Physics3D.step-count(root.world);
+        let already = root.sampled-world == root.world && root.sampled-body == root.body
+            && root.sampled-step == frame && root.last-fraction >= 0;
+        let result = !root.enabled ? -1 : already && Physics3D.mass(root.world, root.body) > 0
+            && !Physics3D.is-kinematic(root.world, root.body) ? root.last-fraction
+            : Physics3D.apply-buoyancy(root.world, root.body, root.center, root.size,
+                root.density, root.drag, root.flow, root.samples);
+        if result >= 0 {
+            root.sampled-world = root.world;
+            root.sampled-body = root.body;
+            root.sampled-step = frame;
+            root.last-fraction = result;
+        }
+        root.latest = result;
+        result >= 0
+    }
+}
+
+export component Buoyancy2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    in property <point2d> center;
+    in property <vector2d> size;
+    in property <float> density: 1;
+    in property <float> drag: 2;
+    in property <vector2d> flow;
+    in property <bool> enabled: true;
+
+    out property <bool> valid <- fluid.valid;
+    out property <float> submerged <- fluid.submerged;
+
+    private property <[BuoyancySample3D]> converted;
+    private property <[BuoyancySample3D]> staging;
+    private property <bool> accepted: false;
+
+    visible: false;
+
+    fluid := Buoyancy3D {
+        world <- root.world;
+        body <- root.body;
+        center <- Point3D.new(root.center.x / 100px, root.center.y / 100px, 0);
+        size <- Vector3D.new(root.size.x / 100px, root.size.y / 100px, 1);
+        density <- root.density;
+        drag <- root.drag;
+        flow <- Vector3D.new(root.flow.x / 100px, root.flow.y / 100px, 0);
+        samples <- root.converted;
+        enabled <- root.enabled;
+    }
+
+    callback configure(samples: [BuoyancySample2D]) -> bool => {
+        let count = Model.count(samples);
+        root.accepted = count >= 1 && count <= 64;
+        root.staging = [];
+        if root.accepted {
+            for sample in samples {
+                let height = sample.height / 100px;
+                let x = sample.position.x / 100px;
+                let y = sample.position.y / 100px;
+                root.accepted = root.accepted && Math.is-finite(height) && height > 0
+                    && Math.is-finite(x) && Math.is-finite(y)
+                    && Math.is-finite(sample.volume) && sample.volume > 0;
+                if root.accepted {
+                    Model.append(root.staging, BuoyancySample3D {
+                        position: Point3D.new(x, y, 0), height: height, volume: sample.volume,
+                    });
+                }
+            }
+        }
+        if root.accepted { root.converted = root.staging; }
+        root.staging = [];
+        root.accepted
+    }
+
+    callback prepare() -> bool => { fluid.prepare() }
+}

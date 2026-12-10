@@ -1117,6 +1117,173 @@ fn embedded_native_input_preserves_preedit_selection_and_callback_order()
 }
 
 #[test]
+fn embedded_submit_reads_the_visible_native_preedit() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Clone, Copy)]
+    enum Activation {
+        Pointer,
+        Touch,
+        Accessibility,
+    }
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    for activation in [
+        Activation::Pointer,
+        Activation::Touch,
+        Activation::Accessibility,
+    ] {
+        let interpreted = program.create("Consumer")?;
+        interpreted.set("requests-enabled", Value::Bool(true))?;
+        let interpreted_weak = interpreted.as_weak();
+        interpreted.on(
+            "resolve",
+            Rc::new(move |_| {
+                let component = interpreted_weak.upgrade().ok_or("missing component")?;
+                component
+                    .get("draft")
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            }),
+        )?;
+        let mut generated = Consumer::new();
+        generated.set_requests_enabled(true);
+        let generated_weak = generated.as_weak();
+        let callback_weak = generated_weak.clone();
+        generated.on_resolve(move |_, _, _, _| {
+            callback_weak
+                .upgrade()
+                .map_or_else(String::new, |component| component.get_draft())
+        });
+        let mut views = [
+            offscreen_view(generated, [360, 300], 1.0)?,
+            offscreen_view(interpreted.clone(), [360, 300], 1.0)?,
+        ];
+        for (index, view) in views.iter_mut().enumerate() {
+            let tap = |view: &mut EmbeddedView, y| {
+                let point = EmbeddedPoint { x: 100.0, y };
+                if matches!(activation, Activation::Touch) {
+                    view.touch(1, EmbeddedTouchPhase::Begin, point);
+                    view.touch(1, EmbeddedTouchPhase::End, point);
+                } else {
+                    view.pointer(EmbeddedPointer::Down(point));
+                    view.pointer(EmbeddedPointer::Up(point));
+                }
+            };
+            view.snapshot()?;
+            tap(view, 252.0);
+            view.snapshot()?;
+            let editor = view.editor().ok_or("missing focused editor")?;
+            assert!(view.native_text_edit(EmbeddedTextEdit {
+                session: editor.session,
+                expected: &editor.text,
+                text: "a候選🚀cd",
+                selection: [5, 5],
+                marked: Some([1, 5]),
+            }));
+            assert_eq!(
+                view.editor().ok_or("missing composing editor")?.text,
+                "ab🚀cd"
+            );
+            let target = {
+                let (frame, input, _) = view.frame_context().ok_or("missing embedded frame")?;
+                let button_index = frame
+                    .scene()
+                    .children
+                    .iter()
+                    .position(|node| node.element_id() == Some("increment"))
+                    .ok_or("missing accessible submit button")?;
+                input
+                    .accessibility_target(frame.scene(), frame.layout(), &[button_index])
+                    .ok_or("missing accessible action")?
+            };
+            let click_submit = |view: &mut EmbeddedView| {
+                if matches!(activation, Activation::Accessibility) {
+                    assert!(
+                        view.accessibility_action(target.clone(), EmbeddedAccessAction::Activate)
+                    );
+                } else {
+                    tap(view, 140.0);
+                }
+            };
+            let set_focus_on_click = |enabled| -> Result<(), Box<dyn std::error::Error>> {
+                if index == 0 {
+                    generated_weak
+                        .upgrade()
+                        .ok_or("missing generated component")?
+                        .set_focus_on_increment(enabled);
+                } else {
+                    interpreted.set("focus-on-increment", Value::Bool(enabled))?;
+                }
+                Ok(())
+            };
+            set_focus_on_click(false)?;
+            view.snapshot()?;
+            click_submit(view);
+            let composing = view.editor().ok_or("the non-focusing button took focus")?;
+            assert_eq!(
+                (composing.session, composing.text.as_str()),
+                (editor.session, "ab🚀cd")
+            );
+            assert_eq!(
+                view.frame_context()
+                    .and_then(|(_, input, _)| input.editor.as_ref())
+                    .map(|editor| editor.preedit.as_str()),
+                Some("候選🚀")
+            );
+            set_focus_on_click(true)?;
+            view.snapshot()?;
+            if matches!(activation, Activation::Accessibility) {
+                let set_enabled = |enabled| -> Result<(), Box<dyn std::error::Error>> {
+                    if index == 0 {
+                        generated_weak
+                            .upgrade()
+                            .ok_or("missing generated component")?
+                            .set_can_increment(enabled);
+                    } else {
+                        interpreted.set("can-increment", Value::Bool(enabled))?;
+                    }
+                    Ok(())
+                };
+                set_enabled(false)?;
+                view.snapshot()?;
+                assert!(!view.accessibility_action(target.clone(), EmbeddedAccessAction::Activate));
+                let composing = view.editor().ok_or("missing composing editor")?;
+                assert_eq!(
+                    (composing.session, composing.text),
+                    (editor.session, editor.text.clone())
+                );
+                assert_eq!(
+                    view.frame_context()
+                        .and_then(|(_, input, _)| input.editor.as_ref())
+                        .map(|editor| editor.preedit.as_str()),
+                    Some("候選🚀")
+                );
+                set_enabled(true)?;
+                view.snapshot()?;
+            }
+            click_submit(view);
+            assert!(!view.native_text_edit(EmbeddedTextEdit {
+                session: editor.session,
+                expected: &editor.text,
+                text: "late IME update",
+                selection: [15, 15],
+                marked: None,
+            }));
+        }
+        let generated = generated_weak
+            .upgrade()
+            .ok_or("missing generated component")?;
+        assert_eq!(generated.get_response(), "a候選🚀cd");
+        assert_eq!(generated.get_text_edits(), 1);
+        assert_eq!(
+            interpreted.get("response")?,
+            Value::String("a候選🚀cd".into())
+        );
+        assert_eq!(interpreted.get("text-edits")?, Value::Int(1));
+    }
+    Ok(())
+}
+
+#[test]
 fn embedded_form_validates_and_navigates_native_editor_actions()
 -> Result<(), Box<dyn std::error::Error>> {
     use EmbeddedEditorAction::{NextField, PreviousField, Submit};
@@ -1556,7 +1723,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     expected.set_route_path(aot_source.get_route_path());
     expected.invoke_restore_navigation();
 
-    let restored =
+    let mut restored =
         xrack_mobile_state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
     restored.invoke("restore-navigation", &[])?;
     assert_eq!(restored.get("draft")?, Value::String(expected.get_draft()));
@@ -1623,6 +1790,52 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
         );
     }
     assert!(xrack_mobile_state::open(&program, "BackConsumer", Some(saved.as_bytes())).is_err());
+
+    for ui in [&mut restored as &mut dyn Component, &mut expected] {
+        let scene = ui.render();
+        let clear = scene
+            .children
+            .iter()
+            .position(|node| node.element_id() == Some("clear-draft"))
+            .ok_or("missing clear draft button")?;
+        assert!(ui.dispatch_at(&scene, &[clear], "clicked"));
+    }
+    assert!(expected.get_draft().is_empty());
+    assert_eq!(expected.get_save_count(), 18);
+    assert_eq!(expected.get_orders().len(), 0);
+    assert_eq!(expected.get_route_path(), vec!["home".to_owned()]);
+    assert_eq!(expected.get_transient_count(), 1);
+    let cleared = xrack_mobile_state::save(&restored, &fields)?;
+    let restored_clear =
+        xrack_mobile_state::open(&program, "RestorationConsumer", Some(cleared.as_bytes()))?;
+    restored_clear.invoke("restore-navigation", &[])?;
+    assert_eq!(
+        restored_clear.get("draft")?,
+        Value::String(expected.get_draft())
+    );
+    assert_eq!(
+        restored_clear.get("save-count")?,
+        Value::Int(expected.get_save_count())
+    );
+    assert_eq!(restored_clear.record_model("orders")?.model().len(), 0);
+    assert_eq!(restored_clear.get("page")?, Value::String("home".into()));
+    assert_eq!(restored_clear.get("transient-count")?, Value::Int(0));
+
+    let mut aot_link = RestorationConsumer::new();
+    prepare(&mut aot_link);
+    aot_link.invoke_open_home_from_link();
+    let interp_link =
+        xrack_mobile_state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
+    interp_link.invoke("restore-navigation", &[])?;
+    interp_link.invoke("open-home-from-link", &[])?;
+    assert_eq!(aot_link.get_link_result(), "Link saw draft: [草稿🚀]");
+    assert_eq!(
+        interp_link.get("link-result")?,
+        Value::String(aot_link.get_link_result())
+    );
+    assert_eq!(interp_link.get("page")?, Value::String(aot_link.get_page()));
+    assert_eq!(aot_link.get_page(), "home");
+    assert_eq!(interp_link.record_model("orders")?.model().len(), 1);
 
     let defaults = xrack_mobile_state::open(&program, "RestorationConsumer", None)?;
     assert_eq!(defaults.get("draft")?, Value::String(String::new()));

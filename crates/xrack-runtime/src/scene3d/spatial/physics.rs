@@ -118,6 +118,8 @@ fn character_control(node: &Node) -> CharacterControl {
         wall_slide_speed: node.number("wall-slide-speed").unwrap_or(0.0),
         wall_jump_speed: node.number("wall-jump-speed").unwrap_or(0.0),
         wall_jump_lock_seconds: node.number("wall-jump-lock-seconds").unwrap_or(0.12),
+        air_jumps: node.int("air-jumps").unwrap_or_default(),
+        air_jump_speed: node.number("air-jump-speed").unwrap_or_default(),
         step_height: node.number("step-height"),
         snap_distance: node.number("snap-distance"),
         max_slope: node.number("max-slope"),
@@ -233,16 +235,20 @@ impl PhysicsDeclarations {
         let mut listeners = BTreeMap::new();
         let mut character_targets = Vec::new();
         let mut names = BTreeSet::new();
-        for body in view.children.iter().filter(|node| {
-            matches!(
-                node.kind,
-                ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
-            )
-        }) {
+        for body in view
+            .spatial_children()
+            .map(|child| child.node)
+            .filter(|node| {
+                matches!(
+                    node.kind,
+                    ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
+                )
+            })
+        {
             let Some(name) = named(body) else { continue };
             let shapes: Vec<_> = body
-                .children
-                .iter()
+                .spatial_children()
+                .map(|child| child.node)
                 .filter(|shape| shape.kind == ItemKind::CollisionShape3D && shape.is_visible())
                 .map(|shape| {
                     let mesh = shape.text("mesh").unwrap_or_default();
@@ -332,8 +338,8 @@ impl PhysicsDeclarations {
             return None;
         }
         let joints = view
-            .children
-            .iter()
+            .spatial_children()
+            .map(|child| child.node)
             .filter(|node| node.kind == ItemKind::PhysicsJoint3D)
             .filter_map(|joint| {
                 let name = named(joint)?;

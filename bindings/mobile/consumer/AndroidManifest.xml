@@ -35,6 +35,16 @@
         <activity android:name=".VoiceCaptureActivity" android:exported="true"/>
         <activity android:name=".EmbeddedActivity" android:exported="true" android:enableOnBackInvokedCallback="true"
             android:configChanges="uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"/>
+        <activity android:name=".RestorationActivity" android:exported="true" android:enableOnBackInvokedCallback="true"
+            android:configChanges="uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="xrack-sdk-restore" android:host="home"/>
+            </intent-filter>
+        </activity>
         <activity android:name=".OrientationActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"/>
         <activity android:name=".MainActivity" android:exported="true">

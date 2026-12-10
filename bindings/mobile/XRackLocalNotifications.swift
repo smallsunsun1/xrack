@@ -10,19 +10,76 @@ public enum XRackLocalNotifications {
         public let body: String
         public let route: String
         public let delay: TimeInterval
+        public let targetContentIdentifier: String?
 
-        public init(id: String, title: String, body: String, route: String = "", delay: TimeInterval = 0) {
+        public init(
+            id: String, title: String, body: String, route: String = "", delay: TimeInterval = 0,
+            targetContentIdentifier: String? = nil
+        ) {
             self.id = id
             self.title = title
             self.body = body
             self.route = route
             self.delay = delay
+            self.targetContentIdentifier = targetContentIdentifier
         }
     }
 
-    public struct Activation: Sendable {
+    public struct Activation: Hashable, Sendable {
         public let id: String
         public let route: String
+        public let deliveredAt: Date
+        public let targetContentIdentifier: String?
+    }
+
+    /// Holds taps until the host has mounted the scene that will handle them.
+    /// Use one queue per application and forward both notification delegate and scene connection responses.
+    @MainActor
+    public final class ActivationQueue {
+        private struct Pending {
+            let activation: Activation
+            var sceneID: String?
+        }
+
+        private static let capacity = 32
+        private var pending: [Pending] = []
+        private var delivered: [Activation] = []
+
+        public init() {}
+
+        /// An explicit scene can claim a tap that was first received without a target.
+        /// Returns true for a new tap or when an explicit scene claimed a pending tap.
+        @discardableResult
+        public func enqueue(_ activation: Activation, forScene sceneID: String? = nil) -> Bool {
+            guard !delivered.contains(activation) else { return false }
+            if let index = pending.firstIndex(where: { $0.activation == activation }) {
+                guard pending[index].sceneID == nil, let sceneID else { return false }
+                pending[index].sceneID = sceneID
+                return true
+            }
+            if pending.count == Self.capacity { pending.removeFirst() }
+            pending.append(Pending(activation: activation, sceneID: sceneID))
+            return true
+        }
+
+        /// Pass true for untargeted taps only after the host has chosen a scene for them.
+        public func take(forScene sceneID: String, includingUntargeted: Bool = false) -> [Activation] {
+            var ready: [Activation] = []
+            var waiting: [Pending] = []
+            for item in pending {
+                if item.sceneID == sceneID || (includingUntargeted && item.sceneID == nil) {
+                    ready.append(item.activation)
+                } else {
+                    waiting.append(item)
+                }
+            }
+            pending = waiting
+            delivered.append(contentsOf: ready)
+            if delivered.count > Self.capacity {
+                delivered.removeFirst(delivered.count - Self.capacity)
+            }
+            return ready
+        }
     }
 
     public struct Settings: Equatable, Sendable {
@@ -96,6 +153,7 @@ public enum XRackLocalNotifications {
         content.body = request.body
         content.sound = .default
         content.userInfo = [routeKey: request.route]
+        content.targetContentIdentifier = request.targetContentIdentifier
         let trigger = request.delay == 0 ? nil : UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, request.delay), repeats: false
         )
@@ -116,6 +174,9 @@ public enum XRackLocalNotifications {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
         let request = response.notification.request
         guard let route = request.content.userInfo[routeKey] as? String else { return nil }
-        return Activation(id: request.identifier, route: route)
+        return Activation(
+            id: request.identifier, route: route, deliveredAt: response.notification.date,
+            targetContentIdentifier: request.content.targetContentIdentifier
+        )
     }
 }

@@ -231,7 +231,7 @@ def exercise_dynamic_cards(ui: Emulator, initial: Screen) -> None:
 
 
 def exercise_service_choice(ui: Emulator, initial: Screen, keyboard_apk: Path) -> None:
-    with test_input_method(ui, keyboard_apk):
+    with test_input_method(ui.call, keyboard_apk):
         open_drawer_item(ui, initial, "Open choices")
         entry = ui.visible(
             "Service choices",

@@ -3434,7 +3434,8 @@ impl Interaction {
             .unwrap_or_default()
     }
 
-    fn target_at(&self, scene: &Node, layout: &LayoutNode, point: Point) -> Option<Target> {
+    #[doc(hidden)]
+    pub fn target_at(&self, scene: &Node, layout: &LayoutNode, point: Point) -> Option<Target> {
         self.target_at_for(
             scene,
             layout,

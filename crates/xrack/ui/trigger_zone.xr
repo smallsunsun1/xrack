@@ -1,0 +1,154 @@
+export enum TriggerZoneEventKind { Entered, Exited, Pulse }
+export struct TriggerZoneTarget { id: string, body: int }
+export struct TriggerZoneOccupant { target: TriggerZoneTarget, dwell-ticks: int }
+export struct TriggerZoneEvent {
+    sensor: int, step: int, kind: TriggerZoneEventKind, occupant: TriggerZoneOccupant,
+}
+
+struct TriggerZoneRosterEntry { id: string, body-key: string, target: TriggerZoneTarget }
+struct TriggerZoneVisit {
+    id: string, occupant: TriggerZoneOccupant, entered-step: int, due-in: int, repeat-ticks: int, pulse: bool,
+}
+
+export component PhysicsTriggerZone inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> sensor;
+    in property <[TriggerZoneTarget]> targets;
+    in property <bool> enabled: true;
+    in property <int> delay-ticks: 0;
+    in property <int> repeat-ticks: 0;
+
+    out property <[TriggerZoneOccupant]> occupants;
+    out property <[TriggerZoneEvent]> events;
+
+    private property <[TriggerZoneRosterEntry]> roster;
+    private property <bool> valid-roster;
+    private property <[TriggerZoneVisit]> visits;
+    private property <[TriggerZoneVisit]> next-visits;
+    private property <[TriggerZoneOccupant]> next-occupants;
+    private property <[TriggerZoneEvent]> next-events;
+    private property <TriggerZoneVisit> missing;
+    private property <physicsworld3d> last-world;
+    private property <physicsworld3d> no-world;
+    private property <int> last-sensor;
+    private property <int> last-step;
+    private property <bool> delivering;
+
+    visible: false;
+
+    callback event(change: TriggerZoneEvent);
+
+    callback prepare-roster() -> bool => {
+        root.roster = [];
+        root.valid-roster = true;
+        if root.enabled {
+            for target in root.targets {
+                if root.valid-roster {
+                    let key = Strings.format("{}", target.body);
+                    if target.id == "" || target.body <= 0
+                        || Model.index-of(root.roster, "id", target.id) >= 0
+                        || Model.index-of(root.roster, "body-key", key) >= 0 {
+                        root.valid-roster = false;
+                    } else {
+                        Model.append(root.roster, TriggerZoneRosterEntry { id: target.id, body-key: key, target: target });
+                    }
+                }
+            }
+        }
+        root.valid-roster
+    }
+
+    callback collect(world: physicsworld3d, sensor: int, step: int, continuous: bool) => {
+        root.next-visits = [];
+        root.next-occupants = [];
+        for member in root.roster {
+            let target = member.target;
+            if Physics3D.trigger-overlaps(world, sensor, target.body) {
+                let previous = Model.at(root.visits, Model.index-of(root.visits, "id", target.id), root.missing);
+                let continuing = continuous && previous.id == target.id && previous.occupant.target.body == target.body;
+                let entered-step = continuing ? previous.entered-step : step;
+                let due = continuing ? (previous.due-in > 0 ? previous.due-in - 1 : previous.due-in)
+                    : root.delay-ticks;
+                let repeat = continuing ? previous.repeat-ticks : root.repeat-ticks;
+                let occupant = TriggerZoneOccupant { target: target, dwell-ticks: step - entered-step };
+                Model.append(root.next-visits, TriggerZoneVisit {
+                    id: target.id, occupant: occupant, entered-step: entered-step,
+                    due-in: due == 0 ? (repeat > 0 ? repeat : -1) : due,
+                    repeat-ticks: repeat, pulse: due == 0,
+                });
+                Model.append(root.next-occupants, occupant);
+            }
+        }
+    }
+
+    callback publish(world: physicsworld3d, sensor: int, step: int, continuous: bool) => {
+        root.next-events = [];
+        let exit-step = world == root.last-world && sensor == root.last-sensor && step > root.last-step
+            ? step : root.last-step;
+        for previous in root.visits {
+            let current = Model.at(root.next-visits, Model.index-of(root.next-visits, "id", previous.id), root.missing);
+            if !continuous || current.id != previous.id || current.occupant.target.body != previous.occupant.target.body {
+                Model.append(root.next-events, TriggerZoneEvent {
+                    sensor: root.last-sensor, step: exit-step,
+                    kind: TriggerZoneEventKind::Exited, occupant: previous.occupant,
+                });
+            }
+        }
+        for current in root.next-visits {
+            if current.entered-step == step {
+                Model.append(root.next-events, TriggerZoneEvent {
+                    sensor: sensor, step: step, kind: TriggerZoneEventKind::Entered, occupant: current.occupant,
+                });
+            }
+        }
+        for current in root.next-visits {
+            if current.pulse {
+                Model.append(root.next-events, TriggerZoneEvent {
+                    sensor: sensor, step: step, kind: TriggerZoneEventKind::Pulse, occupant: current.occupant,
+                });
+            }
+        }
+        root.visits = root.next-visits;
+        root.occupants = root.next-occupants;
+        root.events = root.next-events;
+        root.last-world = world;
+        root.last-sensor = sensor;
+        root.last-step = step;
+        root.next-visits = [];
+        root.next-occupants = [];
+        root.next-events = [];
+        for change in root.events { root.event(change); }
+    }
+
+    callback sample() -> bool => {
+        let world = root.world;
+        let sensor = root.sensor;
+        let step = Physics3D.step-count(world);
+        let same = world == root.last-world && sensor == root.last-sensor;
+        let ready = !root.delivering && sensor > 0 && step > 0 && (!same || step != root.last-step)
+            && (!root.enabled || root.delay-ticks >= 0 && root.repeat-ticks >= 0);
+        let accepted = ready && root.prepare-roster();
+        if accepted {
+            root.delivering = true;
+            let continuous = same && step > root.last-step && step - root.last-step == 1;
+            root.collect(world, sensor, step, continuous);
+            root.roster = [];
+            root.publish(world, sensor, step, continuous);
+            root.delivering = false;
+        } else if ready { root.roster = []; }
+        accepted
+    }
+
+    callback reset() -> bool => {
+        let accepted = !root.delivering;
+        if accepted {
+            root.visits = [];
+            root.occupants = [];
+            root.events = [];
+            root.last-world = root.no-world;
+            root.last-sensor = 0;
+            root.last-step = 0;
+        }
+        accepted
+    }
+}

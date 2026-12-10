@@ -293,8 +293,21 @@ static UIScrollView *StatusBarScrollBridge(UIView *parent) {
   XCTAssertEqual(field.spellCheckingType, UITextSpellCheckingTypeNo);
   XCTAssertEqual(field.returnKeyType, UIReturnKeyDone);
   XCTAssertNil(field.inputAccessoryView);
-  XCTAssertTrue([host accessibilityPerformEscape]);
+  XCTAssertTrue([AccessibleElement(host, @"Draft title") accessibilityActivate]);
+  field = [self waitForInputPurpose:nil inHost:host];
+  XCTAssertNotNil(field);
+  NSString *before = field.text ?: @"";
+  field.selectedTextRange = [field textRangeFromPosition:field.endOfDocument toPosition:field.endOfDocument];
+  NSString *marked = @"巡检🚀";
+  [field setMarkedText:marked selectedRange:NSMakeRange(marked.length, 0)];
+  XCTAssertNotNil(field.markedTextRange);
+  [self expectationForPredicate:[NSPredicate predicateWithBlock:^BOOL(UIView *view, NSDictionary *bindings) {
+    return ActionNamed(AccessibleElement(view, @"Draft title"), @"Paste") == nil;
+  }] evaluatedWithObject:host handler:nil];
+  [self waitForExpectationsWithTimeout:5 handler:nil];
+  XCTAssertTrue([AccessibleElement(host, @"Save drafts") accessibilityActivate]);
   [self waitForLabel:@"Review options" inHost:host];
+  [self waitForLabel:[NSString stringWithFormat:@"Saved draft: %@%@", before, marked] inHost:host];
 }
 
 - (void)testUIKitTextEditingActionsUseTheCurrentSelectionAndHistory {

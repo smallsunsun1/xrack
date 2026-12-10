@@ -113,6 +113,12 @@ xrack_documents *xrack_ios_copy_opened_documents(const void *const *urls, size_t
 size_t xrack_documents_count(const xrack_documents *batch);
 int xrack_documents_path(const xrack_documents *batch, size_t index, xrack_bytes *out);
 void xrack_documents_drop(xrack_documents *batch);
+/* UIKit main thread. The handle retains the copied files for active drag sessions. */
+typedef struct xrack_ios_file_drag xrack_ios_file_drag;
+xrack_ios_file_drag *xrack_ios_file_drag_new(void *host, const xrack_documents *documents);
+int xrack_ios_file_drag_sync(xrack_ios_file_drag *drag, xrack_view *view, xrack_bytes anchor);
+int xrack_ios_file_drag_suspend(xrack_ios_file_drag *drag);
+void xrack_ios_file_drag_drop(xrack_ios_file_drag *drag);
 enum xrack_haptic_feedback {
     XRACK_HAPTIC_SELECTION = 0, XRACK_HAPTIC_LIGHT_IMPACT, XRACK_HAPTIC_MEDIUM_IMPACT,
     XRACK_HAPTIC_HEAVY_IMPACT, XRACK_HAPTIC_SUCCESS, XRACK_HAPTIC_WARNING, XRACK_HAPTIC_ERROR

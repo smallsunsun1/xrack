@@ -7,6 +7,7 @@ const MAX_LIGHT_SIDE: usize = 128;
 const MAX_LIGHT_CELLS: usize = 4096;
 const MAX_EXPLORATION_CELLS: usize = 65_536;
 const MAX_FOG_DIMENSION: usize = 4096;
+const MAX_TRACE_CELLS: u64 = 4096;
 const CORNER_ANGLE: f64 = 1e-7;
 
 /// A clipped portion of the tile grid. Work in cell units so the same
@@ -150,63 +151,69 @@ impl OcclusionGrid {
         angles
     }
 
-    fn trace(&self, origin: [f64; 2], direction: [f64; 2], limit: f64) -> RayStop {
-        let mut cell = origin.map(|value| value.floor() as i64);
-        let steps = direction.map(|value| if value < 0.0 { -1 } else { 1 });
-        let interval = direction.map(|value| value.abs().recip());
-        let mut next = [0, 1].map(|axis| {
-            let boundary = cell[axis] + i64::from(steps[axis] > 0);
-            if direction[axis] == 0.0 {
-                f64::INFINITY
-            } else {
-                (boundary as f64 - origin[axis]) / direction[axis]
-            }
-        });
-        loop {
-            let hit = next[0].min(next[1]);
-            if hit >= limit {
-                return RayStop {
-                    distance: limit,
-                    blocker: None,
-                };
-            }
-            if (next[0] - next[1]).abs() <= 1e-10 {
-                let side_cells = [[cell[0] + steps[0], cell[1]], [cell[0], cell[1] + steps[1]]];
-                if let Some(blocker) = side_cells.into_iter().find(|&side| self.solid(side)) {
-                    return RayStop {
-                        distance: hit,
-                        blocker: Some(blocker),
-                    };
-                }
-                cell = [cell[0] + steps[0], cell[1] + steps[1]];
-                next = [next[0] + interval[0], next[1] + interval[1]];
-            } else {
-                let axis = usize::from(next[1] < next[0]);
-                cell[axis] += steps[axis];
-                next[axis] += interval[axis];
-            }
-            if self.solid(cell) {
-                return RayStop {
-                    distance: hit,
-                    blocker: Some(cell),
-                };
-            }
-        }
-    }
-
     fn cast(&self, origin: [f64; 2], direction: [f64; 2]) -> [f64; 2] {
         let limit = [0, 1].map(|axis| match direction[axis] {
             value if value > 0.0 => (self.upper[axis] - origin[axis]) / value,
             value if value < 0.0 => (self.lower[axis] - origin[axis]) / value,
             _ => f64::INFINITY,
         });
-        let distance = self
-            .trace(origin, direction, limit[0].min(limit[1]))
-            .distance;
+        let distance = trace_tiles(origin, direction, limit[0].min(limit[1]), |cell| {
+            self.solid(cell)
+        })
+        .distance;
         [
             origin[0] + direction[0] * distance,
             origin[1] + direction[1] * distance,
         ]
+    }
+}
+
+fn trace_tiles(
+    origin: [f64; 2],
+    direction: [f64; 2],
+    limit: f64,
+    solid: impl Fn([i64; 2]) -> bool,
+) -> RayStop {
+    let mut cell = origin.map(|value| value.floor() as i64);
+    let steps = direction.map(|value| if value < 0.0 { -1 } else { 1 });
+    let interval = direction.map(|value| value.abs().recip());
+    let mut next = [0, 1].map(|axis| {
+        let boundary = cell[axis] + i64::from(steps[axis] > 0);
+        if direction[axis] == 0.0 {
+            f64::INFINITY
+        } else {
+            (boundary as f64 - origin[axis]) / direction[axis]
+        }
+    });
+    loop {
+        let hit = next[0].min(next[1]);
+        if hit >= limit {
+            return RayStop {
+                distance: limit,
+                blocker: None,
+            };
+        }
+        if (next[0] - next[1]).abs() <= 1e-10 {
+            let side_cells = [[cell[0] + steps[0], cell[1]], [cell[0], cell[1] + steps[1]]];
+            if let Some(blocker) = side_cells.into_iter().find(|&side| solid(side)) {
+                return RayStop {
+                    distance: hit,
+                    blocker: Some(blocker),
+                };
+            }
+            cell = [cell[0] + steps[0], cell[1] + steps[1]];
+            next = [next[0] + interval[0], next[1] + interval[1]];
+        } else {
+            let axis = usize::from(next[1] < next[0]);
+            cell[axis] += steps[axis];
+            next[axis] += interval[axis];
+        }
+        if solid(cell) {
+            return RayStop {
+                distance: hit,
+                blocker: Some(cell),
+            };
+        }
     }
 }
 
@@ -286,8 +293,7 @@ pub fn tile_visible_cells(
             let distance = (delta[0] * sides[0]).hypot(delta[1] * sides[1]);
             if cell == source_cell
                 || (distance <= radius.0
-                    && occlusion
-                        .trace(origin, delta, 1.0)
+                    && trace_tiles(origin, delta, 1.0, |cell| occlusion.solid(cell))
                         .blocker
                         .is_none_or(|wall| wall == cell))
             {
@@ -296,6 +302,56 @@ pub fn tile_visible_cells(
         }
     }
     visible.into()
+}
+
+/// Test an exact segment between two map-local points in open cells.
+#[doc(hidden)]
+pub fn tile_line_of_sight(
+    cells: TileCells<'_>,
+    columns: i64,
+    cell_size: [Length; 2],
+    source: Point2D,
+    target: Point2D,
+    blocking: TileCells<'_>,
+) -> bool {
+    let sides = cell_size.map(|length| length.0);
+    let Some(grid) = TileGrid::new(cells, columns) else {
+        return false;
+    };
+    if !sides.iter().all(|size| size.is_finite() && *size > 0.0)
+        || grid.size().iter().any(|&side| side > i32::MAX as usize)
+    {
+        return false;
+    }
+    let extent = grid.size().map(|side| side as f64);
+    let [source, target] =
+        [source, target].map(|point| [point.x.0 / sides[0], point.y.0 / sides[1]]);
+    if ![source, target]
+        .iter()
+        .all(|point| (0..2).all(|axis| point[axis] >= 0.0 && point[axis] < extent[axis]))
+    {
+        return false;
+    }
+    let [first, last] = [source, target].map(|point| point.map(|value| value.floor() as i64));
+    if first[0].abs_diff(last[0]) + first[1].abs_diff(last[1]) > MAX_TRACE_CELLS {
+        return false;
+    }
+    let blocking = blocking.as_set();
+    let solid = |[x, y]: [i64; 2]| {
+        grid.index([x as usize, y as usize])
+            .and_then(|index| cells.get(index))
+            .is_none_or(|tile| blocking.contains(&tile))
+    };
+    let direction = [target[0] - source[0], target[1] - source[1]];
+    !solid(first)
+        && !solid(last)
+        && trace_tiles(source, direction, 1.0, solid).blocker.is_none()
+        // A segment ending at a corner must agree with the same segment
+        // starting there, where the first crossing can have distance zero.
+        && (!target.iter().all(|value| value.fract() == 0.0)
+            || trace_tiles(target, direction.map(|value| -value), f64::EPSILON, solid)
+                .blocker
+                .is_none())
 }
 
 /// Pack a hidden, remembered, or visible state grid into one RGBA texture.
@@ -422,6 +478,32 @@ mod tests {
         )
         .snapshot();
         assert_eq!(diagonal, [0, 1, 2]);
+    }
+
+    #[test]
+    fn exact_sight_tracks_open_segments_without_seeing_through_corners_or_map_holes() {
+        let sight = |tiles: &[i64], from, to| {
+            tile_line_of_sight(
+                TileCells::Slice(tiles),
+                3,
+                [Length(20.0), Length(12.0)],
+                from,
+                to,
+                TileCells::Slice(&[1]),
+            )
+        };
+        let start = point(10.0, 6.0);
+        let target = point(50.0, 6.0);
+        assert!(sight(&[-1, 0, 0], start, target));
+        assert!(!sight(&[-1, 1, 0], start, target));
+        assert!(!sight(&[-1, 0], start, target));
+        assert!(!sight(&[0, 0, 1], start, target));
+        assert!(sight(&[0, 1, 0], start, start));
+        assert!(!sight(&[0, 1, 0, 1, 0, 0], start, point(30.0, 18.0)));
+        assert!(sight(&[0, 0, 0, 0, 0, 0], start, point(30.0, 18.0)));
+        let corner = point(20.0, 12.0);
+        assert!(!sight(&[0, 1, 0, 1, 0, 0], start, corner));
+        assert!(!sight(&[0, 1, 0, 1, 0, 0], corner, start));
     }
 
     #[test]

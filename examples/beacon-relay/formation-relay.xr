@@ -1,0 +1,253 @@
+import { GameSelection, SelectableUnit } from "../../crates/xrack/ui/game_selection.xr";
+import { FormationMember, FormationOrder, FormationPlanner, FormationResult, FormationShape }
+    from "../../crates/xrack/ui/formation.xr";
+import { PlanarCrowdActor, PlanarCrowdPlanner } from "../../crates/xrack/ui/crowd_motion.xr";
+
+struct FormationPilot { id: string, position: point3d, goal: point3d, tint: color }
+struct FormationProbeShape { shape: string, position: point3d, size: vector3d }
+
+export component FormationRelay inherits Window {
+    title: "XRack · Formation Relay"; width: 794px; height: 449px; background: #132029;
+
+    in-out property <bool> realtime: true;
+    out property <int> orders-issued: 0;
+    out property <string> status: "Choose a rally point";
+    out property <bool> moving: false;
+    out property <float> lead-x <- root.lead.position.x;
+    out property <float> lead-z <- root.lead.position.z;
+    out property <float> lead-goal-x <- root.lead.goal.x;
+    out property <float> wing-goal-x <- root.wing.goal.x;
+
+    private property <bool> ready: false;
+    private property <bool> grid: true;
+    private property <bool> pair: false;
+    private property <int> barrier: 0;
+    private property <float> radius: 0.14;
+    private property <point3d> barrier-center: Point3D.new(0.85, 0.16, -0.64);
+    private property <vector3d> barrier-size: Vector3D.new(0.36, 0.32, 0.30);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <physicsworld3d> world: Physics3D.new(root.zero, 1.0 / 60);
+    private property <FormationPilot> missing;
+    private property <FormationPilot> lead <- Model.at(root.pilots, 0, root.missing);
+    private property <FormationPilot> wing <- Model.at(root.pilots, 1, root.missing);
+    private property <[FormationPilot]> pilots: [
+        root.pilot("A", -1.22, 0.6, #83dfd1), root.pilot("B", -0.42, 0.78, #a6b9f8),
+        root.pilot("C", 0.43, 0.57, #ffc583), root.pilot("D", 1.28, 0.72, #e4a6c8),
+    ];
+    private property <[FormationMember]> members;
+    private property <[PlanarCrowdActor]> actors;
+    private property <physicshit3d> miss;
+    private property <[FormationProbeShape]> probe: [
+        FormationProbeShape { shape: "sphere", position: Point3D.new(0, 0, 0), size: Vector3D.new(0.28, 0.28, 0.28) },
+    ];
+
+    crew := GameSelection {}
+    layout-order := FormationPlanner {
+        allows(member, slot) => { Model.is-empty(Physics3D.shape-overlap(
+            root.world, slot.position, root.zero, root.probe, 1, 0, false)) }
+    }
+    crowd := PlanarCrowdPlanner {
+        margin: 0.04; lookahead: 0.30;
+        clears-world(actor, velocity, seconds) => { root.clears(actor.position, velocity, seconds) }
+    }
+    clock := GameClock {
+        running <- root.realtime && root.moving;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+
+    pure function pilot(id: string, x: float, z: float, tint: color) -> FormationPilot {
+        let position = Point3D.new(x, 0.16, z);
+        FormationPilot { id: id, position: position, goal: position, tint: tint }
+    }
+
+    callback prepare() => {
+        if !root.ready {
+            root.ready = crew.sync-roster([
+                SelectableUnit { id: "A", enabled: true }, SelectableUnit { id: "B", enabled: true },
+                SelectableUnit { id: "C", enabled: true }, SelectableUnit { id: "D", enabled: true },
+            ]);
+            crew.commit(["A", "B", "C", "D"]);
+        }
+    }
+
+    callback toggle-pair() => {
+        root.prepare();
+        root.pair = !root.pair;
+        crew.commit(root.pair ? ["A", "C"] : ["A", "B", "C", "D"]);
+    }
+    callback toggle-grid() => { root.grid = !root.grid; }
+    callback toggle-barrier() => {
+        if root.barrier > 0 { Physics3D.remove(root.world, root.barrier); root.barrier = 0; }
+        else { root.barrier = Physics3D.add-box(root.world, root.barrier-center, root.barrier-size, 0, 0.5, 0); }
+    }
+
+    callback rally(east: bool) -> bool => {
+        root.prepare();
+        root.members = [];
+        for selected in crew.selection {
+            let unit = Model.at(root.pilots, Model.index-of(root.pilots, "id", selected.id), root.missing);
+            Model.append(root.members, FormationMember { id: unit.id, position: unit.position, radius: root.radius });
+        }
+        let result = layout-order.plan(root.members, Point3D.new(east ? 0.6 : -0.6, 0.16, -0.36), 0,
+            root.grid ? FormationShape::Grid(2) : FormationShape::Line, 0.52);
+        if result == FormationResult::Planned {
+            for order in layout-order.orders {
+                let row = Model.index-of(root.pilots, "id", order.id);
+                let unit = Model.at(root.pilots, row, root.missing);
+                Model.set(root.pilots, row, FormationPilot { goal: order.slot.position, ..unit });
+                root.orders-issued += 1;
+            }
+            root.moving = true;
+        }
+        root.members = [];
+        root.status = match result {
+            Planned => east ? "East formation assigned" : "West formation assigned",
+            Invalid => "No valid formation", Blocked => "Rally point blocked",
+        };
+        result == FormationResult::Planned
+    }
+
+    pure function clears(position: point3d, velocity: vector3d, seconds: float) -> bool {
+        let distance = Math.hypot(velocity.x, velocity.z) * seconds;
+        let hit = root.barrier > 0 && distance > 0 ? Physics3D.shape-cast(root.world, position, root.zero,
+            root.probe, velocity, distance, 1, 0, false) : root.miss;
+        hit.body == 0
+    }
+
+    pure function preferred(unit: FormationPilot, seconds: float) -> vector3d {
+        let dx = unit.goal.x - unit.position.x;
+        let dz = unit.goal.z - unit.position.z;
+        let distance = Math.hypot(dx, dz);
+        let speed = Math.min(1.4, distance / seconds);
+        distance < 0.0001 ? root.zero : Vector3D.new(dx / distance * speed, 0, dz / distance * speed)
+    }
+
+    callback move-once() => {
+        let seconds = 1.0 / 60;
+        root.actors = [];
+        root.moving = false;
+        for unit in root.pilots {
+            let direction = root.preferred(unit, seconds);
+            if direction != root.zero { root.moving = true; }
+            Model.append(root.actors, PlanarCrowdActor {
+                id: unit.id, position: unit.position, preferred: direction, radius: root.radius, segment-height: 0,
+            });
+        }
+        if root.moving {
+            for move in crowd.plan(root.actors, seconds) {
+                let row = Model.index-of(root.pilots, "id", move.id);
+                let unit = Model.at(root.pilots, row, root.missing);
+                let position = unit.position;
+                if move.velocity != root.zero {
+                    Model.set(root.pilots, row, FormationPilot {
+                        position: Point3D.new(position.x + move.velocity.x * seconds, position.y,
+                            position.z + move.velocity.z * seconds), ..unit
+                    });
+                }
+            }
+        }
+        root.actors = [];
+    }
+
+    callback advance(steps: int) => {
+        for index in Math.clamp(steps, 0, 120) { if root.moving { root.move-once(); } }
+    }
+
+    Text { x: 24px; y: 14px; text: "Formation Relay"; font-size: 32px; color: #eff6f6; }
+    formation-status := Text { x: 24px; y: 62px; color: #adc5cb; text <- root.status; }
+    issued-count := Text { x: 475px; y: 62px; width: 295px; horizontal-alignment: right; color: #ffc77f;
+        text <- Strings.format("{} unit orders", root.orders-issued); }
+
+    Camera2D {
+        x: 24px; y: 100px; width: 364px; height: 241px; center: Point2D.new(0px, 0px); background: #203642;
+        Rectangle { x: -163px; y: -82px; width: 326px; height: 172px; border-radius: 6px; background: #314e59; }
+        Rectangle { x: -157px; y: -36px; width: 314px; height: 2px; background: #6a9c9c; }
+        Rectangle { x: 67px; y: -79px; width: 36px; height: 30px; background: #df925f;
+            visible <- root.barrier > 0; }
+        for order in layout-order.orders: Rectangle {
+            x <- order.slot.position.x * 100px - 16px; y <- order.slot.position.z * 100px - 16px;
+            width: 32px; height: 32px; border-radius: 16px; border-width: 1px; border-color: #91bbbe;
+        }
+        for unit in root.pilots: Rectangle {
+            x <- unit.position.x * 100px - 13px; y <- unit.position.z * 100px - 13px;
+            width: 26px; height: 26px; border-radius: 13px; background <- unit.tint;
+            border-width <- crew.contains(unit.id) ? 2px : 0px; border-color: #fffce7;
+        }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 241px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 1;
+        eye := Camera3D {
+            position: Point3D.new(0.3, 3.4, 3.9); look-at-point: Point3D.new(0, 0.12, 0);
+            orthographic-height: 2.65;
+        }
+        Light3D { kind: "directional"; intensity: 1.2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.8, -0.32)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0, 0.04);
+            scale: Vector3D.new(3.26, 0.06, 1.72); color: #527582; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.04, -0.36);
+            scale: Vector3D.new(3.14, 0.02, 0.02); color: #6a9c9c; }
+        if root.barrier > 0 : Model3D { mesh: "primitive:box"; position <- root.barrier-center;
+            scale <- root.barrier-size; color: #df925f; }
+        for order in layout-order.orders: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(order.slot.position.x, 0.04, order.slot.position.z);
+            scale: Vector3D.new(0.32, 0.016, 0.32); color: #6a9c9c;
+        }
+        for unit in root.pilots: Model3D { mesh: "primitive:sphere"; position <- unit.position;
+            scale: Vector3D.new(0.13, 0.13, 0.13); color <- unit.tint; }
+    }
+    Text { x: 38px; y: 111px; text: "2D · Rally map"; color: #e0f2f2; }
+    Text { x: 421px; y: 111px; text: "3D · Rally deck"; color: #e0f2f2; }
+
+    shape-button := Button { x: 24px; y: 373px; width: 136px; height: 41px;
+        text <- root.grid ? "Grid" : "Line"; clicked => { root.toggle-grid(); } }
+    pair-button := Button { x: 177px; y: 373px; width: 136px; height: 41px;
+        text <- root.pair ? "Pair selected" : "All selected"; clicked => { root.toggle-pair(); } }
+    west-button := Button { x: 330px; y: 373px; width: 136px; height: 41px;
+        text: "Rally West"; clicked => { root.rally(false); } }
+    east-button := Button { x: 483px; y: 373px; width: 136px; height: 41px;
+        text: "Rally East"; clicked => { root.rally(true); } }
+    barrier-button := Button { x: 636px; y: 373px; width: 134px; height: 41px;
+        text <- root.barrier > 0 ? "Open east" : "Block east"; clicked => { root.toggle-barrier(); } }
+}
+
+export component FormationProbe inherits Window {
+    in-out property <int> rule: 0;
+    out property <int> count <- Model.count(plan.orders);
+    out property <int> first-slot <- root.first.slot.index;
+    out property <int> second-slot <- root.second.slot.index;
+    out property <float> first-x <- root.first.slot.position.x;
+    out property <float> first-z <- root.first.slot.position.z;
+    out property <float> third-x <- root.third.slot.position.x;
+    out property <float> third-z <- root.third.slot.position.z;
+
+    private property <FormationOrder> absent;
+    private property <FormationOrder> first <- Model.at(plan.orders, 0, root.absent);
+    private property <FormationOrder> second <- Model.at(plan.orders, 1, root.absent);
+    private property <FormationOrder> third <- Model.at(plan.orders, 2, root.absent);
+    private property <point3d> origin: Point3D.new(0, 0, 0);
+    private property <FormationMember> a: FormationMember { id: "a", position: Point3D.new(-0.1, 0, 0), radius: 0.2 };
+    private property <FormationMember> b: FormationMember { id: "b", position: Point3D.new(-1, 0, 0), radius: 0.2 };
+
+    plan := FormationPlanner {
+        allows(member, slot) => { root.rule == 0 || (root.rule == 1 ? member.id != "b" || slot.index == 1 : slot.index == 0) }
+    }
+
+    callback assign(duplicate: bool) -> string => {
+        let result = plan.plan(duplicate ? [root.a, root.a] : [root.a, root.b], root.origin, 0, FormationShape::Line, 2);
+        match result { Planned => "planned", Invalid => "invalid", Blocked => "blocked" }
+    }
+
+    callback reject-collapsed() -> bool => {
+        plan.plan([root.a, root.b], Point3D.new(1e30, 0, 1e30), 0, FormationShape::Line, 2)
+            == FormationResult::Invalid
+    }
+
+    callback rotate-grid() -> bool => {
+        plan.plan([
+            FormationMember { id: "a", position: Point3D.new(1, 0, -1), radius: 0.2 },
+            FormationMember { id: "b", position: Point3D.new(1, 0, 1), radius: 0.2 },
+            FormationMember { id: "c", position: Point3D.new(-1, 0, 0), radius: 0.2 },
+        ], root.origin, 90, FormationShape::Grid(2), 2) == FormationResult::Planned
+    }
+}

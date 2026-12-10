@@ -24,6 +24,7 @@ use crate::{ChangeSignal, Point3D, Vector3D};
 mod authored;
 mod authored_controls;
 mod body_settings;
+mod buoyancy;
 mod transitions;
 pub(in crate::scene3d) use authored_controls::{
     BodyControl, CharacterControl, DynamicControl, KinematicTarget,
@@ -41,6 +42,7 @@ mod contact_events;
 mod contacts;
 mod debug;
 mod dynamics;
+mod force_fields;
 mod joints;
 mod kinematic;
 mod mass;
@@ -52,6 +54,7 @@ mod shapes;
 use authored::{AuthoredBody, AuthoredJoint};
 pub(in crate::scene3d) use authored::{PhysicsBodyBindings, SpatialPhysicsLease};
 pub use authored::{PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec};
+pub use buoyancy::{MAX_BUOYANCY_SAMPLES, PhysicsBuoyancySample3D, PhysicsFluid3D};
 use character::Character;
 use clock::PhysicsClock;
 pub use contacts::PhysicsContact3D;
@@ -59,11 +62,14 @@ use contacts::{ContactReports, StepEvents};
 use debug::PhysicsDebugCache;
 pub use debug::{PhysicsDebugLines, PhysicsDebugVertex};
 use dynamics::Load;
+pub use force_fields::{MAX_PHYSICS_FORCE_FIELDS, PhysicsForceField3D};
 use joints::{BrokenJoint, JointEntry, JointImpulse};
 use kinematic::KinematicMotion;
 pub(in crate::scene3d) use mass::AuthoredMass;
 use materials::WorldHooks;
-pub use query::{PhysicsHit3D, PhysicsQueryFilter3D};
+pub use query::{
+    MAX_PHYSICS_SIGHT_SAMPLES, PhysicsHit3D, PhysicsQueryFilter3D, PhysicsSightSample3D,
+};
 pub use shapes::{PhysicsCollider3D, PhysicsShape3D};
 
 /// A local, shared physics world. The default value has no simulation.
@@ -111,6 +117,7 @@ struct Simulation {
     default_density_bodies: BTreeSet<i64>,
     mass_changed: bool,
     queued_loads: BTreeMap<i64, Load>,
+    force_fields: Vec<force_fields::ForceField>,
     kinematic_motion: BTreeMap<i64, KinematicMotion>,
     characters: BTreeMap<i64, Character>,
     query_changed: bool,
@@ -229,6 +236,7 @@ impl PhysicsWorld3D {
                 default_density_bodies: BTreeSet::new(),
                 mass_changed: false,
                 queued_loads: BTreeMap::new(),
+                force_fields: Vec::new(),
                 kinematic_motion: BTreeMap::new(),
                 characters: BTreeMap::new(),
                 query_changed: false,
@@ -480,6 +488,7 @@ impl PhysicsWorld3D {
             simulation.authored_bodies.clear();
             simulation.static_friction.clear();
             simulation.queued_loads.clear();
+            simulation.force_fields.clear();
             simulation.kinematic_motion.clear();
             simulation.clear_characters();
             simulation.use_stepped_query_bvh();

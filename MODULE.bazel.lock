@@ -587,7 +587,7 @@
     "//bindings/python:ruff_repositories.bzl%python_tools": {
       "general": {
         "bzlTransitiveDigest": "vvD/nlsExwWwYO6JUJbf4ZYR878Z/gnxfOu8vus7KVc=",
-        "usagesDigest": "Z62izqIKuZBYm9yi5gha6D+h1JeRaYqn6mWr04CQoro=",
+        "usagesDigest": "PsBo5zkRuQBOF9YhBd+5rR38wHtoIti30LRpxMcQZ+U=",
         "recordedInputs": [
           "REPO_MAPPING:,rules_multitool rules_multitool+",
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",

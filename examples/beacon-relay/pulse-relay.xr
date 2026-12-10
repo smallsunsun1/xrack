@@ -1,0 +1,250 @@
+import { BodyPose2D, PhysicsWorld2D } from "../../crates/xrack/ui/game2d.xr";
+import { DamageMode, GameHealth } from "../../crates/xrack/ui/health.xr";
+import { PhysicsTriggerZone, TriggerZoneEventKind, TriggerZoneOccupant, TriggerZoneTarget } from "../../crates/xrack/ui/trigger_zone.xr";
+
+struct ZoneMaterial { base-color: color, alpha-mode: string, unlit: bool }
+
+export component PulseRelay inherits Window {
+    title: "XRack · Pulse Relay"; width: 794px; height: 463px; background: #132029;
+
+    in property <bool> realtime: true;
+    in-out property <bool> zone-enabled: true;
+    in-out property <int> delay-ticks: 6;
+    in-out property <int> repeat-ticks: 12;
+    out property <int> pulses-2d;
+    out property <int> pulses-3d;
+    out property <int> entered-2d;
+    out property <int> entered-3d;
+    out property <int> exited-2d;
+    out property <int> exited-3d;
+    out property <int> dwell-2d <- root.occupant-2d.dwell-ticks;
+    out property <int> dwell-3d <- root.occupant-3d.dwell-ticks;
+    out property <int> health-2d <- health-2d-meter.state.health;
+    out property <int> health-3d <- health-3d-meter.state.health;
+    out property <int> shield-2d <- health-2d-meter.state.shield;
+    out property <int> shield-3d <- health-3d-meter.state.shield;
+    out property <bool> in-zone-2d <- !Model.is-empty(zone-2d.occupants);
+    out property <bool> in-zone-3d <- !Model.is-empty(zone-3d.occupants);
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> body-2d;
+    private property <int> body-3d;
+    private property <int> sensor-2d;
+    private property <int> sensor-3d;
+    private property <bool> running;
+    private property <BodyPose2D> planar-pose <- planar.pose(root.body-2d);
+    private property <point2d> position-2d <- root.body-2d > 0 ? root.planar-pose.position : Point2D.new(42px, 132px);
+    private property <point3d> position-3d <- root.body-3d > 0 ? Physics3D.position(root.world, root.body-3d)
+        : Point3D.new(-1.42, 0.4, 0);
+    private property <TriggerZoneOccupant> absent;
+    private property <TriggerZoneOccupant> occupant-2d <- Model.at(zone-2d.occupants, 0, root.absent);
+    private property <TriggerZoneOccupant> occupant-3d <- Model.at(zone-3d.occupants, 0, root.absent);
+    private property <color> zone-color <- root.zone-enabled ? #d9a650 : #526671;
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    health-2d-meter := GameHealth { spawn-health: 60; spawn-shield: 18; hit-protection: 0; }
+    health-3d-meter := GameHealth { spawn-health: 60; spawn-shield: 18; hit-protection: 0; }
+    zone-2d := PhysicsTriggerZone {
+        world <- planar.physics-world; sensor <- root.sensor-2d; enabled <- root.zone-enabled;
+        targets <- [TriggerZoneTarget { id: "courier", body: root.body-2d }];
+        delay-ticks <- root.delay-ticks; repeat-ticks <- root.repeat-ticks;
+        event(change) => {
+            if change.kind == TriggerZoneEventKind::Entered { root.entered-2d += 1; }
+            else if change.kind == TriggerZoneEventKind::Exited { root.exited-2d += 1; }
+            else {
+                root.pulses-2d += 1;
+                health-2d-meter.apply-damage(9, DamageMode::ShieldFirst, "pulse");
+            }
+        }
+    }
+    zone-3d := PhysicsTriggerZone {
+        world <- root.world; sensor <- root.sensor-3d; enabled <- root.zone-enabled;
+        targets <- [TriggerZoneTarget { id: "courier", body: root.body-3d }];
+        delay-ticks <- root.delay-ticks; repeat-ticks <- root.repeat-ticks;
+        event(change) => {
+            if change.kind == TriggerZoneEventKind::Entered { root.entered-3d += 1; }
+            else if change.kind == TriggerZoneEventKind::Exited { root.exited-3d += 1; }
+            else {
+                root.pulses-3d += 1;
+                health-3d-meter.apply-damage(9, DamageMode::ShieldFirst, "pulse");
+            }
+        }
+    }
+    clock := GameClock {
+        running <- root.running && root.realtime;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+
+    callback reset() => {
+        root.running = false;
+        planar.clear();
+        Physics3D.clear(root.world);
+        zone-2d.reset();
+        zone-3d.reset();
+        health-2d-meter.respawn();
+        health-3d-meter.respawn();
+        root.pulses-2d = 0; root.pulses-3d = 0;
+        root.entered-2d = 0; root.entered-3d = 0;
+        root.exited-2d = 0; root.exited-3d = 0;
+        root.sensor-2d = planar.add-box-sensor(Point2D.new(184px, 132px), Vector2D.new(128px, 65px), 0);
+        root.sensor-3d = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0.4, 0),
+            Vector3D.new(1.28, 0.65, 1.1), Vector3D.new(0, 0, 0));
+        root.body-2d = planar.add-circle(Point2D.new(42px, 132px), 12px, 1, 0, 0);
+        root.body-3d = Physics3D.add-sphere(root.world, Point3D.new(-1.42, 0.4, 0), 0.12, 1, 0, 0);
+    }
+
+    callback drive(speed: float) => {
+        if root.body-2d == 0 || root.body-3d == 0 { root.reset(); }
+        Physics3D.set-linear-velocity(planar.physics-world, root.body-2d, Vector3D.new(speed, 0, 0));
+        Physics3D.set-linear-velocity(root.world, root.body-3d, Vector3D.new(speed, 0, 0));
+        root.running = true;
+    }
+
+    callback launch() => { root.reset(); root.drive(2.4); clock.restart(); }
+    callback hold() => { root.drive(0); }
+    callback reverse() => { root.drive(-2.4); }
+
+    callback place(inside: bool) => {
+        if root.body-2d == 0 || root.body-3d == 0 { root.reset(); }
+        let x = inside ? 0.0 : -1.42;
+        let zero = Vector3D.new(0, 0, 0);
+        Physics3D.reset-body(planar.physics-world, root.body-2d, Point3D.new(1.84 + x, 1.32, 0), zero);
+        Physics3D.reset-body(root.world, root.body-3d, Point3D.new(x, 0.4, 0), zero);
+        root.running = true;
+    }
+
+    callback sample() -> bool => {
+        let planar-sampled = zone-2d.sample();
+        let spatial-sampled = zone-3d.sample();
+        planar-sampled && spatial-sampled
+    }
+
+    callback skip(steps: int) => {
+        for index in Math.clamp(steps, 0, 128) {
+            planar.step();
+            Physics3D.step(root.world);
+        }
+    }
+
+    callback advance(steps: int) => {
+        if root.running {
+            for index in Math.clamp(steps, 0, 128) {
+                root.skip(1);
+                root.sample();
+            }
+            if root.realtime && (root.position-2d.x < 22px || root.position-2d.x > 342px) {
+                root.running = false;
+            }
+        }
+    }
+
+    Text { x: 24px; y: 13px; text: "Pulse Relay"; font-size: 32px; color: #eff6f6; }
+    Text { x: 24px; y: 58px; text: "Hold a courier in the field to watch its shield drain."; color: #adc5cb; }
+    Text {
+        x: 548px; y: 56px; width: 222px; height: 26px; horizontal-alignment: right; color <- root.zone-color;
+        text <- root.zone-enabled ? Strings.format("Pulse every {} steps", root.repeat-ticks) : "Field disabled";
+    }
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 262px; background: #203642; border-radius: 10px; clip: true;
+        Text { x: 15px; y: 12px; text: "2D · Transit lane"; color: #b8d4dc; }
+        Rectangle { x: 14px; y: 163px; width: 336px; height: 4px; border-radius: 2px; background: #527582; }
+        Rectangle {
+            x: 120px; y: 100px; width: 128px; height: 65px; border-radius: 6px;
+            border-width: 2px; border-color <- root.zone-color;
+            background <- root.in-zone-2d ? #5e5037 : #364244;
+        }
+        Rectangle {
+            x <- root.position-2d.x - 12px; y <- root.position-2d.y - 12px;
+            width: 24px; height: 24px; background: #b3e6e4; border-radius: 12px;
+        }
+        planar-score := Text {
+            x: 15px; y: 201px; width: 330px; height: 23px; color: #e9f6f6;
+            text <- Strings.format("Health {}  ·  Shield {}  ·  Pulses {}", root.health-2d, root.shield-2d, root.pulses-2d);
+        }
+        Text { x: 15px; y: 229px; width: 330px; height: 19px; color: #a9c3cb;
+            text <- root.in-zone-2d ? Strings.format("In field for {} steps", root.dwell-2d) : "Outside field"; }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 262px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.85;
+        eye := Camera3D {
+            position: Point3D.new(0.7, 2.2, 4.6); look-at-point: Point3D.new(0, 0.1, 0);
+            orthographic-height: 3.15;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.24;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.76, -0.32));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.23, 0); scale: Vector3D.new(3.5, 0.07, 1.4);
+            color: #527582;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, 0.4, 0); scale: Vector3D.new(1.28, 0.65, 1.1);
+            casts-shadow: false;
+            material <- ZoneMaterial { base-color: Colors.with-alpha(root.zone-color, root.in-zone-3d ? 0.30 : 0.18),
+                alpha-mode: "blend", unlit: true };
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.position-3d; scale: Vector3D.new(0.12, 0.12, 0.12);
+            color: #b3e6e4;
+        }
+    }
+    Text { x: 421px; y: 112px; text: "3D · Transit chamber"; color: #b8d4dc; }
+    spatial-score := Text {
+        x: 421px; y: 301px; width: 330px; height: 23px; color: #e9f6f6;
+        text <- Strings.format("Health {}  ·  Shield {}  ·  Pulses {}", root.health-3d, root.shield-3d, root.pulses-3d);
+    }
+    Text { x: 421px; y: 329px; width: 330px; height: 19px; color: #a9c3cb;
+        text <- root.in-zone-3d ? Strings.format("In field for {} steps", root.dwell-3d) : "Outside field"; }
+
+    launch-button := Button { x: 24px; y: 391px; width: 176px; height: 41px; text: "Launch"; clicked => { root.launch(); } }
+    hold-button := Button { x: 214px; y: 391px; width: 176px; height: 41px; text: "Hold"; clicked => { root.hold(); } }
+    reverse-button := Button { x: 404px; y: 391px; width: 176px; height: 41px; text: "Reverse"; clicked => { root.reverse(); } }
+    zone-button := Button { x: 594px; y: 391px; width: 176px; height: 41px;
+        text <- root.zone-enabled ? "Disable field" : "Enable field"; clicked => { root.zone-enabled = !root.zone-enabled; } }
+}
+
+export component TriggerZoneProbe inherits Window {
+    out property <string> batch;
+    out property <int> occupants <- Model.count(zone.occupants);
+    out property <int> nested-resets: 0;
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> sensor;
+    private property <int> other-sensor;
+    private property <int> first;
+    private property <int> second;
+    private property <[TriggerZoneTarget]> targets;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    zone := PhysicsTriggerZone {
+        world <- root.world; sensor <- root.sensor; targets <- root.targets;
+        event(change) => {
+            let kind = match change.kind { Entered => "enter", Exited => "exit", Pulse => "pulse" };
+            root.batch += Strings.format("{}:{};", kind, change.occupant.target.id);
+            if zone.reset() { root.nested-resets += 1; }
+        }
+    }
+
+    callback initialize() => {
+        root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0, 0), Vector3D.new(2, 2, 2), root.zero);
+        root.other-sensor = Physics3D.add-box-trigger(root.world, Point3D.new(0, 0, 0), Vector3D.new(2, 2, 2), root.zero);
+        root.first = Physics3D.add-sphere(root.world, Point3D.new(-0.3, 0, 0), 0.1, 1, 0, 0);
+        root.second = Physics3D.add-sphere(root.world, Point3D.new(0.3, 0, 0), 0.1, 1, 0, 0);
+        root.targets = [TriggerZoneTarget { id: "first", body: root.first }, TriggerZoneTarget { id: "second", body: root.second }];
+    }
+
+    callback replace(duplicate: bool) => {
+        root.targets = [
+            TriggerZoneTarget { id: "first", body: root.second },
+            TriggerZoneTarget { id: "second", body: duplicate ? root.second : root.first },
+        ];
+    }
+
+    callback switch-sensor() => { root.sensor = root.other-sensor; }
+
+    callback step() -> bool => {
+        root.batch = "";
+        Physics3D.step(root.world) && zone.sample()
+    }
+}

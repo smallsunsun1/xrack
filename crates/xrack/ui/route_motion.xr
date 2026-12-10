@@ -1,0 +1,218 @@
+export enum RouteMode { Once, Loop, PingPong }
+export enum RouteBoundary { None, Finished, Wrapped, Turned }
+export struct RouteMarker { id: string, progress: float }
+export struct RoutePass {
+    from: float, to: float, direction: int, markers: [RouteMarker], boundary: RouteBoundary,
+}
+export struct RouteBatch { passes: [RoutePass], repetitions: int }
+
+export component RouteMotion inherits Rectangle {
+    in property <float> path-length;
+    out property <float> progress: 0;
+    out property <int> direction: 1;
+    out property <bool> active: false;
+    out property <[RouteBatch]> batches;
+
+    private property <RouteMode> mode;
+    private property <[RouteMarker]> track;
+    private property <[RouteMarker]> validated;
+    private property <[RouteMarker]> crossed;
+    private property <[RoutePass]> passes;
+    private property <[RouteBatch]> staged;
+    private property <RouteMarker> absent;
+    private property <bool> valid-track;
+    private property <float> previous-marker;
+    private property <bool> delivering;
+
+    visible: false;
+
+    callback traversed(batch: RouteBatch);
+
+    callback prepare-markers(markers: [RouteMarker]) -> bool => {
+        root.validated = [];
+        root.previous-marker = 0;
+        root.valid-track = true;
+        for marker in markers {
+            if root.valid-track {
+                root.valid-track = marker.id != "" && marker.progress > root.previous-marker && marker.progress < 1
+                    && Model.index-of(root.validated, "id", marker.id) < 0;
+                if root.valid-track {
+                    Model.append(root.validated, marker);
+                    root.previous-marker = marker.progress;
+                }
+            }
+        }
+        root.valid-track
+    }
+
+    callback begin(mode: RouteMode, progress: float, direction: int, markers: [RouteMarker]) -> bool => {
+        let accepted = !root.delivering && progress >= 0 && progress <= 1 && (direction == 1 || direction == -1)
+            && root.prepare-markers(markers);
+        if accepted {
+            root.mode = mode;
+            root.track = root.validated;
+            root.progress = progress;
+            root.direction = direction;
+            root.active = true;
+            root.batches = [];
+        }
+        if !root.delivering { root.validated = []; }
+        accepted
+    }
+
+    callback pass(from: float, to: float, direction: int, boundary: RouteBoundary) => {
+        let count = Model.count(root.track);
+        for row in count {
+            let marker = Model.at(root.track, direction == 1 ? row : count - 1 - row, root.absent);
+            let reached = direction == 1 ? marker.progress > from && marker.progress <= to
+                : marker.progress < from && marker.progress >= to;
+            if reached { Model.append(root.crossed, marker); }
+        }
+        Model.append(root.passes, RoutePass {
+            from: from, to: to, direction: direction, markers: root.crossed, boundary: boundary,
+        });
+        root.crossed = [];
+    }
+
+    callback group(repetitions: int) => {
+        Model.append(root.staged, RouteBatch { passes: root.passes, repetitions: repetitions });
+        root.passes = [];
+    }
+
+    callback complete-legs(remaining: float) => {
+        let whole = Math.floor(remaining);
+        let rest = remaining - whole;
+        let entry = root.progress;
+        let direction = root.direction;
+        let opposite = 1 - entry;
+        if root.mode == RouteMode::Loop {
+            if whole > 0 {
+                root.pass(entry, opposite, direction, RouteBoundary::Wrapped);
+                root.group(whole);
+            }
+        } else {
+            let pairs = whole / 2;
+            if pairs > 0 {
+                root.pass(entry, opposite, direction, RouteBoundary::Turned);
+                root.pass(opposite, entry, -direction, RouteBoundary::Turned);
+                root.group(pairs);
+            }
+            if whole % 2 == 1 {
+                root.pass(entry, opposite, direction, RouteBoundary::Turned);
+                root.group(1);
+                root.progress = opposite;
+                root.direction = -direction;
+            }
+        }
+        if rest > 0 { root.partial(rest); }
+    }
+
+    callback partial(distance: float) => {
+        let from = root.progress;
+        let to = Math.clamp(from + distance * root.direction, 0, 1);
+        root.pass(from, to, root.direction, RouteBoundary::None);
+        root.group(1);
+        root.progress = to;
+    }
+
+    callback advance(distance: float) -> bool => {
+        let length = root.path-length;
+        let travel = length > 0 ? distance / length : 0;
+        // Whole traversals must remain exactly representable before converting their count to int.
+        let accepted = !root.delivering && root.active && Math.is-finite(length) && travel > 0 && travel < 4503599627370496;
+        if accepted {
+            root.delivering = true;
+            let from = root.progress;
+            let direction = root.direction;
+            let endpoint = direction == 1 ? 1.0 : 0.0;
+            let until = Math.abs(endpoint - from);
+            if travel < until { root.partial(travel); }
+            else {
+                let boundary = match root.mode {
+                    Once => RouteBoundary::Finished, Loop => RouteBoundary::Wrapped, PingPong => RouteBoundary::Turned,
+                };
+                root.pass(from, endpoint, direction, boundary);
+                root.group(1);
+                if root.mode == RouteMode::Once {
+                    root.progress = endpoint;
+                    root.active = false;
+                } else {
+                    root.progress = root.mode == RouteMode::Loop ? 1 - endpoint : endpoint;
+                    if root.mode == RouteMode::PingPong { root.direction = -direction; }
+                    root.complete-legs(travel - until);
+                }
+            }
+            root.batches = root.staged;
+            root.staged = [];
+            for batch in root.batches { root.traversed(batch); }
+            root.delivering = false;
+        }
+        accepted
+    }
+}
+
+export struct RoutePose2D { position: point2d, tangent: vector2d }
+export struct RouteWaypoint2D { position: point2d }
+struct RouteLine2D {
+    from: point2d, to: point2d, start-distance: float, end-distance: float,
+}
+struct RoutePolyline2D { distance: float, lines: [RouteLine2D] }
+
+export component PolylineRoute2D inherits Rectangle {
+    out property <length> path-length <- root.route.distance * 1px;
+    private property <RoutePolyline2D> route;
+    private property <[RouteLine2D]> staged;
+    private property <float> total;
+    private property <bool> valid;
+    private property <RouteLine2D> absent;
+    private property <RouteWaypoint2D> origin;
+    private property <RoutePose2D> fallback;
+
+    visible: false;
+
+    callback configure(points: [RouteWaypoint2D]) -> bool => {
+        let count = Model.count(points);
+        root.staged = [];
+        root.total = 0;
+        root.valid = count >= 2;
+        for row in Math.max(0, count - 1) {
+            if root.valid {
+                let left = Model.at(points, row, root.origin);
+                let right = Model.at(points, row + 1, root.origin);
+                let from = left.position;
+                let to = right.position;
+                let span = Math.hypot((to.x - from.x) / 1px, (to.y - from.y) / 1px);
+                let end = root.total + span;
+                root.valid = Math.is-finite(end) && (span == 0 || end > root.total);
+                if root.valid && span > 0 {
+                    Model.append(root.staged, RouteLine2D { from: from, to: to, start-distance: root.total, end-distance: end });
+                    root.total = end;
+                }
+            }
+        }
+        let accepted = root.valid && root.total > 0;
+        if accepted { root.route = RoutePolyline2D { distance: root.total, lines: root.staged }; }
+        root.staged = [];
+        accepted
+    }
+
+    pure function pose(line: RouteLine2D, distance: float, direction: int) -> RoutePose2D {
+        let span = line.end-distance - line.start-distance;
+        let t = (distance - line.start-distance) / span;
+        let dx = line.to.x - line.from.x;
+        let dy = line.to.y - line.from.y;
+        RoutePose2D { position: Point2D.new(line.from.x + t * dx, line.from.y + t * dy),
+            tangent: Vector2D.new(dx / span * direction, dy / span * direction) }
+    }
+
+    pure function sample(progress: float, direction: int) -> RoutePose2D {
+        let ready = root.route.distance > 0 && Math.is-finite(progress) && (direction == 1 || direction == -1);
+        let distance = ready ? Math.clamp(progress, 0, 1) * root.route.distance : 0;
+        let nearest = ready ? Model.nearest-index(root.route.lines, "end-distance", distance) : -1;
+        let line = Model.at(root.route.lines, nearest, root.absent);
+        let next = nearest + 1 < Model.count(root.route.lines)
+            && (distance > line.end-distance || (distance == line.end-distance && direction == 1));
+        let chosen = next ? Model.at(root.route.lines, nearest + 1, root.absent) : line;
+        ready ? root.pose(chosen, distance, direction) : root.fallback
+    }
+}

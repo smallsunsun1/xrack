@@ -216,6 +216,52 @@ private struct SwiftUICompositionFixture: View {
 }
 
 @MainActor
+private struct SwiftUICompositionKeyboardFixture: View {
+    let component: XRackComponent
+    @State private var showHeader = false
+
+    var body: some View {
+        VStack {
+            Button("Toggle host header") { showHeader.toggle() }
+            if showHeader {
+                Text("Host header visible").frame(height: 48)
+            }
+            XRackContent(component)
+        }
+    }
+}
+
+@MainActor
+private struct SwiftUIFileDragFixture: View {
+    let component: XRackComponent
+    let files: [URL]
+    @State private var mounted = true
+
+    var body: some View {
+        VStack {
+            Button("Toggle file drag view") { mounted.toggle() }
+            if mounted {
+                XRackContent(component, onMount: { view in
+                    try? component.set("drag-ready", to: .bool(false))
+                    let preparation = Task { @MainActor [weak view] in
+                        guard let view else { return }
+                        do {
+                            _ = try await view.attachFileDrag(anchor: "file-drag-handle", files: files)
+                            try component.set("drag-ready", to: .bool(true))
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            try? component.set("contents", to: .string(error.localizedDescription))
+                        }
+                    }
+                    return { preparation.cancel() }
+                })
+            }
+        }
+    }
+}
+
+@MainActor
 private struct SwiftUIAwakeFixture: View {
     let component: XRackComponent
     @State private var awake = false
@@ -294,8 +340,7 @@ private final class ScreenPrivacyFixture: UIViewController {
 final class ConsumerApp: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     fileprivate static let remindersFixture =
         Bundle.main.object(forInfoDictionaryKey: "XRackLocalNotificationsFixture") as? Bool == true
-    fileprivate var reminderActivation: XRackLocalNotifications.Activation?
-    fileprivate var onReminderActivation: ((XRackLocalNotifications.Activation) -> Void)?
+    fileprivate let reminderActivations = XRackLocalNotifications.ActivationQueue()
 
     func application(
         _ application: UIApplication,
@@ -316,19 +361,42 @@ final class ConsumerApp: UIResponder, UIApplicationDelegate, UNUserNotificationC
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard let activation = XRackLocalNotifications.activation(from: response) else { return }
-        await MainActor.run { self.openReminder(activation) }
+        await MainActor.run { self.receiveReminder(response) }
     }
 
-    fileprivate func openReminder(_ activation: XRackLocalNotifications.Activation) {
-        reminderActivation = activation
-        onReminderActivation?(activation)
+    fileprivate func receiveReminder(_ response: UNNotificationResponse, in scene: UIScene? = nil) {
+        guard let activation = XRackLocalNotifications.activation(from: response) else { return }
+        let application = UIApplication.shared
+        let target = scene ?? response.targetScene
+        if application.supportsMultipleScenes,
+           let sceneID = activation.targetContentIdentifier, sceneID != target?.session.persistentIdentifier,
+           let requested = application.openSessions.first(where: { $0.persistentIdentifier == sceneID }) {
+            guard reminderActivations.enqueue(activation, forScene: sceneID) else { return }
+            if let mounted = requested.scene {
+                (mounted.delegate as? ConsumerSceneDelegate)?.deliverReminders(in: mounted)
+            }
+            application.requestSceneSessionActivation(requested, userActivity: nil, options: nil) { error in
+                NSLog("Could not activate the reminder window: %@", error.localizedDescription)
+            }
+            return
+        }
+        if let target {
+            reminderActivations.enqueue(activation, forScene: target.session.persistentIdentifier)
+            (target.delegate as? ConsumerSceneDelegate)?.deliverReminders(in: target)
+            return
+        }
+        reminderActivations.enqueue(activation)
+        let activeScenes = application.connectedScenes.filter { $0.activationState == .foregroundActive }
+        if activeScenes.count == 1, let active = activeScenes.first {
+            (active.delegate as? ConsumerSceneDelegate)?.deliverReminders(in: active, includingUntargeted: true)
+        }
     }
 }
 
 @MainActor
 final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private static let activityType = "dev.xrack.consumer.restoration"
+    private static let restorationHomeLink = "xrack-sdk-restore://home"
     private static let stateKey = "dev.xrack.consumer.screen-state"
     private static let workspaceKey = "dev.xrack.consumer.workspace"
     private static let savedProperties = ["draft", "save-count", "orders", "route-path"]
@@ -362,6 +430,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var locationAuthorizationUpdates: Task<Void, Never>?
     private var reminderSettings: XRackSceneObservation<XRackLocalNotifications.Settings>?
     private var reminderSettingsUpdates: Task<Void, Never>?
+    private weak var reminderComponent: XRackComponent?
+    private var reminderDeliveryCount = 0
     private weak var appLinksComponent: XRackComponent?
     private var cameraPhoto: XRackCapturedPhoto?
     private var mediaTask: Task<Void, Never>?
@@ -369,6 +439,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var documentSender: UIDocumentInteractionController?
     private weak var restorationStatus: UILabel?
     private var awaitingRestoration = false
+    private var pendingRestorationHomeLink = false
     private var workspace: String?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
@@ -389,12 +460,9 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let workspace { session.userInfo = [Self.workspaceKey: workspace] }
         configure(window, saved: saved)
         window.makeKeyAndVisible()
-        if appLinksComponent != nil {
-            XRackAppLinks.incomingURLs(from: options).forEach(receiveAppLink)
-        }
-        if let response = options.notificationResponse,
-           let activation = XRackLocalNotifications.activation(from: response) {
-            (UIApplication.shared.delegate as? ConsumerApp)?.openReminder(activation)
+        XRackAppLinks.incomingURLs(from: options).forEach(receiveAppLink)
+        if let response = options.notificationResponse {
+            (UIApplication.shared.delegate as? ConsumerApp)?.receiveReminder(response, in: scene)
         }
     }
 
@@ -415,6 +483,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         locationTask?.cancel()
         credentialTask?.cancel()
         reminderTask?.cancel()
+        reminderComponent = nil
         reminderSettingsUpdates?.cancel()
         reminderSettings?.cancel()
         locationAuthorizationUpdates?.cancel()
@@ -433,15 +502,16 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         // Once the user can interact, a late activity must not replace live edits.
         awaitingRestoration = false
+        openRestorationHomeIfReady()
+        deliverReminders(in: scene, includingUntargeted: true)
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        guard appLinksComponent != nil else { return }
         XRackAppLinks.incomingURLs(from: contexts).forEach(receiveAppLink)
     }
 
     func scene(_ scene: UIScene, continue activity: NSUserActivity) {
-        if appLinksComponent != nil, let url = XRackAppLinks.incomingURL(from: activity) {
+        if let url = XRackAppLinks.incomingURL(from: activity) {
             receiveAppLink(url)
         }
     }
@@ -474,6 +544,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
               let saved = Self.payload(activity), let module = UIResources.module,
               let interface = UIResources.interface else { return }
         awaitingRestoration = false
+        defer { openRestorationHomeIfReady() }
         do {
             if let workspace {
                 view.setComponent(try makeWorkspace(workspace, module: module, interface: interface, saved: saved))
@@ -512,6 +583,11 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if Bundle.main.object(forInfoDictionaryKey: "XRackRestorationLinksFixture") as? Bool == true {
+                try showRestoration(in: content, status: status, module: module, interface: interface,
+                                    saved: Self.payload(saved))
+                return
+            }
             if arguments.contains("--permission-observation"), let scene = window.windowScene {
                 let component = try XRackComponent(module: module, interface: interface, exportedName: "PermissionObservationConsumer")
                 let xrack = XRackView(component: component)
@@ -617,6 +693,11 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 window.rootViewController = UIHostingController(rootView: SwiftUICompositionFixture(first: first, second: second))
                 return
             }
+            if arguments.contains("--composition-keyboard") {
+                let component = try XRackComponent(module: module, interface: interface, exportedName: "CompositionKeyboardForm")
+                window.rootViewController = UIHostingController(rootView: SwiftUICompositionKeyboardFixture(component: component))
+                return
+            }
             if let flag = arguments.firstIndex(of: "--sdk-web-view"), arguments.indices.contains(flag + 1),
                let url = URL(string: arguments[flag + 1]) {
                 try showAnchoredWebView(in: window, module: module, interface: interface, url: url)
@@ -628,6 +709,11 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             if arguments.contains("--image-clipboard") {
                 try showImageClipboard(in: window, module: module, interface: interface)
+                return
+            }
+            let swiftUIFileDrag = arguments.contains("--swiftui-file-drag")
+            if arguments.contains("--file-drag") || swiftUIFileDrag {
+                try showAnchoredFileDrag(in: window, module: module, interface: interface, swiftUI: swiftUIFileDrag)
                 return
             }
             if arguments.contains("--file-drop") {
@@ -960,6 +1046,23 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                             }
                             // Simulate separate input events so UIKit can lay out each marked range.
                             try await Task.sleep(for: .milliseconds(32))
+                        }
+                        if ProcessInfo.processInfo.arguments.contains("--ime-accessibility-submit") {
+                            try component.set("requests-enabled", to: .bool(true))
+                            try component.on("resolve") { owner, _ in
+                                guard try owner.int("text-edits") == before + 1 else {
+                                    return .string("XRack accessibility submit expected one edited callback")
+                                }
+                                return try owner.value("draft")
+                            }
+                            guard let view, let submit = self.element(named: "Increment", in: view.subviews) else {
+                                status.text = "Missing XRack accessibility action"
+                                return
+                            }
+                            submit.accessibilityElementDidBecomeFocused()
+                            status.text = submit.accessibilityActivate()
+                                ? "XRack composition activation requested" : "XRack accessibility action rejected"
+                            return
                         }
                         if ProcessInfo.processInfo.arguments.contains("--ime-cleared-mark") {
                             // Reproduce the temporary buffer UIKit can report between mark updates.
@@ -1407,6 +1510,11 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func receiveAppLink(_ url: URL) {
+        if url.absoluteString == Self.restorationHomeLink, restorationView != nil, workspace == nil {
+            pendingRestorationHomeLink = true
+            openRestorationHomeIfReady()
+            return
+        }
         guard let component = appLinksComponent,
               url.scheme == "xrack-sdk-links", url.host() == "orders",
               url.pathComponents.count == 2, let order = Int(url.lastPathComponent)
@@ -1419,6 +1527,18 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             try component.setInt("deliveries", to: count + 1)
         } catch {
             NSLog("Could not apply demo route: %@", error.localizedDescription)
+        }
+    }
+
+    private func openRestorationHomeIfReady() {
+        guard !awaitingRestoration, pendingRestorationHomeLink, let component = restorationView?.component else {
+            return
+        }
+        pendingRestorationHomeLink = false
+        do {
+            _ = try component.invoke("open-home-from-link")
+        } catch {
+            NSLog("Could not open the restored page: %@", error.localizedDescription)
         }
     }
 
@@ -1566,13 +1686,26 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         let component = try XRackComponent(
             module: module, interface: interface, exportedName: "LocalNotificationsConsumer"
         )
-        let app = UIApplication.shared.delegate as? ConsumerApp
-        app?.onReminderActivation = { [weak component] activation in
-            try? component?.set("activation", to: .string("Opened \(activation.id): \(activation.route)"))
-        }
-        if let activation = app?.reminderActivation { app?.onReminderActivation?(activation) }
-        window.rootViewController = XRackViewController(component: component)
+        reminderComponent = component
+        reminderDeliveryCount = 0
+        let sceneID = window.windowScene?.session.persistentIdentifier
+        let controller = XRackViewController(component: component)
+        window.rootViewController = controller
         if let scene = window.windowScene {
+            if UIApplication.shared.supportsMultipleScenes, let sceneID {
+                scene.activationConditions.prefersToActivateForTargetContentIdentifierPredicate =
+                    NSPredicate(format: "SELF == %@", sceneID)
+                controller.navigationItem.title = "Reminders"
+                let open = UIAction(title: "Open another reminder window") { [weak scene] _ in
+                    let options = UIWindowScene.ActivationRequestOptions()
+                    options.requestingScene = scene
+                    UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: options)
+                }
+                controller.navigationItem.rightBarButtonItem = UIBarButtonItem(primaryAction: open)
+                let navigation = UINavigationController(rootViewController: controller)
+                navigation.navigationBar.accessibilityIdentifier = "xrack-reminder-window-\(sceneID)"
+                window.rootViewController = navigation
+            }
             let observation = XRackLocalNotifications.observeSettings(in: scene)
             reminderSettings = observation
             reminderSettingsUpdates = Task { @MainActor [weak component] in
@@ -1601,7 +1734,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             self?.submitReminderOperation(on: owner) {
                 try await XRackLocalNotifications.schedule(.init(
                     id: "field-trip", title: "XRack field trip", body: "Review the itinerary",
-                    route: "itinerary/42", delay: 4
+                    route: "itinerary/42", delay: 4, targetContentIdentifier: sceneID
                 ))
                 return "Reminder scheduled"
             }
@@ -1628,6 +1761,25 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         submitReminderOperation(on: component) { [weak component] in
             try await Self.updateReminderAuthorization(on: component)
+        }
+    }
+
+    fileprivate func deliverReminders(in scene: UIScene, includingUntargeted: Bool = false) {
+        guard let component = reminderComponent, let app = UIApplication.shared.delegate as? ConsumerApp else {
+            return
+        }
+        let activations = app.reminderActivations.take(
+            forScene: scene.session.persistentIdentifier, includingUntargeted: includingUntargeted
+        )
+        for activation in activations {
+            reminderDeliveryCount += 1
+            let opened = "Opened \(activation.id): \(activation.route)"
+            let label = reminderDeliveryCount == 1 ? opened : "\(opened) (\(reminderDeliveryCount))"
+            do {
+                try component.set("activation", to: .string(label))
+            } catch {
+                NSLog("Could not open the reminder: %@", error.localizedDescription)
+            }
         }
     }
 
@@ -2058,6 +2210,45 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
             return "\(width)x\(height)"
         }.joined(separator: " | ")
+    }
+
+    private func showAnchoredFileDrag(in window: UIWindow, module: URL, interface: URL, swiftUI: Bool) throws {
+        let component = try XRackComponent(module: module, interface: interface, exportedName: "FileDropConsumer")
+        try component.set("show-drag-source", to: .bool(true))
+        try component.on("imported") { owner, values in
+            guard case .list(_, let items)? = values.first else { return nil }
+            let summary = try items.compactMap { item -> String? in
+                guard case .string(let path) = item else { return nil }
+                let url = URL(fileURLWithPath: path)
+                return "\(url.lastPathComponent): \(try String(contentsOf: url, encoding: .utf8))"
+            }.joined(separator: " | ")
+            try owner.set("contents", to: .string(summary))
+            return nil
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let documents = try [("巡检.TXT", "first"), ("next.md", "second")].map { name, text in
+            let url = directory.appendingPathComponent(name)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        if swiftUI {
+            fileDropFixtureDirectory = directory
+            window.rootViewController = UIHostingController(rootView: SwiftUIFileDragFixture(component: component, files: documents))
+            return
+        }
+        let controller = XRackViewController(component: component)
+        window.rootViewController = controller
+        Task { @MainActor [weak controller] in
+            defer { try? FileManager.default.removeItem(at: directory) }
+            guard let controller else { return }
+            do {
+                _ = try await controller.xrackView.attachFileDrag(anchor: "file-drag-handle", files: documents)
+                try component.set("drag-ready", to: .bool(true))
+            } catch {
+                try? component.set("contents", to: .string(error.localizedDescription))
+            }
+        }
     }
 
     private func showFileDrop(in host: UIViewController, module: URL, interface: URL) throws {

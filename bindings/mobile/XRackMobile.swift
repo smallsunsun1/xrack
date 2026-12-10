@@ -113,7 +113,7 @@ public final class XRackNetworkMonitor: Sendable {
 /// Keep the batch alive while accessing its file URLs.
 public final class XRackOpenedDocuments: @unchecked Sendable {
     // The native batch owns immutable paths and may be released on any thread.
-    private let native: OpaquePointer
+    fileprivate let native: OpaquePointer
     public let files: [URL]
 
     private init(_ native: OpaquePointer, files: [URL]) {
@@ -123,6 +123,7 @@ public final class XRackOpenedDocuments: @unchecked Sendable {
 
     /// Copy the file URLs supplied to the host's scene delegate on a worker.
     public static func copy(from urls: [URL], maxTotalBytes: UInt64) async throws -> XRackOpenedDocuments {
+        try Task.checkCancellation()
         let batch = try await Task.detached(priority: .userInitiated) {
             try copyOnWorker(urls, maxTotalBytes: maxTotalBytes)
         }.value
@@ -675,6 +676,42 @@ public final class XRackAnchoredWebView {
     }
 }
 
+/// A named XRack region that offers prepared file copies to UIKit drag targets.
+@MainActor
+public final class XRackAnchoredFileDrag {
+    private weak var owner: XRackView?
+    private let anchor: String
+    private var native: NativeHandle?
+    public private(set) var isVisible = false
+
+    fileprivate init(owner: XRackView, anchor: String, documents: XRackOpenedDocuments) throws {
+        guard let pointer = xrack_ios_file_drag_new(Unmanaged.passUnretained(owner).toOpaque(), documents.native) else {
+            throw XRackError.runtime()
+        }
+        self.owner = owner
+        self.anchor = anchor
+        native = NativeHandle(pointer) { xrack_ios_file_drag_drop($0) }
+    }
+
+    public func close() {
+        owner?.removeFileDrag(self)
+        owner = nil
+        native = nil
+        isVisible = false
+    }
+
+    fileprivate func synchronize(view: OpaquePointer) {
+        guard let native else { return }
+        let result = withBytes(anchor) { xrack_ios_file_drag_sync(native.pointer, view, $0) }
+        if result < 0 { suspend() } else { isVisible = result == 1 }
+    }
+
+    fileprivate func suspend() {
+        if let native { _ = xrack_ios_file_drag_suspend(native.pointer) }
+        isVisible = false
+    }
+}
+
 /// A UIKit view that presents XRack directly to a Metal drawable.
 @MainActor
 public final class XRackView: UIView {
@@ -707,6 +744,8 @@ public final class XRackView: UIView {
         }
     }
     private var webViews: [XRackAnchoredWebView] = []
+    private var fileDrags: [XRackAnchoredFileDrag] = []
+    private var fileDragGeneration: UInt64 = 0
     private var attached = false
     private var presented = false
     private let screenAwake = XRackScreenAwakeState()
@@ -932,6 +971,7 @@ public final class XRackView: UIView {
     public func setComponent(_ component: XRackComponent) {
         if self.component === component { return }
         for view in webViews { view.close() }
+        invalidateFileDrags()
         self.component.detach(self)
         detach()
         self.component = component
@@ -982,6 +1022,30 @@ public final class XRackView: UIView {
 
     fileprivate func removeWebView(_ web: XRackAnchoredWebView) { webViews.removeAll { $0 === web } }
 
+    /// Prepare a batch and make a named region initiate UIKit file drags.
+    public func attachFileDrag(anchor: String, files: [URL], maxTotalBytes: UInt64 = 64 * 1024 * 1024) async throws -> XRackAnchoredFileDrag {
+        guard !anchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (1...32).contains(files.count), maxTotalBytes > 0, files.allSatisfy(\.isFileURL) else {
+            throw XRackError(message: "A file drag needs a named region, one to 32 file URLs, and a positive byte limit.")
+        }
+        let generation = fileDragGeneration
+        let documents = try await XRackOpenedDocuments.copy(from: files, maxTotalBytes: maxTotalBytes)
+        guard fileDragGeneration == generation else {
+            throw XRackError(message: "The XRack view changed while preparing the file drag.")
+        }
+        let drag = try XRackAnchoredFileDrag(owner: self, anchor: anchor, documents: documents)
+        fileDrags.append(drag)
+        requestFrame()
+        return drag
+    }
+
+    fileprivate func removeFileDrag(_ source: XRackAnchoredFileDrag) { fileDrags.removeAll { $0 === source } }
+
+    fileprivate func invalidateFileDrags() {
+        fileDragGeneration &+= 1
+        for source in fileDrags { source.close() }
+    }
+
     /// Keep the screen awake while this view is visible. Retain the request until the work ends.
     public func keepScreenAwake() -> XRackScreenAwakeRequest { screenAwake.begin() }
 
@@ -1005,6 +1069,7 @@ public final class XRackView: UIView {
             if isHidden {
                 pauseDrawing()
                 for web in webViews { web.suspend() }
+                for source in fileDrags { source.suspend() }
             } else {
                 requestFrame()
             }
@@ -1132,6 +1197,7 @@ public final class XRackView: UIView {
 
     private func deactivate() {
         for web in webViews { web.suspend() }
+        for source in fileDrags { source.suspend() }
         awakeHostActive = false
         updateScreenAwake()
         pauseDrawing()
@@ -1349,7 +1415,10 @@ public final class XRackView: UIView {
                 var updatedMenu = xrack_text_menu()
                 if xrack_view_take_text_menu(view, &updatedMenu) == 1 { presentTextMenu(updatedMenu) }
                 syncClipboard(view)
-                if !isHidden { for web in webViews { web.synchronize(view: view, parent: self) } }
+                if !isHidden {
+                    for web in webViews { web.synchronize(view: view, parent: self) }
+                    for source in fileDrags { source.synchronize(view: view) }
+                }
                 if result == 0 && !presented {
                     presented = true
                     onFirstFrame?()
@@ -2208,6 +2277,7 @@ public struct XRackContent: UIViewRepresentable {
 
     public static func dismantleUIView(_ view: XRackView, coordinator: Coordinator) {
         coordinator.unmount()
+        view.invalidateFileDrags()
         view.edgeBackEnabled = false
         coordinator.request?.cancel()
         coordinator.request = nil

@@ -1,0 +1,78 @@
+export struct GameTimeLease { ticket: string, reason: string, max-scale: float, expires-at: int }
+
+export component GameTimeControl inherits Rectangle {
+    in property <float> base-scale: 1;
+
+    out property <float> scale <- Math.min(root.clock-scale(root.base-scale), Model.min-field(root.active, "max-scale", 64));
+    out property <bool> paused <- root.scale == 0;
+    out property <int> unscaled-tick: 0;
+    out property <[GameTimeLease]> leases <- root.active;
+
+    private property <[GameTimeLease]> active;
+    private property <[GameTimeLease]> finished;
+    private property <GameTimeLease> missing;
+    private property <int> sequence: 0;
+    private property <int> cursor: 0;
+    private property <bool> delivering;
+
+    visible: false;
+
+    callback expired(lease: GameTimeLease);
+
+    pure function clock-scale(scale: float) -> float {
+        Math.is-finite(scale) ? Math.round(Math.clamp(scale, 0, 64) * 65536) / 65536.0 : 0
+    }
+
+    callback acquire(reason: string, max-scale: float, ticks: int) -> string => {
+        let valid = reason != "" && Math.is-finite(max-scale) && max-scale >= 0 && max-scale <= 64
+            && ticks >= 0 && ticks <= 9223372036854775807 - root.unscaled-tick
+            && root.sequence < 9223372036854775807;
+        let next = valid ? root.sequence + 1 : root.sequence;
+        let ticket = valid ? Strings.format("{}", next) : "";
+        if valid {
+            root.sequence = next;
+            Model.append(root.active, GameTimeLease {
+                ticket: ticket, reason: reason, max-scale: root.clock-scale(max-scale),
+                expires-at: ticks == 0 ? 0 : root.unscaled-tick + ticks,
+            });
+        }
+        ticket
+    }
+
+    callback release(ticket: string) -> bool => {
+        let row = Model.index-of(root.active, "ticket", ticket);
+        if row >= 0 { Model.remove(root.active, row); }
+        row >= 0
+    }
+
+    callback advance(tick: int) -> bool => {
+        let accepted = !root.delivering && tick > root.unscaled-tick;
+        if accepted {
+            root.delivering = true;
+            root.unscaled-tick = tick;
+            root.cursor = 0;
+            for index in Model.count(root.active) {
+                let lease = Model.at(root.active, root.cursor, root.missing);
+                if lease.expires-at > 0 && lease.expires-at <= tick {
+                    Model.append(root.finished, lease);
+                    Model.remove(root.active, root.cursor);
+                } else { root.cursor += 1; }
+            }
+            if !Model.is-empty(root.finished) {
+                for lease in root.finished { root.expired(lease); }
+                root.finished = [];
+            }
+            root.delivering = false;
+        }
+        accepted
+    }
+
+    callback reset() -> bool => {
+        let accepted = !root.delivering;
+        if accepted {
+            root.active = [];
+            root.unscaled-tick = 0;
+        }
+        accepted
+    }
+}

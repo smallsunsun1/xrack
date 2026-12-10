@@ -17,7 +17,7 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bazel:adb -- shell am start -W
 
 The OS schedules reminders inexactly. It can deliver them after the app backgrounds or the process exits. This sample enables restore on reboot. After restart and unlock, future reminders are registered again and overdue reminders are delivered as soon as practical. On Android 15 or later, reopening a force-stopped app also triggers restore. [Android alarm scheduling](https://developer.android.com/develop/background-work/services/alarms#boot) · [Android stopped state](https://developer.android.com/about/versions/15/behavior-changes-all#stopped-state)
 
-Run the regression on a dedicated emulator. It reboots the emulator to check rescheduled reminders, cancellation before reboot, and opening a reminder that came due during restart.
+Run the regression on a dedicated emulator. It first reopens a task after process death to verify that its old launch route is consumed once. It then reboots the emulator to check rescheduled reminders, cancellation before reboot, and opening a reminder that came due during restart.
 
 ```sh
 bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
@@ -35,5 +35,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false \
 ```
 
 Notification permissions, Focus, and banner settings determine how reminders appear. [Apple local notifications](https://developer.apple.com/documentation/usernotifications/scheduling-a-notification-locally-from-your-app)
+
+The `ios_notification_settings_test` target also taps a scheduled reminder after terminating the app, then taps a second delivery with the same notification ID while the process is alive. Each tap advances the route count once.
 
 `bazel test //examples/mobile-notifications:parity_test` compares AOT and interpreter behavior for delay selection, callback arguments, disabled state during operations, and the message after opening a reminder. [Rust API](../../docs/desktop.md#移动端本地通知)

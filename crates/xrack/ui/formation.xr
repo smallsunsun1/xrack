@@ -1,0 +1,196 @@
+export enum FormationShape { Line, Column, Grid(int) }
+export enum FormationResult { Planned, Invalid, Blocked }
+export struct FormationMember { id: string, position: point3d, radius: float }
+export struct FormationSlot { index: int, position: point3d }
+export struct FormationOrder { id: string, slot: FormationSlot }
+struct FormationScalar { value: float }
+
+export component FormationPlanner inherits Rectangle {
+    out property <[FormationOrder]> orders;
+
+    private property <[FormationSlot]> slots;
+    private property <[FormationOrder]> draft;
+    private property <[FormationScalar]> costs;
+    private property <float> largest-cost;
+    private property <bool> valid;
+    private property <FormationSlot> missing-slot;
+
+    // Column zero is the dummy column of the augmenting-path algorithm.
+    private property <[FormationScalar]> row-bias;
+    private property <[FormationScalar]> column-bias;
+    private property <[int]> owner;
+    private property <[int]> predecessor;
+    private property <[FormationScalar]> reduced;
+    private property <[int]> seen;
+    private property <[int]> slot-for;
+    private property <int> current-column;
+    private property <int> next-column;
+    private property <float> delta;
+    private property <float> infinity: 1000000000;
+
+    visible: false;
+
+    pure callback allows(member: FormationMember, slot: FormationSlot) -> bool => { true }
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function scalar(rows: [FormationScalar], index: int, fallback: float) -> float {
+        let row = Model.at(rows, index, FormationScalar { value: fallback });
+        row.value
+    }
+
+    callback prepare-slots(anchor: point3d, count: int, columns: int, spacing: float, heading: float) => {
+        root.slots = [];
+        let rows = (count - 1) / columns + 1;
+        let radians = Math.to-radians(Math.mod(heading, 360));
+        let cosine = Math.cos(radians);
+        let sine = Math.sin(radians);
+        for index in count {
+            let row = index / columns;
+            let width = Math.min(columns, count - row * columns);
+            let x = (index % columns - (width - 1) / 2.0) * spacing;
+            let z = (row - (rows - 1) / 2.0) * spacing;
+            let point = Point3D.new(anchor.x + x * cosine - z * sine, anchor.y, anchor.z + x * sine + z * cosine);
+            if !root.finite(point) { root.valid = false; }
+            for earlier in root.slots {
+                // World-space rounding must not collapse distinct slots into the same place.
+                if Math.hypot(point.x - earlier.position.x, point.z - earlier.position.z) < spacing * 0.999999999999 {
+                    root.valid = false;
+                }
+            }
+            Model.append(root.slots, FormationSlot { index: index, position: point });
+        }
+    }
+
+    callback measure-costs(members: [FormationMember]) => {
+        root.costs = [];
+        root.largest-cost = 0;
+        for member in members {
+            for slot in root.slots {
+                let distance = Math.hypot(slot.position.x - member.position.x, slot.position.z - member.position.z);
+                let allowed = Math.is-finite(distance) && root.allows(member, slot);
+                Model.append(root.costs, FormationScalar { value: allowed ? distance : -1 });
+                if allowed { root.largest-cost = Math.max(root.largest-cost, distance); }
+            }
+        }
+    }
+
+    pure function cost(row: int, column: int, count: int) -> float {
+        let raw = root.scalar(root.costs, (row - 1) * count + column - 1, -1);
+        // Every fully allowed assignment has total cost at most count.
+        raw < 0 ? count + 1.0 : root.largest-cost > 0 ? raw / root.largest-cost : 0
+    }
+
+    callback augment(row: int, count: int) => {
+        root.seen = [];
+        root.reduced = [];
+        root.predecessor = [];
+        for index in count + 1 {
+            Model.append(root.seen, 0);
+            Model.append(root.reduced, FormationScalar { value: root.infinity });
+            Model.append(root.predecessor, 0);
+        }
+        Model.set(root.owner, 0, row);
+        root.current-column = 0;
+        // Follow minimum reduced costs until reaching a previously unassigned column.
+        for iteration in count {
+            let current = root.current-column;
+            let occupant = Model.at(root.owner, current, 0);
+            if occupant > 0 {
+                Model.set(root.seen, current, 1);
+                root.delta = root.infinity;
+                root.next-column = 0;
+                let bias = root.scalar(root.row-bias, occupant, 0);
+                for index in count {
+                    let column = index + 1;
+                    if Model.at(root.seen, column, 0) == 0 {
+                        let reduced = root.cost(occupant, column, count) - bias - root.scalar(root.column-bias, column, 0);
+                        let previous = root.scalar(root.reduced, column, root.infinity);
+                        if reduced < previous {
+                            Model.set(root.reduced, column, FormationScalar { value: reduced });
+                            Model.set(root.predecessor, column, current);
+                        }
+                        let best = Math.min(reduced, previous);
+                        if best < root.delta { root.delta = best; root.next-column = column; }
+                    }
+                }
+                let delta = root.delta;
+                for column in count + 1 {
+                    if Model.at(root.seen, column, 0) == 1 {
+                        let assigned = Model.at(root.owner, column, 0);
+                        Model.set(root.row-bias, assigned, FormationScalar { value: root.scalar(root.row-bias, assigned, 0) + delta });
+                        Model.set(root.column-bias, column, FormationScalar { value: root.scalar(root.column-bias, column, 0) - delta });
+                    } else {
+                        Model.set(root.reduced, column, FormationScalar { value: root.scalar(root.reduced, column, root.infinity) - delta });
+                    }
+                }
+                root.current-column = root.next-column;
+            }
+        }
+        // Reverse that path to extend the matching by one member.
+        for iteration in count {
+            let column = root.current-column;
+            if column > 0 {
+                let previous = Model.at(root.predecessor, column, 0);
+                Model.set(root.owner, column, Model.at(root.owner, previous, 0));
+                root.current-column = previous;
+            }
+        }
+    }
+
+    callback solve(members: [FormationMember], count: int) -> bool => {
+        root.row-bias = [];
+        root.column-bias = [];
+        root.owner = [];
+        root.slot-for = [];
+        for index in count + 1 {
+            Model.append(root.row-bias, FormationScalar { value: 0 });
+            Model.append(root.column-bias, FormationScalar { value: 0 });
+            Model.append(root.owner, 0);
+            Model.append(root.slot-for, 0);
+        }
+        for index in count { root.augment(index + 1, count); }
+        for index in count {
+            let column = index + 1;
+            let row = Model.at(root.owner, column, 0);
+            Model.set(root.slot-for, row, column);
+        }
+        root.draft = [];
+        for member[index] in members {
+            let column = Model.at(root.slot-for, index + 1, 0);
+            let raw = root.scalar(root.costs, index * count + column - 1, -1);
+            if column == 0 || raw < 0 { root.valid = false; }
+            else {
+                let slot = Model.at(root.slots, column - 1, root.missing-slot);
+                Model.append(root.draft, FormationOrder { id: member.id, slot: slot });
+            }
+        }
+        if root.valid { root.orders = root.draft; }
+        root.draft = [];
+        root.costs = [];
+        root.valid
+    }
+
+    callback plan(members: [FormationMember], anchor: point3d, heading: float,
+        shape: FormationShape, spacing: float) -> FormationResult => {
+        let count = Model.count(members);
+        let width = match shape { Line => count, Column => 1, Grid(columns) => columns };
+        root.valid = count > 0 && count <= 64 && width > 0 && root.finite(anchor)
+            && Math.is-finite(heading) && Math.is-finite(spacing) && spacing > 0;
+        if root.valid {
+            for member[index] in members {
+                if member.id == "" || Model.index-of(members, "id", member.id) != index || !root.finite(member.position)
+                    || !Math.is-finite(member.radius) || member.radius < 0 || member.radius > spacing / 2.0 {
+                    root.valid = false;
+                }
+            }
+        }
+        if root.valid { root.prepare-slots(anchor, count, Math.min(width, count), spacing, heading); }
+        let valid-settings = root.valid;
+        if valid-settings { root.measure-costs(members); }
+        let planned = valid-settings && root.solve(members, count);
+        planned ? FormationResult::Planned : valid-settings ? FormationResult::Blocked : FormationResult::Invalid
+    }
+}

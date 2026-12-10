@@ -44,6 +44,41 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
   XCTAssertFalse([info[@"UIRequiresFullScreen"] boolValue]);
 }
 
+- (void)testTitleFollowsUIKitSafeAreaChangesWithoutResizingTheWindow {
+  self.continueAfterFailure = NO;
+  NSString *title = @"拖入图片或文档";
+  NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+    return AccessibleElement(WindowAccessibilityHost(), title) != nil;
+  }];
+  [self expectationForPredicate:ready evaluatedWithObject:self handler:nil];
+  [self waitForExpectationsWithTimeout:20 handler:nil];
+
+  UIView *host = WindowAccessibilityHost();
+  UIView *viewport = host.superview;
+  UIViewController *controller = viewport.window.rootViewController;
+  XCTAssertNotNil(controller);
+  CGSize initialSize = viewport.bounds.size;
+  UIEdgeInsets initial = controller.additionalSafeAreaInsets;
+  [self addTeardownBlock:^{ controller.additionalSafeAreaInsets = initial; }];
+
+  NSPredicate *aligned = [NSPredicate predicateWithBlock:^BOOL(NSNumber *minimumTop, NSDictionary *bindings) {
+    id element = AccessibleElement(host, title);
+    if (element == nil || viewport.safeAreaInsets.top < minimumTop.doubleValue) {
+      return NO;
+    }
+    CGRect safe = UIAccessibilityConvertFrameToScreenCoordinates(viewport.safeAreaLayoutGuide.layoutFrame, viewport);
+    return fabs(CGRectGetMinY([element accessibilityFrame]) - CGRectGetMinY(safe) - 24) <= 2;
+  }];
+  XCTAssertTrue([aligned evaluateWithObject:@0]);
+  CGFloat initialTop = viewport.safeAreaInsets.top;
+  UIEdgeInsets changed = initial;
+  changed.top += 32;
+  controller.additionalSafeAreaInsets = changed;
+  [self expectationForPredicate:aligned evaluatedWithObject:@(initialTop + 30) handler:nil];
+  [self waitForExpectationsWithTimeout:8 handler:nil];
+  XCTAssertTrue(CGSizeEqualToSize(viewport.bounds.size, initialSize));
+}
+
 - (void)testUIKitCopiesOrderedFilesAndRejectsPartialOrMismatchedBatches {
   self.continueAfterFailure = NO;
   NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {

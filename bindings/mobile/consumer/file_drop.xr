@@ -3,6 +3,9 @@ export component FileDropConsumer inherits Window {
     height <- 420px;
     in property <string> contents: "No files imported";
     in property <bool> accepting: true;
+    in property <bool> show-drag-source: false;
+    in property <bool> drag-ready: false;
+    in property <bool> drag-enabled: true;
     out property <int> batches: 0;
     out property <string> error: "";
     callback imported([string]);
@@ -13,6 +16,24 @@ export component FileDropConsumer inherits Window {
         Label { text <- "Batches: " + root.batches; }
         Label { text <- root.contents; }
         Label { text <- root.error; visible <- root.error != ""; }
+        file-drag-handle := TouchArea {
+            visible <- root.show-drag-source;
+            enabled <- root.drag-enabled;
+            accessible-name <- root.drag-ready ? "Drag two documents" : "Preparing file copies";
+            height <- 56px;
+            Rectangle {
+                anchor-fill: parent;
+                background <- #d8e9ff;
+                border-radius <- 8px;
+                Label {
+                    text <- root.drag-ready ? "Drag two documents" : "Preparing file copies";
+                    anchor-fill: parent;
+                    color <- #172f55;
+                    horizontal-alignment <- center;
+                    vertical-alignment <- center;
+                }
+            }
+        }
         drop-zone := DropArea {
             accept-files <- root.accepting;
             file-extensions <- ["txt", "md"];

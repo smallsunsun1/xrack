@@ -1,0 +1,164 @@
+export enum GrappleEnd { Released, Broken, Lost, Disabled }
+
+struct GrappleSession {
+    world: physicsworld3d, body: int, anchor: int, joint: int, length: float, reeled-step: int,
+}
+
+export component Grapple3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    in property <float> min-length: 0.5;
+    in property <float> max-length: 6;
+    in property <float> reel-speed: 2;
+    in property <float> break-impulse: 0;
+    in property <int> group-mask: 4294967295;
+    in property <bool> enabled: true;
+
+    out property <bool> active <- root.enabled && root.session.joint > 0 && root.session.world == root.world
+        && root.session.body == root.body && Physics3D.joint-active(root.session.world, root.session.joint);
+    out property <int> anchor-body <- root.active ? root.session.anchor : 0;
+    out property <float> rope-length <- root.active ? root.session.length : 0;
+    out property <float> span <- root.active ? Physics3D.joint-position(root.session.world, root.session.joint) : 0;
+    out property <point3d> line-start <- root.active
+        ? Physics3D.joint-anchor(root.session.world, root.session.joint, 0) : root.origin;
+    out property <point3d> anchor-position <- root.active
+        ? Physics3D.joint-anchor(root.session.world, root.session.joint, 1) : root.origin;
+
+    private property <point3d> origin <- Physics3D.position(root.world, root.body);
+    private property <GrappleSession> session;
+    private property <GrappleSession> idle;
+
+    visible: false;
+
+    pure callback accepts-anchor(body: int) -> bool => { true }
+    callback attached(body: int);
+    callback detached(reason: GrappleEnd);
+
+    pure function valid-range() -> bool {
+        Math.is-finite(root.min-length) && root.min-length > 0
+            && Math.is-finite(root.max-length) && root.max-length >= root.min-length
+    }
+
+    pure function distance(first: point3d, second: point3d) -> float {
+        Math.hypot(Math.hypot(second.x - first.x, second.y - first.y), second.z - first.z)
+    }
+
+    callback finish(reason: GrappleEnd) => {
+        let previous = root.session;
+        if previous.joint > 0 {
+            root.session = root.idle;
+            Physics3D.remove-joint(previous.world, previous.joint);
+            root.detached(reason);
+        }
+    }
+
+    callback reconcile() => {
+        if root.session.joint > 0 && !root.active {
+            let reason = Physics3D.joint-broken(root.session.world, root.session.joint) ? GrappleEnd::Broken
+                : !root.enabled ? GrappleEnd::Disabled : GrappleEnd::Lost;
+            root.finish(reason);
+        }
+    }
+
+    callback attach(anchor: int, point: point3d) -> bool => {
+        root.reconcile();
+        let span = root.distance(root.origin, point);
+        let can-attach = root.session.joint == 0 && root.enabled && root.valid-range()
+            && root.body > 0 && Physics3D.mass(root.world, root.body) > 0
+            && !Physics3D.is-kinematic(root.world, root.body) && anchor > 0 && anchor != root.body
+            && Math.is-finite(span) && span > 0 && span <= root.max-length
+            && Math.is-finite(root.break-impulse) && root.break-impulse >= 0
+            && root.accepts-anchor(anchor);
+        let length = Math.max(root.min-length, span);
+        let joint = can-attach ? Physics3D.add-distance-joint(root.world, root.body, anchor,
+            root.origin, point, 0, length) : 0;
+        let accepted = joint > 0 && (root.break-impulse == 0
+            || Physics3D.set-joint-break-impulse(root.world, joint, root.break-impulse, 0));
+        if accepted {
+            root.session = GrappleSession {
+                world: root.world, body: root.body, anchor: anchor, joint: joint, length: length, reeled-step: -1,
+            };
+            root.attached(anchor);
+        } else if joint > 0 { Physics3D.remove-joint(root.world, joint); }
+        accepted
+    }
+
+    callback fire(direction: vector3d) -> bool => {
+        root.reconcile();
+        let can-fire = root.session.joint == 0 && root.enabled && root.valid-range() && root.body > 0;
+        let hit = can-fire ? Physics3D.ray-cast(root.world, root.origin, direction, root.max-length,
+            root.group-mask, root.body, false) : root.no-hit;
+        hit.body > 0 && root.attach(hit.body, hit.position)
+    }
+
+    private property <physicshit3d> no-hit;
+
+    callback prepare(axis: float, seconds: float) -> bool => {
+        root.reconcile();
+        let frame = Physics3D.step-count(root.world);
+        if root.active && root.session.reeled-step != frame && root.valid-range()
+            && Math.is-finite(axis) && Math.is-finite(seconds) && seconds > 0
+            && Math.is-finite(root.reel-speed) && root.reel-speed >= 0 {
+            let previous = root.session;
+            let length = Math.clamp(previous.length - Math.clamp(axis, -1, 1) * root.reel-speed * seconds,
+                root.min-length, root.max-length);
+            if length != previous.length && Physics3D.set-joint-limits(root.world, previous.joint, 0, length) {
+                root.session = GrappleSession { length: length, reeled-step: frame, ..previous };
+            }
+        }
+        root.active
+    }
+
+    callback release() -> bool => {
+        let held = root.session.joint > 0;
+        if held { root.finish(GrappleEnd::Released); }
+        held
+    }
+}
+
+export component Grapple2D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body;
+    in property <length> min-length: 50px;
+    in property <length> max-length: 600px;
+    in property <length> reel-speed: 200px;
+    in property <float> break-impulse: 0;
+    in property <int> group-mask: 4294967295;
+    in property <bool> enabled: true;
+
+    out property <bool> active <- rope.active;
+    out property <int> anchor-body <- rope.anchor-body;
+    out property <length> rope-length <- rope.rope-length * 100px;
+    out property <length> span <- rope.span * 100px;
+    out property <point2d> line-start <- root.planar(rope.line-start);
+    out property <point2d> anchor-position <- root.planar(rope.anchor-position);
+
+    visible: false;
+
+    pure callback accepts-anchor(body: int) -> bool => { true }
+    callback attached(body: int);
+    callback detached(reason: GrappleEnd);
+
+    rope := Grapple3D {
+        world <- root.world; body <- root.body;
+        min-length <- root.min-length / 100px;
+        max-length <- root.max-length / 100px;
+        reel-speed <- root.reel-speed / 100px;
+        break-impulse <- root.break-impulse;
+        group-mask <- root.group-mask;
+        enabled <- root.enabled;
+        accepts-anchor(body) => { root.accepts-anchor(body) }
+        attached(body) => { root.attached(body); }
+        detached(reason) => { root.detached(reason); }
+    }
+
+    pure function planar(point: point3d) -> point2d { Point2D.new(point.x * 100px, point.y * 100px) }
+    callback attach(anchor: int, point: point2d) -> bool => {
+        rope.attach(anchor, Point3D.new(point.x / 100px, point.y / 100px, 0))
+    }
+    callback fire(direction: vector2d) -> bool => {
+        rope.fire(Vector3D.new(direction.x / 1px, direction.y / 1px, 0))
+    }
+    callback prepare(axis: float, seconds: float) -> bool => { rope.prepare(axis, seconds) }
+    callback release() -> bool => { rope.release() }
+}

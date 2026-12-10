@@ -1,15 +1,19 @@
 import { Ladder2D, MovingPlatform2D, PlatformTop2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
-import { PlatformLeg2D, PlatformLegKind2D, PlatformLiftLink2D, PlatformLiftTrip2D,
-    PlatformMotionProfile2D, PlatformNavigator2D, PlatformPlanState2D, PlatformRoute2D, PlatformRouteMotion2D }
+import { PlatformDoubleJump2D, PlatformLeg2D, PlatformLegKind2D, PlatformLiftLink2D, PlatformLiftTrip2D,
+    PlatformMotionProfile2D, PlatformNavigator2D, PlatformPlanState2D, PlatformPortalLink2D,
+    PlatformPortalMotion2D, PlatformPortalState2D, PlatformPortalTrip2D, PlatformRoute2D,
+    PlatformRouteExclusions2D, PlatformRouteMotion2D }
     from "../../crates/xrack/ui/platform_navigation.xr";
+import { PortalMouth2D } from "../../crates/xrack/ui/physics_portal.xr";
 
 export component PlatformCourier inherits Window {
     title: "XRack · Platform Courier";
-    width: 672px; height: 444px; background: #13252d;
+    width: 672px; height: 484px; background: #13252d;
 
     in-out property <bool> automatic: true;
     in-out property <length> jump-speed: 340px;
     in-out property <int> plan-budget: 64;
+    in-out property <bool> recover-route: false;
     out property <point2d> position <- courier.position;
     out property <bool> moving: false;
     out property <bool> planning <- root.pending > 0;
@@ -18,11 +22,21 @@ export component PlatformCourier inherits Window {
     out property <bool> bridged: false;
     out property <bool> hatch-closed: false;
     out property <bool> lift-enabled: false;
+    out property <bool> double-jump-enabled: false;
+    out property <bool> portal-enabled: false;
+    out property <bool> portal-blocked: false;
+    out property <bool> crossing-portal <- root.moving && portal-motion.active;
+    out property <bool> portal-rejected: false;
+    out property <int> portal-transfers: 0;
+    out property <bool> settling: false;
+    out property <int> reroutes: 0;
+    out property <string> last-excluded;
     out property <bool> waiting-for-lift: false;
     out property <int> wait-ticks: 0;
     out property <point2d> lift-position <- lift.position;
     out property <bool> aboard <- courier.supporting-platform == lift.platform-id;
     out property <int> jumps <- courier.jump-count;
+    out property <int> air-jumps-used <- courier.air-jump-count;
     out property <[PlatformLeg2D]> legs;
 
     private property <point2d> depot: Point2D.new(60px, 227px);
@@ -33,6 +47,14 @@ export component PlatformCourier inherits Window {
     private property <int> pending: 0;
     private property <int> world-revision: 0;
     private property <point2d> pending-target;
+    private property <bool> recovering;
+    private property <int> settle-ticks;
+    private property <length> recovery-x;
+    private property <[string]> excluded-lifts;
+    private property <[string]> excluded-portals;
+    private property <PlatformRouteExclusions2D> exclusions <- PlatformRouteExclusions2D {
+        lifts: root.excluded-lifts, portals: root.excluded-portals,
+    };
     private property <point2d> call-from;
     private property <[PlatformTop2D]> no-platforms;
     private property <point2d> lower-dock: Point2D.new(360px, 240px);
@@ -40,7 +62,14 @@ export component PlatformCourier inherits Window {
     private property <point2d> lower-stop: Point2D.new(348px, 227px);
     private property <point2d> upper-stop: Point2D.new(348px, 107px);
     private property <PlatformLeg2D> missing;
-    private property <PlatformLiftTrip2D> no-trip;
+    private property <PlatformLeg2D> current-leg <- Model.at(root.legs, root.cursor, root.missing);
+    private property <PlatformDoubleJump2D> route-air <- PlatformRouteMotion2D.double-jump(root.current-leg.kind);
+    private property <PlatformPortalLink2D> portal-link <- PlatformPortalLink2D {
+        id: "phase", from: Point2D.new(108px, 227px), to: root.relay,
+        entrance: PortalMouth2D { center: Point2D.new(128px, 227px), angle: 180, aperture: 36px },
+        exit: PortalMouth2D { center: Point2D.new(348px, 107px), angle: 180, aperture: 36px },
+        aperture-margin: 13px, exit-offset: 5px, enabled: root.portal-enabled, two-way: true,
+    };
     private property <PlatformMotionProfile2D> movement <- PlatformMotionProfile2D {
         speed: 160px, jump-speed: root.jump-speed, climb-speed: 110px, gravity: 900px, max-fall-speed: 960px,
     };
@@ -63,16 +92,25 @@ export component PlatformCourier inherits Window {
         tiles <- root.tiles; map-columns: 16; one-way: [2];
         ladders <- [ladder.region]; profile <- root.movement;
         world-revision <- root.world-revision;
+        double-jump-enabled <- root.double-jump-enabled; air-jump-speed: 390px;
+        portal-links <- [root.portal-link];
         lift-links <- [PlatformLiftLink2D {
             id: "cargo", from: root.lower-stop, to: root.upper-stop, from-platform: root.lower-dock,
             to-platform: root.upper-dock, width: 24px, travel-ticks: 24, enabled: root.lift-enabled, two-way: true,
         }];
     }
+    portal-motion := PlatformPortalMotion2D {
+        position <- courier.position; grounded <- courier.on-floor && !root.aboard;
+        speed <- root.movement.speed; step-seconds <- navigator.step-seconds; max-ticks <- navigator.max-leg-ticks;
+        step(horizontal) => { courier.step-axis(navigator.step-seconds, horizontal, 0, false); }
+        transfer(passage) => { courier.try-teleport(passage.arrival, passage.destination, Vector2D.new(0px, 0px)) }
+    }
 
     callback send-to(destination: point2d) -> bool => {
-        let allowed = !root.moving && courier.on-floor && !root.aboard;
+        let allowed = !root.moving && !root.settling && courier.on-floor && !root.aboard;
         if allowed {
             root.cancel-route-request();
+            root.new-request(destination);
             root.follow(navigator.plan(courier.position, destination));
         }
         allowed && !root.unreachable
@@ -82,27 +120,44 @@ export component PlatformCourier inherits Window {
     callback queue(upper: bool) -> bool => { root.queue-to(upper ? root.relay : root.depot) }
 
     callback follow(route: PlatformRoute2D) => {
+        portal-motion.stop();
+        if root.recovering && route.found { root.reroutes += 1; }
+        root.recovering = false;
         root.legs = route.legs;
         root.cursor = 0;
         root.tick = 0;
         root.call-tick = 0;
         root.waiting-for-lift = false;
         root.wait-ticks = 0;
+        if route.found { root.portal-rejected = false; }
         root.unreachable = !route.found;
         root.moving = route.found && !Model.is-empty(route.legs);
         root.arrived = route.found && !root.moving;
     }
 
     callback queue-to(destination: point2d) -> bool => {
-        let allowed = !root.moving && courier.on-floor && !root.aboard;
-        if allowed {
-            root.pending-target = destination;
-            root.pending = navigator.begin-plan(courier.position, destination);
-            root.legs = [];
-            root.arrived = false;
-            root.unreachable = root.pending == 0;
-        }
-        allowed && root.pending > 0
+        let allowed = !root.moving && !root.settling && courier.on-floor && !root.aboard;
+        if allowed { root.new-request(destination); }
+        allowed && root.start-plan()
+    }
+
+    callback new-request(destination: point2d) => {
+        root.pending-target = destination;
+        root.excluded-lifts = [];
+        root.excluded-portals = [];
+        root.last-excluded = "";
+        root.recovering = false;
+        root.settling = false;
+        root.portal-rejected = false;
+    }
+
+    callback start-plan() -> bool => {
+        root.pending = navigator.begin-plan-avoiding(courier.position, root.pending-target, root.exclusions);
+        root.legs = [];
+        root.arrived = false;
+        root.unreachable = root.pending == 0;
+        if root.pending == 0 { root.recovering = false; }
+        root.pending > 0
     }
 
     callback cancel-route-request() => {
@@ -117,7 +172,7 @@ export component PlatformCourier inherits Window {
                 let route = navigator.result(ticket);
                 root.pending = 0;
                 if navigator.plan-state == PlatformPlanState2D::Invalidated {
-                    if !root.queue-to(root.pending-target) { root.follow(route); }
+                    if !courier.on-floor || root.aboard || !root.start-plan() { root.follow(route); }
                 } else { root.follow(route); }
             }
         }
@@ -127,15 +182,42 @@ export component PlatformCourier inherits Window {
         root.world-revision += 1;
         root.legs = [];
         root.unreachable = false;
-        if root.planning && !root.queue-to(root.pending-target) {
+        if root.planning && (!courier.on-floor || root.aboard || !root.start-plan()) {
             root.cancel-route-request();
             root.unreachable = true;
+            root.recovering = false;
         }
     }
 
     callback toggle-lift() => {
-        if !root.moving && !root.aboard {
+        if !root.moving && !root.settling && !root.aboard {
             root.lift-enabled = !root.lift-enabled;
+            root.map-edited();
+        }
+    }
+
+    callback toggle-double-jump() => {
+        if !root.moving {
+            root.double-jump-enabled = !root.double-jump-enabled;
+            root.map-edited();
+        }
+    }
+
+    callback toggle-portal() => {
+        root.portal-enabled = !root.portal-enabled;
+        if root.moving { root.world-revision += 1; }
+        else {
+            root.portal-rejected = false;
+            root.map-edited();
+        }
+    }
+
+    callback toggle-portal-block() => {
+        root.portal-blocked = !root.portal-blocked;
+        Model.set(root.tiles, 4 * 16 + 14, root.portal-blocked ? 1 : -1);
+        if root.moving { root.world-revision += 1; }
+        else {
+            root.portal-rejected = false;
             root.map-edited();
         }
     }
@@ -159,6 +241,10 @@ export component PlatformCourier inherits Window {
 
     callback reset() => {
         root.cancel-route-request();
+        root.new-request(root.depot);
+        portal-motion.stop();
+        root.portal-transfers = 0;
+        root.reroutes = 0;
         courier.teleport(root.depot);
         lift.teleport(root.upper-dock);
         root.moving = false;
@@ -171,14 +257,54 @@ export component PlatformCourier inherits Window {
     }
 
     callback fail-route() => {
+        let leg = root.current-leg;
         root.unreachable = true;
         root.waiting-for-lift = false;
         root.moving = false;
+        portal-motion.stop();
+        let retry = root.recover-route && match leg.kind {
+            Lift(trip) => root.remember-failure(trip.id, true, leg.destination.x),
+            Portal(trip) => root.remember-failure(trip.link.id, false, courier.position.x),
+            Walk => false, Jump => false, DoubleJump(_) => false, Climb => false, Drop => false,
+        };
+        if retry {
+            root.unreachable = false;
+            root.recovering = true;
+            root.settling = true;
+            root.settle-ticks = 0;
+        }
+    }
+
+    callback remember-failure(id: string, lift: bool, x: length) -> bool => {
+        if id != "" {
+            if lift { Model.append(root.excluded-lifts, id); }
+            else { Model.append(root.excluded-portals, id); }
+            root.last-excluded = id;
+            root.recovery-x = x;
+        }
+        id != ""
+    }
+
+    callback settle-for-route() => {
+        if !root.recover-route || root.settle-ticks >= 240 {
+            root.settling = false;
+            root.recovering = false;
+            root.unreachable = true;
+        } else if courier.on-floor && !root.aboard {
+            root.settling = false;
+            root.start-plan();
+        } else {
+            if root.aboard { courier.drop-through(); }
+            let steer = PlatformRouteMotion2D.horizontal(courier.position, root.recovery-x,
+                root.movement.speed, navigator.step-seconds);
+            courier.step-axis(navigator.step-seconds, steer, 0, false);
+            root.settle-ticks += 1;
+        }
     }
 
     callback advance-floor(leg: PlatformLeg2D, seconds: float) -> bool => {
-        let control = PlatformRouteMotion2D.input(courier.position, leg.destination, leg.kind,
-            root.movement, seconds, root.tick == 0);
+        let control = PlatformRouteMotion2D.input-at(courier.position, leg.destination, leg.kind,
+            root.movement, seconds, root.tick);
         if control.drop { courier.drop-through(); }
         courier.step-axis(seconds, control.horizontal, control.vertical, control.jump);
         true
@@ -210,10 +336,24 @@ export component PlatformCourier inherits Window {
         valid && !waiting && root.moving
     }
 
+    callback advance-portal(trip: PlatformPortalTrip2D) -> bool => {
+        let valid = trip.link == root.portal-link && (root.tick > 0 || portal-motion.begin(trip));
+        let ok = valid && portal-motion.advance() != PlatformPortalState2D::Failed;
+        if !ok {
+            root.portal-rejected = true;
+            root.fail-route();
+        }
+        ok
+    }
+
     callback next-leg(leg: PlatformLeg2D) => {
         let reached = PlatformRouteMotion2D.at(courier.position, leg.destination);
         if reached && leg.kind == PlatformLegKind2D::Climb { courier.release-ladder(); }
         if reached && courier.on-floor && !root.aboard {
+            if portal-motion.state == PlatformPortalState2D::Arrived {
+                root.portal-transfers += 1;
+                portal-motion.stop();
+            }
             root.cursor += 1;
             root.tick = 0;
             if root.cursor >= Model.count(root.legs) {
@@ -224,14 +364,18 @@ export component PlatformCourier inherits Window {
     }
 
     callback advance() => {
-        if root.moving {
-            let leg = Model.at(root.legs, root.cursor, root.missing);
-            let trip = match leg.kind {
-                Lift(trip) => trip, Walk => root.no-trip, Jump => root.no-trip,
-                Climb => root.no-trip, Drop => root.no-trip,
+        if root.settling {
+            root.settle-for-route();
+        } else if root.moving {
+            let leg = root.current-leg;
+            let seconds = navigator.step-seconds;
+            let advanced = match leg.kind {
+                Lift(trip) => root.advance-lift(trip, leg.destination, seconds),
+                Portal(trip) => root.advance-portal(trip),
+                Walk => root.advance-floor(leg, seconds), Jump => root.advance-floor(leg, seconds),
+                DoubleJump(_) => root.advance-floor(leg, seconds), Climb => root.advance-floor(leg, seconds),
+                Drop => root.advance-floor(leg, seconds),
             };
-            let advanced = trip.id != "" ? root.advance-lift(trip, leg.destination, navigator.step-seconds)
-                : root.advance-floor(leg, navigator.step-seconds);
             if advanced {
                 root.tick += 1;
                 if root.tick >= leg.ticks { root.next-leg(leg); }
@@ -240,7 +384,7 @@ export component PlatformCourier inherits Window {
     }
 
     clock := GameClock {
-        running <- root.automatic && root.moving;
+        running <- root.automatic && (root.moving || root.settling);
         steps-per-second: 60;
         step(delta, elapsed, tick) => { root.advance(); }
     }
@@ -262,6 +406,12 @@ export component PlatformCourier inherits Window {
             map-columns: 16; tile-width: 24px; tile-height: 24px; tiles <- root.tiles;
         }
         ladder := Ladder2D { ladder-id: "relay"; position: Point2D.new(263px, 120px); ladder-height: 120px; }
+        for mouth in 2 : Rectangle {
+            x <- (mouth == 0 ? root.portal-link.entrance.center.x : root.portal-link.exit.center.x) - 3px;
+            y <- (mouth == 0 ? root.portal-link.entrance.center.y : root.portal-link.exit.center.y) - 22px;
+            width: 6px; height: 35px; border-radius: 3px;
+            visible <- root.portal-enabled; background <- mouth == 0 ? #86e7f1 : #d1a9f6;
+        }
         Rectangle { x: 370px; y: 120px; width: 3px; height: 120px; background: #4a707b; visible <- root.lift-enabled; }
         lift := MovingPlatform2D {
             platform-id: "cargo"; platform-width: 24px; platform-height: 7px; tint: #8adbdc;
@@ -274,7 +424,10 @@ export component PlatformCourier inherits Window {
         for leg in root.legs: Rectangle {
             x <- leg.destination.x - 3px; y <- leg.destination.y + 5px;
             width: 6px; height: 6px; border-radius: 3px;
-            background <- match leg.kind { Walk => #92c5c9, Jump => #ffb55d, Climb => #8ee1ae, Drop => #c299f4, Lift(_) => #afdcff };
+            background <- match leg.kind {
+                Walk => #92c5c9, Jump => #ffb55d, DoubleJump(_) => #f5a2d0,
+                Climb => #8ee1ae, Drop => #c299f4, Lift(_) => #afdcff, Portal(_) => #86e7f1,
+            };
         }
         courier := TileCharacter2D {
             position: root.depot; tiles <- root.tiles; map-columns: 16; tile-width: 24px; tile-height: 24px;
@@ -282,6 +435,8 @@ export component PlatformCourier inherits Window {
             moving-platforms <- root.lift-enabled ? [lift.surface] : root.no-platforms;
             speed <- root.movement.speed; climb-speed <- root.movement.climb-speed;
             gravity <- root.movement.gravity; max-fall-speed <- root.movement.max-fall-speed;
+            air-jumps <- root.moving && root.route-air.second-tick > 0 ? 1 : 0;
+            air-jump-speed <- root.route-air.speed;
             Rectangle {
                 width: 20px; height: 26px; border-radius: 5px; border-color: #dff8f7; border-width: 1px;
                 background <- courier.climbing ? #8ad4a5 : #73bacd;
@@ -289,10 +444,13 @@ export component PlatformCourier inherits Window {
         }
     }
     send := Button { x: 433px; y: 86px; width: 213px; height: 40px; text: "Send to relay";
-        enabled <- !root.moving; clicked => { root.queue(true); }
+        enabled <- !root.moving && !root.settling; clicked => { root.queue(true); }
     }
+    double-button := Button { x: 433px; y: 27px; width: 213px; height: 39px;
+        text <- root.double-jump-enabled ? "Double jump on" : "Double jump off";
+        enabled <- !root.moving; clicked => { root.toggle-double-jump(); } }
     recall := Button { x: 433px; y: 138px; width: 213px; height: 40px; text: "Return to depot";
-        enabled <- !root.moving; clicked => { root.queue(false); }
+        enabled <- !root.moving && !root.settling; clicked => { root.queue(false); }
     }
     bridge-button := Button { x: 433px; y: 190px; width: 213px; height: 40px;
         text <- root.bridged ? "Remove bridge" : "Install bridge"; enabled <- !root.moving; clicked => { root.bridge(); }
@@ -302,12 +460,35 @@ export component PlatformCourier inherits Window {
     }
     lift-button := Button { x: 433px; y: 294px; width: 213px; height: 40px;
         text <- root.lift-enabled ? "Disable lift" : "Enable lift";
-        enabled <- !root.moving && !root.aboard; clicked => { root.toggle-lift(); }
+        enabled <- !root.moving && !root.settling && !root.aboard; clicked => { root.toggle-lift(); }
     }
     reset-button := Button { x: 433px; y: 346px; width: 213px; height: 40px; text: "Reset courier"; clicked => { root.reset(); } }
-    status := Text { x: 24px; y: 396px; width: 622px; height: 24px; color: #dbece9; font-size: 15px;
-        text <- root.planning ? "Planning a route" : root.unreachable ? "No route for this character" : root.arrived ? "Courier arrived"
-            : root.waiting-for-lift ? "Waiting for the lift"
+    status := Text { x: 24px; y: 396px; width: 489px; height: 24px; color: #dbece9; font-size: 15px;
+        text <- root.settling ? "Finding a landing"
+            : root.planning ? root.recovering ? "Planning around the obstruction" : "Planning a route"
+            : root.unreachable && root.last-excluded != "" ? "No route around the obstruction"
+            : root.portal-rejected ? "Gate transfer failed"
+            : root.unreachable ? "No route for this character"
+            : root.arrived ? root.air-jumps-used > 0 ? "Courier arrived after a double jump" : "Courier arrived"
+            : root.crossing-portal ? "Using the gate" : root.waiting-for-lift ? "Waiting for the lift"
             : root.aboard ? "Riding the lift" : root.moving ? "Following route" : "Courier ready";
+    }
+    Text {
+        x: 523px; y: 396px; width: 123px; height: 24px; horizontal-alignment: right; color: #b0cbcd;
+        text <- Strings.format("Reroutes {}", root.reroutes);
+    }
+    gate-button := Button {
+        x: 24px; y: 430px; width: 179px; height: 38px;
+        text <- root.portal-enabled ? "Disable gate" : "Enable gate"; clicked => { root.toggle-portal(); }
+    }
+    gate-block-button := Button {
+        x: 213px; y: 430px; width: 179px; height: 38px;
+        enabled <- root.portal-enabled || root.portal-blocked;
+        text <- root.portal-blocked ? "Open gate" : "Block gate"; clicked => { root.toggle-portal-block(); }
+    }
+    recovery-button := Button {
+        x: 433px; y: 430px; width: 213px; height: 38px;
+        text <- root.recover-route ? "Disable reroute" : "Enable reroute";
+        clicked => { root.recover-route = !root.recover-route; }
     }
 }

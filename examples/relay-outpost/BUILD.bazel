@@ -17,6 +17,70 @@ _GAME2D_SOURCES = [
     "//crates/xrack:ui/game2d.xr",
 ]
 
+_BREACH_RELAY_SOURCES = _GAME2D_SOURCES + ["//crates/xrack:ui/breakable.xr"]
+
+_ECHO_RELAY_SOURCES = _BREACH_RELAY_SOURCES + ["//crates/xrack:ui/radial_pulse.xr"]
+
+xr_ui_library(
+    name = "echo_relay_ui",
+    src = "echo-relay.xr",
+    sources = _ECHO_RELAY_SOURCES,
+)
+
+rust_binary(
+    name = "play_echo_relay",
+    srcs = ["play_echo_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":echo_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "echo_relay_test",
+    size = "small",
+    srcs = ["echo_relay_test.rs"],
+    compile_data = ["echo-relay.xr"],
+    data = _ECHO_RELAY_SOURCES,
+    edition = "2024",
+    deps = [
+        ":echo_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
+xr_ui_library(
+    name = "breach_relay_ui",
+    src = "breach-relay.xr",
+    sources = _BREACH_RELAY_SOURCES,
+)
+
+rust_binary(
+    name = "play_breach_relay",
+    srcs = ["play_breach_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":breach_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "breach_relay_test",
+    size = "small",
+    srcs = ["breach_relay_test.rs"],
+    compile_data = ["breach-relay.xr"],
+    data = _BREACH_RELAY_SOURCES,
+    edition = "2024",
+    deps = [
+        ":breach_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
 xr_ui_library(
     name = "servo_lock_ui",
     src = "servo-lock.xr",
@@ -263,6 +327,14 @@ _NAVIGATION_MESH_SOURCES = _GAME3D_SOURCES + [
     "//crates/xrack:ui/navigation_mesh.xr",
 ]
 
+_NAVIGATION_JUMP_SOURCES = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/navigation_jump.xr"]
+
+_NAVIGATION_CHARACTER_SOURCES = _NAVIGATION_JUMP_SOURCES + [
+    "//crates/xrack:ui/ladder_motion.xr",
+    "//crates/xrack:ui/navigation_character.xr",
+    "//crates/xrack:ui/physics_portal.xr",
+]
+
 _LADDER_SOURCES = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/ladder_motion.xr"]
 
 _TERRAIN_SOURCES = _NAVIGATION_MESH_SOURCES + [
@@ -289,6 +361,66 @@ xr_ui_library(
     name = "navigation_traversal_probe_ui",
     src = "navigation-traversal-probe.xr",
     sources = _NAVIGATION_MESH_SOURCES,
+)
+
+xr_ui_library(
+    name = "jump_relay_ui",
+    src = "jump-relay.xr",
+    sources = _NAVIGATION_JUMP_SOURCES,
+)
+
+rust_binary(
+    name = "play_jump_relay",
+    srcs = ["play_jump_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":jump_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "jump_relay_test",
+    size = "small",
+    srcs = ["jump_relay_test.rs"],
+    compile_data = ["jump-relay.xr"],
+    data = _NAVIGATION_JUMP_SOURCES,
+    edition = "2024",
+    deps = [
+        ":jump_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
+xr_ui_library(
+    name = "traverse_relay_ui",
+    src = "traverse-relay.xr",
+    sources = _NAVIGATION_CHARACTER_SOURCES,
+)
+
+rust_binary(
+    name = "play_traverse_relay",
+    srcs = ["play_traverse_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":traverse_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "traverse_relay_test",
+    size = "small",
+    srcs = ["traverse_relay_test.rs"],
+    compile_data = ["traverse-relay.xr"],
+    data = _NAVIGATION_CHARACTER_SOURCES,
+    edition = "2024",
+    deps = [
+        ":traverse_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
 )
 
 rust_test(
@@ -1206,7 +1338,7 @@ rust_test(
 xr_ui_library(
     name = "relay_decoy_ui",
     src = "relay-decoy.xr",
-    sources = _GAME3D_SOURCES,
+    sources = _GAME3D_SOURCES + ["//crates/xrack:ui/hearing.xr"],
 )
 
 rust_binary(
@@ -1220,6 +1352,12 @@ rust_binary(
 )
 
 xr_ui_library(
+    name = "hearing_probe_ui",
+    src = "hearing-probe.xr",
+    sources = ["//crates/xrack:ui/hearing.xr"],
+)
+
+xr_ui_library(
     name = "patrol_probe_ui",
     src = "patrol-probe.xr",
     sources = _GAME3D_SOURCES,
@@ -1229,12 +1367,14 @@ rust_test(
     name = "patrol_agent_test",
     srcs = ["patrol_agent_test.rs"],
     compile_data = [
+        "hearing-probe.xr",
         "patrol-probe.xr",
         "relay-decoy.xr",
     ],
-    data = _GAME3D_SOURCES,
+    data = _GAME3D_SOURCES + ["//crates/xrack:ui/hearing.xr"],
     edition = "2024",
     deps = [
+        ":hearing_probe_ui",
         ":patrol_probe_ui",
         ":relay_decoy_ui",
         "//crates/xrack-compiler:xrack_compiler",
@@ -1265,16 +1405,34 @@ xr_ui_library(
     sources = _GAME3D_SOURCES,
 )
 
+xr_ui_library(
+    name = "cover_relay_ui",
+    src = "cover-relay.xr",
+    sources = _GAME3D_SOURCES,
+)
+
+rust_binary(
+    name = "play_cover_relay",
+    srcs = ["play_cover_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":cover_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 rust_test(
     name = "sight_sensor_test",
     srcs = ["sight_sensor_test.rs"],
     compile_data = [
+        "cover-relay.xr",
         "shadow-relay.xr",
         "sight-probe.xr",
     ],
     data = _GAME3D_SOURCES,
     edition = "2024",
     deps = [
+        ":cover_relay_ui",
         ":shadow_relay_ui",
         ":sight_probe_ui",
         "//crates/xrack-compiler:xrack_compiler",

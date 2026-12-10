@@ -1,0 +1,177 @@
+import { NavigationTraversal3D } from "navigation_mesh.xr";
+
+export enum NavigationJumpState3D { Idle, Flying, Landed, Failed }
+export enum NavigationJumpIssue3D { Clear, Invalid, NoSupport, Unreachable, Blocked, WrongLanding, TimedOut, Interrupted }
+
+struct NavigationJumpFlight3D {
+    world: physicsworld3d, body: int, ticket: int, landing-body: int, destination: point3d,
+    gravity: vector3d, foot-offset: float, reach-radius: float, reach-height: float,
+    max-air-speed: float, start-tick: int, ticks: int, dt: float,
+}
+
+export component NavigationJump3D inherits Rectangle {
+    in property <physicsworld3d> world;
+    in property <int> body: 0;
+    in property <float> foot-offset: 0.5;
+    in property <float> apex-clearance: 0.45;
+    in property <float> max-air-speed: 4.5;
+    in property <float> max-launch-speed: 8;
+    in property <float> max-duration: 2;
+    in property <float> reach-radius: 0.09;
+    in property <float> reach-height: 0.12;
+    in property <bool> enabled: true;
+
+    out property <NavigationJumpState3D> state: NavigationJumpState3D::Idle;
+    out property <NavigationJumpIssue3D> issue: NavigationJumpIssue3D::Clear;
+    out property <bool> active <- root.state == NavigationJumpState3D::Flying;
+    out property <int> ticket <- root.active ? root.flight.ticket : 0;
+    out property <point3d> feet <- root.read-feet(root.world, root.body, root.foot-offset);
+
+    private property <NavigationJumpFlight3D> flight;
+    private property <NavigationJumpFlight3D> idle-flight;
+    private property <vector3d> still: Vector3D.new(0, 0, 0);
+
+    visible: false;
+
+    callback landed(ticket: int, actual: point3d);
+    callback failed(ticket: int, reason: NavigationJumpIssue3D);
+
+    pure function positive(number: float) -> bool { Math.is-finite(number) && number > 0 }
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function read-feet(world: physicsworld3d, body: int, offset: float) -> point3d {
+        let center = Physics3D.position(world, body);
+        Point3D.new(center.x, center.y - offset, center.z)
+    }
+
+    pure function near(actual: point3d, target: point3d, radius: float, height: float) -> bool {
+        root.finite(actual) && Math.hypot(target.x - actual.x, target.z - actual.z) <= radius
+            && Math.abs(target.y - actual.y) <= height
+    }
+
+    pure function steer(actual: point3d, to: point3d, seconds: float, limit: float) -> vector3d {
+        let dx = to.x - actual.x;
+        let dz = to.z - actual.z;
+        let span = Math.hypot(dx, dz);
+        let speed = root.positive(span) && root.positive(seconds) ? Math.min(limit, span / seconds) / span : 0;
+        Vector3D.new(dx * speed, 0, dz * speed)
+    }
+
+    pure function attached() -> bool {
+        root.enabled && root.flight.world == root.world && root.flight.body == root.body
+            && Physics3D.character-gravity(root.flight.world, root.flight.body) == root.flight.gravity
+            && Physics3D.step-count(root.flight.world) >= root.flight.start-tick
+    }
+
+    callback launch(request: NavigationTraversal3D, landing-body: int) -> NavigationJumpIssue3D => {
+        let from = root.feet;
+        let to = request.transfer.to;
+        let gravity = Physics3D.character-gravity(root.world, root.body);
+        let dt = Physics3D.timestep(root.world);
+        let valid = root.enabled && request.ticket > 0 && request.transfer.id != "" && landing-body >= 0
+            && root.positive(dt) && root.body > 0 && Math.is-finite(root.foot-offset) && root.foot-offset >= 0
+            && gravity.x == 0 && gravity.z == 0 && root.positive(-gravity.y)
+            && root.positive(root.apex-clearance) && root.positive(root.max-duration)
+            && root.positive(root.max-air-speed) && root.positive(root.max-launch-speed)
+            && root.positive(root.reach-radius) && root.positive(root.reach-height)
+            && root.near(from, request.transfer.from, root.reach-radius, root.reach-height)
+            && root.finite(to);
+        let supported = valid && Physics3D.character-grounded(root.world, root.body);
+        let apex = Math.max(from.y, to.y) + root.apex-clearance;
+        let time = valid ? Math.sqrt(2 * (apex - from.y) / -gravity.y)
+            + Math.sqrt(2 * (apex - to.y) / -gravity.y) : 0;
+        let ticks = valid && root.positive(time) ? Math.ceil(time / dt) : 0;
+        let duration = ticks * dt;
+        // The character integrates gravity before moving on each fixed tick.
+        let lift = duration > 0 ? (to.y - from.y) / duration - gravity.y * (duration + dt) / 2 : 0;
+        let span = Math.hypot(to.x - from.x, to.z - from.z);
+        let reachable = ticks >= 2 && duration <= root.max-duration && root.positive(lift)
+            && lift <= root.max-launch-speed && Math.is-finite(span) && span / duration <= root.max-air-speed;
+        let ready = supported && reachable && Physics3D.set-character-movement(root.world, root.body,
+            root.steer(from, to, duration, root.max-air-speed));
+        let started = ready && Physics3D.jump-character(root.world, root.body, lift);
+        if started {
+            root.flight = NavigationJumpFlight3D {
+                world: root.world, body: root.body, ticket: request.ticket, landing-body: landing-body,
+                destination: to, gravity: gravity, foot-offset: root.foot-offset,
+                reach-radius: root.reach-radius, reach-height: root.reach-height, max-air-speed: root.max-air-speed,
+                start-tick: Physics3D.step-count(root.world), ticks: ticks, dt: dt,
+            };
+        } else if ready { Physics3D.set-character-movement(root.world, root.body, root.still); }
+        !valid ? NavigationJumpIssue3D::Invalid : !supported ? NavigationJumpIssue3D::NoSupport
+            : !reachable ? NavigationJumpIssue3D::Unreachable : started ? NavigationJumpIssue3D::Clear
+            : NavigationJumpIssue3D::Interrupted
+    }
+
+    callback begin(request: NavigationTraversal3D, landing-body: int) -> bool => {
+        let idle = !root.active;
+        if idle {
+            root.issue = root.launch(request, landing-body);
+            root.state = root.issue == NavigationJumpIssue3D::Clear ? NavigationJumpState3D::Flying
+                : NavigationJumpState3D::Failed;
+        }
+        idle && root.active
+    }
+
+    callback finish(reason: NavigationJumpIssue3D, actual: point3d) => {
+        let previous = root.flight;
+        root.issue = reason;
+        root.state = reason == NavigationJumpIssue3D::Clear ? NavigationJumpState3D::Landed
+            : NavigationJumpState3D::Failed;
+        root.flight = root.idle-flight;
+        Physics3D.set-character-movement(previous.world, previous.body, root.still);
+        if reason == NavigationJumpIssue3D::Clear { root.landed(previous.ticket, actual); }
+        else { root.failed(previous.ticket, reason); }
+    }
+
+    callback prepare() -> bool => {
+        if root.active {
+            let flight = root.flight;
+            let actual = root.read-feet(flight.world, flight.body, flight.foot-offset);
+            if !root.attached() || !root.finite(actual) { root.finish(NavigationJumpIssue3D::Interrupted, actual); }
+            else {
+                let elapsed = Physics3D.step-count(flight.world) - flight.start-tick;
+                let remaining = Math.max(1, flight.ticks - elapsed) * flight.dt;
+                if !Physics3D.set-character-movement(flight.world, flight.body,
+                    root.steer(actual, flight.destination, remaining, flight.max-air-speed)) {
+                    root.finish(NavigationJumpIssue3D::Interrupted, actual);
+                }
+            }
+        }
+        root.active
+    }
+
+    callback observe() => {
+        if root.active {
+            let flight = root.flight;
+            let actual = root.read-feet(flight.world, flight.body, flight.foot-offset);
+            let elapsed = Physics3D.step-count(flight.world) - flight.start-tick;
+            if !root.attached() || !root.finite(actual) { root.finish(NavigationJumpIssue3D::Interrupted, actual); }
+            else if elapsed > 0 {
+                if Physics3D.character-hit-ceiling(flight.world, flight.body)
+                    || Physics3D.character-hit-wall(flight.world, flight.body) {
+                    root.finish(NavigationJumpIssue3D::Blocked, actual);
+                } else if Physics3D.character-grounded(flight.world, flight.body) {
+                    let support = Physics3D.character-support(flight.world, flight.body);
+                    let reached = (flight.landing-body == 0 || flight.landing-body == support)
+                        && root.near(actual, flight.destination, flight.reach-radius, flight.reach-height);
+                    root.finish(reached ? NavigationJumpIssue3D::Clear : NavigationJumpIssue3D::WrongLanding, actual);
+                } else if elapsed > flight.ticks && elapsed - flight.ticks > 3 {
+                    root.finish(NavigationJumpIssue3D::TimedOut, actual);
+                }
+            }
+        }
+    }
+
+    callback cancel(ticket: int) -> bool => {
+        let accepted = root.active && ticket == root.flight.ticket;
+        if accepted {
+            let flight = root.flight;
+            root.finish(NavigationJumpIssue3D::Interrupted, root.read-feet(flight.world, flight.body, flight.foot-offset));
+        }
+        accepted
+    }
+}

@@ -61,6 +61,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             return if (handle == 0L) 0 else nativeSubmittedFrameCount(handle)
         }
     private val webViews = mutableListOf<XRackAnchoredWebView>()
+    private val fileDrags = mutableListOf<XRackFileDragSource>()
     private val nativeDialogs = XRackNativeDialogs(
         context, { handle }, ::nativeTakeDialog, ::nativeDialogIsCurrent, ::nativeFinishDialog, { scheduleFrame() },
     )
@@ -172,6 +173,7 @@ class XRackSurfaceView @JvmOverloads constructor(
                     nativeTakeTextMenu(token)?.let { textEditing.present(token, it) }
                     syncClipboard(token)
                     if (handle == token && surfaceAttached) synchronizeWebViews(token)
+                    if (handle == token && surfaceAttached) synchronizeFileDrags(token)
                     if (handle == token && surfaceAttached) publishBackMode(nativeBackMode(token))
                     if (handle == token && surfaceAttached) nativeDialogs.synchronize(hasWindowFocus())
                 }
@@ -227,6 +229,27 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     private fun synchronizeWebViews(token: Long) {
         webViews.forEach { view -> view.synchronize(nativeWebPlacement(token, view.anchor)) }
+    }
+
+    /** Offer files when the user holds a dedicated named region. Preparation runs on a worker. */
+    @JvmOverloads
+    fun attachFileDrag(anchor: String, files: List<File>, maxTotalBytes: Long = 64L * 1024 * 1024): XRackFileDragSource {
+        checkUiThread()
+        openHandle()
+        require(anchor.isNotBlank()) { "A file drag needs a named layout anchor." }
+        require(files.size in 1..32 && maxTotalBytes > 0) { "A file drag needs one to 32 files and a positive byte limit." }
+        require(files.all(File::isAbsolute)) { "File drag sources must be absolute file paths." }
+        check(parent is FrameLayout) { "Place XRackSurfaceView directly inside a FrameLayout to attach a file drag." }
+        return XRackFileDragSource(this, anchor, files, maxTotalBytes).also {
+            fileDrags.add(it)
+            scheduleFrame()
+        }
+    }
+
+    internal fun removeFileDrag(source: XRackFileDragSource) { fileDrags.remove(source) }
+
+    private fun synchronizeFileDrags(token: Long) {
+        fileDrags.forEach { source -> source.synchronize(nativeFileDragPlacement(token, source.anchor)) }
     }
 
     /** Override the interface language. Passing null switches back to the app's system languages. */
@@ -383,6 +406,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     }
 
     private fun closeComponent() {
+        fileDrags.toList().forEach(XRackFileDragSource::close)
         nativeDialogs.close()
         webViews.toList().forEach(XRackAnchoredWebView::close)
         clearScreenAwakeRequests()
@@ -456,6 +480,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         super.onWindowVisibilityChanged(visibility)
         if (visibility == View.VISIBLE) invalidateGeometry() else {
             webViews.forEach(XRackAnchoredWebView::suspend)
+            fileDrags.forEach(XRackFileDragSource::suspendDrag)
             cancelFrame()
             discardWindowTouches()
             publishBackMode(0)
@@ -476,6 +501,7 @@ class XRackSurfaceView @JvmOverloads constructor(
             cancelFrame()
             if (handle != 0L) nativePauseFrameAnimations(handle)
             webViews.forEach(XRackAnchoredWebView::suspend)
+            fileDrags.forEach(XRackFileDragSource::suspendDrag)
         }
     }
 
@@ -782,6 +808,7 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     private fun detachSurface() {
         webViews.forEach(XRackAnchoredWebView::suspend)
+        fileDrags.forEach(XRackFileDragSource::suspendDrag)
         fileDrop.detach()
         discardWindowTouches()
         clearHardwareKeys()
@@ -839,6 +866,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeWebOrigin(url: String): String
     private external fun nativeWebMessageScript(origin: String, text: String): String
     private external fun nativeWebPlacement(handle: Long, anchor: String): IntArray?
+    private external fun nativeFileDragPlacement(handle: Long, anchor: String): IntArray?
     private external fun nativeOpen(path: String, component: String, restoring: ByteArray?, preferredLocales: String): Long
     private external fun nativeSetLocale(handle: Long, locale: String?)
     private external fun nativeSystemLocales(handle: Long, preferredLocales: String)

@@ -82,7 +82,7 @@ fn a_moving_gate_changes_light_and_exploration_in_both_backends()
         HostValue::String("In view".into())
     );
     let visible = pixels()?.0;
-    let saved = native.invoke_save_exploration().snapshot();
+    let saved = native.invoke_save_exploration();
     assert_eq!(
         live.invoke("save-exploration", &[])?,
         Some(HostValue::StringList(saved.clone()))
@@ -104,14 +104,14 @@ fn a_moving_gate_changes_light_and_exploration_in_both_backends()
 
     let mut malformed = saved.clone();
     malformed[1] = "unrelated-map".into();
-    assert!(!native.invoke_load_exploration(malformed.clone().into()));
+    assert!(!native.invoke_load_exploration(malformed.clone()));
     assert_eq!(
         live.invoke("load-exploration", &[HostValue::StringList(malformed)])?,
         Some(false.into())
     );
     assert_eq!(pixels()?.0, remembered);
 
-    assert!(native.invoke_load_exploration(saved.clone().into()));
+    assert!(native.invoke_load_exploration(saved.clone()));
     assert_eq!(
         live.invoke("load-exploration", &[HostValue::StringList(saved)])?,
         Some(true.into())

@@ -309,8 +309,8 @@ pub use scene::custom_item::{
 pub use scene::tiles::{
     TileCells, TileGrid, TileSurfaces, find_tile_path, find_tile_path_with_costs, move_tile_box,
     move_tile_box_with_surfaces, tile_cell, tile_cell_index, tile_contact_cell,
-    tile_contact_cell_with_surfaces, tile_fog_texture, tile_map_cell_size, tile_visibility_path,
-    tile_visible_cells,
+    tile_contact_cell_with_surfaces, tile_fog_texture, tile_line_of_sight, tile_map_cell_size,
+    tile_visibility_path, tile_visible_cells,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -330,9 +330,10 @@ pub use scene3d::mesh::material_snapshot::{MeshMaterial3D, MeshMaterial3DData};
 pub use scene3d::mesh::nodes::MeshNode3D;
 #[doc(hidden)]
 pub use scene3d::physics::{
-    PhysicsBodySpec, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines, PhysicsDebugVertex,
-    PhysicsHit3D, PhysicsJointSpec, PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec,
-    PhysicsWorld3D,
+    MAX_BUOYANCY_SAMPLES, MAX_PHYSICS_FORCE_FIELDS, MAX_PHYSICS_SIGHT_SAMPLES, PhysicsBodySpec,
+    PhysicsBuoyancySample3D, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines,
+    PhysicsDebugVertex, PhysicsFluid3D, PhysicsForceField3D, PhysicsHit3D, PhysicsJointSpec,
+    PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec, PhysicsSightSample3D, PhysicsWorld3D,
 };
 pub use scene3d::render_stats::RenderStats3D;
 #[doc(hidden)]

@@ -1,6 +1,6 @@
 # Mobile session restoration
 
-This example reuses the SDK's `RestorationConsumer`. **Prepare draft** writes a draft with Chinese text and emoji, adds an order, and opens its detail page. The snapshot contains the draft, orders, and page stack. The transient counter keeps counting in the same process and starts from zero after restoration into a new process.
+This example reuses the SDK's `RestorationConsumer`. **Prepare draft** writes a draft with Chinese text and emoji, adds an order, and opens its detail page. **Clear draft** clears the draft and orders, returns to the home page, and increments the saved count. The snapshot contains the draft, saved count, orders, and page stack. The transient counter remains in the live process and starts from zero after restoration into a new process.
 
 ## Android
 
@@ -13,7 +13,7 @@ bazel test --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
   --test_arg="--apk=$apk"
 ```
 
-Use a dedicated Android emulator. Go to the home screen and return to the same task to verify that the process and transient counter survive. Then use `am kill` on the background process and resume from the same task to verify the new process and restored snapshot.
+Use a dedicated Android emulator. The test returns to the same task after backgrounding, then restores the original draft in a new process. It also cold-starts from `xrack-session://home`. The link handler reads the restored draft while opening the home page, and the final restart verifies the cleared snapshot.
 
 ## iOS
 
@@ -30,6 +30,6 @@ python3 bindings/mobile/verification/make_ios_consumer.py --session-restoration 
   --out /tmp/xrack-session-consumer --local-package /path/to/XRackMobile --version X.Y.Z
 ```
 
-Run `testStandaloneSceneRecoversStateAfterProcessDeath` in the `XRackConsumer` scheme. It first checks the existing process returning to the foreground, and then stops the background app and launches it again.
+Run `testStandaloneSceneRecoversStateAfterProcessDeath` in the `XRackConsumer` scheme. It checks live resume, process recreation, and a cold launch through `xrack-session://home`. The last restart verifies the cleared draft.
 
 [Rust session API](../../docs/desktop.md#移动端会话恢复) · [Embedded view restoration](../../docs/mobile-sdk.md#页面状态恢复)

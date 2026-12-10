@@ -1,6 +1,7 @@
 import argparse
 import os
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -12,6 +13,7 @@ def main() -> None:
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--probe-apk", type=Path, required=True)
+    parser.add_argument("--keyboard-apk", type=Path)
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument(
         "--inventory", dest="scenario", action="store_const", const="inventory"
@@ -25,23 +27,41 @@ def main() -> None:
     scenarios.add_argument(
         "--traversal", dest="scenario", action="store_const", const="traversal"
     )
+    scenarios.add_argument(
+        "--accessibility-ime",
+        dest="scenario",
+        action="store_const",
+        const="standalone-accessibility-ime",
+    )
     parser.set_defaults(scenario="controls")
     args = parser.parse_args()
+    scenario: str = args.scenario
+    if scenario == "standalone-accessibility-ime":
+        if args.keyboard_apk is None:
+            parser.error("--accessibility-ime requires --keyboard-apk")
+        if not args.serial.startswith("emulator-"):
+            parser.error("--accessibility-ime requires a dedicated Android emulator")
     adb = [str(args.adb.resolve(strict=True)), "-s", args.serial]
 
     def call(*command: str) -> bytes:
         return subprocess.check_output([*adb, *command], timeout=180)
 
     rotation = call("shell", "cmd", "window", "user-rotation").decode().split()
-    probe_installed = False
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(call, "shell", "cmd", "window", "user-rotation", *rotation)
         call("shell", "cmd", "window", "user-rotation", "lock", "0")
         call("install", "-r", str(args.apk.resolve(strict=True)))
         call("install", "-r", str(args.probe_apk.resolve(strict=True)))
-        probe_installed = True
-        scenario = args.scenario
+        cleanup.callback(call, "uninstall", "dev.xrack.accessibility_test")
+        if scenario == "standalone-accessibility-ime":
+            from examples.android.simulator_ui_test import test_input_method
+
+            cleanup.enter_context(
+                test_input_method(call, args.keyboard_apk.resolve(strict=True))
+            )
         package = {
             "controls": "dev.xrack.android_controls",
+            "standalone-accessibility-ime": "dev.xrack.android_controls",
             "inventory": "dev.xrack.android_table",
             "text": "dev.xrack.android_demo",
             "password": "dev.xrack.android_controls",
@@ -77,14 +97,9 @@ def main() -> None:
             call("exec-out", "screencap", "-p")
         )
         assert (
-            "PASS accessibility " in result and "INSTRUMENTATION_CODE: -1" in result
+            "PASS accessibility " in result
+            and "INSTRUMENTATION_CODE: -1" in result.splitlines()
         ), result
-    finally:
-        try:
-            if probe_installed:
-                call("uninstall", "dev.xrack.accessibility_test")
-        finally:
-            call("shell", "cmd", "window", "user-rotation", *rotation)
 
     assert call("shell", "pidof", "-s", package).strip() == process, (
         "XRack restarted when UiAutomation disconnected"

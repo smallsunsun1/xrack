@@ -1,0 +1,166 @@
+import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
+import { TileNavigationAgent2D } from "../../crates/xrack/ui/game2d.xr";
+import { SightState2D, TileSightSensor2D } from "../../crates/xrack/ui/tile_sight.xr";
+
+export component SentrySweep inherits Window {
+    title: "XRack · Sentry Sweep";
+    width: 696px; height: 404px; background: #111d2a;
+
+    in-out property <bool> automatic: true;
+    out property <bool> active: false;
+    out property <bool> gate-closed <- Model.at(root.tiles, 38, 1) == 1;
+    out property <bool> sees-runner <- sight.sees-target;
+    out property <string> guard-state <- match sight.state {
+        Hidden => "Scanning", Acquiring => "Acquiring", Tracking => "Pursuing", Remembering => "Investigating",
+    };
+    out property <int> acquisitions: 0;
+    out property <int> losses: 0;
+    out property <int> last-seen-cell <- sight.has-last-seen ? root.map-cell(sight.last-seen) : -1;
+    out property <int> guard-goal <- guard.destination;
+    out property <point2d> guard-position <- guard.position;
+    out property <point2d> runner-position <- runner.position;
+    out property <bool> caught: false;
+    out property <bool> extracted: false;
+
+    private property <vector2d> facing: Vector2D.new(1px, 0px);
+    private property <color> cone-color <- sight.tracking ? #e99b5866 : sight.sees-target ? #e5c77455 : #76dbc543;
+    private property <[int]> tiles: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    sight := TileSightSensor2D {
+        tiles <- root.tiles; map-columns: 11; tile-width: 40px; tile-height: 40px;
+        origin <- guard.position; forward <- root.facing; target <- runner.position;
+        enabled <- root.active && !root.caught && !root.extracted;
+        field-of-view: 92; max-distance: 232px;
+        acquired(position) => { root.acquisitions += 1; }
+        lost(position) => { root.losses += 1; }
+    }
+    clock := GameClock {
+        running <- root.active && root.automatic && !root.caught && !root.extracted;
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    pure function map-cell(at: point2d) -> int {
+        Tiles2D.cell-index(root.tiles, 11, 40px, 40px, at)
+    }
+    callback start() => {
+        Model.set(root.tiles, 38, 1);
+        root.facing = Vector2D.new(1px, 0px);
+        root.acquisitions = 0;
+        root.losses = 0;
+        root.caught = false;
+        root.extracted = false;
+        root.active = guard.place(36) && runner.place(40);
+        guard.destination = 36;
+        runner.destination = 40;
+        sight.reset();
+    }
+    callback set-gate(closed: bool) -> bool => {
+        let accepted = root.active && (!closed || (!runner.occupies-cell(38) && !guard.occupies-cell(38)));
+        if accepted { Model.set(root.tiles, 38, closed ? 1 : 0); }
+        accepted
+    }
+    callback move-runner(cell: int) -> bool => {
+        let accepted = root.active && !root.caught && !root.extracted && Model.at(root.tiles, cell, -1) == 0;
+        if accepted { runner.destination = cell; }
+        accepted
+    }
+    callback advance(seconds: float) => {
+        if root.active && !root.caught && !root.extracted && seconds > 0 && Math.is-finite(seconds) {
+            runner.step(seconds);
+            sight.step(seconds);
+            guard.destination = sight.state == SightState2D::Tracking ? runner.cell
+                : sight.state == SightState2D::Remembering && sight.has-last-seen ? root.last-seen-cell : 36;
+            let before = guard.position;
+            guard.step(seconds);
+            let dx = guard.position.x - before.x;
+            let dy = guard.position.y - before.y;
+            if Math.abs(dx) + Math.abs(dy) > 0.000001px {
+                root.facing = Vector2D.new(dx, dy);
+            } else if guard.anchor == 36 && guard.destination == 36 {
+                root.facing = Vector2D.new(1px, 0px);
+            }
+            root.caught = Math.hypot((guard.position.x - runner.position.x) / 1px,
+                (guard.position.y - runner.position.y) / 1px) <= 17;
+            root.extracted = !root.caught && runner.anchor == 20;
+        }
+    }
+
+    Text { x: 20px; y: 14px; text: "Sentry Sweep"; font-size: 29px; color: #eaf5ff; }
+    Rectangle {
+        x: 20px; y: 62px; width: 440px; height: 280px; clip: true; border-radius: 10px; background: #172c41;
+        TileMap2D { source: @image-url("terrain-atlas.png"); frame-columns: 2;
+            tiles <- root.tiles; map-columns: 11; tile-width: 40px; tile-height: 40px; }
+        Rectangle {
+            x: 371px; y: 51px; width: 18px; height: 18px; border-radius: 4px;
+            border-width: 2px; border-color: #c1f3d5; background: #6acf95;
+        }
+        cone-view := Canvas {
+            width: 440px; height: 280px; visible <- sight.occlusion-path != "";
+            commands <- [Canvas2D.clipped-path(Canvas2D.path(sight.cone-path, root.cone-color, #00000000, 0px),
+                sight.occlusion-path, false)];
+        }
+        if root.last-seen-cell >= 0: Rectangle {
+            x <- sight.last-seen.x - 5px; y <- sight.last-seen.y - 5px;
+            width: 10px; height: 10px; border-radius: 4px; border-width: 2px; border-color: #ffcf92;
+            visible <- sight.state == SightState2D::Remembering;
+        }
+        runner := TileNavigationAgent2D {
+            visible <- root.active;
+            tiles <- root.tiles; map-columns: 11; tile-width: 40px; tile-height: 40px;
+            body-width: 17px; body-height: 17px; speed: 128px;
+            Sprite2D { x: -5px; y: -5px; width: 27px; height: 27px;
+                source: @image-url("runner-atlas.png"); frame-columns: 3; frame-rows: 2; image-rendering: pixelated; }
+        }
+        guard := TileNavigationAgent2D {
+            visible <- root.active;
+            tiles <- root.tiles; map-columns: 11; tile-width: 40px; tile-height: 40px;
+            body-width: 19px; body-height: 19px; speed: 81px;
+            Rectangle { width: 19px; height: 19px; border-radius: 6px;
+                background <- sight.tracking ? #eeb069 : #77dec8; }
+        }
+        map-input := TouchArea {
+            width: 440px; height: 280px; enabled <- root.active && !root.caught && !root.extracted;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up && event.inside {
+                    root.move-runner(root.map-cell(Point2D.new(event.x, event.y)));
+                }
+            }
+        }
+    }
+
+    guard-status := Text {
+        x: 484px; y: 67px; width: 192px; height: 26px; color: #b2e8d9;
+        text <- root.caught ? "Runner caught" : root.extracted ? "Extracted" : root.active ? root.guard-state : "Ready";
+    }
+    Text { x: 484px; y: 102px; width: 192px; height: 22px; color: #a1bad0;
+        text <- Strings.format("Detections  {}", root.acquisitions); }
+    setup-button := Button {
+        x: 484px; y: 145px; width: 192px; height: 36px;
+        text <- root.active ? "Reset" : "Start"; clicked => { root.start(); }
+    }
+    gate-button := Button {
+        x: 484px; y: 193px; width: 192px; height: 36px; enabled <- root.active;
+        text <- root.gate-closed ? "Open shutter" : "Close shutter";
+        clicked => { root.set-gate(!root.gate-closed); }
+    }
+    clock-button := Button {
+        x: 484px; y: 241px; width: 192px; height: 36px;
+        text <- root.automatic ? "Pause simulation" : "Resume simulation";
+        clicked => { root.automatic = !root.automatic; }
+    }
+    step-button := Button {
+        x: 484px; y: 289px; width: 192px; height: 36px; text: "Step 0.125 s";
+        enabled <- root.active && !root.automatic; clicked => { root.advance(0.125); }
+    }
+    Text { x: 20px; y: 357px; width: 656px; height: 25px; color: #9dbacf;
+        text: "Click a tile to move the runner. Reach the green exit without being caught."; }
+}

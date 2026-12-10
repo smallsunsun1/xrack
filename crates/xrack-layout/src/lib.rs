@@ -18,7 +18,7 @@ pub use drag::{DragDispatch, DragUpdate};
 pub use edit::selection_drag_axis;
 pub use edit::{EditAction, TextEdit, TextEditContext, TextPosition};
 use engine::{anchors, clip, flow, frame, frame_projection, geometry, grid, linear, transform};
-pub use file_drop::{FileDragInput, FileDropScope, TextDrop};
+pub use file_drop::{FileDragInput, FileDropScope, FileDropTargets, TextDrop};
 pub use focus_observers::{FocusDelivery, FocusObservers};
 #[doc(hidden)]
 pub use frame::{FrameCache, FrameItem, FramePreparation, FrameRequestOutcome, PreparedFrame};

@@ -12,3 +12,36 @@ export component CompositionHost inherits Window {
         increment := Button { text <- "XRack increment"; clicked => { root.count += 1; } }
     }
 }
+
+export component CompositionKeyboardForm inherits Window {
+    width <- 340px;
+    height <- 260px;
+    in-out property <string> draft: "";
+    out property <string> saved: "";
+
+    editor := LineEdit {
+        anchor-left: parent.left;
+        anchor-right: parent.right;
+        anchor-top: parent.top;
+        anchor-margin: 16px;
+        height <- 44px;
+        accessible-name <- "Embedded draft";
+        text <-> root.draft;
+    }
+    result := Label {
+        anchor-left: parent.left;
+        anchor-right: parent.right;
+        anchor-top: editor.bottom;
+        anchor-margin: 16px;
+        text <- root.saved == "" ? "No draft saved" : "Saved draft: " + root.saved;
+    }
+    submit := Button {
+        anchor-left: parent.left;
+        anchor-right: parent.right;
+        anchor-bottom: parent.bottom;
+        anchor-margin: 16px;
+        height <- 44px;
+        text <- "Save embedded draft";
+        clicked => { root.saved = root.draft; }
+    }
+}

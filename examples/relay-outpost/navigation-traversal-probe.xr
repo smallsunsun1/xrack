@@ -1,5 +1,5 @@
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
-import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTransfer3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationPathFollower3D, NavigationRoute3D, NavigationTransfer3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
 
 export component NavigationTraversalProbe inherits Window {
     in-out property <bool> close: false;
@@ -85,6 +85,9 @@ export component NavigationTraversalProbe inherits Window {
         if root.route.found { pilot.follow-route(root.route); }
         else { pilot.stop(); }
     }
+    callback plan-avoiding(back: bool, avoiding: [string]) => {
+        root.route = nav.plan-avoiding(back ? root.center : root.west, back ? root.west : root.center, 0.12, avoiding);
+    }
 
     callback reject-bad-route() -> bool => {
         let bad = NavigationTransfer3D { arrival: root.first.departure, ..root.first };
@@ -96,4 +99,54 @@ export component NavigationTraversalProbe inherits Window {
     callback follow-ground(actual: point3d) -> bool => { walker.follow-route(root.route, actual) }
     callback observe-ground(actual: point3d) => { walker.observe-ground(actual); }
     callback complete-ground(ticket: int, actual: point3d) -> bool => { walker.complete-transfer(ticket, actual) }
+}
+
+export component NavigationCostProbe3D inherits Window {
+    in-out property <float> near-cost: 0.5;
+    in-out property <bool> fixed: true;
+    in-out property <bool> wrong-id: false;
+    out property <bool> found <- root.route.found;
+    out property <int> faces <- Model.count(root.route.faces);
+    out property <int> transfers <- Model.count(root.route.transfers);
+    out property <string> selected <- root.first.id;
+    out property <bool> reversed <- root.first.reversed;
+    out property <int> links <- nav.traversal-link-count;
+
+    private property <point3d> source: Point3D.new(3, 0, 4);
+    private property <point3d> target: Point3D.new(100, 0, 4);
+    private property <NavigationRoute3D> route;
+    private property <NavigationTransfer3D> absent;
+    private property <NavigationTransfer3D> first <- Model.at(root.route.transfers, 0, root.absent);
+    private property <[NavigationMeshLinkCost3D]> no-costs;
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(0, 0, 0) },
+            NavigationPoint3D { position: Point3D.new(140, 0, 0) },
+            NavigationPoint3D { position: Point3D.new(0, 0, 50) },
+        ];
+        triangles: [NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true }];
+        traversal-links: [
+            NavigationMeshLink3D {
+                id: "near", from: Point3D.new(5, 0, 4), to: Point3D.new(98, 0, 4),
+                tolerance: 0.05, enabled: true, two-way: true, penalty: 0.5,
+            },
+            NavigationMeshLink3D {
+                id: "service", from: Point3D.new(35, 0, 4), to: Point3D.new(100, 0, 4),
+                tolerance: 0.05, enabled: true, two-way: false, penalty: 0,
+            },
+        ];
+        traversal-costs <- root.fixed ? [
+            NavigationMeshLinkCost3D { id: "near", cost: root.near-cost },
+            NavigationMeshLinkCost3D { id: root.wrong-id ? "missing" : "service", cost: 0.1 },
+        ] : root.no-costs;
+    }
+
+    callback bake() -> bool => { nav.bake() }
+    callback plan(back: bool) => {
+        root.route = nav.plan(back ? root.target : root.source, back ? root.source : root.target, 0.05);
+    }
+    callback plan-avoiding(back: bool, avoiding: [string]) => {
+        root.route = nav.plan-avoiding(back ? root.target : root.source, back ? root.source : root.target, 0.05, avoiding);
+    }
 }

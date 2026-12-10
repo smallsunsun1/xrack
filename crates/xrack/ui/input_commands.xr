@@ -1,0 +1,133 @@
+import { GameInputFrame } from "replay.xr";
+
+export struct GameCommandStep { pressed: int, held: int }
+export struct GameInputCommand { id: string, steps: [GameCommandStep], max-gap-ticks: int, buffer-ticks: int }
+
+struct CommandPressSample { tick: int, pressed: int, held: int }
+struct BufferedCommand { id: string, tick: int, buffer-ticks: int }
+
+export component GameCommandBuffer inherits Rectangle {
+    in property <[GameInputCommand]> commands;
+    out property <int> tick: 0;
+    out property <int> pending-count <- Model.count(root.pending);
+
+    private property <[GameInputCommand]> configured;
+    private property <[GameInputCommand]> staging;
+    private property <[GameCommandStep]> copied-steps;
+    private property <[CommandPressSample]> history;
+    private property <[BufferedCommand]> pending;
+    private property <CommandPressSample> missing-sample;
+    private property <int> capacity: 0;
+    private property <int> longest: 0;
+    private property <int> winner-size: 0;
+    private property <GameInputCommand> winner;
+    private property <bool> valid: false;
+    private property <bool> matches: false;
+    private property <int> previous-tick: 0;
+
+    visible: false;
+
+    callback matched(id: string);
+
+    callback reset() => {
+        root.tick = 0;
+        root.history = [];
+        root.pending = [];
+    }
+
+    callback configure() -> bool => {
+        root.valid = Model.count(root.commands) <= 64;
+        root.staging = [];
+        root.longest = 0;
+        if root.valid {
+            for command in root.commands {
+                if root.valid {
+                    let count = Model.count(command.steps);
+                    root.valid = command.id != "" && Model.index-of(root.staging, "id", command.id) < 0
+                        && count >= 1 && count <= 16 && command.buffer-ticks >= 0
+                        && command.max-gap-ticks >= (count == 1 ? 0 : 1);
+                    root.copied-steps = [];
+                    if root.valid {
+                        for part in command.steps {
+                            if root.valid {
+                                root.valid = part.pressed > 0 && part.held >= 0;
+                                if root.valid { Model.append(root.copied-steps, part); }
+                            }
+                        }
+                        if root.valid {
+                            Model.append(root.staging, GameInputCommand { steps: root.copied-steps, ..command });
+                            root.longest = Math.max(root.longest, count);
+                        }
+                    }
+                }
+            }
+        }
+        if root.valid {
+            root.configured = root.staging;
+            root.capacity = root.longest;
+            root.reset();
+        }
+        root.copied-steps = [];
+        root.staging = [];
+        root.valid
+    }
+
+    pure function has-pending(id: string) -> bool {
+        Model.index-of(root.pending, "id", id) >= 0
+    }
+
+    callback consume(id: string) -> bool => {
+        let row = Model.index-of(root.pending, "id", id);
+        if row >= 0 { Model.remove(root.pending, row); }
+        row >= 0
+    }
+
+    callback match-suffix(command: GameInputCommand, count: int) -> bool => {
+        let offset = Model.count(root.history) - count;
+        root.matches = offset >= 0;
+        for part[index] in command.steps {
+            if root.matches {
+                let sample = Model.at(root.history, offset + index, root.missing-sample);
+                root.matches = Math.bit-and(sample.pressed, part.pressed) == part.pressed
+                    && Math.bit-and(sample.held, part.held) == part.held
+                    && (index == 0 || sample.tick - root.previous-tick <= command.max-gap-ticks);
+                root.previous-tick = sample.tick;
+            }
+        }
+        root.matches
+    }
+
+    callback step(input: GameInputFrame) -> string => {
+        root.winner-size = 0;
+        if input.pressed >= 0 && input.held >= 0 && input.released >= 0 {
+            root.tick += 1;
+            let count = Model.count(root.pending);
+            for index in count {
+                let row = count - 1 - index;
+                let entry = Model.at(root.pending, row, BufferedCommand { id: "", tick: 0, buffer-ticks: 0 });
+                if root.tick - entry.tick > entry.buffer-ticks { Model.remove(root.pending, row); }
+            }
+            if input.pressed > 0 && root.capacity > 0 {
+                if Model.count(root.history) >= root.capacity { Model.remove(root.history, 0); }
+                Model.append(root.history, CommandPressSample { tick: root.tick, pressed: input.pressed,
+                    held: Math.bit-or(input.held, input.pressed) });
+                for command in root.configured {
+                    let size = Model.count(command.steps);
+                    if size > root.winner-size && root.match-suffix(command, size) {
+                        root.winner = command;
+                        root.winner-size = size;
+                    }
+                }
+            }
+        }
+        let id = root.winner-size > 0 ? root.winner.id : "";
+        if id != "" {
+            let row = Model.index-of(root.pending, "id", id);
+            let entry = BufferedCommand { id: id, tick: root.tick, buffer-ticks: root.winner.buffer-ticks };
+            if row >= 0 { Model.set(root.pending, row, entry); }
+            else { Model.append(root.pending, entry); }
+            root.matched(id);
+        }
+        id
+    }
+}

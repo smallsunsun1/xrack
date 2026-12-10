@@ -18,6 +18,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.xrack.platform.XRackSdk
@@ -56,6 +57,7 @@ open class EmbeddedActivity : Activity() {
 
     private val restoredProperties = arrayOf("draft", "save-count", "orders", "route-path")
     private val restorationKey = "dev.xrack.consumer.screen-state"
+    private val restorationHomeLink = "xrack-sdk-restore://home"
     private var restoration = false
     private var workspace: String? = null
     private var xrack: XRackSurfaceView? = null
@@ -86,7 +88,8 @@ open class EmbeddedActivity : Activity() {
         val authentication = intent.getBooleanExtra("xrack-authentication", false)
         val credentials = intent.getBooleanExtra("xrack-credentials", false)
         val location = intent.getBooleanExtra("xrack-location", false)
-        val fileDrop = intent.getBooleanExtra("xrack-file-drop", false)
+        val anchoredFileDrag = intent.getBooleanExtra("xrack-file-drag", false)
+        val fileDrop = intent.getBooleanExtra("xrack-file-drop", false) || anchoredFileDrag
         val photoPicker = intent.getBooleanExtra("xrack-photo-picker", false)
         val shareSheet = intent.getBooleanExtra("xrack-share-sheet", false)
         val documentPicker = intent.getBooleanExtra("xrack-document-picker", false)
@@ -132,7 +135,8 @@ open class EmbeddedActivity : Activity() {
         val geometry = intent.getBooleanExtra("xrack-geometry", false)
         val textMenuOnly = intent.getBooleanExtra("xrack-edit-menu", false)
         val navigation = intent.getBooleanExtra("xrack-back", false)
-        restoration = intent.getBooleanExtra("xrack-restore", false)
+        val opensRestorationHome = XRackAppLinks.incomingUrl(intent)?.toString() == restorationHomeLink
+        restoration = this is RestorationActivity || intent.getBooleanExtra("xrack-restore", false)
         workspace = intent.getStringExtra("xrack-window")?.takeIf { it == "A" || it == "B" }
         if ((navigation || restoration) && Build.VERSION.SDK_INT >= 33) {
             view.installSystemBack(this, ::finishAfterTransition)
@@ -253,7 +257,7 @@ open class EmbeddedActivity : Activity() {
             return
         }
         if (fileDrop) {
-            showFileDrop(view)
+            if (anchoredFileDrag) showAnchoredFileDrag(view) else showFileDrop(view)
             return
         }
         if (authentication) {
@@ -369,6 +373,8 @@ open class EmbeddedActivity : Activity() {
         if (restoration) {
             if (saved != null) view.invoke("restore-navigation")
             showRestoration(view, saved != null)
+            // A recreated Activity retains its original Intent. New links arrive in onNewIntent.
+            if (savedInstanceState == null && opensRestorationHome) view.invoke("open-home-from-link")
             return
         }
         val status = TextView(this).apply { text = "Native Android host" }
@@ -407,11 +413,22 @@ open class EmbeddedActivity : Activity() {
                         check(input.setComposingText("ni", 1)) { "first preedit" }
                         check(input.setComposingText("nihao", 1)) { "second preedit" }
                         check(view.getInt("text-edits") == edits) { "preedit published a callback" }
-                        check(input.commitText("你好", 1)) { "commitText" }
-                        check(input.getTextBeforeCursor(8, 0).toString() == "a你好") { "caret before suffix" }
-                        check(input.getTextAfterCursor(8, 0).toString() == "cd") { "retained suffix" }
-                        check(view.getInt("text-edits") == edits + 1L) { "expected one edited callback" }
-                        "XRack input method passed"
+                        if (intent.getBooleanExtra("xrack-accessibility-ime", false)) {
+                            check(input.setComposingText("候選🚀", 1)) { "stage accessibility preedit" }
+                            check(view.getInt("text-edits") == edits) { "preedit published a callback" }
+                            view.setValue("requests-enabled", XRackValue.Bool(true))
+                            view.on("resolve") {
+                                check(getInt("text-edits") == edits + 1L) { "submit should observe one committed edit" }
+                                getValue("draft")
+                            }
+                            "XRack composition pending"
+                        } else {
+                            check(input.commitText("你好", 1)) { "commitText" }
+                            check(input.getTextBeforeCursor(8, 0).toString() == "a你好") { "caret before suffix" }
+                            check(input.getTextAfterCursor(8, 0).toString() == "cd") { "retained suffix" }
+                            check(view.getInt("text-edits") == edits + 1L) { "expected one edited callback" }
+                            "XRack input method passed"
+                        }
                     } finally {
                         input.closeConnection()
                     }
@@ -729,6 +746,10 @@ open class EmbeddedActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (restoration && XRackAppLinks.incomingUrl(intent)?.toString() == restorationHomeLink) {
+            xrack?.invoke("open-home-from-link")
+            return
+        }
         XRackLocalNotifications.activation(intent)?.let { activation ->
             reminderPanel?.let { view -> showReminderActivation(view, activation) }
             return
@@ -1160,6 +1181,33 @@ open class EmbeddedActivity : Activity() {
         }
     }
 
+    private fun showAnchoredFileDrag(view: XRackSurfaceView) {
+        view.setValue("show-drag-source", XRackValue.Bool(true))
+        view.on("imported") { values ->
+            val paths = (values.single() as XRackValue.List).values.map { (it as XRackValue.String).value }
+            view.setValue("contents", XRackValue.String(paths.joinToString(" | ") { path ->
+                val file = File(path)
+                "${file.name}: ${file.readText()}"
+            }))
+            null
+        }
+        setContentView(FrameLayout(this).apply { addView(view, FrameLayout.LayoutParams(-1, -1)) })
+        val paths = listOf("巡检.TXT" to "first", "next.md" to "second").map { (name, contents) ->
+            File(cacheDir, name).apply { writeText(contents) }
+        }
+        val source = view.attachFileDrag("file-drag-handle", paths)
+        fileTask = MainScope().launch {
+            try {
+                source.awaitReady()
+                view.setValue("drag-ready", XRackValue.Bool(true))
+            } catch (canceled: CancellationException) {
+                throw canceled
+            } catch (failure: Exception) {
+                view.setValue("contents", XRackValue.String(failure.message.orEmpty()))
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun showFileDrop(view: XRackSurfaceView) {
         view.on("imported") { values ->
@@ -1208,3 +1256,5 @@ open class EmbeddedActivity : Activity() {
 }
 
 class OrientationActivity : EmbeddedActivity()
+
+class RestorationActivity : EmbeddedActivity()

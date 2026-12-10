@@ -1,0 +1,318 @@
+import { CharacterPortal2D, CharacterPortal3D, PhysicsPortal2D, PhysicsPortal3D, PortalMouth2D, PortalMouth3D, PortalTransit } from "../../crates/xrack/ui/physics_portal.xr";
+import { BodyPose2D, PhysicsWorld2D, TileCharacter2D } from "../../crates/xrack/ui/game2d.xr";
+
+export component PhaseRelay inherits Window {
+    title: "XRack · Phase Relay"; width: 840px; height: 484px; background: #111925;
+
+    in property <bool> realtime: true;
+    in-out property <bool> two-way: true;
+    in-out property <bool> crew: false;
+    out property <int> forward-count;
+    out property <int> reverse-count;
+    out property <int> rejected-count;
+    out property <point2d> position-2d <- root.crew ? crew-tile.position
+        : root.body-2d > 0 ? root.planar-pose.position : Point2D.new(42px, 132px);
+    out property <point3d> position-3d <- root.body-3d > 0 ? Physics3D.position(root.world, root.body-3d)
+        : Point3D.new(-1.63, 0.25, 0.36);
+    out property <vector2d> velocity-2d <- root.crew ? crew-tile.velocity : planar.velocity(root.body-2d);
+    out property <vector3d> velocity-3d <- Physics3D.velocity(root.world, root.body-3d);
+    out property <bool> shutter;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <int> body-2d;
+    private property <int> body-3d;
+    private property <int> shutter-2d;
+    private property <int> shutter-3d;
+    private property <int> elapsed;
+    private property <[int]> crew-tiles;
+    private property <float> crew-speed: 2.65;
+    private property <vector2d> crew-motion-2d;
+    private property <vector3d> crew-motion-3d;
+    private property <float> crew-angle: 0;
+    private property <quaternion3d> crew-facing;
+    private property <bool> playing;
+    private property <BodyPose2D> planar-pose <- planar.pose(root.body-2d);
+    private property <vector3d> facing <- Physics3D.rotation(root.world, root.body-3d);
+    private property <color> gate-a: #75cce8;
+    private property <color> gate-b: #f3b0e2;
+    private property <PortalMouth2D> gate-a-2d: PortalMouth2D { center: Point2D.new(105px, 132px), angle: 180, aperture: 94px };
+    private property <PortalMouth2D> gate-b-2d: PortalMouth2D { center: Point2D.new(260px, 116px), angle: 90, aperture: 94px };
+    private property <PortalMouth3D> gate-a-3d: PortalMouth3D {
+        center: Point3D.new(-1, 0.25, 0.36),
+        orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 180), width: 0.94, height: 0.88,
+    };
+    private property <PortalMouth3D> gate-b-3d: PortalMouth3D {
+        center: Point3D.new(1.15, 0.25, -0.24),
+        orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), -90), width: 0.94, height: 0.88,
+    };
+
+    planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
+    clock := GameClock {
+        running <- root.playing && root.realtime;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+    portal-2d := PhysicsPortal2D {
+        world <- planar.physics-world; body <- root.body-2d;
+        entrance <- root.gate-a-2d; exit <- root.gate-b-2d;
+        two-way <- root.two-way; aperture-margin: 11px; exit-offset: 20px;
+        transferred(body, reverse) => { root.record(reverse); }
+        rejected(body, reverse) => { root.rejected-count += 1; }
+    }
+    portal-3d := PhysicsPortal3D {
+        world <- root.world; body <- root.body-3d;
+        entrance <- root.gate-a-3d; exit <- root.gate-b-3d;
+        two-way <- root.two-way; aperture-margin: 0.11; exit-offset: 0.20;
+        transferred(body, reverse) => { root.record(reverse); }
+        rejected(body, reverse) => { root.rejected-count += 1; }
+    }
+    crew-tile := TileCharacter2D {
+        visible: false; position: Point2D.new(42px, 132px);
+        tiles <- root.crew-tiles; map-columns: 19; tile-width: 20px; tile-height: 10px;
+        gravity: 0px; body-width: 22px; body-height: 16px;
+        speed <- root.crew-speed * 100px;
+    }
+    crew-portal-2d := CharacterPortal2D {
+        position <- crew-tile.position; entrance <- root.gate-a-2d; exit <- root.gate-b-2d;
+        two-way <- root.two-way; aperture-margin: 11px; exit-offset: 20px;
+        transfer(passage) => {
+            crew-tile.try-teleport(passage.arrival, passage.destination,
+                Transform2D.map-vector(Transform2D.rotation(passage.angle), crew-tile.velocity))
+        }
+        transferred(passage) => {
+            root.crew-motion-2d = Transform2D.map-vector(Transform2D.rotation(passage.angle), root.crew-motion-2d);
+            root.crew-angle += passage.angle;
+            root.record(passage.transit == PortalTransit::Reverse);
+        }
+        rejected(passage) => { root.rejected-count += 1; }
+    }
+    crew-portal-3d := CharacterPortal3D {
+        world <- root.world; character <- root.body-3d; entrance <- root.gate-a-3d; exit <- root.gate-b-3d;
+        radius: 0.11; segment-height: 0.14; two-way <- root.two-way; aperture-margin: 0.18; exit-offset: 0.20;
+        transferred(passage) => {
+            root.crew-motion-3d = Quaternion3D.rotate(passage.rotation, root.crew-motion-3d);
+            root.crew-facing = Quaternion3D.compose(root.crew-facing, passage.rotation);
+            Physics3D.set-character-movement(root.world, root.body-3d, root.crew-motion-3d);
+            root.record(passage.transit == PortalTransit::Reverse);
+        }
+        rejected(passage) => { root.rejected-count += 1; }
+    }
+
+    callback record(reverse: bool) => {
+        if reverse { root.reverse-count += 1; } else { root.forward-count += 1; }
+    }
+
+    callback toggle-shutter() => {
+        root.shutter = !root.shutter;
+        root.refresh-shutter();
+    }
+
+    callback toggle-crew() => {
+        root.crew = !root.crew;
+        root.playing = false;
+        root.forward-count = 0;
+        root.reverse-count = 0;
+        root.rejected-count = 0;
+    }
+
+    callback refresh-shutter() => {
+        if root.shutter {
+            root.shutter-2d = planar.add-box(Point2D.new(260px, 140px), Vector2D.new(72px, 24px), 0, 0, 0);
+            root.shutter-3d = Physics3D.add-box(root.world, Point3D.new(1.15, 0.25, 0),
+                Vector3D.new(0.72, 0.88, 0.24), 0, 0, 0);
+        } else {
+            Physics3D.remove(planar.physics-world, root.shutter-2d);
+            Physics3D.remove(root.world, root.shutter-3d);
+            root.shutter-2d = 0;
+            root.shutter-3d = 0;
+        }
+        if root.crew {
+            for index in (304 - Model.count(root.crew-tiles)) { Model.append(root.crew-tiles, -1); }
+            for row in 3 {
+                for column in 4 {
+                    Model.set(root.crew-tiles, (13 + row) * 19 + 11 + column, root.shutter ? 1 : -1);
+                }
+            }
+        }
+    }
+
+    callback launch(reverse: bool, speed: float, lateral: float) => {
+        planar.clear();
+        Physics3D.clear(root.world);
+        root.refresh-shutter();
+        let planar-start = reverse ? Point2D.new(260px, 179px) : Point2D.new(42px, 132px + lateral * 100px);
+        let spatial-start = reverse ? Point3D.new(1.15, 0.25, 0.39) : Point3D.new(-1.63, 0.25 + lateral, 0.36);
+        let motion-2d = reverse ? Vector3D.new(0, -speed, 0) : Vector3D.new(speed, 0, 0);
+        let motion-3d = reverse ? Vector3D.new(0, 0, -speed) : Vector3D.new(speed, 0, 0);
+        root.forward-count = 0;
+        root.reverse-count = 0;
+        root.rejected-count = 0;
+        root.elapsed = 0;
+        if root.crew {
+            root.body-2d = 0;
+            root.body-3d = Physics3D.add-character(root.world, spatial-start, 0.11, 0.14);
+            Physics3D.set-character-movement(root.world, root.body-3d, motion-3d);
+            root.crew-motion-3d = motion-3d;
+            root.crew-motion-2d = Vector2D.new(motion-2d.x * 100px, motion-2d.y * 100px);
+            root.crew-speed = speed;
+            root.crew-angle = reverse ? -90 : 0;
+            root.crew-facing = Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), reverse ? 90 : 0);
+            crew-tile.teleport(planar-start);
+            crew-tile.velocity = root.crew-motion-2d;
+            let planar-armed = crew-portal-2d.arm(root.elapsed);
+            let spatial-armed = crew-portal-3d.arm();
+            root.playing = planar-armed && spatial-armed;
+        } else {
+            root.body-2d = planar.add-box(planar-start, Vector2D.new(22px, 16px), 1, 0, 0);
+            root.body-3d = Physics3D.add-box(root.world, spatial-start, Vector3D.new(0.22, 0.16, 0.16), 1, 0, 0);
+            Physics3D.set-linear-velocity(planar.physics-world, root.body-2d, motion-2d);
+            Physics3D.set-linear-velocity(root.world, root.body-3d, motion-3d);
+            let planar-armed = portal-2d.arm();
+            let spatial-armed = portal-3d.arm();
+            root.playing = planar-armed && spatial-armed;
+        }
+        clock.restart();
+    }
+
+    callback turn-around(speed: float) => {
+        if root.crew {
+            root.crew-motion-2d = Vector2D.new(0px, -speed * 100px);
+            crew-tile.velocity = root.crew-motion-2d;
+            root.crew-motion-3d = Vector3D.new(0, 0, -speed);
+            Physics3D.set-character-movement(root.world, root.body-3d, root.crew-motion-3d);
+        } else {
+            Physics3D.set-linear-velocity(planar.physics-world, root.body-2d, Vector3D.new(0, -speed, 0));
+            Physics3D.set-linear-velocity(root.world, root.body-3d, Vector3D.new(0, 0, -speed));
+        }
+    }
+
+    callback observe() => {
+        if root.crew {
+            crew-portal-2d.observe(root.elapsed);
+            crew-portal-3d.observe();
+        } else {
+            portal-2d.observe();
+            portal-3d.observe();
+        }
+    }
+
+    callback advance(steps: int) => {
+        if root.playing {
+            for step in Math.clamp(steps, 0, 128) {
+                if root.crew {
+                    let axis = root.crew-speed > 0 ? root.crew-motion-2d.x / (root.crew-speed * 100px) : 0;
+                    crew-tile.step(1 / 60.0, axis, false);
+                } else { planar.step(); }
+                Physics3D.step(root.world);
+                root.elapsed += 1;
+                root.observe();
+            }
+            if root.realtime && root.elapsed >= 28 { root.playing = false; }
+        }
+    }
+
+    Text { x: 25px; y: 14px; text: "Phase Relay"; font-size: 32px; color: #eff5fd; }
+    Text {
+        x: 26px; y: 63px; color: #a7b7ce;
+        text <- root.crew ? "Guide a tile character and a capsule through the gates."
+            : "Send a pod through the gate and watch its heading turn.";
+    }
+    status := Text {
+        x: 576px; y: 59px; width: 239px; height: 26px; horizontal-alignment: right;
+        color <- root.rejected-count > 0 ? #ffad9e : #b6dbea;
+        text <- root.rejected-count > 0 ? "Exit occupied"
+            : root.reverse-count == 2 ? "B → A complete"
+            : root.forward-count == 2 ? "A → B complete"
+            : root.shutter ? "Shutter closed" : "Gates ready";
+    }
+
+    Rectangle {
+        x: 24px; y: 103px; width: 380px; height: 278px; background: #1a2a3e; border-radius: 10px; clip: true;
+        Text { x: 15px; y: 14px; text: "2D · Flight plan"; color: #b6c8de; }
+        for line in 7 : Rectangle {
+            x: 16px; y <- 55px + line * 30px; width: 348px; height: 1px; background: #213349;
+        }
+        Rectangle { x: 102px; y: 85px; width: 6px; height: 94px; border-radius: 3px; background <- root.gate-a; }
+        Text { x: 82px; y: 61px; width: 45px; height: 20px; text: "A"; color <- root.gate-a; horizontal-alignment: center; }
+        Rectangle { x: 213px; y: 113px; width: 94px; height: 6px; border-radius: 3px; background <- root.gate-b; }
+        Text { x: 305px; y: 106px; width: 30px; height: 20px; text: "B"; color <- root.gate-b; horizontal-alignment: center; }
+        Rectangle {
+            x <- root.crew ? 220px : 224px; y <- root.crew ? 130px : 128px;
+            width <- root.crew ? 80px : 72px; height <- root.crew ? 30px : 24px;
+            border-radius: 3px; background: #ad685e; visible <- root.shutter;
+        }
+        Rectangle {
+            x <- root.position-2d.x - 11px; y <- root.position-2d.y - 8px;
+            width: 22px; height: 16px; border-radius: 4px; background: #ffcf8b;
+            transform <- Transform2D.rotation(root.crew ? root.crew-angle : root.planar-pose.angle);
+            Rectangle { x: 14px; y: 3px; width: 4px; height: 10px; border-radius: 2px; background: #805448; }
+        }
+    }
+
+    SceneView3D {
+        x: 424px; y: 103px; width: 392px; height: 278px; camera: "orbit";
+        scene-background: #1a2a3e; ambient-intensity: 0.85; scene-tone-map: none;
+        orbit := Camera3D {
+            position: Point3D.new(1.9, 2.75, 5.8);
+            look-at-point: Point3D.new(0, 0.20, 0.20); orthographic-height: 3.18;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.75, -0.6));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.27, 0.21);
+            scale: Vector3D.new(4.7, 0.08, 2.3); color: #324760;
+        }
+        for side in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-1, 0.25, side == 0 ? -0.11 : 0.83);
+            scale: Vector3D.new(0.07, 0.98, 0.075); color <- root.gate-a;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-1, 0.72, 0.36);
+            scale: Vector3D.new(0.07, 0.075, 1.01); color <- root.gate-a;
+        }
+        for side in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(side == 0 ? 0.68 : 1.62, 0.25, -0.24);
+            scale: Vector3D.new(0.075, 0.98, 0.07); color <- root.gate-b;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.15, 0.72, -0.24);
+            scale: Vector3D.new(1.01, 0.075, 0.07); color <- root.gate-b;
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.15, 0.25, 0); visible <- root.shutter;
+            scale: Vector3D.new(0.72, 0.88, 0.24); color: #ad685e;
+        }
+        pod := Node3D {
+            position <- root.position-3d;
+            orientation <- root.crew ? root.crew-facing : Quaternion3D.from-euler(Vector3D.new(root.facing.y, root.facing.x, root.facing.z));
+            Model3D {
+                mesh <- root.crew ? "primitive:sphere" : "primitive:box";
+                scale <- root.crew ? Vector3D.new(0.11, 0.18, 0.11) : Vector3D.new(0.22, 0.16, 0.16);
+                color: #ffcf8b;
+            }
+            Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0.084, 0.086, 0);
+                scale: Vector3D.new(0.037, 0.012, 0.11); color: #805448;
+            }
+        }
+    }
+    Text { x: 439px; y: 117px; text: "3D · Gate chamber"; color: #b6c8de; }
+
+    forward-button := Button {
+        x: 24px; y: 413px; width: 188px; height: 42px;
+        text: "Launch A → B"; clicked => { root.launch(false, 2.65, 0); }
+    }
+    reverse-button := Button {
+        x: 226px; y: 413px; width: 188px; height: 42px;
+        text: "Launch B → A"; clicked => { root.launch(true, 2.65, 0); }
+    }
+    shutter-button := Button {
+        x: 428px; y: 413px; width: 188px; height: 42px;
+        text <- root.shutter ? "Open exit" : "Block exit"; clicked => { root.toggle-shutter(); }
+    }
+    crew-button := Button {
+        x: 630px; y: 413px; width: 186px; height: 42px;
+        text <- root.crew ? "Use cargo" : "Use crew"; clicked => { root.toggle-crew(); }
+    }
+}

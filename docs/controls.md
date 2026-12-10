@@ -995,6 +995,10 @@ Call in `GameClock.step` `actor.step(delta, horizontal, jump)`. `horizontal` Yes
 
 `jump-buffer-seconds` A jump input will be kept in the air, and the next step will be to consume the request and jump after the inside of the window. `coyote-seconds` Allows the player to jump when he or she has just left the drawing or moving the platform. Both properties are defaulted `0` and timed by the number of simulators passed to `step`. `jump-pending` indicates that there are still requests to wait for location, and `jump-count` records the actual number of jumps. `jumped()` Triggers after moving at that step. Active passage through the platform or transmission removes pending requests and departures and transports divides the jump count to zero.
 
+Set `jump-cut-factor` to a value below 1 to shorten a jump when the player releases the input. For example, `0.42` keeps 42% of the jump's current upward speed. Call `step-input(seconds, horizontal, vertical, jump, jump-released)` with the press and release edges from the current fixed step. If both edges arrive in the same step, the jump starts with reduced speed. An early release also shortens a buffered jump before takeoff. `release-jump()` handles a release separately and reports whether it shortened the jump. The default factor is `1`, and the cutoff preserves motion carried from moving platforms.
+
+Set `air-jumps` to the number of extra jumps per landing. A value of `1` enables double jump. An extra jump uses `air-jump-speed` in pixels per second, with zero inheriting `jump-speed`. A fresh press uses an extra jump only when no ground, coyote, ladder, or wall jump can start. When the allowance is exhausted, the usual buffer can queue the press. Read `air-jumps-left` for the available count and `air-jump-count` for the number used since the last teleport. `air-jumped(remaining)` fires after an extra jump and before the general `jumped()` callback. Landing restores the allowance, and changing the limit in the air preserves jumps already spent.
+
 `on-floor` and `floor-cell` can be updated with location, `hit-wall` and `hit-ceiling` record the latest step. The character triggers `landed(cell)` once when it falls from the air to the floor. `teleport(destination)` Reshaping speed and collision markings, the destination of which should be in idle space.
 
 Configure `TileCharacter2D` `one-way: [2]` to use frame block 2 as a one-way platform. `on-one-way` indicates that the role is held on the one-way top side. The call `drop-through()` is then returned `true` and begins to drop, `drop-speed` is the initial drop speed, default per second `88px`. `dropping` indicates that the platform line that just left is being ignored. The role can still be placed on a lower one-way platform or physical floor, which is triggered by the original rule `landed(cell)`.
@@ -1029,15 +1033,27 @@ Import `PlatformNavigator2D`, `PlatformMotionProfile2D` and `PlatformRouteMotion
 
 `found` That means we found a route. Each `legs` given `kind`, `destination` and actually required `ticks`. Each fixed step `PlatformRouteMotion2D.input(position, destination, kind, profile, seconds, first)` generates the control and uses the same parameter and step length to call the role `step-axis`. The first step needs to be a jump or `drop-through()` by the return value. Climb to the stop point in the middle of the ladder and call `release-ladder()` so the character can stand on this level. Reprogramming after changes in impact maps or motion parameters.
 
-The planning supports up to 4096 drawings, 32 ladders, 32 lift connections and 256 docking points. The docking point is from the static plot floor. Available `max-leg-ticks` to limit the number of simulators for each action, such as walking, jumping, climbing, exit, etc. `plan()` The planning can be completed in one rotation. Use the frame interface below when responding to input during the planning period.
+The planning supports up to 4096 drawings, 32 ladders, 32 lift connections, 32 portal connections and 256 docking points. The docking point is from the static plot floor. Available `max-leg-ticks` to limit the number of simulators for each action, such as walking, jumping, climbing, exit, etc. `plan()` The planning can be completed in one rotation. Use the frame interface below when responding to input during the planning period.
 
 In VS Code preview **Platform Courier**, or run `bazel run --config=vsix //examples/beacon-relay:play_platform_courier`. Point **Send to relay** let the messenger skip the gap and climb to the ladder. During the planning period, targets can be changed, bridge panels installed or ladders blocked, with examples recalculated according to new conditions. [Platform Courier Example](../examples/beacon-relay/platform-courier.xr)
 
+#### Planning double jumps
+
+Set `PlatformNavigator2D.double-jump-enabled: true` to let the planner search for a route when normal links cannot reach the destination. `air-jump-speed` controls the second takeoff, with zero inheriting the profile's `jump-speed`. The planner tries candidate timings with the same tile character controller and only accepts a leg that spends one air jump and reaches the destination with ground support. Each candidate simulation counts as one unit of `advance-plan` work. The search expands from the reachable part of the map, so a longer route can contain several double jumps separated by landings.
+
+`PlatformLegKind2D::DoubleJump(arc)` records the zero-based `arc.second-tick` and the planned `arc.speed`. For these legs, allow one air jump, set the character's `air-jump-speed` to `arc.speed`, and pass the leg's current tick to `PlatformRouteMotion2D.input-at(position, destination, kind, profile, seconds, tick)`. Use the same profile and fixed step as the planner. **Block shaft** in Platform Courier, enable **Double jump**, and click **Send to relay** to see the courier bypass the closed ladder.
+
 #### 2D Outline Planning for Platform Road Search
 
-`begin-plan(from: point2d, destination: point2d) -> int` Freezes the current drawings, ladders, ladder connections and role parameters and returns the requested document. Use `advance-plan(ticket: int, budget: int) -> bool` to advance the current request. The budget is based on a processing module, with a maximum of 1024 units per unit, each of which checks a candidate docking point, a candidate link or a freight elevator connection. The last processing will solve the complete flow map. The example is a stand-alone `GameClock` with up to one advance per frame, and the default budget is 64.
+`begin-plan(from: point2d, destination: point2d) -> int` snapshots the tile map, ladders, lift links, portal links, and motion settings. Call `advance-plan(ticket: int, budget: int) -> bool` to advance the request by up to 1024 work units. A unit can sample a stop, test a link, visit a reachable stop, or try one double-jump timing. The example uses a standalone `GameClock` to advance the planner once per frame with a default budget of 64 units.
 
 `planning` indicates that the request is advancing. `plan-state: PlatformPlanState2D` can distinguish between `Ready`, `Unreachable`, `Cancelled` and `Invalidated`. Use `result(ticket: int) -> PlatformRoute2D` to take the route after completion. The new request replaces the previous document, `cancel-plan(ticket: int) -> bool` to cancel the current request. The caller can add `world-revision` to the edit world time to the request to expire earlier. The map content will also be compared when the route is published and accessed, so that the old route will not be valid because the drawings are modified in situ without an updated version number.
+
+#### Recovering a 2D platform route
+
+Use `PlatformRouteExclusions2D { lifts: [string], portals: [string] }` to skip failed links by ID before the planner builds the candidate edges. `begin-plan-avoiding(from, destination, avoiding) -> int` copies the exclusions into the request. Advance it with the usual `advance-plan` budget and read it with `result`. `plan-avoiding(from, destination, avoiding) -> PlatformRoute2D` runs the same search synchronously. Each exclusion covers both directions of that link type. A fresh `plan` or `begin-plan` starts with all available links.
+
+In **Platform Courier**, turn on **Enable reroute** and block the enabled gate while the courier is crossing. The courier records the failed link and starts a new budgeted route from its current standing position. If a lift fails mid-trip, the courier drops from the lift and steps toward the dock until it finds ground before requesting a route. A failed landing or an unreachable destination ends recovery. A new dispatch clears the exclusions. [Recovery example](../examples/beacon-relay/platform-courier.xr)
 
 #### 2D platform ladders in search of routes
 
@@ -1046,6 +1062,16 @@ Tie `PlatformNavigator2D.lift-links` `[PlatformLiftLink2D]`. For each connection
 The route `PlatformLegKind2D::Lift(trip)` holds the required ladder ID, the location of the two ends and the number of steps to be taken. Let the empty ladder `trip.departure` first and the character waits on the floor. Each fixed step `PlatformRouteMotion2D.lift-frame(trip, destination, position, tick, profile, seconds)` is then used to move the ladder and then press `horizontal` to advance the role. Checks the physical carrying position `passenger(platform, width, body-height)` for the duration of the load move. The character stepped on the floor of the destination before proceeding to the next segment. The number of steps of the route consists of climbing, passenger movement and departure steps, and the time that an empty ladder arrives from its current position is counted as waiting.
 
 Block the ladder in **Platform Courier** and click **Enable lift**. The messenger moves to the lower level of the escalator, the empty ladder returns from the upper level and the messenger ascends to the upper level for distribution. The reprogramming can be verified from the lower level after the elevator has been shut down. [Play Example](../examples/beacon-relay/platform-courier.xr) · [Elevator connection achieved](../crates/xrack/ui/platform_navigation.xr)
+
+#### Using a portal in a 2D platform route
+
+Bind `PlatformNavigator2D.portal-links` to `[PlatformPortalLink2D]`. Each link has a unique `id`, two standing character centers `from` and `to`, and two upright `PortalMouth2D` records `entrance` and `exit`. Place the standing centers in front of their respective mouths. Set `aperture-margin` to account for the character height, and use `exit-offset` to clear the exit plane. The link can be switched with `enabled`. `two-way` lets the planner simulate both directions.
+
+The planner uses the same tile character as the game to simulate the approach, check the arrival with `try-teleport`, and walk to the destination stop. When it finds valid portal edges, it chooses the route by total simulated ticks. A portal leg records the entry data and direction in `PlatformLegKind2D::Portal(trip)`.
+
+To replay the leg, bind `PlatformPortalMotion2D.position`, `grounded`, `speed`, `step-seconds`, and `max-ticks` to the same character and motion settings used to plan it. Wire `step(horizontal)` to the fixed-step controller and `transfer(passage)` to the collision-checked teleport. Confirm the current link still matches `trip.link`, then call `begin(trip: PlatformPortalTrip2D) -> bool` at the source stop and `advance() -> PlatformPortalState2D` each fixed step. `Arrived` means the character can start the next leg. `Failed` lets the game stop or request a fresh plan.
+
+In **Platform Courier**, click **Enable gate** and send the courier in either direction. Close the shutter with **Block gate** while the courier is using the gate to see how an occupied exit stops the route. [Platform Courier example](../examples/beacon-relay/platform-courier.xr) · [Component source](../crates/xrack/ui/platform_navigation.xr)
 
 #### 2D Mobile Platform
 
@@ -1104,6 +1130,16 @@ Import from `xrack/ui/game2d.xr` `FollowCamera2D`, bind `target` to the world po
 `dead-zone` Specifies the half width and half height of the two-axis non-responsive lens. As the point crosses the area, the camera gradually follows the nearest border. `half-life` Default `0.12` seconds eliminates half the remaining shift after a half-life. `velocity` is the number of seconds per second of the world coordinates, with `look-ahead` specifying the number of seconds to be observed in advance, and `look-ahead-limit` limiting the distance between two axes forward. `look-ahead` Default is 0.
 
 Call `shake(magnitude, seconds)` can trigger a motion vibration of a gradual decay at the time of the game event, using the range of logical pixels in the coordinates of the world. `shake-seed` controls replayable samples, `shake-offset` and `follow-center` can be read separately. `snap()` Aim immediately at the target and clear the vibrating, reset the sampling sequence, suitable for restarting the switch or replaying. Letge Hop triggers a vibration when landing and arriving at the beacon, while moving the camera forward with a role lateral velocity. [Letge Hop Example](../examples/beacon-relay/ledge-hop.xr) · [Standard module source code](../crates/xrack/ui/game2d.xr)
+
+#### Shared camera framing for groups
+
+Import `GroupCamera` and `CameraSubject` from `xrack/ui/group_camera.xr` to keep a group of actors in the same viewport. Bind the `subjects` model of world-space positions and radii, the viewport width divided by height as `aspect`, and the view's `orientation`. Call `step(seconds: float) -> bool` after moving the actors. It publishes a `CameraGroupFrame` with a world-space center, eye, orientation, visible width and height, and clip distances.
+
+- `padding` adds space around the subjects in camera coordinates. `minimum-height` limits zoom-in. `center-half-life` smooths the center. The camera expands immediately when any subject would move out of frame, including while the center is catching up, then contracts using `zoom-half-life`. Use `snap() -> bool` for a cut.
+- In 2D, use identity orientation and place subjects in the XY plane with Z zero. Express coordinates, radii and padding in logical pixels. Bind `Camera2D.center` to the frame center and `zoom` to the viewport height divided by `frame.height`, using the camera's supported zoom range.
+- In 3D, bind `Camera3D.position`, `orientation`, `orthographic-height`, `near-clip` and `far-clip` from the frame. `depth-padding` adds room along the view axis around the group. Empty or invalid inputs leave the last valid frame in place.
+
+Run `bazel run --config=vsix //examples/beacon-relay:play_squad_relay` or open **Squad Relay** in VS Code. Spread and shift the pilots to see the view expand. Gather them again to see it contract smoothly, or rotate the 3D camera to check the new framing. [Squad Relay example](../examples/beacon-relay/squad-relay.xr) · [Component source](../crates/xrack/ui/group_camera.xr)
 
 #### 2D and 3D lens sequence GameCameraSequence
 
@@ -1882,6 +1918,8 @@ Space Properties Available `animate position, orientation, scale { duration: 300
 
 Yes. `SceneView3D` Embedded `Node3D`, `Model3D`, `Camera3D`, `Light3D`, `ReflectionProbe3D` and `Item2D`. The child uses the local coordinate system of the parent node. Public transformations are `position: point3d`, `orientation: quaternion3d`, `scale: vector3d` and `pivot: point3d`, using origin and unit conversions by default. After declaring the node ID, you can select the camera or identify the pick-up result. Embedded node using the parent-child path, for example, `rig/eye`. The existing `model` can still provide additional records or scene objects.
 
+Use an ordinary `for` directly inside the viewport or a spatial node to place repeated children in that parent's coordinate space. Integer counts and models both work. The prepared scene and VS Code scene tree show a separate node for each row. Retained model rows keep their identity when the model changes. [Command Relay example](../examples/beacon-relay/command-relay.xr)
+
 - `Node3D` Provide grouping and local transformation. When the parent node is invisible, the entire branch is hidden.
 - Space node `opacity: float` is defaulted to 1, multiplied by the parent-child level. It applies to models and `Item2D` and also crosses the `Loader3D` and `Repeater3D` branches mounted by `scene-model`. Available `animate opacity` or state transition to dilute the whole group. When transparency is effective 0, the model and panel exit the drawing and pick-up, and the sub-scenes retain the original example. [Mount examples of transparency](../examples/puzzle3d/spatial_transitions.xr)
 - Directly read `world-position: point3d`, `world-orientation: quaternion3d`, `world-scale: vector3d`, for example, `target.world-position` via the ID of the declared node or space component example. These properties are derived from the scenes prepared by the point of view to which they belong, using the same hierarchical transformation, pivotal and physical position. `world-pose-ready: bool` After the visuals are ready to be true. [Example of node world position](../examples/puzzle3d/node_world_pose.xr)
@@ -2284,6 +2322,12 @@ Update position and physical world first, then callback from fixed step `sight.s
 
 Run `bazel run //examples/relay-outpost:play_shadow_relay`, or open an example preview. The walkway will be captured by a detector, and the road point behind the partition will be delivered. [Shadow Relay Example](../examples/relay-outpost/shadow-relay.xr) · [Component Source](../crates/xrack/ui/game3d.xr)
 
+For partial cover, import `SightSample3D` and bind `samples` to up to 64 weighted world-space positions, such as the head, torso, and feet. `exposure` is the visible weight divided by the total weight. Samples outside the cone or distance limit contribute to the total. Zero weights disable individual samples, and invalid sample data yields zero exposure. Set `minimum-exposure` between 0 and 1 to control how much of the target must be exposed before the acquisition timer runs.
+
+An empty sample list uses the original center ray. `in-cone`, `distance`, and `occluder` describe that center ray, and `last-seen` still records the target position for navigation. The same weighted query is available directly as `Physics3D.sight-exposure`.
+
+In **Cover Relay**, click **Start** to observe a courier whose head remains visible above a low wall. Click **Crouch**, then **Cross lane** to reach the dock under cover. **Step 0.125 s** advances the simulation and the acquisition timer together. [Cover Relay example](../examples/relay-outpost/cover-relay.xr)
+
 #### Triangular navigation grid NavigationMesh3D
 
 Import from `xrack/ui/navigation_mesh.xr` `NavigationMesh3D` and `NavigationTriangle3D` and from `xrack/ui/game3d.xr` `NavigationPoint3D`. `vertices` contains the coordinates of the world, `triangles` with indices `a`, `b`, `c` and `enabled` markings from zero to declare that it is feasible to walk on the surface. The adjacent index returns two vertex indices. The grid is at XZ for the ground, Y for the height, and supports the plane, the ramp and the separate floor.
@@ -2300,7 +2344,13 @@ Use `NavigationPathFollower3D.follow(points) -> bool` to load the route from the
 
 `traversal-links` in `NavigationMesh3D` or `NavigationTerrain3D` provides `NavigationMeshLink3D` for lifts, jumps or interactive breakbridges. Each has the only `id`, world coordinates `from` and `to`, and the `tolerance` that projectes the endpoint to the walkable surface. Use `enabled` to control whether or not it is enabled, and use `two-way` to allow reverse traffic. `penalty` Add road search costs by world unit, with multiple connections between the same opposite.
 
-Call after change of connection `bake()`. The end point needs to project to a different walkable triangle, which can be viewed by `traversal-link-count`. `plan()` returns `transfers` containing connection ID, point index for departure and arrival, world coordinates and `reversed` status. (c) Crossing the front and the rear, each along the navigation surface.
+Use `traversal-costs: [NavigationMeshLinkCost3D]` on either component to give a link a fixed crossing cost. Each record has the link `id` and a finite nonnegative `cost` in equivalent walking units. For example, a gate that takes 0.2 seconds at a walking speed of 2.5 units per second has a crossing cost of 0.5. The link's `penalty` is added to the configured cost. Links without a fixed cost use the distance between their projected endpoints.
+
+With fixed-cost links, search includes walking from the actual start and to the actual destination. It can compare direct walking and gate crossings within the same triangle. Routes through intermediate faces still use the face graph's walking estimates. Call `bake()` after editing the cost table. Duplicate IDs, unknown IDs, and invalid costs fail the bake and keep the previous navigation snapshot. In **Traverse Relay**, enable the phase gate and choose **Slow gate** to switch the next route to the ladder and jump. [Traverse Relay example](../examples/relay-outpost/traverse-relay.xr)
+
+Call `bake()` after editing a connection. Distance-based links connect different walkable triangles, and fixed-cost links can also connect points on the same walkable triangle. Inspect `traversal-link-count` to see how many links were baked. `plan()` returns `transfers` with the link ID, departure and arrival indices, projected positions, and a `reversed` flag.
+
+Call `plan-avoiding(from, to, tolerance, avoiding: [string]) -> NavigationRoute3D` to exclude traversal IDs for one route request. The exclusions apply in both directions. Future calls to `plan()` use the original baked links. `NavigationTerrain3D.plan-cells-avoiding(from, to, avoiding)` provides the same operation for cell indices.
 
 Pass the result `NavigationPathFollower3D.follow-route(route) -> bool`. When the follower reaches the starting point of the connection, `waiting` becomes real and sends a request for a document through `transfer-requested(request)`. Operations can play lifts or jumps and then call `complete-transfer(ticket: int) -> bool` to return the follower to movement at the end. `cancel-transfer(ticket: int) -> bool` Cancel the current request and stop the route. After re-planning or cessation, the instrument that was previously requested is invalidated.
 
@@ -2311,6 +2361,28 @@ Pass the result `NavigationPathFollower3D.follow-route(route) -> bool`. When the
 Import from `xrack/ui/navigation_mesh.xr` `NavigationGroundFollower3D`. When calling `follow-route(route, actual) -> bool`, `actual` is the real point of the world coordinates, which must be near the point of departure of the route. `reach-radius` and `reach-height` control levels and vertical tolerance differences, respectively. Each step starts with `ground-steer(actual, seconds) -> vector3d` the XZ move speed, hand it over to the role controller, and then goes to the physical world and calls `observe-ground(actual)` back to the new footer point.
 
 When you reach the connecting entrance, `transfer-requested(request)` sends a request with a bill of lading that follows the speed of zero on the ground and can be switched to a ladder or lift control. The physical role `complete-transfer(ticket, actual) -> bool` is called after the export has landed. Only if the instrument is valid and the footpoint is within the export margin can the caller first use `Physics3D.character-support` to confirm that the role is actually on the corresponding platform.
+
+#### Physical jumps along 3D navigation links
+
+Import `NavigationJump3D` from `xrack/ui/navigation_jump.xr`. Bind the capsule's `world` and `body`, and set `foot-offset` to the distance from its center to its feet. In the ground follower's `transfer-requested(request)` handler, select the links that represent jumps and call `begin(request, landing-body) -> bool`. The requested ticket identifies the transfer. Pass a positive landing body handle to require support from that exact body, or pass zero to accept any support near the endpoint.
+
+The executor calculates the launch speed from the endpoint heights, `apex-clearance`, character gravity, and the world's fixed step from `Physics3D.timestep(world)`. The default clearance is 0.45 world units above the higher endpoint. `max-air-speed`, `max-launch-speed`, and `max-duration` limit what the character can attempt. Start from ground support with downward vertical gravity.
+
+When the jump is active, call `prepare()` before each physics step, then call `observe()` after that step. Use the executor's motion during the crossing and resume the ground follower's steering after landing. `landed(ticket, actual)` supplies the actual feet position for the follower's `complete-transfer` call. `failed(ticket, reason)` reports collisions, a wrong landing, expiry, or interruption, so the follower can cancel the transfer or request a new route. `cancel(ticket)` stops steering for the current request and leaves the capsule in the physics world.
+
+Open **Jump Relay** in VS Code or run `bazel run //examples/relay-outpost:play_jump_relay`. Send the capsule across the gap in either direction, then add the overhead beam or remove the east deck to see how the route handles a failed crossing. [Jump Relay example](../examples/relay-outpost/jump-relay.xr) · [Component source](../crates/xrack/ui/navigation_jump.xr)
+
+#### Combining walking, ladders, jumps, and portals on one 3D route
+
+Import `NavigationCharacter3D`, `NavigationCharacterLink3D`, and `NavigationCharacterAction3D` from `xrack/ui/navigation_character.xr`. Bind the physics `world`, capsule `body`, and its center-to-feet `foot-offset`. Give each entry in `links` the same `id` as a navigation transfer and choose `NavigationCharacterAction3D::Jump`, `Ladder(region)`, or `Portal(profile)`. Set `forward-support` and `reverse-support` to the expected landing body handles. Zero accepts any support within the endpoint tolerance.
+
+Submit a planned `NavigationRoute3D` with `follow-route(route) -> bool` while the capsule is grounded. For every fixed step, call each agent's `prepare()`, step the shared physics world once, then call each agent's `observe()`. The agent walks between transfers, executes the linked action, checks the landing support, then resumes walking. Read `state` and `traversal` for the current action. `transfer-started`, `transfer-completed`, and `route-failed` can drive animation, sound, or a fresh route request.
+
+For `Portal(profile)`, use a `NavigationCharacterPortal3D` with two `PortalMouth3D` records, the capsule's `radius` and `segment-height`, `aperture-margin`, and `exit-offset`. Use upright gates. Place each navigation endpoint on the floor in front of its gate, near the expected landing point when traversing in reverse. The character walks into the entrance, tests the exit with its upright capsule, then waits for ground contact. It consumes the link only after the destination position and support checks succeed. `portal-timeout` limits the whole crossing in simulated seconds and defaults to 2.
+
+Disabling or replacing a link during its transfer ends the current route. `stop()` releases the ladder or stops transfer steering while leaving the capsule in the physics world. **Traverse Relay** climbs a ladder and jumps a gap in either direction. Choose **Enable gate** to give the pathfinder a shortcut, or **Block gate** to reject the crossing at the exit. Run `bazel run //examples/relay-outpost:play_traverse_relay` or open the VS Code preview. [Traverse Relay example](../examples/relay-outpost/traverse-relay.xr) · [Component source](../crates/xrack/ui/navigation_character.xr)
+
+Read `failed-transfer` during `route-failed(reason)` to retrieve the ticket and link of the failed action. Its ticket is zero for failures outside a transfer. Once the capsule is grounded, request a fresh route from its current feet position with `plan-avoiding()`. In **Traverse Relay**, turn on **Enable reroute** and block the enabled gate. The courier excludes the failed gate for that destination and continues via the ladder and jump. A new destination request starts with a fresh exclusion list. [Recovery example](../examples/relay-outpost/traverse-relay.xr)
 
 #### Navigation Terrain 3D
 
@@ -2336,13 +2408,23 @@ Set `nodes` to call `configure()`. When configuration failed to read `issue`, th
 
 **Sentry Relay** Hand over the output of the same behavioral tree to the 2D block agent and the 3D traffic agent. button to control the visible signal that is simulated. Click **Reveal** to start tracking, **Raise alert** will immediately seize and order two guards to retreat. The signal was hidden and moved during the alarm **Hide** and **Move** and the guard was to go to the last seen position after the alarm was lifted and the patrol resumed upon arrival. Run `bazel run //examples/relay-outpost:play_sentry_relay`, or open an example preview for VS Code. [Behavior Tree Source](../crates/xrack/ui/behavior_tree.xr) · [Sentry Relay Example](../examples/relay-outpost/sentry-relay.xr)
 
+#### GameHearing for 2D and 3D
+
+Import `GameHearing`, `HearingPosition`, `NoiseRange`, `NoiseCue`, and `HeardNoise` from `xrack/ui/hearing.xr`. Bind `listener` to `HearingPosition::At2D(point)` or `HearingPosition::At3D(point)`. Each cue has a nonempty `id`, a `loudness` from 0 to 1, and a `range` of `NoiseRange::Planar(point2d, length)` or `NoiseRange::Spatial(point3d, float)`. Cues from the other dimension or at or beyond their radius have no strength.
+
+Call `step(seconds, cues) -> bool` with new cues for this simulation step. Pass an empty list on quiet steps to age the memory or pass `0` seconds to submit an immediate cue. Strength falls linearly with distance and is multiplied by `transmission(cue) -> float`, which defaults to `1`. Override the pure callback with tile line of sight, a physics ray or a material rule. The sensor selects the strongest positive cue at or above `threshold` (default `0.2`). Equal-strength cues resolve in list order. `heard(noise: HeardNoise)` fires once after the sensor updates `last-heard`, so a guard can immediately use the position and strength.
+
+`has-last-heard`, `last-heard`, and `remaining` expose the last selected cue for `memory-time` seconds (default `1`). A new cue renews the memory. A memory time of zero keeps the cue until the next positive quiet step. `reset()` clears the memory and stepping a disabled sensor also clears it. [Component source](../crates/xrack/ui/hearing.xr)
+
 #### 3D Patrol and Search
 
 Import `PatrolAgent3D` and `PatrolState3D` from `xrack/ui/game3d.xr`. List of `points` s, `links` s and `stations` s that bind the navigational charts. Sets and starts the role `start(node)` and calls `step(delta)` in a fixed step. Staple `position` to 3D node and use `forward` to read the direction of the last actual move. Stop at the station `dwell-time` in seconds and continue at the next station.
 
 `sight-state`, `has-last-seen` and `last-seen` bound to `SightSensor3D` output, sampling the field of view before advancing the patrol. Enter `Pursuing` when you see the target, projecting the latest visible position to a point of reach within `projection-radius`. Enter `Investigating` after loss of sight and proceed to the point of last-receiving. Enter `Searching` after arrival. The projection will be searched at the current location if it fails. Search `search-time` resumes the patrols that were not yet completed in seconds. Use `state-changed(state)` to drive animated or level rules, and `stop()` to stop moving.
 
-Run `bazel run //examples/relay-outpost:play_relay_decoy`, or open an example preview. The deployment of short-lived luminous baits will allow the guards to retrieve supplies from the original patrol line when they reach the last point of sight and start searching. [Relay Decoy Example](../examples/relay-outpost/relay-decoy.xr) · [Component Source](../crates/xrack/ui/game3d.xr)
+A `GameHearing.heard` handler can call `investigate(position: point3d) -> bool`. An active patrol accepts the command when it can reach a waypoint near the position and has no current visual fix. It walks there, searches and resumes the patrol. If the patrol regains sight, it pursues the visible target.
+
+Run `bazel run //examples/relay-outpost:play_relay_decoy` or open the VS Code preview. At the initial patrol position, the housing muffles **Quiet tap** below the guard's threshold. **Loud tap** draws the guard away from the supply lane. Collect the supply when the guard reaches the source and starts searching. **Flash decoy** triggers a visual pursuit. [Relay Decoy example](../examples/relay-outpost/relay-decoy.xr) · [Patrol component source](../crates/xrack/ui/game3d.xr)
 
 #### The physical role follows the path.
 
@@ -2399,6 +2481,27 @@ export component RouteDemo inherits SceneView3D {
 `sweep-profile` A triangle mesh can be created by a path. `"ribbon"` Generates a double-faced surface along the centreline, `"tube"` creates a truncheon, and the default `"none"` retains the centreline. `sweep-width` is the full bandwidth or tube diameter in the local coordinates, default `1`. `sweep-up` Specifies an initial upward direction, default local +Y. The framework spreads along the path, and the closed ring smooths the transition of the seams. The open tube can be `sweep-capped` used to control both ports, which are opened by default. The default value `sweep-sides` is `12` and the range is `3–64`.
 
 The generated grid uses `material`, `color`, `pickable`, `casts-shadow` and `receives-shadow` and inherits `Path3D` transformation, cropping and layering. Grid UV U local arc alignment along the path, and V uniformity along bandwidth or pipe week. When no surface is generated, you can display the central line `debug-view`. The moving followser does not recreate the path grid. [Examples of bands and tubes that can be picked up](../examples/puzzle3d/path_sweep.xr)
+
+#### Distance-driven routes and markers
+
+Import `RouteMotion` from `xrack/ui/route_motion.xr` to drive a route by distance. Bind `path-length` and call `advance(distance: float) -> bool` with travel in the same units, such as `speed * delta` on a `GameClock`. Bind `progress` to `PathFollower3D.progress` or to a 2D position sampler.
+
+- Call `begin(mode: RouteMode, progress: float, direction: int, markers: [RouteMarker]) -> bool` with direction `1` or `-1`. Give each marker a unique `id` and list its strictly interior `progress` in ascending order. A traversed segment reports its destination marker once and excludes its departure marker.
+- `Once` stops at the endpoint, `Loop` wraps to the other end, and `PingPong` reverses direction. Wraps and turns consume leftover distance from the same tick. Each `RoutePass` records its direction, ordered markers and how the segment ended.
+- `traversed(batch: RouteBatch)` runs after the new position and direction are available. Each batch contains `passes` and a `repetitions` count. For example, a repeated ping-pong batch contains one outward and one return pass per repetition. Use the count for scoring or statistics without issuing a callback for every identical lap. The last successful advance is also available from `batches`.
+- In 2D, call `PolylineRoute2D.configure(points: [RouteWaypoint2D]) -> bool` with waypoint `position: point2d` records. The route skips coincident neighbors. `sample(progress: float, direction: int) -> RoutePose2D` returns the position and unit-length tangent by arc distance. At a corner it selects the segment in the requested direction. Bind the motion's `path-length` to the polyline's length divided by `1px` when speed is measured in logical pixels per second.
+
+Open **Signal Rail** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_signal_rail`. Advance the same route in 2D and 3D, compare modes, and cross several endpoints in a single update. [Signal Rail example](../examples/beacon-relay/signal-rail.xr) · [Component source](../crates/xrack/ui/route_motion.xr)
+
+#### Station stops and moving platforms
+
+Import `GameTransit` and `TransitStop` from `xrack/ui/game_transit.xr` for a lift, shuttle or ferry that serves named stations. Configure it with `configure(stops: [TransitStop], initial: string) -> bool`. Stops have unique `id` values, strictly increasing normalized `progress`, and nonnegative `dwell` in simulation seconds. A valid configuration starts at the named station with an empty queue. An invalid one keeps the current trip and queued calls.
+
+- `request(id: string) -> TransitRequest` queues each station once, in call order. It returns `Pending` for a station in the queue or the current destination, `AtStation` for the current station while docked, and `UnknownStation` for an unknown ID. A return to the previous station can be queued after departure. `cancel(id: string) -> bool` removes a waiting call; the current leg continues to its station.
+- Set `path-length` and `speed` in matching units and call `step(seconds: float) -> bool` once per simulation tick. Connect `progress` to the route sampler. Every step moves toward at most one station, stops at its exact progress, and lets its dwell elapse on subsequent steps. Bind displays to `phase`, `destination`, `station`, `dwell-left`, and `queue`.
+- `departed(from: string, towards: TransitStop)` and `arrived(stop: TransitStop)` report route state. Drive a `MovingPlatform2D` before stepping its `TileCharacter2D` riders. For 3D, call `Physics3D.set-kinematic-target` before stepping the physics world. Read the physical pose and support after that world step.
+
+Run `bazel run --config=vsix //examples/beacon-relay:play_ferry_relay` or open **Ferry Relay** in VS Code. Queue the center and east stations, then call West while the ferry is moving. In both views the character stays aboard through the intermediate stops and the return trip. [Ferry Relay example](../examples/beacon-relay/ferry-relay.xr) · [Component source](../crates/xrack/ui/game_transit.xr)
 
 #### Query glTF Node
 
@@ -2563,6 +2666,26 @@ If you want to check the visible surface in front, you can get `pick-in` to `vie
 Tie the viewport `selected-nodes` to `preview-selection` to highlight multiple nodes simultaneously. Renderer uses the current scene-scenario resolution reference, and nodes can also be highlighted. References that have been deleted or that have been misconstrued are ignored.
 
 `operation` Default is `Replace`. Optional `Add`, `Toggle` and `Subtract` to add, inverse and subtract, respectively. The operation is determined when you press. Default supports Shift Add, Ctrl or Command inverse, Alt or Option subtraction. Key priorities are subtracted, inverted, added. When closing `use-modifiers`, apply only the visible specified `operation`. [3D Select Example](../examples/puzzle3d/scene_selection.xr)
+
+#### Shared unit selection and control groups
+
+Import `GameSelection` and `SelectableUnit` from `xrack/ui/game_selection.xr` when 2D and 3D views act on the same units. Call `sync-roster(units: [SelectableUnit]) -> bool` when the selectable roster changes. Give each unit a stable, unique `id` and an `enabled` flag. A duplicate or empty roster ID rejects the update and preserves the previous state.
+
+- Feed the committed game IDs from clicks or box selections into `commit(ids: [string]) -> bool`. Pass an empty list to clear selection. Missing, disabled, and duplicate IDs are filtered while valid IDs keep their supplied order. Read `ids` or `selection` for the ordered result, `primary` for its first ID, and `contains(id)` to highlight a unit. `changed(ids: [string])` is emitted when the committed order or membership changes.
+- Call `save-group(name: string) -> bool` to remember a selection, `recall-group(name: string) -> bool` to restore it, and `forget-group(name: string) -> bool` to delete it. Roster changes remove dead or disabled units from both the active selection and saved groups. The remaining units keep their order and selection row identities.
+- Use `SceneSelection3D` for drag gestures and its modifier-based Add, Toggle, and Subtract modes. Translate view-local hits or stable scene references into game IDs before committing. Both views can bind their highlights to the same `GameSelection`.
+
+Run `bazel run --config=vsix //examples/beacon-relay:play_crew_relay` or open **Crew Relay** in VS Code. Select two pilots on the 2D map, save Team A, and change the selection from the 3D view. Recall Team A and send it to the signal. The movement order stays with those pilots when the selection changes again. [Crew Relay example](../examples/beacon-relay/crew-relay.xr) · [Component source](../crates/xrack/ui/game_selection.xr)
+
+#### Formation placement for selected units
+
+Import `FormationPlanner`, `FormationMember`, and `FormationShape` from `xrack/ui/formation.xr`. Call `plan(members: [FormationMember], anchor: point3d, heading: float, shape: FormationShape, spacing: float) -> FormationResult` to assign one destination to each unit. `Line`, `Column`, and `Grid(columns)` generate slots on the XZ plane around the anchor. A partial grid row is centered, and the heading rotates the formation in degrees. For 2D maps, map the world XY coordinates onto XZ before planning.
+
+- Give each member a unique game ID, its current position, and its radius. A plan supports up to 64 units, matching the crowd planner. Use center-to-center spacing at least twice the greatest member radius.
+- `allows(member: FormationMember, slot: FormationSlot) -> bool` can filter destinations using physical overlaps, unit restrictions, or navigation constraints. Among complete allowed assignments, the planner minimizes the sum of planar travel distances. The output `orders` follows the input member order. The same ordered inputs resolve ties deterministically.
+- `Planned` publishes a complete set of orders. `Blocked` indicates that the allowed slots cannot accommodate everyone. `Invalid` indicates malformed inputs. A failed plan preserves the previous orders. Send successful destinations to navigation or a crowd steering component to execute the movement.
+
+Open **Formation Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_formation_relay`. Rally the crew in a line or a grid, block the east rally point, and try again. Reopen it and send just the selected pair. Both views show the same orders from `GameSelection` and movements from `PlanarCrowdPlanner`. [Formation Relay example](../examples/beacon-relay/formation-relay.xr) · [Component source](../crates/xrack/ui/formation.xr)
 
 #### SceneMeasure3D
 
@@ -4880,6 +5003,37 @@ Ties the world to `SceneView3D.physics-world` and adds optional fields `physics-
 
 `Physics3D.contacts` Restart the original rules for sending and receiving. The collection takes place after each substep submission position and uses the real contact points and method lines of the folding of shapes. The report `normal-impulse` and `impulse` is zero. Each preset target location is presented as usual, and the collision group and joint exposure limits are routinely screened. [Two types of kinetic contact.](../examples/puzzle3d/kinematic_reports.xr)
 
+#### Delayed and repeating trigger zones
+
+Import `PhysicsTriggerZone` and `TriggerZoneTarget` from `xrack/ui/trigger_zone.xr`. Bind a physics `world`, a trigger `sensor`, and `targets: [TriggerZoneTarget]`. Each target has a unique game `id` and a positive body handle. For 2D, use `PhysicsWorld2D.physics-world` and a sensor from the same world. For 3D, bind the world that owns the trigger. A target roster with duplicate IDs or body handles is rejected as a whole.
+
+Call `sample() -> bool` after each fixed physics step. Read `occupants` for the current roster and `events` for the latest batch. The `event(change: TriggerZoneEvent)` callback receives exits, entries, and pulses, in that order. Callbacks see the newly published occupancy and event batch. `dwell-ticks` starts at zero on entry. Exits report the dwell recorded in the last occupied sample. Use the solver's final overlap at the sampled step for gameplay effects, and use `TriggerEvents` for transient crossings within the step.
+
+Set `delay-ticks` to the number of complete intervals before the first pulse. Zero starts on entry. Set `repeat-ticks` to the spacing between later pulses, or zero for one pulse per visit. Each visit retains the schedule it had at entry. Sampling twice in one physics step delivers one batch. A skipped step or changed sensor starts fresh visits for the current occupants. Disabling the zone emits exits at the next sample. `reset() -> bool` clears the tracked occupancy and events. Both `sample` and `reset` reject reentrant calls during event delivery.
+
+Open **Pulse Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_pulse_relay`. Launch the couriers and click **Hold** inside the field to see the same pulse schedule drain their shields and health in both physics worlds. Click **Reverse** to leave the field or **Disable field** to stop the effect. [Pulse Relay example](../examples/beacon-relay/pulse-relay.xr) · [Component source](../crates/xrack/ui/trigger_zone.xr)
+
+#### Breakable physics barriers
+
+Import `PhysicsBreakable` from `xrack/ui/breakable.xr` to create a fixed box that can be damaged, broken, and rebuilt. Bind its `world`, `center: point3d`, `size: vector3d`, `rotation: vector3d` in degrees, and `durability: int`. Use `PhysicsWorld2D.physics-world` with `planar-point` and `planar-box-size` for a 2D barrier. Bind the same `state` and `intact` properties to either 2D artwork or a 3D model.
+
+- `rebuild() -> BreakableBuild` creates a new body and restores full integrity from the current inputs. The exact oriented box is checked for solid overlap first. An occupant returns `Occupied` and leaves the opening clear. Sensors can share the volume. Existing bodies keep their installed dimensions and durability until removed.
+- `strike(world: physicsworld3d, body: int, amount: int, source: string) -> BreakableHit` can take the world and body handle from a ray hit or contact report. Positive damage reduces integrity. A lethal hit removes the collider before delivering `hit(change: BreakableHit)`, so later queries in the same callback see the opening. A shot aimed at a retired handle or a different world is ignored.
+- `rebuilt(state: BreakableState)` runs after installation. `clear() -> bool` releases the owned body and empties the state. Clear before detaching the component or moving it to a different world. Mutations attempted from inside `hit` or `rebuilt` are rejected. The barrier owns its collision body's lifetime and pose.
+
+Open **Breach Relay** in VS Code or run `bazel run --config=vsix //examples/relay-outpost:play_breach_relay`. Fire twice to break both gates, place the couriers in the gap to block rebuilding, then clear the opening and rebuild. [Breach Relay example](../examples/relay-outpost/breach-relay.xr) · [Component source](../crates/xrack/ui/breakable.xr)
+
+#### Radial physics pulses
+
+Import `PhysicsRadialPulse`, `RadialPulseSpec` and `RadialFalloff` from `xrack/ui/radial_pulse.xr`. Bind the physics `world` and call `emit(pulse: RadialPulseSpec) -> bool` for an instantaneous outward impulse. For 2D, bind `PhysicsWorld2D.physics-world`, convert the center with `planar-point`, and express the radius in physics units (100px per unit).
+
+- `center`, `radius`, and `full-radius` define the pulse volume and its full-strength core. The component queries overlapping colliders and keeps bodies whose centers are strictly inside the radius. `Constant` keeps full strength throughout, `Linear` fades to zero at the edge and `Smooth` applies a smoothstep curve. Multiply gameplay effects by the reported `strength`.
+- `target-mask` selects collider layers. `cover-mask` selects which solid layers can block the line from the pulse to each body center. A zero cover mask skips this check. `source-body` excludes the emitter from both queries. Sensors are ignored. Multiple colliders on one body still produce a single hit.
+- `impulse` is the full-strength outward impulse. Set it to zero to use only the hit notifications. The `pushed` flag reports whether the solver accepted the outward impulse. Fixed bodies and bodies at the pulse center can still receive a `RadialPulseHit`.
+- Read the latest batch from `hits`. All impulses are applied before `reached(hit: RadialPulseHit)` runs, in ascending body-handle order. Opening cover in the callback affects the next wave. An invalid or reentrant emission leaves the previous batch intact.
+
+Open **Echo Relay** in VS Code or run `bazel run --config=vsix //examples/relay-outpost:play_echo_relay`. Compare near and far targets, change the falloff, and use **Breach pulse** to break the cover. The distant target responds from the next pulse onward. [Echo Relay example](../examples/relay-outpost/echo-relay.xr) · [Component source](../crates/xrack/ui/radial_pulse.xr)
+
 #### 3D World Setup and Continuous Collision Detection
 
 - `Physics3D.set-ccd-substeps(world, maximum)` Sets the substep limits for continuous world impact detection, ranging from 0 to 64, default 1. Zero will close the world's CCD sweep. `Physics3D.ccd-substeps(world)` Read configuration.
@@ -4924,6 +5078,30 @@ Use `time-scale: float` to control the simulation time. Default is `1`. `0.5` Ha
 `FrameAnimation`, `Timer` and interface animation continue to run on their respective clocks. You can use `time-scale <- transition.busy ? 0 : root.speed;` to suspend the game until the mask is removed. Use `stop()`, `restart()` to control the entire simulation life cycle.
 
 You can update the 2D game state and 3D physics in the same `step`. When driving the 3D world, callback `Physics3D.step(world)` and align the world 's fixed steps with `GameClock`. Beacon Relay drives a two-dimensional board and a three-dimensional scene using the same `.xr` status. Drives a car with an orientation button in a VS Code preview, or uses a directional key after clicking on a chessboard to collect three beacons in turn. speed button rotates 1 times, half-speed and double-speed. `Pause` Keeps position, count and current speed. Native windows can run `bazel run //examples/beacon-relay:play`. [Beacon Relay Example](../examples/beacon-relay/relay.xr)
+
+#### Independent game-time holds
+
+Import `GameTimeControl` from `xrack/ui/game_time.xr` when several parts of a game can pause or slow the same simulation. Bind the simulation clock's `time-scale` to the controller's `scale`. Feed `advance(tick: int) -> bool` from a separate, unscaled `GameClock`. Both 2D and 3D can step from the simulation clock.
+
+```xr
+time := GameTimeControl { base-scale: 1; }
+unscaled := GameClock {
+    running: true;
+    steps-per-second: 60;
+    step(delta, elapsed, tick) => { time.advance(tick); }
+}
+simulation := GameClock {
+    running: true;
+    time-scale <- time.scale;
+    step(delta, elapsed, tick) => { root.step-worlds(); }
+}
+```
+
+- `acquire(reason: string, max-scale: float, ticks: int) -> string` returns a ticket for an independent hold. The effective rate is the minimum of `base-scale` and the active caps. Zero pauses the game. A duration of zero keeps the hold active until `release(ticket: string) -> bool`. A positive duration counts ticks of the unscaled clock, including ticks while gameplay is paused. An empty ticket means the request was rejected.
+- `leases: [GameTimeLease]` lists the active reasons, rates and absolute expiration ticks. `expired(lease: GameTimeLease)` is delivered in acquisition order after all holds due that tick have been removed. Duplicate or older ticks are ignored. Rate precision matches `GameClock`.
+- Call `reset() -> bool` when restarting the unscaled clock. It clears the holds and sets `unscaled-tick` back to zero. Tickets are never recycled within the component, including across resets. Releasing an old ticket has no effect.
+
+Open **Tempo Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_tempo_relay`. Enter the slow field, trigger an impact freeze, and open the pause menu. Unscaled ticks continue until the impact hold expires. Closing the menu brings back the slow field's rate and both physics worlds resume. [Tempo Relay example](../examples/beacon-relay/tempo-relay.xr) · [Component source](../crates/xrack/ui/game_time.xr)
 
 #### Touch screen poles and action buttons
 
@@ -5241,6 +5419,20 @@ Import `TileExploration2D`, `TileSightSource2D` and `TileFog2D` from `xrack/ui/t
 
 Close first in **Tile Fabric** and then click **Turn on fog**. The beacon behind the door was not initially explored. When the door is opened, the vehicle-borne observers can see it; Close the door again, the beacon will be darkened and kept as explored. A fixed observation point in the upper right corner still provides a visual view. [Example:](../examples/beacon-relay/tile-fabric.xr)
 
+#### 2D tile sight cones
+
+Import `TileSightSensor2D` and `SightState2D` from `xrack/ui/tile_sight.xr`. Bind the collision map, tile size, observer's `origin` and `forward`, and the `target` and `target-key`. `field-of-view` is the full angle, up to 360°. `max-distance` uses the map's local length units. `Tiles2D.line-of-sight` tests walls and missing cells using the actual endpoints. Adjacent walls that meet at a corner also block sight. The same query is available for direct interactions and sensing, and can cross up to 4096 grid lines per call.
+
+Call `step(seconds)` on each fixed step. `sees-target` is the immediate result. After continuous visibility for `acquire-delay`, the sensor enters `Tracking` and fires `acquired(position)` once. When sight is blocked, it enters `Remembering`. After continuous occlusion for `forget-delay`, it fires `lost(last-position)`. Use `has-last-seen` and `last-seen` to route an investigation. Changing `target-key` clears the previous target's record and restarts the timers.
+
+`cone-path` outlines the sight cone, and `occlusion-path` outlines the area still visible after walls are applied. Clip the former with the latter in Canvas to draw the guard's field of view. Skip the command when the sensor is disabled or the calculation produces an empty region.
+
+In **Sentry Sweep**, click a tile to move the runner. Opening the central gate lets the guard spot and chase the runner. Closing it sends the guard to the last seen position, then back to its post after the target is lost. The green tile in the upper-right corner is the exit. You can also pause and step the simulation to inspect each state change. [Example](../examples/beacon-relay/sentry-sweep.xr)
+
+```sh
+bazel run //examples/beacon-relay:play_sentry_sweep
+```
+
 <a name="文本关卡对象-tilestagecodec-与-tilestage3d"></a>
 
 #### Text level objects TileStageCodec and TileStage3D
@@ -5549,6 +5741,16 @@ Pass the list `CircuitSignal { id, active }` of this sample to `circuit.step(inp
 
 **Relay Locks** Two pieces of weight are measured using a 2D pressure plate, and a 3D pressure plate is used to identify the other box. Once conditions are continuously met on both sides, the circuit lifts the door with a real collision body. Remove the back door of the box and keep it open until the click **Reset latch**. Run `bazel run --config=vsix //examples/beacon-relay:play_relay_locks`, or open the VS Code preview. [Component Source](../crates/xrack/ui/game_circuit.xr) · [Example of a double-viewed mouth](../examples/beacon-relay/relay-locks.xr)
 
+#### Fixed-step commands and input buffering
+
+Import `GameCommandBuffer`, `GameInputCommand`, and `GameCommandStep` from `xrack/ui/input_commands.xr`. Set `commands` and call `configure()` to take a snapshot of up to 64 commands. Each has a unique `id`, 1 to 16 `steps`, a `max-gap-ticks` between successive steps, and a `buffer-ticks` lifetime. Successful configuration clears the old input history and pending commands. Rejected configuration preserves both.
+
+A step requires all bits in its positive `pressed` mask in the same `GameInputFrame`, plus all bits in `held` (or zero for no modifiers). Presses from the current frame also count as held for that frame. Consecutive frames containing presses form the sequence. Quiet frames advance the clock, and each gap must be at most `max-gap-ticks`. If several sequences end on the same tick, the longest wins, with declaration order breaking ties. A shorter command can still match before a longer sequence is complete.
+
+Call `step(input: GameInputFrame) -> string` once per `GameClock.step` using live or replayed input. The returned name and `matched(id)` report the command after it enters the buffer. Use `has-pending(id)` to show a queued action and `consume(id) -> bool` when the character can act. Consumption succeeds once per pending command. Matching the same command again refreshes its lifetime. A lifetime of `0` allows consumption on the matching tick only. `reset()` clears history and pending commands while retaining the configured patterns.
+
+Open **Command Relay** in VS Code or run `bazel run //examples/beacon-relay:play_command_relay`. Tap **Dash** twice or use `D` twice, then unlock the relay before the command expires. **Guard + pulse** also queues a strike, as does holding `K` and tapping `J`. Both views reflect the same dash and strike after the relay unlocks. [Component source](../crates/xrack/ui/input_commands.xr) · [Command Relay example](../examples/beacon-relay/command-relay.xr)
+
 #### Fixed Step Input Playback
 
 Import `GameReplay` and `GameInputFrame` from `xrack/ui/replay.xr`. At each `GameClock.step` pass the actual consumption of the game to `tape.advance(live)` and push back `input`. `available` indicates whether this step is entered for consumption. The entry in the simulation step is recorded, and the short button should first be stored at the current step by pressing the countdown or applying queue lock.
@@ -5760,6 +5962,8 @@ Default query for all 32 groups, i-bit `group-mask` to select i-group. You can u
 - `Physics3D.set-character-inherit-platform-velocity(world, body, enabled)` Sets the same off-site inertia for the role created by the program. Speed is derived from the actual shift of the previous physical step role, and therefore also includes the rate at which the rotating platform is generated at that location. Retains the level and upscaling, and removes it when landing, moving instantaneously, switching up or closing the switch. The speed at which the roles are entered and inherited in the air can be superimposed.
 - `Physics3D.jump-character(world, body, speed)` Jumps along +Y while on the ground. `Physics3D.teleport-character(world, body, center)` Move directly to the new centre and clear the location and support status.
 - `Physics3D.request-character-jump(world, body, speed, buffer-seconds, coyote-seconds)` Receives one press-down event. It's either on the ground or just off the ground and it's still there. `coyote-seconds` Jump inside now. In the rest of the case, if `buffer-seconds` is greater than zero, the request may be kept to the site and then jump at the next physical sub-script. Both sections of the window use physical simulation time and are set to zero to close the corresponding support. Returns `true` indicating that jumps or requests have been queued. Newly accepted requests replace old requests, and transmission removes requests and leave limits.
+- `Physics3D.release-character-jump(world, body, factor) -> bool` Keeps a fraction of the current upward jump speed or shortens a queued jump before it launches. The factor is in `[0, 1)`. Each jump can be shortened once, and the release preserves motion inherited from moving platforms. If a press and release arrive together, call `request-character-jump`, then `release-character-jump`, then step the world.
+- `Physics3D.set-character-air-jumps(world, body, count, speed) -> bool` Configures extra jumps for a capsule created through `Physics3D.add-character`. Zero speed uses the speed from the jump request. Ground, coyote, and wall jumps take priority. When air jumps are enabled, the controller accepts at most one launch in each physics step. Landing or teleporting refills the allowance. Read `Physics3D.character-air-jumps-left(world, body)` and `Physics3D.character-air-jump-count(world, body)` to track the remaining allowance and the number used since creation or teleport.
 - `Physics3D.character-jump-count(world, body)` Only the actual jump is counted and includes the jump triggered by the buffer request. The transmission starts from scratch. Animation or sound can be activated when counting increases.
 - `Physics3D.character-grounded`, `Physics3D.character-hit-wall` and `Physics3D.character-hit-ceiling` Query site, side impact and bump. They all receive `(world, body)`. `Physics3D.character-collisions(world, body)` returns the handle of the side, top and ground code as 1, 2 and 4, `Physics3D.character-support(world, body)` to the current support for the body.
 
@@ -5768,6 +5972,10 @@ Default query for all 32 groups, i-bit `group-mask` to select i-group. You can u
 At the current pace of the implementation of the target position, the sports platform was driven by the same transformation of the role. Roles and dynamics have a common world, with induction areas reporting entry and departure through `Physics3D.trigger-entered` and `Physics3D.trigger-exited`. Toggle **Platform inertia** after clicking **Jump with Platform** in the role example to compare two emptied tracks. [Example of step, platform and push box](../examples/puzzle3d/physics_character.xr)
 
 Run `bazel run //examples/relay-outpost:play_gap_runner`, or open an example in VS Code. Press **Run right** for a short time to jump to the other side after leaving the starting platform. You can also press **Drop test**, press **Jump** before landing, and observe the buffer jump to be executed on the ground. [Gap Runner Example](../examples/relay-outpost/gap-runner.xr)
+
+Set `air-jumps` and `air-jump-speed` directly on an authored `CharacterController3D` and bind its read-only `air-jumps-left` and `air-jump-count` properties to the HUD. Changing the allowance updates the live capsule and preserves its spent jumps.
+
+**Jump Lab** shows the 2D and 3D jump height side by side. Try **Short hop**, **Full jump**, **Buffered tap**, and **Double jump**. The counters show the allowance drop during the second ascent and refill on landing. Run `bazel run //examples/beacon-relay:play_jump_lab` or open the VS Code preview. [Jump Lab example](../examples/beacon-relay/jump-lab.xr)
 
 Run `bazel run --config=vsix //examples/relay-outpost:play_maintenance_run`, or open **Maintenance Run** VS Code. Click to move with **A / D** and **C** to get down or get up. You can try to stand up under the dwarves and get out of the tunnel and use it again. **Space** Jump on the platform. You can also verify the prompt passage of a request to get up in the same role at a point inside the channel **Raise roof**. [Example:](../examples/relay-outpost/maintenance-run.xr)
 
@@ -5802,6 +6010,73 @@ The following operations are called in the callback, and the force, impulse, vel
 | `Physics3D.apply-force(world, body, force)`, `Physics3D.apply-force-at(world, body, force, point)` | I'm not sure if I'm going to be able to do this. And it's a twirling thing to do. |
 | `Physics3D.apply-torque(world, body, torque)` | The next step is more twirling. |
 | `Physics3D.set-continuous-load(world, body, force, torque)`, `Physics3D.clear-forces(world, body)` | Replaces the continuous payload, or removes both the pending and the continuing payload. Gradual payload superimposes to a continuous payload. |
+
+#### Buoyancy in 2D and 3D
+
+Import `Buoyancy3D`, `Buoyancy2D`, and their sample records from `xrack/ui/buoyancy.xr`. Set the fluid box `center` and full `size`, and bind `world` and a dynamic `body`. `density` defaults to 1, `drag` to 2 per second, and `flow` to zero. The body rises against the world's gravity and moves toward the fluid velocity. Uneven immersion also applies torque.
+
+Each sample has a body-local `position`, a positive vertical `height`, and a positive effective displacement `volume`. Its vertical interval determines the submerged fraction within the box when the sample is inside the horizontal bounds. Use `Buoyancy3D.samples: [BuoyancySample3D]` for world units. For `Buoyancy2D`, pass `PhysicsWorld2D.physics-world` and call `configure(samples: [BuoyancySample2D]) -> bool` with positions and heights in logical pixels. Both accept 1 to 64 samples.
+
+Call `prepare() -> bool` before each fixed physics step. A successful call queues one load per component for that world, body, and step. Read `submerged` for the fraction from 0 to 1, and `valid` for the result of the latest preparation. Disabling the component prevents future loads. The lower-level `Physics3D.apply-buoyancy` returns the fraction or `-1` for invalid input and queues a load on every valid call.
+
+Run `bazel run //examples/beacon-relay:play_float_relay` or open the VS Code preview. Drop the crates, start the current, and drain or refill the basin. The same mechanic drives the 2D cross-section and the 3D harbor. [Component source](../crates/xrack/ui/buoyancy.xr) · [Float Relay example](../examples/beacon-relay/float-relay.xr)
+
+#### Physics portals in 2D and 3D
+
+Import `PhysicsPortal2D`, `PhysicsPortal3D`, `PortalMouth2D`, `PortalMouth3D` and `PortalTransit` from `xrack/ui/physics_portal.xr`. Give each portal pair a physics `world` and the handle of a free dynamic `body`. For 2D, bind `world` to `PhysicsWorld2D.physics-world`.
+
+| Interface | Behavior |
+| --- | --- |
+| `entrance`, `exit` | Each mouth has a center and an outward direction along its local +X. A 2D mouth uses an `angle` in degrees and the full `aperture` in logical pixels. A 3D mouth uses a quaternion, full `width` along local Z and full `height` along local Y. |
+| `two-way`, `enabled` | Both default to true. Set `two-way` to false to accept only crossings from entrance to exit. |
+| `aperture-margin`, `exit-offset` | Shrink both openings by the margin on each side, and move the landing point outward by the offset. Defaults are zero margin and 5px in 2D or 0.05 world units in 3D for the offset. |
+| `arm() -> bool` | Capture the body's position before stepping. Call this after creating or manually repositioning a body. A replaced body, world or mouth also starts a fresh sample on the next observation. |
+| `observe() -> PortalTransit` | Call after each fixed physics step. Returns `Forward`, `Reverse`, `Rejected` or `NoCrossing`. Each step is processed once. Skipped steps start a fresh sample. |
+| `transferred(body, reverse)`, `rejected(body, reverse)` | Report a completed transfer or an attempted crossing whose destination could not accept the body. |
+
+The segment between the previous and current body centers must cross the mouth from front to back within both apertures. The portal maps the body's facing, linear and angular velocity, and any travel remaining after the plane crossing to the exit. A high-speed body can cross in a single step. For bodies with appreciable size, set `aperture-margin` to account for their extent at the opening. The world sweeps the body's solid colliders along the remaining travel at the exit.
+
+`Physics3D.warp-body(world, body, center, rotation-delta, arrival?) -> bool` is the underlying operation. Supply an arrival point to check the segment from that point to the destination. Use it directly for a spawn transition or scripted transfer that must preserve momentum. World-space loads and axis locks are retained. An obstructed path, an occupied destination or a body attached to a joint rejects the operation and preserves its pose and motion. Pose interpolation starts at the destination after a successful warp.
+
+Run `bazel run --config=vsix //examples/beacon-relay:play_phase_relay` or open **Phase Relay** in VS Code. Launch pods from either gate, then close the shutter and try the forward path again. [Component source](../crates/xrack/ui/physics_portal.xr) · [Phase Relay example](../examples/beacon-relay/phase-relay.xr)
+
+#### Character portals
+
+`CharacterPortal2D` and `CharacterPortal3D` use the same mouth geometry and front-to-back crossing rule as the rigid-body portals. Select **Use crew** in Phase Relay to use a tile character and a capsule. Both can complete the route or report a blocked exit. [Example source](../examples/beacon-relay/phase-relay.xr)
+
+- For **2D**, bind the character center to `CharacterPortal2D.position`. Call `arm(tick: int) -> bool` before stepping and `observe(tick: int) -> PortalTransit` after each consecutive game tick. Implement `transfer(passage: PortalPassage2D) -> bool` to take the passage's `arrival`, `destination` and rotation `angle` in degrees. For `TileCharacter2D`, call `try-teleport(arrival: point2d, destination: point2d, velocity: vector2d) -> bool`. It checks both footprints with `free-at(center: point2d) -> bool` and applies the tile controller's axis-by-axis collision rules between them, including one-way surfaces. Supply the velocity to use after the character resets at the destination.
+- For **3D**, bind `world` and the capsule `character` handle. Bind `radius` and `segment-height` to the same dimensions used by the controller, including changes from crouching. Call `arm() -> bool` at spawn and `observe() -> PortalTransit` after each fixed physics step. The upright capsule checks the approach from `arrival` to `destination` against the selected `group-mask` using solid colliders. It then uses `Physics3D.teleport-character` to reset contact, jump and climb state. Use the `rotation` on the reported `PortalPassage3D` to remap the game's movement command or camera heading.
+- Both components report `transferred(passage)` and `rejected(passage)` once per attempted crossing. The descriptor's `transit` gives the attempted direction. The return value of `observe` gives the outcome. Re-arm when replacing or explicitly repositioning the player so the displacement to its new spawn point cannot count as a crossing.
+
+#### Local force fields in 2D and 3D
+
+Import `ForceFields2D`, `ForceFields3D`, `ForceField2D`, and `ForceField3D` from `xrack/ui/force_fields.xr`. Bind `world` to the physics world. For 2D, pass `PhysicsWorld2D.physics-world`. Call `configure(fields: [ForceField2D]) -> bool` or `configure(fields: [ForceField3D]) -> bool` when the level or its field settings change. For direct access to a spatial world, call `Physics3D.set-force-fields(world, fields) -> bool` with records that match the `ForceField3D` schema.
+
+| Fields | Meaning |
+| --- | --- |
+| `center`, `radius`, `size`, `angle` or `rotation` | A positive radius selects a circle or sphere. Zero selects a box with the specified full size and rotation in degrees. For 3D, the rotation vector contains yaw, pitch, and roll. |
+| `acceleration`, `attraction` | Constant directional acceleration and acceleration toward the center. A negative attraction repels. At the center the radial contribution is zero. Values use logical pixels per second squared in 2D and world units per second squared in 3D. |
+| `drag` | Nonnegative rate per second for reducing linear velocity inside the field. |
+| `group-mask` | Match collider group bits. For example, mask 2 affects a body configured with collision group index 1. |
+| `priority`, `replace-gravity` | Evaluate higher priorities first, using input order for ties. Accumulate acceleration and drag. A replacement field cancels world gravity and stops evaluation of the lower-ranked fields for that body. |
+
+Fields affect solid dynamic bodies through collider overlap. Each field contributes once per body even if several colliders intersect it. The physics world evaluates them at every fixed substep, including catch-up through `Physics3D.advance`. Loads from `apply-force` and `set-continuous-load` still contribute. A body that leaves a field resumes its ordinary physics on the next substep.
+
+Each successful call replaces the world's complete list. An invalid record or a list with more than 64 fields returns false and preserves the prior list. Configure an empty list to remove all fields. Clearing the world also clears the field list. [Component source](../crates/xrack/ui/force_fields.xr)
+
+Run `bazel run --config=vsix //examples/beacon-relay:play_field_relay` or open **Field Relay** in VS Code. Launch cargo with **Lift** to send it through the raised gate. Switch to **Magnet**, **Zero gravity**, or **Power off** to change its trajectory while it is moving. [Field Relay example](../examples/beacon-relay/field-relay.xr)
+
+#### Grapple cables in 2D and 3D
+
+Import `Grapple3D`, `Grapple2D`, and `GrappleEnd` from `xrack/ui/grapple.xr`. Bind `world` and a dynamic `body`. `Grapple3D` uses world units and `Grapple2D` takes positions, lengths, and speeds in logical pixels through `PhysicsWorld2D.physics-world`.
+
+`fire(direction) -> bool` checks the nearest surface through `group-mask`, up to `max-length`. Override `accepts-anchor(body) -> bool` to identify valid fixtures. A rejected surface blocks the shot. Use `attach(body, point) -> bool` for an explicitly chosen world-space point. The cable starts at the current span, with `min-length` providing a lower limit. The constraint allows slack and holds the anchor-relative contact point on a moving body.
+
+Call `prepare(axis, seconds)` before each fixed physics step. Positive input reels in, negative input pays out, and zero holds the current length. `reel-speed` sets the rate, with at most one length change per step. Bind `line-start` and `anchor-position` to the rendered cable. `span` is the current distance and `rope-length` is its allowed maximum. `break-impulse` is set at attachment and defaults to zero, which disables impulse-based breakage.
+
+`attached(body)` and `detached(reason)` report connection changes. `prepare` detects a broken connection, a removed endpoint, or a disabled component. `release()` removes the constraint and preserves the moving body's velocity. Call it before removing a grapple component when its bodies will stay in the world. For direct joint access, use `Physics3D.joint-active(world, joint)` and `Physics3D.joint-anchor(world, joint, endpoint)` with endpoint 0 or 1.
+
+Run `bazel run //examples/beacon-relay:play_grapple_relay` or open **Grapple Relay** in VS Code. Block the line to the hook, then remove the shield and attach. Reel in, move the gantry, and release the cargo on the other side. [Component source](../crates/xrack/ui/grapple.xr) · [Grapple Relay example](../examples/beacon-relay/grapple-relay.xr)
 | `Physics3D.apply-impulse-at(world, body, impulse, point)`, `Physics3D.apply-torque-impulse(world, body, impulse)` | Change the momentum or angular momentum immediately. |
 | `Physics3D.set-linear-velocity(world, body, velocity)`, `Physics3D.set-angular-velocity(world, body, velocity)` | Sets the speed of the world line or angular speed, which is the radians per second around X, Y, Z. Read with `Physics3D.angular-velocity(world, body)`. |
 | `Physics3D.set-gravity-scale(world, body, scale)`, `Physics3D.set-damping(world, body, linear, angular)` | Gravity multiplier 1 indicates the use of world gravity, 0 means the closing, negative inverted direction. Linear and angular blockages are non-negative. |

@@ -102,7 +102,16 @@ pub fn spatial_items_for_layers<'a>(
         results: &mut Vec<SpatialItem<'a>>,
     ) {
         for (slot, node, layout) in layout.children_in_paint_order(parent) {
-            if !node.kind.is_spatial() || !layout.visible {
+            if !layout.visible {
+                continue;
+            }
+            if node.is_repeat_group() {
+                path.push(slot);
+                visit(node, layout, model, layer_mask, path, results);
+                path.pop();
+                continue;
+            }
+            if !node.kind.is_spatial() {
                 continue;
             }
             let Some(name) = node.text("__xr-spatial-name") else {

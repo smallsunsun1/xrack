@@ -587,8 +587,11 @@ impl<'a, 'w> Symbols<'a, 'w> {
         let imports = workspace.map_or_else(BTreeMap::new, |w| w.import_targets(tokens));
         let mut modules = BTreeMap::new();
         if let Some(workspace) = workspace {
-            (index.imported_members, index.imported_bases) =
-                workspace.interfaces(&imports, &mut modules);
+            (
+                index.imported_members,
+                index.imported_bases,
+                index.imported_globals,
+            ) = workspace.interfaces(&imports, &mut modules);
         }
         index.infer_repeat_items(false);
         index.infer_choice_roles(tokens);
@@ -1249,6 +1252,17 @@ impl<'a, 'w> Symbols<'a, 'w> {
             let mut symbol = if let Some(owner) = self.owner(scope, receiver) {
                 let public = matches!(self.index.scopes[owner].role, Role::Element { kind, .. } if !is_builtin(kind));
                 self.owner_member(owner, self.text(start + 2), public, call && start + 2 == i)?
+            } else if self.index.imported_globals.contains(receiver) {
+                let member = self
+                    .index
+                    .imported_members
+                    .get(receiver)?
+                    .iter()
+                    .find(|member| {
+                        member.name == self.text(start + 2)
+                            && (!call || start + 2 != i || member.kind == FUNCTION)
+                    })?;
+                Symbol::member(member, false)
             } else {
                 let base = self.at(start)?;
                 self.field(&base, self.text(start + 2))?

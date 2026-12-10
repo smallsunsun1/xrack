@@ -1,9 +1,9 @@
 //! Dynamic body controls shared by the interpreter and AOT runtime.
 
-use rapier3d::prelude::{LockedAxes, RigidBody, Vector};
+use rapier3d::prelude::{LockedAxes, Pose, RigidBody, Rotation, Vector};
 
 use super::{PhysicsWorld3D, Simulation, scene_pose, vector};
-use crate::{Point3D, Vector3D};
+use crate::{Point3D, Quaternion3D, Vector3D};
 
 const LINEAR_AXES: [LockedAxes; 3] = [
     LockedAxes::TRANSLATION_LOCKED_X,
@@ -18,8 +18,8 @@ const ANGULAR_AXES: [LockedAxes; 3] = [
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Load {
-    force: Vector,
-    torque: Vector,
+    pub(super) force: Vector,
+    pub(super) torque: Vector,
 }
 
 impl Load {
@@ -199,6 +199,68 @@ impl PhysicsWorld3D {
         .is_some()
     }
 
+    /// Move a free dynamic body, rotating its orientation and velocities by a world-space delta.
+    /// Reject occupied destinations without changing pose, velocity or loads.
+    pub fn warp_body(&self, body: i64, center: Point3D, delta: Quaternion3D) -> bool {
+        self.warp_body_through(body, center, delta, center)
+    }
+
+    /// Also test the exit segment before committing the destination.
+    pub fn warp_body_through(
+        &self,
+        body: i64,
+        center: Point3D,
+        delta: Quaternion3D,
+        arrival: Point3D,
+    ) -> bool {
+        let (Some(center), Some(arrival)) = (
+            vector([center.x, center.y, center.z]),
+            vector([arrival.x, arrival.y, arrival.z]),
+        ) else {
+            return false;
+        };
+        let [x, y, z, w] = delta.components().map(|component| component as f32);
+        let delta = Rotation::from_xyzw(x, y, z, w).normalize();
+        self.update(|simulation| {
+            let handle = *simulation.bodies.get(&body)?;
+            let world = &simulation.world;
+            let rigid = world.bodies.get(handle)?;
+            if !rigid.is_dynamic()
+                || !rigid.is_enabled()
+                || world
+                    .impulse_joints
+                    .attached_joints(handle)
+                    .next()
+                    .is_some()
+                || world
+                    .multibody_joints
+                    .attached_joints(handle)
+                    .next()
+                    .is_some()
+            {
+                return None;
+            }
+            let pose = Pose::from_parts(center, (delta * rigid.position().rotation).normalize());
+            let locks = rigid.locked_axes();
+            let linear = unlocked_velocity(delta * rigid.linvel(), locks, LINEAR_AXES);
+            let angular = unlocked_velocity(delta * rigid.angvel(), locks, ANGULAR_AXES);
+            if !linear.is_finite()
+                || !angular.is_finite()
+                || !simulation.body_can_arrive(handle, pose, arrival)
+            {
+                return None;
+            }
+            let rigid = simulation.world.bodies.get_mut(handle)?;
+            rigid.set_position(pose, true);
+            rigid.set_linvel(linear, true);
+            rigid.set_angvel(angular, true);
+            simulation.snap_pose_history(body, pose);
+            simulation.invalidate_query_bvh();
+            Some(())
+        })
+        .is_some()
+    }
+
     pub fn set_gravity_scale(&self, body: i64, scale: f64) -> bool {
         let scale = scale as f32;
         scale.is_finite() && self.update_dynamic(body, |body| body.set_gravity_scale(scale, true))
@@ -237,28 +299,23 @@ impl PhysicsWorld3D {
     }
 
     fn queue_load(&self, id: i64, make_load: impl FnOnce(&RigidBody) -> Load) -> bool {
-        let queue = || {
-            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
-            let body = simulation.world.bodies.get(*simulation.bodies.get(&id)?)?;
-            if !body.is_dynamic() {
-                return None;
-            }
-            let load = make_load(body);
-            let queued = simulation
-                .queued_loads
-                .get(&id)
-                .copied()
-                .unwrap_or_default()
-                .combined(load)?;
-            queued.combined(Load::continuous(body))?;
-            if queued == Load::default() {
-                simulation.queued_loads.remove(&id);
-            } else {
-                simulation.queued_loads.insert(id, queued);
-            }
-            Some(())
-        };
-        queue().is_some()
+        self.queue_load_with(id, |_, body| Some((make_load(body), ())))
+            .is_some()
+    }
+
+    pub(super) fn queue_load_with<T>(
+        &self,
+        id: i64,
+        make_load: impl FnOnce(&Simulation, &RigidBody) -> Option<(Load, T)>,
+    ) -> Option<T> {
+        let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
+        let body = simulation.world.bodies.get(*simulation.bodies.get(&id)?)?;
+        if !body.is_dynamic() {
+            return None;
+        }
+        let (load, result) = make_load(&simulation, body)?;
+        simulation.add_queued_load(id, load)?;
+        Some(result)
     }
 }
 
@@ -300,6 +357,23 @@ pub(super) fn install_axis_locks(body: &mut RigidBody, locks: LockedAxes) {
 }
 
 impl Simulation {
+    pub(super) fn add_queued_load(&mut self, id: i64, load: Load) -> Option<()> {
+        let body = self.world.bodies.get(*self.bodies.get(&id)?)?;
+        let queued = self
+            .queued_loads
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+            .combined(load)?;
+        queued.combined(Load::continuous(body))?;
+        if queued == Load::default() {
+            self.queued_loads.remove(&id);
+        } else {
+            self.queued_loads.insert(id, queued);
+        }
+        Some(())
+    }
+
     fn dynamic_body_mut(&mut self, id: i64) -> Option<&mut RigidBody> {
         self.body_mut(id).filter(|body| body.is_dynamic())
     }
@@ -342,6 +416,62 @@ fn to_vector(value: Vector3D) -> Option<Vector> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warp_checks_actual_placement_and_keeps_dynamics_and_history() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.1);
+        let origin = Point3D::default();
+        let destination = Point3D::new(5.0, 0.0, 0.0);
+        let zero = Vector3D::default();
+        let mover = world.add_sphere(origin, 0.2, 1.0, 0.0, 0.0);
+        let wall = world.add_box(destination, Vector3D::new(1.0, 1.0, 1.0), 0.0, 0.0, 0.0);
+        let sensor = world.add_box_trigger(destination, Vector3D::new(1.0, 1.0, 1.0), zero);
+        assert!(sensor > 0);
+        assert!(world.set_pose_interpolation(mover, true));
+        assert!(world.set_linear_velocity(mover, Vector3D::new(2.0, 0.0, 0.0)));
+        assert_eq!(world.advance(0.05, 1), 0);
+        let turn = Quaternion3D::from_axis_angle(Vector3D::new(0.0, 0.0, 1.0), 90.0);
+        assert!(!world.warp_body(mover, destination, turn));
+        assert_eq!(world.position(mover), origin);
+        assert_eq!(world.velocity(mover), Vector3D::new(2.0, 0.0, 0.0));
+
+        assert!(world.remove(wall));
+        let barrier = world.add_box(
+            Point3D::new(4.0, 0.0, 0.0),
+            Vector3D::new(0.05, 1.0, 1.0),
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(!world.warp_body_through(mover, destination, turn, Point3D::new(3.0, 0.0, 0.0)));
+        assert_eq!(world.position(mover), origin);
+        assert!(world.remove(barrier));
+        let support = world.add_box(
+            Point3D::new(5.0, -0.7, 0.0),
+            Vector3D::new(1.0, 1.0, 1.0),
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(support > 0);
+        assert!(world.set_angular_velocity(mover, Vector3D::new(1.0, 0.0, 0.0)));
+        assert!(world.set_continuous_load(mover, Vector3D::new(1.0, 0.0, 0.0), zero));
+        assert!(world.apply_force(mover, Vector3D::new(2.0, 0.0, 0.0)));
+        assert!(world.warp_body(mover, destination, turn));
+        assert_eq!(world.position(mover), destination);
+        assert_eq!(world.interpolated_position(mover), destination);
+        assert!((world.velocity(mover).y - 2.0).abs() < 1e-5);
+        assert!((world.angular_velocity(mover).y - 1.0).abs() < 1e-5);
+        assert!((world.rotation(mover).z - 90.0).abs() < 1e-3);
+        assert!(world.step());
+        assert!((world.velocity(mover).x - 0.3).abs() < 1e-5);
+        assert!(world.step());
+        assert!((world.velocity(mover).x - 0.4).abs() < 1e-5);
+
+        let joint = world.add_fixed_joint(mover, support, destination);
+        assert!(joint > 0);
+        assert!(!world.warp_body(mover, origin, Quaternion3D::IDENTITY));
+    }
 
     #[test]
     fn temporary_loads_add_to_continuous_loads_and_expire_after_one_step() {

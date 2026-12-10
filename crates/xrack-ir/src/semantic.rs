@@ -15881,6 +15881,33 @@ fn physics_call(
         let shapes = &args[3];
         validate_collision_shapes(&shapes.ty, shapes.span, scope)?;
     }
+    if kind == builtins::PhysicsFunction::SightExposure {
+        validate_scene_records(
+            &args[5],
+            scope,
+            "Physics3D.sight-exposure samples",
+            builtins::SIGHT_SAMPLE3D_FIELDS,
+            &[],
+        )?;
+    }
+    if kind == builtins::PhysicsFunction::ApplyBuoyancy {
+        validate_scene_records(
+            &args[7],
+            scope,
+            "Physics3D.apply-buoyancy samples",
+            builtins::BUOYANCY_SAMPLE3D_FIELDS,
+            &[],
+        )?;
+    }
+    if kind == builtins::PhysicsFunction::SetForceFields {
+        validate_scene_records(
+            &args[1],
+            scope,
+            "Physics3D.set-force-fields fields",
+            builtins::PHYSICS_FORCE_FIELD3D_FIELDS,
+            &[],
+        )?;
+    }
     if matches!(
         kind,
         builtins::PhysicsFunction::SyncBodies | builtins::PhysicsFunction::SyncScene

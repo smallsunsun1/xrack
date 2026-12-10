@@ -1,5 +1,5 @@
 import { NavigationPoint3D } from "game3d.xr";
-import { NavigationLocation3D, NavigationMesh3D, NavigationMeshLink3D, NavigationRoute3D, NavigationTriangle3D } from "navigation_mesh.xr";
+import { NavigationLocation3D, NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationRoute3D, NavigationTriangle3D } from "navigation_mesh.xr";
 
 export enum NavigationTerrainIssue { Valid, InvalidGrid, TooLarge, InvalidHeights, InvalidCoordinates, InvalidNavigation }
 
@@ -21,6 +21,7 @@ component TerrainPlanner3D inherits Rectangle {
     in property <float> max-slope: 45;
     in property <float> min-portal-width: 0;
     in property <[NavigationMeshLink3D]> traversal-links;
+    in property <[NavigationMeshLinkCost3D]> traversal-costs;
 
     out property <NavigationTerrainIssue> issue: NavigationTerrainIssue::InvalidGrid;
     out property <NavigationTerrainSurface3D> surface;
@@ -39,6 +40,7 @@ component TerrainPlanner3D inherits Rectangle {
     };
     private property <[NavigationPoint3D]> empty-vertices;
     private property <NavigationRoute3D> no-route;
+    private property <[string]> no-exclusions;
     private property <bool> hole: false;
 
     visible: false;
@@ -49,6 +51,7 @@ component TerrainPlanner3D inherits Rectangle {
         max-slope <- root.max-slope;
         min-portal-width <- root.min-portal-width;
         traversal-links <- root.traversal-links;
+        traversal-costs <- root.traversal-costs;
     }
 
     pure function valid-position(point: point3d) -> bool {
@@ -148,11 +151,18 @@ component TerrainPlanner3D inherits Rectangle {
     callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { mesh.locate(point, tolerance) }
 
     callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { mesh.plan(from, to, tolerance) }
+    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
+        mesh.plan-avoiding(from, to, tolerance, avoiding)
+    }
 
     callback plan-cells(from: int, to: int) -> NavigationRoute3D => {
+        root.plan-cells-avoiding(from, to, root.no-exclusions)
+    }
+
+    callback plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D => {
         let start = root.cell-at(from);
         let goal = root.cell-at(to);
-        !start.hole && !goal.hole ? mesh.plan(start.center, goal.center, 0.0000001) : root.no-route
+        !start.hole && !goal.hole ? mesh.plan-avoiding(start.center, goal.center, 0.0000001, avoiding) : root.no-route
     }
 }
 
@@ -166,6 +176,7 @@ export component NavigationTerrain3D inherits Rectangle {
     in property <float> max-slope: 45;
     in property <float> min-portal-width: 0;
     in property <[NavigationMeshLink3D]> traversal-links;
+    in property <[NavigationMeshLinkCost3D]> traversal-costs;
 
     out property <NavigationTerrainIssue> issue <- planner.issue;
     out property <bool> ready <- root.baked-columns > 0;
@@ -189,11 +200,18 @@ export component NavigationTerrain3D inherits Rectangle {
         max-slope <- root.max-slope;
         min-portal-width <- root.min-portal-width;
         traversal-links <- root.traversal-links;
+        traversal-costs <- root.traversal-costs;
     }
 
     callback bake() -> bool => { planner.bake() }
     pure function cell-at(index: int) -> NavigationTerrainCell3D { planner.cell-at(index) }
     callback plan-cells(from: int, to: int) -> NavigationRoute3D => { planner.plan-cells(from, to) }
+    callback plan-cells-avoiding(from: int, to: int, avoiding: [string]) -> NavigationRoute3D => {
+        planner.plan-cells-avoiding(from, to, avoiding)
+    }
     callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { planner.locate(point, tolerance) }
     callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { planner.plan(from, to, tolerance) }
+    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
+        planner.plan-avoiding(from, to, tolerance, avoiding)
+    }
 }

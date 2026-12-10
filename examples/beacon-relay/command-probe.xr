@@ -1,0 +1,63 @@
+import { GameCommandBuffer, GameCommandStep, GameInputCommand } from "../../crates/xrack/ui/input_commands.xr";
+import { GameInputFrame, GameReplay } from "../../crates/xrack/ui/replay.xr";
+
+export component CommandProbe inherits Window {
+    in property <int> left: 0;
+    in property <int> right: 0;
+    out property <int> intersection <- Math.bit-and(root.left, root.right);
+    out property <int> union <- Math.bit-or(root.left, root.right);
+    out property <int> signed-constant <- Math.bit-and(-1, Math.bit-or(4611686018427387904, 3));
+    out property <int> tick <- buffer.tick;
+    out property <int> pending <- buffer.pending-count;
+    out property <int> notifications: 0;
+    out property <bool> committed: true;
+
+    private property <[GameCommandStep]> dash: [GameCommandStep { pressed: 1, held: 0 },
+        GameCommandStep { pressed: 1, held: 0 }];
+    private property <bool> duplicate: false;
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+
+    buffer := GameCommandBuffer {
+        commands <- [
+            GameInputCommand { id: "tap", steps: [GameCommandStep { pressed: 1, held: 0 }], max-gap-ticks: 0, buffer-ticks: 0 },
+            GameInputCommand { id: root.duplicate ? "tap" : "dash", steps: root.dash, max-gap-ticks: 2, buffer-ticks: 2 },
+            GameInputCommand { id: "same-dash", steps: root.dash, max-gap-ticks: 2, buffer-ticks: 2 },
+            GameInputCommand { id: "guarded", steps: [GameCommandStep { pressed: 2, held: 4 }],
+                max-gap-ticks: 0, buffer-ticks: 3 },
+            GameInputCommand { id: "simultaneous", steps: [GameCommandStep { pressed: 24, held: 0 }],
+                max-gap-ticks: 0, buffer-ticks: 3 },
+        ];
+        matched(id) => {
+            root.notifications += 1;
+            root.committed = root.committed && buffer.has-pending(id);
+        }
+    }
+    tape := GameReplay {}
+
+    callback configure(duplicate: bool) -> bool => {
+        root.duplicate = duplicate;
+        buffer.configure()
+    }
+
+    callback change-source() => {
+        Model.set(root.dash, 1, GameCommandStep { pressed: 16, held: 0 });
+    }
+
+    callback reset() => { buffer.reset(); }
+    callback awaiting(id: string) -> bool => { buffer.has-pending(id) }
+    callback consume(id: string) -> bool => { buffer.consume(id) }
+    callback feed(pressed: int, held: int, released: int) -> string => {
+        buffer.step(GameInputFrame { movement: root.zero, look: root.zero, pressed: pressed, held: held, released: released })
+    }
+    callback record() => { buffer.reset(); tape.record(); }
+    callback play() -> bool => {
+        let ready = tape.play();
+        if ready { buffer.reset(); }
+        ready
+    }
+    callback replay-step(pressed: int, held: int, released: int) -> string => {
+        let sample = tape.advance(GameInputFrame { movement: root.zero, look: root.zero,
+            pressed: pressed, held: held, released: released });
+        sample.available ? buffer.step(sample.input) : ""
+    }
+}

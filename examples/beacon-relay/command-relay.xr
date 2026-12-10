@@ -1,0 +1,151 @@
+import { GameCommandBuffer, GameCommandStep, GameInputCommand } from "../../crates/xrack/ui/input_commands.xr";
+import { GameInputFrame, GameInputSource, GamepadButtonBinding, GamepadButtons, GamepadInputMapper } from "../../crates/xrack/ui/replay.xr";
+
+struct RelayAction { action: string, key: string }
+
+export component CommandRelay inherits Window {
+    title: "XRack · Command Relay"; width: 752px; height: 420px; background: #101821;
+
+    in property <bool> realtime: true;
+    in-out property <bool> ready: false;
+    out property <bool> dash-queued <- commands.has-pending("dash");
+    out property <bool> strike-queued <- commands.has-pending("strike");
+    out property <int> dashes: 0;
+    out property <int> strikes: 0;
+    out property <int> lane: 0;
+    out property <string> last-command: "";
+
+    private property <bool> configured: false;
+    private property <int> dash-count: 0;
+    private property <int> pulse-count: 0;
+    private property <int> guard-count: 0;
+
+    commands := GameCommandBuffer {
+        commands: [
+            GameInputCommand { id: "dash", max-gap-ticks: 24, buffer-ticks: 90,
+                steps: [GameCommandStep { pressed: 1, held: 0 }, GameCommandStep { pressed: 1, held: 0 }] },
+            GameInputCommand { id: "strike", max-gap-ticks: 0, buffer-ticks: 90,
+                steps: [GameCommandStep { pressed: 2, held: 4 }] },
+        ];
+        matched(id) => { root.last-command = id; }
+    }
+
+    inputs := GamepadInputMapper {
+        default-bindings: [
+            GamepadButtonBinding { button: GamepadButtons.east, action: 1 },
+            GamepadButtonBinding { button: GamepadButtons.south, action: 2 },
+            GamepadButtonBinding { button: GamepadButtons.left-shoulder, action: 4 },
+        ];
+    }
+
+    gamepad-changed(device, connected, left-stick, right-stick, buttons, left-trigger, right-trigger) => {
+        inputs.submit-gamepad(device, connected, left-stick, right-stick, buttons);
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    callback reset() => {
+        root.configured = commands.configure();
+        root.ready = false;
+        root.dashes = 0;
+        root.strikes = 0;
+        root.lane = 0;
+        root.last-command = "";
+        inputs.disconnect("panel");
+        inputs.consume();
+        root.dash-count = keys.action-press-count("dash");
+        root.pulse-count = keys.action-press-count("pulse");
+        root.guard-count = keys.action-press-count("guard");
+    }
+
+    callback tap(mask: int) => {
+        if !root.configured { root.reset(); }
+        inputs.submit(GameInputSource { id: "panel", dead-zone: 0,
+            input: GameInputFrame { pressed: mask, released: mask, held: 0, movement: Vector3D.new(0, 0, 0),
+                look: Vector3D.new(0, 0, 0) } });
+    }
+
+    callback advance() => {
+        if !root.configured { root.reset(); }
+        let dash = keys.action-press-count("dash");
+        let pulse = keys.action-press-count("pulse");
+        let guard = keys.action-press-count("guard");
+        let pressed = (dash != root.dash-count ? 1 : 0) + (pulse != root.pulse-count ? 2 : 0)
+            + (guard != root.guard-count ? 4 : 0);
+        let held = (keys.action-pressed("dash") ? 1 : 0) + (keys.action-pressed("pulse") ? 2 : 0)
+            + (keys.action-pressed("guard") ? 4 : 0);
+        root.dash-count = dash;
+        root.pulse-count = pulse;
+        root.guard-count = guard;
+        inputs.submit(GameInputSource { id: "keyboard", dead-zone: 0,
+            input: GameInputFrame { pressed: pressed, released: 0, held: held, movement: Vector3D.new(0, 0, 0),
+                look: Vector3D.new(0, 0, 0) } });
+        commands.step(inputs.consume());
+        if root.ready {
+            if commands.consume("dash") {
+                root.lane = (root.lane + 1) % 4;
+                root.dashes += 1;
+            }
+            if commands.consume("strike") { root.strikes += 1; }
+        }
+    }
+
+    keys := FocusScope {
+        anchor-fill: parent;
+        game-actions: [RelayAction { action: "dash", key: "d" }, RelayAction { action: "pulse", key: "j" },
+            RelayAction { action: "guard", key: "k" }];
+        Text { x: 22px; y: 14px; width: 420px; height: 41px; font-size: 28px; color: #eff8ff; text: "Command Relay"; }
+        readout := Text {
+            x: 22px; y: 58px; width: 708px; height: 24px; color: #afd0db;
+            text <- root.strike-queued || root.dash-queued
+                ? root.dash-queued && root.strike-queued ? "Dash and strike buffered"
+                    : root.strike-queued ? "Strike buffered" : "Dash buffered"
+                : Strings.format("Dashes {}  ·  Strikes {}", root.dashes, root.strikes);
+        }
+
+        Rectangle {
+            x: 22px; y: 96px; width: 346px; height: 215px; border-radius: 12px; background: #203749;
+            Text { x: 14px; y: 12px; color: #a8ced8; text: "2D · Lane view"; }
+            for index in 4 : Rectangle {
+                x <- 20px + index * 81px; y: 80px; width: 61px; height: 68px;
+                border-radius: 8px; background <- root.ready ? #315568 : #293f4c;
+            }
+            Rectangle {
+                x <- 35px + root.lane * 81px; y: 98px; width: 31px; height: 33px;
+                border-radius: 7px; background <- root.strikes % 2 == 0 ? #a2ead4 : #ffc293;
+            }
+        }
+
+        lane-view := SceneView3D {
+            x: 382px; y: 96px; width: 348px; height: 215px;
+            camera: "eye"; scene-background: #203749; scene-tone-map: none; ambient-intensity: 0.8;
+            eye := Camera3D { position: Point3D.new(0, 5, 5); look-at-point: Point3D.new(0, 0, 0); orthographic-height: 3.7; }
+            Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.8, -0.3)); }
+            for index in 4 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(-2.1 + index * 1.4, -0.04, 0);
+                scale: Vector3D.new(1.21, 0.12, 1.45); color <- root.ready ? #49788b : #385262;
+            }
+            Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(-2.1 + root.lane * 1.4, 0.27, 0);
+                scale: Vector3D.new(0.55, 0.49, 0.63); color <- root.strikes % 2 == 0 ? #a2ead4 : #ffc293;
+            }
+        }
+        Text { x: 396px; y: 108px; color: #a8ced8; text: "3D · Lane view"; }
+
+        tap-dash := Button { x: 22px; y: 329px; width: 135px; height: 36px; text: "Dash tap (D)";
+            clicked => { root.tap(1); } }
+        tap-strike := Button { x: 167px; y: 329px; width: 147px; height: 36px; text: "Guard + pulse";
+            clicked => { root.tap(6); } }
+        ready-button := Button { x: 324px; y: 329px; width: 133px; height: 36px;
+            text <- root.ready ? "Lock relay" : "Unlock relay"; clicked => { root.ready = !root.ready; } }
+        reset-button := Button { x: 642px; y: 329px; width: 88px; height: 36px; text: "Reset";
+            clicked => { root.reset(); } }
+        Text {
+            x: 22px; y: 380px; width: 708px; height: 22px; color: #b0cbd5;
+            text: "Tap D twice for dash. Hold K and tap J for strike. Unlock the relay to use buffered commands.";
+        }
+    }
+}

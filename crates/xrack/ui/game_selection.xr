@@ -1,0 +1,149 @@
+export struct SelectableUnit { id: string, enabled: bool }
+export struct SelectedUnit { id: string }
+export struct SelectionGroup { name: string, members: [SelectedUnit] }
+
+export component GameSelection inherits Rectangle {
+    out property <[SelectedUnit]> selection <- root.selected;
+    out property <[string]> ids;
+    out property <string> primary <- root.lead.id;
+    out property <[SelectionGroup]> groups;
+
+    private property <[SelectableUnit]> roster;
+    private property <[SelectableUnit]> roster-draft;
+    private property <[SelectedUnit]> desired;
+    private property <[string]> string-draft;
+    private property <SelectableUnit> no-unit;
+    private property <SelectedUnit> no-selection;
+    private property <SelectionGroup> no-group;
+    private property <SelectedUnit> lead <- Model.at(root.selected, 0, root.no-selection);
+    private property <[SelectedUnit]> selected;
+    private property <bool> valid-roster;
+    private property <bool> changed-selection;
+    private property <bool> delivering;
+
+    visible: false;
+
+    callback changed(ids: [string]);
+
+    pure function selectable(id: string) -> bool {
+        let unit = Model.at(root.roster, Model.index-of(root.roster, "id", id), root.no-unit);
+        unit.enabled
+    }
+
+    pure function contains(id: string) -> bool { Model.index-of(root.selected, "id", id) >= 0 }
+
+    callback publish(members: [SelectedUnit]) => {
+        let count = Model.count(root.selected);
+        root.changed-selection = false;
+        for row in count {
+            let index = count - 1 - row;
+            let old = Model.at(root.selected, index, root.no-selection);
+            if Model.index-of(members, "id", old.id) < 0 {
+                Model.remove(root.selected, index);
+                root.changed-selection = true;
+            }
+        }
+        for member[index] in members {
+            let at = Model.index-of(root.selected, "id", member.id);
+            if at < 0 {
+                Model.insert(root.selected, index, member);
+                root.changed-selection = true;
+            } else if at != index {
+                Model.move(root.selected, at, index);
+                root.changed-selection = true;
+            }
+        }
+        if root.changed-selection {
+            root.string-draft = [];
+            for member in root.selected { Model.append(root.string-draft, member.id); }
+            root.ids = root.string-draft;
+            root.string-draft = [];
+            root.delivering = true;
+            root.changed(root.ids);
+            root.delivering = false;
+        }
+    }
+
+    callback commit(ids: [string]) -> bool => {
+        let accepted = !root.delivering;
+        if accepted {
+            root.desired = [];
+            for id in ids {
+                if root.selectable(id) && Model.index-of(root.desired, "id", id) < 0 {
+                    Model.append(root.desired, SelectedUnit { id: id });
+                }
+            }
+            root.publish(root.desired);
+            root.desired = [];
+        }
+        accepted
+    }
+
+    callback prepare-roster(units: [SelectableUnit]) -> bool => {
+        root.roster-draft = [];
+        root.valid-roster = true;
+        for unit in units {
+            if root.valid-roster {
+                root.valid-roster = unit.id != "" && Model.index-of(root.roster-draft, "id", unit.id) < 0;
+                if root.valid-roster { Model.append(root.roster-draft, unit); }
+            }
+        }
+        root.valid-roster
+    }
+
+    callback prune-groups() => {
+        for row in Model.count(root.groups) {
+            let group = Model.at(root.groups, row, root.no-group);
+            root.desired = [];
+            for member in group.members {
+                if root.selectable(member.id) { Model.append(root.desired, member); }
+            }
+            if Model.count(root.desired) != Model.count(group.members) {
+                Model.set(root.groups, row, SelectionGroup { name: group.name, members: root.desired });
+            }
+        }
+        root.desired = [];
+    }
+
+    callback sync-roster(units: [SelectableUnit]) -> bool => {
+        let accepted = !root.delivering && root.prepare-roster(units);
+        if accepted {
+            root.roster = root.roster-draft;
+            root.prune-groups();
+            root.commit(root.ids);
+        }
+        if !root.delivering { root.roster-draft = []; }
+        accepted
+    }
+
+    callback save-group(name: string) -> bool => {
+        let accepted = !root.delivering && name != "";
+        if accepted {
+            let row = Model.index-of(root.groups, "name", name);
+            root.desired = [];
+            for member in root.selected { Model.append(root.desired, member); }
+            let group = SelectionGroup { name: name, members: root.desired };
+            if row < 0 { Model.append(root.groups, group); }
+            else { Model.set(root.groups, row, group); }
+            root.desired = [];
+        }
+        accepted
+    }
+
+    callback recall-group(name: string) -> bool => {
+        let row = Model.index-of(root.groups, "name", name);
+        let accepted = !root.delivering && row >= 0;
+        if accepted {
+            let group = Model.at(root.groups, row, root.no-group);
+            root.publish(group.members);
+        }
+        accepted
+    }
+
+    callback forget-group(name: string) -> bool => {
+        let row = Model.index-of(root.groups, "name", name);
+        let accepted = !root.delivering && row >= 0;
+        if accepted { Model.remove(root.groups, row); }
+        accepted
+    }
+}

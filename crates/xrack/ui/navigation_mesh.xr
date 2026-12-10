@@ -6,6 +6,7 @@ export struct NavigationLocation3D { valid: bool, face: int, position: point3d }
 export struct NavigationMeshLink3D {
     id: string, from: point3d, to: point3d, tolerance: float, two-way: bool, enabled: bool, penalty: float,
 }
+export struct NavigationMeshLinkCost3D { id: string, cost: float }
 export struct NavigationTransfer3D {
     id: string, departure: int, arrival: int, from: point3d, to: point3d, reversed: bool,
 }
@@ -22,10 +23,10 @@ struct MeshEdge3D { key: string, first: int, from: int, to: int }
 struct MeshGate3D { left: point3d, right: point3d }
 struct MeshConnection3D { key: string, gate: MeshGate3D }
 struct MeshCorner3D { position: point3d, index: int }
-struct MeshTransfer3D { id: string, from: point3d, to: point3d }
+struct MeshTransfer3D { id: string, from: point3d, to: point3d, from-face: int, to-face: int }
 struct MeshSnapshot3D {
-    faces: [MeshFace3D], nodes: [NavigationPoint3D], links: [NavigationLink3D],
-    connections: [MeshConnection3D], transfers: [MeshTransfer3D], count: int,
+    faces: [MeshFace3D], nodes: [NavigationPoint3D], cost-nodes: [NavigationPoint3D], links: [NavigationLink3D],
+    connections: [MeshConnection3D], transfers: [MeshTransfer3D], count: int, fixed-costs: bool,
 }
 
 global MeshMath3D {
@@ -40,6 +41,10 @@ global MeshMath3D {
     pure function squared(a: point3d, b: point3d) -> float {
         let delta = root.difference(a, b);
         Vector3D.dot(delta, delta)
+    }
+
+    pure function distance(a: point3d, b: point3d) -> float {
+        Math.hypot(Math.hypot(a.x - b.x, a.y - b.y), a.z - b.z)
     }
 
     pure function area(a: point3d, b: point3d, c: point3d) -> float {
@@ -234,6 +239,7 @@ component MeshPlanner3D inherits Rectangle {
     in property <[NavigationPoint3D]> vertices;
     in property <[NavigationTriangle3D]> triangles;
     in property <[NavigationMeshLink3D]> traversal-links;
+    in property <[NavigationMeshLinkCost3D]> traversal-costs;
     in property <float> max-slope: 45;
     in property <float> min-portal-width: 0;
 
@@ -245,7 +251,15 @@ component MeshPlanner3D inherits Rectangle {
     private property <MeshSnapshot3D> snapshot;
     private property <[MeshFace3D]> faces;
     private property <[NavigationPoint3D]> nodes;
+    private property <[NavigationPoint3D]> cost-nodes;
     private property <[NavigationLink3D]> links;
+    private property <bool> fixed-costs;
+    private property <NavigationMeshLinkCost3D> missing-cost;
+    private property <NavigationPoint3D> cost-origin: NavigationPoint3D { position: Point3D.new(0, 0, 0) };
+    private property <[NavigationPoint3D]> query-nodes;
+    private property <[NavigationLink3D]> query-links;
+    private property <[string]> no-exclusions;
+    private property <bool> link-excluded;
     private property <[MeshConnection3D]> connections;
     private property <[MeshTransfer3D]> transfers;
     private property <[MeshEdge3D]> edges;
@@ -276,10 +290,16 @@ component MeshPlanner3D inherits Rectangle {
 
     pure function key(from: int, to: int) -> string { Strings.format("{}:{}", from, to) }
 
-    callback graph-link(from: int, to: int, two-way: bool, penalty: float) => {
+    callback graph-link(from: int, to: int, two-way: bool, cost: float) => {
         Model.append(root.links, NavigationLink3D {
-            from-node: from, to-node: to, two-way: two-way, enabled: true, penalty: penalty,
+            from-node: from, to-node: to, two-way: two-way, enabled: true, penalty: cost,
         });
+    }
+
+    callback walk-link(from: int, to: int) => {
+        let first = Model.at(root.nodes, from, root.missing-point);
+        let second = Model.at(root.nodes, to, root.missing-point);
+        root.graph-link(from, to, true, MeshMath3D.distance(first.position, second.position));
     }
 
     callback connect(previous: MeshEdge3D, face: int) => {
@@ -294,7 +314,7 @@ component MeshPlanner3D inherits Rectangle {
             Model.append(root.connections, MeshConnection3D {
                 key: root.key(face, previous.first), gate: MeshGate3D { left: from, right: to },
             });
-            root.graph-link(previous.first, face, true, 0);
+            root.walk-link(previous.first, face);
         }
     }
 
@@ -377,18 +397,25 @@ component MeshPlanner3D inherits Rectangle {
         } else if link.enabled {
             let from = root.locate-in(true, link.from, link.tolerance);
             let to = root.locate-in(true, link.to, link.tolerance);
-            let span = MeshMath3D.squared(from.position, to.position);
-            if from.valid && to.valid && from.face != to.face && Math.is-finite(Math.sqrt(span) + link.penalty) {
+            let override-cost = Model.at(root.traversal-costs, Model.index-of(root.traversal-costs, "id", link.id), root.missing-cost);
+            let fixed = override-cost.id != "";
+            let cost = (fixed ? override-cost.cost : MeshMath3D.distance(from.position, to.position)) + link.penalty;
+            if fixed && !Math.is-finite(cost) {
+                root.issue = NavigationMeshIssue::InvalidLink;
+            } else if from.valid && to.valid && (from.face != to.face || fixed) && Math.is-finite(cost) {
                 // Two graph nodes preserve the selected link and traversal direction,
                 // even when several links connect the same faces.
                 let entry = Model.count(root.nodes);
                 let exit = entry + 1;
                 Model.append(root.nodes, NavigationPoint3D { position: from.position });
                 Model.append(root.nodes, NavigationPoint3D { position: to.position });
-                Model.append(root.transfers, MeshTransfer3D { id: link.id, from: from.position, to: to.position });
-                root.graph-link(from.face, entry, true, 0);
-                root.graph-link(entry, exit, link.two-way, link.penalty);
-                root.graph-link(exit, to.face, true, 0);
+                Model.append(root.transfers, MeshTransfer3D {
+                    id: link.id, from: from.position, to: to.position, from-face: from.face, to-face: to.face,
+                });
+                root.fixed-costs = root.fixed-costs || fixed;
+                root.walk-link(from.face, entry);
+                root.graph-link(entry, exit, link.two-way, cost);
+                root.walk-link(exit, to.face);
             }
         }
     }
@@ -400,11 +427,13 @@ component MeshPlanner3D inherits Rectangle {
         if root.issue == NavigationMeshIssue::Valid {
             root.faces = [];
             root.nodes = [];
+            root.cost-nodes = [];
             root.links = [];
             root.edges = [];
             root.connections = [];
             root.transfers = [];
             root.walkable = 0;
+            root.fixed-costs = false;
             for point in root.vertices {
                 if !MeshMath3D.finite(point.position) { root.issue = NavigationMeshIssue::InvalidVertex; }
             }
@@ -412,18 +441,29 @@ component MeshPlanner3D inherits Rectangle {
                 if root.issue == NavigationMeshIssue::Valid { root.bake-face(triangle, index); }
             }
             if root.issue == NavigationMeshIssue::Valid { root.pair-edges(); }
+            for cost[index] in root.traversal-costs {
+                if root.issue == NavigationMeshIssue::Valid && (cost.id == "" || !Math.is-finite(cost.cost) || cost.cost < 0
+                    || Model.index-of(root.traversal-costs, "id", cost.id) != index
+                    || Model.index-of(root.traversal-links, "id", cost.id) < 0) {
+                    root.issue = NavigationMeshIssue::InvalidLink;
+                }
+            }
             for link[index] in root.traversal-links {
                 if root.issue == NavigationMeshIssue::Valid { root.bake-link(link, index); }
             }
             if root.issue == NavigationMeshIssue::Valid {
+                // The solver adds edge penalties to node distances. Co-located
+                // nodes let each edge supply its complete cost.
+                for node in root.nodes { Model.append(root.cost-nodes, root.cost-origin); }
                 root.snapshot = MeshSnapshot3D {
-                    faces: root.faces, nodes: root.nodes, links: root.links, connections: root.connections, count: root.walkable,
-                    transfers: root.transfers,
+                    faces: root.faces, nodes: root.nodes, cost-nodes: root.cost-nodes, links: root.links,
+                    connections: root.connections, count: root.walkable, transfers: root.transfers, fixed-costs: root.fixed-costs,
                 };
                 if root.walkable == 0 { root.issue = NavigationMeshIssue::Empty; }
             }
             root.faces = [];
             root.nodes = [];
+            root.cost-nodes = [];
             root.links = [];
             root.edges = [];
             root.connections = [];
@@ -485,32 +525,113 @@ component MeshPlanner3D inherits Rectangle {
         root.route-origin = to;
     }
 
+    callback query-walk(from-node: int, to-node: int, from: point3d, to: point3d) => {
+        Model.append(root.query-links, NavigationLink3D {
+            from-node: from-node, to-node: to-node, two-way: false, enabled: true, penalty: MeshMath3D.distance(from, to),
+        });
+    }
+
+    callback query-access(node: int, face: int, point: point3d, source: NavigationLocation3D, target: NavigationLocation3D) => {
+        let start-node = Model.count(root.snapshot.nodes);
+        if face == source.face { root.query-walk(start-node, node, source.position, point); }
+        if face == target.face { root.query-walk(node, start-node + 1, point, target.position); }
+    }
+
+    callback link-allowed(link: NavigationLink3D, face-count: int, avoiding: [string]) -> bool => {
+        root.link-excluded = false;
+        let offset = link.from-node - face-count;
+        if offset >= 0 && offset % 2 == 0 && link.to-node == link.from-node + 1 {
+            // Only the edge between the entry and exit performs a transfer.
+            let transfer = Model.at(root.snapshot.transfers, offset / 2, root.missing-transfer);
+            for id in avoiding {
+                if id == transfer.id { root.link-excluded = true; }
+            }
+        }
+        !root.link-excluded
+    }
+
+    callback find-route(source: NavigationLocation3D, target: NavigationLocation3D, avoiding: [string]) -> [int] => {
+        let weighted = root.snapshot.fixed-costs;
+        let filter = !Model.is-empty(avoiding);
+        let start-node = Model.count(root.snapshot.nodes);
+        let face-count = Model.count(root.snapshot.faces);
+        if weighted || filter {
+            root.query-links = [];
+            for link in root.snapshot.links {
+                if !filter || link.from-node < face-count || root.link-allowed(link, face-count, avoiding) {
+                    Model.append(root.query-links, link);
+                }
+            }
+        }
+        if weighted {
+            root.query-nodes = [];
+            for node in root.snapshot.cost-nodes { Model.append(root.query-nodes, node); }
+            Model.append(root.query-nodes, root.cost-origin);
+            Model.append(root.query-nodes, root.cost-origin);
+            let from = Model.at(root.snapshot.nodes, source.face, root.missing-point);
+            let to = Model.at(root.snapshot.nodes, target.face, root.missing-point);
+            root.query-walk(start-node, source.face, source.position, from.position);
+            root.query-walk(target.face, start-node + 1, to.position, target.position);
+            if source.face == target.face {
+                root.query-walk(start-node, start-node + 1, source.position, target.position);
+            }
+            for transfer[index] in root.snapshot.transfers {
+                root.query-access(face-count + 2 * index, transfer.from-face, transfer.from, source, target);
+                root.query-access(face-count + 2 * index + 1, transfer.to-face, transfer.to, source, target);
+            }
+        }
+        let result = Navigation3D.find-path(
+            weighted ? root.query-nodes : root.snapshot.cost-nodes,
+            weighted || filter ? root.query-links : root.snapshot.links,
+            weighted ? start-node : source.face, weighted ? start-node + 1 : target.face);
+        root.query-nodes = [];
+        root.query-links = [];
+        result
+    }
+
+    callback record-face(face: int) => {
+        if Model.at(root.route-faces, Model.count(root.route-faces) - 1, -1) != face {
+            Model.append(root.route-faces, face);
+        }
+    }
+
     callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => {
+        root.plan-avoiding(from, to, tolerance, root.no-exclusions)
+    }
+
+    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
         let start = root.locate(from, tolerance);
         let goal = root.locate(to, tolerance);
         let nodes = start.valid && goal.valid
-            ? Navigation3D.find-path(root.snapshot.nodes, root.snapshot.links, start.face, goal.face) : root.no-faces;
+            ? root.find-route(start, goal, avoiding) : root.no-faces;
         let found = !Model.is-empty(nodes);
         let face-count = Model.count(root.snapshot.faces);
+        let node-count = Model.count(root.snapshot.nodes);
         root.gates = [];
         root.route-faces = [];
         root.route-points = [];
         root.route-transfers = [];
         root.route-origin = start.position;
         root.previous-node = -1;
+        if found { root.record-face(start.face); }
         for node in nodes {
-            let previous = root.previous-node;
-            if node < face-count {
-                Model.append(root.route-faces, node);
-                if previous >= 0 && previous < face-count {
-                    let matches = Model.lookup(root.snapshot.connections, "key", root.key(previous, node));
-                    let connection = Model.at(matches, 0, root.missing-connection);
-                    Model.append(root.gates, connection.gate);
-                }
-            } else if previous >= face-count { root.transfer(previous, face-count); }
-            root.previous-node = node;
+            if node < node-count {
+                let previous = root.previous-node;
+                if node < face-count {
+                    root.record-face(node);
+                    if previous >= 0 && previous < face-count {
+                        let matches = Model.lookup(root.snapshot.connections, "key", root.key(previous, node));
+                        let connection = Model.at(matches, 0, root.missing-connection);
+                        Model.append(root.gates, connection.gate);
+                    }
+                } else if previous >= face-count { root.transfer(previous, face-count); }
+                root.previous-node = node;
+            }
         }
-        if found { root.walk-to(goal.position); }
+        if found {
+            root.record-face(goal.face);
+            root.walk-to(goal.position);
+        }
         let route = NavigationRoute3D {
             found: found, faces: root.route-faces, points: root.route-points, transfers: root.route-transfers,
         };
@@ -525,6 +646,7 @@ export component NavigationMesh3D inherits Rectangle {
     in property <[NavigationPoint3D]> vertices;
     in property <[NavigationTriangle3D]> triangles;
     in property <[NavigationMeshLink3D]> traversal-links;
+    in property <[NavigationMeshLinkCost3D]> traversal-costs;
     in property <float> max-slope: 45;
     in property <float> min-portal-width: 0;
 
@@ -539,6 +661,7 @@ export component NavigationMesh3D inherits Rectangle {
         vertices <- root.vertices;
         triangles <- root.triangles;
         traversal-links <- root.traversal-links;
+        traversal-costs <- root.traversal-costs;
         max-slope <- root.max-slope;
         min-portal-width <- root.min-portal-width;
     }
@@ -546,6 +669,9 @@ export component NavigationMesh3D inherits Rectangle {
     callback bake() -> bool => { planner.bake() }
     callback locate(point: point3d, tolerance: float) -> NavigationLocation3D => { planner.locate(point, tolerance) }
     callback plan(from: point3d, to: point3d, tolerance: float) -> NavigationRoute3D => { planner.plan(from, to, tolerance) }
+    callback plan-avoiding(from: point3d, to: point3d, tolerance: float, avoiding: [string]) -> NavigationRoute3D => {
+        planner.plan-avoiding(from, to, tolerance, avoiding)
+    }
 }
 
 component MeshPathStepper3D inherits Rectangle {

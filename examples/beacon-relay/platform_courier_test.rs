@@ -1,5 +1,7 @@
 use platform_courier_ui::PlatformCourier;
-use platform_planning_probe_ui::PlatformPlanningProbe;
+use platform_planning_probe_ui::{
+    PlatformAirPlanningProbe, PlatformPlanningProbe, PlatformPortalPlanningProbe,
+};
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Length, Point2D, Value};
 
@@ -38,6 +40,15 @@ impl Courier {
             ("lift-position", self.aot.get_lift_position().into()),
             ("aboard", self.aot.get_aboard().into()),
             ("jumps", self.aot.get_jumps().into()),
+            ("air-jumps-used", self.aot.get_air_jumps_used().into()),
+            ("portal-enabled", self.aot.get_portal_enabled().into()),
+            ("portal-blocked", self.aot.get_portal_blocked().into()),
+            ("crossing-portal", self.aot.get_crossing_portal().into()),
+            ("portal-rejected", self.aot.get_portal_rejected().into()),
+            ("portal-transfers", self.aot.get_portal_transfers().into()),
+            ("settling", self.aot.get_settling().into()),
+            ("reroutes", self.aot.get_reroutes().into()),
+            ("last-excluded", self.aot.get_last_excluded().into()),
         ] {
             assert_eq!(self.live.get(name)?, expected, "{name}");
         }
@@ -74,6 +85,21 @@ impl Courier {
         self.check()
     }
 
+    fn finish_recovery(&mut self) -> TestResult {
+        for _ in 0..480 {
+            self.advance()?;
+            if self.aot.get_planning() {
+                self.aot.invoke_plan_step();
+                self.live.invoke("plan-step", &[])?;
+                self.check()?;
+            }
+            if self.aot.get_arrived() || self.aot.get_unreachable() {
+                return Ok(());
+            }
+        }
+        Err("courier recovery did not finish".into())
+    }
+
     fn enable_lift_with_ladder_closed(&mut self) -> TestResult {
         self.aot.invoke_hatch();
         self.live.invoke("hatch", &[])?;
@@ -89,6 +115,282 @@ impl Courier {
         self.live.set("tiles", Value::IntList(tiles))?;
         self.check()
     }
+}
+
+#[test]
+fn platform_courier_uses_the_gate_in_both_directions() -> TestResult {
+    let mut courier = Courier::load()?;
+    courier.aot.invoke_toggle_portal();
+    courier.live.invoke("toggle-portal", &[])?;
+    courier.dispatch(true, true)?;
+    courier.walk_to_destination(324.0, 107.0)?;
+    assert_eq!(courier.aot.get_portal_transfers(), 1);
+    courier.dispatch(false, true)?;
+    courier.walk_to_destination(60.0, 227.0)?;
+    assert_eq!(courier.aot.get_portal_transfers(), 2);
+    Ok(())
+}
+
+#[test]
+fn blocking_or_disabling_the_gate_stops_an_existing_route() -> TestResult {
+    for blocked in [true, false] {
+        let mut courier = Courier::load()?;
+        courier.aot.invoke_toggle_portal();
+        courier.live.invoke("toggle-portal", &[])?;
+        courier.dispatch(true, true)?;
+        for _ in 0..64 {
+            courier.advance()?;
+            if courier.aot.get_crossing_portal() {
+                break;
+            }
+        }
+        assert!(courier.aot.get_crossing_portal());
+        if blocked {
+            courier.aot.invoke_toggle_portal_block();
+            courier.live.invoke("toggle-portal-block", &[])?;
+        } else {
+            courier.aot.invoke_toggle_portal();
+            courier.live.invoke("toggle-portal", &[])?;
+        }
+        for _ in 0..64 {
+            courier.advance()?;
+            if !courier.aot.get_moving() {
+                break;
+            }
+        }
+        assert!(courier.aot.get_portal_rejected());
+        assert!(courier.aot.get_unreachable());
+        assert_eq!(courier.aot.get_portal_transfers(), 0);
+        assert!(!courier.aot.get_arrived());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_blocked_portal_queues_a_detour_and_a_new_request_can_use_it_again() -> TestResult {
+    let mut courier = Courier::load()?;
+    courier.aot.set_recover_route(true);
+    courier.live.set("recover-route", true.into())?;
+    courier.aot.invoke_toggle_portal();
+    courier.live.invoke("toggle-portal", &[])?;
+    courier.dispatch(true, true)?;
+    for _ in 0..64 {
+        courier.advance()?;
+        if courier.aot.get_crossing_portal() {
+            break;
+        }
+    }
+    assert!(courier.aot.get_crossing_portal());
+    courier.aot.invoke_toggle_portal_block();
+    courier.live.invoke("toggle-portal-block", &[])?;
+    courier.finish_recovery()?;
+    assert!(courier.aot.get_arrived());
+    assert_eq!(courier.aot.get_last_excluded(), "phase");
+    assert_eq!(courier.aot.get_reroutes(), 1);
+    assert_eq!(courier.aot.get_portal_transfers(), 0);
+
+    courier.aot.invoke_toggle_portal_block();
+    courier.live.invoke("toggle-portal-block", &[])?;
+    courier.dispatch(false, true)?;
+    courier.walk_to_destination(60.0, 227.0)?;
+    assert_eq!(courier.aot.get_portal_transfers(), 1);
+    assert!(courier.aot.get_last_excluded().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_failed_lift_settles_on_the_floor_before_replanning() -> TestResult {
+    let mut courier = Courier::load()?;
+    courier.aot.set_recover_route(true);
+    courier.live.set("recover-route", true.into())?;
+    courier.aot.invoke_toggle_lift();
+    courier.live.invoke("toggle-lift", &[])?;
+    courier.dispatch(true, true)?;
+    for _ in 0..260 {
+        courier.advance()?;
+        if courier.aot.get_aboard() {
+            break;
+        }
+    }
+    assert!(courier.aot.get_aboard());
+    courier.shaft_obstruction(true)?;
+    for _ in 0..80 {
+        courier.advance()?;
+        if courier.aot.get_settling() {
+            break;
+        }
+    }
+    assert!(courier.aot.get_settling());
+    assert!(!courier.aot.get_planning());
+    let altitude = courier.aot.get_position().y.0;
+    let mut descended = false;
+    for _ in 0..60 {
+        courier.advance()?;
+        if courier.aot.get_planning() {
+            break;
+        }
+        assert!(courier.aot.get_settling());
+        descended |= courier.aot.get_position().y.0 > altitude;
+    }
+    assert!(descended);
+    assert!(courier.aot.get_planning());
+    assert!((courier.aot.get_position().y.0 - 227.0).abs() < 1e-6);
+    courier.finish_recovery()?;
+    assert!(courier.aot.get_arrived());
+    assert_eq!(courier.aot.get_last_excluded(), "cargo");
+    assert_eq!(courier.aot.get_reroutes(), 1);
+    assert!(!courier.aot.get_aboard());
+    Ok(())
+}
+
+#[test]
+fn recovery_stops_when_the_remaining_platform_paths_are_closed() -> TestResult {
+    let mut courier = Courier::load()?;
+    courier.aot.set_recover_route(true);
+    courier.live.set("recover-route", true.into())?;
+    courier.aot.invoke_hatch();
+    courier.live.invoke("hatch", &[])?;
+    courier.aot.invoke_toggle_portal();
+    courier.live.invoke("toggle-portal", &[])?;
+    courier.dispatch(true, true)?;
+    for _ in 0..64 {
+        courier.advance()?;
+        if courier.aot.get_crossing_portal() {
+            break;
+        }
+    }
+    assert!(courier.aot.get_crossing_portal());
+    courier.aot.invoke_toggle_portal_block();
+    courier.live.invoke("toggle-portal-block", &[])?;
+    courier.finish_recovery()?;
+    assert!(courier.aot.get_unreachable());
+    assert!(!courier.aot.get_arrived());
+    assert_eq!(courier.aot.get_last_excluded(), "phase");
+    assert_eq!(courier.aot.get_reroutes(), 0);
+    assert!(!courier.aot.get_planning());
+    assert!(!courier.aot.get_settling());
+    Ok(())
+}
+
+#[test]
+fn exclusions_are_scoped_to_one_budgeted_request_and_to_the_link_kind() -> TestResult {
+    const FILE: &str = "examples/beacon-relay/platform-planning-probe.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("platform-planning-probe.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("PlatformPortalPlanningProbe")?;
+    let mut aot = PlatformPortalPlanningProbe::new();
+    let ticket = aot.invoke_begin_avoiding();
+    assert_eq!(live.invoke("begin-avoiding", &[])?, Some(ticket.into()));
+    aot.invoke_exclude_portal("out".into());
+    live.invoke("exclude-portal", &["out".to_owned().into()])?;
+    for _ in 0..64 {
+        if !aot.get_planning() {
+            break;
+        }
+        assert_eq!(
+            live.invoke("work", &[ticket.into(), 64_i64.into()])?,
+            Some(aot.invoke_work(ticket, 64).into())
+        );
+    }
+    aot.invoke_read_route(ticket);
+    live.invoke("read-route", &[ticket.into()])?;
+    assert_eq!(aot.get_portals(), 2);
+    assert_eq!(live.get("portals")?, 2_i64.into());
+    aot.invoke_solve_avoiding();
+    live.invoke("solve-avoiding", &[])?;
+    assert!(aot.get_found());
+    assert_eq!(aot.get_portals(), 0);
+    assert_eq!(aot.get_travel_ticks(), 27);
+    assert_eq!(live.get("portals")?, 0_i64.into());
+    assert_eq!(live.get("travel-ticks")?, 27_i64.into());
+    aot.invoke_solve();
+    live.invoke("solve", &[])?;
+    assert_eq!(aot.get_portals(), 2);
+    assert_eq!(live.get("portals")?, 2_i64.into());
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn the_planner_picks_the_fastest_gate_chain_and_invalidates_a_changed_link() -> TestResult {
+    const FILE: &str = "examples/beacon-relay/platform-planning-probe.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("platform-planning-probe.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let live = Program::from_module(&preview.module)?.create("PlatformPortalPlanningProbe")?;
+    let mut aot = PlatformPortalPlanningProbe::new();
+    for (enabled, portals, ticks) in [(false, 0, 27), (true, 2, 10)] {
+        aot.set_enabled(enabled);
+        live.set("enabled", enabled.into())?;
+        aot.invoke_solve();
+        live.invoke("solve", &[])?;
+        assert!(aot.get_found());
+        assert_eq!(aot.get_portals(), portals);
+        assert_eq!(aot.get_travel_ticks(), ticks);
+        assert_eq!(live.get("found")?, true.into());
+        assert_eq!(live.get("portals")?, portals.into());
+        assert_eq!(live.get("travel-ticks")?, ticks.into());
+    }
+
+    let ticket = aot.invoke_begin();
+    assert_eq!(live.invoke("begin", &[])?, Some(ticket.into()));
+    aot.set_enabled(false);
+    live.set("enabled", false.into())?;
+    for _ in 0..64 {
+        assert_eq!(
+            live.invoke("work", &[ticket.into(), 64_i64.into()])?,
+            Some(aot.invoke_work(ticket, 64).into())
+        );
+        assert_eq!(live.get("planning")?, aot.get_planning().into());
+        if !aot.get_planning() {
+            break;
+        }
+    }
+    aot.invoke_read_route(ticket);
+    live.invoke("read-route", &[ticket.into()])?;
+    assert!(aot.get_invalidated());
+    assert!(!aot.get_found());
+    assert_eq!(live.get("invalidated")?, true.into());
+    assert_eq!(live.get("found")?, false.into());
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn a_courier_jumps_the_gap_then_replays_a_double_jump_around_the_blocked_shaft() -> TestResult {
+    let mut courier = Courier::load()?;
+    courier.aot.invoke_hatch();
+    courier.live.invoke("hatch", &[])?;
+    courier.dispatch(true, false)?;
+    courier.aot.invoke_toggle_double_jump();
+    courier.live.invoke("toggle-double-jump", &[])?;
+    let accepted = courier.aot.invoke_queue(true);
+    assert!(accepted);
+    assert_eq!(
+        courier.live.invoke("queue", &[true.into()])?,
+        Some(true.into())
+    );
+    for _ in 0..350 {
+        if !courier.aot.get_planning() {
+            break;
+        }
+        courier.aot.invoke_plan_step();
+        courier.live.invoke("plan-step", &[])?;
+        courier.check()?;
+    }
+    assert!(!courier.aot.get_planning());
+    assert!(courier.aot.get_moving());
+    courier.walk_to_destination(324.0, 107.0)?;
+    assert_eq!(
+        (courier.aot.get_jumps(), courier.aot.get_air_jumps_used()),
+        (3, 1)
+    );
+    Ok(())
 }
 
 #[test]
@@ -314,6 +616,100 @@ fn the_latest_request_wins_and_limited_steps_match_synchronous_planning() -> Tes
     planner.work(cancelled, 1, false)?;
     planner.read(cancelled)?;
     assert!(!planner.aot.get_found());
+    Ok(())
+}
+
+#[test]
+fn budgeted_air_search_can_chain_two_double_jumps_and_invalidates_edited_settings() -> TestResult {
+    let source = include_str!("platform-planning-probe.xr");
+    let prepared = xrack_compiler::prepare_preview(
+        source,
+        "examples/beacon-relay/platform-planning-probe.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&prepared.module)?.create("PlatformAirPlanningProbe")?;
+    let mut native = PlatformAirPlanningProbe::new();
+    let compare = |native: &PlatformAirPlanningProbe| -> TestResult {
+        for (name, expected) in [
+            ("planning", native.get_planning().into()),
+            ("invalidated", native.get_invalidated().into()),
+            ("found", native.get_found().into()),
+            ("jumps", native.get_jumps().into()),
+            ("first-tick", native.get_first_tick().into()),
+            ("next-tick", native.get_next_tick().into()),
+            ("travel-ticks", native.get_travel_ticks().into()),
+        ] {
+            assert_eq!(live.get(name)?, expected, "{name}");
+        }
+        assert_eq!(live.take_error(), None);
+        Ok(())
+    };
+    native.invoke_solve();
+    live.invoke("solve", &[])?;
+    compare(&native)?;
+    assert!(native.get_found());
+    assert_eq!(native.get_jumps(), 2);
+    let expected = (
+        native.get_first_tick(),
+        native.get_next_tick(),
+        native.get_travel_ticks(),
+    );
+    assert!(expected.0 > 0 && expected.1 > 0 && expected.2 > expected.0 + expected.1);
+
+    let ticket = native.invoke_begin();
+    assert_eq!(live.invoke("begin", &[])?, Some(ticket.into()));
+    let mut work = 0;
+    for _ in 0..1024 {
+        if !native.get_planning() {
+            break;
+        }
+        assert!(native.invoke_work(ticket, 1));
+        assert_eq!(
+            live.invoke("work", &[ticket.into(), 1_i64.into()])?,
+            Some(true.into())
+        );
+        compare(&native)?;
+        work += 1;
+    }
+    assert!(!native.get_planning());
+    assert!(
+        work > 25,
+        "the double-jump timings should account for separate work units"
+    );
+    native.invoke_read_route(ticket);
+    live.invoke("read-route", &[ticket.into()])?;
+    compare(&native)?;
+    assert!(native.get_found());
+    assert_eq!(
+        expected,
+        (
+            native.get_first_tick(),
+            native.get_next_tick(),
+            native.get_travel_ticks()
+        )
+    );
+
+    let changed = native.invoke_begin();
+    assert_eq!(live.invoke("begin", &[])?, Some(changed.into()));
+    native.invoke_work(changed, 1);
+    live.invoke("work", &[changed.into(), 1_i64.into()])?;
+    native.set_air_jump_speed(Length(120.0));
+    live.set("air-jump-speed", Length(120.0).into())?;
+    native.invoke_work(changed, 1);
+    live.invoke("work", &[changed.into(), 1_i64.into()])?;
+    native.invoke_read_route(changed);
+    live.invoke("read-route", &[changed.into()])?;
+    compare(&native)?;
+    assert!(native.get_invalidated() && !native.get_found());
+
+    native.set_air_jump_speed(Length(390.0));
+    live.set("air-jump-speed", Length(390.0).into())?;
+    native.invoke_block();
+    live.invoke("block", &[])?;
+    native.invoke_solve();
+    live.invoke("solve", &[])?;
+    compare(&native)?;
+    assert!(!native.get_found());
     Ok(())
 }
 

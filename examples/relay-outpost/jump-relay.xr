@@ -1,0 +1,222 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationGroundFollower3D, NavigationMesh3D, NavigationMeshLink3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationJump3D, NavigationJumpIssue3D } from "../../crates/xrack/ui/navigation_jump.xr";
+
+struct RouteLight { unlit: bool }
+
+export component JumpRelay inherits Window {
+    title: "XRack · Jump Relay"; width: 752px; height: 436px; background: #14212c;
+
+    in property <bool> realtime: true;
+    in property <float> max-air-speed: 4.5;
+    out property <bool> active: false;
+    out property <bool> arrived: false;
+    out property <bool> flying <- executor.active;
+    out property <bool> blocked <- root.beam > 0;
+    out property <bool> east-open <- root.east-body > 0;
+    out property <point3d> feet <- root.body > 0 ? executor.feet : root.start;
+    out property <point3d> center <- root.body > 0 ? Physics3D.position(root.world, root.body)
+        : Point3D.new(root.start.x, root.start.y + 0.41, root.start.z);
+    out property <int> requests: 0;
+    out property <int> completions: 0;
+    out property <int> failures: 0;
+    out property <int> jump-count <- Physics3D.character-jump-count(root.world, root.body);
+    out property <NavigationJumpIssue3D> issue: NavigationJumpIssue3D::Clear;
+    out property <float> peak-y: 0;
+    out property <float> timestep <- Physics3D.timestep(root.world);
+    out property <string> status <- root.flying ? "Crossing the gap"
+        : root.active ? "Following ground route"
+        : root.arrived ? "Relay reached"
+        : match root.issue {
+            Clear => "Two decks with a ticketed jump link",
+            Invalid => "Jump request invalid",
+            NoSupport => "Departure has no support",
+            Unreachable => "No reachable jump",
+            Blocked => "Jump blocked by collision",
+            WrongLanding => "Landed outside the relay",
+            TimedOut => "Missed the landing deck",
+            Interrupted => "Jump interrupted",
+        };
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> body;
+    private property <int> west-body;
+    private property <int> east-body;
+    private property <int> beam;
+    private property <point3d> start: Point3D.new(-2.65, 0, 0);
+    private property <point3d> launch: Point3D.new(-1.19, 0, 0);
+    private property <point3d> landing: Point3D.new(1.28, 0.35, 0);
+    private property <point3d> east-goal: Point3D.new(2.63, 0.35, 0);
+    private property <point3d> west-center: Point3D.new(-2.075, -0.11, 0);
+    private property <point3d> east-center: Point3D.new(2.11, 0.24, 0);
+    private property <point3d> beam-center: Point3D.new(0.10, 1.18, 0);
+    private property <vector3d> beam-size: Vector3D.new(0.70, 0.16, 1.75);
+    private property <vector3d> still: Vector3D.new(0, 0, 0);
+    private property <RouteLight> unlit: RouteLight { unlit: true };
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(-3.2, 0, -0.98) },
+            NavigationPoint3D { position: Point3D.new(-0.95, 0, -0.98) },
+            NavigationPoint3D { position: Point3D.new(-0.95, 0, 0.98) },
+            NavigationPoint3D { position: Point3D.new(-3.2, 0, 0.98) },
+            NavigationPoint3D { position: Point3D.new(1.02, 0.35, -0.98) },
+            NavigationPoint3D { position: Point3D.new(3.20, 0.35, -0.98) },
+            NavigationPoint3D { position: Point3D.new(3.20, 0.35, 0.98) },
+            NavigationPoint3D { position: Point3D.new(1.02, 0.35, 0.98) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 2, c: 1, enabled: true },
+            NavigationTriangle3D { a: 0, b: 3, c: 2, enabled: true },
+            NavigationTriangle3D { a: 4, b: 6, c: 5, enabled: true },
+            NavigationTriangle3D { a: 4, b: 7, c: 6, enabled: true },
+        ];
+        traversal-links <- [NavigationMeshLink3D { id: "gap", from: root.launch, to: root.landing,
+            enabled: root.east-open, two-way: true, tolerance: 0.08, penalty: 0.5 }];
+    }
+
+    walker := NavigationGroundFollower3D {
+        speed: 2.8;
+        reach-radius: 0.09; reach-height: 0.12;
+        transfer-requested(request) => {
+            root.requests += 1;
+            let support = request.transfer.reversed ? root.west-body : root.east-body;
+            if !executor.begin(request, support) { root.reject(request.ticket, executor.issue); }
+        }
+    }
+
+    executor := NavigationJump3D {
+        world <- root.world; body <- root.body;
+        foot-offset: 0.40; apex-clearance: 0.45;
+        max-air-speed <- root.max-air-speed;
+        landed(ticket, actual) => {
+            if walker.complete-transfer(ticket, actual) { root.completions += 1; }
+            else { root.reject(ticket, NavigationJumpIssue3D::WrongLanding); }
+        }
+        failed(ticket, reason) => { root.reject(ticket, reason); }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.body > 0
+            && (root.active || !Physics3D.character-grounded(root.world, root.body));
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    callback reset() => {
+        if executor.active { executor.cancel(executor.ticket); }
+        walker.stop();
+        Physics3D.clear(root.world);
+        root.west-body = Physics3D.add-box(root.world, root.west-center, Vector3D.new(2.25, 0.22, 1.96), 0, 0.5, 0);
+        root.east-body = Physics3D.add-box(root.world, root.east-center, Vector3D.new(2.18, 0.22, 1.96), 0, 0.5, 0);
+        Physics3D.add-box(root.world, Point3D.new(0, -1.28, 0), Vector3D.new(6.8, 0.16, 2.2), 0, 0.5, 0);
+        root.body = Physics3D.add-character(root.world, Point3D.new(root.start.x, 0.408, 0), 0.24, 0.32);
+        root.beam = 0;
+        root.active = false;
+        root.arrived = false;
+        root.requests = 0;
+        root.completions = 0;
+        root.failures = 0;
+        root.peak-y = 0;
+        root.issue = NavigationJumpIssue3D::Clear;
+        Physics3D.step(root.world);
+        clock.restart();
+    }
+
+    callback toggle-beam() => {
+        if root.body == 0 { root.reset(); }
+        if root.beam > 0 { Physics3D.remove(root.world, root.beam); root.beam = 0; }
+        else { root.beam = Physics3D.add-box(root.world, root.beam-center, root.beam-size, 0, 0.4, 0); }
+    }
+
+    callback remove-east-deck() => {
+        if root.east-body > 0 {
+            Physics3D.remove(root.world, root.east-body);
+            root.east-body = 0;
+        }
+    }
+
+    callback reject(ticket: int, reason: NavigationJumpIssue3D) => {
+        walker.cancel-transfer(ticket);
+        root.failures += 1;
+        root.issue = reason;
+        root.active = false;
+        Physics3D.set-character-movement(root.world, root.body, root.still);
+    }
+
+    callback send(west: bool) -> bool => {
+        if root.body == 0 { root.reset(); }
+        let ready = !root.active && Physics3D.character-grounded(root.world, root.body) && nav.bake();
+        let accepted = ready && walker.follow-route(nav.plan(root.feet, west ? root.start : root.east-goal, 0.15), root.feet);
+        if !root.active {
+            root.active = accepted;
+            root.arrived = false;
+            root.issue = accepted ? NavigationJumpIssue3D::Clear : NavigationJumpIssue3D::Unreachable;
+            root.peak-y = root.feet.y;
+        }
+        accepted
+    }
+
+    callback advance() => {
+        if root.active {
+            let movement = walker.ground-steer(root.feet, Physics3D.timestep(root.world));
+            if executor.active { executor.prepare(); }
+            else if root.active { Physics3D.set-character-movement(root.world, root.body, movement); }
+        }
+        if root.body > 0 {
+            Physics3D.step(root.world);
+            root.peak-y = Math.max(root.peak-y, root.feet.y);
+            executor.observe();
+            if root.active { walker.observe-ground(root.feet); }
+            if root.active && walker.arrived {
+                root.arrived = true;
+                root.active = false;
+                Physics3D.set-character-movement(root.world, root.body, root.still);
+            }
+        }
+    }
+
+    Text { x: 22px; y: 12px; width: 460px; height: 40px; text: "Jump Relay"; font-size: 28px; color: #eef7fc; }
+    status := Text {
+        x: 22px; y: 56px; width: 703px; height: 23px; color: #b6d0dd;
+        text <- root.status;
+    }
+
+    view := SceneView3D {
+        x: 22px; y: 90px; width: 708px; height: 270px;
+        camera: "eye"; scene-tone-map: none; scene-background: #1a3043; ambient-intensity: 0.74;
+        eye := Camera3D {
+            position: Point3D.new(1.4, 4.4, 8.4);
+            look-at-point: Point3D.new(0, 0.05, 0); orthographic-height: 3.8;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.5;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.4, -0.85, -0.3));
+        }
+        Model3D { mesh: "primitive:box"; position <- root.west-center; scale: Vector3D.new(2.25, 0.22, 1.96); color: #466f86; }
+        Model3D { mesh: "primitive:box"; position <- root.east-center; scale: Vector3D.new(2.18, 0.22, 1.96);
+            visible <- root.body == 0 || root.east-open; color <- root.arrived ? #6bc6a8 : #527e95; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -1.28, 0);
+            scale: Vector3D.new(6.8, 0.16, 2.2); color: #294357; }
+        Model3D {
+            mesh: "primitive:box"; position <- root.beam-center; scale <- root.beam-size;
+            visible <- root.blocked; color: #e98e7d;
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(-1.19, 0.025, 0);
+            scale: Vector3D.new(0.13, 0.02, 1.28); color: #f0bd76; material <- root.unlit; }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(1.28, 0.375, 0);
+            scale: Vector3D.new(0.13, 0.02, 1.28); visible <- root.body == 0 || root.east-open;
+            color: #8de2c7; material <- root.unlit; }
+        Model3D { mesh: "primitive:sphere"; position <- root.center; scale: Vector3D.new(0.49, 0.79, 0.49); color: #f0bf82; }
+    }
+
+    east-button := Button { x: 22px; y: 377px; width: 132px; height: 37px; text: "Send east";
+        enabled <- !root.active; clicked => { root.send(false); } }
+    west-button := Button { x: 166px; y: 377px; width: 137px; height: 37px; text: "Send west";
+        enabled <- !root.active; clicked => { root.send(true); } }
+    beam-button := Button { x: 315px; y: 377px; width: 137px; height: 37px;
+        text <- root.blocked ? "Remove beam" : "Add beam"; clicked => { root.toggle-beam(); } }
+    drop-button := Button { x: 464px; y: 377px; width: 157px; height: 37px; text: "Remove east deck";
+        enabled <- root.east-open; clicked => { root.remove-east-deck(); } }
+    reset-button := Button { x: 633px; y: 377px; width: 97px; height: 37px; text: "Reset";
+        clicked => { root.reset(); } }
+}
