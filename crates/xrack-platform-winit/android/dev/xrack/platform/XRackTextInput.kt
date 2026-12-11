@@ -18,6 +18,14 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import kotlin.math.roundToInt
 
+internal fun hideXrackKeyboard(view: View) {
+    if (Build.VERSION.SDK_INT >= 30) {
+        view.windowInsetsController?.hide(WindowInsets.Type.ime())
+    } else {
+        view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+}
+
 internal class XRackTextInput(private val activity: XRackActivity) : View(activity) {
     private val value = SpannableStringBuilder()
     private var token = 0L
@@ -27,10 +35,12 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     private var action = 0
     private var sensitive = false
     private var active = false
+    private var scrollDismissed = false
     private var originalSelection = ""
     private var systemToken = 0L
     private var geometryToken = 0L
     private var imeTop = Int.MIN_VALUE
+    private val imeInsets = XRackImeInsets(this) { publishWindowInsets(rootWindowInsets) }
     private val systemInsets = Rect(-1, -1, -1, -1)
     private var autofillFields = emptyArray<XRackAutofillField>()
     private val autofillBridge = XRackAutofill(this, true, { autofillFields }) { changes ->
@@ -55,6 +65,16 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         return super.onApplyWindowInsets(insets)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        imeInsets.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+        imeInsets.detach()
+        super.onDetachedFromWindow()
+    }
+
     fun watchInsets(token: Long) {
         if (systemToken != token) {
             autofillBridge.reset()
@@ -65,7 +85,8 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     }
 
     @Suppress("DEPRECATION")
-    private fun publishWindowInsets(insets: WindowInsets?) {
+    private fun publishWindowInsets(fallback: WindowInsets?) {
+        val insets = imeInsets.current(fallback)
         if (systemToken <= 0 || insets == null) return
         val root = rootView
         var top = -1
@@ -76,7 +97,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         if (Build.VERSION.SDK_INT >= 30) {
             val keyboard = WindowInsets.Type.ime()
             val bottom = insets.getInsets(keyboard).bottom
-            if (bottom > 0 && insets.isVisible(keyboard)) top = (root.height - bottom).coerceAtLeast(0)
+            if (bottom > 0) top = (activity.windowManager.currentWindowMetrics.bounds.height() - bottom).coerceAtLeast(0)
             if (Build.VERSION.SDK_INT >= 35 && activity.applicationInfo.targetSdkVersion >= 35) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 left = bars.left
@@ -106,9 +127,11 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     fun sync(
         newToken: Long, newEpoch: Long, acknowledged: Long, text: String,
         start: Int, end: Int, type: Int, imeAction: Int, assistance: Int, privateText: Boolean, enabled: Boolean,
+        reopenKeyboard: Boolean,
     ) {
         if (newToken < token || (newToken == token && newEpoch < epoch)) return
         val changed = token != newToken || epoch != newEpoch
+        if (reopenKeyboard || token != newToken || !enabled) scrollDismissed = false
         if (!enabled) {
             token = newToken
             epoch = newEpoch
@@ -139,7 +162,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         isFocusableInTouchMode = true
         requestFocus()
         if (restart) manager().restartInput(this)
-        if (changed) manager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        if (changed && !scrollDismissed) manager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         updateSelection()
         if (changed) {
             publishWindowInsets(rootWindowInsets)
@@ -148,6 +171,16 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     }
 
     private fun manager() = checkNotNull(context.getSystemService(InputMethodManager::class.java))
+
+    fun dismissKeyboardForScroll() {
+        if (!active || !hasFocus() || !hasWindowFocus() || composing()) return
+        val visible = if (Build.VERSION.SDK_INT >= 30) {
+            rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true || imeTop >= 0
+        } else imeTop >= 0
+        if (!visible || scrollDismissed) return
+        scrollDismissed = true
+        manager().hideSoftInputFromWindow(windowToken, 0)
+    }
 
     override fun onCheckIsTextEditor() = active
 

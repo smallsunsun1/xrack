@@ -30,7 +30,6 @@ pub(in crate::scene3d) use authored_controls::{
     BodyControl, CharacterControl, DynamicControl, KinematicTarget,
 };
 pub(in crate::scene3d) use body_settings::BodySettings;
-pub(crate) use character::CharacterBodyObservation;
 pub use transitions::PhysicsEventData;
 pub(crate) use transitions::PhysicsTransitionRoute;
 pub(in crate::scene3d) use transitions::TransitionListener;
@@ -75,6 +74,32 @@ pub use shapes::{PhysicsCollider3D, PhysicsShape3D};
 /// A local, shared physics world. The default value has no simulation.
 #[derive(Clone, Default)]
 pub struct PhysicsWorld3D(Option<Rc<WorldState>>);
+
+#[derive(Clone)]
+pub(crate) struct BodyObservation {
+    world: Weak<WorldState>,
+    body: i64,
+}
+
+impl PartialEq for BodyObservation {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body && self.world.ptr_eq(&other.world)
+    }
+}
+
+impl BodyObservation {
+    fn world(&self) -> PhysicsWorld3D {
+        PhysicsWorld3D(self.world.upgrade())
+    }
+
+    pub(crate) fn overlap_count(&self) -> i64 {
+        self.world().trigger_count(self.body)
+    }
+
+    pub(crate) fn overlap_handles(&self) -> Vec<i64> {
+        self.world().trigger_bodies(self.body)
+    }
+}
 
 struct WorldState {
     state: RefCell<Simulation>,
@@ -342,6 +367,17 @@ impl PhysicsWorld3D {
     pub fn trigger_count(&self, trigger: i64) -> i64 {
         self.read_trigger(trigger, |trigger| {
             i64::try_from(trigger.reporting_count).unwrap_or(i64::MAX)
+        })
+    }
+
+    /// Return the sorted, unique handles reported by the trigger in its current overlap set.
+    pub fn trigger_bodies(&self, trigger: i64) -> Vec<i64> {
+        self.read_trigger(trigger, |state| {
+            state
+                .occupants
+                .iter()
+                .filter_map(|(&body, overlap)| overlap.reports.send.then_some(body))
+                .collect()
         })
     }
 
@@ -633,6 +669,18 @@ impl PhysicsWorld3D {
             .ok()
             .and_then(|simulation| simulation.triggers.states.get(&trigger).map(select))
             .unwrap_or_default()
+    }
+
+    pub(in crate::scene3d) fn observe_body(&self, id: &str) -> Option<BodyObservation> {
+        let world = self.0.as_ref()?;
+        let simulation = world.state.try_borrow().ok()?;
+        let body = simulation.authored_body_handle(id)?;
+        (simulation.characters.contains_key(&body)
+            || simulation.triggers.states.contains_key(&body))
+        .then(|| BodyObservation {
+            world: Rc::downgrade(world),
+            body,
+        })
     }
 }
 
@@ -1085,6 +1133,7 @@ mod tests {
         assert!(world.step());
         assert_eq!(world.trigger_entered(trigger), [ball]);
         assert_eq!(count(), 1);
+        assert_eq!(world.trigger_bodies(trigger), [ball]);
         assert!(world.trigger_overlaps(trigger, ball));
         assert!(!world.trigger_overlaps(trigger, other_trigger));
         assert!(world.step());
@@ -1095,6 +1144,7 @@ mod tests {
 
         assert!(world.remove(ball));
         assert_eq!(count(), 0);
+        assert!(world.trigger_bodies(trigger).is_empty());
         assert!(world.trigger_exited(trigger).is_empty());
         assert!(world.step());
         assert_eq!(world.trigger_exited(trigger), [ball]);
@@ -1104,6 +1154,31 @@ mod tests {
         assert!(world.clear());
         assert_eq!(world.trigger_count(trigger), 0);
         assert!(world.trigger_entered(other_trigger).is_empty());
+    }
+
+    #[test]
+    fn trigger_handles_update_when_occupants_swap_without_changing_the_count() {
+        let origin = Point3D::default();
+        let far = Point3D::new(4.0, 0.0, 0.0);
+        let rotation = Vector3D::default();
+        let world = PhysicsWorld3D::new(Vector3D::default(), 1.0 / 60.0);
+        let gate = world.add_box_trigger(origin, Vector3D::new(2.0, 2.0, 2.0), rotation);
+        let first = world.add_sphere(Point3D::new(0.0, 0.0, -0.4), 0.15, 1.0, 0.0, 0.0);
+        let second = world.add_sphere(far, 0.15, 1.0, 0.0, 0.0);
+        let observed = crate::Property::default();
+        let handles = || observed.get(|| world.trigger_bodies(gate));
+        assert!(world.step());
+        assert_eq!(handles(), [first]);
+        assert!(world.reset_body(first, far, rotation));
+        assert!(world.reset_body(second, origin, rotation));
+        assert!(world.step());
+        assert_eq!(world.trigger_count(gate), 1);
+        assert_eq!(handles(), [second]);
+        assert!(world.reset_body(first, Point3D::new(0.0, 0.0, -0.4), rotation));
+        assert!(world.step());
+        assert_eq!(handles(), [first, second]);
+        assert!(world.remove(gate));
+        assert!(handles().is_empty());
     }
 
     #[test]

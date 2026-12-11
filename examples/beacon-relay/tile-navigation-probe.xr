@@ -2,6 +2,10 @@ import { TileNavigationAgent2D } from "../../crates/xrack/ui/game2d.xr";
 
 export component TileNavigationProbe inherits Window {
     in-out property <int> destination <-> agent.destination;
+    in property <bool> permit: true;
+    out property <bool> waiting <- agent.waiting-for-transit;
+    out property <vector2d> preferred <- agent.preferred-motion;
+    out property <int> permit-calls: 0;
     out property <point2d> position <- agent.position;
     out property <int> anchor <- agent.anchor;
     out property <int> cell <- agent.cell;
@@ -21,10 +25,14 @@ export component TileNavigationProbe inherits Window {
         map-columns: 3; tile-width: 40px; tile-height: 30px;
         body-width: 8px; body-height: 8px; speed: 100px; diagonal: true;
         reached(cell) => { root.arrivals += 1; root.last-arrival = cell; }
+        allow-transition(source, target) => { root.permit-calls += 1; root.permit }
     }
 
     callback place(cell: int) -> bool => { agent.place(cell) }
     callback advance(seconds: float) => { agent.step(seconds); }
+    callback prepare(seconds: float) -> int => { agent.prepare-step(seconds) }
+    callback accepts(ticket: int, velocity: vector2d) -> bool => { agent.allows-step(ticket, velocity) }
+    callback apply-motion(ticket: int, velocity: vector2d) -> bool => { agent.apply-step(ticket, velocity) }
     callback set-tile(cell: int, tile: int) => { Model.set(root.map, cell, tile); }
     callback set-cost(cell: int, cost: int) => { Model.set(root.costs, cell, cost); }
 }

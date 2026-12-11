@@ -1,4 +1,4 @@
-import { GameCampaign, GameLevel } from "campaign.xr";
+import { GameCampaign, GameLevel, GameLevelRequirement } from "campaign.xr";
 import { CheckpointSnapshot, CheckpointSpawn, GameCheckpoint } from "checkpoints.xr";
 import { EquipmentItem, EquipmentResult, EquipmentSelection, EquipmentSlot } from "equipment.xr";
 import { LootDrawMode, LootEntry, LootRoll } from "game_loot.xr";
@@ -10,7 +10,7 @@ import { GamePlayerProfile, ProfileLoadResult } from "player_profile.xr";
 export enum RunLoadResult { Applied, Malformed, CampaignRejected, ObjectivesRejected, ProfileRejected, CheckpointRejected, Busy }
 
 struct RunRules {
-    levels: [GameLevel], objectives: [ObjectiveDefinition],
+    levels: [GameLevel], requirements: [GameLevelRequirement], objectives: [ObjectiveDefinition],
     catalog: [InventoryItem], capacity: int, slots: [EquipmentSlot], items: [EquipmentItem],
 }
 
@@ -42,6 +42,7 @@ component RunCheckpointCodec inherits Rectangle {
 
 export component GameRun inherits Rectangle {
     in property <[GameLevel]> levels;
+    in property <[GameLevelRequirement]> requirements;
     in property <[ObjectiveDefinition]> objectives;
     in property <[InventoryItem]> catalog;
     in property <int> capacity: 8;
@@ -52,6 +53,7 @@ export component GameRun inherits Rectangle {
     in property <int> loot-stream: 0;
 
     out property <GameLevel> level <- campaign.level;
+    out property <GameLevel> next-level <- campaign.next-level;
     out property <int> ticket <- campaign.ticket;
     out property <bool> cleared <- campaign.cleared;
     out property <bool> can-advance <- campaign.can-advance;
@@ -72,7 +74,10 @@ export component GameRun inherits Rectangle {
 
     visible: false;
 
-    campaign := GameCampaign { levels <- root.frozen ? root.rules.levels : root.levels; }
+    campaign := GameCampaign {
+        levels <- root.frozen ? root.rules.levels : root.levels;
+        requirements <- root.frozen ? root.rules.requirements : root.requirements;
+    }
     tasks := GameObjectives { objectives <- root.frozen ? root.rules.objectives : root.objectives; }
     player := GamePlayerProfile {
         catalog <- root.frozen ? root.rules.catalog : root.catalog;
@@ -93,6 +98,7 @@ export component GameRun inherits Rectangle {
     callback restored(level: GameLevel, ticket: int);
 
     pure function unlocked(id: string) -> bool { campaign.unlocked(id) }
+    pure function has-completed(id: string) -> bool { campaign.has-completed(id) }
     pure function progress(id: string) -> ObjectiveProgress { tasks.progress(id) }
     pure function quantity(id: string) -> int { player.quantity(id) }
     pure function equipped(slot: string) -> string { player.equipped(slot) }
@@ -100,7 +106,7 @@ export component GameRun inherits Rectangle {
 
     callback freeze-rules() => {
         root.rules = RunRules {
-            levels: root.levels, objectives: root.objectives,
+            levels: root.levels, requirements: root.requirements, objectives: root.objectives,
             catalog: root.catalog, capacity: root.capacity, slots: root.slots, items: root.items,
         };
         root.frozen = true;

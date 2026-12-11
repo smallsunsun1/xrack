@@ -37,6 +37,17 @@ fn completion_type_name(ty: &Type) -> std::borrow::Cow<'static, str> {
     }
 }
 
+fn declared_slots(code: &[&Token<'_>], body: Range<usize>) -> BTreeSet<String> {
+    let start = code.partition_point(|token| token.range.start < body.start);
+    let end = code.partition_point(|token| token.range.end <= body.end);
+    code.get(start..end)
+        .unwrap_or_default()
+        .windows(3)
+        .filter(|marker| marker[0].text == "@slot" && marker[1].text == "(" && name(marker[2].text))
+        .map(|marker| marker[2].text.to_owned())
+        .collect()
+}
+
 const CLASS: u32 = 7;
 const FIELD: u32 = 5;
 const FUNCTION: u32 = 3;
@@ -642,13 +653,16 @@ impl<'a> Index<'a> {
             .unwrap_or_default()
     }
 
-    fn infer_repeat_items(&mut self, loops: bool) {
+    fn infer_repeat_items(&mut self, code: &[&Token<'_>], loops: bool) {
         for i in 1..self.scopes.len() {
             let scope = &self.scopes[i];
             if scope.repeat_model.is_empty() || matches!(scope.role, Role::StatementBlock) != loops
             {
                 continue;
             }
+            let Some(binding) = code.get(scope.header.start + 1) else {
+                continue;
+            };
             let parent = scope.parent;
             let ty = match scope.repeat_model.as_slice() {
                 [owner, ".", field] => {
@@ -668,7 +682,10 @@ impl<'a> Index<'a> {
             if let Some((ty, file)) = ty {
                 let item_type = ty.repeat_item();
                 if let Some(item_type) = item_type
-                    && let Some(item) = self.scopes[i].members.first_mut()
+                    && let Some(item) = self.scopes[i]
+                        .members
+                        .iter_mut()
+                        .find(|member| member.range == binding.range)
                 {
                     item.ty = Some(item_type);
                     item.type_file = file;
@@ -849,6 +866,9 @@ impl<'a> Index<'a> {
                 };
                 if !builtin_event(kind, name) {
                     return None;
+                }
+                if kind == "Area2D" && name == "area-crossed" {
+                    return Some((builtins::AREA_2D_CROSSING_PARAMETERS.to_vec(), None));
                 }
                 if kind == "Repeater3D" {
                     return self
@@ -1949,7 +1969,7 @@ pub(crate) fn complete_with_imports(
             index.imported_bases = bases;
             index.imported_record = record.zip(fields);
         }
-        index.infer_repeat_items(false);
+        index.infer_repeat_items(&code, false);
         index.infer_choice_roles(&tokens);
         index.infer_handler_parameters(&code);
         if matches!(
@@ -1958,7 +1978,7 @@ pub(crate) fn complete_with_imports(
         ) {
             index.infer_local_bindings(scope, prior, &mut items);
         }
-        index.infer_repeat_items(true);
+        index.infer_repeat_items(&code, true);
     }
     let head = statement_head(prior);
     let role = index.scopes[scope].role;
@@ -1986,16 +2006,27 @@ pub(crate) fn complete_with_imports(
     }
     if matches!(head, [keyword] if keyword.text == "slot")
         && let Role::Element { kind, .. } = role
-        && let Some(declaration) = index.declared_component(kind)
     {
-        let declaration = &index.scopes[declaration];
-        for marker in code.windows(3).filter(|tokens| {
-            tokens[0].text == "@slot"
-                && tokens[1].text == "("
-                && tokens[0].range.start >= declaration.body
-                && tokens[2].range.end <= declaration.close
-        }) {
-            items.add(marker[2].text, PROPERTY, "named component slot");
+        let mut component = kind;
+        let mut visited = BTreeSet::new();
+        let mut slots = BTreeSet::new();
+        while visited.insert(component) {
+            if let Some(declaration) = index.declared_component(component) {
+                let declaration = &index.scopes[declaration];
+                slots.extend(declared_slots(&code, declaration.body..declaration.close));
+                let Role::Component { base, .. } = declaration.role else {
+                    break;
+                };
+                component = base;
+            } else {
+                if let Some(workspace) = workspace {
+                    slots.extend(workspace.imported_slots(&tokens, component));
+                }
+                break;
+            }
+        }
+        for slot in slots {
+            items.add(&slot, PROPERTY, "named component slot");
         }
         return items.values;
     }
@@ -3020,6 +3051,21 @@ fn suggest<'a>(
                     continue;
                 }
                 if builtins::AREA_2D_EVENTS.contains(&event) {
+                    if event == "area-crossed" {
+                        let labels = [
+                            "other: string".into(),
+                            "handle: int".into(),
+                            "fraction: float".into(),
+                        ];
+                        items.handler(
+                            event,
+                            "area-crossed(other: string, handle: int, fraction?: float)",
+                            Some(builtins::AREA_2D_CROSSING_PARAMETERS),
+                            &labels,
+                            None,
+                        );
+                        continue;
+                    }
                     let labels = ["other: string".to_owned(), "handle: int".to_owned()];
                     items.handler(
                         event,
@@ -3639,6 +3685,7 @@ fn qualified<'a>(
                 for (property, _) in builtins::SCENE_NODE_POSE_PROPERTIES
                     .iter()
                     .chain(builtins::CHARACTER_STATE_PROPERTIES)
+                    .chain(builtins::TRIGGER_OCCUPANCY_PROPERTIES)
                 {
                     if let Some(ty) = builtins::scene_node_pose_property_for(base, property) {
                         items.add(property, PROPERTY, &format!("read-only {}", ty.name()));

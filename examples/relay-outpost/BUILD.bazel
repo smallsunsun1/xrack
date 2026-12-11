@@ -332,8 +332,70 @@ _NAVIGATION_JUMP_SOURCES = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/naviga
 _NAVIGATION_CHARACTER_SOURCES = _NAVIGATION_JUMP_SOURCES + [
     "//crates/xrack:ui/ladder_motion.xr",
     "//crates/xrack:ui/navigation_character.xr",
+    "//crates/xrack:ui/navigation_navigator.xr",
     "//crates/xrack:ui/physics_portal.xr",
 ]
+
+xr_ui_library(
+    name = "obstacle_relay_ui",
+    src = "obstacle-relay.xr",
+    sources = _NAVIGATION_CHARACTER_SOURCES,
+)
+
+rust_binary(
+    name = "play_obstacle_relay",
+    srcs = ["play_obstacle_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":obstacle_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "navigation_obstacles_test",
+    srcs = ["navigation_obstacles_test.rs"],
+    compile_data = ["obstacle-relay.xr"],
+    data = _NAVIGATION_CHARACTER_SOURCES,
+    edition = "2024",
+    deps = [
+        ":obstacle_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+_NAVIGATION_PASSAGE_SOURCES = _NAVIGATION_CHARACTER_SOURCES + ["//crates/xrack:ui/navigation_passage.xr"]
+
+xr_ui_library(
+    name = "passage_relay_ui",
+    src = "passage-relay.xr",
+    sources = _NAVIGATION_PASSAGE_SOURCES,
+)
+
+rust_binary(
+    name = "play_passage_relay",
+    srcs = ["play_passage_relay.rs"],
+    edition = "2024",
+    deps = [
+        ":passage_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "navigation_passage_test",
+    srcs = ["navigation_passage_test.rs"],
+    compile_data = ["passage-relay.xr"],
+    data = _NAVIGATION_PASSAGE_SOURCES,
+    edition = "2024",
+    deps = [
+        ":passage_relay_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
 
 _LADDER_SOURCES = _NAVIGATION_MESH_SOURCES + ["//crates/xrack:ui/ladder_motion.xr"]
 
@@ -409,17 +471,25 @@ rust_binary(
     ],
 )
 
+xr_ui_library(
+    name = "navigation_navigator_probe_ui",
+    src = "navigation-navigator-probe.xr",
+    sources = _NAVIGATION_CHARACTER_SOURCES,
+)
+
 rust_test(
     name = "traverse_relay_test",
     size = "small",
     srcs = ["traverse_relay_test.rs"],
-    compile_data = ["traverse-relay.xr"],
+    compile_data = ["navigation-navigator-probe.xr", "traverse-relay.xr"],
     data = _NAVIGATION_CHARACTER_SOURCES,
     edition = "2024",
     deps = [
+        ":navigation_navigator_probe_ui",
         ":traverse_relay_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
     ],
 )
 
@@ -1070,7 +1140,7 @@ rust_test(
 xr_ui_library(
     name = "cross_dock_ui",
     src = "cross-dock.xr",
-    sources = _GAME3D_SOURCES,
+    sources = _NAVIGATION_CHARACTER_SOURCES,
 )
 
 rust_binary(
@@ -1096,7 +1166,7 @@ rust_test(
         "cross-dock.xr",
         "crowd-motion-probe.xr",
     ],
-    data = _GAME3D_SOURCES,
+    data = _NAVIGATION_CHARACTER_SOURCES,
     edition = "2024",
     deps = [
         ":cross_dock_ui",

@@ -1,0 +1,35 @@
+import { GameSplitScreen, SplitScreenAxis, SplitScreenMode } from "../../crates/xrack/ui/split_screen.xr";
+
+export component SplitScreenProbe inherits Window {
+    width: 240px; height: 140px;
+    in property <float> distance;
+    in property <bool> stacked;
+    in property <bool> forced;
+
+    out property <bool> split <- screen.split;
+    out property <float> progress <- screen.split-progress;
+    out property <int> first-clicks: 0;
+    out property <int> second-clicks: 0;
+
+    callback step(seconds: float) -> bool => { screen.advance(seconds) }
+
+    screen := GameSplitScreen {
+        x: 10px; y: 10px; width: 200px; height: 100px;
+        mode <- root.forced ? SplitScreenMode::Split : SplitScreenMode::Adaptive;
+        axis <- root.stacked ? SplitScreenAxis::Stacked : SplitScreenAxis::SideBySide;
+        separation <- root.distance;
+        hold-seconds: 0.125; transition-seconds: 0.25; gap: 8px;
+        slot primary {
+            first := Button {
+                anchor-fill: parent; text: "First";
+                clicked => { root.first-clicks += 1; }
+            }
+        }
+        slot secondary {
+            second := Button {
+                anchor-fill: parent; text: "Second";
+                clicked => { root.second-clicks += 1; }
+            }
+        }
+    }
+}

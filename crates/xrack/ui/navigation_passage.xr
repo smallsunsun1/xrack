@@ -1,0 +1,35 @@
+struct NavigationPassageRequest3D { actor: string, ticket: int }
+
+// The first entry owns the passage. Remaining entries wait in request order.
+export component NavigationPassage3D inherits Rectangle {
+    out property <string> holder <- root.first.actor;
+    out property <int> waiting-count <- Math.max(0, Model.count(root.queue) - 1);
+
+    private property <[NavigationPassageRequest3D]> queue;
+    private property <NavigationPassageRequest3D> empty;
+    private property <NavigationPassageRequest3D> first <- Model.at(root.queue, 0, root.empty);
+
+    visible: false;
+
+    pure function holds(actor: string, ticket: int) -> bool {
+        actor != "" && ticket > 0
+            && root.first.actor == actor && root.first.ticket == ticket
+    }
+
+    callback request(actor: string, ticket: int) -> bool => {
+        if actor != "" && ticket > 0 && Model.index-of(root.queue, "actor", actor) < 0 {
+            Model.append(root.queue, NavigationPassageRequest3D { actor: actor, ticket: ticket });
+        }
+        root.holds(actor, ticket)
+    }
+
+    // Removes a waiting request or relinquishes the passage to the next actor.
+    callback release(actor: string, ticket: int) -> bool => {
+        let index = Model.index-of(root.queue, "actor", actor);
+        let entry = Model.at(root.queue, index, root.empty);
+        let matched = actor != "" && ticket > 0 && index >= 0
+            && entry.ticket == ticket;
+        if matched { Model.remove(root.queue, index); }
+        matched
+    }
+}

@@ -1,0 +1,31 @@
+export component ContactPickerDemo inherits Window {
+    width <- 390px;
+    height <- 360px;
+    title <- "XRack Contact Picker";
+    in property <bool> busy: false;
+    in property <string> status: "Choose a contact field";
+    in property <string> contact-name: "No contact selected";
+    in property <string> phone: "Phone not selected";
+    in property <string> email-address: "Email not selected";
+    callback pick-phone;
+    callback pick-email;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        Label { text <- root.status; wrap <- word-wrap; }
+        Label { text <- root.contact-name; }
+        Label { text <- root.phone; }
+        Label { text <- root.email-address; }
+        phone-button := Button {
+            text <- "Pick phone number";
+            enabled <- !root.busy;
+            clicked => { root.pick-phone(); }
+        }
+        email-button := Button {
+            text <- "Pick email address";
+            enabled <- !root.busy;
+            clicked => { root.pick-email(); }
+        }
+    }
+}

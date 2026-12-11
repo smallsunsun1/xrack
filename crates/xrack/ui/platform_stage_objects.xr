@@ -1,0 +1,178 @@
+export enum PlatformStageObjectKind { Checkpoint, Pickup, Hazard }
+
+export struct PlatformStageObject {
+    id: string, tag: string, kind: PlatformStageObjectKind, position: point2d, size: vector2d,
+}
+
+export struct PlatformStagePickup { id: string, tag: string }
+export struct PlatformObjectProgress { checkpoint: string, pickups: [PlatformStagePickup] }
+export struct PlatformStageSpawn { valid: bool, position: point2d }
+
+export struct PlatformStageArea {
+    object: PlatformStageObject, origin: point2d, size: vector2d, spawn: point2d,
+}
+
+export struct PlatformObjectStep {
+    checkpoint: PlatformStageObject, pickups: [PlatformStageObject], hazard: PlatformStageObject,
+}
+
+struct PlatformStageContact { area: PlatformStageArea, time: float }
+struct ContactSpan { enter: float, leave: float }
+
+export component PlatformStageObjects inherits Rectangle {
+    in property <vector2d> half-size;
+    in property <vector2d> tile-size;
+
+    out property <[PlatformStageArea]> areas;
+    out property <PlatformObjectProgress> progress <- PlatformObjectProgress {
+        checkpoint: root.checkpoint, pickups: root.picked,
+    };
+    out property <string> checkpoint: "";
+    out property <int> taken-count <- Model.count(root.picked);
+
+    private property <[PlatformStagePickup]> picked;
+    private property <[PlatformStageArea]> draft;
+    private property <[PlatformStageContact]> contacts;
+    private property <[PlatformStageObject]> collected;
+    private property <PlatformStageArea> missing-area;
+    private property <PlatformStageObject> none;
+    private property <bool> valid;
+    private property <bool> safe;
+    private property <float> hazard-time;
+    private property <float> checkpoint-time;
+    private property <PlatformStageObject> touched-hazard;
+    private property <PlatformStageObject> touched-checkpoint;
+
+    visible: false;
+
+    pure callback resolve-spawn(at: point2d) -> PlatformStageSpawn => {
+        PlatformStageSpawn { valid: true, position: at }
+    }
+
+    pure function axis-span(start: length, finish: length, low: length, high: length) -> ContactSpan {
+        let delta = finish - start;
+        let divisor = delta == 0px ? 1px : delta;
+        let a = (low - start) / divisor;
+        let b = (high - start) / divisor;
+        if delta == 0px {
+            if start >= low && start <= high { ContactSpan { enter: 0, leave: 1 } }
+            else { ContactSpan { enter: 1, leave: 0 } }
+        } else {
+            ContactSpan { enter: Math.min(a, b), leave: Math.max(a, b) }
+        }
+    }
+
+    pure function contact-time(area: PlatformStageArea, from: point2d, to: point2d) -> float {
+        let x = root.axis-span(from.x, to.x, area.origin.x - root.half-size.x,
+            area.origin.x + area.size.x + root.half-size.x);
+        let y = root.axis-span(from.y, to.y, area.origin.y - root.half-size.y,
+            area.origin.y + area.size.y + root.half-size.y);
+        let enter = Math.max(0, Math.max(x.enter, y.enter));
+        let leave = Math.min(1, Math.min(x.leave, y.leave));
+        enter <= leave ? enter : -1
+    }
+
+    pure function find(id: string) -> PlatformStageArea {
+        Model.at(root.areas, Model.index-of(root.areas, "object.id", id), root.missing-area)
+    }
+
+    pure function picked-up(id: string) -> bool {
+        Model.index-of(root.picked, "id", id) >= 0
+    }
+
+    callback safe-at(position: point2d) -> bool => {
+        root.safe = true;
+        for area in root.areas {
+            if area.object.kind == PlatformStageObjectKind::Hazard
+                && root.contact-time(area, position, position) >= 0 {
+                root.safe = false;
+            }
+        }
+        root.safe
+    }
+
+    callback configure(objects: [PlatformStageObject]) -> bool => {
+        root.draft = [];
+        root.valid = true;
+        for object[index] in objects {
+            let checkpoint = object.kind == PlatformStageObjectKind::Checkpoint;
+            let hazard = object.kind == PlatformStageObjectKind::Hazard;
+            let resolved = checkpoint ? root.resolve-spawn(object.position)
+                : PlatformStageSpawn { valid: true, position: object.position };
+            let size = checkpoint ? Vector2D.new(root.tile-size.x * 0.48, root.half-size.y * 2)
+                : hazard ? object.size
+                : Vector2D.new(root.tile-size.x * 0.35, root.tile-size.y * 0.42);
+            let origin = hazard ? object.position
+                : Point2D.new(resolved.position.x - size.x / 2, resolved.position.y - size.y / 2);
+            if object.id == "" || Model.index-of(objects, "id", object.id) != index || !resolved.valid
+                || !(Math.is-finite(origin.x / 1px) && Math.is-finite(origin.y / 1px)
+                    && size.x > 0px && size.y > 0px
+                    && Math.is-finite((origin.x + size.x) / 1px) && Math.is-finite((origin.y + size.y) / 1px)) {
+                root.valid = false;
+            }
+            if root.valid {
+                Model.append(root.draft, PlatformStageArea {
+                    object: object, origin: origin, size: size, spawn: resolved.position,
+                });
+            }
+        }
+        if root.valid { root.areas = root.draft; }
+        root.draft = [];
+        root.valid
+    }
+
+    callback restore(state: PlatformObjectProgress) => {
+        root.picked = [];
+        for pickup in state.pickups {
+            let area = root.find(pickup.id);
+            if area.object.id != "" && area.object.kind == PlatformStageObjectKind::Pickup
+                && area.object.tag == pickup.tag && !root.picked-up(pickup.id) {
+                Model.append(root.picked, pickup);
+            }
+        }
+        let area = root.find(state.checkpoint);
+        root.checkpoint = area.object.id != "" && area.object.kind == PlatformStageObjectKind::Checkpoint
+            && root.safe-at(area.spawn) ? area.object.id : "";
+    }
+
+    callback sample(from: point2d, to: point2d) -> PlatformObjectStep => {
+        root.contacts = [];
+        root.collected = [];
+        root.hazard-time = 2;
+        root.checkpoint-time = -1;
+        root.touched-hazard = root.none;
+        root.touched-checkpoint = root.none;
+        for area in root.areas {
+            let time = root.contact-time(area, from, to);
+            if time >= 0 {
+                if area.object.kind == PlatformStageObjectKind::Hazard && time < root.hazard-time {
+                    root.touched-hazard = area.object;
+                    root.hazard-time = time;
+                } else if area.object.kind != PlatformStageObjectKind::Hazard {
+                    Model.append(root.contacts, PlatformStageContact { area: area, time: time });
+                }
+            }
+        }
+        for contact in root.contacts {
+            let object = contact.area.object;
+            if contact.time < root.hazard-time {
+                if object.kind == PlatformStageObjectKind::Pickup && !root.picked-up(object.id) {
+                    Model.append(root.picked, PlatformStagePickup { id: object.id, tag: object.tag });
+                    Model.append(root.collected, object);
+                } else if object.kind == PlatformStageObjectKind::Checkpoint
+                    && contact.time > root.checkpoint-time && root.safe-at(contact.area.spawn) {
+                    root.touched-checkpoint = object;
+                    root.checkpoint-time = contact.time;
+                }
+            }
+        }
+        if root.touched-checkpoint.id == root.checkpoint { root.touched-checkpoint = root.none; }
+        if root.touched-checkpoint.id != "" { root.checkpoint = root.touched-checkpoint.id; }
+        let result = PlatformObjectStep {
+            checkpoint: root.touched-checkpoint, pickups: root.collected, hazard: root.touched-hazard,
+        };
+        root.contacts = [];
+        root.collected = [];
+        result
+    }
+}

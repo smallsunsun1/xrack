@@ -320,6 +320,10 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 delegate_types =
                     xrack_syntax::builtins::scene_repeater_event_types(delegate.attr("component")?);
                 delegate_types.as_slice()
+            } else if let Some(types) =
+                xrack_syntax::builtins::area_2d_crossing_parameters(kind.name(), name, params.len())
+            {
+                types
             } else {
                 item_event_parameters(kind, name, None, handler.span())
                     .map_err(|error| at(handler, &error.message))?

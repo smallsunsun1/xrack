@@ -4,9 +4,9 @@ use super::{Context, DropFn, JobFn};
 use std::{cell::RefCell, ptr};
 use xrack_interpreter::Instance;
 use xrack_platform_winit::{
-    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedPoint, EmbeddedPointer, EmbeddedRect,
-    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
-    offscreen_view,
+    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedFontScale, EmbeddedPoint, EmbeddedPointer,
+    EmbeddedRect, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
+    EmbeddedView, measure_embedded_component, offscreen_view,
 };
 #[cfg(target_os = "ios")]
 use xrack_platform_winit::{EmbeddedPresent, MobileEmbeddedView, MobileSurfaceTarget};
@@ -15,6 +15,36 @@ use xrack_runtime::{
 };
 
 type View = RefCell<ViewOutput>;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_component_measure_content(
+    component: *const Handle<Instance>,
+    width: f32,
+    height: f32,
+    exact: u32,
+    text_scale: f32,
+    bold_text: u8,
+    out_width: *mut f32,
+    out_height: *mut f32,
+) -> i32 {
+    ffi(-1, || {
+        if out_width.is_null() || out_height.is_null() {
+            return Err("missing XRack content size output".into());
+        }
+        let component = unsafe { handle(component)? };
+        let [width, height] = measure_embedded_component(
+            component,
+            [width, height].map(|value| (value >= 0.0).then_some(value)),
+            [exact & 1 != 0, exact & 2 != 0],
+            EmbeddedFontScale::linear(text_scale).unwrap_or_default(),
+            bold_text != 0,
+        )?;
+        unsafe {
+            write(out_width, width)?;
+            write(out_height, height)
+        }
+    })
+}
 
 pub(crate) enum ViewOutput {
     Offscreen(EmbeddedView),
@@ -679,9 +709,154 @@ pub unsafe extern "C" fn xrack_view_touch(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_touch_scroll_policy(view: *const Handle<View>, id: u64) -> i32 {
+    ffi(0, || {
+        with_view(view, |view| {
+            Ok(view.touch_scroll_axes(id).map_or(0, |[x, y]| match (x, y) {
+                (false, false) => -1,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            }))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_set_touch_scroll_axes(
+    view: *const Handle<View>,
+    id: u64,
+    axes: u32,
+) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.set_host_scroll_axes(id, [axes & 1 != 0, axes & 2 != 0]);
+            Ok(0)
+        })
+    })
+}
+
+#[repr(C)]
+pub struct TouchScrollSample {
+    consumed_x: f32,
+    consumed_y: f32,
+    unconsumed_x: f32,
+    unconsumed_y: f32,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_take_touch_scroll(
+    view: *const Handle<View>,
+    id: u64,
+    out: *mut TouchScrollSample,
+) -> i32 {
+    ffi(-1, || {
+        if out.is_null() {
+            return Err("missing XRack touch scroll output".into());
+        }
+        with_view(view, |view| {
+            let [consumed_x, consumed_y, unconsumed_x, unconsumed_y] = view.take_host_scroll(id);
+            unsafe {
+                write(
+                    out,
+                    TouchScrollSample {
+                        consumed_x,
+                        consumed_y,
+                        unconsumed_x,
+                        unconsumed_y,
+                    },
+                )
+            }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_touch_scroll_velocity(
+    view: *const Handle<View>,
+    id: u64,
+    x: *mut f32,
+    y: *mut f32,
+) -> i32 {
+    ffi(-1, || {
+        if x.is_null() || y.is_null() {
+            return Err("missing XRack touch scroll velocity output".into());
+        }
+        with_view(view, |view| {
+            let [vx, vy] = view.host_scroll_fling(id);
+            unsafe {
+                write(x, vx)?;
+                write(y, vy)
+            }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_take_scroll_fling(
+    view: *const Handle<View>,
+    id: u64,
+    out: *mut ScrollFlingHandoff,
+) -> i32 {
+    ffi(-1, || {
+        if out.is_null() {
+            return Err("missing XRack scroll fling output".into());
+        }
+        with_view(view, |view| {
+            let (pending, sample) = view.take_host_fling_handoff(id);
+            if let Some([unconsumed_x, unconsumed_y, velocity_x, velocity_y]) = sample {
+                unsafe {
+                    write(
+                        out,
+                        ScrollFlingHandoff {
+                            unconsumed_x,
+                            unconsumed_y,
+                            velocity_x,
+                            velocity_y,
+                        },
+                    )?;
+                }
+                Ok(i32::from(pending) | 2)
+            } else {
+                Ok(i32::from(pending))
+            }
+        })
+    })
+}
+
+#[repr(C)]
+pub struct ScrollFlingHandoff {
+    unconsumed_x: f32,
+    unconsumed_y: f32,
+    velocity_x: f32,
+    velocity_y: f32,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_cancel_scroll_fling(view: *const Handle<View>, id: u64) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            view.cancel_host_fling(id);
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn xrack_view_cancel_touches(view: *const Handle<View>) -> i32 {
     ffi(-1, || {
         with_view(view, |view| Ok(i32::from(view.cancel_touches())))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_take_touch_keyboard_request(view: *const Handle<View>) -> i32 {
+    ffi(-1, || {
+        with_view(view, |view| {
+            Ok(view
+                .take_touch_keyboard_request()
+                .map_or(0, |request| request as i32))
+        })
     })
 }
 
@@ -1003,12 +1178,25 @@ pub unsafe extern "C" fn xrack_view_next_frame(
     view: *const Handle<View>,
     seconds: *mut f64,
 ) -> i32 {
+    unsafe { xrack_view_next_frame_at_animation_rate(view, 0, seconds) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xrack_view_next_frame_at_animation_rate(
+    view: *const Handle<View>,
+    frames_per_second: u16,
+    seconds: *mut f64,
+) -> i32 {
+    #[cfg(not(target_os = "ios"))]
+    let _ = frames_per_second;
     ffi(-1, || {
         with_output(view, |output| {
             let delay = match output {
                 ViewOutput::Offscreen(view) => view.next_frame_delay(),
                 #[cfg(target_os = "ios")]
-                ViewOutput::Metal(view) => view.input().next_display_frame_delay(),
+                ViewOutput::Metal(view) => view
+                    .input()
+                    .next_display_frame_delay_at_rate(frames_per_second),
             };
             let Some(delay) = delay else { return Ok(0) };
             unsafe { write(seconds, delay.as_secs_f64())? };

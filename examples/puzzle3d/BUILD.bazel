@@ -4998,6 +4998,36 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "trigger_patrol_ui",
+    src = "trigger-patrol.xr",
+)
+
+rust_binary(
+    name = "play_trigger_patrol",
+    srcs = ["play_trigger_patrol.rs"],
+    edition = "2024",
+    deps = [
+        ":trigger_patrol_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "trigger_patrol_test",
+    srcs = ["trigger_patrol_test.rs"],
+    compile_data = ["trigger-patrol.xr"],
+    edition = "2024",
+    deps = [
+        ":trigger_patrol_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
     name = "particle_systems_ui",
     src = "particle_systems.xr",
     visibility = ["//tests:__pkg__"],

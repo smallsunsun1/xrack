@@ -1,0 +1,49 @@
+load("@rules_android//android:rules.bzl", "android_binary", "android_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(["contacts.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+xr_ui_library(
+    name = "contacts_ui",
+    src = "contacts.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_contacts",
+    display_name = "XRack Contacts",
+    ios_bundle_id = "dev.xrack.mobile-contacts",
+    deps = [":contacts_ui"],
+)
+
+android_library(
+    name = "contact_seeder_lib",
+    srcs = ["testing/dev/xrack/contact_seed/SeedActivity.java"],
+    custom_package = "dev.xrack.contact_seed",
+    manifest = "testing/AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+)
+
+android_binary(
+    name = "contact_seeder",
+    manifest = "testing/AndroidManifest.xml",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:android"],
+    deps = [":contact_seeder_lib"],
+)
+
+py_test(
+    name = "android_contacts_ui_test",
+    size = "medium",
+    srcs = ["android_contacts_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

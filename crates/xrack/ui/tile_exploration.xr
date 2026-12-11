@@ -98,7 +98,7 @@ export component TileExploration2D inherits Rectangle {
         tokens
     }
 
-    callback load-state(tokens: [string]) -> bool => {
+    callback prepare-load(tokens: [string]) -> bool => {
         let length = Model.count(tokens);
         root.accepted = root.valid-map && length >= 4 && length - 4 <= root.size
             && Model.at(tokens, 0, "") == "tile-exploration-1" && Model.at(tokens, 1, "") == root.map-key
@@ -118,13 +118,107 @@ export component TileExploration2D inherits Rectangle {
                 }
             }
         }
-        if root.accepted {
+        root.accepted
+    }
+
+    callback can-load-state(tokens: [string]) -> bool => {
+        let accepted = root.prepare-load(tokens);
+        root.restoring = [];
+        accepted
+    }
+
+    callback load-state(tokens: [string]) -> bool => {
+        let accepted = root.prepare-load(tokens);
+        if accepted {
             root.reset();
             for cell in root.restoring { Model.set(root.memory, cell, 1); }
             root.seen = Model.count(root.restoring);
         }
         root.restoring = [];
-        root.accepted
+        accepted
+    }
+}
+
+export struct GridSightEntity { id: string, cell: int }
+export struct GridSightContact { id: string, cell: int, seen-now: bool }
+
+export component GridContactMemory inherits Rectangle {
+    in property <string> map-key: "stage";
+    in property <[int]> states;
+    out property <[GridSightContact]> contacts <- Model.filter(root.active ? root.known : root.empty, "id", "");
+
+    private property <[GridSightContact]> known;
+    private property <[GridSightContact]> empty;
+    private property <GridSightContact> unknown: GridSightContact { id: "", cell: -1, seen-now: false };
+    private property <GridSightEntity> missing: GridSightEntity { id: "", cell: -1 };
+    private property <string> active-key;
+    private property <int> active-size;
+    private property <int> size <- Model.count(root.states);
+    private property <bool> valid-view <- root.map-key != "" && root.size > 0;
+    private property <bool> active <- root.valid-view && root.active-key == root.map-key && root.active-size == root.size;
+    private property <bool> valid-snapshot;
+
+    visible: false;
+
+    pure function contact(id: string) -> GridSightContact {
+        root.active ? Model.at(root.known, Model.index-of(root.known, "id", id), root.unknown) : root.unknown
+    }
+
+    pure function visible-cell(cell: int) -> bool { Model.at(root.states, cell, 0) == 2 }
+
+    callback reset() => {
+        root.known = [];
+        root.active-key = root.map-key;
+        root.active-size = root.size;
+    }
+
+    callback validate-entities(entities: [GridSightEntity]) -> bool => {
+        root.valid-snapshot = root.valid-view;
+        for entity[row] in entities {
+            if root.valid-snapshot {
+                root.valid-snapshot = entity.id != "" && entity.cell >= 0 && entity.cell < root.size
+                    && Model.index-of(entities, "id", entity.id) == row;
+            }
+        }
+        root.valid-snapshot
+    }
+
+    callback restore(remembered: [GridSightEntity]) -> bool => {
+        let ready = root.validate-entities(remembered);
+        if ready {
+            root.reset();
+            for entity in remembered {
+                Model.append(root.known, GridSightContact { id: entity.id, cell: entity.cell, seen-now: false });
+            }
+        }
+        ready
+    }
+
+    callback observe(entities: [GridSightEntity]) -> bool => {
+        let ready = root.validate-entities(entities);
+        if ready {
+            if !root.active { root.reset(); }
+            let count = Model.count(root.known);
+            for offset in count {
+                let row = count - 1 - offset;
+                let before = Model.at(root.known, row, root.unknown);
+                let sample = Model.at(entities, Model.index-of(entities, "id", before.id), root.missing);
+                if root.visible-cell(sample.cell) {
+                    if !before.seen-now || before.cell != sample.cell {
+                        Model.set(root.known, row, GridSightContact { cell: sample.cell, seen-now: true, ..before });
+                    }
+                } else if root.visible-cell(before.cell) { Model.remove(root.known, row); }
+                else if before.seen-now {
+                    Model.set(root.known, row, GridSightContact { seen-now: false, ..before });
+                }
+            }
+            for entity in entities {
+                if root.visible-cell(entity.cell) && Model.index-of(root.known, "id", entity.id) < 0 {
+                    Model.append(root.known, GridSightContact { id: entity.id, cell: entity.cell, seen-now: true });
+                }
+            }
+        }
+        ready
     }
 }
 

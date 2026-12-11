@@ -1,0 +1,22 @@
+import { TilePlatformPlayer } from "../../crates/xrack/ui/platform_stage_player.xr";
+import { PlatformMotionProfile2D } from "../../crates/xrack/ui/platform_navigation.xr";
+
+export component SlopeRelay inherits TilePlatformPlayer {
+    stage-heading: "Slope Relay";
+    entry-label: "Go west";
+    exit-label: "Go east";
+    columns: 12;
+    entry: Point2D.new(60px, 160px);
+    exit: Point2D.new(420px, 160px);
+    profile: PlatformMotionProfile2D {
+        speed: 143px, jump-speed: 0px, climb-speed: 110px, gravity: 870px, max-fall-speed: 940px,
+    };
+    tiles: [
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1, 3, 1, 1, 4,-1,-1,-1,-1,-1,
+         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+}

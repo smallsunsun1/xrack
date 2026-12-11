@@ -1,47 +1,47 @@
 use super::{Dialog, document_worker, documents, open};
-use crate::photo_selection::{PhotoSelection, Request};
+use crate::{
+    media_selection::{MediaSelection, Request},
+    native_dialog::until_canceled,
+};
 use android_activity::AndroidApp;
 use std::collections::HashSet;
-use tokio::sync::oneshot;
 use xrack_runtime::NativeDialogResult;
 
-pub(crate) async fn select_photos(request: Request, app: AndroidApp) {
-    let result = pick(&app, request.limit, &request.reply).await;
+pub(crate) async fn select_media(mut request: Request, app: AndroidApp) {
+    let result = pick(&app, &mut request).await;
     let _ = request.reply.send(result);
 }
 
-async fn pick(
-    app: &AndroidApp,
-    limit: usize,
-    reply: &oneshot::Sender<Result<Option<PhotoSelection>, String>>,
-) -> Result<Option<PhotoSelection>, String> {
-    let picker_limit = i32::try_from(limit)
-        .map_err(|_| "The photo selection limit exceeds the Android integer range.")?;
-    if reply.is_closed() {
+async fn pick(app: &AndroidApp, request: &mut Request) -> Result<Option<MediaSelection>, String> {
+    let limit = i32::try_from(request.limit)
+        .map_err(|_| "The media selection limit exceeds the Android integer range.")?;
+    let dialog = open(app, Dialog::Media(limit, request.kind));
+    let Some(panel) = until_canceled(request.reply.closed(), dialog).await else {
         return Ok(None);
-    }
-    let panel = open(app, Dialog::Photos(picker_limit)).await?;
-    if reply.is_closed() {
-        return Ok(None);
-    }
-    match panel.result {
+    };
+    match panel?.result {
         NativeDialogResult::Canceled => Ok(None),
         NativeDialogResult::Failed(error) => Err(error),
         NativeDialogResult::Files(uris) => {
             if uris.iter().any(|uri| !uri.starts_with("content://")) {
-                return Err("The photo picker returned an invalid content URI.".into());
+                return Err("The media picker returned an invalid content URI.".into());
             }
-            // The fallback document picker can return more items than the system Photo Picker allows.
-            if uris.iter().collect::<HashSet<_>>().len() > limit {
-                return Err(format!("Choose no more than {limit} photos."));
+            // A document-picker fallback can return more than the requested maximum.
+            if uris.iter().collect::<HashSet<_>>().len() > request.limit {
+                return Err(format!("Choose no more than {} files.", request.limit));
             }
             let app = app.clone();
-            document_worker(move || {
-                documents::import_files(&app, uris, &[])
-                    .map(|files| Some(files.into_photo_selection()))
-            })
+            let byte_limit = request.max_total_bytes;
+            until_canceled(
+                request.reply.closed(),
+                document_worker(move || {
+                    documents::import_files_with_budget(&app, uris, &[], byte_limit)
+                        .map(|files| Some(files.into_media_selection()))
+                }),
+            )
             .await
+            .unwrap_or(Ok(None))
         }
-        _ => Err("The Android photo picker returned an unexpected result.".into()),
+        _ => Err("The Android media picker returned an unexpected result.".into()),
     }
 }

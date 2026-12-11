@@ -1,0 +1,29 @@
+import { TileCampaignStage, TileStageCampaign } from "../../crates/xrack/ui/stage_campaign.xr";
+import { GameLevelRequirement } from "../../crates/xrack/ui/campaign.xr";
+
+export component StageCampaignDemo inherits TileStageCampaign {
+    title: "XRack · Stage Campaign";
+    campaign-id: "relay-trials";
+    stages: [
+        TileCampaignStage { id: "doors", title: "Door Trial", contents: @text-file("stage-doors.xrstage") },
+        TileCampaignStage { id: "one-way", title: "One-Way Trial", contents: @text-file("stage-one-way.xrstage") },
+        TileCampaignStage { id: "crossing", title: "Portal Crossing", contents: @text-file("portal-crossing.xrstage") },
+    ];
+}
+
+export component BranchingStageCampaignDemo inherits TileStageCampaign {
+    title: "XRack · Branching Stage Campaign";
+    campaign-id: "relay-expedition";
+    stages: [
+        TileCampaignStage { id: "doors", title: "Door Trial", contents: @text-file("stage-doors.xrstage") },
+        TileCampaignStage { id: "one-way", title: "One-Way Trial", contents: @text-file("stage-one-way.xrstage") },
+        TileCampaignStage { id: "crossing", title: "Portal Crossing", contents: @text-file("portal-crossing.xrstage") },
+        TileCampaignStage { id: "relay", title: "Final Relay", contents: @text-file("portal-relay.xrstage") },
+    ];
+    requirements: [
+        GameLevelRequirement { level: "one-way", prerequisite: "doors" },
+        GameLevelRequirement { level: "crossing", prerequisite: "doors" },
+        GameLevelRequirement { level: "relay", prerequisite: "one-way" },
+        GameLevelRequirement { level: "relay", prerequisite: "crossing" },
+    ];
+}

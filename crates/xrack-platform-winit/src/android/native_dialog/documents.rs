@@ -151,9 +151,9 @@ impl ImportedFiles {
         }
     }
 
-    pub(super) fn into_photo_selection(self) -> crate::PhotoSelection {
+    pub(super) fn into_media_selection(self) -> crate::media_selection::MediaSelection {
         let paths = self.paths.into_iter().map(PathBuf::from).collect();
-        crate::PhotoSelection::new(self.directory.into(), paths)
+        crate::media_selection::MediaSelection::new(self.directory.into(), paths)
     }
 }
 
@@ -234,6 +234,15 @@ pub(super) fn import_files(
     uris: Vec<String>,
     extensions: &[String],
 ) -> Result<ImportedFiles, String> {
+    import_files_with_budget(app, uris, extensions, None)
+}
+
+pub(super) fn import_files_with_budget(
+    app: &AndroidApp,
+    uris: Vec<String>,
+    extensions: &[String],
+    mut remaining: Option<u64>,
+) -> Result<ImportedFiles, String> {
     let cache = application_cache_dir(app)?;
     let directory = tempfile::Builder::new()
         .prefix("xrack-file-")
@@ -272,10 +281,11 @@ pub(super) fn import_files(
             .into_os_string()
             .into_string()
             .map_err(|_| "The document cache path cannot be represented as UTF-8.")?;
-        with_activity(app, |env, activity| {
+        let copied = with_activity(app, |env, activity| {
             let uri = parse_uri(env, &location)?;
             let resolver = content_resolver(env, activity)?;
             let target = java_path(env, &path)?;
+            let destination = env.new_string(&path)?;
             let options =
                 env.new_object_array(0, jni_str!("java/nio/file/CopyOption"), JObject::null())?;
             let input = env
@@ -291,20 +301,41 @@ pub(super) fn import_files(
                     "ContentResolver.openInputStream",
                 ));
             }
-            let copy = env.call_static_method(
-                jni_str!("java/nio/file/Files"),
-                jni_str!("copy"),
-                jni_sig!("(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J"),
-                &[
-                    JValue::Object(&input),
-                    JValue::Object(&target),
-                    JValue::Object(options.as_ref()),
-                ],
-            );
+            let copy = if let Some(bytes) = remaining {
+                env.call_method(
+                    activity,
+                    jni_str!("copyXrackDocumentStream"),
+                    jni_sig!("(Ljava/io/InputStream;Ljava/lang/String;J)J"),
+                    &[
+                        JValue::Object(&input),
+                        JValue::Object(destination.as_ref()),
+                        JValue::Long(bytes as i64),
+                    ],
+                )
+            } else {
+                env.call_static_method(
+                    jni_str!("java/nio/file/Files"),
+                    jni_str!("copy"),
+                    jni_sig!(
+                        "(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J"
+                    ),
+                    &[
+                        JValue::Object(&input),
+                        JValue::Object(&target),
+                        JValue::Object(options.as_ref()),
+                    ],
+                )
+            };
             let (copy, close) = close_resource(env, &input, copy);
-            copy?;
-            close
+            let copied = copy?.j()?;
+            close?;
+            Ok(copied)
         })?;
+        if let Some(remaining) = &mut remaining {
+            *remaining = remaining
+                .checked_sub(copied as u64)
+                .ok_or("The media selection exceeds the requested byte limit.")?;
+        }
         paths.push(path);
     }
     Ok(ImportedFiles {

@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 116;
+pub const CODEGEN_ABI_VERSION: u32 = 117;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -299,7 +299,7 @@ pub use repeat::{Repeater, repeat_scene, static_repeat_scene};
 #[doc(hidden)]
 pub use row_heights::{RowHeightOverrides, RowHeightProjection, RowHeights};
 pub use scale_rotate::{ScaleRotateHandle, ScaleRotateSample};
-pub use scene::area_2d::Area2DSignal;
+pub use scene::area_2d::{Area2DContact, Area2DSignal};
 pub use scene::camera2d::Camera2DMapping;
 pub use scene::custom_item::{
     CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
@@ -307,9 +307,11 @@ pub use scene::custom_item::{
     CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
 };
 pub use scene::tiles::{
-    TileCells, TileGrid, TileSurfaces, find_tile_path, find_tile_path_with_costs, move_tile_box,
-    move_tile_box_with_surfaces, tile_cell, tile_cell_index, tile_contact_cell,
-    tile_contact_cell_with_surfaces, tile_fog_texture, tile_line_of_sight, tile_map_cell_size,
+    TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route, find_linked_tile_path,
+    find_stage_route, find_tile_path, find_tile_path_with_costs, move_tile_box,
+    move_tile_box_with_surfaces, move_tile_terrain_box, tile_box_clear, tile_cell, tile_cell_index,
+    tile_contact_cell, tile_contact_cell_with_surfaces, tile_flow_field, tile_fog_texture,
+    tile_line_of_sight, tile_map_cell_size, tile_reach_costs, tile_terrain_contact_cell,
     tile_visibility_path, tile_visible_cells,
 };
 #[doc(hidden)]

@@ -1,0 +1,91 @@
+export enum SplitScreenMode { Adaptive, Shared, Split }
+export enum SplitScreenAxis { SideBySide, Stacked }
+
+export component GameSplitScreen inherits Rectangle {
+    in property <SplitScreenMode> mode: SplitScreenMode::Adaptive;
+    in property <SplitScreenAxis> axis: SplitScreenAxis::SideBySide;
+    in property <float> separation: 0;
+    in property <float> split-distance: 10;
+    in property <float> merge-distance: 8;
+    in property <float> hold-seconds: 0.10;
+    in property <float> transition-seconds: 0.25;
+    in property <length> gap: 6px;
+
+    out property <bool> split: false;
+    out property <float> split-progress: 0;
+
+    private property <float> held: 0;
+    private property <bool> stacked <- root.axis == SplitScreenAxis::Stacked;
+    private property <length> divider <- Math.is-finite(root.gap / 1px)
+        ? Math.max(0px, root.gap) * root.split-progress : 0px;
+
+    background: #10202c;
+    clip: true;
+
+    FlexboxLayout {
+        anchor-fill: parent;
+        flex-direction <- root.stacked ? FlexboxLayoutDirection.column : FlexboxLayoutDirection.row;
+        flex-wrap: no-wrap;
+        alignment: stretch;
+        cross-axis-alignment: stretch;
+        cross-axis-line-alignment: stretch;
+        spacing-horizontal <- root.divider;
+        spacing-vertical <- root.divider;
+
+        first-pane := Rectangle {
+            min-width: 0px; min-height: 0px; preferred-width: 0px; preferred-height: 0px;
+            horizontal-stretch <- 2 - root.split-progress;
+            vertical-stretch <- 2 - root.split-progress;
+            clip: true;
+            @slot(primary);
+        }
+        second-pane := Rectangle {
+            min-width: 0px; min-height: 0px; preferred-width: 0px; preferred-height: 0px;
+            horizontal-stretch <- root.split-progress;
+            vertical-stretch <- root.split-progress;
+            clip: true;
+            visible <- root.split-progress > 0;
+            @slot(secondary);
+        }
+    }
+
+    pure function target() -> bool {
+        match root.mode {
+            Adaptive => root.split ? root.separation > root.merge-distance : root.separation >= root.split-distance,
+            Shared => false,
+            Split => true,
+        }
+    }
+
+    pure function progress-after(progress: float, split: bool, seconds: float) -> float {
+        let direction = split ? 1 : -1;
+        root.transition-seconds == 0 ? (split ? 1 : 0)
+            : Math.clamp(progress + direction * (seconds / root.transition-seconds), 0, 1)
+    }
+
+    callback advance(seconds: float) -> bool => {
+        let adaptive = root.mode == SplitScreenMode::Adaptive;
+        let valid = Math.is-finite(seconds) && seconds >= 0
+            && Math.is-finite(root.transition-seconds) && root.transition-seconds >= 0
+            && (!adaptive || (Math.is-finite(root.separation) && root.separation >= 0
+                && Math.is-finite(root.split-distance) && Math.is-finite(root.merge-distance)
+                && root.split-distance > root.merge-distance && root.merge-distance >= 0
+                && Math.is-finite(root.hold-seconds) && root.hold-seconds >= 0));
+        if valid {
+            let requested = root.target();
+            let changing = requested != root.split;
+            let delay = changing && adaptive ? Math.max(0, root.hold-seconds - root.held) : 0;
+            let waiting = Math.min(seconds, delay);
+            if changing && seconds >= delay {
+                let progress = root.progress-after(root.split-progress, root.split, waiting);
+                root.split = requested;
+                root.held = 0;
+                root.split-progress = root.progress-after(progress, requested, seconds - waiting);
+            } else {
+                root.held = changing ? root.held + seconds : 0;
+                root.split-progress = root.progress-after(root.split-progress, root.split, seconds);
+            }
+        }
+        valid
+    }
+}

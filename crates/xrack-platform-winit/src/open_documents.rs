@@ -26,14 +26,25 @@ pub(crate) type Documents = Vec<objc2::rc::Retained<objc2_foundation::NSURL>>;
 pub struct OpenedDocuments {
     _directory: Arc<TempDir>,
     paths: Vec<PathBuf>,
+    shared_text: Option<String>,
 }
 
 impl OpenedDocuments {
-    pub(crate) fn new(directory: TempDir, paths: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(
+        directory: TempDir,
+        paths: Vec<PathBuf>,
+        shared_text: Option<String>,
+    ) -> Self {
         Self {
             _directory: Arc::new(directory),
             paths,
+            shared_text,
         }
+    }
+
+    /// Plain text carried by the share, including links supplied as text.
+    pub fn shared_text(&self) -> Option<&str> {
+        self.shared_text.as_deref()
     }
 
     pub fn paths(&self) -> &[PathBuf] {

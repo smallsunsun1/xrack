@@ -132,6 +132,14 @@ impl<Device: Copy + Eq> Gestures<Device> {
         self.grab.exclusive.is_some()
     }
 
+    /// The first contact can still be joined by a second finger.
+    #[doc(hidden)]
+    pub fn observes_touch(&self, id: ContactId<Device>) -> bool {
+        self.grab
+            .first_observer()
+            .is_some_and(|(contact, _)| contact.id == id)
+    }
+
     pub fn captured_touch_pair(&self) -> Option<[ContactId<Device>; 2]> {
         match &self.grab.exclusive.as_ref()?.source {
             Source::Touch { pair, .. } => Some(pair.map(|contact| contact.id)),

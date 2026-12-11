@@ -28,6 +28,13 @@ impl IosPhotoThumbnail {
 }
 
 pub(super) fn load(path: &Path, maximum_edge: u32) -> Result<IosPhotoThumbnail, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let image = bounded_photo(path, maximum_edge)?;
+        encode(image)
+    })
+}
+
+pub(in crate::ios) fn bounded_photo(path: &Path, maximum_edge: u32) -> Result<OwnedCf, String> {
     if !(1..=xrack_assets::MAX_IMAGE_DIMENSION).contains(&maximum_edge) {
         return Err(format!(
             "The thumbnail edge must be between 1 and {} pixels.",
@@ -35,10 +42,6 @@ pub(super) fn load(path: &Path, maximum_edge: u32) -> Result<IosPhotoThumbnail, 
         ));
     }
     let path = path.to_str().ok_or("The photo path must be UTF-8.")?;
-    objc2::rc::autoreleasepool(|_| decode(path, maximum_edge))
-}
-
-fn decode(path: &str, maximum_edge: u32) -> Result<IosPhotoThumbnail, String> {
     // SAFETY: These APIs work with file-local, owned Core Foundation objects.
     unsafe {
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false);
@@ -54,12 +57,18 @@ fn decode(path: &str, maximum_edge: u32) -> Result<IosPhotoThumbnail, String> {
         let edge: Retained<NSObject> =
             msg_send_id![class!(NSNumber), numberWithUnsignedInt: maximum_edge];
         let options = NSDictionary::from_vec(&keys, vec![enabled.clone(), enabled, edge]);
-        let image = OwnedCf::new(CGImageSourceCreateThumbnailAtIndex(
+        OwnedCf::new(CGImageSourceCreateThumbnailAtIndex(
             source.as_ptr(),
             0,
             from_ref(&*options).cast(),
         ))
-        .ok_or("ImageIO cannot decode a preview for this photo.")?;
+        .ok_or_else(|| "ImageIO cannot decode a preview for this photo.".into())
+    }
+}
+
+fn encode(image: OwnedCf) -> Result<IosPhotoThumbnail, String> {
+    // SAFETY: The input and output remain owned throughout ImageIO encoding.
+    unsafe {
         let size = [
             u32::try_from(CGImageGetWidth(image.as_ptr()))
                 .map_err(|_| "Invalid thumbnail width.")?,
@@ -91,7 +100,7 @@ fn decode(path: &str, maximum_edge: u32) -> Result<IosPhotoThumbnail, String> {
     }
 }
 
-struct OwnedCf(NonNull<c_void>);
+pub(in crate::ios) struct OwnedCf(NonNull<c_void>);
 
 impl OwnedCf {
     /// Wrap a non-null result from a Core Foundation Create function.
@@ -99,7 +108,7 @@ impl OwnedCf {
         NonNull::new(value.cast_mut()).map(Self)
     }
 
-    fn as_ptr(&self) -> *const c_void {
+    pub(in crate::ios) fn as_ptr(&self) -> *const c_void {
         self.0.as_ptr()
     }
 }

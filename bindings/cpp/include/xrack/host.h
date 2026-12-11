@@ -13,6 +13,7 @@ extern "C" {
 /* Handles belong to the thread that created them unless documented otherwise.
    xrack_post can run from another thread. Returned handles are owned by the caller. */
 typedef struct xrack_component xrack_component;
+typedef struct xrack_state_data xrack_state_data;
 typedef struct xrack_value xrack_value;
 typedef struct xrack_view xrack_view;
 typedef struct xrack_bitmap xrack_bitmap;
@@ -33,6 +34,20 @@ void xrack_set_error(xrack_bytes message);
 xrack_component *xrack_open(xrack_bytes path, xrack_bytes name, xrack_bytes interface_json);
 xrack_component *xrack_open_with_state(xrack_bytes path, xrack_bytes name,
                                      xrack_bytes interface_json, xrack_bytes saved);
+/* Access snapshots in the private app data directory. These calls may run off the UI thread.
+ * Load returns 1 with an owned result, 0 for a missing key, or -1 on error. */
+int xrack_state_store_load(xrack_bytes directory, xrack_bytes key, xrack_state_data **out);
+int xrack_state_store_save(xrack_bytes directory, xrack_bytes key, xrack_bytes state);
+/* Remove returns 1 when removed, 0 when absent, or -1 on error. */
+int xrack_state_store_remove(xrack_bytes directory, xrack_bytes key);
+/* Bytes are borrowed until the result is dropped. Read on the thread that loaded the state. */
+int xrack_state_data_bytes(const xrack_state_data *state, xrack_bytes *out);
+void xrack_state_data_drop(xrack_state_data *state);
+/* Bounds and result use logical pixels. Negative bounds are unspecified.
+ * exact uses bit 1 for width and bit 2 for height. */
+int xrack_component_measure_content(const xrack_component *component, float width, float height,
+                                    uint32_t exact, float text_scale, uint8_t bold_text,
+                                    float *out_width, float *out_height);
 /* The returned string owns the saved bytes. Read it with xrack_read_string and drop it. */
 xrack_value *xrack_component_save_state(const xrack_component *component,
                                         const xrack_bytes *properties, size_t count);
@@ -167,6 +182,27 @@ int xrack_bitmap_read(const xrack_bitmap *bitmap, uint32_t *width, uint32_t *hei
 int xrack_view_pointer(xrack_view *view, uint32_t phase, float x, float y);
 /* Touch phases are begin, move, end, and cancel. Keep IDs stable within each contact. */
 int xrack_view_touch(xrack_view *view, uint32_t phase, uint64_t id, float x, float y);
+/* Check after begin. -1 allows interception, 0 keeps the touch in XRack, and
+ * positive values are scroll axes (1 horizontal, 2 vertical). */
+int xrack_view_touch_scroll_policy(xrack_view *view, uint64_t id);
+/* Set the axes accepted by the parent. Zero ends the handoff for this contact. */
+int xrack_view_set_touch_scroll_axes(xrack_view *view, uint64_t id, uint32_t axes);
+typedef struct xrack_touch_scroll_sample {
+    float consumed_x, consumed_y, unconsumed_x, unconsumed_y;
+} xrack_touch_scroll_sample;
+/* Consume the last move sample in view-local logical pixels. */
+int xrack_view_take_touch_scroll(xrack_view *view, uint64_t id, xrack_touch_scroll_sample *out);
+/* Read the remaining fling velocity in logical pixels per second before touch end. */
+int xrack_view_touch_scroll_velocity(xrack_view *view, uint64_t id, float *x, float *y);
+typedef struct xrack_scroll_fling_handoff {
+    float unconsumed_x, unconsumed_y, velocity_x, velocity_y;
+} xrack_scroll_fling_handoff;
+/* Poll after drawing a frame. Flag 1 means another handoff is possible.
+ * Flag 2 means out contains an unconsumed distance and velocity sample. */
+int xrack_view_take_scroll_fling(xrack_view *view, uint64_t id, xrack_scroll_fling_handoff *out);
+int xrack_view_cancel_scroll_fling(xrack_view *view, uint64_t id);
+/* Consume the latest touch's keyboard request: 0 none, 1 dismiss, 2 show, -1 error. */
+int xrack_view_take_touch_keyboard_request(xrack_view *view);
 int xrack_view_cancel_touches(xrack_view *view);
 typedef struct xrack_text_menu {
     uint64_t session;
@@ -245,6 +281,8 @@ int xrack_view_pause_frame_animations(xrack_view *view);
 /* Returns 1 with a wake delay in seconds, 0 if no frame is pending.
    A zero delay for a Metal view requests the next display refresh. */
 int xrack_view_next_frame(xrack_view *view, double *seconds);
+/* Mobile display cadence, with zero selecting the native refresh rate. */
+int xrack_view_next_frame_at_animation_rate(xrack_view *view, uint16_t frames_per_second, double *seconds);
 
 /* xrack_on and xrack_post consume user data, including on failure.
    Callback arguments are borrowed. A non-null result is transferred to XRack. */

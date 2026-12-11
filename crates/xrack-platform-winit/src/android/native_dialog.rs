@@ -1,4 +1,5 @@
 mod camera;
+mod contact;
 mod documents;
 mod intent;
 mod message;
@@ -14,13 +15,14 @@ use crate::{
 };
 use android_activity::AndroidApp;
 pub(crate) use camera::capture_photo;
+pub(crate) use contact::select_contact;
 pub(crate) use documents::ImportedFiles;
 use documents::Picker;
 use jni::{
     EnvUnowned, NativeMethod, jni_sig, jni_str,
     objects::{JObject, JString, JValue},
 };
-pub(crate) use photos::select_photos;
+pub(crate) use photos::select_media;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -64,7 +66,7 @@ enum DialogKind {
 
 enum Dialog<'a> {
     Document(Picker, &'a str, &'a [String]),
-    Photos(i32),
+    Media(i32, crate::media_selection::MediaKind),
     Message(MessageButtons, &'a str, &'a str),
     FolderBatch(i32),
     ShareText(&'a str),
@@ -80,7 +82,7 @@ impl Dialog<'_> {
     fn kind(&self) -> DialogKind {
         match self {
             Self::Document(picker, ..) => DialogKind::Document(*picker),
-            Self::Photos(_) => DialogKind::Photos,
+            Self::Media(..) => DialogKind::Photos,
             Self::Message(buttons, ..) => DialogKind::Message(*buttons),
             Self::FolderBatch(_) => DialogKind::Message(MessageButtons::YesNoCancel),
             Self::ShareText(_) | Self::ShareFiles(_) => DialogKind::Share,
@@ -698,12 +700,17 @@ async fn open_panel(
                     &[JValue::Long(token), JValue::Object(&intent)],
                 )?;
             }
-            Dialog::Photos(limit) => {
+            Dialog::Media(limit, kind) => {
+                let videos = matches!(kind, crate::media_selection::MediaKind::Videos);
                 env.call_method(
                     activity,
                     jni_str!("showPhotoPicker"),
-                    jni_sig!("(JI)V"),
-                    &[JValue::Long(token), JValue::Int(limit)],
+                    jni_sig!("(JIZ)V"),
+                    &[
+                        JValue::Long(token),
+                        JValue::Int(limit),
+                        JValue::Bool(videos),
+                    ],
                 )?;
             }
             Dialog::Message(_, title, text) => {

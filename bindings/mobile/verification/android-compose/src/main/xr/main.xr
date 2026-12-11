@@ -1,0 +1,36 @@
+export component SizedCard inherits Window {
+    preferred-width <- 240px;
+    private property <bool> expanded: false;
+
+    VerticalLayout {
+        padding <- 12px;
+        spacing <- 8px;
+        toggle := Button {
+            text <- root.expanded ? "Collapse Compose card" : "Expand Compose card";
+            clicked => { root.expanded = !root.expanded; }
+        }
+        if root.expanded: Label {
+            text <- "This expanded XRack note wraps to several lines and moves the following item in the Compose list.";
+            wrap <- word-wrap;
+        }
+    }
+}
+
+export component ViewportCard inherits Window {
+    preferred-width <- 240px;
+    height <- 240px;
+
+    Label {
+        x <- 12px;
+        text <- reading.content-y < -1px ? "XRack viewport moved" : "XRack viewport at top";
+    }
+    reading := Flickable {
+        y <- 34px;
+        height <- 200px;
+        content-height <- 340px;
+
+        Label { x <- 12px; y <- 14px; text <- "XRack first row"; }
+        Label { x <- 12px; y <- 112px; text <- "XRack drag row"; }
+        Label { x <- 12px; y <- 300px; text <- "XRack final row"; }
+    }
+}

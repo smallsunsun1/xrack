@@ -79,6 +79,7 @@ internal class XRackEmbeddedEditor(
     private var generation = 0L
     private var advertisedOptions: Int? = null
     private var advertisedType: Int? = null
+    private var scrollDismissedSession: Long? = null
     val active: Boolean get() = state != null
     val composing: Boolean get() = markedStart >= 0
 
@@ -93,7 +94,10 @@ internal class XRackEmbeddedEditor(
         if (previous == null && next == null) return
         val changed = previous?.session != next?.session
         state = next
-        if (changed) generation++
+        if (changed) {
+            generation++
+            scrollDismissedSession = null
+        }
         if (next == null) {
             advertisedOptions = null
             advertisedType = null
@@ -131,6 +135,22 @@ internal class XRackEmbeddedEditor(
         info.initialSelEnd = caret
         if (Build.VERSION.SDK_INT >= 30 && !current.sensitive) info.setInitialSurroundingText(value)
         return Connection(generation)
+    }
+
+    fun dismissKeyboardForScroll() {
+        val session = state?.session ?: return
+        if (scrollDismissedSession == session || composing || !view.hasFocus() || !view.hasWindowFocus() ||
+            XRackWindowGeometry.sample(view).keyboard == null
+        ) return
+        scrollDismissedSession = session
+        hideXrackKeyboard(view)
+    }
+
+    fun showKeyboardAfterScroll() {
+        val session = state?.session ?: return
+        if (scrollDismissedSession != session || !showSoftInputOnFocus()) return
+        scrollDismissedSession = null
+        manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun updateSelection() {

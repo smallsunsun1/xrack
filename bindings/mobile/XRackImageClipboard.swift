@@ -24,8 +24,8 @@ import UniformTypeIdentifiers
     public static func paste(from providers: [NSItemProvider], maxBytes: UInt64 = 64 * 1024 * 1024) async throws -> XRackOpenedDocuments? {
         guard maxBytes > 0 else { throw XRackError(message: "The image byte limit must be positive.") }
         for provider in providers {
-            guard let identifier = imageRepresentationType(provider) else { continue }
-            let batch = try await copyImageRepresentation(from: provider, type: identifier, maxBytes: maxBytes)
+            guard let identifier = mediaRepresentationType(provider, conformingTo: .image) else { continue }
+            let batch = try await copyMediaRepresentation(from: provider, type: identifier, maxBytes: maxBytes)
             guard let file = batch.files.first else { throw XRackError(message: "The image is unavailable.") }
             try await Task.detached(priority: .userInitiated) { _ = try imageType(at: file) }.value
             try Task.checkCancellation()

@@ -14,21 +14,32 @@ object XRackPhotoPicker {
         activity: Activity,
         limit: Int = 1,
         maxTotalBytes: Long = 64L * 1024 * 1024,
+    ): XRackOpenedDocuments? = pickMedia(activity, limit, maxTotalBytes, "image/*")
+
+    /** Returns private copies of selected videos. Close the selection when playback ends. */
+    suspend fun pickVideos(
+        activity: Activity,
+        limit: Int = 1,
+        maxTotalBytes: Long = 256L * 1024 * 1024,
+    ): XRackOpenedDocuments? = pickMedia(activity, limit, maxTotalBytes, "video/*")
+
+    private suspend fun pickMedia(
+        activity: Activity, limit: Int, maxTotalBytes: Long, mimeType: String,
     ): XRackOpenedDocuments? {
-        require(limit in 1..32) { "The photo selection limit must be between 1 and 32." }
-        require(maxTotalBytes > 0) { "The photo selection byte limit must be positive." }
-        return XRackPicker.open(activity, { host, code -> launch(host, code, limit) }, XRackOpenedDocuments::close) { host, data ->
+        require(limit in 1..32) { "The media selection limit must be between 1 and 32." }
+        require(maxTotalBytes > 0) { "The media selection byte limit must be positive." }
+        return XRackPicker.open(activity, { host, code -> launch(host, code, limit, mimeType) }, XRackOpenedDocuments::close) { host, data ->
             val uris = XRackPicker.selectedUris(data)
-            require(uris.size <= limit) { "Choose no more than $limit photos." }
+            require(uris.size <= limit) { "Choose no more than $limit files." }
             XRackOpenedDocuments.copyFromUris(host, uris, maxTotalBytes)
         }
     }
 
     @Suppress("DEPRECATION")
-    internal fun launch(activity: Activity, requestCode: Int, limit: Int) {
+    internal fun launch(activity: Activity, requestCode: Int, limit: Int, mimeType: String) {
         val extension = if (Build.VERSION.SDK_INT >= 30) SdkExtensions.getExtensionVersion(30) else 0
         if (Build.VERSION.SDK_INT >= 33 || extension >= 2) {
-            val picker = Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+            val picker = Intent(MediaStore.ACTION_PICK_IMAGES).setType(mimeType)
             if (limit > 1) {
                 picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(limit, MediaStore.getPickImagesMaxLimit()))
                 if (Build.VERSION.SDK_INT >= 35 || extension >= 12) {
@@ -43,7 +54,7 @@ object XRackPhotoPicker {
             }
         }
         val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .setType(mimeType).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
         activity.startActivityForResult(fallback, requestCode)
     }

@@ -42,23 +42,49 @@ private final class FileDropFixtureSession: NSObject, UIDropSession {
 }
 
 @MainActor
-private func audioInterruptionFixture(component: XRackComponent) -> UIViewController {
+private func audioLifecycleFixture(component: XRackComponent, routeChanges: Bool = false) -> UIViewController {
     let host = UIViewController()
-    let button = UIButton(type: .system)
-    button.setTitle("Interrupt audio", for: .normal)
-    button.addAction(UIAction { _ in
-        let session = AVAudioSession.sharedInstance()
-        let events = NotificationCenter.default
-        events.post(name: AVAudioSession.interruptionNotification, object: session, userInfo: [
-            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
-        ])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+    let controls: [UIButton]
+    if routeChanges {
+        let change = UIButton(type: .system)
+        change.setTitle("Keep audio output", for: .normal)
+        change.addAction(UIAction { _ in
+            let session = AVAudioSession.sharedInstance()
+            for reason in [AVAudioSession.RouteChangeReason.newDeviceAvailable, .override, .oldDeviceUnavailable] {
+                NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: session, userInfo: [
+                    AVAudioSessionRouteChangeReasonKey: reason.rawValue,
+                    AVAudioSessionRouteChangePreviousRouteKey: session.currentRoute,
+                ])
+            }
+        }, for: .touchUpInside)
+        let unplug = UIButton(type: .system)
+        unplug.setTitle("Disconnect audio output", for: .normal)
+        unplug.addAction(UIAction { _ in
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification,
+                object: AVAudioSession.sharedInstance(), userInfo: [
+                    AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+                ])
+        }, for: .touchUpInside)
+        controls = [change, unplug]
+    } else {
+        let interrupt = UIButton(type: .system)
+        interrupt.setTitle("Interrupt audio", for: .normal)
+        interrupt.addAction(UIAction { _ in
+            let session = AVAudioSession.sharedInstance()
+            let events = NotificationCenter.default
             events.post(name: AVAudioSession.interruptionNotification, object: session, userInfo: [
-                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
             ])
-        }
-    }, for: .touchUpInside)
-    let layout = UIStackView(arrangedSubviews: [button, XRackView(component: component)])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                events.post(name: AVAudioSession.interruptionNotification, object: session, userInfo: [
+                    AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                ])
+            }
+        }, for: .touchUpInside)
+        controls = [interrupt]
+    }
+    let layout = UIStackView(arrangedSubviews: controls)
+    layout.addArrangedSubview(XRackView(component: component))
     layout.axis = .vertical
     layout.translatesAutoresizingMaskIntoConstraints = false
     host.view.addSubview(layout)
@@ -216,6 +242,15 @@ private struct SwiftUICompositionFixture: View {
 }
 
 @MainActor
+private struct SwiftUIScrollLocaleProbe: View {
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        Text("SwiftUI locale: \(locale.identifier)")
+    }
+}
+
+@MainActor
 private struct SwiftUICompositionKeyboardFixture: View {
     let component: XRackComponent
     @State private var showHeader = false
@@ -359,9 +394,14 @@ final class ConsumerApp: UIResponder, UIApplicationDelegate, UNUserNotificationC
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        await MainActor.run { self.receiveReminder(response) }
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completion: @escaping @Sendable () -> Void
+    ) {
+        Task { @MainActor in
+            self.receiveReminder(response)
+            // A foreground action can make UIKit update its scene snapshot on completion.
+            completion()
+        }
     }
 
     fileprivate func receiveReminder(_ response: UNNotificationResponse, in scene: UIScene? = nil) {
@@ -441,6 +481,8 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var awaitingRestoration = false
     private var pendingRestorationHomeLink = false
     private var workspace: String?
+    private var motionFixture: MotionFixture?
+    private var scrollMomentumProbe: ScrollMomentumProbe?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
@@ -583,6 +625,103 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return
             }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("--motion"), let scene = window.windowScene {
+                let component = try XRackComponent(module: module, interface: interface,
+                                                   exportedName: "MotionConsumer")
+                motionFixture = try MotionFixture(component: component, scene: scene)
+                window.rootViewController = XRackViewController(component: component)
+                return
+            }
+            if arguments.contains("--state-store") {
+                showStateStore(in: window, module: module, interface: interface,
+                               reset: arguments.contains("--state-store-reset"), status: status)
+                return
+            }
+            if arguments.contains("--swiftui-scroll") {
+                let sizing = try XRackComponent(module: module, interface: interface,
+                    exportedName: "EmbeddedSizingConsumer")
+                let reading = try XRackComponent(module: module, interface: interface,
+                    exportedName: "KeyboardScrollConsumer")
+                window.rootViewController = UIHostingController(rootView:
+                    XRackScrollContainer {
+                        VStack(alignment: .leading, spacing: 8) {
+                            XRackContent(sizing, sizeToContent: true)
+                            Text("SwiftUI scroll footer")
+                            XRackContent(reading).frame(height: 620)
+                            ForEach(1...16, id: \.self) { index in
+                                Text("SwiftUI list row \(index)").frame(height: 44)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                )
+                return
+            }
+            if arguments.contains("--swiftui-horizontal-scroll") {
+                window.rootViewController = UIHostingController(rootView:
+                    XRackScrollContainer(.horizontal, showsIndicators: false) {
+                        HStack {
+                            VStack {
+                                Text("SwiftUI left card")
+                                SwiftUIScrollLocaleProbe()
+                            }
+                            .frame(width: 440, height: 100)
+                            VStack { Text("SwiftUI right card") }
+                                .frame(width: 360, height: 100)
+                        }
+                    }
+                    .frame(height: 100)
+                    .environment(\.locale, Locale(identifier: "fr_FR"))
+                )
+                return
+            }
+            if arguments.contains("--content-size") || arguments.contains("--uikit-content-size") {
+                let component = try XRackComponent(module: module, interface: interface,
+                    exportedName: "EmbeddedSizingConsumer")
+                if arguments.contains("--uikit-content-size") {
+                    content.removeFromSuperview()
+                    let view = XRackView(component: component)
+                    view.sizeToContent = true
+                    view.translatesAutoresizingMaskIntoConstraints = false
+                    let footer = UILabel()
+                    footer.text = "Native sizing footer"
+                    footer.translatesAutoresizingMaskIntoConstraints = false
+                    host.view.addSubview(view)
+                    host.view.addSubview(footer)
+                    let safe = host.view.safeAreaLayoutGuide
+                    NSLayoutConstraint.activate([
+                        view.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+                        view.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor),
+                        view.topAnchor.constraint(equalTo: safe.topAnchor),
+                        footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                        footer.topAnchor.constraint(equalTo: view.bottomAnchor, constant: 8),
+                        footer.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor),
+                    ])
+                } else {
+                    window.rootViewController = UIHostingController(rootView:
+                        VStack(alignment: .leading, spacing: 8) {
+                            XRackContent(component, sizeToContent: true)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Native sizing footer")
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    )
+                }
+                return
+            }
+            if arguments.contains("--keyboard-scroll") {
+                let component = try XRackComponent(module: module, interface: interface,
+                    exportedName: "KeyboardScrollConsumer")
+                let momentum = arguments.contains("--parent-scroll-momentum")
+                let nested = momentum || arguments.contains("--nested-parent-scroll")
+                if nested || arguments.contains("--parent-scroll") {
+                    content.removeFromSuperview()
+                    showParentScroll(component: component, in: host, nested: nested, momentum: momentum)
+                } else {
+                    window.rootViewController = XRackViewController(component: component)
+                }
+                return
+            }
             if Bundle.main.object(forInfoDictionaryKey: "XRackRestorationLinksFixture") as? Bool == true {
                 try showRestoration(in: content, status: status, module: module, interface: interface,
                                     saved: Self.payload(saved))
@@ -727,8 +866,9 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             if arguments.contains("--sound-effect") || arguments.contains("--media-player") {
                 let name = arguments.contains("--media-player") ? "MobileVideo" : "SoundDemo"
                 let component = try XRackComponent(module: module, interface: interface, exportedName: name)
-                if arguments.contains("--audio-interruption") {
-                    window.rootViewController = audioInterruptionFixture(component: component)
+                if arguments.contains("--audio-interruption") || arguments.contains("--audio-route") {
+                    window.rootViewController = audioLifecycleFixture(component: component,
+                        routeChanges: arguments.contains("--audio-route"))
                 } else {
                     window.rootViewController = XRackViewController(component: component)
                 }
@@ -737,6 +877,13 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             if arguments.contains("--frame-pacing") {
                 let component = try XRackComponent(module: module, interface: interface, exportedName: "FramePacingConsumer")
                 let controller = XRackViewController(component: component)
+                try component.set("frame-rate-control", to: .bool(true))
+                try component.on("update-frame-rate") { [weak controller] _, arguments in
+                    if case .int(let value)? = arguments.first, let rate = UInt16(exactly: value) {
+                        controller?.xrackView.animationFrameRate = rate
+                    }
+                    return nil
+                }
                 try component.set("observe-submissions", to: .bool(true))
                 try component.on("read-submissions") { [weak controller] _, _ in
                     .int(controller?.xrackView.submittedFrameCount ?? 0)
@@ -883,13 +1030,21 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 content.removeFromSuperview()
                 view.translatesAutoresizingMaskIntoConstraints = false
                 host.view.addSubview(view)
+                let bottom = arguments.contains("--geometry-keyboard-host")
+                    ? host.view.keyboardLayoutGuide.topAnchor
+                    : (padded ? safe.bottomAnchor : host.view.bottomAnchor)
+                let bottomConstraint = view.bottomAnchor.constraint(equalTo: bottom)
                 NSLayoutConstraint.activate([
                     view.leadingAnchor.constraint(equalTo: padded ? safe.leadingAnchor : host.view.leadingAnchor),
                     view.trailingAnchor.constraint(equalTo: padded ? safe.trailingAnchor : host.view.trailingAnchor),
                     view.topAnchor.constraint(equalTo: padded ? safe.topAnchor : host.view.topAnchor),
-                    view.bottomAnchor.constraint(equalTo: padded ? safe.bottomAnchor : host.view.bottomAnchor),
+                    bottomConstraint,
                 ])
                 addGeometryTestViews(to: host.view)
+                if arguments.contains("--geometry-test-occlusion") {
+                    addKeyboardOcclusionProbe(to: host.view, view: view, bottom: bottomConstraint,
+                        hostOwnsInsets: arguments.contains("--geometry-keyboard-host"))
+                }
                 return
             }
             let height = view.heightAnchor.constraint(equalToConstant: contactAutofill ? 400 : 300)
@@ -1119,6 +1274,45 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         } catch {
             status.text = error.localizedDescription
         }
+    }
+
+    private func addKeyboardOcclusionProbe(
+        to host: UIView, view: XRackView, bottom: NSLayoutConstraint, hostOwnsInsets: Bool
+    ) {
+        let panel = UIView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.isUserInteractionEnabled = false
+        panel.backgroundColor = .secondarySystemBackground
+        panel.isHidden = true
+        host.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            panel.heightAnchor.constraint(equalToConstant: 280),
+        ])
+        let activate = UIButton(type: .system)
+        activate.translatesAutoresizingMaskIntoConstraints = false
+        activate.setTitle("Apply keyboard occlusion", for: .normal)
+        activate.addAction(UIAction { [weak host, weak panel, weak view] _ in
+            guard let host, let panel, let view, let window = host.window,
+                  let screen = window.windowScene?.screen else { return }
+            panel.isHidden = false
+            if hostOwnsInsets {
+                bottom.isActive = false
+                view.bottomAnchor.constraint(equalTo: panel.topAnchor).isActive = true
+            }
+            host.layoutIfNeeded()
+            // The test supplies a deterministic screen-space keyboard frame without relying on simulator keyboard settings.
+            let frame = host.convert(panel.frame, to: screen.coordinateSpace)
+            NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification,
+                object: screen, userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: frame)])
+        }, for: .touchUpInside)
+        host.addSubview(activate)
+        NSLayoutConstraint.activate([
+            activate.leadingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            activate.topAnchor.constraint(equalTo: host.safeAreaLayoutGuide.topAnchor, constant: 32),
+        ])
     }
 
     private func addGeometryTestViews(to host: UIView) {
@@ -1732,11 +1926,22 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         try component.on("schedule-reminder") { [weak self] owner, _ in
             self?.submitReminderOperation(on: owner) {
+                let center = UNUserNotificationCenter.current()
+                let hostCategory = UNNotificationCategory(
+                    identifier: "consumer-host-owned", actions: [], intentIdentifiers: []
+                )
+                let existing = await center.notificationCategories()
+                center.setNotificationCategories(existing.union([hostCategory]))
                 try await XRackLocalNotifications.schedule(.init(
                     id: "field-trip", title: "XRack field trip", body: "Review the itinerary",
                     route: "itinerary/42", delay: 4, targetContentIdentifier: sceneID
-                ))
-                return "Reminder scheduled"
+                ), actions: [
+                    .init(title: "Review details", route: "itinerary/42/details"),
+                    .init(title: "Open map", route: "itinerary/42/map"),
+                ])
+                let registered = await center.notificationCategories()
+                return registered.contains { $0.identifier == hostCategory.identifier }
+                    ? "Reminder scheduled" : "Unrelated category lost"
             }
             return nil
         }
@@ -2135,6 +2340,182 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
         }
         window.rootViewController = controller
+    }
+
+    private func showStateStore(in window: UIWindow, module: URL, interface: URL, reset: Bool, status: UILabel) {
+        let store = XRackStateStore()
+        let key = "verification/preferences"
+        status.text = "Loading preferences"
+        Task { [weak window, weak status] in
+            do {
+                if reset { _ = try await store.remove(key) }
+                let saved = try await store.load(key)
+                guard let window else { return }
+                let component = try XRackComponent(module: module, interface: interface,
+                    exportedName: "StoredSettingsConsumer", restoring: saved)
+                if saved != nil { try component.set("storage-status", to: .string("Preferences restored")) }
+                try component.on("save-preferences") { current, _ in
+                    let state = try current.saveState(["item-count", "theme-choice"])
+                    Task {
+                        do {
+                            try await store.save(state, for: key)
+                            try current.set("storage-status", to: .string("Preferences saved"))
+                        } catch {
+                            try? current.set("storage-status", to: .string("Save failed: \(error)"))
+                        }
+                    }
+                    return nil
+                }
+                try component.on("clear-preferences") { current, _ in
+                    Task {
+                        do {
+                            _ = try await store.remove(key)
+                            try current.set("storage-status", to: .string("Preferences cleared"))
+                        } catch {
+                            try? current.set("storage-status", to: .string("Clear failed: \(error)"))
+                        }
+                    }
+                    return nil
+                }
+                window.rootViewController = XRackViewController(component: component)
+            } catch {
+                status?.text = "Load failed: \(error)"
+            }
+        }
+    }
+
+    @MainActor private final class MotionFixture {
+        private let component: XRackComponent
+        private weak var scene: UIWindowScene?
+        private var observations: [XRackMotionObservation] = []
+        private var tasks: [Task<Void, Never>] = []
+
+        init(component: XRackComponent, scene: UIWindowScene) throws {
+            self.component = component
+            self.scene = scene
+            try component.on("start-motion") { [weak self] _, _ in
+                self?.start()
+                return nil
+            }
+            try component.on("stop-motion") { [weak self] _, _ in
+                self?.stop()
+                return nil
+            }
+        }
+
+        private func start() {
+            guard observations.isEmpty, let scene else { return }
+            for sensor in [XRackMotionSensor.accelerometer, .gyroscope] {
+                let field = sensor == .accelerometer ? "acceleration" : "rotation"
+                do {
+                    let observation = try XRackMotionSensors.shared.observe(sensor, in: scene)
+                    observations.append(observation)
+                    tasks.append(Task { [weak self] in
+                        do {
+                            for try await sample in observation.updates { self?.show(sample, field: field) }
+                        } catch {
+                            try? self?.component.set(field, to: .string(error.localizedDescription))
+                        }
+                    })
+                } catch {
+                    try? component.set(field, to: .string(error.localizedDescription))
+                }
+            }
+            try? component.set("motion-status", to: .string(observations.isEmpty ? "Motion unavailable" : "Motion sampling"))
+        }
+
+        private func stop() {
+            observations.forEach { $0.cancel() }
+            observations.removeAll()
+            tasks.forEach { $0.cancel() }
+            tasks.removeAll()
+            try? component.set("motion-status", to: .string("Motion stopped"))
+        }
+
+        private func show(_ sample: XRackMotionSample, field: String) {
+            let title = sample.sensor == .accelerometer ? "Acceleration" : "Rotation"
+            let label = String(format: "%@: %.1f, %.1f, %.1f", title, sample.x, sample.y, sample.z)
+            try? component.set(field, to: .string(label))
+        }
+
+        deinit { tasks.forEach { $0.cancel() } }
+    }
+
+    @MainActor private final class ScrollMomentumProbe: NSObject, UIScrollViewDelegate {
+        let label: UILabel
+        private var releaseOffset: CGFloat?
+
+        init(_ label: UILabel) {
+            self.label = label
+            super.init()
+            label.text = "Parent momentum ready"
+        }
+
+        func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) {
+            releaseOffset = scrollView.contentOffset.y
+            label.text = "Parent momentum began"
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let releaseOffset, label.text == "Parent momentum began", scrollView.isDecelerating,
+               scrollView.contentOffset.y > releaseOffset + 16 {
+                label.text = "Parent momentum advanced"
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            releaseOffset = nil
+            label.text = "Parent momentum stopped"
+        }
+    }
+
+    private func showParentScroll(component: XRackComponent, in host: UIViewController, nested: Bool,
+                                  momentum: Bool) {
+        let scroll: UIScrollView = nested ? XRackScrollView() : UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.delaysContentTouches = false
+        scroll.accessibilityIdentifier = "Native parent scroll"
+        let reset = UIButton(type: .system, primaryAction: UIAction(title: "Reset parent scroll") { [weak scroll] _ in
+            scroll?.setContentOffset(.zero, animated: false)
+        })
+        reset.translatesAutoresizingMaskIntoConstraints = false
+        host.view.addSubview(reset)
+        var scrollTop = reset.bottomAnchor
+        if momentum {
+            let probe = ScrollMomentumProbe(UILabel())
+            scrollMomentumProbe = probe
+            scroll.delegate = probe
+            probe.label.translatesAutoresizingMaskIntoConstraints = false
+            host.view.addSubview(probe.label)
+            NSLayoutConstraint.activate([
+                probe.label.topAnchor.constraint(equalTo: reset.bottomAnchor),
+                probe.label.centerXAnchor.constraint(equalTo: host.view.centerXAnchor),
+                probe.label.heightAnchor.constraint(equalToConstant: 24),
+            ])
+            scrollTop = probe.label.bottomAnchor
+        }
+        host.view.addSubview(scroll)
+
+        let xrack = XRackView(component: component)
+        xrack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(xrack)
+        let safe = host.view.safeAreaLayoutGuide
+        let content = scroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            reset.topAnchor.constraint(equalTo: safe.topAnchor),
+            reset.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            reset.heightAnchor.constraint(equalToConstant: 44),
+            scroll.topAnchor.constraint(equalTo: scrollTop),
+            scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            xrack.topAnchor.constraint(equalTo: content.topAnchor),
+            xrack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            xrack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            xrack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: momentum ? -9000 : -540),
+            xrack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            xrack.heightAnchor.constraint(equalToConstant: 620),
+        ])
     }
 
     @MainActor private final class ImagePasteView: UIView {

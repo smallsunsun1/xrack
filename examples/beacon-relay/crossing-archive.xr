@@ -1,4 +1,4 @@
-import { GameLevel } from "../../crates/xrack/ui/campaign.xr";
+import { GameLevel, GameLevelRequirement } from "../../crates/xrack/ui/campaign.xr";
 import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue } from "../../crates/xrack/ui/checkpoints.xr";
 import { EquipmentItem, EquipmentSlot } from "../../crates/xrack/ui/equipment.xr";
 import { LootEntry, LootOutcome, LootResult } from "../../crates/xrack/ui/game_loot.xr";
@@ -10,6 +10,7 @@ import { EffectModifier } from "../../crates/xrack/ui/status_effects.xr";
 export component CrossingArchive inherits Window {
     title: "XRack · Crossing Archive"; width: 760px; height: 472px; background: #131f2c;
 
+    in property <bool> branching: false;
     out property <string> stage <- expedition.level.id;
     out property <int> ticket <- expedition.ticket;
     out property <bool> cleared <- expedition.cleared;
@@ -27,6 +28,7 @@ export component CrossingArchive inherits Window {
 
     private property <[string]> saved;
     private property <[string]> damaged;
+    private property <[GameLevelRequirement]> no-requirements;
     private property <bool> surveyed: false;
     private property <bool> aboard <- root.stage == "tower";
 
@@ -35,6 +37,8 @@ export component CrossingArchive inherits Window {
             GameLevel { id: "dock", title: "Recovery dock" },
             GameLevel { id: "tower", title: "Signal tower" },
         ];
+        requirements <- root.branching
+            ? [GameLevelRequirement { level: "tower", prerequisite: "dock" }] : root.no-requirements;
         objectives: [
             ObjectiveDefinition { id: "recover", title: "Recover the dock coil", target: 1, requires: [] },
             ObjectiveDefinition { id: "transmit", title: "Transmit at the tower", target: 1, requires: ["recover"] },

@@ -1,0 +1,25 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        def staging = providers.gradleProperty('xrackMavenRepository').orNull
+        if (staging != null) {
+            exclusiveContent {
+                forRepository {
+                    maven { url = uri(staging) }
+                }
+                filter { includeModule 'io.github.smallsunsun1', 'xrack-mobile' }
+            }
+        }
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'XRackComposeConsumer'

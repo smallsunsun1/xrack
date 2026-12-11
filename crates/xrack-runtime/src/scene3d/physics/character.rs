@@ -1,7 +1,5 @@
 //! Capsule character movement against the physics world's actual colliders.
 
-use std::rc::{Rc, Weak};
-
 use rapier3d::{
     control::{
         CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -19,8 +17,8 @@ use rapier3d::{
 use super::authored_controls::CharacterInput;
 use super::character_wall::{WallMotion, WallOptions};
 use super::{
-    PhysicsContact3D, PhysicsWorld3D, Simulation, WorldState, contacts::as_vector,
-    transitions::Transition, vector,
+    PhysicsContact3D, PhysicsWorld3D, Simulation, contacts::as_vector, transitions::Transition,
+    vector,
 };
 use crate::{Point3D, Vector3D};
 
@@ -96,23 +94,7 @@ impl CapsuleSize {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CharacterBodyObservation {
-    world: Weak<WorldState>,
-    body: i64,
-}
-
-impl PartialEq for CharacterBodyObservation {
-    fn eq(&self, other: &Self) -> bool {
-        self.body == other.body && self.world.ptr_eq(&other.world)
-    }
-}
-
-impl CharacterBodyObservation {
-    fn world(&self) -> PhysicsWorld3D {
-        PhysicsWorld3D(self.world.upgrade())
-    }
-
+impl super::BodyObservation {
     pub(crate) fn handle(&self) -> i64 {
         self.world().read_character(self.body, |_| self.body)
     }
@@ -468,22 +450,6 @@ impl PhysicsWorld3D {
 
     pub fn character_air_jump_count(&self, body: i64) -> i64 {
         self.read_character(body, |character| character.air.count)
-    }
-
-    pub(in crate::scene3d) fn observe_character(
-        &self,
-        id: &str,
-    ) -> Option<CharacterBodyObservation> {
-        let world = self.0.as_ref()?;
-        let simulation = world.state.try_borrow().ok()?;
-        let body = simulation.authored_body_handle(id)?;
-        simulation
-            .characters
-            .contains_key(&body)
-            .then(|| CharacterBodyObservation {
-                world: Rc::downgrade(world),
-                body,
-            })
     }
 
     /// Enable shape-hit snapshots for a character. Reporting is disabled initially.

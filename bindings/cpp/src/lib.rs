@@ -1,4 +1,5 @@
 //! The C ABI behind the generated XRack C++ API. Values never expose Rust layout.
+mod application_state_store;
 #[cfg(target_os = "ios")]
 mod ios_voice;
 

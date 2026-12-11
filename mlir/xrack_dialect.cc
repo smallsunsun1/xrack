@@ -51,7 +51,7 @@ void XrackDialect::initialize() {
 
 bool isExpression(Operation &op) {
   return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, GameActionReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
-             ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
+             Area2DReadOp, Trigger3DReadOp, GameClockReadOp, ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, TextFileOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, SurfaceAnchor3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, MeshMaterial3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
@@ -1687,7 +1687,7 @@ LogicalResult ElementOp::verify() {
         const bool offscreen = kind == ItemKind::FrameAnimation &&
                                name == "canvas-offscreen" && isa<BoolType>(type);
         const bool fixed = kind == ItemKind::GameClock &&
-                           (((name == "steps-per-second" || name == "max-steps-per-frame") &&
+                           (((name == "steps-per-second" || name == "max-steps-per-frame" || name == "initial-tick") &&
                              isa<IntType>(type)) ||
                             (name == "time-scale" && isa<FloatType>(type)));
         if (!common && !timed && !offscreen && !fixed)
@@ -2558,9 +2558,15 @@ LogicalResult ElementOp::verify() {
           (name == "focus-within" && kind == ItemKind::FocusScope))
         return child.emitOpError("focus state is read-only");
       if (kind == ItemKind::Area2D &&
+          (name == "overlap-count" || name == "overlap-handles" || name == "overlap-tags"))
+        return child.emitOpError("Area2D occupancy is read-only");
+      if (kind == ItemKind::Trigger3D &&
+          (name == "overlap-count" || name == "overlap-handles"))
+        return child.emitOpError("Trigger3D occupancy is read-only");
+      if (kind == ItemKind::Area2D &&
           (((name == "monitoring" || name == "monitorable" || name == "enabled") && !isa<BoolType>(type)) ||
-           ((name == "collision-layer" || name == "collision-mask") && !isa<IntType>(type)) ||
-           (name == "area-tag" && !isa<StringType>(type))))
+           ((name == "collision-layer" || name == "collision-mask" || name == "area-sweep-epoch") && !isa<IntType>(type)) ||
+           ((name == "area-tag" || name == "area-shape") && !isa<StringType>(type))))
         return child.emitOpError("incorrect Area2D property type");
       if (name == "pressed" && isPushButton(kind))
         return child.emitOpError("button pressed state is read-only");
@@ -4527,6 +4533,29 @@ LogicalResult FocusReadOp::verify() {
       ? success() : emitOpError("requires a focus state property");
 }
 
+LogicalResult Area2DReadOp::verify() {
+  auto property = getValue();
+  auto type = getResult().getType();
+  if ((property == "overlap-count" && isa<IntType>(type)) ||
+      (property == "overlap-handles" && isa<IntListType>(type)) ||
+      (property == "overlap-tags" && isa<StringListType>(type)))
+    return success();
+  return emitOpError("requires a typed Area2D occupancy property");
+}
+
+LogicalResult Trigger3DReadOp::verify() {
+  auto property = getValue();
+  auto type = getResult().getType();
+  if ((property == "overlap-count" && isa<IntType>(type)) ||
+      (property == "overlap-handles" && isa<IntListType>(type)))
+    return success();
+  return emitOpError("requires a typed Trigger3D occupancy property");
+}
+
+LogicalResult GameClockReadOp::verify() {
+  return getValue() == "tick" ? success() : emitOpError("requires the GameClock tick property");
+}
+
 LogicalResult ViewportReadOp::verify() {
   if (!isViewportProperty(getValue()))
     return emitOpError("requires a viewport geometry property");
@@ -4909,10 +4938,14 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         ((kind != ItemKind::RigidBody3D && kind != ItemKind::CharacterController3D) ||
          args->size() != 2 || !argIs(0, "int") || !argIs(1, "[physicscontact3d]") || !results.empty()))
       return handler.emitOpError("body-contact requires a body handle and a list of contact points");
-    if ((handler.getName() == "area-entered" || handler.getName() == "area-exited") &&
-        (kind != ItemKind::Area2D || args->size() != 2 || !argIs(0, "string") ||
-         !argIs(1, "int") || !results.empty()))
-      return handler.emitOpError("Area2D overlap requires a tag and an instance handle");
+    if (handler.getName() == "area-entered" || handler.getName() == "area-exited" ||
+        handler.getName() == "area-crossed") {
+      const bool crossingFraction = handler.getName() == "area-crossed" &&
+                                    args->size() == 3 && argIs(2, "float");
+      if (kind != ItemKind::Area2D || (args->size() != 2 && !crossingFraction) ||
+          !argIs(0, "string") || !argIs(1, "int") || !results.empty())
+        return handler.emitOpError("Area2D event requires a tag, an instance handle and an optional crossing fraction");
+    }
     if (handler.getName() == "shape-hit" &&
         (kind != ItemKind::CharacterController3D || args->size() != 4 || !argIs(0, "int") ||
          !argIs(1, "point3d") || !argIs(2, "vector3d") || !argIs(3, "vector3d") || !results.empty()))
@@ -5263,7 +5296,10 @@ LogicalResult MathFunctionOp::verify() {
 void GeometryFunctionOp::getEffects(
     llvm::SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
   // Asset catalogs and navigation paths return editable, detached model snapshots.
-  if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" || getValue() == "tile-visible-cells" ||
+  if (isa<StringListType>(getResult().getType()) || getValue() == "tile-find-path" ||
+      getValue() == "tile-find-linked-path" || getValue() == "tile-find-stage-route" ||
+      getValue() == "tile-flow-field" || getValue() == "tile-reach-costs" ||
+      getValue() == "tile-visible-cells" ||
       getValue() == "find-navigation-path-3d")
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   if (getValue() == "tile-visibility-path" || getValue() == "tile-visible-cells" ||
@@ -5491,7 +5527,7 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else if (operation == "broken-joints") {
     expected = {world};
     result = IntListType::get(getContext());
-  } else if (operation == "trigger-count" || operation == "trigger-entered" ||
+  } else if (operation == "trigger-count" || operation == "trigger-bodies" || operation == "trigger-entered" ||
              operation == "trigger-exited" || operation == "trigger-events" || operation == "contact-bodies" ||
              operation == "contact-entered" || operation == "contact-exited") {
     expected = {world, integer};
@@ -5984,15 +6020,44 @@ LogicalResult GeometryFunctionOp::verify() {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()),
               length, length, point, point, IntListType::get(getContext())};
     output = BoolType::get(getContext());
-  } else if (operation == "tile-find-path") {
-    inputs = {IntListType::get(getContext()), IntType::get(getContext()),
-              IntType::get(getContext()), IntType::get(getContext()),
-              IntListType::get(getContext())};
-    if (getInputs().size() >= 6)
+  } else if (operation == "tile-find-path" || operation == "tile-flow-field") {
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {list, integer};
+    if (operation == "tile-find-path")
+      inputs.append({integer, integer});
+    else
+      inputs.push_back(list);
+    inputs.push_back(list);
+    auto required = inputs.size();
+    if (getInputs().size() > required)
       inputs.push_back(BoolType::get(getContext()));
-    if (getInputs().size() == 7)
-      inputs.push_back(IntListType::get(getContext()));
-    output = IntListType::get(getContext());
+    if (getInputs().size() == required + 2)
+      inputs.push_back(list);
+    output = list;
+  } else if (operation == "tile-find-linked-path") {
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {list, integer, integer, integer, list, list};
+    if (getInputs().size() >= 7)
+      inputs.push_back(list);
+    if (getInputs().size() >= 8)
+      inputs.push_back(BoolType::get(getContext()));
+    output = list;
+  } else if (operation == "tile-check-stage-route" || operation == "tile-find-stage-route") {
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {list, integer, integer, integer, list, list, list};
+    output = operation == "tile-find-stage-route" ? Type(list) : Type(integer);
+  } else if (operation == "tile-reach-costs") {
+    auto list = IntListType::get(getContext());
+    auto integer = IntType::get(getContext());
+    inputs = {list, integer, integer, integer, list};
+    if (getInputs().size() >= 6)
+      inputs.push_back(list);
+    if (getInputs().size() >= 7)
+      inputs.push_back(list);
+    output = list;
   } else if (operation == "tile-move-box" || operation == "tile-contact-cell") {
     inputs = {IntListType::get(getContext()), IntType::get(getContext()),
               LengthType::get(getContext()), LengthType::get(getContext()),
@@ -6002,8 +6067,22 @@ LogicalResult GeometryFunctionOp::verify() {
       inputs.push_back(IntListType::get(getContext()));
     if (getInputs().size() >= 10)
       inputs.push_back(IntType::get(getContext()));
+    if (getInputs().size() >= 11)
+      inputs.push_back(IntListType::get(getContext()));
+    if (getInputs().size() >= 12)
+      inputs.push_back(IntListType::get(getContext()));
     output = operation == "tile-move-box" ? Type(Point2DType::get(getContext()))
                                          : Type(IntType::get(getContext()));
+  } else if (operation == "tile-box-clear") {
+    auto list = IntListType::get(getContext());
+    inputs = {list, IntType::get(getContext()), LengthType::get(getContext()),
+              LengthType::get(getContext()), Point2DType::get(getContext()),
+              Vector2DType::get(getContext()), list};
+    if (getInputs().size() >= 8)
+      inputs.push_back(list);
+    if (getInputs().size() >= 9)
+      inputs.push_back(list);
+    output = BoolType::get(getContext());
   } else if (operation == "find-navigation-path-3d" ||
              operation == "nearest-reachable-waypoint-3d") {
     bool nearest = operation == "nearest-reachable-waypoint-3d";
@@ -7768,7 +7847,7 @@ static LogicalResult verifyReferences(ComponentOp component,
       if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
           !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
-    } else if (isa<GeometryReadOp, SpatialPoseQueryOp, Camera2DQueryOp>(op)) {
+    } else if (isa<GeometryReadOp, SpatialPoseQueryOp, Camera2DQueryOp, Trigger3DReadOp>(op)) {
       auto ownerName = op->getAttrOfType<StringAttr>("owner").getValue();
       auto value = op->getAttrOfType<StringAttr>("value").getValue();
       auto *owner = owners.lookup(ownerName);
@@ -7811,6 +7890,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       else if (isa<GeometryReadOp>(op) && characterStateType(value, op->getContext()) &&
                element.getItemKind() != ItemKind::CharacterController3D)
         result = op->emitOpError("character state requires a CharacterController3D");
+      else if (isa<Trigger3DReadOp>(op) && element.getItemKind() != ItemKind::Trigger3D)
+        result = op->emitOpError("trigger occupancy requires a Trigger3D owner");
       else if ((isa<SpatialPoseQueryOp>(op) || spatialPoseType(value, op->getContext())) &&
                !spatialPoseOwner(element.getItemKind()))
         result = op->emitOpError("world pose requires a spatial node");
@@ -8167,6 +8248,14 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto target = elementOwner(query.getOwner());
       if (!target || target.getItemKind() != ItemKind::FocusScope || !staticPropertyOwner(target))
         result = op->emitOpError("requires a statically addressed FocusScope for game actions");
+    } else if (auto clock = dyn_cast<GameClockReadOp>(op)) {
+      auto target = elementOwner(clock.getOwner());
+      if (!target || target.getItemKind() != ItemKind::GameClock || !staticPropertyOwner(target))
+        result = op->emitOpError("requires a statically addressed GameClock");
+    } else if (auto area = dyn_cast<Area2DReadOp>(op)) {
+      auto target = elementOwner(area.getOwner());
+      if (!target || target.getItemKind() != ItemKind::Area2D || !staticPropertyOwner(target))
+        result = op->emitOpError("requires a statically addressed Area2D for occupancy");
     } else if (auto focus = dyn_cast<FocusReadOp>(op)) {
       auto target = elementOwner(focus.getOwner());
       const bool within = focus.getValue() == "focus-within";

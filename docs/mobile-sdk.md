@@ -99,6 +99,8 @@ XRackContent(
 
 Compose recomposition preserves the view and component state for the same `identity`. Use `onUpdate` to synchronize host state with XRack. When `identity` changes or the view leaves the composition, the adapter invokes the cleanup returned by `onMount` and closes the native view. The internal `FrameLayout` can hold anchored WebViews and file drag regions.
 
+In a `LazyColumn`, pass `options = XRackContentOptions(sizeToContent = true, allowParentScrollInterception = true)`. The card measures its content on the axes Compose leaves flexible. Dragging a passive XRack item scrolls the Compose list, and an XRack viewport scrolls its own content before sending its remaining distance to the list. Use a stable list key and component identity for each item. The [standalone Compose consumer](../bindings/mobile/verification/android-compose) uses the published SDK coordinates and exercises sizing and nested scrolling. [AndroidView in lazy lists](https://developer.android.com/develop/ui/compose/migrate/interoperability-apis/views-in-compose#androidview_in_lazy_lists)
+
 For a host layout that should keep its controls clear of the system bars and the software keyboard, apply `Modifier.safeDrawingPadding()` to the surrounding Compose layout. If the view still overlaps the keyboard, XRack insets the remaining overlap. [Compose window insets](https://developer.android.com/develop/ui/compose/system/insets-ui)
 
 SwiftUI's `XRackContent` passes the UIKit view to `onMount`. When the `XRackComponent` changes or leaves the view tree, the adapter runs that mount's cleanup function. [UIKit view lifecycle in SwiftUI](https://developer.apple.com/documentation/swiftui/uiviewrepresentable)
@@ -115,6 +117,8 @@ XRackContent(component, onMount: { view in
 [Shared lifecycle example](../bindings/mobile/consumer/composition_host.xr)
 
 The same example includes a form with a bottom-anchored Save button. Resize the host while the keyboard is open to try how the form retains the focused editor and keeps the button above the keyboard.
+
+For an embedded form or card that should take up the size of its content, enable `view.sizeToContent` on `XRackSurfaceView` and use Android's `wrap_content` for the axes the component should size. In UIKit, set `XRackView.sizeToContent = true` to expose its ideal intrinsic size, or pass a size limit to `sizeThatFits(_:)` to measure under that limit. In SwiftUI, use `XRackContent(component, sizeToContent: true)` to measure against the layout's proposal. XRack honors window size preferences and measures wrapped text at the resulting width. A change to the measured size requests a new host layout. [Android measure specifications](https://developer.android.com/reference/android/view/View.MeasureSpec) · [SwiftUI size proposals](https://developer.apple.com/documentation/swiftui/uiviewrepresentable/sizethatfits(_:uiview:context:))
 
 ## Properties and host callbacks
 
@@ -309,6 +313,24 @@ if access == .precise || access == .approximate {
 
 Android can use `--ez xrack-location true` to start an example of SDK, and can also pass `//examples/mobile-location:android_location_ui_test` SDK consumption APK to `--test_arg=--embedded`. iOS Generates Xcode projects with `make_ios_consumer.py --location`. Use examples of interfaces and equipment reused for stand-alone applications. [Example of location](../examples/mobile-location/README.md)
 
+### Power and thermal status
+
+Kotlin apps can collect `XRackPowerMonitor(context).status`, a `StateFlow<XRackPowerStatus>`. Call `close()` when finished. Swift apps can read `XRackPowerMonitor().status` on the main actor or collect `updates` while retaining the monitor. Call `cancel()` to stop observing and close the stream.
+
+Both hosts expose a power-saving flag and an optional thermal tier. Android 26–28 report no thermal tier. On Android 29 and later, light and moderate pressure map to Fair, severe pressure maps to Serious, and critical through shutdown map to Critical. [Android PowerManager](https://developer.android.com/reference/android/os/PowerManager) · [Apple thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property)
+
+### Motion sensors
+
+`XRackMotionSensors` exposes the accelerometer and gyroscope to Kotlin and Swift hosts. Acceleration includes gravity and is reported in m/s². Angular velocity is reported in radians per second. Samples use device axes and monotonic timestamps in seconds since boot. Check availability on the current device before presenting a sensor control. [Android sensor coordinates and units](https://developer.android.com/reference/android/hardware/SensorEvent) · [Core Motion accelerometer data](https://developer.apple.com/documentation/coremotion/getting-raw-accelerometer-events)
+
+On Android, collect `XRackMotionSensors(context, lifecycle).samples(XRackMotionSensor.ACCELEROMETER)`. Collection registers the listener while the lifecycle is resumed. Pausing or cancelling unregisters it. Sampling defaults to 20 ms, with a 5 ms minimum for the permission-free Android rate. [Android sampling and lifecycle](https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview)
+
+On iOS, add `NSMotionUsageDescription` to the app's Info.plist. Call `try XRackMotionSensors.shared.observe(.accelerometer, in: scene)` and consume the returned observation's `updates`. Retain the observation while collecting. The scene suspends sampling when inactive and resumes on activation. Cancel the observation or its collecting task to end the subscription. [Core Motion manager](https://developer.apple.com/documentation/coremotion/cmmotionmanager) · [Motion usage description](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmotionusagedescription)
+
+The SDK's `MotionConsumer` fixture uses `--ez xrack-motion true` on Android and `--motion` on iOS. The Android emulator test accepts `--test_arg=--motion` and injects both motion sensors using the emulator console. The iOS simulator test verifies the unavailable-sensor path.
+
+Rust AOT apps can use `Desktop::watch_motion` with the same units and device axes. See the [Rust mobile motion example](../examples/mobile-motion/) for the complete app and simulator commands.
+
 ### Organisation
 
 Embedded applications can send local alarms to the system schedule. The same ID will replace the reminder that is still waiting. Removes the alarm already displayed in the system notification centre to be sent at the time of cancellation. After a user click notification, the host takes an ID and an optional business path and decides which page to open.
@@ -327,6 +349,8 @@ XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
 
 The notification opens the action to schedule the alarm. Call `XRackLocalNotifications.activation(intent)` in `onCreate` and `onNewIntent`, remove `id` and `route`. The general navigation rules applied for route-by-routing treatment. Reactivate the alarm when the device is restarted, with the example of the host Manifest declaration `RECEIVE_BOOT_COMPLETED` and add `BOOT_COMPLETED` filters to the private receiver of SDK. [Example](../examples/mobile-notifications/AndroidManifest.xml)
 
+For an Android document task, pass the task's original `Intent.data` to `schedule(activity, request, documentUri)`. Use a stable absolute URI for each document and a document root Activity declared with `android:documentLaunchMode="intoExisting"`. XRack preserves the URI with the scheduled reminder. Android matches the Activity and URI, clears any activities above the matching document root, or creates the document task if it is gone. Handle a fresh launch Intent in `onCreate` and subsequent taps in `onNewIntent`. The SDK consumer test `--test_arg=--local-notification-documents` opens two tasks rooted at the same Activity and verifies that delayed reminders return to the correct task, including after process death. [Android document tasks](https://developer.android.com/guide/components/activities/recents)
+
 iOS uses `authorizationStatus()` search permissions, and `requestAuthorization()` requests permissions. The delay unit is the second. The host sets its own `UNUserNotificationCenterDelegate` on application startup, calls `XRackLocalNotifications.activation(from: response)` in `didReceive` and determines how the foreground is displayed by `willPresent`. You can also process cold startup from `UIScene.ConnectionOptions.notificationResponse` when using the UIKit scene. [Apple local announcement](https://developer.apple.com/documentation/usernotifications/scheduling-a-notification-locally-from-your-app) · [Notification Agent](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate)
 
 For a UIKit app with multiple windows, keep one `XRackLocalNotifications.ActivationQueue` on the main actor. Pass the scene's `session.persistentIdentifier` to `enqueue(_:forScene:)` when a response provides `targetScene` or arrives in the scene's connection options. Once the component is mounted, use `take(forScene:)` to consume its taps. The queue matches duplicate responses from both paths, preserves newly delivered reminders that reuse the same notification ID, and keeps up to 32 pending taps and 32 recent deliveries. Pass `includingUntargeted: true` after the host selects a destination for a response with no scene. [Notification response target scene](https://developer.apple.com/documentation/usernotifications/unnotificationresponse/targetscene)
@@ -344,6 +368,14 @@ if try await XRackLocalNotifications.requestAuthorization() {
 ```
 
 Android initiates the validation project with `--ez xrack-reminders true`, or runs `embedded_android_ui_test` and uploads `--test_arg=--local-notifications`. iOS `make_ios_consumer.py --local-notifications` Generate items and run `LocalNotificationsUITests`. [Common.xr example](../bindings/mobile/consumer/local_notifications.xr)
+
+### Notification actions
+
+Use `XRackLocalNotifications.scheduleWithActions(activity, request, actions)` on Kotlin and `XRackLocalNotifications.schedule(request, actions: actions)` on Swift. Each action has a title and its own route. When the user chooses one, the system brings the app forward and the existing activation handler receives that route and the reminder's ID. Tapping the notification itself still uses the request's route.
+
+For UIKit, implement `userNotificationCenter(_:didReceive:withCompletionHandler:)`. Process the response and invoke its completion inside `Task { @MainActor in … }`. UIKit uses that completion to update the scene when a foreground action starts the app.
+
+Notifications accept up to three actions. The OS decides which buttons to show in a compact view. Expand the notification to see the available actions. For Android document tasks, pass the original document URI to `scheduleWithActions`. iOS preserves the requested scene identifier in the activation. Use reusable button titles so iOS can reuse the corresponding registered category. [Android notification actions](https://developer.android.com/develop/ui/views/notifications/build-notification#Actions) · [iOS notification categories](https://developer.apple.com/documentation/usernotifications/unnotificationcategory)
 
 ### External links and deep chains
 
@@ -377,6 +409,14 @@ Host continues to receive events through its own Activity or scene agency. Kotli
 
 Swift transports the file URL `try await XRackOpenedDocuments.copy(from: urls, maxTotalBytes: limit)` received by the scene agent. Cold startup `UIScene.ConnectionOptions.urlContexts`, running `scene(_:openURLContexts:)`. SDK coordinates reading at work and returns batches with cache files until the object is released. Each end handles the upper limit by batch and cleans the provisional copy if it fails. [Example of document received](../examples/mobile-documents/README.md)
 
+Android `XRackOpenedDocuments.sharedText` contains the plain text or link accompanying a share. A pure text share has an empty `files` array. Declare the applicable SEND intent filters in the host manifest. The same byte budget covers UTF-8 text and copied files. [Android share intents](https://developer.android.com/training/sharing/receive)
+
+### Receive shares through an iOS Share Extension
+
+Link the Swift package's **XRackShareInbox** product into the containing app and its Share Extension. Enable the same App Group on both targets. The extension passes its `NSExtensionItem` values to `try await inbox.accept(items, maxTotalBytes: limit)` while its item providers are in scope, then completes the extension request. The extension copies files by stream and publishes the batch atomically once copied. [Apple App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Apple Share Extensions](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Share.html)
+
+When the app opens or returns to the foreground, read `inbox.pending()`. Each delivery includes optional plain text and its full set of private file URLs. Call `inbox.acknowledge(delivery.id)` after saving any content the app needs. Use one import coordinator when several windows can activate. The Rust SDK reads the same inbox with `IosShareInbox::new(app_group)`. [Share inbox example](../examples/mobile-documents/README.md#ios-share-extension)
+
 ### Select and Save Files
 
 After a user click, Kotlin can call `XRackDocumentPicker.pickFiles(activity, mimeTypes = listOf("text/plain"), limit = 1)`, Swift corresponds `try await XRackDocumentPicker.pickFiles(from: controller, contentTypes: [.plainText], limit: 1)`. The system file interface allows the selection of local or document provider files. Optional 1 to 32 copies at a time, with the default limit of 64 MiB for reproduction. SDK copys files in the order in which the system returns and returns `null` or `nil` when cancelled. Please retain the batch object during the reading. [Android Document Selection](https://developer.android.com/guide/components/intents-common#OpenFile) · [UIKit File Selector](https://developer.apple.com/documentation/uikit/uidocumentpickerviewcontroller)
@@ -407,6 +447,18 @@ let reports = try await folder.createDirectory(named: "reports")
 try await reports.createFile(named: "draft.txt", contents: Data("Draft report".utf8))
 ```
 
+### Select a contact field
+
+Kotlin apps can call `XRackContactPicker.pick(activity, XRackContactPicker.Field.Phone)`. Swift apps call `try await XRackContactPicker.pick(.phone, from: controller)`. Both APIs also support email and return the display name with the chosen value. Cancellation returns null or nil, so the form can retain its previous value.
+
+Android reads the selected row using the system picker's temporary URI grant. iOS receives the selected property through ContactsUI. The picker limits the app's access to the user's selection. [Android contact intents](https://developer.android.com/guide/components/intents-common#Contacts) · [iOS contact picker](https://developer.apple.com/documentation/contactsui/cncontactpickerviewcontroller)
+
+### Decode a barcode image
+
+Kotlin apps can call `XRackBarcodeReader.decodeImage(file)`. Swift apps call `try await XRackBarcodeReader.decodeImage(from: url)`. These APIs read local photos on a worker and return distinct pairs of format and text. Use the file supplied by the camera or photo picker while its result is retained. [Barcode photo example](../examples/mobile-barcodes/README.md)
+
+The shared formats are QR, Code 39, Code 93, Code 128, EAN-8, EAN-13, UPC-E, Aztec, Data Matrix, and PDF417. UPC-A is returned as the equivalent zero-prefixed EAN-13. Android uses ZXing core, which the Maven SDK declares as a dependency. iOS uses Vision. [ZXing core](https://central.sonatype.com/artifact/com.google.zxing/core) · [Apple Vision barcode detection](https://developer.apple.com/documentation/vision/vndetectbarcodesrequest)
+
 ### Photo and Media Permissions
 
 Embedded applications can open the system camera using Kotlin `XRackCamera.capturePhoto(activity)` or Swift `try await XRackCamera.capturePhoto(from: controller)`. Returns `null` or `nil` when the user cancels, and returns the user holding the private JPEG application when the shot is successful. Keep the object while reading or sharing the file, Kotlin calls `close()` after the end, Swift clears the file when the object is released. To keep photographs permanently, copies can be made to the directory of operations prior to release. Both ends can be used `maxBytes` to limit the size of the accepted file. [Android Camera](https://developer.android.com/guide/components/intents-common#CapturePhoto) · [UIKit Camera Source](https://developer.apple.com/documentation/uikit/uiimagepickercontroller/issourcetypeavailable(_:))
@@ -418,6 +470,12 @@ iOS host `NSCameraUsageDescription` or `NSMicrophoneUsageDescription` is provide
 Observation of authorized state with Kotlin `XRackMediaPermissions.observe(activity, permission)` or Swift `XRackMediaPermissions.observe(_:in:)`. They will query the system when it is active or when the scene is activated. They will be suitable for updating buttons and tips after the user returns from the application settings. The observation process is read-only. Android can cancel the collection program, Swift should keep the viewer and call `cancel()` when leaving the page. The application process may end when the system withdraws its authority, and the status of the authorization at that time will be read at the next launch. [Android Permission Life Cycle](https://developer.android.com/training/permissions/requesting) · [UIKit scene activated](https://developer.apple.com/documentation/uikit/uiscene/didactivatenotification)
 
 Android used `embedded_android_ui_test` `--test_arg=--camera` to run filming, cancellation and file release examples. iOS uses `make_ios_consumer.py --camera` to generate Xcode consumer projects and run them `CameraUITests`. [Common.xr example](../bindings/mobile/consumer/camera.xr)
+
+### Read text aloud
+
+Create an `XRackSpeechSynthesizer(context)` in Kotlin or `XRackSpeechSynthesizer()` on Swift's main actor. Await `speak(text, language, rate)` in Kotlin or `try await speaker.speak(text, language: language, rate: rate)` in Swift. Use a BCP 47 language tag for voice selection or leave it unset for the system default. A rate of `1` uses the system's normal speed.
+
+The result reports completed or stopped playback. Calling `stop()` or starting a replacement utterance ends the active request. Canceling the awaiting coroutine or Swift task stops only the associated utterance. Android callers close their synthesizer when the host is destroyed. Speaking does not require microphone permission. The device's installed engine determines which voices are available. [Read-aloud example](../examples/mobile-speech/README.md)
 
 ### Microphone Audio Frame
 
@@ -444,6 +502,10 @@ Use Kotlin `XRackPhotoPicker.pickImages(activity, limit = 2)` in user callback, 
 The default value `maxTotalBytes` for optional 1 to 32 cards at a time is 64 MiB. SDK is copied in the order in which the system returns to the application private directory, and the system that supports orderly selection retains the user-point order. Returns `null` or `nil` when user cancels. _Other Organiser Please retain the selected object during the reading, Android releases a copy `close()` and Swift clears it when the selected object is released.
 
 The SDK validation project of both ends loads the same `.xr`. Android is available `EmbeddedActivity` It's... `--ez xrack-photo-picker true` Start, or run on a dedicated simulator `//bindings/mobile/consumer:embedded_android_ui_test`, in addition to the normal APK and simulator parameters `--test_arg=--photo-picker`. iOS generates project using `make_ios_consumer.py` `--photo-picker` options. Before running `PhotoPickerUITests`, import images of 48x48 and 64x48 pixels in order with `xcrun simctl addmedia` to test simulators to ensure that they are the two recently added. [Examples of shared images](../bindings/mobile/consumer/photo_picker.xr)
+
+### Select and play a video
+
+Call `XRackPhotoPicker.pickVideos(activity, limit, maxTotalBytes)` from Kotlin or `try await XRackPhotoPicker.pickVideos(from: controller, limit: limit, maxTotalBytes: budget)` from Swift. The picker shows videos and returns private copies in selection order. The default aggregate copy limit is 256 MiB. Keep the selection alive while passing its path to `MediaPlayer.source`. Android falls back to the system file picker filtered to video when the Photo Picker is unavailable. [Video library example](../examples/mobile-video-picker/README.md) · [Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
 
 ### Save pictures to the system album
 
@@ -508,6 +570,31 @@ To restore navigation, save `route-path` with the other properties, then call `n
 
 When a link opens the host, apply the saved values and restore navigation before dispatching the route. In Android's `RestorationActivity` example, restore in `onCreate` before handling the initial Intent, and handle new links in `onNewIntent`. In the UIKit example, hold the route while waiting for scene restoration and dispatch it once the snapshot has been applied or the scene becomes active without one. Both examples use `xrack-sdk-restore://home` to read the recovered draft and select Home even if Details was the saved page. The Android `--restoration` test includes this case. Generate the SwiftPM consumer with `make_ios_consumer.py --restoration-links` and run `RestorationLinksUITests` to exercise the corresponding UIKit flow. [Android Activity.onNewIntent](https://developer.android.com/reference/android/app/Activity#onNewIntent(android.content.Intent)) · [UIKit scene restoration callback](https://developer.apple.com/documentation/uikit/uiscenedelegate/scene%28_%3Arestoreinteractionstatewith%3A%29)
 
+### Persist preferences across cold launches
+
+Use `XRackStateStore` for snapshots that must survive an app restart independently of Activity or scene restoration. Capture selected properties on the UI thread with `saveState`. Then await the store's atomic write. Load with the same key before mounting a new component. A missing key returns `null` or `nil`, and removing a key lets the component start with its defaults. Keys can contain 1 to 96 UTF-8 bytes. Android stores snapshots in private app files and iOS uses Application Support. [Android app-specific storage](https://developer.android.com/training/data-storage/app-specific) · [Apple Application Support directory](https://developer.apple.com/documentation/foundation/url/applicationsupportdirectory)
+
+```kotlin
+val store = XRackStateStore(context)
+val key = "app.preferences"
+view.open(module, "Preferences", restoring = store.load(key))
+
+// From a UI-thread coroutine, when the user commits the preferences.
+store.save(key, view.saveState("theme-choice", "font-size"))
+```
+
+```swift
+let store = XRackStateStore()
+let key = "app.preferences"
+let saved = try await store.load(key)
+let component = try XRackComponent(module: moduleURL, interface: interfaceURL,
+                                   exportedName: "Preferences", restoring: saved)
+let snapshot = try component.saveState(["theme-choice", "font-size"])
+try await store.save(snapshot, for: key)
+```
+
+Rust mobile hosts use `Desktop::application_state_store()` with their own snapshot bytes. The SDK fixture is `StoredSettingsConsumer`. Its Android `--state-store` test and iOS `testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences` verify replacement, cold launch, and removal.
+
 <a name="屏幕方向"></a>
 
 ## Screen orientation
@@ -521,6 +608,8 @@ The large and iPad screens of Android 16 are likely to continue to provide windo
 ## Frame scheduling for embedded views
 
 Android `XRackSurfaceView` uses `Choreographer`, iOS `XRackView` uses `CADisplayLink`. Continuous action requests next screen refreshing. Regular time events wait for their own deadline before entering the drawing queue. Multiple updates are combined into one drawing at the earliest request. Only animated clocks advance and the images are followed, and the host returns the already submitted images. Visible requests for drawing, view changes and animation-induced image changes will be submitted to the frame. The number of frames submitted by the current component can be read by `XRackView.submittedFrameCount` or `XRackSurfaceView.submittedFrameCount`. Applies the frame to be drawn when entering the background or hiding the XRack view. `FrameAnimation` The length of stay in the background does not count as an animated clock at zero intervals in the initial frame of the resume. Inertial scrolls, bounces, page flips, and selected wheel adsorption also follow frame sampling. [Android frame callback](https://developer.android.com/reference/android/view/Choreographer) · [UIKit display links](https://developer.apple.com/documentation/quartzcore/cadisplaylink)
+
+Set `XRackSurfaceView.animationFrameRate` or `XRackView.animationFrameRate` to cap continuous animation refreshes. Use zero to follow the display. Both setters apply on the UI thread and recompute the next refresh for an active view. In Compose and SwiftUI, set the preference on the embedded view in the mount or update callback. Input and ordinary timer work still use their own deadlines.
 
 ## Reclaim render caches
 
@@ -541,11 +630,25 @@ You can set the status text `accessible-live: polite;` or `accessible-live: asse
 
 Android's `//examples/android:accessibility_probe` activates the virtual button directly through the system accessibility interface and sets the slider progress in `embedded-sdk` settings. Real-time area regression `embedded_android_ui_test --test_arg=--live-status` with the same probe APK passed to the example `--test_arg=--probe-apk=<absolute-path-to-apk>`. The iOS `XRackConsumer` UI test activates the XRack button with UIKit accessibility elements and verifies that the control is still operational after remounting and remounting.
 
+## Native scrolling parents
+
+For an Android layout with XRack content inside a native `ScrollView`, set `view.allowParentScrollInterception = true` before handling touch. A short tap on an XRack button or text field still works. If the parent turns a drag into a scroll, Android cancels the XRack touch so the drag cannot activate the control. A drag that starts in a scrollable XRack viewport scrolls the XRack content first. At the edge, XRack passes the remaining distance to a parent that accepts Android nested scrolling, in the same touch sequence. Lifting the finger at that edge can also pass the fling to the parent. Sliders, scrollbars, and custom gestures keep their own contacts. Keep the default `false` for a view that should handle all of its touch sequences. [Android touch interception](https://developer.android.com/develop/ui/views/touch-and-input/gestures/viewgroup) · [Android nested scrolling callback](https://developer.android.com/reference/android/widget/ScrollView#onNestedScroll(android.view.View,int,int,int,int))
+
+A UIKit `UIScrollView` can scroll an embedded `XRackView` with its standard touch cancellation behavior. Use `XRackScrollView` as the nearest scroll view ancestor of an `XRackView` when an inner XRack viewport should scroll first. Lay out its children with the usual UIKit content and frame layout guides. A drag that reaches the inner edge passes its remaining distance to the UIKit parent before the finger lifts. A release at that edge continues in the parent at its `decelerationRate`. Another touch stops the movement. A drag starting on passive content still follows UIKit's own scrolling and tap cancellation. [UIKit touch cancellation](https://developer.apple.com/documentation/uikit/uiscrollview/touchesshouldcancel(in:)) · [UIKit deceleration rate](https://developer.apple.com/documentation/uikit/uiscrollview/decelerationrate-swift.property)
+
+The shared `KeyboardScrollConsumer` fixture exercises the Android outer scroll view, inner XRack viewport, taps and keyboard with `embedded_android_ui_test --test_arg=--parent-scroll`. In the SwiftPM consumer, `ConsumerUITests.testUIKitParentScrollsAfterXRackViewportReachesItsEdge` covers drag handoff and `ConsumerUITests.testUIKitParentReceivesFlingWhenXRackReachesEdgeAfterRelease` covers post-release handoff.
+
+On both hosts, a fling that reaches the XRack viewport's edge after release passes the remaining frame distance and velocity to the parent. This lets the inner viewport use the part of the fling that fits within its range before the parent takes over.
+
+For a SwiftUI page that mixes XRack and native views, use `XRackScrollContainer` around the page content. It hosts the SwiftUI views inside an `XRackScrollView`, so a nested `XRackContent` can share drag distance and fling velocity with the parent. Use `sizeToContent: true` for cards that should grow with their content. The container scrolls vertically by default and also accepts horizontal or both axes. It forwards the parent's locale, layout direction, text size, and color scheme. Apply custom SwiftUI environment modifiers to the views inside the content closure.
+
 ## Input methods in embedded views
 
 When a `LineEdit` or `TextEdit` gains focus, `XRackSurfaceView` and `XRackView` connect it to the system keyboard. The keyboard type follows `input-type`. The editor displays the IME's marked text during composition. When a tap or accessibility activation moves input focus away from the editor, XRack commits the displayed composition through the editor's validation and `edited` callback before dispatching the action. A button with `focus-on-click: false` can be used while composition continues.
 
 The Android and iOS SDK fixtures cover UTF-16 selection, marked text, and callback order. For the accessibility and IME regression on Android, run `//bindings/mobile/consumer:embedded_android_ui_test` with `--test_arg=--accessibility-ime`, the consumer APK, the probe APK from `//examples/android:accessibility_probe`, and the emulator serial. On iOS, run `ConsumerUITests.testEmbeddedAccessibilityActivationCommitsMarkedTextBeforeClick` in the generated consumer project.
+
+Set `dismiss-keyboard-on-drag: true;` on a scrolling viewport to reclaim space while reading. The native host hides the software keyboard while keeping the scene's editor focused. A draft update can arrive while the keyboard is hidden, and tapping the field opens it again. The shared `KeyboardScrollConsumer` fixture runs on Android with `--test_arg=--keyboard-scroll` or `--test_arg=--keyboard-scroll-standalone-apk=<apk>`. The SwiftPM consumer runs `ConsumerUITests.testEmbeddedScrollDismissesKeyboardAndKeepsEditorFocused`.
 
 ### Hardware Keyboard
 
@@ -577,7 +680,11 @@ Embedded view converts the system bar, screen gap, and the area where the keyboa
 
 The docking keyboard reduces the available content area. The input control `ScrollView` can bring the focus back to the visible area. When iOS floats the keyboard to block the input box, the applicable scrolling packaging may temporarily move the contents and retain the bound scroll position.
 
+On Android 11 and later, XRack uses the system's animated keyboard insets during show and hide transitions. Embedded UIKit views sample the displayed keyboard layout guide during the transition. Both paths convert the occlusion into the XRack view's coordinates, so the viewport only accounts for the portion of the keyboard that still overlaps it. [Android IME animation](https://developer.android.com/develop/ui/views/layout/sw-keyboard#synchronize-animation) · [UIKit keyboard layout guide](https://developer.apple.com/documentation/uikit/adjusting-your-layout-with-keyboard-layout-guide)
+
 The SDK consumption example `GeometryConsumer` displays changes with top and bottom anchors. Android `EmbeddedActivity` is transferable `--ez xrack-geometry true`, plus `--ez xrack-geometry-padded true` to verify the layout of the security zone reserved by the host. iOS `XRackConsumer` scheme uses `--geometry` and optional `--geometry-safe-host`.
+
+Use `--test_arg=--keyboard-geometry` with the Android system keyboard to compare XRack-owned avoidance with a native host that has already adjusted its bottom edge. The iOS `ConsumerUITests.testNativeHostKeyboardInsetsAreNotAppliedTwice` applies the same simulated screen-space keyboard frame to both host layouts.
 
 ## System back in embedded pages
 

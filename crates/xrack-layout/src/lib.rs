@@ -1767,6 +1767,69 @@ pub fn layout(scene: &Node, viewport: Size, text: &mut impl TextMeasurer) -> Lay
     layout_with_scroll(scene, viewport, text, &BTreeMap::new())
 }
 
+/// Measure embedded window content before a host assigns its viewport.
+/// Optional bounds constrain the result. An exact axis is assigned by the host.
+#[doc(hidden)]
+pub fn measure_embedded_content(
+    scene: &Node,
+    bounds: [Option<f32>; 2],
+    exact: [bool; 2],
+    text: &mut impl TextMeasurer,
+) -> Size {
+    const INTRINSIC_EXTENT: f32 = 16_384.0;
+    let bounds = bounds.map(|bound| bound.filter(|value| value.is_finite() && *value >= 0.0));
+    let width = bounds[0].unwrap_or(INTRINSIC_EXTENT);
+    let height = bounds[1].unwrap_or(INTRINSIC_EXTENT);
+    let dimensions = |index, [size, preferred, min, max]: [&str; 4]| {
+        let bound: Option<f32> = bounds[index];
+        let length = |name| {
+            match bound {
+                Some(value) => scene.relative_length(name, value),
+                None => scene.length(name),
+            }
+            .filter(|value| value.is_finite())
+        };
+        let min = length(min).unwrap_or(0.0).max(0.0);
+        let max = length(max).unwrap_or(INTRINSIC_EXTENT).max(min);
+        let preferred = if exact[index] {
+            bound
+        } else {
+            length(size).or_else(|| length(preferred))
+        };
+        (preferred, min, max)
+    };
+    let x = dimensions(0, ["width", "preferred-width", "min-width", "max-width"]);
+    let y = dimensions(
+        1,
+        ["height", "preferred-height", "min-height", "max-height"],
+    );
+    let resolve = |index: usize, (preferred, min, max): (Option<f32>, f32, f32), natural| {
+        let bound = if index == 0 { width } else { height };
+        if exact[index] && bounds[index].is_some() {
+            bound
+        } else {
+            preferred.unwrap_or(natural).clamp(min, max).min(bound)
+        }
+    };
+    if x.0.is_some() && y.0.is_some() {
+        return Size::new(resolve(0, x, 0.0), resolve(1, y, 0.0));
+    }
+
+    text.begin_window(scene);
+    let natural_width = if x.0.is_some() {
+        0.0
+    } else {
+        linear::measure_replacement_content(scene, Size::new(width.min(x.2), height), text).width
+    };
+    let width = resolve(0, x, natural_width);
+    let natural_height = if y.0.is_some() {
+        0.0
+    } else {
+        linear::measure_replacement_content(scene, Size::new(width, height), text).height
+    };
+    Size::new(width, resolve(1, y, natural_height))
+}
+
 pub fn layout_with_scroll(
     scene: &Node,
     viewport: Size,

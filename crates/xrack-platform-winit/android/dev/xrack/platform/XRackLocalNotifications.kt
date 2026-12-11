@@ -3,6 +3,7 @@ package dev.xrack.platform
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,9 @@ object XRackLocalNotifications {
         val route: String = "",
         val delayMillis: Long = 0L,
     )
+
+    /** A foreground operation selected by the user in the system notification. */
+    data class Action(val title: String, val route: String)
 
     data class Activation(val id: String, val route: String)
 
@@ -53,11 +57,33 @@ object XRackLocalNotifications {
     }
 
     /** A pending reminder with the same ID is replaced. Delivery can be deferred by Android. */
-    suspend fun schedule(activity: Activity, request: Request) {
+    suspend fun schedule(activity: Activity, request: Request) =
+        schedule(activity, request, documentUri = null)
+
+    /** Targets the root of a document task identified by its original Intent data URI. */
+    suspend fun schedule(activity: Activity, request: Request, documentUri: Uri?) =
+        scheduleWithActions(activity, request, emptyList(), documentUri)
+
+    /** Add buttons that each open the host with the supplied route. */
+    suspend fun scheduleWithActions(
+        activity: Activity, request: Request, actions: List<Action>, documentUri: Uri? = null,
+    ) {
         require(request.id.isNotBlank()) { "A notification ID is required." }
         require(request.title.isNotBlank()) { "A notification title is required." }
         require(request.delayMillis >= 0L) { "The notification delay must be nonnegative." }
-        withContext(Dispatchers.IO) { XRackNotifications.scheduleForHost(activity, request) }
+        require(documentUri == null || documentUri.isAbsolute) { "The document URI must be absolute." }
+        val buttonActions = actions.toList()
+        validateActions(buttonActions)
+        withContext(Dispatchers.IO) {
+            XRackNotifications.scheduleForHost(activity, request, documentUri, buttonActions)
+        }
+    }
+
+    internal fun validateActions(actions: List<Action>) {
+        require(actions.size <= 3) { "A notification can show up to three actions." }
+        require(actions.all { it.title.isNotBlank() && it.route.isNotBlank() }) {
+            "Each notification action requires a title and a route."
+        }
     }
 
     /** Removes a pending reminder and any visible notification with this ID. */

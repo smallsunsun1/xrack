@@ -224,6 +224,7 @@ impl TextInput {
                     | InputPurpose::OneTimeCode
             );
         let different_field = self.focused.as_ref() != Some(target);
+        let reopen_keyboard = different_field || self.keyboard_requested;
         let assistance = if different_field || !(self.composing || composing || self.applying) {
             node.keyboard_assistance().native_code()
         } else {
@@ -250,7 +251,7 @@ impl TextInput {
         if self.applying || self.composing {
             return true;
         }
-        self.sync(value, selection, true).is_ok()
+        self.sync(value, selection, true, reopen_keyboard).is_ok()
     }
 
     pub fn clear_focus(&mut self) {
@@ -259,12 +260,18 @@ impl TextInput {
             self.epoch += 1;
             self.serial = 0;
             self.composing = false;
-            let _ = self.sync("", 0..0, false);
+            let _ = self.sync("", 0..0, false, false);
         }
     }
 
     pub fn request_keyboard(&mut self) {
         self.keyboard_requested = true;
+    }
+
+    pub fn dismiss_keyboard_for_scroll(&self, target: &Target) {
+        if self.focused.as_ref() == Some(target) && !self.composing && !self.applying {
+            let _ = self.call_system_method(jni_str!("dismissKeyboardForScroll"));
+        }
     }
 
     pub fn sync_autofill(&mut self, input: &Interaction, scene: &Node, layout: &LayoutNode) {
@@ -341,7 +348,13 @@ impl TextInput {
         self.applying = false;
     }
 
-    fn sync(&self, value: &str, selection: Range<usize>, active: bool) -> Result<(), String> {
+    fn sync(
+        &self,
+        value: &str,
+        selection: Range<usize>,
+        active: bool,
+        reopen_keyboard: bool,
+    ) -> Result<(), String> {
         let start = value[..selection.start].encode_utf16().count() as i32;
         let end = value[..selection.end].encode_utf16().count() as i32;
         // SAFETY: AndroidApp retains the VM and Activity for this call.
@@ -354,7 +367,7 @@ impl TextInput {
             env.call_method(
                 activity,
                 jni_str!("syncTextInput"),
-                jni_sig!("(JJJLjava/lang/String;IIIIIZZ)V"),
+                jni_sig!("(JJJLjava/lang/String;IIIIIZZZ)V"),
                 &[
                     JValue::Long(self.token),
                     JValue::Long(self.epoch),
@@ -367,6 +380,7 @@ impl TextInput {
                     JValue::Int(self.assistance.into()),
                     JValue::Bool(self.sensitive),
                     JValue::Bool(active),
+                    JValue::Bool(reopen_keyboard),
                 ],
             )?;
             Ok(())

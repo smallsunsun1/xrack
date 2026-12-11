@@ -30,6 +30,8 @@
         <activity android:name=".ImageClipboardActivity" android:exported="true"/>
         <activity android:name=".PhotoLibraryActivity" android:exported="true"/>
         <activity android:name=".RecordModelsActivity" android:exported="true"/>
+        <activity android:name=".ReminderDocumentActivity" android:exported="true"
+            android:documentLaunchMode="intoExisting"/>
         <activity android:name=".ScreenAwakeActivity" android:exported="true"/>
         <activity android:name=".VisualValuesActivity" android:exported="true"/>
         <activity android:name=".VoiceCaptureActivity" android:exported="true"/>

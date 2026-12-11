@@ -3,7 +3,7 @@ use crate::{
     scene::canvas::CanvasFrameDeliveryScope,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::BTreeMap,
     fmt,
     rc::Rc,
@@ -47,6 +47,7 @@ enum TimerSchedule {
         rate: u32,
         max_steps: u32,
         scale: u32,
+        initial_tick: i64,
     },
 }
 
@@ -99,21 +100,37 @@ impl TimerConfig {
             rate: steps_per_second.clamp(1, 1000) as u32,
             max_steps: max_steps_per_frame.clamp(1, 64) as u32,
             scale,
+            initial_tick: 0,
         })
+    }
+
+    pub fn with_initial_tick(mut self, tick: i64) -> Self {
+        if let TimerSchedule::Fixed { initial_tick, .. } = &mut self.0 {
+            *initial_tick = tick.max(0);
+        }
+        self
     }
 
     fn preserves_fixed_clock(self, next: Self) -> bool {
         match (self.0, next.0) {
             (
                 TimerSchedule::Fixed {
-                    rate, max_steps, ..
+                    rate,
+                    max_steps,
+                    initial_tick,
+                    ..
                 },
                 TimerSchedule::Fixed {
                     rate: next_rate,
                     max_steps: next_max_steps,
+                    initial_tick: next_initial_tick,
                     ..
                 },
-            ) => rate == next_rate && max_steps == next_max_steps,
+            ) => {
+                rate == next_rate
+                    && max_steps == next_max_steps
+                    && initial_tick == next_initial_tick
+            }
             _ => false,
         }
     }
@@ -151,6 +168,7 @@ pub struct TimerSlot {
     key: u64,
     revision: Property<u64>,
     frame_clock: bool,
+    fixed_progress: OnceCell<Rc<Property<i64>>>,
 }
 
 impl Default for TimerSlot {
@@ -169,6 +187,7 @@ impl Default for TimerSlot {
             key,
             revision: Property::default(),
             frame_clock: false,
+            fixed_progress: OnceCell::new(),
         }
     }
 }
@@ -179,6 +198,10 @@ impl TimerSlot {
             frame_clock: true,
             ..Self::default()
         }
+    }
+
+    pub fn fixed_tick(&self) -> i64 {
+        self.fixed_progress.get_or_init(Rc::default).get(|| 0)
     }
 
     pub fn try_command<E>(
@@ -266,6 +289,13 @@ impl TimerSlot {
         if tick.completed {
             stop()?;
         }
+        if let TimerSchedule::Fixed { .. } = tick.config.0
+            && let Some(frame) = tick.frame
+        {
+            self.fixed_progress
+                .get_or_init(Rc::default)
+                .set_if_changed(frame.current_frame);
+        }
         triggered()?;
         Ok(true)
     }
@@ -302,6 +332,8 @@ impl TimerSlot {
             config,
             revision: self.revision(),
             deliver: Rc::new(deliver),
+            fixed_progress: matches!(config.0, TimerSchedule::Fixed { .. })
+                .then(|| self.fixed_progress.get_or_init(Rc::default).clone()),
         }
     }
 }
@@ -314,6 +346,7 @@ pub struct TimerRegistration {
     revision: u64,
     config: TimerConfig,
     deliver: Rc<dyn Fn(TimerTick) -> bool>,
+    fixed_progress: Option<Rc<Property<i64>>>,
 }
 
 impl TimerRegistration {
@@ -421,6 +454,19 @@ struct FrameClock {
 }
 
 impl FrameClock {
+    fn for_registration(registration: &TimerRegistration) -> Self {
+        let TimerSchedule::Fixed { initial_tick, .. } = registration.config.0 else {
+            return Self::default();
+        };
+        if let Some(progress) = &registration.fixed_progress {
+            progress.set_if_changed(initial_tick);
+        }
+        Self {
+            fixed_tick: Some(Rc::new(Cell::new(initial_tick))),
+            ..Self::default()
+        }
+    }
+
     fn delta(&mut self, now: Instant) -> Option<Duration> {
         if self.last.is_some_and(|last| now <= last) {
             return None;
@@ -470,6 +516,7 @@ impl FrameClock {
         };
         let delivered = self.fixed_tick.get_or_insert_with(Rc::default).clone();
         let first = delivered.get();
+        let steps = steps.min(u32::try_from(i64::MAX - first).unwrap_or(u32::MAX));
         (1..=steps).map(move |offset| {
             let tick = first.saturating_add(i64::from(offset));
             let frame = FrameTick {
@@ -511,7 +558,7 @@ impl TimerQueue {
             } = registration.config.0
             else {
                 let clock = previous_frames.remove(&registration.key).map_or_else(
-                    FrameClock::default,
+                    || FrameClock::for_registration(registration),
                     |old| {
                         let mut clock = old.clock;
                         if old.registration != *registration {
@@ -521,7 +568,7 @@ impl TimerQueue {
                                     .config
                                     .preserves_fixed_clock(registration.config)
                             {
-                                return FrameClock::default();
+                                return FrameClock::for_registration(registration);
                             }
                             clock.rescale();
                         }
@@ -564,12 +611,19 @@ impl TimerQueue {
     }
 
     pub fn has_frame_animations(&self) -> bool {
-        self.frames.values().any(|entry| {
-            !matches!(
-                entry.registration.config.0,
-                TimerSchedule::Fixed { scale: 0, .. }
-            )
-        })
+        self.frames
+            .values()
+            .any(|entry| match entry.registration.config.0 {
+                TimerSchedule::Fixed { scale, .. } => {
+                    scale != 0
+                        && entry
+                            .clock
+                            .fixed_tick
+                            .as_ref()
+                            .is_none_or(|tick| tick.get() < i64::MAX)
+                }
+                _ => true,
+            })
     }
 
     /// Capture the frame's eligible registrations before invoking handlers.
@@ -582,6 +636,7 @@ impl TimerQueue {
                     rate,
                     max_steps,
                     scale,
+                    ..
                 } => deliveries.extend(entry.clock.fixed_steps(now, rate, max_steps, scale).map(
                     |(step, tick)| {
                         let mut delivery = entry.registration.frame_tick_delivery(step, cutoff);

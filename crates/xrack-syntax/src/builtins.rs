@@ -978,6 +978,17 @@ pub const CHARACTER_STATE_PROPERTIES: &[(&str, Type)] = &[
     ("air-jump-count", Type::Int),
 ];
 
+pub const TRIGGER_OCCUPANCY_PROPERTIES: &[(&str, Type)] = &[
+    ("overlap-count", Type::Int),
+    ("overlap-handles", Type::IntList),
+];
+
+pub fn trigger_occupancy_property(name: &str) -> Option<Type> {
+    TRIGGER_OCCUPANCY_PROPERTIES
+        .iter()
+        .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
+
 pub fn character_state_property(name: &str) -> Option<Type> {
     CHARACTER_STATE_PROPERTIES
         .iter()
@@ -996,10 +1007,10 @@ pub fn scene_node_pose_property(name: &str) -> Option<Type> {
 
 pub fn scene_node_pose_property_for(kind: ItemKind, name: &str) -> Option<Type> {
     if scene_node_pose_owner(kind) && (name != "bounds" || kind == ItemKind::Model3D) {
-        scene_node_pose_property(name).or_else(|| {
-            (kind == ItemKind::CharacterController3D)
-                .then(|| character_state_property(name))
-                .flatten()
+        scene_node_pose_property(name).or_else(|| match kind {
+            ItemKind::CharacterController3D => character_state_property(name),
+            ItemKind::Trigger3D => trigger_occupancy_property(name),
+            _ => None,
         })
     } else {
         None
@@ -2068,10 +2079,16 @@ operations!(GeometryFunction {
     TileLineOfSight => "tile-line-of-sight",
     TileFogTexture => "tile-fog-texture",
     TileFindPath => "tile-find-path",
+    TileFindLinkedPath => "tile-find-linked-path",
+    TileCheckStageRoute => "tile-check-stage-route",
+    TileFindStageRoute => "tile-find-stage-route",
+    TileFlowField => "tile-flow-field",
+    TileReachCosts => "tile-reach-costs",
     FindNavigationPath3D => "find-navigation-path-3d",
     NearestReachableWaypoint3D => "nearest-reachable-waypoint-3d",
     TileMoveBox => "tile-move-box",
     TileContactCell => "tile-contact-cell",
+    TileBoxClear => "tile-box-clear",
     TexturePixel => "texture-pixel",
     TextureRgbaBytes => "texture-rgba-bytes",
     VolumeRgba8 => "volume-rgba8",
@@ -2174,6 +2191,7 @@ impl GeometryFunction {
             | Self::InvertibleTransform3D
             | Self::CanvasSave
             | Self::TileLineOfSight
+            | Self::TileBoxClear
             | Self::CanvasPinSource => Type::Bool,
             Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
             Self::CanvasTextWidth => Type::Length,
@@ -2198,6 +2216,7 @@ impl GeometryFunction {
             | Self::TileCell
             | Self::TileContactCell
             | Self::TileCellIndex
+            | Self::TileCheckStageRoute
             | Self::NearestReachableWaypoint3D
             | Self::CanvasFrameHandle
             | Self::CanvasFrameTimestamp
@@ -2211,6 +2230,10 @@ impl GeometryFunction {
             Self::MeshNodeIndices3D
             | Self::GridIndices3D
             | Self::TileFindPath
+            | Self::TileFindLinkedPath
+            | Self::TileFindStageRoute
+            | Self::TileFlowField
+            | Self::TileReachCosts
             | Self::TileVisibleCells
             | Self::FindNavigationPath3D => Type::IntList,
             Self::MeshMaterialSlots3D
@@ -2442,6 +2465,7 @@ operations!(PhysicsFunction {
     BrokenJoints => "broken-joints",
     RemoveJoint => "remove-joint",
     TriggerCount => "trigger-count",
+    TriggerBodies => "trigger-bodies",
     TriggerOverlaps => "trigger-overlaps",
     TriggerEntered => "trigger-entered",
     TriggerExited => "trigger-exited",
@@ -2603,7 +2627,8 @@ impl PhysicsFunction {
             Self::Contacts | Self::CharacterHits => Type::PhysicsContact3DList,
             Self::RayCast | Self::ShapeCast => Type::PhysicsHit3D,
             Self::RayCastAll | Self::ShapeCastAll => Type::PhysicsHit3DList,
-            Self::TriggerEntered
+            Self::TriggerBodies
+            | Self::TriggerEntered
             | Self::TriggerExited
             | Self::TriggerEvents
             | Self::ShapeOverlap
@@ -4546,7 +4571,39 @@ pub const PHYSICS_TRANSITION_EVENTS: &[&str] = &[
     "shape-hit",
 ];
 
-pub const AREA_2D_EVENTS: &[&str] = &["area-entered", "area-exited"];
+pub const AREA_2D_EVENTS: &[&str] = &["area-entered", "area-exited", "area-crossed"];
+pub const AREA_2D_CROSSING_PARAMETERS: &[Type] = &[Type::String, Type::Int, Type::Float];
+
+pub fn area_2d_crossing_parameters(
+    kind: &str,
+    event: &str,
+    arity: usize,
+) -> Option<&'static [Type]> {
+    (kind == "Area2D" && event == "area-crossed" && arity == AREA_2D_CROSSING_PARAMETERS.len())
+        .then_some(AREA_2D_CROSSING_PARAMETERS)
+}
+pub const AREA_2D_OCCUPANCY_FIELDS: &[(&str, Type)] = &[
+    ("overlap-count", Type::Int),
+    ("overlap-handles", Type::IntList),
+    ("overlap-tags", Type::StringList),
+];
+
+pub fn area_2d_occupancy_property(kind: &str, name: &str) -> Option<Type> {
+    if kind != "Area2D" {
+        return None;
+    }
+    AREA_2D_OCCUPANCY_FIELDS
+        .iter()
+        .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
+pub const AREA_2D_SHAPES: &[(&str, &str)] = &[
+    ("rectangle", "Rectangle filling the area bounds"),
+    (
+        "ellipse",
+        "Ellipse filling the bounds, or a circle for square bounds",
+    ),
+    ("capsule", "Capsule along the longer side of the bounds"),
+];
 
 pub fn area_2d_event(kind: ItemKind, name: &str) -> bool {
     kind == ItemKind::Area2D && AREA_2D_EVENTS.contains(&name)
@@ -5681,12 +5738,18 @@ const fn geometry(
         GeometryFunction::TileLineOfSight => ("Tiles2D", "line-of-sight", "bool"),
         GeometryFunction::TileFogTexture => ("Tiles2D", "fog-texture", "texturedata2d"),
         GeometryFunction::TileFindPath => ("Tiles2D", "find-path", "[int]"),
+        GeometryFunction::TileFindLinkedPath => ("Tiles2D", "find-linked-path", "[int]"),
+        GeometryFunction::TileCheckStageRoute => ("Tiles2D", "check-stage-route", "int"),
+        GeometryFunction::TileFindStageRoute => ("Tiles2D", "find-stage-route", "[int]"),
+        GeometryFunction::TileFlowField => ("Tiles2D", "flow-field", "[int]"),
+        GeometryFunction::TileReachCosts => ("Tiles2D", "reach-costs", "[int]"),
         GeometryFunction::FindNavigationPath3D => ("Navigation3D", "find-path", "[int]"),
         GeometryFunction::NearestReachableWaypoint3D => {
             ("Navigation3D", "nearest-reachable", "int")
         }
         GeometryFunction::TileMoveBox => ("Tiles2D", "move-box", "point2d"),
         GeometryFunction::TileContactCell => ("Tiles2D", "contact-cell", "int"),
+        GeometryFunction::TileBoxClear => ("Tiles2D", "box-clear", "bool"),
         GeometryFunction::TexturePixel => ("TextureData2D", "pixel", "color"),
         GeometryFunction::TextureRgbaBytes => ("TextureData2D", "rgba-bytes", "[int]"),
         GeometryFunction::PrepareInstanceTable3D => {
@@ -5958,7 +6021,8 @@ const fn physics(
         PhysicsFunction::Contacts | PhysicsFunction::CharacterHits => "[physicscontact3d]",
         PhysicsFunction::RayCast | PhysicsFunction::ShapeCast => "physicshit3d",
         PhysicsFunction::RayCastAll | PhysicsFunction::ShapeCastAll => "[physicshit3d]",
-        PhysicsFunction::TriggerEntered
+        PhysicsFunction::TriggerBodies
+        | PhysicsFunction::TriggerEntered
         | PhysicsFunction::TriggerExited
         | PhysicsFunction::TriggerEvents
         | PhysicsFunction::ShapeOverlap
@@ -6547,6 +6611,11 @@ pub const FUNCTIONS: &[Function] = &[
         PhysicsFunction::TriggerCount,
         &[PHYSICS_WORLD, PHYSICS_TRIGGER],
         "Count the solid bodies currently overlapping a trigger.",
+    ),
+    physics(
+        PhysicsFunction::TriggerBodies,
+        &[PHYSICS_WORLD, PHYSICS_TRIGGER],
+        "Read the sorted, unique handles in the trigger's current reported overlap set.",
     ),
     physics(
         PhysicsFunction::TriggerOverlaps,
@@ -7941,6 +8010,71 @@ pub const FUNCTIONS: &[Function] = &[
         "Finds a minimum-cost route between row-major cell indices, including both endpoints. Diagonal movement is optional and requires both neighboring cells to be clear. Supply one positive cost multiplier per cell to weight the cost of entering it. Empty costs use unit weights. An invalid cost grid or unreachable goal returns an empty list.",
     ),
     geometry(
+        GeometryFunction::TileFindLinkedPath,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("goal: int", &Type::Int),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::with_type("links: [int]", &Type::IntList),
+            Parameter::optional("costs?: [int]", &Type::IntList),
+            Parameter::optional("enter-goal?: bool", &Type::Bool),
+        ],
+        "Find a minimum-cost orthogonal route through forced, directed portals. Links contain one landing index per tile, or -1 for ordinary tiles. An empty links model has no portals. Each transit is encoded as entrance, -1, landing. Walking charges the entered tile and landing is free. Set enter-goal to use a goal that is itself a portal entrance. Invalid or unreachable routes return an empty list.",
+    ),
+    geometry(
+        GeometryFunction::TileCheckStageRoute,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("goal: int", &Type::Int),
+            Parameter::with_type("links: [int]", &Type::IntList),
+            Parameter::with_type("doors: [int]", &Type::IntList),
+            Parameter::with_type("switches: [int]", &Type::IntList),
+        ],
+        "Check if a standard stage can reach the goal from its entry with all doors initially closed. Tiles use 0 for floor and 1 for wall. Links contain portal landing cells or -1 per tile. Doors lists door cell indices, and switches contains pairs of switch and door cells. Returns 1 for reachable, 0 for unreachable, -1 if the search budget is exhausted, and -2 for invalid input.",
+    ),
+    geometry(
+        GeometryFunction::TileFindStageRoute,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("goal: int", &Type::Int),
+            Parameter::with_type("links: [int]", &Type::IntList),
+            Parameter::with_type("doors: [int]", &Type::IntList),
+            Parameter::with_type("switches: [int]", &Type::IntList),
+        ],
+        "Plan an orthogonal route that uses switches to open doors. Tiles use 0 for floor and 1 for wall. Links are portal landing indices or -1 per tile. Doors lists the currently closed door cells, and switches contains switch and door cell pairs for those doors. Each transit is written as entrance, -1, landing. Returns an empty list when no route is found within the search budget.",
+    ),
+    geometry(
+        GeometryFunction::TileFlowField,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("goals: [int]", &Type::IntList),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("diagonal?: bool", &Type::Bool),
+            Parameter::optional("costs?: [int]", &Type::IntList),
+        ],
+        "Build a shared minimum-cost next-cell field toward any walkable goal. Goals point to themselves. Blocked or unreachable cells use -1. Invalid or blocked goals are ignored. Positive costs weight entering a cell, and diagonal steps require both adjacent cells to be clear.",
+    ),
+    geometry(
+        GeometryFunction::TileReachCosts,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("budget: int", &Type::Int),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("costs?: [int]", &Type::IntList),
+            Parameter::optional("occupied?: [int]", &Type::IntList),
+        ],
+        "Return the cheapest orthogonal movement cost from start to each row-major cell within budget. Start costs 0, and blocked, occupied or out-of-range cells use -1. Costs are positive weights per cell, or 1 for empty costs. Occupied lists blocked cell indices. Invalid inputs or an unavailable start return an empty list.",
+    ),
+    geometry(
         GeometryFunction::TileMoveBox,
         &[
             Parameter::with_type("tiles: [int]", &Type::IntList),
@@ -7953,8 +8087,10 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("blocking: [int]", &Type::IntList),
             Parameter::optional("one-way?: [int]", &Type::IntList),
             Parameter::optional("ignored-platform-row?: int", &Type::Int),
+            Parameter::optional("rise-right?: [int]", &Type::IntList),
+            Parameter::optional("rise-left?: [int]", &Type::IntList),
         ],
-        "Sweeps an axis-aligned box in local tile coordinates, first along X and then Y, and returns the new center. Optional one-way tiles stop only a descent from above. Ignore one platform row by its zero-based index, or use −1 to keep all rows active. Blocking tiles stay solid on every face.",
+        "Sweeps an axis-aligned box in local tile coordinates and returns its new center. One-way tiles stop descent from above. With slope IDs supplied, the box can walk along triangle surfaces. The slope rises to the right or left in Y-down coordinates. Blocking IDs remain solid on every face.",
     ),
     geometry(
         GeometryFunction::FindNavigationPath3D,
@@ -7990,8 +8126,25 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("blocking: [int]", &Type::IntList),
             Parameter::optional("one-way?: [int]", &Type::IntList),
             Parameter::optional("ignored-platform-row?: int", &Type::Int),
+            Parameter::optional("rise-right?: [int]", &Type::IntList),
+            Parameter::optional("rise-left?: [int]", &Type::IntList),
         ],
-        "Returns a cell touching the selected cardinal face, or −1. A downward face can also detect optional one-way top surfaces, even while stationary. Solid contact takes priority and the optional ignored row only affects one-way surfaces.",
+        "Returns a cell touching the selected cardinal face, or −1. A downward face detects sloped ground and one-way top surfaces. Solid contact takes priority and the optional ignored row only affects one-way surfaces.",
+    ),
+    geometry(
+        GeometryFunction::TileBoxClear,
+        &[
+            Parameter::with_type("tiles: [int]", &Type::IntList),
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("tile-width: length", &Type::Length),
+            Parameter::with_type("tile-height: length", &Type::Length),
+            Parameter::with_type("center: point2d", &Type::Point2D),
+            Parameter::with_type("half-size: vector2d", &Type::Vector2D),
+            Parameter::with_type("blocking: [int]", &Type::IntList),
+            Parameter::optional("rise-right?: [int]", &Type::IntList),
+            Parameter::optional("rise-left?: [int]", &Type::IntList),
+        ],
+        "Checks a box footprint against solid tiles and slopes. Touching a face is allowed. Empty and out-of-map cells are passable.",
     ),
     geometry(
         GeometryFunction::TextureRgba8,

@@ -36,3 +36,20 @@ python3 bindings/mobile/verification/make_ios_consumer.py --document-handoff \
 The Xcode `XRackConsumer` scheme verifies document delivery from another app through the system menu. The default consumer's `testDocumentSDKImportsBatchAndRejectsOverflow` test checks batch copying and error handling in the Swift SDK.
 
 [Rust document receiving API](../../docs/desktop.md#移动端接收文档) · [Embedded SDK API](../../docs/mobile-sdk.md#接收外部文档)
+
+
+## iOS Share Extension
+
+Generate the SwiftPM consumer with a built XRack iOS package.
+
+```sh
+python3 bindings/mobile/verification/make_ios_consumer.py \
+  --share-inbox --local-package /path/to/XRackMobile --version 0.13.0 \
+  --out /tmp/xrack-share-inbox
+```
+
+Open `XRackConsumer.xcodeproj` and run the app once. In **Files**, open **On My iPhone** → **XRack Share Inbox**, share **XRack Share Fixture**, and select **XRack Share Inbox** from the sharing apps. Tap **Save to inbox**, then open the containing app. Its XRack view shows the imported file. The UI test covers the system share sheet, cold launch, and acknowledgment.
+
+The generated project gives both targets the same simulator App Group. For a device build, register an App Group with your Apple developer team and configure it in both targets' entitlements and `XRackShareInboxGroup` settings.
+
+On Android, the document sample also accepts plain text and mixed shares. `android_documents_test` verifies the combined byte limit, duplicate file names, and a pure text share that launches the app from cold.

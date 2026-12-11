@@ -1,7 +1,7 @@
 use gate_dispatch_ui::GateDispatch;
 use tile_navigation_probe_ui::TileNavigationProbe;
 use xrack_interpreter::{Instance, Program};
-use xrack_runtime::{Length, Point2D, Value};
+use xrack_runtime::{Length, Point2D, Value, Vector2D};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -130,6 +130,94 @@ fn probe_step(aot: &mut TileNavigationProbe, instance: &Instance, seconds: f64) 
             ("last-arrival", aot.get_last_arrival().into()),
         ],
     )
+}
+
+#[test]
+fn crowd_steps_respect_permits_the_current_route_and_the_box_sweep() -> TestResult {
+    let mut aot = TileNavigationProbe::new();
+    let live = interpreter(
+        include_str!("tile-navigation-probe.xr"),
+        "examples/beacon-relay/tile-navigation-probe.xr",
+        "TileNavigationProbe",
+    )?;
+    assert!(aot.invoke_place(3));
+    assert_eq!(live.invoke("place", &[3_i64.into()])?, Some(true.into()));
+    aot.set_destination(5);
+    live.set("destination", 5_i64.into())?;
+    aot.set_permit(false);
+    live.set("permit", false.into())?;
+
+    let prepare = |aot: &mut TileNavigationProbe| -> Result<i64, Box<dyn std::error::Error>> {
+        let ticket = aot.invoke_prepare(0.2);
+        assert_eq!(
+            live.invoke("prepare", &[0.2_f64.into()])?,
+            Some(ticket.into())
+        );
+        parity(
+            &live,
+            [
+                ("waiting", aot.get_waiting().into()),
+                ("preferred", aot.get_preferred().into()),
+                ("permit-calls", aot.get_permit_calls().into()),
+            ],
+        )?;
+        Ok(ticket)
+    };
+    let verify = |aot: &mut TileNavigationProbe,
+                  name,
+                  ticket: i64,
+                  velocity: Vector2D,
+                  expected: bool|
+     -> TestResult {
+        let result = if name == "accepts" {
+            aot.invoke_accepts(ticket, velocity)
+        } else {
+            aot.invoke_apply_motion(ticket, velocity)
+        };
+        assert_eq!(result, expected, "{name}, {ticket}, {velocity:?}");
+        assert_eq!(
+            live.invoke(name, &[ticket.into(), velocity.into()])?,
+            Some(expected.into())
+        );
+        parity(&live, [("position", aot.get_position().into())])
+    };
+    let zero = Vector2D::default();
+    let vector = |x, y| Vector2D::new(Length(x), Length(y));
+    let start = aot.get_position();
+    assert_eq!(prepare(&mut aot)?, 0);
+    assert!(aot.get_waiting());
+    assert_eq!(aot.get_preferred(), zero);
+    verify(&mut aot, "apply-motion", 0, vector(100.0, 0.0), false)?;
+
+    aot.set_permit(true);
+    live.set("permit", true.into())?;
+    let stale = prepare(&mut aot)?;
+    let ticket = prepare(&mut aot)?;
+    assert!(stale > 0 && ticket > stale && !aot.get_waiting());
+    assert_eq!(aot.get_position(), start);
+    verify(&mut aot, "apply-motion", stale, zero, false)?;
+    verify(&mut aot, "accepts", ticket, vector(0.0, -100.0), false)?;
+    verify(&mut aot, "accepts", ticket, vector(101.0, 0.0), false)?;
+    aot.invoke_set_tile(0, 1);
+    live.invoke("set-tile", &[0_i64.into(), 1_i64.into()])?;
+    verify(&mut aot, "accepts", ticket, vector(0.0, -60.0), false)?;
+    let lateral = vector(70.0, 15.0);
+    verify(&mut aot, "accepts", ticket, lateral, true)?;
+    verify(&mut aot, "apply-motion", ticket, lateral, true)?;
+    assert_eq!(aot.get_position(), Point2D::new(Length(34.0), Length(48.0)));
+    verify(&mut aot, "apply-motion", ticket, zero, false)?;
+
+    let previous_route = prepare(&mut aot)?;
+    assert!(previous_route > ticket);
+    aot.set_destination(4);
+    live.set("destination", 4_i64.into())?;
+    verify(&mut aot, "apply-motion", previous_route, zero, false)?;
+    probe_step(&mut aot, &live, 1.0)?;
+    assert_eq!(
+        (aot.get_anchor(), aot.get_arrivals(), aot.get_permit_calls()),
+        (4, 1, 3)
+    );
+    Ok(())
 }
 
 #[test]

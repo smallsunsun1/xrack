@@ -43,11 +43,17 @@ export component NavigationCharacter3D inherits Rectangle {
     out property <point3d> feet <- root.to-feet(Physics3D.position(root.world, root.body));
     out property <NavigationTraversal3D> traversal <- root.trip;
     out property <NavigationTraversal3D> failed-transfer;
+    out property <bool> waiting-for-transfer <- root.permit-request.ticket > 0 && root.trip.ticket == 0;
+    out property <bool> ground-motion-ready <- root.crowd-step >= 0 && root.bound()
+        && root.state == NavigationCharacterState3D::Walking && !walker.waiting
+        && root.crowd-step == Physics3D.step-count(root.world) && Physics3D.character-grounded(root.world, root.body);
+    out property <vector3d> preferred-ground-motion <- root.ground-motion-ready ? root.crowd-motion : root.still;
 
     private property <NavigationCharacterBody3D> controlled;
     private property <NavigationCharacterBody3D> no-body;
     private property <NavigationTraversal3D> trip;
     private property <NavigationTraversal3D> no-trip;
+    private property <NavigationTraversal3D> permit-request;
     private property <NavigationCharacterLink3D> link;
     private property <NavigationCharacterLink3D> no-link;
     private property <[LadderRegion3D]> active-ladder;
@@ -59,6 +65,8 @@ export component NavigationCharacter3D inherits Rectangle {
     private property <int> start-tick;
     private property <float> axis;
     private property <vector3d> still: Vector3D.new(0, 0, 0);
+    private property <int> crowd-step: -1;
+    private property <vector3d> crowd-motion;
 
     visible: false;
 
@@ -83,6 +91,8 @@ export component NavigationCharacter3D inherits Rectangle {
         two-way: false;
     }
 
+    callback permit-transfer(request: NavigationTraversal3D) -> bool => { true }
+    callback release-transfer(request: NavigationTraversal3D);
     callback transfer-started(request: NavigationTraversal3D);
     callback transfer-completed(request: NavigationTraversal3D);
     callback route-failed(reason: NavigationCharacterIssue3D);
@@ -106,7 +116,10 @@ export component NavigationCharacter3D inherits Rectangle {
         root.support == 0 || Physics3D.character-support(root.world, root.body) == root.support
     }
 
-    callback clear-action() => {
+    callback clear-action() -> NavigationTraversal3D => {
+        let permit = root.permit-request;
+        root.permit-request = root.no-trip;
+        root.clear-ground-motion();
         if jump.active { jump.cancel(jump.ticket); }
         ladder.release();
         root.active-ladder = [];
@@ -114,14 +127,20 @@ export component NavigationCharacter3D inherits Rectangle {
         root.portal-crossed = false;
         root.trip = root.no-trip;
         root.link = root.no-link;
+        permit
+    }
+
+    callback close-permit(request: NavigationTraversal3D) => {
+        if request.ticket > 0 { root.release-transfer(request); }
     }
 
     callback halt() => {
-        root.clear-action();
+        let permit = root.clear-action();
         walker.stop();
         let control = root.controlled;
         if control.body > 0 { Physics3D.set-character-movement(control.world, control.body, root.still); }
         root.controlled = root.no-body;
+        root.close-permit(permit);
     }
 
     callback stop() => {
@@ -134,7 +153,7 @@ export component NavigationCharacter3D inherits Rectangle {
     callback fail(reason: NavigationCharacterIssue3D) => {
         root.state = NavigationCharacterState3D::Failed;
         root.issue = reason;
-        root.failed-transfer = root.trip;
+        root.failed-transfer = root.trip.ticket > 0 ? root.trip : root.permit-request;
         root.halt();
         root.route-failed(reason);
     }
@@ -148,7 +167,7 @@ export component NavigationCharacter3D inherits Rectangle {
             && walker.follow-route(route, root.feet);
         if accepted {
             let previous = root.controlled;
-            root.clear-action();
+            let permit = root.clear-action();
             root.failed-transfer = root.no-trip;
             if previous.body > 0 && (previous.world != root.world || previous.body != root.body) {
                 Physics3D.set-character-movement(previous.world, previous.body, root.still);
@@ -157,6 +176,7 @@ export component NavigationCharacter3D inherits Rectangle {
             root.issue = NavigationCharacterIssue3D::Clear;
             root.state = NavigationCharacterState3D::Walking;
             root.check-arrived();
+            root.close-permit(permit);
         }
         accepted
     }
@@ -225,8 +245,9 @@ export component NavigationCharacter3D inherits Rectangle {
         let request = root.trip;
         if walker.complete-transfer(request.ticket, actual) {
             root.state = NavigationCharacterState3D::Walking;
-            root.clear-action();
+            let permit = root.clear-action();
             root.check-arrived();
+            root.close-permit(permit);
             root.transfer-completed(request);
         } else { root.fail(NavigationCharacterIssue3D::WrongLanding); }
     }
@@ -237,16 +258,49 @@ export component NavigationCharacter3D inherits Rectangle {
         same
     }
 
-    callback prepare() -> bool => {
+    callback prepare-transfer(request: NavigationTraversal3D, seconds: float) => {
+        let link = root.lookup(request.transfer.id);
+        if link.id == "" || !link.enabled {
+            root.trip = request;
+            root.fail(NavigationCharacterIssue3D::MissingLink);
+        } else {
+            root.permit-request = request;
+            let permitted = root.permit-transfer(request);
+            // The application may cancel or replace the route while handling the request.
+            if root.permit-request.ticket == request.ticket {
+                if !root.bound() { root.fail(NavigationCharacterIssue3D::Interrupted); }
+                else if permitted { root.begin-transfer(request, seconds); }
+                else if !Physics3D.set-character-movement(root.world, root.body, root.still) {
+                    root.fail(NavigationCharacterIssue3D::Interrupted);
+                }
+            }
+        }
+    }
+
+    callback clear-ground-motion() => { if root.crowd-step >= 0 { root.crowd-step = -1; } }
+
+    callback apply-ground-motion(velocity: vector3d) -> bool => {
+        let speed = Math.hypot(velocity.x, velocity.z);
+        let preferred = Math.hypot(root.crowd-motion.x, root.crowd-motion.z);
+        root.ground-motion-ready && velocity.y == 0 && Math.is-finite(speed)
+            && speed <= preferred * 1.000000001
+            && Physics3D.set-character-movement(root.world, root.body, velocity)
+    }
+
+    callback prepare-motion(crowd: bool) -> bool => {
+        root.clear-ground-motion();
         if root.active {
             if !root.bound() { root.fail(NavigationCharacterIssue3D::Interrupted); }
             else if root.check-link() {
                 let seconds = Physics3D.timestep(root.world);
                 if root.state == NavigationCharacterState3D::Walking {
                     let movement = walker.ground-steer(root.feet, seconds);
-                    if walker.waiting { root.begin-transfer(walker.traversal, seconds); }
+                    if walker.waiting { root.prepare-transfer(walker.traversal, seconds); }
                     else if !Physics3D.set-character-movement(root.world, root.body, movement) {
                         root.fail(NavigationCharacterIssue3D::Interrupted);
+                    } else if crowd {
+                        root.crowd-motion = movement;
+                        root.crowd-step = Physics3D.step-count(root.world);
                     }
                 } else if root.state == NavigationCharacterState3D::Jumping {
                     if !jump.prepare() { root.fail(NavigationCharacterIssue3D::Jump(jump.issue)); }
@@ -268,6 +322,9 @@ export component NavigationCharacter3D inherits Rectangle {
         }
         root.active
     }
+
+    callback prepare() -> bool => { root.prepare-motion(false) }
+    callback prepare-crowd() -> bool => { root.prepare-motion(true) }
 
     callback observe-ladder() => {
         let feet = root.feet;

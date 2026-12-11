@@ -1,0 +1,28 @@
+export enum GridAimState { Invalid, TooClose, OutOfRange, Occluded, Clear }
+export struct GridAim { state: GridAimState, distance: int }
+
+export component GridTargeting inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> columns: 1;
+    in property <[int]> blocking: [1];
+    in property <int> min-range: 1;
+    in property <int> max-range: 3;
+
+    visible: false;
+
+    pure function aim(from: int, to: int) -> GridAim {
+        let columns = root.columns;
+        let valid = columns > 0 && root.min-range >= 0 && root.max-range >= root.min-range
+            && Model.at(root.tiles, from, -1) >= 0 && Model.at(root.tiles, to, -1) >= 0;
+        let dx = valid ? Math.abs(from % columns - to % columns) : 0;
+        let dy = valid ? Math.abs(from / columns - to / columns) : 0;
+        let distance = dx + dy;
+        let in-range = valid && distance >= root.min-range && distance <= root.max-range;
+        let clear = in-range && Tiles2D.line-of-sight(root.tiles, columns, 1px, 1px,
+            Point2D.new((from % columns + 0.5) * 1px, (from / columns + 0.5) * 1px),
+            Point2D.new((to % columns + 0.5) * 1px, (to / columns + 0.5) * 1px), root.blocking);
+        let state = !valid ? GridAimState::Invalid : distance < root.min-range ? GridAimState::TooClose
+            : distance > root.max-range ? GridAimState::OutOfRange : clear ? GridAimState::Clear : GridAimState::Occluded;
+        GridAim { state: state, distance: valid ? distance : -1 }
+    }
+}

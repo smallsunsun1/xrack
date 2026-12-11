@@ -27,8 +27,11 @@ import android.view.WindowInsets
 import android.view.autofill.AutofillValue
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
+import androidx.core.view.NestedScrollingChildHelper
 import java.io.File
 import java.lang.ref.WeakReference
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** Embeds an XRack component in a native Android layout on the main thread. */
 class XRackSurfaceView @JvmOverloads constructor(
@@ -37,6 +40,23 @@ class XRackSurfaceView @JvmOverloads constructor(
 ) : SurfaceView(context, attributes), SurfaceHolder.Callback, AutoCloseable {
     /** Whether an editor automatically opens the on-screen keyboard when it receives focus. */
     var showSoftInputOnFocus: Boolean = true
+
+    /**
+     * Lets a native scrolling parent intercept a drag starting on passive XRack content.
+     * XRack viewports scroll first and pass their remaining distance to a nested
+     * scrolling parent. Sliders and custom gestures keep their own contacts.
+     * Configure on the main thread before the next touch stream starts.
+     */
+    var allowParentScrollInterception: Boolean = false
+
+    /** Use XRack content dimensions for wrap_content axes in a native layout. */
+    var sizeToContent: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            contentMeasure = null
+            requestLayout()
+        }
 
     var onRenderError: ((IllegalStateException) -> Unit)? = null
     var lastRenderError: IllegalStateException? = null
@@ -53,6 +73,16 @@ class XRackSurfaceView @JvmOverloads constructor(
     private var surfaceAttached = false
     private var frameDeadline: Long? = null
     private var forceNextPresentation = true
+
+    /** Cap automatic animation refreshes. Zero uses the display cadence. */
+    var animationFrameRate: Int = 0
+        set(value) {
+            checkUiThread()
+            require(value in 0..65535) { "Animation frame rate must fit in an unsigned 16-bit value." }
+            if (field == value) return
+            field = value
+            scheduleFrame(force = false)
+        }
 
     /** Drawables submitted since [open]. Timer callbacks can run between submissions. */
     val submittedFrameCount: Long
@@ -89,18 +119,27 @@ class XRackSurfaceView @JvmOverloads constructor(
     private val pressedHardwareKeys = mutableMapOf<Long, Boolean>()
     private var deadKey: Pair<Int, Int>? = null
     private var tapStart: PointF? = null
-    private var ownsTouchStream = false
+    private var disallowsParentIntercept = false
+    private var parentScroll: ParentScrollContact? = null
+    private var parentFling: ParentScrollContact? = null
+    private val nestedScroll = NestedScrollingChildHelper(this).apply { isNestedScrollingEnabled = true }
     private val deferredWindowTouches = ArrayDeque<MotionEvent>()
     private val expireWindowTouches = Runnable { discardWindowTouches() }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     private val callbacks = mutableMapOf<String, XRackSurfaceView.(List<XRackValue>) -> XRackValue?>()
     private val density get() = resources.displayMetrics.density
     private var geometryDirty = true
     private val appearance = XRackAppearanceObserver(this) { invalidateAppearance() }
     private var appearanceDirty = true
+    private data class ContentMeasure(val widthSpec: Int, val heightSpec: Int, val width: Int, val height: Int)
+    private var contentMeasure: ContentMeasure? = null
+    private var contentMeasureStyle: Pair<XRackSystemAppearance, FloatArray?>? = null
+    private val contentMeasureOutput = FloatArray(2)
     private val geometryOrigin = IntArray(2)
     private val geometryBounds = Rect()
     private val geometryListener = ViewTreeObserver.OnGlobalLayoutListener { invalidateGeometry() }
+    private val imeInsets = XRackImeInsets(this, ::invalidateGeometry)
     private val editor = XRackEmbeddedEditor(this, { state, text, anchor, caret, markedStart, markedEnd ->
         val token = handle
         val handled = nativeText(token, state.session, state.text, text, anchor, caret, markedStart, markedEnd)
@@ -119,6 +158,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private val textEditing = XRackTextEditing(this, { token, x, y ->
         if (surfaceAttached && token == handle) nativeBeginTextMenu(token, x / density, y / density)?.also {
             tapStart = null
+            preventParentIntercept()
             scheduleFrame()
         } else null
     }, { token, session, command ->
@@ -160,7 +200,14 @@ class XRackSurfaceView @JvmOverloads constructor(
             val delay = try {
                 syncContentGeometry(token)
                 syncAppearance(token)
-                nativePresent(token, force).also {
+                nativePresentAtAnimationRate(token, force, animationFrameRate).also {
+                    if (handle != token || !surfaceAttached) return@FrameCallback
+                    val measured = contentMeasure
+                    if (sizeToContent && measured != null && !isLayoutRequested &&
+                        measureContent(token, measured.widthSpec, measured.heightSpec)?.let { it != measured } == true) {
+                        requestLayout()
+                    }
+                    deliverParentFling(token)
                     if (handle != token || !surfaceAttached) return@FrameCallback
                     lastRenderError = null
                     if (accessibility.active) nativePublishAccessibility(token)
@@ -200,6 +247,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         val next = nativeOpen(module.absolutePath, exportedComponent, restoring, preferredLocaleTags(context))
         closeComponent()
         handle = next
+        if (sizeToContent) requestLayout()
         val frame = holder.surfaceFrame
         if (holder.surface.isValid && frame.width() > 0 && frame.height() > 0) {
             updateSurface(holder.surface, frame.width(), frame.height())
@@ -293,7 +341,49 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     fun setValue(property: String, value: XRackValue) {
         nativeSetValue(openHandle(), property, value.toNative())
+        if (sizeToContent && !surfaceAttached) requestLayout()
         scheduleFrame()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val token = handle
+        val measurement = if (sizeToContent && token != 0L &&
+            (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.EXACTLY ||
+                MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY)) {
+            measureContent(token, widthMeasureSpec, heightMeasureSpec)
+        } else {
+            null
+        }
+        contentMeasure = measurement
+        if (measurement == null) {
+            if (sizeToContent && token == 0L) {
+                setMeasuredDimension(
+                    resolveSize(suggestedMinimumWidth, widthMeasureSpec),
+                    resolveSize(suggestedMinimumHeight, heightMeasureSpec),
+                )
+            } else {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        } else {
+            setMeasuredDimension(measurement.width, measurement.height)
+        }
+    }
+
+    private fun measureContent(token: Long, widthSpec: Int, heightSpec: Int): ContentMeasure? {
+        val scale = density
+        fun bound(spec: Int): Float =
+            if (MeasureSpec.getMode(spec) == MeasureSpec.UNSPECIFIED) -1f else MeasureSpec.getSize(spec) / scale
+        val exactWidth = if (MeasureSpec.getMode(widthSpec) == MeasureSpec.EXACTLY) 1 else 0
+        val exactHeight = if (MeasureSpec.getMode(heightSpec) == MeasureSpec.EXACTLY) 2 else 0
+        val (style, fontSizes) = contentMeasureStyle ?: Pair(appearance.sample(), appearance.sampleFontSizes())
+            .also { contentMeasureStyle = it }
+        if (!nativeMeasureContent(token, bound(widthSpec), bound(heightSpec), exactWidth or exactHeight,
+                style.textScale, fontSizes, style.boldText, contentMeasureOutput)) {
+            return null
+        }
+        val width = resolveSize(maxOf(suggestedMinimumWidth, ceil(contentMeasureOutput[0] * scale).toInt()), widthSpec)
+        val height = resolveSize(maxOf(suggestedMinimumHeight, ceil(contentMeasureOutput[1] * scale).toInt()), heightSpec)
+        return ContentMeasure(widthSpec, heightSpec, width, height)
     }
 
     fun getInt(property: String): Long {
@@ -414,6 +504,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         if (handle != 0L) {
             nativeClose(handle)
             handle = 0
+            if (sizeToContent) requestLayout()
         }
         callbacks.clear()
         droppedFiles.forEach(XRackOpenedDocuments::close)
@@ -451,10 +542,12 @@ class XRackSurfaceView @JvmOverloads constructor(
         accessibility.attach()
         appearance.attach()
         viewTreeObserver.addOnGlobalLayoutListener(geometryListener)
+        imeInsets.attach()
         requestApplyInsets()
     }
 
     override fun onDetachedFromWindow() {
+        imeInsets.detach()
         nativeDialogs.cancel()
         context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
         updateScreenAwake(active = false)
@@ -467,7 +560,7 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     override fun onConfigurationChanged(configuration: Configuration) {
         super.onConfigurationChanged(configuration)
-        appearanceDirty = true
+        invalidateAppearance()
         invalidateGeometry()
     }
 
@@ -616,6 +709,25 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     private enum class TouchPhase(val code: Int) { Begin(0), Move(1), End(2), Cancel(3) }
 
+    private class ParentScrollContact(
+        val id: Int, val axes: Int, val startX: Int, val startY: Int, val host: android.view.ViewParent?,
+    ) {
+        var sharing = true
+        val origin = intArrayOf(startX, startY)
+        var releaseX = 0
+        var releaseY = 0
+        // Move reports consumed x/y followed by unconsumed x/y. End reports velocity in x/y.
+        val output = FloatArray(4)
+        private val fraction = FloatArray(4)
+
+        fun scrollPixels(index: Int, density: Float): Int {
+            val distance = output[index] * density + fraction[index]
+            val pixels = distance.toInt()
+            fraction[index] = distance - pixels
+            return pixels
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!surfaceAttached) return false
         // Android can deliver the tap selecting a split window before its focus callback.
@@ -669,16 +781,34 @@ class XRackSurfaceView @JvmOverloads constructor(
         if (!surfaceAttached) return false
         val token = handle
         val index = event.actionIndex
+        // Every pointer and phase derived from this event shares one origin.
+        // Dispatching an unconsumed drag can move the parent synchronously.
+        parentScroll?.let { getLocationInWindow(it.origin) }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                finishTouchStream()
                 requestFocus()
                 tapStart = PointF(event.x, event.y)
-                ownsTouchStream = true
-                parent?.requestDisallowInterceptTouchEvent(true)
                 forwardContact(token, event, index, TouchPhase.Begin)
+                if (token == handle && surfaceAttached) {
+                    val id = event.getPointerId(index)
+                    val policy = if (allowParentScrollInterception) nativeTouchScrollPolicy(token, id) else 0
+                    if (policy >= 0) {
+                        preventParentIntercept()
+                        if (policy > 0) startParentScroll(token, id, policy)
+                    }
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 tapStart = null
+                // Multi-touch is delivered to XRack. Keep the first pointer in
+                // its original coordinate space if the parent already moved.
+                parentScroll?.takeIf { it.sharing }?.let {
+                    it.sharing = false
+                    nativeSetTouchScrollAxes(token, it.id, 0)
+                    nestedScroll.stopNestedScroll()
+                }
+                preventParentIntercept()
                 forwardContact(token, event, index, TouchPhase.Begin)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -687,10 +817,25 @@ class XRackSurfaceView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val cancelled = event.flags and MotionEvent.FLAG_CANCELED != 0
+                if (!cancelled && parentScroll?.sharing == true) {
+                    forwardContact(token, event, index, TouchPhase.Move)
+                }
                 forwardContact(token, event, index, if (cancelled) TouchPhase.Cancel else TouchPhase.End)
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val released = parentScroll?.takeIf {
+                        !cancelled && it.sharing && it.id == event.getPointerId(index) &&
+                            token == handle && surfaceAttached
+                    }
                     if (!cancelled && token == handle && withinTapSlop(event.x, event.y)) performClick()
                     finishTouchStream()
+                    if (released != null && token == handle && surfaceAttached) {
+                        getLocationInWindow(released.origin)
+                        released.releaseX = released.origin[0]
+                        released.releaseY = released.origin[1]
+                        parentFling = released
+                    }
+                } else if (parentScroll?.id == event.getPointerId(index)) {
+                    parentScroll = null
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -705,8 +850,97 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     private fun forwardContact(token: Long, event: MotionEvent, index: Int, phase: TouchPhase) {
         if (handle != token || !surfaceAttached) return
-        nativeContact(token, phase.code, event.getPointerId(index), event.getX(index) / density,
-            event.getY(index) / density, event.getToolType(index) != MotionEvent.TOOL_TYPE_MOUSE)
+        val id = event.getPointerId(index)
+        val contact = parentScroll?.takeIf { it.id == id }
+        var x = event.getX(index)
+        var y = event.getY(index)
+        if (contact != null) {
+            // Compare positions in the same window space after a parent scroll
+            // shifts this view underneath a finger.
+            x += contact.origin[0] - contact.startX
+            y += contact.origin[1] - contact.startY
+        }
+        val scroll = contact?.takeIf { it.sharing }
+        val request = nativeContact(token, phase.code, id, x / density, y / density,
+            event.getToolType(index) != MotionEvent.TOOL_TYPE_MOUSE, scroll?.output)
+        if (token == handle && surfaceAttached) {
+            when (request) {
+                1 -> editor.dismissKeyboardForScroll()
+                2 -> editor.showKeyboardAfterScroll()
+            }
+            if (scroll != null && parentScroll === scroll) {
+                when (phase) {
+                    TouchPhase.Move -> {
+                        if (scroll.output.any { it != 0f }) tapStart = null
+                        nestedScroll.dispatchNestedScroll(
+                            scroll.scrollPixels(0, density), scroll.scrollPixels(1, density),
+                            scroll.scrollPixels(2, density), scroll.scrollPixels(3, density), null,
+                        )
+                    }
+                    TouchPhase.End -> {
+                        dispatchParentFling(scroll.output[0], scroll.output[1])
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun startParentScroll(token: Long, id: Int, axes: Int) {
+        isNestedScrollingEnabled = true
+        val origin = IntArray(2)
+        getLocationInWindow(origin)
+        if (!nestedScroll.startNestedScroll(axes)) return
+        if (token != handle || !surfaceAttached) {
+            nestedScroll.stopNestedScroll()
+            return
+        }
+        parentScroll = ParentScrollContact(id, axes, origin[0], origin[1], parent)
+        nativeSetTouchScrollAxes(token, id, axes)
+    }
+
+    private fun deliverParentFling(token: Long) {
+        val fling = parentFling ?: return
+        getLocationInWindow(fling.origin)
+        if (!allowParentScrollInterception || parent !== fling.host ||
+            fling.origin[0] != fling.releaseX || fling.origin[1] != fling.releaseY) {
+            cancelParentFling()
+            return
+        }
+        val status = nativeTakeScrollFling(token, fling.id, fling.output)
+        if ((status and 1) == 0) parentFling = null
+        if ((status and 2) == 0 || !nestedScroll.startNestedScroll(fling.axes)) return
+
+        // Android closes the touch scroll when the finger lifts. Open a new
+        // nested scroll for the distance and velocity left at the child's edge.
+        try {
+            if (handle != token || !surfaceAttached) return
+            val dx = (fling.output[0] * density).roundToInt()
+            val dy = (fling.output[1] * density).roundToInt()
+            nestedScroll.dispatchNestedScroll(0, 0, dx, dy, null)
+            if (handle == token && surfaceAttached) dispatchParentFling(fling.output[2], fling.output[3])
+            if (parentFling === fling) {
+                getLocationInWindow(fling.origin)
+                fling.releaseX = fling.origin[0]
+                fling.releaseY = fling.origin[1]
+            }
+        } finally {
+            nestedScroll.stopNestedScroll()
+        }
+    }
+
+    private fun dispatchParentFling(x: Float, y: Float) {
+        val vx = (x * density).takeIf { kotlin.math.abs(it) >= minimumFlingVelocity } ?: 0f
+        val vy = (y * density).takeIf { kotlin.math.abs(it) >= minimumFlingVelocity } ?: 0f
+        if ((vx != 0f || vy != 0f) && !nestedScroll.dispatchNestedPreFling(vx, vy)) {
+            nestedScroll.dispatchNestedFling(vx, vy, false)
+        }
+    }
+
+    private fun cancelParentFling() {
+        val fling = parentFling ?: return
+        parentFling = null
+        nativeCancelScrollFling(handle, fling.id)
     }
 
     private fun withinTapSlop(x: Float, y: Float): Boolean {
@@ -716,10 +950,22 @@ class XRackSurfaceView @JvmOverloads constructor(
         return dx * dx + dy * dy <= touchSlop * touchSlop
     }
 
+    private fun preventParentIntercept() {
+        if (!disallowsParentIntercept) {
+            disallowsParentIntercept = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+    }
+
     private fun finishTouchStream() {
         tapStart = null
-        if (ownsTouchStream) {
-            ownsTouchStream = false
+        cancelParentFling()
+        if (parentScroll != null) {
+            parentScroll = null
+            nestedScroll.stopNestedScroll()
+        }
+        if (disallowsParentIntercept) {
+            disallowsParentIntercept = false
             parent?.requestDisallowInterceptTouchEvent(false)
         }
     }
@@ -772,7 +1018,7 @@ class XRackSurfaceView @JvmOverloads constructor(
         val (x, y) = geometryOrigin
         if (!geometryDirty && geometryBounds.left == x && geometryBounds.top == y &&
             geometryBounds.width() == width && geometryBounds.height() == height) return
-        val geometry = XRackWindowGeometry.sample(this)
+        val geometry = XRackWindowGeometry.sample(this, imeInsets.current())
         val keyboard = geometry.keyboard
         nativeGeometry(token, geometry.left, geometry.top, geometry.right, geometry.bottom,
             keyboard?.left ?: 0f, keyboard?.top ?: 0f, keyboard?.width() ?: 0f, keyboard?.height() ?: 0f)
@@ -798,6 +1044,8 @@ class XRackSurfaceView @JvmOverloads constructor(
 
     private fun invalidateAppearance() {
         appearanceDirty = true
+        contentMeasureStyle = null
+        if (sizeToContent) requestLayout()
         scheduleFrame()
     }
 
@@ -890,9 +1138,19 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeOfferFileDrop(handle: Long, sequence: Long, x: Float, y: Float, drop: Boolean): Boolean
     private external fun nativeLeaveFileDrop(handle: Long, sequence: Long)
     private external fun nativeFinishFileDrop(handle: Long, sequence: Long, paths: Array<String>, error: String?): Boolean
-    private external fun nativePresent(handle: Long, force: Boolean): Long
+    private external fun nativePresentAtAnimationRate(handle: Long, force: Boolean, framesPerSecond: Int): Long
     private external fun nativeSubmittedFrameCount(handle: Long): Long
-    private external fun nativeContact(handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean)
+    private external fun nativeContact(
+        handle: Long, phase: Int, id: Int, x: Float, y: Float, touch: Boolean, scroll: FloatArray?,
+    ): Int
+    private external fun nativeTouchScrollPolicy(handle: Long, id: Int): Int
+    private external fun nativeSetTouchScrollAxes(handle: Long, id: Int, axes: Int)
+    private external fun nativeTakeScrollFling(handle: Long, id: Int, motion: FloatArray): Int
+    private external fun nativeMeasureContent(
+        handle: Long, width: Float, height: Float, exact: Int, textScale: Float,
+        fontSizes: FloatArray?, bold: Boolean, output: FloatArray,
+    ): Boolean
+    private external fun nativeCancelScrollFling(handle: Long, id: Int)
     private external fun nativeCancelContacts(handle: Long)
     private external fun nativeBeginTextMenu(handle: Long, x: Float, y: Float): XRackTextMenu?
     private external fun nativeTakeTextMenu(handle: Long): XRackTextMenu?

@@ -349,6 +349,57 @@ private final class NativeHandle {
     }
 }
 
+/// Stores explicit UI snapshots in the application's Application Support directory.
+public struct XRackStateStore: Sendable {
+    private let directory = URL.applicationSupportDirectory
+
+    public init() {}
+
+    /// Read a snapshot for XRackComponent's restoring initializer.
+    public func load(_ key: String) async throws -> Data? {
+        try await Task.detached(priority: .utility) { () throws -> Data? in
+            var state: OpaquePointer?
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in xrack_state_store_load(path, name, &state) }
+            }
+            if status == 0 { return nil }
+            guard status == 1, let state else { throw XRackError.runtime() }
+            defer { xrack_state_data_drop(state) }
+            var bytes = xrack_bytes()
+            guard xrack_state_data_bytes(state, &bytes) == 0, let data = bytes.data else {
+                throw XRackError.runtime()
+            }
+            return Data(bytes: data, count: bytes.size)
+        }.value
+    }
+
+    /// Replace a snapshot atomically. Capture the component state on the main actor first.
+    public func save(_ state: Data, for key: String) async throws {
+        try await Task.detached(priority: .utility) {
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in
+                    state.withUnsafeBytes { data in
+                        xrack_state_store_save(path, name, xrack_bytes(
+                            data: data.bindMemory(to: CChar.self).baseAddress, size: data.count))
+                    }
+                }
+            }
+            guard status == 0 else { throw XRackError.runtime() }
+        }.value
+    }
+
+    /// Delete the snapshot and report whether it existed.
+    public func remove(_ key: String) async throws -> Bool {
+        try await Task.detached(priority: .utility) {
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in xrack_state_store_remove(path, name) }
+            }
+            guard status >= 0 else { throw XRackError.runtime() }
+            return status == 1
+        }.value
+    }
+}
+
 /// An exported component loaded from resources built by XRackCompile.
 @MainActor
 public final class XRackComponent {
@@ -712,6 +763,234 @@ public final class XRackAnchoredFileDrag {
     }
 }
 
+/// A UIKit scroll view that lets an embedded XRack viewport scroll before its parent.
+@MainActor
+public final class XRackScrollView: UIScrollView {
+    private weak var touchOwner: XRackView?
+    private weak var awaitingFlingChild: XRackView?
+    private weak var deceleratingChild: XRackView?
+    private var childDeceleration: ChildDeceleration?
+    private var childDisplayLink: CADisplayLink?
+    private lazy var scrollTarget = ScrollTarget(self)
+
+    private struct ChildDeceleration {
+        var velocity: CGPoint
+        var expectedOffset: CGPoint
+        var lastFrame: CFTimeInterval
+        let decayPerSecond: Double
+    }
+
+    @MainActor
+    private final class ScrollTarget: NSObject, UIGestureRecognizerDelegate {
+        weak var scroll: XRackScrollView?
+
+        init(_ scroll: XRackScrollView) { self.scroll = scroll }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            scroll?.awaitingFlingChild?.cancelParentFling()
+            scroll?.stopChildDeceleration()
+            return false
+        }
+
+        @objc func advance(_ link: CADisplayLink) {
+            guard let scroll else {
+                link.invalidate()
+                return
+            }
+            scroll.advanceChildDeceleration(link)
+        }
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        configureTouchDelivery()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureTouchDelivery()
+    }
+
+    private func configureTouchDelivery() {
+        delaysContentTouches = false
+        let observer = UITapGestureRecognizer()
+        observer.delegate = scrollTarget
+        observer.cancelsTouchesInView = false
+        addGestureRecognizer(observer)
+    }
+
+    public override var isDecelerating: Bool { childDeceleration != nil || super.isDecelerating }
+
+    public override func stopScrollingAndZooming() {
+        awaitingFlingChild?.cancelParentFling()
+        stopChildDeceleration()
+        super.stopScrollingAndZooming()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            awaitingFlingChild?.cancelParentFling()
+            stopChildDeceleration()
+        }
+    }
+
+    public override func touchesShouldCancel(in view: UIView) -> Bool {
+        if let owner = touchOwner, owner.isDescendant(of: self),
+           (owner === view || owner.isDescendant(of: view) || view.isDescendant(of: owner)) {
+            return false
+        }
+        return super.touchesShouldCancel(in: view)
+    }
+
+    @discardableResult
+    fileprivate func keepTouches(in view: XRackView) -> Bool {
+        if let owner = touchOwner, owner !== view, owner.isDescendant(of: self) { return false }
+        touchOwner = view
+        return true
+    }
+
+    fileprivate func releaseTouches(in view: XRackView) {
+        if touchOwner === view { touchOwner = nil }
+    }
+
+    fileprivate func awaitChildFling(_ view: XRackView) { awaitingFlingChild = view }
+
+    fileprivate func finishWaitingForFling(_ view: XRackView) {
+        if awaitingFlingChild === view { awaitingFlingChild = nil }
+    }
+
+    private func acceptsMotion(from view: XRackView) -> Bool {
+        isScrollEnabled && (touchOwner === view || awaitingFlingChild === view)
+            && view.isDescendant(of: self)
+    }
+
+    private var offsetLimits: (minimum: CGPoint, maximum: CGPoint) {
+        let insets = adjustedContentInset
+        let minimum = CGPoint(x: -insets.left, y: -insets.top)
+        return (minimum, CGPoint(
+            x: max(minimum.x, contentSize.width - bounds.width + insets.right),
+            y: max(minimum.y, contentSize.height - bounds.height + insets.bottom)))
+    }
+
+    fileprivate func scrollAxes(for child: XRackView) -> UInt32 {
+        guard isScrollEnabled else { return 0 }
+        let (minimum, maximum) = offsetLimits
+        let origin = convert(CGPoint.zero, from: child)
+        let x = convert(CGPoint(x: 1, y: 0), from: child)
+        let y = convert(CGPoint(x: 0, y: 1), from: child)
+        guard abs(x.y - origin.y) < 0.001, abs(y.x - origin.x) < 0.001 else { return 0 }
+        return (maximum.x > minimum.x && abs(x.x - origin.x) > 0.001 ? 1 : 0)
+            | (maximum.y > minimum.y && abs(y.y - origin.y) > 0.001 ? 2 : 0)
+    }
+
+    fileprivate func scrollFromChild(_ view: XRackView, by delta: CGPoint) {
+        guard acceptsMotion(from: view),
+              delta.x.isFinite, delta.y.isFinite, delta != .zero else { return }
+        let next = offsetBy(scrollVector(delta, from: view), from: contentOffset)
+        if next != contentOffset { contentOffset = next }
+    }
+
+    fileprivate func flingFromChild(_ view: XRackView, velocity: CGPoint) {
+        guard acceptsMotion(from: view),
+              !UIAccessibility.isReduceMotionEnabled else { return }
+        let speed = scrollVector(velocity, from: view)
+        let rate = Double(decelerationRate.rawValue)
+        guard speed.x.isFinite, speed.y.isFinite, speed != .zero, 0 < rate, rate < 1,
+              offsetBy(speed, from: contentOffset) != contentOffset else { return }
+        if deceleratingChild === view, var motion = childDeceleration {
+            if speed.x != 0 {
+                motion.velocity.x = speed.x
+                motion.expectedOffset.x = contentOffset.x
+            }
+            if speed.y != 0 {
+                motion.velocity.y = speed.y
+                motion.expectedOffset.y = contentOffset.y
+            }
+            childDeceleration = motion
+            return
+        }
+        stopChildDeceleration()
+        deceleratingChild = view
+        childDeceleration = ChildDeceleration(velocity: speed, expectedOffset: contentOffset,
+                                             lastFrame: CACurrentMediaTime(), decayPerSecond: 1000 * log(rate))
+        let link = CADisplayLink(target: scrollTarget, selector: #selector(ScrollTarget.advance(_:)))
+        childDisplayLink = link
+        link.add(to: .main, forMode: .common)
+        delegate?.scrollViewWillBeginDecelerating?(self)
+    }
+
+    private func scrollVector(_ delta: CGPoint, from view: XRackView) -> CGPoint {
+        let origin = convert(CGPoint.zero, from: view)
+        let shifted = convert(delta, from: view)
+        return CGPoint(x: shifted.x - origin.x, y: shifted.y - origin.y)
+    }
+
+    private func offsetBy(_ delta: CGPoint, from offset: CGPoint) -> CGPoint {
+        let (minimum, maximum) = offsetLimits
+        var next = offset
+        if delta.x != 0 {
+            next.x = min(maximum.x, max(minimum.x, next.x + delta.x))
+        }
+        if delta.y != 0 {
+            next.y = min(maximum.y, max(minimum.y, next.y + delta.y))
+        }
+        return next
+    }
+
+    private func advanceChildDeceleration(_ link: CADisplayLink) {
+        guard childDisplayLink === link, var motion = childDeceleration,
+              let child = deceleratingChild, child.isDescendant(of: self), isScrollEnabled,
+              let window, (window.windowScene?.activationState ?? .foregroundActive) == .foregroundActive else {
+            stopChildDeceleration()
+            return
+        }
+        // UIKit rounds contentOffset to display pixels. Retain the unrounded
+        // position so subpixel motion accumulates across display frames.
+        let pixel = 1 / window.screen.scale
+        guard abs(contentOffset.x - motion.expectedOffset.x) <= pixel,
+              abs(contentOffset.y - motion.expectedOffset.y) <= pixel else {
+            stopChildDeceleration()
+            return
+        }
+        let elapsed = link.targetTimestamp - motion.lastFrame
+        if elapsed <= 0 { return }
+        guard elapsed < 0.25 else {
+            stopChildDeceleration()
+            return
+        }
+
+        // UIKit expresses the rate as a multiplier per millisecond. Integrate
+        // the decaying velocity over the actual time since the last frame.
+        let exponent = elapsed * motion.decayPerSecond
+        let factor = CGFloat(expm1(exponent) / motion.decayPerSecond)
+        let delta = CGPoint(x: motion.velocity.x * factor, y: motion.velocity.y * factor)
+        let next = offsetBy(delta, from: motion.expectedOffset)
+        let decay = CGFloat(exp(exponent))
+        let limits = offsetLimits
+        let xStopped = delta.x > 0 ? next.x >= limits.maximum.x : next.x <= limits.minimum.x
+        let yStopped = delta.y > 0 ? next.y >= limits.maximum.y : next.y <= limits.minimum.y
+        motion.velocity.x = xStopped ? 0 : motion.velocity.x * decay
+        motion.velocity.y = yStopped ? 0 : motion.velocity.y * decay
+        motion.lastFrame = link.targetTimestamp
+        motion.expectedOffset = next
+        childDeceleration = motion
+        if next != contentOffset { contentOffset = next }
+        if childDisplayLink === link && abs(motion.velocity.x) < 5 && abs(motion.velocity.y) < 5 {
+            stopChildDeceleration()
+        }
+    }
+
+    private func stopChildDeceleration() {
+        guard childDeceleration != nil else { return }
+        childDisplayLink?.invalidate()
+        childDisplayLink = nil
+        childDeceleration = nil
+        deceleratingChild = nil
+        delegate?.scrollViewDidEndDecelerating?(self)
+    }
+}
+
 /// A UIKit view that presents XRack directly to a Metal drawable.
 @MainActor
 public final class XRackView: UIView {
@@ -719,16 +998,36 @@ public final class XRackView: UIView {
 
     public private(set) var component: XRackComponent
     public private(set) var lastRenderError: XRackError?
+    /// Cap automatic animation refreshes. Zero uses the display cadence.
+    public var animationFrameRate: UInt16 = 0 {
+        didSet {
+            if oldValue != animationFrameRate { scheduleFrame(after: 0) }
+        }
+    }
+
     /// Drawables submitted for the current component. Display callbacks can run between submissions.
     public private(set) var submittedFrameCount: Int64 = 0
     public var onFirstFrame: (() -> Void)?
     public var onRenderError: ((XRackError) -> Void)?
+    /// Report the component's preferred dimensions during native layout.
+    public var sizeToContent = false {
+        didSet {
+            guard oldValue != sizeToContent else { return }
+            contentMeasurements.removeAll()
+            invalidateIntrinsicContentSize()
+        }
+    }
 
     private var native: NativeHandle?
     private var displayLink: CADisplayLink?
     private var frameWake: DispatchWorkItem?
     private var frameDeadline: DispatchTime?
     private var forceNextPresentation = true
+    private struct ContentMeasurement {
+        let bounds: CGSize
+        var size: CGSize
+    }
+    private var contentMeasurements: [ContentMeasurement] = []
 
     @MainActor private final class DisplayTarget: NSObject {
         weak var view: XRackView?
@@ -771,7 +1070,21 @@ public final class XRackView: UIView {
     private var menuVisible = false
     private var keyboardBounds: CGRect?
     private weak var keyboardScreen: UIScreen?
+    private let keyboardGuideHost = UIView(frame: .zero)
+    private let keyboardGuideProbe = UIView(frame: .zero)
+    private var keyboardTransitionEnd: CFTimeInterval?
     private var edgeBack: EdgeBack?
+    private weak var scrollParent: XRackScrollView?
+    private var scrollTouches = Set<UInt64>()
+
+    private struct ParentScrollContact {
+        let id: UInt64
+        let originInWindow: CGPoint
+        var sharing = true
+    }
+    private var parentScrollContact: ParentScrollContact?
+    private weak var flingParent: XRackScrollView?
+    private var flingContact: UInt64?
 
     /// Enable leading-edge Back for the XRack page stack in this view.
     /// UIKit can handle its own navigation gesture when XRack is at its root.
@@ -918,6 +1231,24 @@ public final class XRackView: UIView {
         accessibilityHost.isUserInteractionEnabled = false
         addSubview(accessibilityHost)
         addSubview(editor)
+        // Keep the keyboard's constraints inside a fixed-frame child so they
+        // cannot participate in the host's sizing of the XRack view.
+        keyboardGuideHost.isUserInteractionEnabled = false
+        keyboardGuideHost.accessibilityElementsHidden = true
+        addSubview(keyboardGuideHost)
+        let guide = keyboardGuideHost.keyboardLayoutGuide
+        guide.followsUndockedKeyboard = true
+        guide.usesBottomSafeArea = false
+        keyboardGuideProbe.translatesAutoresizingMaskIntoConstraints = false
+        keyboardGuideProbe.isUserInteractionEnabled = false
+        keyboardGuideProbe.accessibilityElementsHidden = true
+        keyboardGuideHost.addSubview(keyboardGuideProbe)
+        NSLayoutConstraint.activate([
+            keyboardGuideProbe.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            keyboardGuideProbe.topAnchor.constraint(equalTo: guide.topAnchor),
+            keyboardGuideProbe.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            keyboardGuideProbe.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+        ])
         // Keep UIKit's menu gestures off the view that receives selection-handle touches.
         textMenuHost.isUserInteractionEnabled = false
         textMenuHost.accessibilityElementsHidden = true
@@ -975,6 +1306,8 @@ public final class XRackView: UIView {
         self.component.detach(self)
         detach()
         self.component = component
+        contentMeasurements.removeAll()
+        if sizeToContent { invalidateIntrinsicContentSize() }
         native = nil
         configured = nil
         appearanceDirty = true
@@ -984,6 +1317,47 @@ public final class XRackView: UIView {
         awakeHostActive = isHostActive
         updateScreenAwake()
         requestFrame()
+    }
+
+    public override var intrinsicContentSize: CGSize {
+        guard sizeToContent else { return super.intrinsicContentSize }
+        return contentSize(fitting: CGSize(width: -1, height: -1)) ?? super.intrinsicContentSize
+    }
+
+    public override func sizeThatFits(_ size: CGSize) -> CGSize {
+        guard sizeToContent else { return super.sizeThatFits(size) }
+        return contentSize(fitting: size) ?? super.sizeThatFits(size)
+    }
+
+    fileprivate func contentSize(fitting bounds: CGSize) -> CGSize? {
+        func bound(_ value: CGFloat) -> CGFloat { value.isFinite && value >= 0 ? value : -1 }
+        let bounds = CGSize(width: bound(bounds.width), height: bound(bounds.height))
+        guard let size = measureContent(bounds) else { return nil }
+        contentMeasurements.removeAll { $0.bounds == bounds }
+        contentMeasurements.append(ContentMeasurement(bounds: bounds, size: size))
+        if contentMeasurements.count > 4 { contentMeasurements.removeFirst() }
+        return size
+    }
+
+    private func measureContent(_ bounds: CGSize) -> CGSize? {
+        let ratio = UIFontMetrics.default.scaledValue(for: 16, compatibleWith: traitCollection) / 16
+        var width: Float = 0, height: Float = 0
+        guard xrack_component_measure_content(
+            component.pointer, Float(bounds.width), Float(bounds.height), 0, Float(ratio),
+            UIAccessibility.isBoldTextEnabled ? 1 : 0, &width, &height
+        ) == 0 else { return nil }
+        return CGSize(width: CGFloat(width), height: CGFloat(height))
+    }
+
+    private func refreshContentMeasurements() {
+        var changed = false
+        for index in contentMeasurements.indices {
+            if let size = measureContent(contentMeasurements[index].bounds), size != contentMeasurements[index].size {
+                contentMeasurements[index].size = size
+                changed = true
+            }
+        }
+        if changed { invalidateIntrinsicContentSize() }
     }
 
     /// Whether the prepared XRack page would consume Back, including a guarded page leave.
@@ -1120,6 +1494,7 @@ public final class XRackView: UIView {
         super.layoutSubviews()
         updateScreenAwake()
         accessibilityHost.frame = bounds
+        keyboardGuideHost.frame = bounds
         textMenuHost.frame = bounds
         requestFrame()
     }
@@ -1145,6 +1520,9 @@ public final class XRackView: UIView {
         keyboardScreen = screen
         keyboardBounds = notification.name == UIResponder.keyboardDidHideNotification
             ? CGRect.null : notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval ?? 0
+        keyboardTransitionEnd = notification.name == UIResponder.keyboardWillChangeFrameNotification
+            && duration.isFinite && duration > 0 ? CACurrentMediaTime() + duration : nil
         requestFrame()
     }
 
@@ -1205,7 +1583,11 @@ public final class XRackView: UIView {
     }
 
     private func setInputActive(_ active: Bool) {
-        if !active { edgeBack?.cancel() }
+        if !active {
+            edgeBack?.cancel()
+            finishParentScroll()
+            cancelParentFling()
+        }
         if let native { _ = xrack_view_focus(native.pointer, active ? 1 : 0) }
         if !active {
             heldHardwareKeys.removeAll()
@@ -1213,6 +1595,7 @@ public final class XRackView: UIView {
             closeTextMenu()
             keyboardBounds = nil
             keyboardScreen = nil
+            keyboardTransitionEnd = nil
             editor.sync(nil)
         }
     }
@@ -1258,6 +1641,13 @@ public final class XRackView: UIView {
         guard link === displayLink else { return }
         frameDeadline = nil
         drawFrame()
+        if let end = keyboardTransitionEnd, acceptsWindowInput {
+            if CACurrentMediaTime() < end {
+                requestFrame()
+            } else {
+                keyboardTransitionEnd = nil
+            }
+        }
         // Keep the registered link for continuous drawing. An idle view needs
         // neither refresh callbacks nor a run-loop reference to its link.
         if link === displayLink, frameDeadline == nil || frameWake != nil {
@@ -1351,6 +1741,10 @@ public final class XRackView: UIView {
 
     private func nativeKeyboardBounds() -> CGRect {
         guard let window else { return .null }
+        if let end = keyboardTransitionEnd, CACurrentMediaTime() < end {
+            let displayed = keyboardGuideProbe.layer.presentation()?.frame ?? keyboardGuideProbe.frame
+            return displayed.isEmpty ? .null : keyboardGuideHost.convert(displayed, to: self)
+        }
         let screen = window.windowScene?.screen ?? window.screen
         if let keyboardBounds, keyboardScreen == nil || keyboardScreen === screen {
             return keyboardBounds.isNull ? .null : convert(keyboardBounds, from: screen.coordinateSpace)
@@ -1391,21 +1785,27 @@ public final class XRackView: UIView {
         let force = forceNextPresentation
         forceNextPresentation = false
         do throws(XRackError) {
-            guard let handle = try ensureSurface() else { return }
+            guard let handle = try ensureSurface() else {
+                if sizeToContent { refreshContentMeasurements() }
+                return
+            }
             let component = component
             let view = handle.pointer
             try syncAppearance(view)
             var submitted: UInt64 = 0
             let result = xrack_view_display_frame(view, force ? 1 : 0, &submitted)
             guard native === handle, attached else { return }
+            if sizeToContent { refreshContentMeasurements() }
             if result >= 0 { submittedFrameCount = Int64(clamping: submitted) }
             if xrack_check_events(component.pointer) != 0 { throw XRackError.runtime() }
             switch result {
             case 0, 3:
+                deliverParentFling(handle)
+                guard native === handle, attached else { return }
                 edgeBack?.synchronize()
                 lastRenderError = nil
                 var delay: Double = 0
-                if xrack_view_next_frame(view, &delay) == 1 && delay.isFinite {
+                if xrack_view_next_frame_at_animation_rate(view, animationFrameRate, &delay) == 1 && delay.isFinite {
                     scheduleFrame(after: delay)
                 }
                 syncEditor(view)
@@ -1525,18 +1925,158 @@ public final class XRackView: UIView {
 
     private func forward(_ touches: Set<UITouch>, phase: TouchPhase) {
         guard let handle = native, attached else { return }
+        if phase == .begin { cancelParentFling() }
         for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
             // A callback may replace the view's component during delivery.
             guard native === handle, attached else { break }
-            let position = touch.location(in: self)
+            var position = touch.location(in: self)
             if touch.type == .indirectPointer {
                 _ = xrack_view_pointer(handle.pointer, phase.mousePhase, Float(position.x), Float(position.y))
             } else {
                 let id = UInt64(UInt(bitPattern: ObjectIdentifier(touch)))
-                _ = xrack_view_touch(handle.pointer, phase.rawValue, id, Float(position.x), Float(position.y))
+                let scroll = parentScrollContact.flatMap { $0.id == id ? $0 : nil }
+                var velocity = CGPoint.zero
+                if let scroll, let window {
+                    let origin = convert(scroll.originInWindow, from: window)
+                    position.x += bounds.minX - origin.x
+                    position.y += bounds.minY - origin.y
+                }
+                if phase == .end && scroll?.sharing == true {
+                    // The final event may carry distance since the last move.
+                    deliverTouch(handle, phase: .move, id: id, at: position)
+                    sendParentScroll(handle, id: id)
+                    if native === handle && attached {
+                        var vx: Float = 0, vy: Float = 0
+                        if xrack_view_touch_scroll_velocity(handle.pointer, id, &vx, &vy) == 0 {
+                            velocity = CGPoint(x: CGFloat(vx), y: CGFloat(vy))
+                        }
+                    }
+                }
+                guard native === handle, attached else { break }
+                deliverTouch(handle, phase: phase, id: id, at: position)
+                guard native === handle, attached else { break }
+                switch phase {
+                case .begin:
+                    if touch.type == .direct { beginParentScroll(handle, id: id) }
+                case .move:
+                    if scroll?.sharing == true { sendParentScroll(handle, id: id) }
+                case .end, .cancel:
+                    if phase == .end, scroll?.sharing == true, let parent = scrollParent {
+                        flingContact = id
+                        flingParent = parent
+                        parent.awaitChildFling(self)
+                    }
+                    if velocity != .zero { scrollParent?.flingFromChild(self, velocity: velocity) }
+                    if scroll?.id == id { parentScrollContact = nil }
+                    if scrollTouches.remove(id) != nil && scrollTouches.isEmpty {
+                        finishParentScroll()
+                    }
+                }
             }
         }
         requestFrame()
+    }
+
+    private func deliverTouch(_ handle: NativeHandle, phase: TouchPhase, id: UInt64, at position: CGPoint) {
+        _ = xrack_view_touch(handle.pointer, phase.rawValue, id, Float(position.x), Float(position.y))
+        guard native === handle, attached else { return }
+        switch xrack_view_take_touch_keyboard_request(handle.pointer) {
+        case 1: dismissKeyboardForScroll()
+        case 2: editor.showKeyboardAfterScroll()
+        default: break
+        }
+    }
+
+    private func beginParentScroll(_ handle: NativeHandle, id: UInt64) {
+        if scrollTouches.isEmpty {
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            scrollParent = ancestor as? XRackScrollView
+        }
+        guard let parent = scrollParent, let window else { return }
+        scrollTouches.insert(id)
+
+        if scrollTouches.count > 1 {
+            if var contact = parentScrollContact, contact.sharing {
+                _ = xrack_view_set_touch_scroll_axes(handle.pointer, contact.id, 0)
+                contact.sharing = false
+                parentScrollContact = contact
+            }
+            parent.keepTouches(in: self)
+            return
+        }
+
+        let policy = xrack_view_touch_scroll_policy(handle.pointer, id)
+        guard policy >= 0, parent.keepTouches(in: self) else { return }
+        let axes = UInt32(policy) & parent.scrollAxes(for: self)
+        guard axes != 0 else { return }
+        guard xrack_view_set_touch_scroll_axes(handle.pointer, id, axes) == 0 else { return }
+        parentScrollContact = ParentScrollContact(id: id, originInWindow: convert(bounds.origin, to: window))
+    }
+
+    private func sendParentScroll(_ handle: NativeHandle, id: UInt64) {
+        guard native === handle, attached, let parent = scrollParent else { return }
+        var sample = xrack_touch_scroll_sample()
+        if xrack_view_take_touch_scroll(handle.pointer, id, &sample) == 0 {
+            parent.scrollFromChild(self, by: CGPoint(x: CGFloat(sample.unconsumed_x), y: CGFloat(sample.unconsumed_y)))
+        }
+    }
+
+    private func finishParentScroll() {
+        scrollParent?.releaseTouches(in: self)
+        scrollParent = nil
+        scrollTouches.removeAll()
+        parentScrollContact = nil
+    }
+
+    private func deliverParentFling(_ handle: NativeHandle) {
+        guard let id = flingContact else { return }
+        guard let parent = flingParent, isDescendant(of: parent), acceptsWindowInput else {
+            cancelParentFling()
+            return
+        }
+        var sample = xrack_scroll_fling_handoff()
+        let status = xrack_view_take_scroll_fling(handle.pointer, id, &sample)
+        if status >= 0, status & 2 != 0 {
+            parent.scrollFromChild(self, by: CGPoint(x: CGFloat(sample.unconsumed_x), y: CGFloat(sample.unconsumed_y)))
+            if native === handle && flingContact == id {
+                parent.flingFromChild(self, velocity: CGPoint(x: CGFloat(sample.velocity_x), y: CGFloat(sample.velocity_y)))
+            }
+        }
+        if (status < 0 || status & 1 == 0) && flingContact == id {
+            finishParentFling()
+        }
+    }
+
+    fileprivate func cancelParentFling() {
+        guard let id = flingContact else { return }
+        finishParentFling()
+        if let native {
+            _ = xrack_view_cancel_scroll_fling(native.pointer, id)
+            requestFrame()
+        }
+    }
+
+    private func finishParentFling() {
+        flingParent?.finishWaitingForFling(self)
+        flingParent = nil
+        flingContact = nil
+    }
+
+    private func dismissKeyboardForScroll() {
+        guard editor.isFirstResponder, let window else { return }
+        let content = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: safeAreaInsets.bottom, right: 0))
+        let occupied = nativeKeyboardBounds().intersection(content)
+        guard !occupied.isNull, occupied.width > 1, occupied.height > 1 else { return }
+        if let accessory = editor.inputAccessoryView, let source = accessory.window {
+            let frame = accessory.convert(accessory.bounds, to: source)
+            let overlap = occupied.intersection(convert(source.convert(frame, to: window), from: window))
+            // A hardware keyboard can leave only the accessory toolbar on screen.
+            guard overlap.isNull || occupied.width - overlap.width > 1 || occupied.height - overlap.height > 1 else {
+                return
+            }
+        }
+        if editor.dismissKeyboardForScroll(), acceptsWindowInput { becomeFirstResponder() }
     }
 
     private func syncEditor(_ view: OpaquePointer) {
@@ -1831,6 +2371,7 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
     private var engineSelectionSession: UInt64?
     private var installedReturnKey: UIReturnKeyType?
     private var installedNavigation: UInt8?
+    private var scrollDismissedSession: UInt64?
     private lazy var keyboardToolbar = UIToolbar()
     private lazy var previousField = editorButton("Previous field", action: .previousField)
     private lazy var nextField = editorButton("Next field", action: .nextField)
@@ -1876,6 +2417,24 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
         markedTextRange != nil || text.map { isClearedMarkedBuffer($0, selectedRange) } == true
     }
 
+    func dismissKeyboardForScroll() -> Bool {
+        guard let session = state?.session, isFirstResponder, !hasMarkedInput else { return false }
+        if pendingNativeEdit != nil { publish() }
+        guard state?.session == session, !hasMarkedInput else { return false }
+        scrollDismissedSession = session
+        guard resignFirstResponder() else {
+            scrollDismissedSession = nil
+            return false
+        }
+        return true
+    }
+
+    func showKeyboardAfterScroll() {
+        guard let session = state?.session, session == scrollDismissedSession else { return }
+        scrollDismissedSession = nil
+        becomeFirstResponder()
+    }
+
     private func isClearedMarkedBuffer(_ value: String, _ selection: NSRange) -> Bool {
         guard let markedInput else { return false }
         return selection == NSRange(location: markedInput.start, length: 0)
@@ -1887,6 +2446,7 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
         if pendingNativeEdit != nil && previous == next && !discardMarked { return }
         discardPendingNativeEdit()
         state = next
+        if scrollDismissedSession != next?.session { scrollDismissedSession = nil }
         synchronizing = true
         defer { synchronizing = false }
         guard let next else {
@@ -1933,7 +2493,11 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
         let selection = nativeSelection(next.selection)
         if selectedRange != selection { selectedRange = selection }
         if changed || traitsChanged || contentChanged || assistanceChanged {
-            if isFirstResponder { reloadInputViews() } else { becomeFirstResponder() }
+            if isFirstResponder {
+                reloadInputViews()
+            } else if scrollDismissedSession != next.session {
+                becomeFirstResponder()
+            }
         }
     }
 
@@ -2069,7 +2633,7 @@ private final class XRackTextResponder: UITextView, UITextViewDelegate {
     }
 
     private func enqueueNativeEdit() {
-        guard !synchronizing, inputDepth == 0, pendingNativeEdit == nil else { return }
+        guard !synchronizing, scrollDismissedSession == nil, inputDepth == 0, pendingNativeEdit == nil else { return }
         // UIKit can notify its selection delegate after removing a marked range and before installing its replacement.
         let edit = DispatchWorkItem { [weak self] in
             self?.pendingNativeEdit = nil
@@ -2218,6 +2782,7 @@ public struct XRackContent: UIViewRepresentable {
     private let component: XRackComponent
     private let keepsScreenAwake: Bool
     private let edgeBackEnabled: Bool
+    private let sizeToContent: Bool
     private let onMount: MountAction?
 
     public init(_ component: XRackComponent, keepsScreenAwake: Bool = false) {
@@ -2232,11 +2797,13 @@ public struct XRackContent: UIViewRepresentable {
         _ component: XRackComponent,
         keepsScreenAwake: Bool = false,
         edgeBackEnabled: Bool = false,
-        onMount: MountAction?
+        sizeToContent: Bool = false,
+        onMount: MountAction? = nil
     ) {
         self.component = component
         self.keepsScreenAwake = keepsScreenAwake
         self.edgeBackEnabled = edgeBackEnabled
+        self.sizeToContent = sizeToContent
         self.onMount = onMount
     }
 
@@ -2255,6 +2822,7 @@ public struct XRackContent: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> XRackView {
         let view = XRackView(component: component)
+        view.sizeToContent = sizeToContent
         context.coordinator.cleanup = onMount?(view)
         return view
     }
@@ -2266,6 +2834,7 @@ public struct XRackContent: UIViewRepresentable {
             context.coordinator.cleanup = onMount?(view)
         }
         view.edgeBackEnabled = edgeBackEnabled
+        view.sizeToContent = sizeToContent
         if keepsScreenAwake {
             if context.coordinator.request == nil { context.coordinator.request = view.keepScreenAwake() }
         } else {
@@ -2275,11 +2844,167 @@ public struct XRackContent: UIViewRepresentable {
         view.requestFrame()
     }
 
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: XRackView, context: Context) -> CGSize? {
+        guard sizeToContent else { return nil }
+        return uiView.contentSize(fitting: CGSize(width: proposal.width ?? -1, height: proposal.height ?? -1))
+    }
+
     public static func dismantleUIView(_ view: XRackView, coordinator: Coordinator) {
         coordinator.unmount()
         view.invalidateFileDrags()
         view.edgeBackEnabled = false
         coordinator.request?.cancel()
         coordinator.request = nil
+    }
+}
+
+/// A SwiftUI scroll container that shares drags and flings with XRackContent.
+public struct XRackScrollContainer<Content: View>: UIViewControllerRepresentable {
+    private let axes: Axis.Set
+    private let showsIndicators: Bool
+    private let content: Content
+
+    public init(_ axes: Axis.Set = .vertical, showsIndicators: Bool = true, @ViewBuilder content: () -> Content) {
+        self.axes = axes
+        self.showsIndicators = showsIndicators
+        self.content = content()
+    }
+
+    public func makeUIViewController(context: Context) -> UIViewController {
+        SwiftUIScrollController(content: content, axes: axes, showsIndicators: showsIndicators,
+                                environment: context.environment)
+    }
+
+    public func updateUIViewController(_ controller: UIViewController, context: Context) {
+        (controller as? SwiftUIScrollController<Content>)?.update(
+            content: content, axes: axes, showsIndicators: showsIndicators, environment: context.environment)
+    }
+
+    public static func dismantleUIViewController(_ controller: UIViewController, coordinator: ()) {
+        (controller as? SwiftUIScrollController<Content>)?.dismantle()
+    }
+}
+
+private struct SwiftUIScrollBody<Content: View>: View {
+    let content: Content
+    let axes: Axis.Set
+    let environment: EnvironmentValues
+    let sizeChanged: (CGSize) -> Void
+
+    var body: some View {
+        let horizontal = axes.contains(.horizontal)
+        let vertical = axes.contains(.vertical)
+        content
+            // A hosting controller owns its own accessibility environment.
+            .environment(\.colorScheme, environment.colorScheme)
+            .environment(\.layoutDirection, environment.layoutDirection)
+            .environment(\.locale, environment.locale)
+            .environment(\.calendar, environment.calendar)
+            .environment(\.timeZone, environment.timeZone)
+            .environment(\.dynamicTypeSize, environment.dynamicTypeSize)
+            .disabled(!environment.isEnabled)
+            .fixedSize(horizontal: horizontal, vertical: vertical)
+            .frame(maxWidth: horizontal ? nil : .infinity,
+                   maxHeight: vertical ? nil : .infinity, alignment: .topLeading)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: sizeChanged)
+    }
+}
+
+@MainActor
+private final class SwiftUIScrollController<Content: View>: UIViewController {
+    private let scroll = XRackScrollView()
+    private var content: Content
+    private var axes: Axis.Set
+    private var showsIndicators: Bool
+    private var environment: EnvironmentValues
+    private lazy var hosted = UIHostingController(rootView: scrollBody())
+    private lazy var contentWidth = hosted.view.widthAnchor.constraint(equalToConstant: 1)
+    private lazy var contentHeight = hosted.view.heightAnchor.constraint(equalToConstant: 1)
+    private lazy var frameWidth = hosted.view.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+    private lazy var frameHeight = hosted.view.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+
+    init(content: Content, axes: Axis.Set, showsIndicators: Bool, environment: EnvironmentValues) {
+        self.content = content
+        self.axes = axes
+        self.showsIndicators = showsIndicators
+        self.environment = environment
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        scroll.contentInsetAdjustmentBehavior = .never
+        view = scroll
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(hosted)
+        hosted.safeAreaRegions = []
+        let child: UIView = hosted.view
+        child.backgroundColor = .clear
+        child.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(child)
+        let guide = scroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            child.topAnchor.constraint(equalTo: guide.topAnchor),
+            child.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+        ])
+        updateScrollAxes()
+        hosted.didMove(toParent: self)
+    }
+
+    func update(content: Content, axes: Axis.Set, showsIndicators: Bool, environment: EnvironmentValues) {
+        let axesChanged = self.axes != axes
+        self.content = content
+        self.axes = axes
+        self.showsIndicators = showsIndicators
+        self.environment = environment
+        guard isViewLoaded else { return }
+        if axesChanged {
+            scroll.stopScrollingAndZooming()
+            updateScrollAxes()
+        } else {
+            updateScrollSettings()
+        }
+        hosted.rootView = scrollBody()
+    }
+
+    private func scrollBody() -> SwiftUIScrollBody<Content> {
+        SwiftUIScrollBody(content: content, axes: axes, environment: environment, sizeChanged: { [weak self] size in
+            guard let self, size.width.isFinite, size.height.isFinite else { return }
+            if contentWidth.constant != size.width { contentWidth.constant = size.width }
+            if contentHeight.constant != size.height { contentHeight.constant = size.height }
+        })
+    }
+
+    private func updateScrollAxes() {
+        NSLayoutConstraint.deactivate([contentWidth, contentHeight, frameWidth, frameHeight])
+        NSLayoutConstraint.activate([
+            axes.contains(.horizontal) ? contentWidth : frameWidth,
+            axes.contains(.vertical) ? contentHeight : frameHeight,
+        ])
+        updateScrollSettings()
+    }
+
+    private func updateScrollSettings() {
+        scroll.isScrollEnabled = environment.isScrollEnabled
+        scroll.showsHorizontalScrollIndicator = showsIndicators && axes.contains(.horizontal)
+        scroll.showsVerticalScrollIndicator = showsIndicators && axes.contains(.vertical)
+        hosted.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
+        hosted.view.semanticContentAttribute = environment.layoutDirection == .rightToLeft
+            ? .forceRightToLeft : .forceLeftToRight
+    }
+
+    func dismantle() {
+        guard isViewLoaded else { return }
+        scroll.stopScrollingAndZooming()
+        hosted.willMove(toParent: nil)
+        hosted.view.removeFromSuperview()
+        hosted.removeFromParent()
     }
 }

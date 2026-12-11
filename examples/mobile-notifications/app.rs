@@ -1,12 +1,14 @@
 use reminders_ui::RemindersDemo;
 use std::{cell::Cell, rc::Rc, time::Duration};
 use xrack_platform_winit::{
-    Desktop, LocalNotification, MobileNotificationSettings, MobilePermission,
-    NotificationPreference, PermissionStatus, ReminderChannel, spawn_local,
+    Desktop, LocalNotification, LocalNotificationAction, MobileNotificationSettings,
+    MobilePermission, NotificationPreference, PermissionStatus, ReminderChannel, spawn_local,
 };
 
 const ID: &str = "plant-watering";
 const ROUTE: &str = "xrack-reminders://plants";
+const INSTRUCTIONS: &str = "xrack-reminders://plants/instructions";
+const WATERING_LOG: &str = "xrack-reminders://plants/log";
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -52,18 +54,23 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
     let route_ui = weak.clone();
     let delivery_count = Cell::new(0u32);
     desktop.on_open_url(move |url| {
-        if url == ROUTE
-            && let Some(mut ui) = route_ui.upgrade()
-        {
-            let count = delivery_count.get().saturating_add(1);
-            delivery_count.set(count);
-            let status = if count == 1 {
-                "Opened plant reminder".to_owned()
-            } else {
-                format!("Opened plant reminder ({count})")
-            };
-            ui.set_opened(status.into());
-        }
+        let Some(mut ui) = route_ui.upgrade() else {
+            return;
+        };
+        let opened = match url {
+            ROUTE => "Opened plant reminder",
+            INSTRUCTIONS => "Opened care instructions",
+            WATERING_LOG => "Opened watering log",
+            _ => return,
+        };
+        let count = delivery_count.get().saturating_add(1);
+        delivery_count.set(count);
+        let status = if count == 1 {
+            opened.to_owned()
+        } else {
+            format!("{opened} ({count})")
+        };
+        ui.set_opened(status.into());
     })?;
     let perform = Rc::new(move |action| {
         let Some(mut ui) = weak.upgrade() else { return };
@@ -86,13 +93,25 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                         }
                     }),
                 Action::Schedule(delay) => window
-                    .schedule_local_notification(LocalNotification {
-                        id: ID.into(),
-                        title: "Water the plants".into(),
-                        body: "Tap to open the plant reminder in XRack.".into(),
-                        delay,
-                        route: Some(ROUTE.into()),
-                    })
+                    .schedule_local_notification_with_actions(
+                        LocalNotification {
+                            id: ID.into(),
+                            title: "Water the plants".into(),
+                            body: "Review the care instructions or open your watering log.".into(),
+                            delay,
+                            route: Some(ROUTE.into()),
+                        },
+                        vec![
+                            LocalNotificationAction {
+                                title: "Care instructions".into(),
+                                route: INSTRUCTIONS.into(),
+                            },
+                            LocalNotificationAction {
+                                title: "Watering log".into(),
+                                route: WATERING_LOG.into(),
+                            },
+                        ],
+                    )
                     .await
                     .map(|()| {
                         if delay.is_zero() {

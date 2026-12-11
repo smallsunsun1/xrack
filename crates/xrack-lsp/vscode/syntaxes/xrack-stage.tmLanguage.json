@@ -3,11 +3,27 @@
   "name": "XRack Stage",
   "scopeName": "source.xrack-stage",
   "patterns": [
+    { "include": "#comment" },
     { "include": "#layers" },
     { "include": "#markers" },
     { "include": "#terrain" }
   ],
   "repository": {
+    "comment": {
+      "patterns": [
+        {
+          "match": "^[ \\t]*(//)[ \\t]*(xrack)(:)[ \\t]*(turn-grid)[ \\t]*$",
+          "name": "meta.profile.xrack-stage",
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.xrack-stage" },
+            "2": { "name": "keyword.other.xrack-stage" },
+            "3": { "name": "punctuation.separator.key-value.xrack-stage" },
+            "4": { "name": "constant.language.profile.xrack-stage" }
+          }
+        },
+        { "match": "^[ \\t]*//.*$", "name": "comment.line.double-slash.xrack-stage" }
+      ]
+    },
     "layers": {
       "name": "meta.layer.xrack-stage",
       "begin": "^[ \\t]*(\\[)(layer)[ \\t]+([^\\s\\[\\]]+)[ \\t]+(below|above)(\\])[ \\t]*$",
@@ -20,6 +36,7 @@
       },
       "end": "(?=^[ \\t]*\\[)",
       "patterns": [
+        { "include": "#comment" },
         { "match": "(?<!\\S)(?:\\.|-1)(?!\\S)", "name": "constant.language.transparent.xrack-stage" },
         {
           "match": "(?<!\\S)(\\d+)(?:(@)([0-7]))?(?!\\S)",
@@ -41,14 +58,37 @@
       },
       "end": "(?=^[ \\t]*\\[)",
       "patterns": [
+        { "include": "#comment" },
         {
-          "match": "^[ \\t]*(spawn|pickup|trigger|waypoint)[ \\t]+(\\S+)[ \\t]+(\\d+)[ \\t]+(\\d+)(?:[ \\t]+(\\S+))?[ \\t]*$",
+          "match": "^[ \\t]*(portal|switch)[ \\t]+(\\S+)[ \\t]+(\\d+)[ \\t]+(\\d+)(?:[ \\t]+(\\S+))?[ \\t]*$",
           "captures": {
             "1": { "name": "storage.type.marker.xrack-stage" },
             "2": { "name": "entity.name.label.xrack-stage" },
             "3": { "name": "constant.numeric.column.xrack-stage" },
             "4": { "name": "constant.numeric.row.xrack-stage" },
-            "5": { "name": "string.unquoted.tag.xrack-stage" }
+            "5": { "name": "variable.other.marker-target.xrack-stage" }
+          }
+        },
+        {
+          "match": "^[ \\t]*(spawn|pickup|trigger|waypoint|checkpoint|door)[ \\t]+(\\S+)[ \\t]+(\\d+)[ \\t]+(\\d+)(?:[ \\t]+(\\S+))?[ \\t]*$",
+          "captures": {
+            "1": { "name": "storage.type.marker.xrack-stage" },
+            "2": { "name": "entity.name.label.xrack-stage" },
+            "3": { "name": "constant.numeric.column.xrack-stage" },
+            "4": { "name": "constant.numeric.row.xrack-stage" },
+            "5": {
+              "name": "string.unquoted.tag.xrack-stage",
+              "patterns": [
+                {
+                  "match": "(?<!\\S)(cost)(=)([0-9]+)(?!\\S)",
+                  "captures": {
+                    "1": { "name": "support.type.tag.xrack-stage" },
+                    "2": { "name": "punctuation.separator.key-value.xrack-stage" },
+                    "3": { "name": "constant.numeric.cost.xrack-stage" }
+                  }
+                }
+              ]
+            }
           }
         }
       ]

@@ -29,7 +29,7 @@ mod path;
 pub use path::ScenePathPoints;
 pub(super) mod physics;
 pub use physics::PhysicsEventData;
-pub(crate) use physics::{CharacterBodyObservation, PhysicsTransitionRoute};
+pub(crate) use physics::{BodyObservation, PhysicsTransitionRoute};
 pub(crate) mod pick;
 pub(crate) mod projection;
 pub(crate) mod random_instances;

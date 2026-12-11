@@ -1,9 +1,13 @@
 package dev.xrack.platform
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
@@ -13,6 +17,8 @@ object XRackAudioFocus {
         val id: Long,
         val audio: AudioManager,
         val request: AudioFocusRequest,
+        val context: Context,
+        val noisy: BroadcastReceiver,
         var users: Int = 1,
     )
 
@@ -20,7 +26,7 @@ object XRackAudioFocus {
     private var sequence = 0L
 
     @JvmStatic
-    private external fun lostAudioFocus()
+    private external fun audioInterrupted()
 
     @JvmStatic
     @Synchronized
@@ -29,7 +35,8 @@ object XRackAudioFocus {
             grant.users++
             return grant.id
         }
-        val audio = context.getSystemService(AudioManager::class.java) ?: return 0L
+        val application = context.applicationContext ?: context
+        val audio = application.getSystemService(AudioManager::class.java) ?: return 0L
         val id = ++sequence
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -43,7 +50,25 @@ object XRackAudioFocus {
             }, Handler(Looper.getMainLooper()))
             .build()
         if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return 0L
-        current = Grant(id, audio, request)
+        val noisy = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) lose(id)
+            }
+        }
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                application.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                application.registerReceiver(noisy, filter)
+            }
+        } catch (error: RuntimeException) {
+            audio.abandonAudioFocusRequest(request)
+            android.util.Log.w("XRackAudioFocus", "Could not observe audio output changes", error)
+            return 0L
+        }
+        current = Grant(id, audio, request, application, noisy)
         return id
     }
 
@@ -57,12 +82,16 @@ object XRackAudioFocus {
     @Synchronized
     private fun lose(id: Long) {
         val grant = current?.takeIf { it.id == id } ?: return
-        lostAudioFocus()
+        audioInterrupted()
         abandon(grant)
     }
 
     private fun abandon(grant: Grant) {
         current = null
-        grant.audio.abandonAudioFocusRequest(grant.request)
+        try {
+            grant.context.unregisterReceiver(grant.noisy)
+        } finally {
+            grant.audio.abandonAudioFocusRequest(grant.request)
+        }
     }
 }

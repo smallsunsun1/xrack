@@ -7,6 +7,8 @@ pub(super) mod autofill;
 #[cfg(test)]
 mod back_tests;
 #[cfg(target_os = "android")]
+pub(super) mod barcode;
+#[cfg(target_os = "android")]
 pub(super) mod credentials;
 #[cfg(target_os = "android")]
 pub(super) mod directory;
@@ -25,11 +27,17 @@ pub(super) mod keyboard;
 #[cfg(target_os = "android")]
 pub(super) mod location;
 #[cfg(target_os = "android")]
+pub(super) mod motion;
+#[cfg(target_os = "android")]
 pub(super) mod native_dialog;
 #[cfg(target_os = "android")]
 pub(super) mod network;
 #[cfg(target_os = "android")]
 pub(super) mod notifications;
+#[cfg(target_os = "android")]
+pub(super) mod power;
+#[cfg(target_os = "android")]
+pub(super) mod speech;
 #[cfg(target_os = "android")]
 pub(super) mod text;
 #[cfg(any(target_os = "android", test))]

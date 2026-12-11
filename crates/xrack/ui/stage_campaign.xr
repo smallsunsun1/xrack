@@ -1,0 +1,167 @@
+import { GameCampaign, GameLevel, GameLevelRequirement } from "campaign.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { TileStagePlayer } from "stage_player.xr";
+
+export struct TileCampaignStage { id: string, title: string, contents: string }
+
+struct StageCampaignCatalog { stages: [TileCampaignStage], levels: [GameLevel] }
+
+component StageCampaignCatalogBuilder inherits Rectangle {
+    private property <[TileCampaignStage]> stages;
+    private property <[GameLevel]> levels;
+
+    visible: false;
+
+    callback build(source: [TileCampaignStage]) -> StageCampaignCatalog => {
+        root.stages = [];
+        root.levels = [];
+        for stage in source {
+            if stage.id != "" && stage.contents != "" && Model.index-of(root.levels, "id", stage.id) < 0 {
+                Model.append(root.stages, stage);
+                Model.append(root.levels, GameLevel { id: stage.id, title: stage.title });
+            }
+        }
+        if Model.count(root.levels) != Model.count(source) {
+            root.stages = [];
+            root.levels = [];
+        }
+        let result = StageCampaignCatalog { stages: root.stages, levels: root.levels };
+        root.stages = [];
+        root.levels = [];
+        result
+    }
+}
+
+export component TileStageCampaign inherits TileStagePlayer {
+    in property <[TileCampaignStage]> stages;
+    in property <[GameLevelRequirement]> requirements;
+    in property <string> campaign-id: "stage-campaign";
+
+    out property <string> level-id <- campaign.level.id;
+    out property <int> level-index <- campaign.index;
+    out property <int> level-count <- campaign.level-count;
+    out property <int> completed-count <- campaign.completed-count;
+    out property <bool> level-cleared <- campaign.cleared;
+    out property <bool> campaign-finished <- campaign.finished;
+    out property <bool> can-advance <- campaign.can-advance;
+
+    private property <StageCampaignCatalog> catalog;
+    private property <TileCampaignStage> missing;
+    private property <bool> choosing-stage: false;
+
+    stage-heading <- campaign.level.title != "" ? campaign.level.title
+        : campaign.level.id != "" ? campaign.level.id : "Stage Campaign";
+
+    builder := StageCampaignCatalogBuilder {}
+    campaign-saves := GameSaveCodec {}
+    campaign := GameCampaign {
+        levels <- root.catalog.levels;
+        requirements <- root.requirements;
+    }
+
+    load-stage => { root.start-campaign() }
+    restart-stage => { root.level-index < 0 ? root.start-campaign() : root.retry-level() }
+    exit-reached => { campaign.complete(campaign.ticket); }
+
+    pure function stage-by-id(stages: [TileCampaignStage], id: string) -> TileCampaignStage {
+        Model.at(stages, Model.index-of(stages, "id", id), root.missing)
+    }
+
+    pure function stage-unlocked(id: string) -> bool { campaign.unlocked(id) }
+    pure function stage-completed(id: string) -> bool { campaign.has-completed(id) }
+
+    callback start-campaign() -> bool => {
+        let catalog = builder.build(root.stages);
+        let level = campaign.initial-level(catalog.levels, root.requirements);
+        let first = root.stage-by-id(catalog.stages, level.id);
+        let accepted = first.id != "" && root.import-stage(first.contents);
+        if accepted {
+            root.catalog = catalog;
+            campaign.start();
+        } else if first.id == "" {
+            root.status = "Invalid campaign catalogue";
+        }
+        accepted
+    }
+
+    callback play-stage(id: string) -> bool => {
+        let target = root.stage-by-id(root.catalog.stages, id);
+        campaign.unlocked(id) && target.id != "" && root.import-stage(target.contents) && campaign.play(id)
+    }
+
+    callback retry-level() -> bool => { root.play-stage(campaign.level.id) }
+
+    callback advance-level() -> bool => {
+        campaign.can-advance && root.play-stage(campaign.next-level.id)
+    }
+
+    export-save => {
+        let progress = campaign.save-state();
+        let stage = root.capture-stage-save();
+        if root.campaign-id == "" || Model.is-empty(progress) || Model.is-empty(stage) { [] }
+        else {
+            campaign-saves.encode([
+                GameSaveSection { id: "stage-campaign", tokens: ["1", root.campaign-id] },
+                GameSaveSection { id: "progress", tokens: progress },
+                GameSaveSection { id: "current-stage", tokens: stage },
+            ])
+        }
+    }
+
+    import-save(tokens) => {
+        let bundle = campaign-saves.decode(tokens);
+        let identity = campaign-saves.section(bundle, "stage-campaign");
+        let progress = campaign-saves.section(bundle, "progress");
+        let stage = campaign-saves.section(bundle, "current-stage");
+        let valid = bundle.valid && Model.count(bundle.sections) == 3
+            && root.campaign-id != "" && Model.count(identity.tokens) == 2
+            && Model.at(identity.tokens, 0, "") == "1"
+            && Model.at(identity.tokens, 1, "") == root.campaign-id
+            && progress.id != "" && stage.id != "";
+        let empty: [TileCampaignStage] = [];
+        let catalog = builder.build(valid ? root.stages : empty);
+        let level = campaign.saved-level(catalog.levels, progress.tokens);
+        let target = root.stage-by-id(catalog.stages, level.id);
+        let restored = valid && target.id != "" && root.restore-stage-save(stage.tokens, target.contents);
+        if restored {
+            root.catalog = catalog;
+            campaign.load-state(progress.tokens);
+        }
+        restored
+    }
+
+    Text {
+        x: 438px; y: 393px; font-size: 15px; color: #abd0d7;
+        visible <- root.level-index >= 0;
+        text <- Strings.format("Stage {} of {}   ·   Cleared {}", root.level-index + 1,
+            root.level-count, root.completed-count);
+    }
+    next-stage := Button {
+        x: 186px; y: 432px; width: 222px; height: 36px;
+        text <- root.campaign-finished && !root.can-advance ? "Campaign complete" : "Next stage";
+        enabled <- root.can-advance;
+        clicked => { root.advance-level(); }
+    }
+    choose-stage := Button {
+        x: 639px; y: 385px; width: 161px; height: 32px; text: "Choose stage";
+        enabled <- root.level-index >= 0;
+        clicked => { root.choosing-stage = true; }
+    }
+    Dialog {
+        open <-> root.choosing-stage;
+        title: "Choose stage";
+        width: 416px; height: 331px; background: #1e3847;
+        ListView {
+            height: 188px; row-height: 44px; background: #162935;
+            for stage in root.catalog.stages: ItemDelegate {
+                enabled <- stage.id != root.level-id && root.stage-unlocked(stage.id);
+                text <- (stage.title == "" ? stage.id : stage.title)
+                    + (stage.id == root.level-id ? "  ·  Current"
+                        : root.stage-completed(stage.id) ? "  ·  Cleared"
+                        : root.stage-unlocked(stage.id) ? "" : "  ·  Locked");
+                clicked => { if root.play-stage(stage.id) { root.choosing-stage = false; } }
+            }
+        }
+        DialogButton { text: "Close"; role: reject; }
+    }
+}

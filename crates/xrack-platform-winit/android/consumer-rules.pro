@@ -1,7 +1,14 @@
 # Rust registers and looks up Activity methods by JVM name and descriptor.
 -keep,includedescriptorclasses class dev.xrack.platform.XRackActivity { *; }
 -keep class dev.xrack.platform.XRackActivity$* { *; }
+-keepclassmembers class dev.xrack.platform.XRackPowerMonitor {
+    void close();
+}
+-keepclassmembers class dev.xrack.platform.XRackMotionMonitor {
+    void close();
+}
 -keepclasseswithmembernames class dev.xrack.platform.XRackSurfaceView { native <methods>; }
+-keepclasseswithmembernames class dev.xrack.platform.XRackStateStore { native <methods>; }
 -keepclasseswithmembernames class dev.xrack.platform.XRackVoiceNative { native <methods>; }
 -keepclassmembers class dev.xrack.platform.XRackSurfaceView {
     void updateAccessibility(long, int, int[], float[], java.lang.String[]);

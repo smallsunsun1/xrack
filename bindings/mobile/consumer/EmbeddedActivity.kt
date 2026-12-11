@@ -2,10 +2,12 @@ package dev.xrack.sdk.consumer
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,9 +22,11 @@ import android.view.inputmethod.InputConnection
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.xrack.platform.XRackSdk
 import dev.xrack.platform.XRackAppLinks
+import dev.xrack.platform.XRackAudioFocus
 import dev.xrack.platform.XRackMediaPermissions
 import dev.xrack.platform.XRackScreenOrientation
 import dev.xrack.platform.XRackScreenOrientationController
@@ -35,11 +39,16 @@ import dev.xrack.platform.XRackDocumentPicker
 import dev.xrack.platform.XRackLocalNotifications
 import dev.xrack.platform.XRackNetworkMonitor
 import dev.xrack.platform.XRackOpenedDocuments
+import dev.xrack.platform.XRackContactPicker
+import dev.xrack.platform.XRackBarcodeReader
+import dev.xrack.platform.XRackCamera
+import dev.xrack.platform.XRackPhotoLibrary
 import dev.xrack.platform.XRackPhotoPicker
 import dev.xrack.platform.XRackShareSheet
 import dev.xrack.platform.XRackSystemBarContent
 import dev.xrack.platform.XRackSystemBars
 import dev.xrack.platform.XRackSurfaceView
+import dev.xrack.platform.XRackStateStore
 import dev.xrack.platform.XRackHapticFeedback
 import dev.xrack.platform.XRackValue
 import java.io.File
@@ -64,11 +73,13 @@ open class EmbeddedActivity : Activity() {
     private var networkMonitor: XRackNetworkMonitor? = null
     private var networkUpdates: Job? = null
     private var documentPanel: XRackSurfaceView? = null
+    private var barcodeTask: Job? = null
+    private var contactPickerTask: Job? = null
     private var documentImport: Job? = null
     private var deviceAuthentication: Job? = null
     private val fileDragSources = mutableListOf<Intent>()
-    private var photoTask: Job? = null
-    private var selectedPhotos: XRackOpenedDocuments? = null
+    private var mediaPickerTask: Job? = null
+    private var selectedMedia: XRackOpenedDocuments? = null
     private var shareTask: Job? = null
     private var fileTask: Job? = null
     private var pickedDocuments: XRackOpenedDocuments? = null
@@ -77,7 +88,9 @@ open class EmbeddedActivity : Activity() {
     private var reminderSettingsUpdates: Job? = null
     private var credentialTask: Job? = null
     private var locationFixture: LocationFixture? = null
+    private var motionFixture: MotionFixture? = null
     private var observedMediaPermission: Job? = null
+    private var stateStoreTask: Job? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,10 +104,15 @@ open class EmbeddedActivity : Activity() {
         val anchoredFileDrag = intent.getBooleanExtra("xrack-file-drag", false)
         val fileDrop = intent.getBooleanExtra("xrack-file-drop", false) || anchoredFileDrag
         val photoPicker = intent.getBooleanExtra("xrack-photo-picker", false)
+        val videoPicker = intent.getBooleanExtra("xrack-video-picker", false)
+        val contactPicker = intent.getBooleanExtra("xrack-contact-picker", false)
+        val barcodeReader = intent.getBooleanExtra("xrack-barcode-reader", false)
         val shareSheet = intent.getBooleanExtra("xrack-share-sheet", false)
         val documentPicker = intent.getBooleanExtra("xrack-document-picker", false)
         val activation = XRackLocalNotifications.activation(intent)
-        val reminders = intent.getBooleanExtra("xrack-reminders", false) || activation != null
+        val reminderDocumentUri = if (this is ReminderDocumentActivity) intent.data else null
+        val reminders = this is ReminderDocumentActivity ||
+            intent.getBooleanExtra("xrack-reminders", false) || activation != null
         val module = when {
             video -> prepareMediaFixture("video", "sync.mp4")
             sound -> prepareMediaFixture("sound", "click.wav")
@@ -105,7 +123,10 @@ open class EmbeddedActivity : Activity() {
                 reminders -> "local-notifications.mlir"
                 documentPicker -> "document-picker.mlir"
                 shareSheet -> "share-sheet.mlir"
+                barcodeReader -> "barcode-reader.mlir"
+                contactPicker -> "contact-picker.mlir"
                 photoPicker -> "photo-picker.mlir"
+                videoPicker -> "video-picker.mlir"
                 fileDrop -> "file-drop.mlir"
                 authentication -> "authentication.mlir"
                 else -> "consumer.mlir"
@@ -117,6 +138,31 @@ open class EmbeddedActivity : Activity() {
         }
         val view = XRackSurfaceView(this)
         xrack = view
+        if (videoPicker) {
+            view.open(module, "LibraryVideo")
+            showVideoPicker(view)
+            return
+        }
+        if (barcodeReader) {
+            view.open(module, "BarcodeReaderDemo")
+            showBarcodeReader(view)
+            return
+        }
+        if (contactPicker) {
+            view.open(module, "ContactPickerDemo")
+            showContactPicker(view)
+            return
+        }
+        if (intent.getBooleanExtra("xrack-motion", false)) {
+            view.open(module, "MotionConsumer")
+            motionFixture = MotionFixture(this, view)
+            setContentView(view)
+            return
+        }
+        if (intent.getBooleanExtra("xrack-state-store", false)) {
+            showStateStore(view, module)
+            return
+        }
         val haptics = intent.getBooleanExtra("xrack-haptics", false)
         val network = intent.getBooleanExtra("xrack-network", false)
         val documents = intent.getBooleanExtra("xrack-documents", false)
@@ -127,6 +173,8 @@ open class EmbeddedActivity : Activity() {
         val framePacing = intent.getBooleanExtra("xrack-frame-pacing", false)
         val keyboard = intent.getBooleanExtra("xrack-keyboard", false)
         val keyboardForm = intent.getBooleanExtra("xrack-keyboard-form", false)
+        val keyboardScroll = intent.getBooleanExtra("xrack-keyboard-scroll", false)
+        val contentSizing = intent.getBooleanExtra("xrack-content-size", false)
         val autofillForm = intent.getBooleanExtra("xrack-autofill-form", false)
         val contactAutofill = intent.getBooleanExtra("xrack-contact-autofill", false)
         val privacyForm = intent.getBooleanExtra("xrack-screen-privacy", false)
@@ -142,6 +190,7 @@ open class EmbeddedActivity : Activity() {
             view.installSystemBack(this, ::finishAfterTransition)
         }
         val padded = !geometry || intent.getBooleanExtra("xrack-geometry-padded", false)
+        val hostHandlesKeyboard = geometry && intent.getBooleanExtra("xrack-geometry-keyboard-host", false)
         if (geometry) {
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
@@ -169,6 +218,8 @@ open class EmbeddedActivity : Activity() {
             framePacing -> "FramePacingConsumer"
             keyboard -> "HardwareKeyboardConsumer"
             keyboardForm -> "KeyboardFormConsumer"
+            keyboardScroll -> "KeyboardScrollConsumer"
+            contentSizing -> "EmbeddedSizingConsumer"
             autofillForm -> "AutofillConsumer"
             contactAutofill -> "ContactAutofillConsumer"
             privacyForm -> "ScreenPrivacyConsumer"
@@ -196,6 +247,34 @@ open class EmbeddedActivity : Activity() {
         }
         if (keyboardForm) {
             showKeyboardForm(view)
+            return
+        }
+        if (contentSizing) {
+            view.sizeToContent = true
+            setContentView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setOnApplyWindowInsetsListener { layout, insets ->
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                        layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    }
+                    insets
+                }
+                addView(view, LinearLayout.LayoutParams(-2, -2))
+                addView(TextView(context).apply { text = "Native sizing footer" })
+            })
+            return
+        }
+        if (keyboardScroll) {
+            if (intent.hasExtra("xrack-parent-scroll")) {
+                showParentScroll(view, intent.getBooleanExtra("xrack-parent-scroll", false))
+            } else {
+                setContentView(view)
+            }
+            return
+        }
+        if (video && intent.getBooleanExtra("xrack-audio-route-fixture", false)) {
+            showAudioRouteFixture(view)
             return
         }
         if (autofillForm || contactAutofill) {
@@ -240,8 +319,8 @@ open class EmbeddedActivity : Activity() {
             return
         }
         if (reminders) {
-            showReminders(view)
-            activation?.let { showReminderActivation(view, it) }
+            showReminders(view, reminderDocumentUri)
+            if (savedInstanceState == null) activation?.let { showReminderActivation(view, it) }
             return
         }
         if (documentPicker) {
@@ -295,6 +374,11 @@ open class EmbeddedActivity : Activity() {
             return
         }
         if (framePacing) {
+            view.setValue("frame-rate-control", XRackValue.Bool(true))
+            view.on("update-frame-rate") { arguments ->
+                (arguments.firstOrNull() as? XRackValue.Int)?.let { animationFrameRate = it.value.toInt() }
+                null
+            }
             view.setValue("observe-submissions", XRackValue.Bool(true))
             view.on("read-submissions") { XRackValue.Int(submittedFrameCount) }
             setContentView(view)
@@ -471,7 +555,10 @@ open class EmbeddedActivity : Activity() {
                 setOnApplyWindowInsetsListener { layout, insets ->
                     if (Build.VERSION.SDK_INT >= 30) {
                         val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                        layout.setPadding(inset + bars.left, inset + bars.top, inset + bars.right, inset + bars.bottom)
+                        val bottom = if (hostHandlesKeyboard) {
+                            maxOf(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom)
+                        } else bars.bottom
+                        layout.setPadding(inset + bars.left, inset + bars.top, inset + bars.right, inset + bottom)
                     } else {
                         layout.setPadding(
                             inset + insets.systemWindowInsetLeft,
@@ -553,6 +640,80 @@ open class EmbeddedActivity : Activity() {
         })
     }
 
+    private fun showStateStore(view: XRackSurfaceView, module: File) {
+        val store = XRackStateStore(this)
+        val key = "verification/preferences"
+        val loading = TextView(this).apply { text = "Loading preferences" }
+        setContentView(loading)
+        stateStoreTask = MainScope().launch {
+            try {
+                if (intent.getBooleanExtra("xrack-state-store-reset", false)) store.remove(key)
+                val state = store.load(key)
+                view.open(module, "StoredSettingsConsumer", restoring = state)
+                if (state != null) view.setValue("storage-status", XRackValue.String("Preferences restored"))
+                view.on("save-preferences") {
+                    if (stateStoreTask?.isActive == true) return@on null
+                    val snapshot = view.saveState("item-count", "theme-choice")
+                    stateStoreTask = MainScope().launch {
+                        try {
+                            store.save(key, snapshot)
+                            view.setValue("storage-status", XRackValue.String("Preferences saved"))
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            view.setValue("storage-status", XRackValue.String("Save failed: ${error.message}"))
+                        }
+                    }
+                    null
+                }
+                view.on("clear-preferences") {
+                    if (stateStoreTask?.isActive == true) return@on null
+                    stateStoreTask = MainScope().launch {
+                        try {
+                            store.remove(key)
+                            view.setValue("storage-status", XRackValue.String("Preferences cleared"))
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            view.setValue("storage-status", XRackValue.String("Clear failed: ${error.message}"))
+                        }
+                    }
+                    null
+                }
+                setContentView(view)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                loading.text = "Load failed: ${error.message}"
+            }
+        }
+    }
+
+    private fun showParentScroll(view: XRackSurfaceView, allowParentScroll: Boolean) {
+        view.allowParentScrollInterception = allowParentScroll
+        val density = resources.displayMetrics.density
+        val status = TextView(this).apply { text = "Native parent at start" }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(view, LinearLayout.LayoutParams(-1, (620 * density).toInt()))
+            addView(TextView(context).apply { text = "Native footer" },
+                LinearLayout.LayoutParams(-1, (540 * density).toInt()))
+        }
+        val scroll = ScrollView(this).apply {
+            addView(content)
+            setOnScrollChangeListener { _, _, y, _, previousY ->
+                if ((y > 0) != (previousY > 0)) {
+                    status.text = if (y > 0) "Native parent moved" else "Native parent at start"
+                }
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(status)
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+    }
+
     private fun showKeyboardForm(view: XRackSurfaceView) {
         view.showSoftInputOnFocus = false
         val status = TextView(this)
@@ -617,6 +778,33 @@ open class EmbeddedActivity : Activity() {
             }
             addView(probe)
             addView(status)
+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+    }
+
+    private fun showAudioRouteFixture(view: XRackSurfaceView) {
+        val disconnect = Button(this).apply {
+            setAllCaps(false)
+            text = "Simulate audio unplug"
+            setOnClickListener {
+                // Call the SDK's actual in-process receiver. Android reserves this broadcast for the system.
+                val current = XRackAudioFocus::class.java.getDeclaredField("current").apply { isAccessible = true }
+                val grant = checkNotNull(current.get(null)) { "No active XRack audio focus grant" }
+                val noisy = grant.javaClass.getDeclaredField("noisy").apply { isAccessible = true }
+                val receiver = noisy.get(grant) as BroadcastReceiver
+                receiver.onReceive(this@EmbeddedActivity, Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { layout, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                }
+                insets
+            }
+            addView(disconnect)
             addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         })
     }
@@ -765,7 +953,7 @@ open class EmbeddedActivity : Activity() {
         documentImport = MainScope().launch {
             try {
                 val text = XRackOpenedDocuments.copyFromIntent(this@EmbeddedActivity, intent, 4096L).use { batch ->
-                    batch.files.joinToString(" | ") { it.readText().trim() }
+                    (listOfNotNull(batch.sharedText) + batch.files.map { it.readText().trim() }).joinToString(" | ")
                 }
                 view.setValue("document-status", XRackValue.String("Documents received"))
                 view.setValue("contents", XRackValue.String(text))
@@ -823,17 +1011,24 @@ open class EmbeddedActivity : Activity() {
     override fun onResume() {
         super.onResume()
         locationFixture?.resume()
+        motionFixture?.resume()
     }
 
     override fun onPause() {
         locationFixture?.pause()
+        motionFixture?.pause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        barcodeTask?.cancel()
+        contactPickerTask?.cancel()
+        stateStoreTask?.cancel()
         observedMediaPermission?.cancel()
         locationFixture?.close()
         locationFixture = null
+        motionFixture?.close()
+        motionFixture = null
         credentialTask?.cancel()
         reminderTask?.cancel()
         reminderSettingsUpdates?.cancel()
@@ -841,8 +1036,8 @@ open class EmbeddedActivity : Activity() {
         fileTask?.cancel()
         pickedDocuments?.close()
         shareTask?.cancel()
-        photoTask?.cancel()
-        selectedPhotos?.close()
+        mediaPickerTask?.cancel()
+        selectedMedia?.close()
         fileDragSources.forEach { XRackShareProvider.discard(this, it) }
         deviceAuthentication?.cancel()
         documentImport?.cancel()
@@ -938,7 +1133,7 @@ open class EmbeddedActivity : Activity() {
         setContentView(view)
     }
 
-    private fun showReminders(view: XRackSurfaceView) {
+    private fun showReminders(view: XRackSurfaceView, documentUri: Uri?) {
         val activity = this
         reminderPanel = view
         updateReminderAuthorization(view)
@@ -975,9 +1170,12 @@ open class EmbeddedActivity : Activity() {
         }
         view.on("schedule-reminder") {
             submit("Reminder scheduled") {
-                XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
+                XRackLocalNotifications.scheduleWithActions(activity, XRackLocalNotifications.Request(
                     "field-trip", "XRack field trip", "Review the itinerary", "itinerary/42", delayMillis = 1_000,
-                ))
+                ), listOf(
+                    XRackLocalNotifications.Action("Review details", "itinerary/42/details"),
+                    XRackLocalNotifications.Action("Open map", "itinerary/42/map"),
+                ), documentUri)
             }
             null
         }
@@ -985,7 +1183,7 @@ open class EmbeddedActivity : Activity() {
             submit("Cancelable reminder scheduled") {
                 XRackLocalNotifications.schedule(activity, XRackLocalNotifications.Request(
                     "discard", "XRack canceled reminder", "This reminder will be canceled", delayMillis = 60_000,
-                ))
+                ), documentUri)
             }
             null
         }
@@ -993,7 +1191,24 @@ open class EmbeddedActivity : Activity() {
             submit("Reminder canceled") { XRackLocalNotifications.cancel(activity, "discard") }
             null
         }
-        setContentView(view)
+        if (documentUri == null) {
+            setContentView(view)
+        } else {
+            setContentView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setOnApplyWindowInsetsListener { layout, insets ->
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                        layout.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    }
+                    insets
+                }
+                addView(TextView(this@EmbeddedActivity).apply {
+                    text = "Reminder document ${documentUri.lastPathSegment}"
+                })
+                addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+            })
+        }
     }
 
     private fun showDocumentPicker(view: XRackSurfaceView) {
@@ -1085,14 +1300,173 @@ open class EmbeddedActivity : Activity() {
         setContentView(view)
     }
 
+    private fun showBarcodeReader(view: XRackSurfaceView) {
+        fun fixture(name: String): File = File(cacheDir, name).also { file ->
+            assets.open(name).use { input -> file.outputStream().use { input.copyTo(it) } }
+        }
+        val sample = fixture("barcode-codes.png")
+        val blank = fixture("barcode-blank.png")
+        fun status(message: String) = view.setValue("status", XRackValue.String(message))
+        fun run(task: suspend () -> List<XRackBarcodeReader.Barcode>?, emptyStatus: String = "Selection canceled") {
+            if (barcodeTask?.isActive == true) return
+            view.setValue("busy", XRackValue.Bool(true))
+            barcodeTask = MainScope().launch {
+                try {
+                    val codes = task()
+                    if (codes == null) {
+                        status(emptyStatus)
+                    } else {
+                        status(if (codes.isEmpty()) "No barcodes found" else "Barcodes decoded")
+                        view.setValue("contents", XRackValue.String(codes.joinToString(" | ") {
+                            "${it.format.value}: ${it.text}"
+                        }))
+                    }
+                } catch (canceled: CancellationException) {
+                    throw canceled
+                } catch (failure: Exception) {
+                    status(failure.message ?: "Barcode decoding failed")
+                } finally {
+                    if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                }
+            }
+        }
+        view.on("take-photo") {
+            run(task = { XRackCamera.capturePhoto(this@EmbeddedActivity)?.use { XRackBarcodeReader.decodeImage(it.file) } })
+            null
+        }
+        view.on("choose-photo") {
+            run(task = {
+                XRackPhotoPicker.pickImages(this@EmbeddedActivity)?.use {
+                    XRackBarcodeReader.decodeImage(it.files.first())
+                }
+            })
+            null
+        }
+        view.on("scan-sample") { run(task = { XRackBarcodeReader.decodeImage(sample) }); null }
+        view.on("scan-blank") { run(task = { XRackBarcodeReader.decodeImage(blank) }); null }
+        view.on("save-sample") {
+            run(task = { XRackPhotoLibrary.saveImage(this@EmbeddedActivity, sample); null }, emptyStatus = "Sample saved")
+            null
+        }
+        setContentView(view)
+    }
+
+    private fun showContactPicker(view: XRackSurfaceView) {
+        fun pick(field: XRackContactPicker.Field) {
+            if (contactPickerTask?.isActive == true) return
+            view.setValue("busy", XRackValue.Bool(true))
+            contactPickerTask = MainScope().launch {
+                try {
+                    val selected = XRackContactPicker.pick(this@EmbeddedActivity, field)
+                    if (selected == null) {
+                        view.setValue("status", XRackValue.String("Selection canceled"))
+                    } else {
+                        view.setValue("status", XRackValue.String("Contact selected"))
+                        view.setValue("contact-name", XRackValue.String(selected.name))
+                        val property = if (field == XRackContactPicker.Field.Phone) "phone" else "email-address"
+                        view.setValue(property, XRackValue.String(selected.value))
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    view.setValue("status", XRackValue.String(error.message ?: "Contact selection failed"))
+                } finally {
+                    if (!isDestroyed) view.setValue("busy", XRackValue.Bool(false))
+                }
+            }
+        }
+        view.on("pick-phone") { pick(XRackContactPicker.Field.Phone); null }
+        view.on("pick-email") { pick(XRackContactPicker.Field.Email); null }
+        setContentView(view)
+    }
+
+    private fun showVideoPicker(view: XRackSurfaceView) {
+        val budget = intent.getLongExtra("xrack-video-byte-limit", 256L * 1024 * 1024)
+        view.on("choose-video") {
+            if (mediaPickerTask?.isActive != true) {
+                view.setValue("picking", XRackValue.Bool(true))
+                view.setValue("selection-status", XRackValue.String("Choosing a video"))
+                mediaPickerTask = MainScope().launch {
+                    var pending: XRackOpenedDocuments? = null
+                    try {
+                        val picked = XRackPhotoPicker.pickVideos(this@EmbeddedActivity, maxTotalBytes = budget)
+                        pending = picked
+                        val file = picked?.files?.singleOrNull()
+                        if (file != null) {
+                            view.setValue("video-source", XRackValue.String(file.absolutePath))
+                            selectedMedia?.close()
+                            selectedMedia = picked
+                            pending = null
+                            view.setValue("selection-status", XRackValue.String("Video selected"))
+                        } else {
+                            view.setValue("selection-status", XRackValue.String("Selection canceled"))
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        view.setValue("selection-status", XRackValue.String("Video import failed"))
+                    } finally {
+                        pending?.close()
+                        if (!isDestroyed) view.setValue("picking", XRackValue.Bool(false))
+                    }
+                }
+            }
+            null
+        }
+        setContentView(view)
+        if (intent.getBooleanExtra("xrack-seed-video", false) && Build.VERSION.SDK_INT >= 29) {
+            view.setValue("picking", XRackValue.Bool(true))
+            mediaPickerTask = MainScope().launch {
+                try {
+                    withContext(Dispatchers.IO) { seedTestVideo() }
+                    view.setValue("selection-status", XRackValue.String("Test video ready"))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    view.setValue("selection-status", XRackValue.String("Test video unavailable"))
+                } finally {
+                    if (!isDestroyed) view.setValue("picking", XRackValue.Bool(false))
+                }
+            }
+        }
+    }
+
+    private fun seedTestVideo() {
+        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val folder = "Movies/XRack SDK Tests/"
+        val name = "xrack-picker-test.mp4"
+        contentResolver.delete(
+            collection, "${MediaStore.Video.Media.RELATIVE_PATH}=? AND ${MediaStore.Video.Media.DISPLAY_NAME}=?",
+            arrayOf(folder, name),
+        )
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.RELATIVE_PATH, folder)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(contentResolver.insert(collection, values))
+        try {
+            val output = checkNotNull(contentResolver.openOutputStream(uri))
+            output.use { destination ->
+                assets.open("video/XRackResources.bundle/sync.mp4").use { it.copyTo(destination) }
+            }
+            val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            check(contentResolver.update(uri, publish, null, null) == 1)
+        } catch (error: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw error
+        }
+    }
+
     private fun showPhotoPicker(view: XRackSurfaceView) {
         fun status(text: String) { view.setValue("photo-status", XRackValue.String(text)) }
         fun busy(value: Boolean) { view.setValue("busy", XRackValue.Bool(value)) }
         fun choose(maxTotalBytes: Long) {
-            if (photoTask?.isActive == true) return
+            if (mediaPickerTask?.isActive == true) return
             busy(true)
             status("Picking photos")
-            photoTask = MainScope().launch {
+            mediaPickerTask = MainScope().launch {
                 var pending: XRackOpenedDocuments? = null
                 try {
                     val batch = XRackPhotoPicker.pickImages(this@EmbeddedActivity, 2, maxTotalBytes)
@@ -1110,8 +1484,8 @@ open class EmbeddedActivity : Activity() {
                         }
                     }
                     view.setValue("photo-sizes", XRackValue.String(sizes))
-                    selectedPhotos?.close()
-                    selectedPhotos = batch
+                    selectedMedia?.close()
+                    selectedMedia = batch
                     pending = null
                     status("Imported ${batch.files.size} photos")
                 } catch (error: CancellationException) {
@@ -1129,7 +1503,7 @@ open class EmbeddedActivity : Activity() {
         setContentView(view)
         if (intent.getBooleanExtra("xrack-seed-photos", false) && Build.VERSION.SDK_INT >= 29) {
             busy(true)
-            photoTask = MainScope().launch {
+            mediaPickerTask = MainScope().launch {
                 try {
                     withContext(Dispatchers.IO) { seedTestPhotos() }
                     status("Test photos ready")
@@ -1258,3 +1632,5 @@ open class EmbeddedActivity : Activity() {
 class OrientationActivity : EmbeddedActivity()
 
 class RestorationActivity : EmbeddedActivity()
+
+class ReminderDocumentActivity : EmbeddedActivity()

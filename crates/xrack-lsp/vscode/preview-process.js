@@ -1,13 +1,14 @@
 const { spawn } = require('node:child_process');
 const files = require('node:fs/promises');
+const path = require('node:path');
 
 class PreviewProcess {
-    constructor(program, component, cwd, scale = 1, onLog, onDebugStop) {
+    constructor(program, component, cwd, scale = 1, onLog, onDebugStop, env) {
         this.program = program;
         this.temporary = component !== undefined;
         this.onDebugStop = onDebugStop;
         const args = this.temporary ? [component, String(scale)] : onDebugStop ? ['--debug'] : [];
-        this.child = spawn(program, args, { cwd, windowsHide: true });
+        this.child = spawn(program, args, { cwd, windowsHide: true, env });
         this.stderr = '';
         this.remaining = Buffer.alloc(0);
         this.stdout = this.child.stdout[Symbol.asyncIterator]();

@@ -1,0 +1,8 @@
+S . . . . . G
+. . . # . . .
+. . . . . . .
+[markers]
+portal west 1 0 east
+portal east 5 2 west
+pickup charge 5 2 battery
+waypoint overlook 5 1

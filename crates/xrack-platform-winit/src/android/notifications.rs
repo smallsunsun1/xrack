@@ -2,7 +2,10 @@ use super::directory::with_activity;
 use crate::local_notification::{Operation, Request};
 use crate::{MobileNotificationSettings, ReminderChannel};
 use android_activity::AndroidApp;
-use jni::{jni_sig, jni_str, objects::JValue};
+use jni::{
+    jni_sig, jni_str,
+    objects::{JObjectArray, JString, JValue},
+};
 
 pub(crate) fn settings(app: &AndroidApp) -> Result<MobileNotificationSettings, String> {
     let packed = with_activity(app, |env, activity| {
@@ -31,7 +34,7 @@ pub(crate) async fn present(request: Request, app: AndroidApp) {
         return;
     }
     let result = match request.operation {
-        Operation::Schedule(notification) => {
+        Operation::Schedule(notification, actions) => {
             let delay = notification
                 .delay
                 .as_millis()
@@ -43,16 +46,25 @@ pub(crate) async fn present(request: Request, app: AndroidApp) {
                     let body = env.new_string(&notification.body)?;
                     let route =
                         env.new_string(notification.route.as_deref().unwrap_or_default())?;
+                    let action_fields =
+                        JObjectArray::<JString>::new(env, actions.len() * 2, JString::null())?;
+                    for (index, action) in actions.iter().enumerate() {
+                        let title = env.new_string(&action.title)?;
+                        let route = env.new_string(&action.route)?;
+                        action_fields.set_element(env, index * 2, &title)?;
+                        action_fields.set_element(env, index * 2 + 1, &route)?;
+                    }
                     env.call_method(
                         activity,
-                        jni_str!("scheduleLocalNotification"),
-                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V"),
+                        jni_str!("scheduleLocalNotificationWithActions"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J[Ljava/lang/String;)V"),
                         &[
                             JValue::Object(id.as_ref()),
                             JValue::Object(title.as_ref()),
                             JValue::Object(body.as_ref()),
                             JValue::Object(route.as_ref()),
                             JValue::Long(delay),
+                            JValue::Object(action_fields.as_ref()),
                         ],
                     )?;
                     Ok(())

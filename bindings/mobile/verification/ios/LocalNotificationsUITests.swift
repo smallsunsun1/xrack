@@ -24,6 +24,19 @@ final class LocalNotificationsUITests: XCTestCase {
     }
 
     @MainActor
+    func testNotificationActionAfterColdLaunch() {
+        continueAfterFailure = false
+        let (app, springboard) = launchAuthorizedApp()
+        app.buttons["Schedule reminder"].tap()
+        XCTAssertTrue(app.staticTexts["Reminder scheduled"].waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 8))
+        openReminder(app, from: springboard, action: "Open map")
+        XCTAssertTrue(app.staticTexts["Opened field-trip: itinerary/42/map"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
     func testReminderReturnsToTheWindowThatScheduledIt() throws {
         continueAfterFailure = false
         let (app, springboard) = launchAuthorizedApp()
@@ -32,29 +45,32 @@ final class LocalNotificationsUITests: XCTestCase {
         let windows = app.navigationBars.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "xrack-reminder-window-"
         ))
-        let original = windows.firstMatch
-        XCTAssertTrue(original.waitForExistence(timeout: 8))
-        let originalID = original.identifier
+        let originalBar = windows.firstMatch
+        XCTAssertTrue(originalBar.waitForExistence(timeout: 8))
+        let originalID = originalBar.identifier
+        let original = app.windows.containing(.navigationBar, identifier: originalID).firstMatch
 
-        app.buttons["Schedule reminder"].tap()
-        XCTAssertTrue(app.staticTexts["Reminder scheduled"].waitForExistence(timeout: 8))
-        openWindow.tap()
-        let other = windows.matching(NSPredicate(format: "identifier != %@", originalID)).firstMatch
-        XCTAssertTrue(other.waitForExistence(timeout: 12), app.debugDescription)
-        let otherID = other.identifier
-        XCTAssertTrue(app.staticTexts["No reminder opened"].waitForExistence(timeout: 8))
+        original.buttons["Schedule reminder"].tap()
+        XCTAssertTrue(original.staticTexts["Reminder scheduled"].waitForExistence(timeout: 8))
+        original.buttons["Open another reminder window"].tap()
+        let otherBar = windows.matching(NSPredicate(format: "identifier != %@", originalID)).firstMatch
+        XCTAssertTrue(otherBar.waitForExistence(timeout: 12), app.debugDescription)
+        let otherID = otherBar.identifier
+        let other = app.windows.containing(.navigationBar, identifier: otherID).firstMatch
+        XCTAssertTrue(other.staticTexts["No reminder opened"].waitForExistence(timeout: 8))
 
         openReminder(app, from: springboard)
-        let opened = app.staticTexts["Opened field-trip: itinerary/42"]
-        let originalIsActive = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            windows.firstMatch.identifier == originalID && opened.isHittable
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [originalIsActive], timeout: 12), .completed, app.debugDescription)
+        let opened = original.staticTexts["Opened field-trip: itinerary/42"]
+        XCTAssertTrue(opened.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(opened.isHittable)
+        XCTAssertTrue(other.staticTexts["No reminder opened"].exists)
 
-        openWindow.tap()
-        let fresh = windows.matching(NSPredicate(format: "identifier != %@ AND identifier != %@", originalID, otherID))
-        XCTAssertTrue(fresh.firstMatch.waitForExistence(timeout: 12))
-        XCTAssertTrue(app.staticTexts["No reminder opened"].waitForExistence(timeout: 8))
+        original.buttons["Open another reminder window"].tap()
+        let freshBar = windows.matching(NSPredicate(format: "identifier != %@ AND identifier != %@", originalID, otherID))
+            .firstMatch
+        XCTAssertTrue(freshBar.waitForExistence(timeout: 12))
+        let fresh = app.windows.containing(.navigationBar, identifier: freshBar.identifier).firstMatch
+        XCTAssertTrue(fresh.staticTexts["No reminder opened"].waitForExistence(timeout: 8))
     }
 
     @MainActor
@@ -83,7 +99,9 @@ final class LocalNotificationsUITests: XCTestCase {
     }
 
     @MainActor
-    private func openReminder(_ app: XCUIApplication, from springboard: XCUIApplication) {
+    private func openReminder(
+        _ app: XCUIApplication, from springboard: XCUIApplication, action: String? = nil
+    ) {
         let reminder = springboard.staticTexts["XRack field trip"].firstMatch
         if !reminder.waitForExistence(timeout: 12) {
             let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0))
@@ -91,7 +109,15 @@ final class LocalNotificationsUITests: XCTestCase {
             top.press(forDuration: 0.05, thenDragTo: bottom)
         }
         XCTAssertTrue(reminder.waitForExistence(timeout: 15), springboard.debugDescription)
-        reminder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let row = reminder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        if let action {
+            row.press(forDuration: 1)
+            let button = springboard.buttons[action].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), springboard.debugDescription)
+            button.tap()
+        } else {
+            row.tap()
+        }
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
     }
 }

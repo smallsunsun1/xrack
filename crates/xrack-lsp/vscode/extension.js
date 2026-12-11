@@ -4,6 +4,7 @@ const vscode = require('vscode');
 const { registerAttach } = require('./attach');
 const { registerDebugger } = require('./debugger');
 const { registerPreview } = require('./preview');
+const { registerStageGrid } = require('./stage-grid');
 const { registerTiledImport } = require('./tiled-import');
 const { registerUiTests } = require('./ui-test');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
@@ -40,6 +41,9 @@ function serverCommand(context) {
 async function activate(context) {
     const openPreview = registerPreview(context, params =>
         client?.isRunning() ? client.sendRequest('xrack/sceneObjectSource', params) : undefined);
+    registerStageGrid(context, params =>
+        client?.isRunning() ? client.sendRequest('xrack/stageGrid', params) : undefined, openPreview, params =>
+        client?.isRunning() ? client.sendRequest('xrack/stageEditObjects', params) : undefined);
     registerDebugger(context, openPreview);
     registerTiledImport(context, openPreview);
     registerAttach(context);
@@ -52,7 +56,7 @@ async function activate(context) {
         'XRack',
         { command, transport: TransportKind.stdio },
         {
-            documentSelector: [{ language: 'xrack' }],
+            documentSelector: [{ language: 'xrack' }, { language: 'xrack-stage' }],
             synchronize: { fileEvents: watcher },
             initializationOptions: {
                 indexCacheUri: context.storageUri?.scheme === 'file'

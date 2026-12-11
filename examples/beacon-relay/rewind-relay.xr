@@ -1,0 +1,239 @@
+import { CheckpointData, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue }
+    from "../../crates/xrack/ui/checkpoints.xr";
+import { GameStateHistory } from "../../crates/xrack/ui/game_history.xr";
+import { GridMove, GridMoveIntent, GridMoveStatus, GridTraffic } from "../../crates/xrack/ui/grid_traffic.xr";
+
+struct CargoBoard { pilot: int, crate-a: int, crate-b: int, steps: int }
+
+export component RewindRelay inherits Window {
+    title: "XRack · Rewind Relay"; width: 794px; height: 452px; background: #132029;
+
+    out property <int> pilot <- root.board.pilot;
+    out property <int> crate-a <- root.board.crate-a;
+    out property <int> crate-b <- root.board.crate-b;
+    out property <int> steps <- root.board.steps;
+    out property <bool> secured <- root.on-pad(root.board.crate-a) && root.on-pad(root.board.crate-b);
+    out property <bool> can-undo <- history.can-undo;
+    out property <bool> can-redo <- history.can-redo;
+    out property <int> history-index <- history.index;
+    out property <int> history-count <- history.count;
+
+    private property <CargoBoard> initial: CargoBoard { pilot: 18, crate-a: 19, crate-b: 28, steps: 0 };
+    private property <CargoBoard> board: root.initial;
+    private property <GridMove> no-move;
+    private property <[int]> walls: [
+        1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 0, 0, 1, 0, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 0, 0, 1,
+        1, 0, 0, 1, 0, 0, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+
+    traffic := GridTraffic {
+        columns: 8; cell-count <- Model.count(root.walls);
+        can-enter(intent, cell) => { root.walkable(cell) }
+    }
+    history := GameStateHistory {
+        apply(state) => { root.restore-board(state) }
+    }
+
+    pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
+    pure function on-pad(cell: int) -> bool { cell == 21 || cell == 29 }
+    pure function valid(board: CargoBoard) -> bool {
+        root.walkable(board.pilot) && root.walkable(board.crate-a) && root.walkable(board.crate-b)
+            && board.pilot != board.crate-a && board.pilot != board.crate-b && board.crate-a != board.crate-b
+            && board.steps >= 0
+    }
+
+    pure function count-field(key: string, value: int) -> CheckpointField {
+        CheckpointField { key: key, value: CheckpointValue::Count(value) }
+    }
+
+    pure function snapshot(board: CargoBoard) -> CheckpointSnapshot {
+        CheckpointSnapshot { id: "cargo-board", spawn: CheckpointSpawn::Unset, fields: [
+            root.count-field("pilot", board.pilot), root.count-field("crate-a", board.crate-a),
+            root.count-field("crate-b", board.crate-b), root.count-field("steps", board.steps),
+        ] }
+    }
+
+    pure function read-cell(state: CheckpointSnapshot, key: string) -> int {
+        match CheckpointData.value(state, key) {
+            Count(value) => value, Missing => -1, Flag(_) => -1, Number(_) => -1,
+            Text(_) => -1, Position2D(_) => -1, Position3D(_) => -1,
+        }
+    }
+
+    callback restore-board(state: CheckpointSnapshot) -> bool => {
+        let next = CargoBoard {
+            pilot: root.read-cell(state, "pilot"), crate-a: root.read-cell(state, "crate-a"),
+            crate-b: root.read-cell(state, "crate-b"), steps: root.read-cell(state, "steps"),
+        };
+        let accepted = state.id == "cargo-board" && root.valid(next);
+        if accepted { root.board = next; }
+        accepted
+    }
+
+    callback reset() => {
+        if history.begin(root.snapshot(root.initial), "Start") { root.board = root.initial; }
+    }
+
+    callback move(dx: int, dy: int) -> bool => {
+        let cardinal = (dx == 1 || dx == -1) && dy == 0 || dx == 0 && (dy == 1 || dy == -1);
+        let start = cardinal && !root.secured && root.board.steps < 9223372036854775807;
+        if start && history.count == 0 { history.begin(root.snapshot(root.board), "Start"); }
+        let delta = start ? dy * 8 + dx : 0;
+        let before = root.board;
+        let target = before.pilot + delta;
+        let a-to = target == before.crate-a ? before.crate-a + delta : before.crate-a;
+        let b-to = target == before.crate-b ? before.crate-b + delta : before.crate-b;
+        let resolved = start && traffic.resolve([
+            GridMoveIntent { id: "pilot", from: before.pilot, to: target, priority: 0 },
+            GridMoveIntent { id: "crate-a", from: before.crate-a, to: a-to, priority: 0 },
+            GridMoveIntent { id: "crate-b", from: before.crate-b, to: b-to, priority: 0 },
+        ]);
+        let pilot = Model.at(traffic.moves, 0, root.no-move);
+        let crate-a = Model.at(traffic.moves, 1, root.no-move);
+        let crate-b = Model.at(traffic.moves, 2, root.no-move);
+        let moved = resolved && pilot.status == GridMoveStatus::Moved;
+        let next = CargoBoard {
+            pilot: pilot.cell, crate-a: crate-a.cell, crate-b: crate-b.cell,
+            steps: moved ? before.steps + 1 : before.steps,
+        };
+        let committed = moved && root.valid(next) && history.record(root.snapshot(next),
+            a-to != before.crate-a || b-to != before.crate-b ? "Push" : "Move");
+        if committed { root.board = next; }
+        committed
+    }
+
+    callback undo() -> bool => { history.undo() }
+    callback redo() -> bool => { history.redo() }
+
+    callback key(event: KeyEvent) -> EventResult => {
+        let dx = event.key == "ArrowLeft" ? -1 : event.key == "ArrowRight" ? 1 : 0;
+        let dy = event.key == "ArrowUp" ? -1 : event.key == "ArrowDown" ? 1 : 0;
+        let shortcut = event.modifiers.primary || event.modifiers.control || event.modifiers.meta;
+        let letter = Strings.lowercase(event.key);
+        let undo = shortcut && letter == "z" && !event.modifiers.shift;
+        let redo = shortcut && (letter == "y" || letter == "z" && event.modifiers.shift);
+        if dx != 0 || dy != 0 { root.move(dx, dy); }
+        else if undo { root.undo(); }
+        else if redo { root.redo(); }
+        dx != 0 || dy != 0 || undo || redo ? EventResult.accept : EventResult.reject
+    }
+
+    pure function position(cell: int, height: float) -> point3d {
+        Point3D.new(cell % 8 - 3.5, height, cell / 8 - 2.5)
+    }
+
+    input := FocusScope {
+        width: 794px; height: 452px; initial-focus <- right-button;
+        capture-key-pressed(event) => { root.key(event) }
+
+        Text { x: 24px; y: 14px; text: "Rewind Relay"; font-size: 32px; color: #eff6f6; }
+        cargo-status := Text { x: 24px; y: 62px; color: #adc5cb;
+            text <- root.secured ? Strings.format("Cargo secured · {} moves", root.steps)
+                : Strings.format("Moves {}", root.steps); }
+        timeline-status := Text { x: 427px; y: 62px; width: 343px; horizontal-alignment: right; color: #ffc77f;
+            text <- Strings.format("{}    ·    State {} / {}", history.index < 0 ? "Start" : history.label,
+                Math.max(1, history.index + 1), Math.max(1, history.count)); }
+
+        Rectangle {
+            x: 24px; y: 100px; width: 364px; height: 242px; border-radius: 8px; background: #203642;
+            Text { x: 14px; y: 11px; text: "2D · Cargo map"; color: #e0f2f2; }
+            for cell in 48: Rectangle {
+                x <- 54px + (cell % 8) * 32px; y <- 42px + (cell / 8) * 32px;
+                width: 30px; height: 30px; border-radius: 3px;
+                background <- !root.walkable(cell) ? #2f414c : root.on-pad(cell) ? #46876f : #385866;
+            }
+            Rectangle { x <- 60px + (root.crate-a % 8) * 32px; y <- 48px + (root.crate-a / 8) * 32px;
+                width: 18px; height: 18px; border-radius: 3px; background: #ffc083; }
+            Rectangle { x <- 60px + (root.crate-b % 8) * 32px; y <- 48px + (root.crate-b / 8) * 32px;
+                width: 18px; height: 18px; border-radius: 3px; background: #ffc083; }
+            Rectangle { x <- 59px + (root.pilot % 8) * 32px; y <- 47px + (root.pilot / 8) * 32px;
+                width: 20px; height: 20px; border-radius: 10px; background: #83dfd1; }
+        }
+        SceneView3D {
+            x: 406px; y: 100px; width: 364px; height: 242px; camera: "eye";
+            scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+            eye := Camera3D { position: Point3D.new(1.1, 8.7, 6.4); look-at-point: Point3D.new(0, 0.1, 0);
+                orthographic-height: 7.3; }
+            Light3D { kind: "directional"; intensity: 1.25;
+                orientation: Quaternion3D.look-rotation(Vector3D.new(-0.52, -0.76, -0.33)); }
+            for cell in 48: Model3D {
+                mesh: "primitive:box"; position <- root.position(cell, 0);
+                scale <- Vector3D.new(0.95, root.walkable(cell) ? 0.12 : 0.48, 0.95);
+                color <- !root.walkable(cell) ? #374d56 : root.on-pad(cell) ? #46876f : #476a74;
+            }
+            Model3D { mesh: "primitive:box"; position <- root.position(root.crate-a, 0.38);
+                scale: Vector3D.new(0.57, 0.57, 0.57); color: #ffc083; }
+            Model3D { mesh: "primitive:box"; position <- root.position(root.crate-b, 0.38);
+                scale: Vector3D.new(0.57, 0.57, 0.57); color: #ffc083; }
+            Model3D { mesh: "primitive:sphere"; position <- root.position(root.pilot, 0.38);
+                scale: Vector3D.new(0.30, 0.30, 0.30); color: #83dfd1; }
+        }
+        Text { x: 421px; y: 111px; text: "3D · Cargo deck"; color: #e0f2f2; }
+
+        left-button := Button { x: 24px; y: 374px; width: 96px; height: 42px;
+            text: "Left"; clicked => { root.move(-1, 0); } }
+        up-button := Button { x: 132px; y: 374px; width: 96px; height: 42px;
+            text: "Up"; clicked => { root.move(0, -1); } }
+        down-button := Button { x: 240px; y: 374px; width: 96px; height: 42px;
+            text: "Down"; clicked => { root.move(0, 1); } }
+        right-button := Button { x: 348px; y: 374px; width: 96px; height: 42px;
+            text: "Right"; clicked => { root.move(1, 0); } }
+        undo-button := Button { x: 456px; y: 374px; width: 96px; height: 42px;
+            text: "Undo"; enabled <- history.can-undo; clicked => { root.undo(); } }
+        redo-button := Button { x: 564px; y: 374px; width: 96px; height: 42px;
+            text: "Redo"; enabled <- history.can-redo; clicked => { root.redo(); } }
+        reset-button := Button { x: 672px; y: 374px; width: 98px; height: 42px;
+            text: "Reset"; clicked => { root.reset(); } }
+    }
+}
+
+export component GameHistoryProbe inherits Window {
+    in-out property <bool> accept-restore: true;
+    in-out property <int> capacity: 3;
+    out property <int> count <- history.count;
+    out property <int> index <- history.index;
+    out property <int> restored: -1;
+    out property <string> label <- history.label;
+    out property <bool> can-redo <- history.can-redo;
+
+    private property <[CheckpointField]> fields: [CheckpointField { key: "counter", value: CheckpointValue::Count(0) }];
+    private property <[CheckpointField]> restored-view;
+    history := GameStateHistory {
+        capacity <- root.capacity;
+        apply(state) => {
+            if root.accept-restore {
+                root.restored-view = state.fields;
+                root.restored = match CheckpointData.value(state, "counter") {
+                    Count(value) => value, Missing => -1, Flag(_) => -1, Number(_) => -1,
+                    Text(_) => -1, Position2D(_) => -1, Position3D(_) => -1,
+                };
+            }
+            root.accept-restore
+        }
+    }
+
+    callback begin() -> bool => {
+        history.begin(CheckpointSnapshot { id: "probe", spawn: CheckpointSpawn::Unset, fields: root.fields }, "Initial")
+    }
+    callback mutate(value: int) => {
+        Model.set(root.fields, 0, CheckpointField { key: "counter", value: CheckpointValue::Count(value) });
+    }
+    callback mutate-restored-view() => {
+        Model.set(root.restored-view, 0, CheckpointField { key: "counter", value: CheckpointValue::Count(99) });
+    }
+    callback record(value: int) -> bool => {
+        root.mutate(value);
+        history.record(CheckpointSnapshot { id: "probe", spawn: CheckpointSpawn::Unset, fields: root.fields },
+            Strings.format("State {}", value))
+    }
+    callback invalid() -> bool => {
+        history.record(CheckpointSnapshot { id: "", spawn: CheckpointSpawn::Unset, fields: root.fields }, "Invalid")
+    }
+    callback seek(index: int) -> bool => { history.seek(index) }
+    callback undo() -> bool => { history.undo() }
+    callback redo() -> bool => { history.redo() }
+}

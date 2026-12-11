@@ -1,0 +1,281 @@
+export struct TurnParticipant { id: string, initiative: int, action-points: int }
+export struct GameTurn { participant: TurnParticipant, ticket: int, budget: int, remaining: int }
+export struct TurnBudgetEffect { id: string, adjustment: int, turns: int }
+export struct TurnSavedParticipant { id: string, participant: TurnParticipant, next-round: int, effects: [TurnBudgetEffect] }
+export struct TurnSaveState {
+    valid: bool, round: int, active-id: string, budget: int, remaining: int, participants: [TurnSavedParticipant],
+}
+
+component TurnSaveCodec inherits Rectangle {
+    private property <string> version: "game-turns-1";
+    private property <[string]> tokens;
+    private property <[TurnSavedParticipant]> roster;
+    private property <TurnSavedParticipant> missing;
+    private property <[TurnBudgetEffect]> effects;
+    private property <int> cursor;
+    private property <bool> valid;
+
+    visible: false;
+
+    callback encode(state: TurnSaveState) -> [string] => {
+        root.tokens = [root.version, state.round + "", state.active-id, state.budget + "", state.remaining + "",
+            Model.count(state.participants) + ""];
+        for seat in state.participants {
+            Model.append(root.tokens, seat.id);
+            Model.append(root.tokens, seat.participant.initiative + "");
+            Model.append(root.tokens, seat.participant.action-points + "");
+            Model.append(root.tokens, seat.next-round + "");
+            Model.append(root.tokens, Model.count(seat.effects) + "");
+            for effect in seat.effects {
+                Model.append(root.tokens, effect.id);
+                Model.append(root.tokens, effect.adjustment + "");
+                Model.append(root.tokens, effect.turns + "");
+            }
+        }
+        let saved = root.tokens;
+        root.tokens = [];
+        saved
+    }
+
+    callback decode-effects(tokens: [string], count: int) => {
+        root.effects = [];
+        for index in count {
+            if root.valid {
+                let id = Model.at(tokens, root.cursor, "");
+                let adjustment = Model.at(tokens, root.cursor + 1, "");
+                let turns = Strings.to-int(Model.at(tokens, root.cursor + 2, ""), -1);
+                root.valid = id != "" && Strings.is-int(adjustment) && turns > 0
+                    && Model.index-of(root.effects, "id", id) < 0;
+                if root.valid {
+                    Model.append(root.effects, TurnBudgetEffect {
+                        id: id, adjustment: Strings.to-int(adjustment, 0), turns: turns,
+                    });
+                    root.cursor += 3;
+                }
+            }
+        }
+    }
+
+    callback decode-seat(tokens: [string], round: int, size: int) => {
+        root.valid = size - root.cursor >= 5;
+        if root.valid {
+            let id = Model.at(tokens, root.cursor, "");
+            let initiative = Model.at(tokens, root.cursor + 1, "");
+            let points = Strings.to-int(Model.at(tokens, root.cursor + 2, ""), -1);
+            let next = Strings.to-int(Model.at(tokens, root.cursor + 3, ""), -1);
+            let count = Strings.to-int(Model.at(tokens, root.cursor + 4, ""), -1);
+            root.cursor += 5;
+            root.valid = id != "" && Strings.is-int(initiative) && points >= 0
+                && (next == round || (round < 9223372036854775807 && next == round + 1))
+                && count >= 0 && count <= (size - root.cursor) / 3 && Model.index-of(root.roster, "id", id) < 0;
+            if root.valid {
+                root.decode-effects(tokens, count);
+                if root.valid {
+                    Model.append(root.roster, TurnSavedParticipant { id: id,
+                        participant: TurnParticipant { id: id, initiative: Strings.to-int(initiative, 0), action-points: points },
+                        next-round: next, effects: root.effects });
+                }
+                root.effects = [];
+            }
+        }
+    }
+
+    callback decode(tokens: [string]) -> TurnSaveState => {
+        let size = Model.count(tokens);
+        let round = Strings.to-int(Model.at(tokens, 1, ""), -1);
+        let active-id = Model.at(tokens, 2, "");
+        let budget = Strings.to-int(Model.at(tokens, 3, ""), -1);
+        let remaining = Strings.to-int(Model.at(tokens, 4, ""), -1);
+        let count = Strings.to-int(Model.at(tokens, 5, ""), -1);
+        root.cursor = 6;
+        root.valid = size >= 6 && Model.at(tokens, 0, "") == root.version
+            && round >= 0 && remaining >= 0 && remaining <= budget
+            && count >= 0 && count <= (size - 6) / 5
+            && (active-id == "" ? count == 0 && budget == 0 : round > 0 && round < 9223372036854775807);
+        if root.valid {
+            for index in count { if root.valid { root.decode-seat(tokens, round, size); } }
+        }
+        let active = Model.at(root.roster, Model.index-of(root.roster, "id", active-id), root.missing);
+        let accepted = root.valid && root.cursor == size
+            && (active-id == "" || (active.id != "" && active.next-round == round + 1));
+        if !accepted { root.roster = []; }
+        let state = TurnSaveState { valid: accepted, round: round, active-id: active-id,
+            budget: budget, remaining: remaining, participants: root.roster };
+        root.roster = [];
+        state
+    }
+}
+
+export component GameTurns inherits Rectangle {
+    out property <int> round: 0;
+    out property <GameTurn> active;
+    out property <int> participant-count <- Model.count(root.entries);
+
+    private property <[TurnSavedParticipant]> entries;
+    private property <[TurnSavedParticipant]> staged;
+    private property <[TurnBudgetEffect]> staged-effects;
+    private property <GameTurn> idle;
+    private property <TurnSavedParticipant> missing;
+    private property <TurnBudgetEffect> no-effect;
+    private property <TurnSaveState> invalid-save;
+    private property <int> sequence: 0;
+    private property <int> chosen;
+    private property <int> initiative;
+    private property <int> budget;
+    private property <bool> valid;
+    private property <bool> delivering;
+
+    visible: false;
+
+    codec := TurnSaveCodec {}
+
+    callback began(turn: GameTurn);
+
+    pure function valid-participant(participant: TurnParticipant) -> bool {
+        participant.id != "" && participant.action-points >= 0
+    }
+
+    pure function pending-budget-effect(participant: string, id: string) -> TurnBudgetEffect {
+        let row = Model.index-of(root.entries, "id", participant);
+        let entry = Model.at(root.entries, row, root.missing);
+        Model.at(entry.effects, Model.index-of(entry.effects, "id", id), root.no-effect)
+    }
+
+    callback prepare(participants: [TurnParticipant]) -> bool => {
+        root.staged = [];
+        root.valid = !Model.is-empty(participants);
+        for participant in participants {
+            if root.valid {
+                root.valid = root.valid-participant(participant) && Model.index-of(root.staged, "id", participant.id) < 0;
+                if root.valid {
+                    Model.append(root.staged, TurnSavedParticipant { id: participant.id, participant: participant, next-round: 1, effects: [] });
+                }
+            }
+        }
+        root.valid
+    }
+
+    callback choose() => {
+        root.chosen = -1;
+        for entry[row] in root.entries {
+            if entry.next-round <= root.round && (root.chosen < 0 || entry.participant.initiative > root.initiative) {
+                root.chosen = row;
+                root.initiative = entry.participant.initiative;
+            }
+        }
+    }
+
+    callback advance() => {
+        root.chosen = -1;
+        if root.sequence < 9223372036854775807 && !Model.is-empty(root.entries) {
+            root.choose();
+            if root.chosen < 0 && root.round < 9223372036854775807 {
+                root.round += 1;
+                root.choose();
+            }
+        }
+        if root.chosen >= 0 && root.round < 9223372036854775807 {
+            let entry = Model.at(root.entries, root.chosen, root.missing);
+            root.budget = entry.participant.action-points;
+            for effect in entry.effects {
+                root.budget += Math.clamp(effect.adjustment, -root.budget, 9223372036854775807 - root.budget);
+                if effect.turns > 1 {
+                    Model.append(root.staged-effects, TurnBudgetEffect { turns: effect.turns - 1, ..effect });
+                }
+            }
+            Model.set(root.entries, root.chosen, TurnSavedParticipant { next-round: root.round + 1, effects: root.staged-effects, ..entry });
+            root.staged-effects = [];
+            root.sequence += 1;
+            root.active = GameTurn { participant: entry.participant, ticket: root.sequence,
+                budget: root.budget, remaining: root.budget };
+            root.delivering = true;
+            root.began(root.active);
+            root.delivering = false;
+        } else { root.active = root.idle; }
+    }
+
+    callback start(participants: [TurnParticipant]) -> bool => {
+        let accepted = !root.delivering && root.sequence < 9223372036854775807 && root.prepare(participants);
+        if accepted {
+            root.entries = root.staged;
+            root.round = 1;
+            root.advance();
+        }
+        if !root.delivering { root.staged = []; }
+        accepted
+    }
+
+    callback join(participant: TurnParticipant) -> bool => {
+        let accepted = !root.delivering && root.round > 0 && root.round < 9223372036854775807
+            && root.sequence < 9223372036854775807 && root.valid-participant(participant)
+            && Model.index-of(root.entries, "id", participant.id) < 0;
+        if accepted {
+            Model.append(root.entries, TurnSavedParticipant { id: participant.id, participant: participant, next-round: root.round + 1, effects: [] });
+            if root.active.ticket == 0 { root.advance(); }
+        }
+        accepted
+    }
+
+    callback remove(id: string) -> bool => {
+        let row = Model.index-of(root.entries, "id", id);
+        let accepted = !root.delivering && row >= 0;
+        if accepted {
+            Model.remove(root.entries, row);
+            if root.active.participant.id == id { root.advance(); }
+        }
+        accepted
+    }
+
+    callback spend(ticket: int, cost: int) -> bool => {
+        let accepted = !root.delivering && ticket > 0 && ticket == root.active.ticket
+            && cost >= 0 && cost <= root.active.remaining;
+        if accepted { root.active = GameTurn { remaining: root.active.remaining - cost, ..root.active }; }
+        accepted
+    }
+
+    callback schedule-budget(ticket: int, participant: string, effect: TurnBudgetEffect, cost: int) -> bool => {
+        let row = Model.index-of(root.entries, "id", participant);
+        let valid = row >= 0 && effect.id != "" && effect.turns > 0;
+        let accepted = valid && root.spend(ticket, cost);
+        if accepted {
+            let entry = Model.at(root.entries, row, root.missing);
+            for pending in entry.effects {
+                Model.append(root.staged-effects, pending.id == effect.id ? effect : pending);
+            }
+            if Model.index-of(entry.effects, "id", effect.id) < 0 { Model.append(root.staged-effects, effect); }
+            Model.set(root.entries, row, TurnSavedParticipant { effects: root.staged-effects, ..entry });
+            root.staged-effects = [];
+        }
+        accepted
+    }
+
+    callback end(ticket: int) -> bool => {
+        let accepted = !root.delivering && ticket > 0 && ticket == root.active.ticket;
+        if accepted { root.advance(); }
+        accepted
+    }
+
+    callback save-state() -> [string] => {
+        codec.encode(TurnSaveState { valid: true, round: root.round, active-id: root.active.participant.id,
+            budget: root.active.budget, remaining: root.active.remaining, participants: root.entries })
+    }
+
+    callback inspect-state(tokens: [string]) -> TurnSaveState => { codec.decode(tokens) }
+
+    callback load-state(tokens: [string]) -> bool => {
+        let ready = !root.delivering && root.sequence < 9223372036854775807;
+        let saved = ready ? codec.decode(tokens) : root.invalid-save;
+        if saved.valid {
+            root.entries = saved.participants;
+            root.round = saved.round;
+            if saved.active-id == "" { root.active = root.idle; }
+            else {
+                let seat = Model.at(root.entries, Model.index-of(root.entries, "id", saved.active-id), root.missing);
+                root.sequence += 1;
+                root.active = GameTurn { participant: seat.participant, ticket: root.sequence,
+                    budget: saved.budget, remaining: saved.remaining };
+            }
+        }
+        saved.valid
+    }
+}

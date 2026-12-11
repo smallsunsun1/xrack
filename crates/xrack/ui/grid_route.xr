@@ -1,0 +1,108 @@
+export struct GridRoutePose { from: int, to: int, progress: float }
+export enum GridRouteEnd { Arrived(int), Blocked(int, int), Cancelled(int) }
+
+export component GridRouteMotion inherits Rectangle {
+    in property <int> initial-cell: -1;
+    in property <int> ticks-per-cell: 10;
+
+    out property <int> cell <- root.current < 0 ? root.initial-cell : root.current;
+    out property <bool> moving: false;
+    out property <GridRoutePose> pose <- GridRoutePose {
+        from: root.cell,
+        to: root.moving ? Model.at(root.cells, root.next, -1) : root.cell,
+        progress: root.moving ? root.tick / (root.duration * 1.0) : 0,
+    };
+
+    private property <int> current: -1;
+    private property <[int]> cells;
+    private property <[int]> staged;
+    private property <int> next;
+    private property <int> tick;
+    private property <int> duration;
+    private property <bool> valid;
+    private property <bool> delivering;
+
+    visible: false;
+
+    pure callback can-enter(from: int, to: int) -> bool => { true }
+    callback entered(from: int, to: int);
+    callback ended(outcome: GridRouteEnd);
+
+    pure function adjacent(from: int, to: int, columns: int) -> bool {
+        let valid = from >= 0 && to >= 0 && columns > 0;
+        let dx = valid ? Math.abs(from % columns - to % columns) : 0;
+        let dy = valid ? Math.abs(from / columns - to / columns) : 0;
+        (dx == 1 && dy == 0) || (dx == 0 && dy == 1)
+    }
+
+    callback place(cell: int) -> bool => {
+        let accepted = !root.delivering && !root.moving && cell >= 0;
+        if accepted { root.current = cell; }
+        accepted
+    }
+
+    callback follow(path: [int], columns: int) -> bool => {
+        let accepted = !root.delivering && !root.moving && columns > 0 && root.cell >= 0
+            && root.ticks-per-cell > 0 && Model.count(path) >= 2 && Model.at(path, 0, -1) == root.cell;
+        if accepted {
+            root.valid = true;
+            for cell[index] in path {
+                if root.valid {
+                    root.valid = cell >= 0 && (index == 0 || root.adjacent(Model.at(path, index - 1, -1), cell, columns));
+                    if root.valid { Model.append(root.staged, cell); }
+                }
+            }
+            if root.valid {
+                root.current = Model.at(root.staged, 0, -1);
+                root.duration = root.ticks-per-cell;
+                root.cells = root.staged;
+                root.next = 1;
+                root.tick = 0;
+                root.moving = true;
+            }
+            root.staged = [];
+        }
+        accepted && root.valid
+    }
+
+    callback step() -> bool => {
+        let accepted = root.moving && !root.delivering;
+        if accepted {
+            root.delivering = true;
+            let from = root.current;
+            let to = root.pose.to;
+            if !root.can-enter(from, to) {
+                root.moving = false;
+                root.cells = [];
+                root.ended(GridRouteEnd::Blocked(from, to));
+            } else {
+                root.tick += 1;
+                if root.tick == root.duration {
+                    root.current = to;
+                    root.next += 1;
+                    root.tick = 0;
+                    root.moving = root.next < Model.count(root.cells);
+                    root.entered(from, to);
+                    if !root.moving {
+                        root.cells = [];
+                        root.ended(GridRouteEnd::Arrived(to));
+                    }
+                }
+            }
+            root.delivering = false;
+        }
+        accepted
+    }
+
+    callback cancel() -> bool => {
+        let accepted = root.moving && !root.delivering;
+        if accepted {
+            root.delivering = true;
+            root.moving = false;
+            root.cells = [];
+            root.ended(GridRouteEnd::Cancelled(root.current));
+            root.delivering = false;
+        }
+        accepted
+    }
+}

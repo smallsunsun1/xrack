@@ -1,0 +1,37 @@
+import { ImageLoadStatus, RemoteImage } from "../../crates/xrack/ui/remote_image.xr";
+
+export component ImageViewer inherits Window {
+    width: 390px;
+    height: 480px;
+    title: "Network photo";
+    in-out property <string> selected-url: "";
+    in-out property <string> edited-url: "";
+    out property <ImageLoadStatus> load-status <- photo.status;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        address := LineEdit { text <-> root.edited-url; accessible-name: "Image URL"; }
+        HorizontalLayout {
+            spacing: 8px;
+            load := Button { text: "Load image"; clicked => { root.selected-url = root.edited-url; } }
+            retry := Button { text: "Retry"; enabled <- photo.status == ImageLoadStatus::Error;
+                clicked => { photo.retry(); } }
+            clear := Button { text: "Clear"; clicked => { root.selected-url = ""; } }
+        }
+        status-label := Label {
+            text <- photo.status == ImageLoadStatus::Loading ? "Loading image"
+                : photo.status == ImageLoadStatus::Ready ? "Image ready"
+                : photo.status == ImageLoadStatus::Error ? "Image unavailable" : "Enter an image URL";
+        }
+        Label { text <- photo.error; wrap: word-wrap; visible <- photo.error != ""; }
+        photo := RemoteImage {
+            source-url <- root.selected-url;
+            source-width: 640;
+            source-height: 480;
+            retain-while-loading: true;
+            fit: contain;
+            vertical-stretch: 1;
+        }
+    }
+}

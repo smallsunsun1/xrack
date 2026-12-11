@@ -1,6 +1,7 @@
 mod accessibility_actions;
 pub(super) mod application;
 pub(super) mod back;
+pub(super) mod barcode;
 pub(super) mod credentials;
 pub(super) mod device_authentication;
 pub(super) mod directory;
@@ -14,15 +15,18 @@ pub(super) mod file_drop;
 pub(super) mod frame_clock;
 pub(super) mod keyboard;
 pub(super) mod location;
+pub(super) mod motion;
 pub(super) mod native_dialog;
 pub(super) mod network;
 pub(super) mod notifications;
 pub(super) mod permissions;
 pub(super) mod photo_library;
 pub(super) mod pointer;
+pub(super) mod power;
 pub(super) mod scene;
 pub(super) mod screen_privacy;
 mod session_state;
+pub(super) mod speech;
 pub(super) mod text;
 
 use self::accessibility_actions::NativeActions;
@@ -50,12 +54,14 @@ use objc2_ui_kit::{
     UIAccessibilityReduceMotionStatusDidChangeNotification,
     UIAccessibilityShouldDifferentiateWithoutColor,
     UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification,
-    UIContentSizeCategoryDidChangeNotification, UIFontMetrics, UIScrollView,
+    UIContentSizeCategoryDidChangeNotification, UIFontMetrics,
+    UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
+    UIKeyboardWillChangeFrameNotification, UIScrollView,
     UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UITraitChangeHandler,
     UITraitCollection, UITraitEnvironment, UITraitEnvironmentLayoutDirection, UIUserInterfaceStyle,
     UIView, UIViewAutoresizing,
 };
-use std::{cell::Cell, ptr::NonNull};
+use std::{cell::Cell, ptr::NonNull, time::Duration};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 use xrack_layout::{LayoutNode, Rect, ScrollLayout, StackTransitions, Target};
@@ -381,13 +387,18 @@ declare_class!(
     }
 );
 
-pub(super) struct ContentGeometryObserver(Retained<ContentGeometryView>);
+pub(super) struct ContentGeometryObserver {
+    safe_area_view: Retained<ContentGeometryView>,
+    keyboard_view: Retained<UIView>,
+    center: Retained<NSNotificationCenter>,
+    observers: [Retained<NSObject>; 2],
+}
 
 impl ContentGeometryObserver {
     pub(super) fn new(window: &Window, events: WindowEvents) -> Option<Self> {
         let parent = view(window)?;
         let mtm = MainThreadMarker::new()?;
-        let observer = mtm.alloc::<ContentGeometryView>().set_ivars(events);
+        let observer = mtm.alloc::<ContentGeometryView>().set_ivars(events.clone());
         // SAFETY: The observer and parent belong to the UIKit main thread.
         unsafe {
             let observer: Retained<ContentGeometryView> =
@@ -398,7 +409,83 @@ impl ContentGeometryObserver {
             observer.setUserInteractionEnabled(false);
             observer.setAccessibilityElementsHidden(true);
             parent.addSubview(&observer);
-            Some(Self(observer))
+
+            let keyboard_view = UIView::initWithFrame(mtm.alloc(), CGRect::ZERO);
+            keyboard_view.setUserInteractionEnabled(false);
+            keyboard_view.setAccessibilityElementsHidden(true);
+            let _: () =
+                msg_send![&keyboard_view, setTranslatesAutoresizingMaskIntoConstraints: Bool::NO];
+            parent.addSubview(&keyboard_view);
+            let guide = parent.keyboardLayoutGuide();
+            guide.setFollowsUndockedKeyboard(true);
+            let _: () = msg_send![&guide, setUsesBottomSafeArea: Bool::NO];
+            macro_rules! match_keyboard_edge {
+                ($edge:ident) => {{
+                    let anchor: Retained<AnyObject> = msg_send_id![&keyboard_view, $edge];
+                    let guide_anchor: Retained<AnyObject> = msg_send_id![&guide, $edge];
+                    msg_send_id![&*anchor, constraintEqualToAnchor: &*guide_anchor]
+                }};
+            }
+            let constraints: Retained<NSArray<AnyObject>> = NSArray::from_vec(vec![
+                match_keyboard_edge!(leadingAnchor),
+                match_keyboard_edge!(topAnchor),
+                match_keyboard_edge!(trailingAnchor),
+                match_keyboard_edge!(bottomAnchor),
+            ]);
+            let _: () = msg_send![class!(NSLayoutConstraint), activateConstraints: &*constraints];
+
+            let center = NSNotificationCenter::defaultCenter();
+            let queue = NSOperationQueue::mainQueue();
+            let beginning = {
+                let events = events.clone();
+                RcBlock::new(move |notification: NonNull<NSNotification>| {
+                    let notification = notification.as_ref();
+                    let duration = notification
+                        .userInfo()
+                        .and_then(|info| info.objectForKey(UIKeyboardAnimationDurationUserInfoKey))
+                        .and_then(|number| {
+                            let seconds: f64 = msg_send![&*number, doubleValue];
+                            Duration::try_from_secs_f64(seconds).ok()
+                        });
+                    events.post(UserEvent::IosKeyboardTransition(duration));
+                })
+            };
+            let finished = RcBlock::new(move |_: NonNull<NSNotification>| {
+                events.post(UserEvent::IosKeyboardTransition(None));
+            });
+            let observers = [
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(UIKeyboardWillChangeFrameNotification),
+                    None,
+                    Some(&queue),
+                    &beginning,
+                ),
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(UIKeyboardDidChangeFrameNotification),
+                    None,
+                    Some(&queue),
+                    &finished,
+                ),
+            ];
+            Some(Self {
+                safe_area_view: observer,
+                keyboard_view,
+                center,
+                observers,
+            })
+        }
+    }
+
+    pub(super) fn keyboard_frame(&self) -> CGRect {
+        // SAFETY: The probe is attached to this window's UIKit view on the main thread.
+        unsafe {
+            let layer: Retained<AnyObject> = msg_send_id![&self.keyboard_view, layer];
+            let presentation: Option<Retained<AnyObject>> =
+                msg_send_id![&*layer, presentationLayer];
+            presentation.map_or_else(
+                || self.keyboard_view.frame(),
+                |visible| msg_send![&*visible, frame],
+            )
         }
     }
 }
@@ -406,11 +493,17 @@ impl ContentGeometryObserver {
 impl Drop for ContentGeometryObserver {
     fn drop(&mut self) {
         // SAFETY: WindowState owns and drops the view on the UIKit main thread.
-        unsafe { self.0.removeFromSuperview() };
+        unsafe {
+            for observer in &self.observers {
+                self.center.removeObserver(observer);
+            }
+            self.keyboard_view.removeFromSuperview();
+            self.safe_area_view.removeFromSuperview();
+        }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum KeyboardOcclusion {
     None,
     Docked,
@@ -430,6 +523,7 @@ impl KeyboardOcclusion {
 pub(super) fn content_geometry(
     window: &Window,
     editor: Option<&text::TextInput>,
+    animated_keyboard: Option<CGRect>,
 ) -> ([f64; 4], KeyboardOcclusion) {
     let mut insets = [0.0; 4];
     let mut occlusion = KeyboardOcclusion::None;
@@ -438,7 +532,7 @@ pub(super) fn content_geometry(
         let (safe, keyboard) = unsafe {
             (
                 view.safeAreaInsets(),
-                view.keyboardLayoutGuide().layoutFrame(),
+                animated_keyboard.unwrap_or_else(|| view.keyboardLayoutGuide().layoutFrame()),
             )
         };
         insets = [safe.left, safe.top, safe.right, safe.bottom];

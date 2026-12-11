@@ -1,0 +1,98 @@
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "remote_image_ui",
+    src = "viewer.xr",
+    sources = ["//crates/xrack:ui/remote_image.xr"],
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.remote_image",
+    android_permissions = ["android.permission.INTERNET"],
+    display_name = "XRack Network Photo",
+    ios_bundle_id = "dev.xrack.remote-image",
+    deps = [":remote_image_ui"],
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    data = [
+        "viewer.xr",
+        "//crates/xrack:ui/remote_image.xr",
+    ],
+    edition = "2024",
+    env = {"XRACK_REMOTE_IMAGE_SOURCE": "$(rlocationpath viewer.xr)"},
+    deps = [
+        ":remote_image_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "gpu_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    crate_features = ["gpu"],
+    data = [
+        "viewer.xr",
+        "//crates/xrack:ui/remote_image.xr",
+    ],
+    edition = "2024",
+    env = {"XRACK_REMOTE_IMAGE_SOURCE": "$(rlocationpath viewer.xr)"},
+    tags = ["local", "manual", "requires-gpu"],
+    deps = [
+        ":remote_image_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+objc_library(
+    name = "ios_network_image_test_src",
+    testonly = True,
+    srcs = ["ios_network_image_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+ios_ui_test(
+    name = "ios_ui_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    tags = ["external", "local", "manual"],
+    test_host = ":ios_app",
+    deps = [":ios_network_image_test_src"],
+)
+
+py_test(
+    name = "android_cache_ui_test",
+    size = "medium",
+    srcs = ["android_cache_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

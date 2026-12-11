@@ -1,0 +1,10 @@
+. S . # . . # . . . G
+[markers]
+portal left 0 0 unlock
+portal right 2 0 passage
+waypoint unlock 4 0
+switch latch 4 0 gate
+waypoint passage 7 0
+door gate 9 0
+waypoint home 1 0
+portal return 5 0 home

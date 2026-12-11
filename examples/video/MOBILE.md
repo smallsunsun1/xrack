@@ -52,6 +52,10 @@ bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED
 
 iOS 消费示例在 `--audio-interruption` 模式下可发出 `AVAudioSession` 中断和结束通知。`MediaPlayerUITests/testAudioInterruptionPausesEmbeddedPlayer` 用它验证暂停和手动继续。
 
+Android 的 `android_mobile_video_test` 加上 `--test_arg=--audio-route`，可在专用模拟器中模拟有线耳机插拔，验证独立应用和嵌入 SDK 都会暂停，等用户再次点击 **Play video** 后继续。iOS 用 `MediaPlayerUITests/testRemovingAnAudioOutputPausesEmbeddedPlayer` 发送模拟路由通知，验证输出断开会暂停，设备接入或现有输出保持时播放继续。
+
+如果模拟器的系统镜像不向 AudioService 报告有线耳机，使用 `--test_arg=--audio-route-fixture` 在 SDK 消费应用内触发同一个路由接收器。这个用例验证接收事件后的暂停与手动恢复。
+
 ## 测试直播、回看和切档
 
 在 Mac 上启动直播生成脚本。它用带 `libx264` 编码器的 FFmpeg 生成 120 kbps 和 480 kbps 两档直播，每秒更新一次回看窗口。

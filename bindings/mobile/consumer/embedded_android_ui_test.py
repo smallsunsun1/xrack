@@ -167,6 +167,40 @@ def picker_nodes(device: Device, label: re.Pattern[str]) -> list[tuple[int, int]
     raise AssertionError(f"Photo Picker has no match for {label.pattern!r}: {labels!r}")
 
 
+def verify_barcode_reader(device: Device, *, standalone: bool, camera: bool) -> None:
+    activity = (
+        "dev.xrack.mobile_barcodes/dev.xrack.platform.XRackActivity"
+        if standalone
+        else ACTIVITY
+    )
+    extras = () if standalone else ("--ez", "xrack-barcode-reader", "true")
+    expected = "code128: XRACK-042 | qr: https://example.org/票据"
+    device.call("shell", "am", "force-stop", activity.split("/", maxsplit=1)[0])
+    device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+    device.tap("Read sample")
+    device.find("Barcodes decoded")
+    device.find(expected)
+    device.tap("Read blank image")
+    device.find("No barcodes found")
+    device.tap("Save sample to Photos")
+    device.find("Sample saved")
+    device.tap("Choose photo")
+    photo = picker_nodes(device, re.compile(r"(?:photo taken|image taken)", re.I))[0]
+    device.call("shell", "input", "tap", *map(str, photo))
+    device.find("Barcodes decoded")
+    device.find(expected)
+    print(f"PASS {activity}: read mixed codes from a sample and a system-selected photo", flush=True)
+    if camera:
+        device.tap("Read blank image")
+        device.find("No barcodes found")
+        device.tap("Take photo")
+        device.tap("Shutter")
+        device.tap("Done")
+        device.find("Barcodes decoded")
+        device.find("qr: https://example.org/票据")
+        print(f"PASS {activity}: decoded the QR code from the completed camera capture", flush=True)
+
+
 def verify_photo_picker(device: Device) -> None:
     device.call(
         "shell",
@@ -506,6 +540,83 @@ def verify_local_notifications(device: Device) -> None:
     device.find("Opened field-trip: itinerary/42")
     new_pid: str = device.call("shell", "pidof", PACKAGE)
     assert new_pid and new_pid != original_pid
+
+    device.tap("Schedule reminder")
+    device.find("Reminder scheduled")
+    device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+    device.call("shell", "cmd", "statusbar", "expand-notifications")
+    device.find("XRack field trip")
+    device.kill_background_process(PACKAGE)
+    device.call("shell", "cmd", "statusbar", "expand-notifications")
+    device.tap("Open map")
+    device.find("Opened field-trip: itinerary/42/map")
+    action_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert action_pid and action_pid != new_pid
+    print("PASS Android opened the selected notification action after process death")
+
+
+def verify_notification_document_tasks(device: Device) -> None:
+    activity: str = f"{PACKAGE}/.ReminderDocumentActivity"
+
+    def resumed_task() -> int:
+        stack: str = device.call("shell", "dumpsys", "activity", "activities")
+        resumed = re.search(
+            rf"(?:topResumedActivity|mResumedActivity)=.* {re.escape(activity)} t(\d+)\}}",
+            stack,
+        )
+        assert resumed is not None, "The reminder document Activity is not resumed."
+        return int(resumed.group(1))
+
+    def open_document(name: str) -> int:
+        device.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            f"xrack-sdk-reminders://documents/{name}",
+            "-n",
+            activity,
+        )
+        device.find(f"Reminder document {name}")
+        return resumed_task()
+
+    if int(device.call("shell", "getprop", "ro.build.version.sdk")) >= 33:
+        device.call("shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
+    task_a: int = open_document("A")
+    device.find("Reminders enabled")
+    device.tap("Schedule reminder")
+    device.find("Reminder scheduled")
+    task_b: int = open_document("B")
+    assert task_a != task_b
+    device.find("No reminder opened")
+
+    device.call("shell", "cmd", "statusbar", "expand-notifications")
+    device.tap("XRack field trip")
+    device.find("Reminder document A")
+    device.find("Opened field-trip: itinerary/42")
+    device.find("Reminder scheduled")
+    assert resumed_task() == task_a, "The reminder did not reopen its existing document task."
+
+    assert open_document("B") == task_b
+    device.find("No reminder opened")
+    print("PASS Android opened the reminder in its original document task", flush=True)
+
+    device.tap("Schedule reminder")
+    device.find("Reminder scheduled")
+    original_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert original_pid
+    device.kill_background_process(PACKAGE)
+    device.call("shell", "cmd", "statusbar", "expand-notifications")
+    device.tap("Review details")
+    device.find("Reminder document B")
+    device.find("Opened field-trip: itinerary/42/details")
+    restored_pid: str = device.call("shell", "pidof", PACKAGE)
+    assert restored_pid and restored_pid != original_pid
+    assert resumed_task() == task_b
+    print("PASS Android routed the next delivery to its document after process death", flush=True)
 
 
 def verify_notification_settings(
@@ -1204,13 +1315,20 @@ def verify_frame_pacing(
         verify_scroll_settles_after_a_flick(device)
         return
     previous_sample = "Ready to sample"
-    for run in range(1, 4):
+    for run in range(1, 5):
         if run == 3:
             device.call("shell", "input", "keyevent", "KEYCODE_HOME")
             activate()
+        elif run == 2:
+            device.tap("Cap at 15 FPS")
+            device.find("Use display rate")
+        elif run == 4:
+            device.tap("Use display rate")
+            device.find("Cap at 15 FPS")
         previous_sample = read_frame_pacing_sample(device, run, previous_sample)
         frame_count = int(previous_sample.removeprefix(f"Frame sample {run}: "))
-        assert 20 <= frame_count <= 240, previous_sample
+        expected = range(8, 19) if run in (2, 3) else range(20, 241)
+        assert frame_count in expected, previous_sample
         print(
             f"XRack Android {'standalone' if standalone else 'SDK'} frame sample {run}: {frame_count} callbacks in one second",
             flush=True,
@@ -1270,7 +1388,7 @@ def verify_standalone_frame_submissions(device: Device) -> None:
     starts = [
         row for row in actions if row["element"] == "start" and row["phase"] == "click"
     ]
-    assert len(starts) == 3, starts
+    assert len(starts) == 4, starts
     for action in starts:
         start = int(action["at_us"])
         first_frame = int(action["frame"])
@@ -1341,6 +1459,341 @@ def verify_keyboard_form(device: Device) -> None:
     device.tap("Contact name")
     device.tap("Probe form actions")
     device.find("XRack form actions passed")
+
+
+def wait_keyboard_visible(device: Device, expected: bool) -> None:
+    deadline: float = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        state: str = device.call("shell", "dumpsys", "input_method")
+        shown = re.search(r"\bmInputShown=(true|false)\b", state)
+        if shown and (shown.group(1) == "true") == expected:
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"Expected the Android keyboard to be {'visible' if expected else 'hidden'}.")
+
+
+def verify_keyboard_geometry(device: Device) -> None:
+    positions: list[tuple[int, int]] = []
+    try:
+        for host_pads_keyboard in (False, True):
+            device.call("shell", "am", "force-stop", PACKAGE)
+            device.call(
+                "shell", "am", "start", "-W", "-n", ACTIVITY,
+                "--ez", "xrack-geometry", "true",
+                "--ez", "xrack-geometry-padded", str(host_pads_keyboard).lower(),
+                "--ez", "xrack-geometry-keyboard-host", str(host_pads_keyboard).lower(),
+            )
+            _, bottom_before = device.find("Safe bottom")
+            device.tap("Geometry input")
+            wait_keyboard_visible(device, True)
+            _, bottom_open = device.find("Safe bottom")
+            assert bottom_open < bottom_before - 80, (bottom_before, bottom_open)
+            device.call("shell", "input", "keyevent", "KEYCODE_BACK")
+            wait_keyboard_visible(device, False)
+            _, bottom_closed = device.find("Safe bottom")
+            assert abs(bottom_closed - bottom_before) <= 4, (bottom_before, bottom_closed)
+            positions.append((bottom_before, bottom_open))
+        edge_to_edge, padded = positions
+        assert all(abs(a - b) <= 4 for a, b in zip(edge_to_edge, padded)), positions
+        print(f"PASS Android keyboard geometry matches native host padding {positions}", flush=True)
+    finally:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_motion_sensors(device: Device, standalone: bool = False) -> None:
+    package = "dev.xrack.mobile_motion" if standalone else PACKAGE
+    activity = f"{package}/dev.xrack.platform.XRackActivity" if standalone else ACTIVITY
+    extras = () if standalone else ("--ez", "xrack-motion", "true")
+
+    def sensor(name: str, vector: str) -> None:
+        result = device.call("emu", "sensor", "set", name, vector)
+        assert "OK" in result and "KO" not in result, result
+
+    def wait_for_registration(expected: bool) -> None:
+        deadline = time.monotonic() + 8
+        count = 2 if expected else 0
+        while time.monotonic() < deadline:
+            dump = device.call("shell", "dumpsys", "sensorservice")
+            marker = re.search(r"(?m)^\s*\d+ (?:open event|active) connections\s*$", dump)
+            assert marker, "SensorService did not report its active connections"
+            active = dump[marker.end() :].split("Previous Registrations:", 1)[0]
+            registrations = sum(
+                package in line or "dev.xrack.platform.XRackMotionSensors$" in line
+                for line in active.splitlines()
+            )
+            if registrations == count:
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"Expected {count} XRack sensor registrations, found {registrations}")
+
+    try:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+        device.find("Motion idle")
+        device.tap("Start motion")
+        sensor("acceleration", "1.2:2.3:9.4")
+        sensor("gyroscope", "0.4:-0.7:1.2")
+        device.find("Acceleration: 1.2, 2.3, 9.4")
+        device.find("Rotation: 0.4, -0.7, 1.2")
+        wait_for_registration(True)
+
+        device.call("shell", "input", "keyevent", "KEYCODE_HOME")
+        wait_for_registration(False)
+        sensor("acceleration", "2.1:1.6:8.3")
+        sensor("gyroscope", "0.5:-0.8:1.4")
+        device.call(
+            "shell", "am", "start", "-W", "--activity-reorder-to-front", "-n", activity, *extras,
+        )
+        device.find("Acceleration: 2.1, 1.6, 8.3")
+        device.find("Rotation: 0.5, -0.8, 1.4")
+        wait_for_registration(True)
+
+        device.tap("Stop motion")
+        device.find("Motion stopped")
+        wait_for_registration(False)
+        sensor("acceleration", "3.0:1.1:7.9")
+        sensor("gyroscope", "0.6:-0.9:1.5")
+        device.find("Acceleration: 2.1, 1.6, 8.3")
+        device.find("Rotation: 0.5, -0.8, 1.4")
+        device.tap("Start motion")
+        device.find("Acceleration: 3.0, 1.1, 7.9")
+        device.find("Rotation: 0.6, -0.9, 1.5")
+        print(f"PASS {package}: motion readings, foreground resume and cancellation", flush=True)
+    finally:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_state_store(device: Device) -> None:
+    def launch(reset: bool = False) -> None:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call(
+            "shell", "am", "start", "-W", "-n", ACTIVITY,
+            "--ez", "xrack-state-store", "true",
+            "--ez", "xrack-state-store-reset", str(reset).lower(),
+        )
+
+    try:
+        launch(reset=True)
+        device.find("Preferences count: 7")
+        device.find("Preferences theme: system")
+        for count in (11, 15):
+            device.tap("Edit preferences")
+            device.find(f"Preferences count: {count}")
+            device.find("Temporary: edited")
+            device.tap("Save preferences")
+            device.find("Preferences saved")
+            launch()
+            device.find("Preferences restored")
+            device.find(f"Preferences count: {count}")
+            device.find("Preferences theme: dark")
+            device.find("Temporary: session default")
+
+        device.tap("Forget preferences")
+        device.find("Preferences cleared")
+        launch()
+        device.find("Preferences ready")
+        device.find("Preferences count: 7")
+        device.find("Preferences theme: system")
+        print("PASS durable XRack settings survive cold starts and reset independently", flush=True)
+    finally:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_compose_list(device: Device) -> None:
+    package = "dev.xrack.compose.consumer"
+    activity = f"{package}/.MainActivity"
+    density = int(re.findall(r"\d+", device.call("shell", "wm", "density"))[-1])
+    scale = density / 160
+
+    def launch() -> None:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "am", "start", "-W", "-n", activity)
+        device.find("Compose parent at top")
+
+    def drag(label: str, distance: int, duration: int) -> None:
+        x, y = device.find(label)
+        device.call(
+            "shell", "input", "swipe",
+            *map(str, (x, y, x, y - round(distance * scale), duration)),
+        )
+
+    try:
+        launch()
+        x, _ = device.find("Expand Compose card")
+        assert x < 160 * scale, "The XRack card filled the Compose list width"
+        _, collapsed = device.find("Compose sizing footer")
+        device.tap("Expand Compose card")
+        device.find("Collapse Compose card")
+        _, expanded = device.find("Compose sizing footer")
+        assert expanded > collapsed + 28 * scale, (collapsed, expanded)
+        device.tap("Collapse Compose card")
+        device.find("Expand Compose card")
+        _, collapsed_again = device.find("Compose sizing footer")
+        assert abs(collapsed - collapsed_again) <= 4, (collapsed, collapsed_again)
+
+        drag("XRack drag row", 50, 750)
+        device.find("XRack viewport moved")
+        device.find("Compose parent at top")
+        drag("XRack drag row", 205, 1500)
+        device.find("Compose parent moved")
+
+        launch()
+        drag("XRack drag row", 108, 1550)
+        device.find("XRack viewport moved")
+        device.find("Compose parent at top")
+        launch()
+        drag("XRack drag row", 108, 180)
+        device.find("Compose parent moved")
+
+        launch()
+        drag("Expand Compose card", 32, 650)
+        device.find("Compose parent moved")
+        device.find("Expand Compose card")
+        print("PASS packaged XRack Compose sizing, nested drag, fling and passive drag", flush=True)
+    finally:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_content_size(device: Device) -> None:
+    density = int(re.findall(r"\d+", device.call("shell", "wm", "density"))[-1])
+    scale = density / 160
+    try:
+        device.call(
+            "shell", "am", "start", "-W", "-n", ACTIVITY,
+            "--ez", "xrack-content-size", "true",
+        )
+        x, _ = device.find("Expand XRack content")
+        assert x < 160 * scale, "The wrap_content view filled the native parent"
+        _, collapsed = device.find("Native sizing footer")
+        device.tap("Expand XRack content")
+        device.find(
+            "Wrapped XRack note",
+            "A longer note that needs several lines in the available width. "
+            "The host footer follows the measured height.",
+        )
+        _, expanded = device.find("Native sizing footer")
+        assert expanded - collapsed > 28 * scale, (collapsed, expanded)
+        device.tap("Collapse XRack content")
+        device.find("Expand XRack content")
+        _, collapsed_again = device.find("Native sizing footer")
+        assert abs(collapsed - collapsed_again) <= 4, (collapsed, collapsed_again)
+        print("PASS wrap_content follows XRack preferred width and wrapped height", flush=True)
+    finally:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_parent_scroll(device: Device) -> None:
+    def drag(label: str, dp: int, duration_ms: int) -> None:
+        x, y = device.find(label)
+        distance = round(dp * density / 160)
+        device.call(
+            "shell", "input", "swipe", *map(str, (x, y, x, y - distance, duration_ms))
+        )
+
+    def start(allow_parent: bool) -> None:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call(
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-n",
+            ACTIVITY,
+            "--ez",
+            "xrack-keyboard-scroll",
+            "true",
+            "--ez",
+            "xrack-parent-scroll",
+            str(allow_parent).lower(),
+        )
+        device.find("Native parent at start")
+
+    density = int(re.findall(r"\d+", device.call("shell", "wm", "density"))[-1])
+    try:
+        start(True)
+        device.find("Reading at start")
+        # Begin on a visible XRack row. A single drag reaches the last row and
+        # then moves the native ScrollView without releasing the finger.
+        drag("Second note", 320, 1050)
+        device.find("Native parent moved")
+        device.find("End of reading")
+        print(
+            "PASS XRack viewport passes residual drag to a native ScrollView",
+            flush=True,
+        )
+
+        start(True)
+        drag("Second note", 220, 2400)
+        device.find("Reading moved")
+        device.find("Native parent at start")
+        start(True)
+        drag("Second note", 220, 260)
+        device.find("Native parent moved")
+        device.find("End of reading")
+        print(
+            "PASS a released XRack fling reaches the edge and continues in Android",
+            flush=True,
+        )
+
+        for allow_parent in (False, True):
+            start(allow_parent)
+            device.tap("Append to draft")
+            device.find("Draft: [draft!]")
+            drag("Reading scroll area", 60, 420)
+            device.find("Reading moved")
+            device.find("Native parent at start")
+            # End the drag with the draft and editor still in the visible part.
+            drag("Append to draft", 32, 650)
+            device.find(
+                "Native parent moved" if allow_parent else "Native parent at start"
+            )
+            device.find("Draft: [draft!]")
+            device.tap("Reading note")
+            wait_keyboard_visible(device, True)
+        print(
+            "PASS native ScrollView intercepts passive XRack drags when enabled, "
+            "leaves the XRack viewport and taps intact",
+            flush=True,
+        )
+    finally:
+        device.call("shell", "am", "force-stop", PACKAGE)
+        device.call("shell", "rm", "-f", device.dump)
+
+
+def verify_keyboard_scroll(device: Device, standalone_apk: Path | None) -> None:
+    package: str = PACKAGE if standalone_apk is None else "dev.xrack.keyboard_scroll"
+    activity: str = ACTIVITY if standalone_apk is None else f"{package}/dev.xrack.platform.XRackActivity"
+    extras: tuple[str, ...] = ("--ez", "xrack-keyboard-scroll", "true") if standalone_apk is None else ()
+    if standalone_apk is not None:
+        device.call("install", "-r", str(standalone_apk.resolve()))
+
+    try:
+        device.call("shell", "am", "start", "-W", "-n", activity, *extras)
+        device.tap("Reading note")
+        wait_keyboard_visible(device, True)
+        device.find("Draft: [draft]")
+        x, y = device.find("Reading scroll area")
+        density = int(re.findall(r"\d+", device.call("shell", "wm", "density"))[-1])
+        distance = round(70 * density / 160)
+        device.call("shell", "input", "swipe", *map(str, (x, y, x, y - distance, 420)))
+        device.find("Reading moved")
+        wait_keyboard_visible(device, False)
+        device.find("Draft: [draft]")
+        device.find("Editor focused")
+        device.tap("Append to draft")
+        device.find("Draft: [draft!]")
+        wait_keyboard_visible(device, False)
+        device.tap("Reading note")
+        wait_keyboard_visible(device, True)
+        device.find("Draft: [draft!]")
+    finally:
+        device.call("shell", "am", "force-stop", package)
+        device.call("shell", "rm", "-f", device.dump)
 
 
 def verify_autofill_form(
@@ -1487,12 +1940,16 @@ def main() -> None:
     parser.add_argument("--restoration", action="store_true")
     parser.add_argument("--file-drop", action="store_true")
     parser.add_argument("--photo-picker", action="store_true")
+    parser.add_argument("--barcode-reader", action="store_true")
+    parser.add_argument("--barcode-standalone-apk", type=Path)
+    parser.add_argument("--barcode-camera", action="store_true")
     parser.add_argument("--share-sheet", action="store_true")
     parser.add_argument("--document-picker", action="store_true")
     parser.add_argument("--native-dialogs", action="store_true")
     parser.add_argument("--native-export", action="store_true")
     parser.add_argument("--notebook-export-apk", type=Path)
     parser.add_argument("--local-notifications", action="store_true")
+    parser.add_argument("--local-notification-documents", action="store_true")
     parser.add_argument("--notification-settings", action="store_true")
     parser.add_argument("--notification-settings-standalone-apk", type=Path)
     parser.add_argument("--credentials", action="store_true")
@@ -1518,6 +1975,15 @@ def main() -> None:
     parser.add_argument("--orientation-standalone-apk", type=Path)
     parser.add_argument("--render-memory-pressure", action="store_true")
     parser.add_argument("--keyboard-form", action="store_true")
+    parser.add_argument("--keyboard-geometry", action="store_true")
+    parser.add_argument("--keyboard-scroll", action="store_true")
+    parser.add_argument("--parent-scroll", action="store_true")
+    parser.add_argument("--content-size", action="store_true")
+    parser.add_argument("--compose-list", action="store_true")
+    parser.add_argument("--state-store", action="store_true")
+    parser.add_argument("--motion", action="store_true")
+    parser.add_argument("--motion-standalone", action="store_true")
+    parser.add_argument("--keyboard-scroll-standalone-apk", type=Path)
     parser.add_argument("--autofill-form", action="store_true")
     parser.add_argument("--autofill-standalone-apk", type=Path)
     parser.add_argument("--contact-autofill", action="store_true")
@@ -1542,6 +2008,18 @@ def main() -> None:
     device = Device(args.adb, args.serial)
     if args.gradle_consumer:
         verify_gradle_consumer(device, args.apk.resolve())
+        return
+    if args.compose_list:
+        device.call("install", "-r", str(args.apk.resolve()))
+        verify_compose_list(device)
+        return
+    if args.state_store:
+        device.call("install", "-r", str(args.apk.resolve()))
+        verify_state_store(device)
+        return
+    if args.motion or args.motion_standalone:
+        device.call("install", "-r", str(args.apk.resolve()))
+        verify_motion_sensors(device, standalone=args.motion_standalone)
         return
     if args.frame_pacing or args.frame_pacing_standalone_apk is not None:
         standalone = args.frame_pacing_standalone_apk
@@ -1587,6 +2065,12 @@ def main() -> None:
                 )
             device.call("shell", "rm", "-f", device.dump)
         return
+    if args.barcode_reader or args.barcode_standalone_apk is not None:
+        apk = args.barcode_standalone_apk
+        if apk is not None:
+            device.call("install", "-r", str(apk.resolve()))
+        verify_barcode_reader(device, standalone=apk is not None, camera=args.barcode_camera)
+        return
     if args.permission_observation:
         try:
             verify_permission_observation(device)
@@ -1620,6 +2104,18 @@ def main() -> None:
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)
+        return
+    if args.keyboard_geometry:
+        verify_keyboard_geometry(device)
+        return
+    if args.parent_scroll:
+        verify_parent_scroll(device)
+        return
+    if args.content_size:
+        verify_content_size(device)
+        return
+    if args.keyboard_scroll or args.keyboard_scroll_standalone_apk is not None:
+        verify_keyboard_scroll(device, args.keyboard_scroll_standalone_apk)
         return
     if args.keyboard_form:
         try:
@@ -1697,10 +2193,13 @@ def main() -> None:
     if args.restoration:
         verify_saved_state_after_process_death(device)
         return
-    if args.local_notifications:
+    if args.local_notifications or args.local_notification_documents:
         device.call("shell", "pm", "clear", PACKAGE)
         try:
-            verify_local_notifications(device)
+            if args.local_notification_documents:
+                verify_notification_document_tasks(device)
+            else:
+                verify_local_notifications(device)
         finally:
             device.call("shell", "cmd", "statusbar", "collapse")
             device.call("shell", "am", "force-stop", PACKAGE)

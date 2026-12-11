@@ -18,7 +18,9 @@ kt_android_library(
     target_compatible_with = ["@platforms//os:android"],
     visibility = ["//visibility:public"],
     deps = [
+        "@xrack_android_maven//:androidx_core_core",
         "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@xrack_android_maven//:com_google_zxing_core",
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
     ],
 )

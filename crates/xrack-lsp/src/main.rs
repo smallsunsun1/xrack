@@ -6,6 +6,7 @@ mod effect_diagnostics;
 mod formatting;
 mod protocol;
 mod server_events;
+mod stage;
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +59,7 @@ fn serve(
 ) -> io::Result<ExitCode> {
     let index = completion::BackgroundIndex::new(events)?;
     let mut documents: BTreeMap<String, Document> = BTreeMap::new();
+    let mut stage_documents = BTreeMap::new();
     let mut published: BTreeMap<String, Value> = BTreeMap::new();
     let mut roots = BTreeSet::new();
     let mut initialized = false;
@@ -135,6 +137,25 @@ fn serve(
                 request.cancel();
                 respond(output, &params["id"], Err(CANCELLED))?;
             }
+            continue;
+        }
+        if initialized
+            && !shutdown
+            && let Some(uri) = uri
+            && (matches!(method, "xrack/stageGrid" | "xrack/stageEditObjects")
+                || (method.starts_with("textDocument/")
+                    && (stage_documents.contains_key(uri)
+                        || (method == "textDocument/didOpen"
+                            && text_document["languageId"] == "xrack-stage"))))
+        {
+            stage_message(
+                output,
+                &mut stage_documents,
+                method,
+                uri,
+                params,
+                message.get("id"),
+            )?;
             continue;
         }
         if initialized
@@ -562,6 +583,66 @@ fn flush_edits(
         .collect();
     index.open(updates)?;
     refresh_analyses(output, documents, published, &changed, paths)
+}
+
+fn stage_message(
+    output: &mut impl io::Write,
+    documents: &mut BTreeMap<String, stage::Document>,
+    method: &str,
+    uri: &str,
+    params: &Value,
+    id: Option<&Value>,
+) -> io::Result<()> {
+    let text_document = &params["textDocument"];
+    match method {
+        "textDocument/didOpen" | "textDocument/didChange" => {
+            let text = if method == "textDocument/didOpen" {
+                text_document["text"].as_str()
+            } else {
+                let change = &params["contentChanges"][0];
+                change
+                    .get("range")
+                    .is_none()
+                    .then(|| change["text"].as_str())
+                    .flatten()
+            };
+            if let (Some(text), Some(version)) = (text, text_document["version"].as_i64())
+                && documents.get(uri).is_none_or(|doc| version > doc.version)
+            {
+                let document = stage::Document::new(version, text);
+                publish_diagnostics(output, document.diagnostics(uri))?;
+                documents.insert(uri.into(), document);
+            }
+        }
+        "textDocument/didClose" => {
+            documents.remove(uri);
+            publish_diagnostics(output, json!({ "uri": uri, "diagnostics": [] }))?;
+        }
+        _ => {
+            if let Some(id) = id {
+                let result = documents
+                    .get(uri)
+                    .map_or(Value::Null, |document| match method {
+                        "textDocument/completion" => document.completion(&params["position"]),
+                        "textDocument/definition" => document.definition(uri, &params["position"]),
+                        "textDocument/documentSymbol" => document.symbols(),
+                        "xrack/stageGrid"
+                            if text_document["version"].as_i64() == Some(document.version) =>
+                        {
+                            document.grid()
+                        }
+                        "xrack/stageEditObjects"
+                            if text_document["version"].as_i64() == Some(document.version) =>
+                        {
+                            document.edit_objects(&params["action"])
+                        }
+                        _ => Value::Null,
+                    });
+                respond(output, id, Ok(result))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn edited_documents(

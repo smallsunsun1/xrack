@@ -1,0 +1,8 @@
+# # # # # # # # #
+S . . . . . . . G
+# # # # # # # # #
+[markers]
+switch plate 2 1 gate
+door gate 3 1
+checkpoint dock 5 1
+pickup charge 6 1 battery

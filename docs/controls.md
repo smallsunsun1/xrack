@@ -780,6 +780,30 @@ The touch device can also press the display hint long, waiting to take the longe
 
 Create a nine-gauge image with `@image-url("assets/frame.svg", nine-slice(4 6 8 10))`. Margins specify the number of source pixels in top, right, bottom and left order. They can also be given a flat value, or both vertical and horizontal. The compiler checks whether the image retains the centre of the correct size. Nine-gauge fill `Image`, four-angle retain logical dimensions, proportionally shrinking the margin of the axis when space is insufficient. `horizontal-tile-mode` and `vertical-tile-mode` stand-alone support `stretch`, `repeat` and `round`, stretching, flattening and cropping the last piece and scaling it up to complete flat units integers. Rust can use `Image::with_nine_slice` to set margins for existing resources. Run-time pictures are available `Image::Loaded` and image values are shared `clone()` with bottom data. Run `bazel run //examples/media:media -- --nine-slice` for comparison.
 
+For asynchronous images from a URL, import `RemoteImage` and `ImageLoadStatus` from `xrack/ui/remote_image.xr`. Set `source-url` to the current URL and bind a loading or error indicator to the read-only `status` and `error`. The status values are `Null`, `Loading`, `Ready`, and `Error`.
+
+```xr
+import { RemoteImage, ImageLoadStatus } from "xrack/ui/remote_image.xr";
+
+export component ProfilePhoto inherits Rectangle {
+    in property <string> photo-url;
+    width: 120px;
+    height: 120px;
+    RemoteImage {
+        anchor-fill: parent;
+        source-url <- root.photo-url;
+        source-width: 240;
+        source-height: 240;
+        fit: cover;
+        retain-while-loading: true;
+    }
+}
+```
+
+Set `source-width` and `source-height` to request a smaller decoded image. A zero dimension leaves that axis unconstrained. Supply a local `placeholder` for the empty, loading, and error states. With `retain-while-loading`, an existing photo remains visible until the replacement completes. Use `loaded(url)`, `failed(url, error)`, or `retry()` to coordinate the surrounding UI. Changing the URL invalidates pending results from the previous request. [Network photo example](../examples/mobile-remote-image/README.md)
+
+Native hosts share the result for the same URL and requested size. An HTTP response with a positive `Cache-Control: max-age` can be reused for a new view within its remaining freshness lifetime. `Age` reduces that lifetime. Responses marked `no-store` or `no-cache` are fetched again for the next load. The in-memory cache retains up to 64 decoded images and 16 MiB of image data per UI thread. The renderer releases retained images when the host requests a cache trim. [HTTP cache directives](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.2)
+
 `AnimatedImage` Plays through `@image-url` embedded local GIF. Compiler synthesizes the differential frame and maintains the frame length and the number of times the file cycle is displayed in the common frame `Image`. Use `playing` to start or stop, and stop will return to the front frame. Pause with `paused` or adjust the play rate with `speed`. `loops: 0;` Repeats the file settings, `-1` cycle continuously, with positive numbers representing the total number of playing wheels. Keep end frame and trigger `finished()` after completion of the limited cycle. Read-only `current-frame` and `frame-count` can be used to bind after the window is synchronized. Controls that are still in the scene, but are not visible, freeze the play-time clock and continue when they become visible again. Run `bazel run //examples/media:media -- --animated` experience.
 
 `Sprite2D` Splits the atlas into frames of equal width and height with `frame-columns` and `frame-rows`. Both are defaults `1`. `frame-index` Starts with `0` and selects the frame from left to right, from top to bottom, and can bind to `GameClock` driven game state. Cross-border index selects the nearest frame or frame. `frame-spacing-x` and `frame-spacing-y` specify frame spacing in pixels. Default is `0`. If the atlas has an outer border, use `source-clip-*` to specify a valid area. The tails of each axis that cannot be evenly divided are discarded, and the elf is empty when the complete pixel frame cannot be separated.
@@ -977,13 +1001,17 @@ allow-transition(source, target) => {
 
 Proxy entire migration channel on call `release(actor)` The right of access will immediately be handed over to the head of the team. Unqueuable `withdraw(actor)`. Let the players wait outside the passageway and leave the exit for the incoming car. Run `bazel run //examples/beacon-relay:play_crossing_shift` with two express carriers to verify the narrow-lane interface. [Crossing Shift example](../examples/beacon-relay/crossing-shift.xr) · [Component Source](../crates/xrack/ui/game2d.xr)
 
-#### 2D Map Local Refusal
+#### Local avoidance for 2D tile navigation
 
-Import `TileCrowdSteering2D`, `TileCrowdActor2D` and `TileCrowdMove2D` from `xrack/ui/game2d.xr`. Ties the same `tiles`, `map-columns`, `tile-width`, `tile-height` and `blocking` to the map and to the avoiding assembly. The local location of the maps, the expected speed of pixels per second and the collision radius are presented in fixed steps. After calling `plan(actors, seconds)`, multiply the rate of return by the length of the step and synchronise all roles.
+Import `TileCrowdSteering2D`, `TileCrowdActor2D` and `TileCrowdMove2D` from `xrack/ui/game2d.xr`. Bind the same tile data, dimensions and `blocking` values as the navigation agents. Give each participant a stable ID, a position in map coordinates, a preferred velocity in pixels per second and a collision radius. `plan(actors, seconds)` chooses one velocity per actor for the current fixed step.
 
-Enter the order that determines the order of the consultations at this step. Figure collisions are detected along the actual moving segment of the line, expanding the boundaries of the physical drawings by the role radius and avoiding a tilt through the corner of the wall. `margin` Displays the extra distance between roles in pixels, `lookahead` indicates the time of advance direction in seconds. The return value `diverted` indicates that this step adjusts the desired speed. `tiles` Declarations should be made on map edges when physical blocks are required to block them.
+Call `TileNavigationAgent2D.prepare-step(seconds) -> int` for every agent before moving any of them. A positive ticket gives the agent's `preferred-motion`. A zero ticket means the agent has no step ready. Waiting and arrived agents supply a zero preferred velocity so moving agents still avoid them. When preparing the first step of a leg, the agent asks `allow-transition` for permission.
 
-Run `bazel run //examples/beacon-relay:play_aisle_crossing`, or open an example in VS Code. The two minibuses that follow will pass through the crossroad in the drawing warehouse and can be switched to front-hand traffic. [Example Aisle Crossing](../examples/beacon-relay/aisle-crossing.xr)
+Use `TileCrowdSteering2D.allows-motion(actor, velocity, seconds)` to ask the matching agent's `allows-step(ticket, velocity)` about each candidate. It rejects velocities that exceed the prepared speed, leave the current leg's cell corridor, or collide with the tile map. The corridor for a diagonal leg includes the two neighboring cells required by diagonal pathfinding.
+
+Apply the selected moves with `apply-step(ticket, velocity) -> bool` in the same fixed step. Applying a step consumes the ticket. Preparing again, placing an agent or changing its destination invalidates the earlier ticket. `step(seconds)` continues to follow the route directly for agents that use individual steering.
+
+Open **Aisle Crossing** or run `bazel run //examples/beacon-relay:play_aisle_crossing`. Switch between crossing and head-on traffic. Choose **Close lane** while the carts are moving to see the path markers update and the carts continue toward their original docks. [Aisle Crossing example](../examples/beacon-relay/aisle-crossing.xr)
 
 #### 2D Chart Role
 
@@ -1004,6 +1032,28 @@ Set `air-jumps` to the number of extra jumps per landing. A value of `1` enables
 Configure `TileCharacter2D` `one-way: [2]` to use frame block 2 as a one-way platform. `on-one-way` indicates that the role is held on the one-way top side. The call `drop-through()` is then returned `true` and begins to drop, `drop-speed` is the initial drop speed, default per second `88px`. `dropping` indicates that the platform line that just left is being ignored. The role can still be placed on a lower one-way platform or physical floor, which is triggered by the original rule `landed(cell)`.
 
 Preview Ledge Hop in VS Code, or run `bazel run //examples/beacon-relay:play_ledge_hop`. Use it. **← / →** Move, **↑** Jumping down on the blue platform, **↓** or **Drop** button. After crossing the physical roadblock, `Area2D` sense endpoint. [Letge Hop Example](../examples/beacon-relay/ledge-hop.xr) · [Standard module source code](../crates/xrack/ui/game2d.xr)
+
+#### Solid 2D tile slopes
+
+Set `rise-right: [3]` and `rise-left: [4]` on `TileCharacter2D` to treat those tile IDs as solid triangles. In Y-down tile coordinates, a right-rising tile starts at its lower-left corner and climbs to its upper-right corner. The left-rising shape is its mirror. Use the same tile dimensions for collision and art. If an ID appears in `blocking`, it keeps its full rectangular collision.
+
+When standing on a slope, the character keeps its horizontal walk speed and follows the incline down to connected ground. Falling characters land on the diagonal. The high side and underside remain solid, and slopes report through the usual `on-floor` and `floor-cell` properties. `free-at(center)` and `try-teleport` check the triangle as well as regular blocks. For custom movers, use the optional slope lists on `Tiles2D.move-box` and `Tiles2D.contact-cell`, and use `Tiles2D.box-clear` for a stationary footprint.
+
+Bind the same slope IDs to `PlatformNavigator2D`. The planner samples standable positions on the inclines and tests walking links with the same controller used in play. A profile with `jump-speed: 0px` plans without jump links. Open [Slope Relay](../examples/beacon-relay/slope-relay.xr) in VS Code or run `bazel run //examples/beacon-relay:play_slope_relay`. **Go east** and **Go west** cross both ramps and the raised floor.
+
+#### TilePlatformPlayer
+
+Import `TilePlatformPlayer` from `xrack/ui/platform_stage_player.xr`. Set `columns`, the tile dimensions and a rectangular row-major `tiles` list. Use `-1` for empty cells, `1` for blocks, `2` for one-way platforms, and `3` and `4` for right- and left-rising slopes. Place the `entry` and `exit` markers at or just above standing ground. The player finds the first supporting surface up to one tile below each marker.
+
+Arrow keys move, jump or drop through a platform. **Go to entry** and **Go to exit** use the platform navigator with the same collision grid. Configure movement through `profile` and player dimensions through `body-width` and `body-height`. Supply `artwork` and an atlas to draw layers behind or in front of the player. **Collision** overlays the physical shapes when artwork is present. [Tiled platformer import](editor.md#import-a-tiled-platformer)
+
+`run-state` is a `PlatformStageRun` snapshot of the current position, velocity, geometry dimensions and pending destination. The preview retains this value over a compatible source reload. A host can also set it on a fresh player and call `resume()`. The player checks the footprint in its current terrain, uses the entry if the saved position is blocked, and replans a retained destination. `reset()` always starts at the current entry.
+
+Set `objects` to `PlatformStageObject` records from `xrack/ui/platform_stage_objects.xr`. A `Checkpoint` point marks the player's feet near ground. A `Pickup` point marks the collectible's center. A `Hazard` uses its top-left `position` and a positive rectangular `size`. Each object has a unique `id` and may have a string `tag`.
+
+Movement checks the player footprint along the segment between its previous and current positions. Pickups and checkpoints reached before a hazard count. A hazard wins a simultaneous contact. Respawn preserves collected objects and places the player at the active safe checkpoint, or at the entry. The stage exposes `pickups`, `checkpoint-id` and `respawns`, and reports `pickup-collected(object)`, `checkpoint-activated(object)`, `hazard-entered(object)` and `respawned(position)`. A custom input host can use `step-rover(seconds, horizontal, jump, drop)`.
+
+The run snapshot carries checkpoint and pickup IDs across reimport. The active checkpoint follows its current authored position, and pickup claims apply to matching IDs and tags.
 
 #### 2D Rolling Wall and Jumping Wall
 
@@ -1114,6 +1164,26 @@ pickup := Area2D {
 ```
 
 `collision-layer` and `collision-mask` are 32 bits of non-negative mask, both default `1`. The sensor area is tracked only when the receiver is enabled `monitoring`, the counterparty is enabled `monitorable` and the receiver mask intersects with the other side 's layers. `monitoring` and `monitorable` are both defaults `true`. Compare the overlap with the accepted layout frame, trigger `area-entered(other: string, handle: int)` and `area-exited(other: string, handle: int)`. `other` Take each other's `area-tag` or declare ID. `handle` Marks the mounted example of the other side, distinguishing between objects with the same label. Disable surveillance or change the mask will put an end to existing overlaps. After the target has been unloaded, the recipient, who is still in the scene, will receive an exit event. [Catalogs for example](../examples/beacon-relay/relay.xr)
+
+`area-shape` selects the sensor geometry inside its layout bounds. The selected shape follows the item's full 2D transform. Shapes must overlap with positive area to trigger entry. A tangent touch stays outside.
+
+| Value | Sensor geometry |
+| --- | --- |
+| `"rectangle"` | The full layout rectangle. This is the default. |
+| `"ellipse"` | An ellipse inscribed in the bounds. Square bounds give a circle. |
+| `"capsule"` | A capsule along the longer side, with its diameter set by the shorter side. Square bounds give a circle. |
+
+The shape can be bound to game state. Changing it while another area is nearby reports the resulting enter or exit on the committed layout frame. A bound value outside the supported list disables that sensor's geometry until the value is valid again. The shape controls overlap events. Use another element for the sensor's appearance.
+
+In **Sensor Patrol**, place the scout at **Corner** and switch from the rectangle to the ellipse or capsule. The scout stays near the same corner of the layout bounds and the rounded sensor reports it outside. Choose **Center** to enter again. [Sensor Patrol example](../examples/beacon-relay/sensor-patrol.xr)
+
+Read `overlap-count`, `overlap-handles` and `overlap-tags` directly from a monitored `Area2D`. The two lists are aligned by index and ordered by instance handle. Different mounted areas can share a tag and still occupy separate rows. For example, `gate.overlap-count > 0` stays true until the last matching area leaves.
+
+These properties expose the complete overlap set from the committed layout frame. Enter and exit handlers can read the new set as soon as they run, even if several areas changed together. The count and lists also update for sensors without event handlers. Monitoring, collision masks, shapes and `Camera2D` world boundaries all apply to the snapshot. In **Sensor Patrol**, choose **Center**, then **Add partner**. Move the first scout **Outside** to see that the partner still occupies the sensor.
+
+Add an `area-crossed(other: string, handle: int)` handler to detect complete passes between committed frames. Both areas must be outside each other at the endpoints. The detector sweeps their rectangular, elliptical or capsule shapes along the relative straight-line movement, with the same layer and world filters as the other area events. Rotation, resizing and other changes to the shape between frames use the ordinary endpoint tests. Change an area's integer `area-sweep-epoch` when teleporting it to skip that interval's sweep.
+
+A crossing reports one event per pair and leaves the endpoint occupancy unchanged. Use `area-crossed(other, handle, fraction)` to read the fraction of the straight-line step at first contact. Zero is the starting pose and one is the ending pose. Crossing notifications from the same committed frame are ordered by entry fraction, then by instance handles for ties. In **Sensor Patrol**, choose **Outside**, then **Dash** to see the entry percentage. **Teleport** travels between the same endpoints with a new sweep epoch so the crossing count stays put. [Sensor Patrol example](../examples/beacon-relay/sensor-patrol.xr)
 
 #### 2D Game Camera
 
@@ -2304,13 +2374,21 @@ When working with `ChunkWalker3D`, tie its `collision-scene` to the grid and cal
 
 Run `bazel run --config=vsix //examples/relay-outpost:play_stacked_crossing`, or open an example in VS Code. The two docks have the same map coordinates. When you go down the bridge, the role changes along the actual ramp. When the ramp is removed, the lower route remains accessible and the upper route will not be reported. [Stated Crossing Example](../examples/relay-outpost/stacked-crossing.xr)
 
-#### 3D Ground Role Partial Refusal
+#### Local avoidance for 3D ground navigation
 
-Import `CrowdSteering3D`, `CrowdActor3D` and `CrowdMove3D` from `xrack/ui/game3d.xr`. In the same fixed step, each player is presented with a world position, desired speed, radius and capsule axis height. Call `plan(actors, seconds)` and use the returned `velocity` to synchronise all roles. Calculates only changes to the movement of XZ plane, and the Y axis motion is still handled by the role controller. The role of separation of capsule heights can be independently passed on different floors.
+Import `CrowdSteering3D`, `CrowdActor3D` and `CrowdMove3D` from `xrack/ui/game3d.xr`. Provide each participating capsule's world-space center, preferred velocity, radius and straight segment height. Call `plan(actors, seconds)` once per fixed step. It returns one horizontal velocity per actor. Physics continues to handle vertical motion. Capsules on different floors can pass at the same XZ coordinates if their vertical spans do not overlap.
 
-Enter the order that determines the order of consultations at this step. Each candidate will check the minimum spacing of the entire step and use the capsule to sweep the barriers selected by the `obstacle-mask` in the `world`. `lookahead` is used to pre-select direction, `margin` to increase the spacing of the same layer. `diverted` indicates that the rate of return is different from the rate expected, and that all candidates are blocked and returned at zero speed. The barrier layer should contain static barriers such as walls and exclude those who have been involved in the calculation `actors`. Enter a maximum of 64 IDs each time.
+Input order determines which agents choose their velocities first. The planner checks the closest approach over the fixed step and sweeps each candidate capsule against the `obstacle-mask`. Use a mask for static barriers such as walls and keep participants and supporting floors outside that mask. `lookahead` controls how early the planner considers an encounter. `margin` adds preferred spacing. `diverted` is true when the chosen velocity differs from the preferred velocity, including when the actor stops because every candidate is blocked. Supply up to 64 actors with unique IDs per call.
 
-The desired speed can be obtained from `NavigationAgent3D.ground-steer`, the result of which is used for actual movement, and the actual position of the navigation agent is fed back after step. Run `bazel run //examples/relay-outpost:play_cross_dock`, or open an example in VS Code. Two minibuses will pass through the intersection by cross-routing or can be switched to front-line traffic. [Cross Dock Example](../examples/relay-outpost/cross-dock.xr)
+To use the planner with physics-backed navigation, call each `NavigationNavigator3D`'s `drive-prepare-crowd()` before stepping the world. With `NavigationCharacter3D`, use `prepare-crowd()` instead. Build the `CrowdActor3D` list from the capsules' current centers and `preferred-ground-motion`. Give stopped or waiting characters zero preferred velocity so other agents can steer around them.
+
+Call `CrowdSteering3D.plan` once using the world's fixed timestep. Send each result to its agent's `apply-ground-motion(velocity: vector3d) -> bool` before `Physics3D.step`. Use `ground-motion-ready` to identify grounded agents with a current sample. A valid replacement is horizontal and no faster than the preferred motion. The planned route velocity is the fallback when no replacement is supplied. Motion samples expire after the physics step, a new route, or cancellation. Jumps, climbs, and portal crossings retain their own steering. After stepping, call each navigator's `drive-observe()` or each character's `observe()`.
+
+Use `allows-motion(actor: CrowdActor3D, velocity: vector3d, seconds: float) -> bool` to reject individual steering candidates. The planner tries other candidates when the callback returns false. For a platform or ramp, get each grounded agent's `NavigationGroundLocation3D` from `NavigationMesh3D.ground-location(feet, tolerance)` once per step. In `allows-motion`, pass that sample and the horizontal displacement `velocity * seconds` to `allows-ground-step(origin, displacement)`.
+
+`ground-location` finds the closest walkable face on the vertical line through the character's feet, within the given vertical tolerance. `allows-ground-step` follows the whole horizontal segment through shared mesh edges from that face. It respects blocked faces and minimum portal width. Jumps, portals and other off-mesh links are traversed by the navigation action controller. Bake and obstacle changes invalidate earlier samples. Allow room for the character capsule when authoring the walkable mesh, since these queries check the path of its center.
+
+**Cross Dock** uses a baked navigation mesh and two physics characters. Choose **Crossing routes** or **Head-on routes**, then **Dispatch**. Select **Raised deck** to see the planner reject directions that would take either character beyond the deck's marked walkable edges. Run `bazel run //examples/relay-outpost:play_cross_dock`, or open the example with VS Code Live Preview. [Cross Dock example](../examples/relay-outpost/cross-dock.xr)
 
 #### 3D Field of view and target tracking
 
@@ -2382,7 +2460,43 @@ For `Portal(profile)`, use a `NavigationCharacterPortal3D` with two `PortalMouth
 
 Disabling or replacing a link during its transfer ends the current route. `stop()` releases the ladder or stops transfer steering while leaving the capsule in the physics world. **Traverse Relay** climbs a ladder and jumps a gap in either direction. Choose **Enable gate** to give the pathfinder a shortcut, or **Block gate** to reject the crossing at the exit. Run `bazel run //examples/relay-outpost:play_traverse_relay` or open the VS Code preview. [Traverse Relay example](../examples/relay-outpost/traverse-relay.xr) · [Component source](../crates/xrack/ui/navigation_character.xr)
 
-Read `failed-transfer` during `route-failed(reason)` to retrieve the ticket and link of the failed action. Its ticket is zero for failures outside a transfer. Once the capsule is grounded, request a fresh route from its current feet position with `plan-avoiding()`. In **Traverse Relay**, turn on **Enable reroute** and block the enabled gate. The courier excludes the failed gate for that destination and continues via the ladder and jump. A new destination request starts with a fresh exclusion list. [Recovery example](../examples/relay-outpost/traverse-relay.xr)
+Read `failed-transfer` during `route-failed(reason)` to retrieve the ticket and link of a failed action. Its ticket is zero for failures outside a transfer.
+
+#### Reach moving targets and replan 3D routes
+
+Import `NavigationNavigator3D` from `xrack/ui/navigation_navigator.xr`. Configure its body, world and traversal links as for `NavigationCharacter3D`. Implement `request-route(from, to, avoiding)` with your planner. For example, bake a `NavigationMesh3D` as needed and return `plan-avoiding(from, to, tolerance, avoiding)`.
+
+Call `navigate(goal)` for a fixed destination or bind `target` and call `track-target()` to follow a moving one. Call each navigator's `drive-prepare()`, step the shared physics world once, then call each navigator's `drive-observe()`. The navigator waits for ground support and finishes its current traversal before adopting a moved target. Use `retarget-distance` and `replan-interval` to set the movement threshold and minimum time between automatic plans.
+
+Change `navigation-revision` after changing the map or its links. A failed plan waits until the target or navigation changes before it tries again. With `recover-transfers` enabled, a failed link is excluded and the route is planned again from the current feet position. A new request or revision clears those exclusions. `blocked-seconds` controls how long a walking character must be stuck against a wall before it replans. A repeated stall at the same position stops the route until conditions change. Set the value to zero to disable stall detection.
+
+Use `request-state`, `plan-attempts` and `last-excluded` to inspect decisions, and `cancel()` to stop following. In [Traverse Relay](../examples/relay-outpost/traverse-relay.xr), choose **Track beacon**, then **Move beacon** during the jump. Moving the beacon reuses the baked mesh. To test recovery, enable rerouting and block an enabled phase gate. The courier tries the ladder and jump route after the gate fails.
+
+#### Reserve a shared 3D passage
+
+Import `NavigationPassage3D` from `xrack/ui/navigation_passage.xr` and create one instance per shared passage. Connect both directions of a jump, ladder or portal to that instance. Give each agent a unique, stable string ID. `request(actor: string, ticket: int) -> bool` queues an agent and returns true when it owns the passage. Repeated requests with the same actor and ticket keep their place. `release(actor: string, ticket: int) -> bool` removes that matching request whether it is waiting or holds the passage. Read `holder` and `waiting-count` to display the queue.
+
+`NavigationCharacter3D` and `NavigationNavigator3D` call `permit-transfer(request: NavigationTraversal3D) -> bool` at the departure point. Return `passage.request(actor, request.ticket)` for shared links and `true` for unrestricted links. The agent stays at the departure point and reports `waiting-for-transfer` while the callback returns false. Call `passage.release(actor, request.ticket)` from `release-transfer(request: NavigationTraversal3D)`. The navigation component invokes this callback once when a transfer completes, fails, or is discarded by stopping or replacing the route. Call `stop()` or `cancel()` before removing an agent from the scene so its queued request is removed. Omit both callbacks for unrestricted traversal.
+
+Provide room at departure and arrival for opposing agents to wait and exit. This component reserves navigation transfers. Applications can delay releasing a passage after an interrupted transfer until the physical actor has cleared it.
+
+In **Passage Relay**, select **Dispatch both** and watch the two couriers take turns crossing the gap. **Withdraw East** removes the waiting courier while West continues. Run `bazel run //examples/relay-outpost:play_passage_relay` or open the example in VS Code Live Preview. [Passage Relay example](../examples/relay-outpost/passage-relay.xr) · [Component source](../crates/xrack/ui/navigation_passage.xr)
+
+#### Dynamic obstacles on a 3D navigation mesh
+
+Bind `NavigationMesh3D.obstacles` to `NavigationMeshObstacle3D` records. Give each obstacle its world-space `center`, full `size` and `enabled` flag. Bind the records to the same positions and dimensions as the physics bodies. Set `obstacle-padding` to the horizontal clearance needed by the character and `obstacle-agent-height` to its standing height.
+
+Call `bake()` for the initial mesh and `refresh-obstacles()` when a door or blocker moves. Each enabled box removes intersected walkable triangles from queries. This mask applies to individual floors and preserves the baked connectivity for reopening a passage. Use small triangles around narrow passages for finer control over what a blocker closes. A failed refresh preserves the previous mask.
+
+Bind `NavigationNavigator3D.navigation-revision` to the mesh's `revision`. A successful bake or a changed obstacle mask increments the revision. `blocked-face-count` reports the number of triangles currently covered. In [Obstacle Relay](../examples/relay-outpost/obstacle-relay.xr), close a lane during a run to see the character detour, or seal the passage and open it to let the original request finish.
+
+#### Partial routes on a 3D navigation mesh
+
+`plan-partial(from, to, tolerance, avoiding) -> NavigationPlan3D` first tries the full route. If the destination is unreachable, it projects the target onto the closest reachable triangle. The search uses the same blocked faces, directed links and exclusions as the full route. The result contains the `route` and a `complete` flag. A route with `found: true` and `complete: false` ends on the reachable surface.
+
+Bind `NavigationNavigator3D.request-plan(from, to, avoiding)` to this query to follow partial routes. Its `partial-route` property identifies the current result. On reaching the partial endpoint, the request reports `Unreachable` and holds its original target. A new target or navigation revision can continue that same request. Applications using `request-route` keep the complete-route API.
+
+In [Obstacle Relay](../examples/relay-outpost/obstacle-relay.xr), enable **Approach blocked goals**, seal the passage and send the character to the beacon. It walks to the reachable edge. Opening the gate lets it continue to the original beacon.
 
 #### Navigation Terrain 3D
 
@@ -2686,6 +2800,41 @@ Import `FormationPlanner`, `FormationMember`, and `FormationShape` from `xrack/u
 - `Planned` publishes a complete set of orders. `Blocked` indicates that the allowed slots cannot accommodate everyone. `Invalid` indicates malformed inputs. A failed plan preserves the previous orders. Send successful destinations to navigation or a crowd steering component to execute the movement.
 
 Open **Formation Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_formation_relay`. Rally the crew in a line or a grid, block the east rally point, and try again. Reopen it and send just the selected pair. Both views show the same orders from `GameSelection` and movements from `PlanarCrowdPlanner`. [Formation Relay example](../examples/beacon-relay/formation-relay.xr) · [Component source](../crates/xrack/ui/formation.xr)
+
+#### Queued unit movement orders
+
+Import `GameUnitOrders`, `UnitMoveRequest`, and `UnitOrderMode` from `xrack/ui/unit_orders.xr`. Use `sync-roster(units: [string]) -> bool` to register live unit IDs. Send one destination per addressed unit in an `issue(requests: [UnitMoveRequest], mode: UnitOrderMode) -> bool` batch. `Append` adds independent waypoints to each unit's queue. `AppendTogether` waits until every remaining member of the new batch has reached that waypoint in its own queue, then releases the batch together. `Replace` retires the active and waiting orders for the addressed units. A bad ID, duplicate unit, or invalid destination rejects the whole batch.
+
+- Read `current(unit: string) -> UnitMoveOrder` to drive an individual unit using navigation, physics, or direct movement. Check `ready` before moving. A ticket of zero marks an empty queue. Orders carry 3D points. A 2D game can use XY with zero Z, or project its game plane onto XZ when it also presents a 3D view.
+- After arrival or movement failure call `complete(unit: string, ticket: int, arrived: bool) -> bool`. It accepts the ready head ticket for that unit and advances its queue. `cancel(unit: string) -> bool` retires all orders for one unit. Roster changes retire orders for removed units. Both can release a waiting batch once its remaining members are ready.
+- `finished(order: UnitMoveOrder, reason: UnitOrderEnd)` reports arrival, failure, cancellation, replacement, or removal after the new state is available. A stale or out-of-order completion leaves the queue intact. The callback can query the new head with `current`. Mutating calls during notification return false.
+
+In **Formation Relay**, rally West, switch **Replace** to **Queue squad**, and rally East while the units are moving. Both views show the queued destinations. The formation waits at West until the last unit arrives before starting the eastern leg. [Formation Relay example](../examples/beacon-relay/formation-relay.xr) · [Component source](../crates/xrack/ui/unit_orders.xr)
+
+#### Shared tile navigation flow fields
+
+Use `Tiles2D.flow-field(tiles, columns, goals, blocking, diagonal?, costs?) -> [int]` when several units are heading to the same set of destinations. The result has one entry per row-major cell. Each reachable cell points to its next step toward a minimum-cost goal, a goal points to itself, and blocked or unreachable cells hold `-1`.
+
+- A single reverse search computes routes to all walkable goals. Blocked and out-of-range goals are ignored. Equal-cost choices use the lower next-cell index. Cost multipliers weight the cell a unit enters, just as in `Tiles2D.find-path`. Diagonal moves require both side cells to be clear.
+
+`Tiles2D.reach-costs(tiles, columns, start, budget, blocking, costs?, occupied?) -> [int]` computes the cheapest cost of reaching each row-major cell with up, down, left and right moves. Bind it to the current position and remaining action points to highlight valid destinations. The origin costs `0`. A cell that cannot be reached within the budget has cost `-1`.
+
+- By default, each step costs one point. Supply a positive cost per cell to charge for the terrain entered, and pass occupied cell indices separately from the blocking tile values. Omit `costs` or pass `[]` to use unit costs. Negative budgets, malformed cost grids and unavailable starts return an empty model.
+- For example, `Tiles2D.reach-costs([0, 0, 0, 0], 2, 0, 2, [], [1, 4, 1, 1])` returns `[0, -1, 1, 2]`. The two-point route to the last cell goes around the expensive tile.
+- Bind the field to the tile and cost models. A door or terrain change updates the directions for all units, including when the model is edited in place. An invalid column count or cost model returns an empty list. A valid map with no reachable goals returns `-1` for every cell.
+- Read each unit's instruction with `Model.at(field, cell, -1)`. You can project the same cells into a 2D map or onto a 3D ground plane. The direction field describes traversable space. Reserve occupied cells or use local steering when units need to avoid one another.
+
+Open **Flow Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_flow_relay`. Close the north gate or increase its traversal cost to divert the rovers south. With both exits open, the same field routes each rover to the cheaper exit. [Flow Relay example](../examples/beacon-relay/flow-relay.xr)
+
+#### Simultaneous grid movement
+
+Import `GridTraffic` and `GridMoveIntent` from `xrack/ui/grid_traffic.xr`. Set `columns` and `cell-count`, and submit all current occupants to `resolve(intents: [GridMoveIntent]) -> bool` once per game tick. Each intent supplies a unique unit `id`, its occupied `from` cell, its requested `to` cell, and its `priority`. For a stationary unit, use its current cell or `-1` as the destination. Duplicate unit IDs, duplicate occupied cells, and invalid source cells reject the snapshot and preserve the previous result.
+
+- A destination goes to the highest-priority request. Equal priorities rotate through the input order between accepted ticks. A unit can enter a cell being vacated in the same tick when the chain of moves reaches a free cell. A claim denied by occupancy waits for the next tick.
+- The default accepts orthogonal steps. Enable `diagonal` for diagonal steps, and use `can-enter(intent: GridMoveIntent, cell: int) -> bool` to check walls and gates. Both side cells must also permit a diagonal step. Crossing diagonals use the same priority order as competing destinations.
+- Direct swaps are rejected. Enable `allow-rotation` to allow a noncrossing cycle of at least three units to rotate. Read the final `cell` and `status` in each `GridMove`, then apply all moves as one tick. Use the cells to drive either 2D or 3D rendering.
+
+**Flow Relay** routes four rovers with one shared flow field. The traffic resolver assigns each contested cell once and lets trailing rovers use cells vacated in the same tick. [Flow Relay example](../examples/beacon-relay/flow-relay.xr) · [Component source](../crates/xrack/ui/grid_traffic.xr)
 
 #### SceneMeasure3D
 
@@ -4940,7 +5089,7 @@ Adds, sets targets, steps, removes and impulses are in the loop. Example `Timer`
 
 **Congenital Trigger Area** Creates by `Physics3D.add-box-trigger(world, center, size, rotation)`. It uses the shape of a collision with the same physical world, `size` is the whole width and height, `rotation` uses the angle order of the scene. Guns can go through the trigger zone. Overlap between trigger zones is not included in the report.
 
-- `Physics3D.trigger-count(world, trigger)` Returns the number of overlapping penthouses, `trigger-overlaps(world, trigger, body)` Query specified.
+- `Physics3D.trigger-count(world, trigger)` returns the reported occupancy count. `trigger-overlaps(world, trigger, body)` tests one handle, and `trigger-bodies(world, trigger) -> [int]` returns the full set of reported handles, sorted and deduplicated by body.
 - `Physics3D.trigger-entered(world, trigger)` and `trigger-exited(world, trigger)` returns the list of hard handles `[int]` that occurred in the last call that has been executed. A list after at least one step can be taken to implement the organ logic. Entry reports are not repeated when objects remain in the area.
 - The removal of the Goborg in the region would immediately update the overlap and report on its departure at the next step. Clearing the world also clears trigger areas and pending reports.
 
@@ -5102,6 +5251,81 @@ simulation := GameClock {
 - Call `reset() -> bool` when restarting the unscaled clock. It clears the holds and sets `unscaled-tick` back to zero. Tickets are never recycled within the component, including across resets. Releasing an old ticket has no effect.
 
 Open **Tempo Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_tempo_relay`. Enter the slow field, trigger an impact freeze, and open the pause menu. Unscaled ticks continue until the impact hold expires. Closing the menu brings back the slow field's rate and both physics worlds resume. [Tempo Relay example](../examples/beacon-relay/tempo-relay.xr) · [Component source](../crates/xrack/ui/game_time.xr)
+
+#### Turn order and action points
+
+Import `GameTurns` and `TurnParticipant` from `xrack/ui/game_turns.xr`. Call `start(participants: [TurnParticipant]) -> bool` with unique IDs, initiative scores and nonnegative action-point budgets. Rounds start at one. Each participant acts once per round, from highest to lowest initiative. Equal scores follow the roster order.
+
+- Read `active.participant`, `active.ticket`, `active.budget` and `active.remaining`. `budget` is the effective allowance when the turn began, and `remaining` is the allowance after spending. Validate a move or other action with the game rules, then call `spend(ticket: int, cost: int) -> bool` before applying its effects. Insufficient points and tickets from earlier turns are rejected. A zero budget still permits actions with zero cost.
+- Call `end(ticket: int) -> bool` to pass the turn. `join(participant)` adds a participant starting in the next round. `remove(id)` takes out a participant and advances immediately if that participant was active. `began(turn: GameTurn)` reports the new turn after selection. Restarting the encounter keeps turn tickets unique.
+
+Open **Turn Relay** in VS Code or run `bazel run --config=vsix //examples/beacon-relay:play_turn_relay`. The 2D map labels reachable destinations with their movement cost, and the 3D map highlights the same cells. Click a numbered cell to follow a minimum-cost route there, or use the arrow buttons for single steps. Each cell is charged upon entry. Rough ground costs two action points. Move toward the signal, end the turn, then move onto the green cell and claim it for two action points. The scout uses the same terrain costs and turn rules. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/game_turns.xr)
+
+#### Schedule action-point effects
+
+Import `TurnBudgetEffect` from `xrack/ui/game_turns.xr`. `schedule-budget(ticket: int, participant: string, effect: TurnBudgetEffect, cost: int) -> bool` spends the current actor's action points and queues a budget change for the named participant. Set a nonempty `id`, a signed `adjustment` and a positive number of `turns`. The effect applies when that participant's turn starts, before `began`, and counts down only on their own turns. It can also target the current actor's future turns.
+
+- Reusing an effect ID on the same participant replaces the value and duration while preserving its place in the queue. Distinct effects apply in queue order, clamping the budget after each effect to the range from zero through the largest `int`.
+- Read `pending-budget-effect(participant, id)` for the future adjustment and its remaining turns. A missing effect has zero turns. Removing a participant or restarting the match clears the affected queue. A rejected schedule leaves the current allowance and queued effects intact.
+- **Jam** spends two points to take one point from the scout's next turn. **Charge** spends two points to give the pilot one extra point next turn, increasing the movement range available in both views. [Turn Relay example](../examples/beacon-relay/turn-relay.xr)
+
+#### Save and resume a turn
+
+`GameTurns.save-state() -> [string]` returns a versioned token list containing the round, initiative order, participants, current action-point budget and pending effects. Store it in a `GameSaveSection` alongside your board data. Use `inspect-state(tokens: [string]) -> TurnSaveState` to validate and read the saved roster and active turn before loading a larger checkpoint.
+
+`load-state(tokens: [string]) -> bool` replaces the scheduler only after validating the whole payload. A restored active turn gets a fresh ticket. It resumes with its saved budget and remaining points, with future effects still queued. The restore does not deliver `began`; that callback runs when the next normal turn starts.
+
+**Save** and **Load** in Turn Relay work after a movement has settled. In VS Code the checkpoint lives in the preview session. Run `bazel run --config=vsix //examples/beacon-relay:play_turn_relay -- --save-file PATH` for a file-backed checkpoint. Opening the native example with the same path resumes the saved turn, unit positions, fog exploration, last sighting and camera angle. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/game_turns.xr)
+
+#### Move along a grid route
+
+Import `GridRouteMotion` from `xrack/ui/grid_route.xr`. Set `initial-cell` or call `place(cell: int) -> bool` while idle. Pass a path that starts at the current cell to `follow(path: [int], columns: int) -> bool`. The component takes a snapshot and checks that each move is one cell up, down, left or right. `ticks-per-cell` defaults to ten and is sampled when the route starts.
+
+- Call `step() -> bool` from `GameClock.step` or from a fixed-step simulation. `pose.from`, `pose.to` and `pose.progress` can drive 2D sprites and 3D models together. `cell` advances only when a segment completes.
+- Override `can-enter(from, to)` to check terrain, occupancy or action points on each tick. Use `entered(from, to)` to update occupancy and charge the move. Each arrival delivers `entered` once, after updating `cell`.
+- `ended(outcome: GridRouteEnd)` delivers `Arrived(cell)`, `Blocked(cell, next)` or `Cancelled(cell)`. `cancel()` keeps the last entered cell. Start another route after the event handler returns. [Component source](../crates/xrack/ui/grid_route.xr)
+
+#### Target a cell on a tactical grid
+
+Import `GridTargeting`, `GridAim` and `GridAimState` from `xrack/ui/grid_targeting.xr`. Bind the row-major `tiles`, the number of `columns` and the tile values in `blocking` (default `[1]`). The inclusive `min-range` and `max-range` use Manhattan distance, with defaults of one and three cells.
+
+`aim(from: int, to: int) -> GridAim` returns `distance` and `state`. `Invalid` covers missing or negative endpoints and invalid dimensions or range bounds, and has distance `-1`. `TooClose` and `OutOfRange` indicate a range failure. Within range, a center-to-center ray uses the same tile and corner occlusion rules as `Tiles2D.line-of-sight`, yielding `Occluded` or `Clear`. Bind the result to aiming feedback and recheck it before spending action points. Edits to the tile model update the query.
+
+In **Turn Relay**, the 2D map and 3D deck draw a link when the pilot has a clear signal to the scout. **Jam** spends two pilot action points and removes one point from the scout's next turn. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/grid_targeting.xr)
+
+#### Pick a cell on a 3D board
+
+Import `GridBoard3D` from `xrack/ui/grid_board3d.xr`. Set `columns`, `rows` and a `transform3d` frame. In board-local coordinates the grid starts at `(0, 0, 0)`, columns advance along X, rows along Z, and each cell is one local unit. The frame can translate, rotate or scale the board.
+
+- `center(cell, height, fallback)` returns the world position at the cell center and local height. Use it to place individual tiles, markers and characters.
+- `cell-at(world)` maps a world position into a row-major cell, with `-1` for positions outside the grid or an invalid frame. `hit-cell(hit)` also checks that a geometric surface was hit. Pass the result of `view.hit(point)` on a `SceneView3D` using viewport-local coordinates. The closest pickable model determines the hit.
+- In **Turn Relay**, hover either board to see the same route and cost in both views. Click an eligible tile in either view to move, and use **Rotate** to try a different camera. The 3D deck keeps route markers and units out of tile picking. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/grid_board3d.xr)
+
+#### Change tactical terrain during play
+
+Import `GridTerrain`, `GridTerrainChange`, and `GridTerrainEdit` from `xrack/ui/grid_terrain.xr`. Set the row-major starting tiles in `source` and bind movement, sight, and both views to `tiles`. Call `apply(changes: [GridTerrainChange]) -> GridTerrainEdit` with the cell index and replacement tile for each change.
+
+- The component validates the full batch before writing a cell. Out-of-range and repeated indices reject the batch. Override `can-change(change, current)` to protect occupied cells or enforce other game rules. An empty or unchanged batch keeps the current revision.
+- The first successful edit snapshots `source`. Later edits update the existing tile model. `reset()` returns to the current source, and `revision` advances on a successful edit or on discarding edits.
+- In **Turn Relay**, move onto the purple switch and spend one action point on **Open**. The gap opens on both boards, admits movement and lets the pilot see through it. Closing requires a clear gate cell. Save, Load, Undo and Redo include the gate state. Earlier checkpoints load with the gate closed. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/grid_terrain.xr)
+
+#### Choose goals for a grid turn
+
+Import `GridTurnPlanner`, `GridTurnGoal`, `GridTurnPlan`, and `GridTurnPlanKind` from `xrack/ui/grid_turn_planner.xr`. Bind the current tile map, the number of columns and optional per-cell movement costs. Mark occupied cells as blocked when building the planner's map. Call `plan(start: int, points: int, goals: [GridTurnGoal]) -> GridTurnPlan` with the current cell and action-point allowance.
+
+- Give each goal an ID, a cell, a priority and an `arrival-cost` for the action to take there. The planner considers goals it can advance toward or is already standing on. Higher priority wins, followed by the lowest total movement cost and then list order.
+- A `Move` includes the affordable prefix of the route and its movement cost. `AtGoal` keeps the actor in place. `ready-to-act` indicates whether the prefix reaches the goal with enough points left for the action. `Wait` means no candidate can advance or hold its goal. Call again after terrain, occupancy, or action points change.
+- In **Turn Relay**, the scout normally heads for the signal. If the pilot occupies it, the scout moves to the lowest-cost approach cell and holds there. When the signal opens up, the scout plans for it again. Turn fog off to see the scout's current route on both boards. [Turn Relay example](../examples/beacon-relay/turn-relay.xr) · [Component source](../crates/xrack/ui/grid_turn_planner.xr)
+
+#### Author a turn-based grid scenario
+
+Import `GridTurnStageCodec` from `xrack/ui/grid_turn_stage.xr`. It reads the existing `.xrstage` format and maps scenario roles and movement costs into a typed grid. Put the player at `S` and the objective at `G`. In `[markers]`, use `spawn scout column row` for the second unit. An optional `trigger gate` and `trigger switch` form a closed gate and its control cell. Mark the underlying gate cell as floor. Use a waypoint tag such as `cost=2` to enter that cell for two action points.
+
+`decode(text: string) -> GridTurnStage` validates marker kinds, positions, distinct roles and positive costs. Both starting units need a route to the objective with the gate open, and the player needs a route to the switch while it is closed. Read `issue` before applying the result.
+
+In **Turn Relay**, switch between the 8 × 6 Signal Yard and the 7 × 5 Crossing. The same turn rules, tactical AI, fog and save system work for both layouts. The save contains the scenario text, so it can restore the correct terrain and coordinates even while another scenario is loaded. Earlier save files use Signal Yard. [Signal Yard](../examples/beacon-relay/turn-relay-yard.xrstage) · [Crossing](../examples/beacon-relay/turn-relay-crossing.xrstage)
+
+`GridTurnGame.reload-stage(contents: string) -> bool` applies a valid board of the same size to the running match. A moved gate keeps its open state, and the current units must still occupy walkable cells. Movement checks new walls and costs before entering its next cell. The stage edit is saved with the current history step when the board settles. A change in dimensions starts a fresh match.
 
 #### Touch screen poles and action buttons
 
@@ -5419,6 +5643,14 @@ Import `TileExploration2D`, `TileSightSource2D` and `TileFog2D` from `xrack/ui/t
 
 Close first in **Tile Fabric** and then click **Turn on fog**. The beacon behind the door was not initially explored. When the door is opened, the vehicle-borne observers can see it; Close the door again, the beacon will be darkened and kept as explored. A fixed observation point in the upper right corner still provides a visual view. [Example:](../examples/beacon-relay/tile-fabric.xr)
 
+#### Remember last-seen contacts on a grid
+
+Import `GridContactMemory`, `GridSightEntity` and `GridSightContact` from `xrack/ui/tile_exploration.xr`. Bind `states` to a `TileExploration2D` observer's visibility model and use the same `map-key` for both. After sampling visibility, pass the current entities with their unique IDs and row-major cells to `observe(entities: [GridSightEntity]) -> bool`.
+
+- `contacts` contains the entities that were seen. Read `cell` from `contact(id)` for the last known location and `seen-now` to choose between a live unit and a remembered marker. A missing contact has cell `-1`. Both 2D and 3D views can bind to the same contact.
+- An unseen move or removal leaves the last location in memory. If that cell is visible again and the entity is absent, the marker is removed. A fresh sighting updates the existing contact. Duplicate or empty IDs and cells outside the state model invalidate a sample. Changing the map key or model size starts a new view on the next valid sample, and `reset()` clears old sightings explicitly.
+- In **Turn Relay**, select **Fog off** to enable fog. Both boards dim explored cells and mask unseen terrain. After moving the pilot three cells right, the scout is outside the pilot's view and the boards mark its last observed cell. Jam is available against a currently visible scout within signal range. Route planning uses explored terrain while fog is enabled. [Turn Relay example](../examples/beacon-relay/turn-relay.xr)
+
 #### 2D tile sight cones
 
 Import `TileSightSensor2D` and `SightState2D` from `xrack/ui/tile_sight.xr`. Bind the collision map, tile size, observer's `origin` and `forward`, and the `target` and `target-key`. `field-of-view` is the full angle, up to 360°. `max-distance` uses the map's local length units. `Tiles2D.line-of-sight` tests walls and missing cells using the actual endpoints. Adjacent walls that meet at a corner also block sight. The same query is available for direct interactions and sensing, and can cross up to 4096 grid lines per call.
@@ -5449,6 +5681,14 @@ trigger exit-signal 2 0 arrival
 ```
 
 `decode(text)` Old maps with only topography are still available. Object must be in a passable grid, ID and labels are single words without blanks, with a maximum of 64 characters. When objects repeat, cross or are in a wall, `TileStageDocument.line` indicates the wrong line. The terrain error through `map-issue` query. Export a uniform format `encode(stage)`.
+
+A standard stage can also declare `portal ID COLUMN ROW DESTINATION`. The destination names a portal or waypoint on a different floor cell. Each cell can hold one portal. Write two portals that reference each other for a round trip. Invalid destinations report `TileStageIssue::InvalidPortal`.
+
+Write `checkpoint ID COLUMN ROW` with an optional tag to mark a respawn location. A cell can hold one checkpoint alongside other marker kinds. Duplicate checkpoint cells report `TileStageIssue::InvalidCheckpoint`.
+
+Use `door ID COLUMN ROW` and `switch ID COLUMN ROW DOOR_ID` in a standard stage. A door occupies its own floor tile, away from the entrance and objective. Keep the switch accessible while the door is closed. `TileStageCodec.project-doors(stage, opened)` creates the collision terrain for a given set of opened door markers. The authored stage retains its original floor tiles and markers.
+
+With route checking enabled, `TileStageCodec` validates the authored entry-to-objective route from an initially closed board. The check follows one-way portals and tracks which doors are open along each possible route. `route-status(stage)` returns `1` for reachable, `0` for unreachable, `-1` when the search budget is exhausted, and `-2` for invalid route geometry. Decoding rejects proven unreachable routes and accepts a route whose check ran out of budget. Set `TileStagePlayer.require-authored-route` to `false` when your game code supplies the route through scripted door openings.
 
 Hand over `document.stage` to `TileStage3D.apply(stage)` and tie the components `stage.level` and `scene` to a 2D map and 3D view, respectively. Use `placement(id)` to query the type of mark, the label and the two sets of coordinates. `move-marker(id, cell)` Keep IDs and labels. `set-wall(cell, blocked)` Refusal to place a wall in the mark and follow `TileWorld3D` route and collision occupancy checks.
 
@@ -5507,6 +5747,10 @@ Import `GameStageObjects`, `StageActorCell` and `StageObjectEvent` from `xrack/u
 
 Resupply ID and label recognition, mobile grids retain recipient status. `picked-up(id, tag)` may bind the visibility of 2D and 3D objects. `stage-key` Distincts the status of different levels. `save-state()` and `load-state(tokens)` provide a list of copies of the received supplies that can be saved with the backpack status. The first sample after the reading was re-established as a trigger area occupancy. `reset()` clears the receipt and occupation records when you reset the switch.
 
+`StageObjectEventKind::CheckpointReached` reports when an actor enters a checkpoint cell. Pickups on that tile are committed before the checkpoint event. A custom 2D or 3D mover can use the event's actor and marker to capture its respawn state.
+
+`StageObjectEventKind::SwitchReached` reports entry onto a switch. The marker tag names the door. A game using its own mover can handle the event and update its door state.
+
 **Stage Dispatch** Allow 2D inspectors on the left side and 3D cars on the right side to both enter the relay area and compete for the same battery. Move trigger to verify departure event. The role of trying another supply when the backpack is full and using the battery will be automatically retried. [Example:](../examples/beacon-relay/stage-dispatch.xr)
 
 ```sh
@@ -5519,11 +5763,64 @@ Import from `xrack/ui/stage_player.xr` `TileStagePlayer`. Tie `@text-file("stage
 
 Click on the 2D map to find a path from the current physical footer of the character. `go-to-exit()` can also provide an observationable state of the game in the callback drive, `actor-cell`, `pickups`, `last-marker` and `reached-exit`. Use **Reload stage** to return to the entrance. A common `.xrstage` can be used to change the original application and the VS Code preview. [Import Tiled Maps](editor.md#import-tiled-maps)
 
+`reload-stage(contents: string) -> bool` applies a valid draft to the current run when the grid dimensions match. The 2D and 3D views share the revised terrain. The rover keeps its position and pickup history, and an active route is recalculated from that position. A route started by `go-to-exit()` follows a moved exit. Invalid drafts and new walls overlapping the rover are rejected. A resize starts a new run. `import-stage(contents)` always starts a new run.
+
+The route to a floor cell or the exit can pass through any number of directed portals, including between isolated rooms. Clicking a portal entrance makes its landing cell the end of the movement. Landing triggers and pickups are sampled immediately. A paired portal activates again after the rover leaves and re-enters it. Editing a portal during a run recalculates the route from the rover's current position. [Portal Crossing stage](../examples/beacon-relay/portal-crossing.xrstage)
+
+Gameplay can handle `portal-used(source, destination)`, or call `TileStageCodec.portal-at(stage, cell) -> TileStagePortal` from a custom 2D or 3D mover. Use `TileStageCodec.portal-links(stage)` as the links model for `Tiles2D.find-linked-path` or `TileStageNavigator3D.portal-links`. Linked routes include both endpoints, with each transit written as entrance, `-1`, landing. An empty route means the goal is unreachable. Entering a tile incurs its movement cost, and landing is free.
+
+`checkpoint-id` and `checkpoint-cell` expose the most recently activated checkpoint. Call `respawn() -> bool` to stop the current walk and relocate to the checkpoint or the entrance while keeping collected pickups. A moved checkpoint keeps its ID, and a deleted checkpoint falls back to the entrance. Use `checkpoint-activated(id, cell)` and `respawned(cell)` for game logic. **Reload stage** restarts the run and clears checkpoint and pickup progress.
+
+`export-save() -> [string]` saves the active checkpoint and collected pickups. `import-save(tokens) -> bool` resumes at the recorded checkpoint or the entry when none was active. It also works on a fresh player with an authored `stage-text`. By default, the save matches the canonical terrain, markers and layers, so whitespace and comments have no effect on compatibility. Apps that support compatible layout edits can set a stable `save-stage-id`. A missing saved checkpoint or an invalid archive leaves the run unchanged.
+
+Stepping on a switch opens its door for the rest of the current run. `door-open(id)` reads the state, `open-door(id) -> bool` opens it from game logic, and `door-opened(id)` reports a successful opening. The saved run records opened door IDs. A valid live edit keeps opened doors that retain their IDs, and **Reload stage** closes all doors again. Try [Door Trial](../examples/beacon-relay/stage-doors.xrstage) in VS Code or run `bazel run //examples/beacon-relay:play_tiled_stage -- --doors`.
+
+`guide-to-exit() -> bool` searches a route from the rover's current cell through switches and portals and follows it to the objective. `TileStageCodec.plan-route(stage, start, goal, opened)` provides the same plan for other 2D or 3D movers. The returned cell list marks each portal transfer as entrance, `-1`, landing. It is a feasible plan based on tile movement and current door states. **Go to exit** uses the current walkable terrain and travel costs. Try **Guide to exit** in [One-Way Trial](../examples/beacon-relay/stage-one-way.xrstage).
+
+In Portal Crossing, **Save** and **Load** use an in-memory checkpoint. Pass `--save-file` to use a persistent file shared with the VS Code preview.
+
+```sh
+bazel run //examples/beacon-relay:play_tiled_stage -- --save-file portal.save.json
+```
+
+```sh
+bazel run //examples/beacon-relay:play_tiled_stage -- --portal-crossing
+```
+
 `TileStagePlayer` Accepts `travel-costs` with `cost-revision`. **ImportedWeightedStage** Displays the current `route` price in orange, high-generation, green dots. First **Go to exit** and then **Move terrain hazard** you can choose a new route by walking and observing 3D characters. [Try Source](../examples/beacon-relay/tiled-play.xr)
 
 ```sh
 bazel run //examples/beacon-relay:play_tiled_stage -- --weighted
 ```
+
+#### TileStageCampaign
+
+Import `TileStageCampaign` and `TileCampaignStage` from `xrack/ui/stage_campaign.xr`. A campaign is an ordered model of levels with unique, stable IDs. Give each level a title and use `@text-file` for its `.xrstage` contents.
+
+```xr
+import { TileCampaignStage, TileStageCampaign } from "xrack/ui/stage_campaign.xr";
+
+export component Trials inherits TileStageCampaign {
+    campaign-id: "trials";
+    stages: [
+        TileCampaignStage { id: "doors", title: "Door Trial", contents: @text-file("stage-doors.xrstage") },
+        TileCampaignStage { id: "crossing", title: "Portal Crossing", contents: @text-file("portal-crossing.xrstage") },
+    ];
+}
+```
+
+The first level starts when the window opens. Reaching its exit unlocks the next level. Use **Next stage** or `advance-level()` to continue, `play-stage(id)` to enter an unlocked level, and **Reload stage** or `retry-level()` to reset the current attempt. Reloading preserves the unlocked levels. `start-campaign()` begins a new campaign. Read `level-id`, `level-index`, `level-count`, `completed-count`, `level-cleared`, `can-advance` and `campaign-finished` to build other menus or progress displays.
+
+`export-save()` records the completed level IDs, the active level and its checkpoint, pickups and open doors. `import-save(tokens)` checks the campaign ID, completed level order and active stage before restoring. A cleared level resumes at its checkpoint with **Next stage** available. The archive stores gameplay details for the active level. Replaying an earlier level starts a fresh attempt there.
+
+**Choose stage** shows the current, cleared and locked stages. Pick any unlocked stage from the list. To author branches, import `GameLevelRequirement` from `xrack/ui/campaign.xr` and set `requirements` on the player. In the branching example, Door Trial opens One-Way Trial and Portal Crossing. Final Relay opens after both are completed. The native examples use the same campaign and player as the VS Code preview.
+
+```sh
+bazel run //examples/beacon-relay:play_tiled_stage -- --campaign
+bazel run //examples/beacon-relay:play_tiled_stage -- --branching-campaign
+```
+
+Open [Stage Campaign](../examples/beacon-relay/stage-campaign.xr) and select `BranchingStageCampaignDemo` from the VS Code preview's component menu.
 
 #### TileBuildGrid
 
@@ -5554,6 +5851,21 @@ Import `GameCampaign` and `GameLevel` from `xrack/ui/campaign.xr`. `levels` Decl
 `save-state()` returns a version `[string]` containing the current level ID, the current attempted customs clearance status and the orderly ID of the completed level. Use `load-state(state)` to distribute new instruments and restore progress and clearance. Saves it at customs clearance, and after reading, you can move directly to the next level. The archive in the old format is loaded on an uncustomed current attempt to keep the old unlock progress. Returns `false` when version, level or sequence verification failed.
 
 Run `bazel run //examples/beacon-relay:play_relay_circuit`, or open an example in VS Code. Operate in groups of three switches to disable all relays and then enter the next level. Use intermediate **Retry room** to reset the current switch. [Relay Cituit Example](../examples/beacon-relay/relay-circuit.xr)
+
+For branching progress, import `GameLevelRequirement` and assign `requirements` to the campaign.
+
+```xr
+requirements: [
+    GameLevelRequirement { level: "ridge", prerequisite: "dock" },
+    GameLevelRequirement { level: "tunnel", prerequisite: "dock" },
+    GameLevelRequirement { level: "relay", prerequisite: "ridge" },
+    GameLevelRequirement { level: "relay", prerequisite: "tunnel" },
+];
+```
+
+Every prerequisite for a level must be completed before that level opens. Levels without prerequisites open at the start. The first such level in `levels` is the starting level. After a clear, `next-level` points to the first unlocked, incomplete level in catalogue order. Use `unlocked(id)`, `has-completed(id)` and `play(id)` to build your own level picker. The campaign snapshots its catalogue and dependencies when it starts or loads. Unknown level IDs, self-dependencies and cycles reject the update.
+
+Branching progress saves the IDs in completion order. Restore checks each ID against the prerequisites already satisfied at that point and checks whether the saved active level is unlocked. Linear campaigns continue to use their existing archive format.
 
 #### Game branch dialogue
 
@@ -5632,6 +5944,19 @@ Call `restore()` will trigger `restored(snapshot)`. In the processor, use `match
 
 Run `bazel run //examples/beacon-relay:play_checkpoint_courier`, or open an example preview. Point **Run lane** takes the key in turn, activates the check point, gives the door power. After stepping on the red grid, the character returns to the checkpoint and maintains the key, and the amount of electricity and the state of the door acquired after the checkpoint is restored to the snapshot. [Checkpoint Courier Example](../examples/beacon-relay/checkpoint-courier.xr) · [Module Source](../crates/xrack/ui/checkpoints.xr)
 
+#### Undo and redo for game states
+
+Import `GameStateHistory` from `xrack/ui/game_history.xr` to keep an in-memory history of typed `CheckpointSnapshot` values. Use `begin(state, label)` for the initial state, then `record(state, label)` for each committed move or simulation step you want to revisit. Snapshots can use `CheckpointSpawn::Unset` when only the fields are needed.
+
+- Read `count`, `index`, `label`, `can-undo`, and `can-redo` to build controls. `undo()`, `redo()`, and zero-based `seek(index: int) -> bool` call `apply(state: CheckpointSnapshot) -> bool`. Validate the full snapshot before updating the game in `apply`. Returning false preserves the history cursor.
+- The history copies field models on recording and again on restore. Recording after a rewind replaces the old redo branch. `capacity` limits how many recent states are kept, including the current state, and is applied on the next successful record. A new `begin` starts a fresh history.
+
+In **Rewind Relay**, use the arrow keys to push two crates onto their pads. Undo and redo restore the pilot, both crates, and the move count in both views. Rewind and make a different move to branch the history. Run `bazel run --config=vsix //examples/beacon-relay:play_rewind_relay` or open the example in VS Code. [Rewind Relay example](../examples/beacon-relay/rewind-relay.xr) · [Component source](../crates/xrack/ui/game_history.xr)
+
+`GameSaveHistory` in the same module accepts the versioned `[string]` archives used by `GameSaveCodec`. Call `begin(tokens, label)` and `record(tokens, label)` at settled game states. Implement `apply(tokens: [string]) -> bool` with the same validation and restore logic used for disk saves. It exposes the same cursor and undo/redo behavior. Call `clear()` to drop the current in-memory history.
+
+In **Turn Relay**, Undo and Redo restore positions, action points, pending effects and fog knowledge together. Completed moves and skills each form one step. Passing the turn and waiting for the scout to finish forms a single step, and the buttons are disabled during automatic play and in-flight movement. A loaded checkpoint starts a fresh history when the board is ready for player input. [Turn Relay example](../examples/beacon-relay/turn-relay.xr)
+
 #### Game Archive and Reader
 
 `GameCheckpoint.save-state()` Encodes the current checkpoint as a version `[string]` to supply storage. Strings, integers, floats, and coordinates keep the respective field type. Returns the empty list when the checkpoint has not been activated. Imports an archive with `load-state(state)` and then calls `restore()` to apply the location and field to the level. The original checkpoint is still available when the version, structure or field verification failed.
@@ -5672,7 +5997,7 @@ bazel run //examples/beacon-relay:play_convoy_archive -- --save-file ./convoy-sa
 
 #### Cross-Category Extension GameRun
 
-Import `GameRun` and `RunLoadResult` from `xrack/ui/game_run.xr`. Configure the task log with `levels` configuration level, and with `objectives` configuration of the optional task log. The type `GamePlayerProfile` that follows the backpack catalogue, the equipment slot and the falling table. Use `start(seed)` to open, `complete(ticket)` to customs, `advance()` to enter the next level. New instruments are allocated for replay, advance and renewal, and mission records and check points accept only those at the current level.
+Import `GameRun` and `RunLoadResult` from `xrack/ui/game_run.xr`. Set `levels` and, for a branching campaign, `requirements`. Use `objectives` to define the quest journal and configure inventory, equipment and loot through the player profile. Start with `start(seed)`, call `complete(ticket)` on a successful attempt, and use `advance()` to enter `next-level`. A new attempt gets a new ticket. Objective updates and checkpoint captures use the current attempt's ticket.
 
 | Interface | Usage |
 | --- | --- |
@@ -5885,6 +6210,16 @@ Import `GamepadPlayerRouter` and `GamepadSnapshot` from `xrack/ui/replay.xr`. Se
 Default has two slots. The handle is first reported in the initial state, and then the first empty slot is added to the new menu key. Pressed buttons at the time of accession will not take effect until they are released. You can also specify an empty slot `assign(device, player)`, leave with `release(player)` or search for attribution `device-for(player)` and `player-for(device)`. Value `0` indicates that there is no corresponding entry. When the handle is broken or when you leave, the original slot receives a neutral disconnected snapshot, while the rest of the players retain the original slot.
 
 Run `bazel run //examples/beacon-relay:play_duo_relay` or open an example in VS Code. The two cars moved to their respective relays, each with a south side key and the other with an east side key. Both relay stations are fully functional and connected. The interface can also simulate handles for both players. [Duo Relay Example](../examples/beacon-relay/duo-relay.xr)
+
+#### Adaptive split screen
+
+Import `GameSplitScreen`, `SplitScreenAxis` and `SplitScreenMode` from `xrack/ui/split_screen.xr`. Size or anchor the component and fill its `primary` and `secondary` slots with camera views. The primary pane starts at full size. The secondary pane appears as the layout splits. Each pane clips its own drawing and input. The same slots accept `Camera2D`, `SceneView3D` or UI overlays.
+
+Bind `separation` to the distance between the players and call `advance(seconds)` once per simulation tick. Use the same units for `separation`, `split-distance` and `merge-distance`. In adaptive mode, staying beyond the split threshold or below the merge threshold for `hold-seconds` switches the layout. The space between the thresholds keeps the current layout. `transition-seconds` controls the movement of the dividing edge. Set `axis` to `SideBySide` or `Stacked`, and set `mode` to `Shared` or `Split` to override the distance rule.
+
+`split` exposes the target layout and `split-progress` ranges from 0 (shared) to 1 (split). Use it to blend the primary camera from the group center to player one. Keep one simulation outside the panes and share its positions, map or `scenemodel3d` with both cameras. Changing the camera layout preserves the simulation and gamepad assignments.
+
+In [Duo Relay](../examples/beacon-relay/duo-relay.xr), activate the second **Sim pad** and choose **Drive right**. When the players separate, try **Show 3D** and **Stack panes**. **Regroup** brings the players together and merges the views.
 
 #### 3D Physical clock and rendering plug-in
 
@@ -6149,6 +6484,10 @@ gate := Trigger3D {
 Sensible rigids or characters can be bound `receive-trigger-reports` and declared `entered-trigger-body(trigger)`, `exited-trigger-body(trigger)` with parameters as the handle of the induction area. `send-trigger-reports` Controls whether the object enters the induction area and counts. Default sending on, receiving off. Both directions were sampled at the first overlap, and the set-up changes became effective from the next entry. The first overlapping report in a composite shape enters and the last report leaves after the end of the overlap. The removal of the induction area removes the overlapping records. Test VS Code `PhysicsReportsDemo`, click **Step** to enter the induction area and use **Advance** to observe departures, landings and drops at points of contact. [Example of a declaration report](../examples/puzzle3d/spatial_physics.xr)
 
 Backwards will be sent after the host has submitted the scene. Successive steps, multiple substeps in one step, and entry and departure between frames are kept in order. A composite shape is heavy by the immediate body of the other, and the overlap continues when the same entity is sewn across the same sensory area. Each mount of the loader receives a callback separately. Unmounting will discard events that have not yet been sent, and survival cases continue to receive their own incidents. When the rearranger changes the mounted state, the host submits a new scene and continues to distribute it. The query interface is still able to read the most recent step-by-step series. [Examples of dual-sensitization areas and exposure events](../examples/puzzle3d/physics_transitions.xr)
+
+Read `gate.overlap-count` and `gate.overlap-handles` directly from a declared `Trigger3D`. The read-only values reflect the current physics overlap set. If several steps finish before their events are dispatched, each handler reads the latest set. Each reported body appears once even when several of its colliders intersect several trigger shapes. `send-trigger-reports` is sampled on entry, consistent with `trigger-entered` and `trigger-exited`. Changing collision filters or `simulation-enabled` takes effect in the overlap set on the next physics step. Removing a reported body removes its handle from the current set.
+
+Open **Trigger Patrol** and move both scouts into the sensor bay. Their compound shapes produce two occupant handles. Disable the sensor to clear the set on the next step, then re-enable it or remove just one scout. [Trigger Patrol example](../examples/puzzle3d/trigger-patrol.xr)
 
 #### 3D complex collision shape
 
@@ -6645,6 +6984,8 @@ Run `bazel run --config=media //examples/sound_effect:play_acoustic_lab`, or ope
 On Android and iOS, use `--config=mobile-media` to build an independent application with playable capabilities or embed SDK. The moving end follows the FFmpeg decoded, the miniaudio output and video drawing in the XRack scene. Apply the player to stop when entering the background and use `play()` to continue from the original progress when you return to the foreground. [Move-end examples and authentication commands](../examples/video/MOBILE.md)
 
 On Android, when a player with a track starts playing, you apply to the system for audio focus, which is shared with the player in the same application. Keeps the pause when the focus is rejected for reasons that can be read `audio-error`. The player keeps progress and suspends when the Android focus is lost or the iOS audio session is interrupted, and continues after the user has again called `play()`.
+
+Removing a wired or Bluetooth audio output pauses mobile playback and preserves its position. Android handles the system's audio-route warning, and iOS checks that a playback output disappeared from the old route. Resume with `play()` after choosing the new output. [Android audio route warning](https://developer.android.com/reference/android/media/AudioManager#ACTION_AUDIO_BECOMING_NOISY) · [iOS audio route changes](https://developer.apple.com/library/archive/documentation/Audio/Conceptual/AudioSessionProgrammingGuide/HandlingAudioHardwareRouteChanges/HandlingAudioHardwareRouteChanges.html)
 
 When exporting `xrackc --emit mlir -o`, the compiler records the location of the media statement relative to the output file. When moving MLIR and media files, it is sufficient to maintain their relative directory relationship.
 

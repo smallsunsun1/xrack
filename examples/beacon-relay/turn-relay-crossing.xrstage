@@ -1,0 +1,12 @@
+// xrack: turn-grid
+# # # # # # #
+# S . . G . #
+# . # . # . #
+# . . . . . #
+# # # # # # #
+[markers]
+spawn scout 5 3
+trigger gate 3 2
+trigger switch 2 1
+waypoint rough-east 5 2 cost=2
+waypoint rough-south 2 3 cost=2

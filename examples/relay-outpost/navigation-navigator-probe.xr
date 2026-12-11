@@ -1,0 +1,63 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationRoute3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
+
+export component NavigationNavigatorProbe inherits Window {
+    out property <bool> active <- pilot.travelling;
+    out property <bool> arrived <- pilot.request-state == NavigationRequestState3D::Arrived;
+    out property <bool> unreachable <- pilot.request-state == NavigationRequestState3D::Unreachable;
+    out property <int> attempted <- pilot.plan-attempts;
+    out property <int> replans <- pilot.replans;
+    out property <point3d> feet <- pilot.feet;
+    out property <bool> steering-ready <- pilot.ground-motion-ready;
+    out property <vector3d> preferred <- pilot.preferred-ground-motion;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> body;
+    private property <bool> detour: false;
+    private property <int> revision: 0;
+
+    pilot := NavigationNavigator3D {
+        body <- root.body; world <- root.world;
+        foot-offset: 0.48; reach-radius: 0.07; speed: 2;
+        blocked-seconds: 0.12; replan-interval: 0.12;
+        navigation-revision <- root.revision;
+
+        request-route(from, to, avoiding) => {
+            let direct = [NavigationPoint3D { position: from }, NavigationPoint3D { position: to }];
+            let around = [
+                NavigationPoint3D { position: from },
+                NavigationPoint3D { position: Point3D.new(from.x, 0, 1.35) },
+                NavigationPoint3D { position: Point3D.new(to.x, 0, 1.35) },
+                NavigationPoint3D { position: to },
+            ];
+            NavigationRoute3D { found: true, points: root.detour ? around : direct, faces: [], transfers: [] }
+        }
+    }
+
+    callback start() -> bool => {
+        pilot.cancel();
+        Physics3D.clear(root.world);
+        Physics3D.add-box(root.world, Point3D.new(0, -0.10, 0), Vector3D.new(7, 0.2, 5), 0, 0.5, 0);
+        Physics3D.add-box(root.world, Point3D.new(0, 0.55, 0), Vector3D.new(0.50, 1.1, 1.4), 0, 0.5, 0);
+        root.detour = false;
+        root.body = Physics3D.add-character(root.world, Point3D.new(-2, 0.486, 0), 0.24, 0.48);
+        Physics3D.step(root.world);
+        pilot.navigate(Point3D.new(2, 0, 0))
+    }
+
+    callback open-detour() => { root.detour = true; root.revision += 1; }
+
+    callback prepare-steering(crowd: bool) => {
+        if crowd { pilot.drive-prepare-crowd(); }
+        else { pilot.drive-prepare(); }
+    }
+    callback apply-steering(velocity: vector3d) -> bool => { pilot.apply-ground-motion(velocity) }
+    callback physics-step() => { if Physics3D.step(root.world) { pilot.drive-observe(); } }
+    callback cancel() => { pilot.cancel(); }
+
+    callback step() => {
+        pilot.drive-prepare();
+        root.physics-step();
+    }
+}

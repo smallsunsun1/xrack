@@ -36,6 +36,7 @@ rust_shared_library(
     name = "xrack_mobile_runtime",
     srcs = [
         "android.rs",
+        "android_state_store.rs",
         "android_view.rs",
         "android_view/dialog.rs",
         "android_view/file_drop.rs",
@@ -69,13 +70,15 @@ filegroup(
     visibility = ["//bindings/mobile/consumer:__pkg__"],
 )
 
-py_binary(
-    name = "package_sdk",
-    srcs = ["package_sdk.py"],
-    data = [
+filegroup(
+    name = "swift_package_sources",
+    srcs = [
         "XRackAppLinks.swift",
+        "XRackBarcodeReader.swift",
+        "XRackSpeechSynthesizer.swift",
         "XRackApplicationLifecycle.swift",
         "XRackCamera.swift",
+        "XRackContactPicker.swift",
         "XRackCompile.swift",
         "XRackCredentialStore.swift",
         "XRackDocumentDirectory.swift",
@@ -85,13 +88,24 @@ py_binary(
         "XRackLocationClient.swift",
         "XRackMediaPermissions.swift",
         "XRackMobile.swift",
+        "XRackMotionSensors.swift",
         "XRackPhotoLibrary.swift",
         "XRackPhotoPicker.swift",
+        "XRackPowerMonitor.swift",
         "XRackScreenAwake.swift",
+        "XRackShareInbox.swift",
         "XRackShareSheet.swift",
         "XRackTypedRecordModel.swift",
         "XRackVoiceCapture.swift",
         "XRackVoicePlayback.swift",
+    ],
+)
+
+py_binary(
+    name = "package_sdk",
+    srcs = ["package_sdk.py"],
+    data = [
+        ":swift_package_sources",
         "xrack.gradle",
         "//crates/xrack:ui_modules",
     ],
@@ -106,6 +120,7 @@ py_test(
         "package_sdk.py",
         "package_sdk_test.py",
     ],
+    data = [":swift_package_sources"],
     imports = ["."],
     main = "package_sdk_test.py",
     python_version = "3.11",

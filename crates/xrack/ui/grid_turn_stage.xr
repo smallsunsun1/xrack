@@ -1,0 +1,84 @@
+import { TileMarkerKind, TileStageCodec, TileStageIssue, TileStageMarker } from "tile_stage.xr";
+
+export enum GridTurnStageIssue { Valid, InvalidStage, ScoutSpawn, Gate, DuplicateCell, Cost, Unreachable }
+export struct GridTurnStage {
+    issue: GridTurnStageIssue, line: int, columns: int, rows: int, tiles: [int], costs: [int],
+    pilot: int, scout: int, signal: int, gate: int, switch-cell: int,
+}
+
+export component GridTurnStageCodec inherits Rectangle {
+    private property <TileStageMarker> missing: TileStageMarker { id: "", kind: TileMarkerKind::Unknown, cell: -1, tag: "" };
+    private property <[int]> baseline;
+    private property <[int]> costs;
+    private property <[int]> used;
+    private property <GridTurnStageIssue> issue;
+
+    visible: false;
+
+    codec := TileStageCodec { require-route: false; }
+
+    pure function marker(items: [TileStageMarker], id: string) -> TileStageMarker {
+        Model.at(items, Model.index-of(items, "id", id), root.missing)
+    }
+
+    callback decode(text: string) -> GridTurnStage => {
+        let document = codec.decode(text);
+        let level = document.stage.level;
+        let markers = document.stage.markers;
+        let scout = root.marker(markers, "scout");
+        let gate = root.marker(markers, "gate");
+        let switch-marker = root.marker(markers, "switch");
+        let has-gate = gate.id != "" || switch-marker.id != "";
+        root.issue = document.issue != TileStageIssue::Valid ? GridTurnStageIssue::InvalidStage
+            : scout.kind != TileMarkerKind::Spawn ? GridTurnStageIssue::ScoutSpawn
+            : has-gate && (gate.kind != TileMarkerKind::Trigger || switch-marker.kind != TileMarkerKind::Trigger)
+                ? GridTurnStageIssue::Gate : GridTurnStageIssue::Valid;
+        if root.issue == GridTurnStageIssue::Valid {
+            let pilot = level.entrance;
+            let signal = level.exit;
+            let distinct = scout.cell != pilot && scout.cell != signal
+                && (!has-gate || (gate.cell != switch-marker.cell
+                    && gate.cell != pilot && gate.cell != scout.cell && gate.cell != signal
+                    && switch-marker.cell != scout.cell && switch-marker.cell != signal));
+            if !distinct { root.issue = GridTurnStageIssue::DuplicateCell; }
+        }
+        if root.issue == GridTurnStageIssue::Valid {
+            for tile[cell] in level.cells {
+                Model.append(root.baseline, cell == gate.cell ? 1 : tile);
+                Model.append(root.costs, 1);
+                Model.append(root.used, 0);
+            }
+            for marker in markers {
+                if root.issue == GridTurnStageIssue::Valid
+                    && (marker.kind == TileMarkerKind::Portal || marker.kind == TileMarkerKind::Checkpoint
+                        || marker.kind == TileMarkerKind::Door || marker.kind == TileMarkerKind::Switch) {
+                    root.issue = GridTurnStageIssue::InvalidStage;
+                } else if root.issue == GridTurnStageIssue::Valid && Strings.starts-with(marker.tag, "cost=") {
+                    let parts = Strings.split(marker.tag, "=");
+                    let cost = Strings.to-int(Model.at(parts, 1, ""), 0);
+                    if marker.kind != TileMarkerKind::Waypoint || Model.count(parts) != 2 || cost < 1
+                        || Model.at(root.used, marker.cell, 1) != 0 {
+                        root.issue = GridTurnStageIssue::Cost;
+                    } else {
+                        Model.set(root.costs, marker.cell, cost);
+                        Model.set(root.used, marker.cell, 1);
+                    }
+                }
+            }
+            if root.issue == GridTurnStageIssue::Valid && (
+                Model.is-empty(Tiles2D.find-path(level.cells, level.columns, level.entrance, level.exit, [1]))
+                || Model.is-empty(Tiles2D.find-path(level.cells, level.columns, scout.cell, level.exit, [1]))
+                || (has-gate && Model.is-empty(Tiles2D.find-path(root.baseline, level.columns, level.entrance, switch-marker.cell, [1])))) {
+                root.issue = GridTurnStageIssue::Unreachable;
+            }
+        }
+        let stage = GridTurnStage { issue: root.issue, line: document.line, columns: level.columns,
+            rows: level.columns > 0 ? Model.count(level.cells) / level.columns : 0,
+            tiles: root.baseline, costs: root.costs, pilot: level.entrance, scout: scout.cell,
+            signal: level.exit, gate: gate.cell, switch-cell: switch-marker.cell };
+        root.baseline = [];
+        root.costs = [];
+        root.used = [];
+        stage
+    }
+}

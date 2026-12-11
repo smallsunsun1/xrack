@@ -461,12 +461,13 @@ struct Loader<'m> {
     selectors: Vec<StateSelector>,
     analysis: ComponentAnalysis<'m>,
     geometry_targets: BTreeSet<String>,
+    area_2d_targets: BTreeSet<String>,
     scene_view_targets: BTreeSet<String>,
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
     spatial_pose_targets: BTreeSet<String>,
     camera_2d_targets: BTreeSet<String>,
-    character_state_targets: BTreeSet<String>,
+    physics_body_targets: BTreeSet<String>,
     spatial_bounds_targets: BTreeMap<String, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<String>,
     viewport_targets: BTreeSet<String>,
@@ -584,12 +585,13 @@ impl<'m> Loader<'m> {
             button_groups,
             selectors: loader.selectors,
             geometry_targets: loader.geometry_targets,
+            area_2d_targets: loader.area_2d_targets,
             scene_view_targets: loader.scene_view_targets,
             scene_item_targets: loader.scene_item_targets,
             scene_texture_size_targets: loader.scene_texture_size_targets,
             spatial_pose_targets: loader.spatial_pose_targets,
             camera_2d_targets: loader.camera_2d_targets,
-            character_state_targets: loader.character_state_targets,
+            physics_body_targets: loader.physics_body_targets,
             spatial_bounds_targets: loader.spatial_bounds_targets,
             render_stats_targets: loader.render_stats_targets,
             viewport_targets: loader.viewport_targets,
@@ -2078,6 +2080,12 @@ impl<'m> Loader<'m> {
                 self.camera_2d_targets.insert(target.clone());
                 Expression::Camera2DQuery(target, spelling()? == "map-to-world", arguments(self)?)
             }
+            "xr.trigger_3d_read" => {
+                let target = attribute(op, "owner")?.to_owned();
+                self.geometry_targets.insert(target.clone());
+                self.physics_body_targets.insert(target.clone());
+                Expression::Trigger3DRead(target, spelling()?.into())
+            }
             "xr.spatial_pose_query" => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
@@ -2104,7 +2112,7 @@ impl<'m> Loader<'m> {
                     self.spatial_pose_targets.insert(target.clone());
                     Expression::SpatialPoseRead(target, name.into())
                 } else if xrack_syntax::builtins::character_state_property(name).is_some() {
-                    self.character_state_targets.insert(target.clone());
+                    self.physics_body_targets.insert(target.clone());
                     Expression::CharacterStateRead(target, name.into())
                 } else if name == "preload-ready" {
                     Expression::ScenePreloadReady(target)
@@ -2189,11 +2197,17 @@ impl<'m> Loader<'m> {
                 self.focus_targets.insert(owner.into());
                 Expression::FocusRead(owner.into(), spelling()? == "focus-within")
             }
+            "xr.area_2d_read" => {
+                let target = attribute(op, "owner")?;
+                self.area_2d_targets.insert(target.into());
+                Expression::Area2DRead(target.into(), spelling()?.into())
+            }
             "xr.game_action_read" => {
                 let owner = attribute(op, "owner")?;
                 self.focus_targets.insert(owner.into());
                 Expression::GameActionRead(owner.into(), spelling()?.into(), arguments(self)?)
             }
+            "xr.game_clock_read" => Expression::GameClockTick(attribute(op, "owner")?.to_owned()),
             "xr.combo_popup_read" => {
                 let owner = attribute(op, "owner")?;
                 self.combo_popup_targets.insert(owner.into());
@@ -3057,6 +3071,8 @@ fn property_name(op: Op<'_>) -> Result<&'static str> {
 
 const PROPERTIES: &[&str] = &[
     "area-tag",
+    "area-shape",
+    "area-sweep-epoch",
     "monitoring",
     "monitorable",
     "collision-layer",
@@ -3174,6 +3190,7 @@ const PROPERTIES: &[&str] = &[
     "game-key-capture",
     "steps-per-second",
     "max-steps-per-frame",
+    "initial-tick",
     "time-scale",
     "delay",
     "timeout",

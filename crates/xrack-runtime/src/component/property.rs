@@ -536,6 +536,7 @@ pub(crate) struct ItemOwner {
     pub(crate) input: OnceCell<Box<RefCell<crate::ItemInputBindings>>>,
     pub(crate) physics_transitions: OnceCell<Rc<crate::scene3d::PhysicsTransitionRoute>>,
     pub(crate) area_2d: OnceCell<crate::scene::area_2d::Area2DListener>,
+    pub(crate) area_2d_occupancy: OnceCell<Property<Rc<[crate::Area2DContact]>>>,
     pub(crate) scene_attachment:
         OnceCell<Box<RefCell<crate::scene3d::hierarchy::SceneAttachmentCache>>>,
     pub(crate) spatial_panel: OnceCell<Box<RefCell<crate::scene3d::SpatialPanelSource>>>,
@@ -594,6 +595,7 @@ impl ItemMounts {
             input: OnceCell::new(),
             physics_transitions: OnceCell::new(),
             area_2d: OnceCell::new(),
+            area_2d_occupancy: OnceCell::new(),
             scene_attachment: OnceCell::new(),
             spatial_panel: OnceCell::new(),
             window: OnceCell::new(),

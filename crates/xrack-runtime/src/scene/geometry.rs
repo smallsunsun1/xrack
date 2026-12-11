@@ -3,8 +3,7 @@ use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, ScenePreloadRequests, VecModel,
     Vector3D, ViewportGpuStats,
     scene3d::{
-        CharacterBodyObservation, SceneModel, SceneQueryPanel, SceneTextureContact,
-        SceneTextureSources,
+        BodyObservation, SceneModel, SceneQueryPanel, SceneTextureContact, SceneTextureSources,
         camera::{CameraViewportMapping, SceneViewQuery},
         effect::PreloadTextures,
     },
@@ -24,7 +23,7 @@ thread_local! {
     static NEXT_SCROLL_TARGET: Cell<u64> = const { Cell::new(0) };
     static MODEL_BOUNDS_TARGETS: RefCell<BTreeMap<ModelBoundsTarget, RcWeak<Geometry>>> =
         RefCell::new(BTreeMap::new());
-    static CHARACTER_TARGETS: RefCell<BTreeMap<CharacterStateTarget, RcWeak<Geometry>>> =
+    static BODY_TARGETS: RefCell<BTreeMap<BodyStateTarget, RcWeak<Geometry>>> =
         RefCell::new(BTreeMap::new());
 }
 
@@ -112,22 +111,22 @@ impl Drop for ModelBoundsObservation {
 
 /// The ID can travel with a shared scene model while its observer stays on the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct CharacterStateTarget(u64);
+pub(crate) struct BodyStateTarget(u64);
 
-impl CharacterStateTarget {
+impl BodyStateTarget {
     pub(crate) fn resolve(self) -> Option<GeometryHandle> {
-        CHARACTER_TARGETS.with(|targets| targets.borrow().get(&self)?.upgrade().map(GeometryHandle))
+        BODY_TARGETS.with(|targets| targets.borrow().get(&self)?.upgrade().map(GeometryHandle))
     }
 }
 
-struct CharacterStateObservation {
-    target: CharacterStateTarget,
-    body: Property<Option<CharacterBodyObservation>>,
+struct BodyStateObservation {
+    target: BodyStateTarget,
+    body: Property<Option<BodyObservation>>,
 }
 
-impl Drop for CharacterStateObservation {
+impl Drop for BodyStateObservation {
     fn drop(&mut self) {
-        let _ = CHARACTER_TARGETS.try_with(|targets| targets.borrow_mut().remove(&self.target));
+        let _ = BODY_TARGETS.try_with(|targets| targets.borrow_mut().remove(&self.target));
     }
 }
 
@@ -178,7 +177,7 @@ struct Geometry {
     scene_texture_size: OnceCell<Box<[Property<u32>; 2]>>,
     spatial_pose: OnceCell<Box<SpatialObservation>>,
     camera2d: OnceCell<Box<Property<Option<Camera2DMapping>>>>,
-    character_state: OnceCell<Box<CharacterStateObservation>>,
+    body_state: OnceCell<Box<BodyStateObservation>>,
     scene_preload: OnceCell<ScenePreloadObservation>,
     render_stats: OnceCell<Box<Property<RenderStats3D>>>,
     scroll_target_id: OnceCell<u64>,
@@ -366,13 +365,18 @@ impl GeometryHandle {
 
     #[doc(hidden)]
     pub fn with_character_state(self) -> Self {
-        self.0.character_state.get_or_init(|| {
+        self.with_physics_body_state()
+    }
+
+    #[doc(hidden)]
+    pub fn with_physics_body_state(self) -> Self {
+        self.0.body_state.get_or_init(|| {
             static NEXT: AtomicU64 = AtomicU64::new(1);
-            let target = CharacterStateTarget(NEXT.fetch_add(1, Ordering::Relaxed));
-            CHARACTER_TARGETS.with(|targets| {
+            let target = BodyStateTarget(NEXT.fetch_add(1, Ordering::Relaxed));
+            BODY_TARGETS.with(|targets| {
                 targets.borrow_mut().insert(target, Rc::downgrade(&self.0));
             });
-            Box::new(CharacterStateObservation {
+            Box::new(BodyStateObservation {
                 target,
                 body: Property::default(),
             })
@@ -380,22 +384,19 @@ impl GeometryHandle {
         self
     }
 
-    pub(crate) fn character_state_target(&self) -> Option<CharacterStateTarget> {
-        Some(self.0.character_state.get()?.target)
+    pub(crate) fn body_state_target(&self) -> Option<BodyStateTarget> {
+        Some(self.0.body_state.get()?.target)
     }
 
-    pub(crate) fn publish_character_body(&self, body: Option<CharacterBodyObservation>) {
-        if let Some(character) = self.0.character_state.get() {
+    pub(crate) fn publish_body_state(&self, body: Option<BodyObservation>) {
+        if let Some(character) = self.0.body_state.get() {
             character.body.set_if_changed(body);
         }
     }
 
-    fn read_character_state<T: Default>(
-        &self,
-        read: impl FnOnce(&CharacterBodyObservation) -> T,
-    ) -> T {
+    fn read_body_state<T: Default>(&self, read: impl FnOnce(&BodyObservation) -> T) -> T {
         self.0
-            .character_state
+            .body_state
             .get()
             .and_then(|state| state.body.get(Default::default))
             .as_ref()
@@ -403,33 +404,44 @@ impl GeometryHandle {
     }
 
     #[doc(hidden)]
+    pub fn trigger_overlap_count(&self) -> i64 {
+        self.read_body_state(BodyObservation::overlap_count)
+    }
+
+    #[doc(hidden)]
+    pub fn trigger_overlap_handles(&self) -> VecModel<i64> {
+        self.read_body_state(BodyObservation::overlap_handles)
+            .into()
+    }
+
+    #[doc(hidden)]
     pub fn character_body_handle(&self) -> i64 {
-        self.read_character_state(CharacterBodyObservation::handle)
+        self.read_body_state(BodyObservation::handle)
     }
 
     #[doc(hidden)]
     pub fn character_collisions(&self) -> i64 {
-        self.read_character_state(CharacterBodyObservation::collisions)
+        self.read_body_state(BodyObservation::collisions)
     }
 
     #[doc(hidden)]
     pub fn character_grounded(&self) -> bool {
-        self.read_character_state(CharacterBodyObservation::grounded)
+        self.read_body_state(BodyObservation::grounded)
     }
 
     #[doc(hidden)]
     pub fn character_support_body(&self) -> i64 {
-        self.read_character_state(CharacterBodyObservation::support)
+        self.read_body_state(BodyObservation::support)
     }
 
     #[doc(hidden)]
     pub fn character_air_jumps_left(&self) -> i64 {
-        self.read_character_state(CharacterBodyObservation::air_jumps_left)
+        self.read_body_state(BodyObservation::air_jumps_left)
     }
 
     #[doc(hidden)]
     pub fn character_air_jump_count(&self) -> i64 {
-        self.read_character_state(CharacterBodyObservation::air_jump_count)
+        self.read_body_state(BodyObservation::air_jump_count)
     }
 
     #[doc(hidden)]

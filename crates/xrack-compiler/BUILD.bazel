@@ -33,6 +33,7 @@ rust_binary(
     deps = [
         ":xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-syntax:xrack_syntax",
         "//crates/xrack-testing:xrack_testing",
         "//crates/xrack-resources:xrack_resources",
         "//crates/xrack-runtime:xrack_runtime",

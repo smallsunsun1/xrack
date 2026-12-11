@@ -12,9 +12,13 @@ public enum XRackLocalNotifications {
         public let delay: TimeInterval
         public let targetContentIdentifier: String?
 
+        public init(id: String, title: String, body: String, route: String = "", delay: TimeInterval = 0) {
+            self.init(id: id, title: title, body: body, route: route, delay: delay, targetContentIdentifier: nil)
+        }
+
         public init(
             id: String, title: String, body: String, route: String = "", delay: TimeInterval = 0,
-            targetContentIdentifier: String? = nil
+            targetContentIdentifier: String?
         ) {
             self.id = id
             self.title = title
@@ -22,6 +26,17 @@ public enum XRackLocalNotifications {
             self.route = route
             self.delay = delay
             self.targetContentIdentifier = targetContentIdentifier
+        }
+    }
+
+    /// A foreground button that opens the supplied application route.
+    public struct Action: Sendable {
+        public let title: String
+        public let route: String
+
+        public init(title: String, route: String) {
+            self.title = title
+            self.route = route
         }
     }
 
@@ -106,6 +121,9 @@ public enum XRackLocalNotifications {
     }
 
     private static let routeKey = "dev.xrack.platform.notification.route"
+    private static let actionPrefix = "dev.xrack.platform.notification.action/"
+    private static let categoryPrefix = "dev.xrack.platform.notification.category/"
+    @MainActor private static var categoryUpdate: Task<Void, Never>?
     @MainActor private static let settingsObservations = NSHashTable<XRackSceneObservation<Settings>>.weakObjects()
 
     public static func authorizationStatus() async -> UNAuthorizationStatus {
@@ -144,15 +162,37 @@ public enum XRackLocalNotifications {
 
     /// A pending reminder with the same ID is replaced. A zero delay requests immediate delivery.
     public static func schedule(_ request: Request) async throws {
+        try await schedule(request, actions: [])
+    }
+
+    public static func schedule(_ request: Request, actions: [Action]) async throws {
         guard !request.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !request.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               request.delay.isFinite, request.delay >= 0 else { throw Error.invalidRequest }
+        guard actions.count <= 3, actions.allSatisfy({
+            !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !$0.route.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else {
+            throw XRackError(message: "A notification supports up to three actions with a title and route.")
+        }
         guard await settings().remindersEnabled else { throw Error.disabled }
         let content = UNMutableNotificationContent()
         content.title = request.title
         content.body = request.body
         content.sound = .default
-        content.userInfo = [routeKey: request.route]
+        var routes = [routeKey: request.route]
+        if !actions.isEmpty {
+            let name = categoryPrefix + actions.map { "\($0.title.utf8.count):\($0.title)" }.joined()
+            let buttons = actions.enumerated().map { index, action in
+                let key = actionPrefix + String(index)
+                routes[key] = action.route
+                return UNNotificationAction(identifier: key, title: action.title, options: [.foreground])
+            }
+            let category = UNNotificationCategory(identifier: name, actions: buttons, intentIdentifiers: [])
+            await register(category)
+            content.categoryIdentifier = name
+        }
+        content.userInfo = routes
         content.targetContentIdentifier = request.targetContentIdentifier
         let trigger = request.delay == 0 ? nil : UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, request.delay), repeats: false
@@ -160,6 +200,22 @@ public enum XRackLocalNotifications {
         try await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: request.id, content: content, trigger: trigger)
         )
+    }
+
+    @MainActor private static func register(_ category: UNNotificationCategory) async {
+        // The center replaces its full category set, so serialize our read and merge.
+        let previous = categoryUpdate
+        let update = Task {
+            await previous?.value
+            let center = UNUserNotificationCenter.current()
+            var categories = await center.notificationCategories()
+            if !categories.contains(where: { $0.identifier == category.identifier }) {
+                categories.insert(category)
+                center.setNotificationCategories(categories)
+            }
+        }
+        categoryUpdate = update
+        await update.value
     }
 
     /// Removes a pending reminder and any visible notification with this ID.
@@ -171,9 +227,16 @@ public enum XRackLocalNotifications {
 
     /// Call from the host's UNUserNotificationCenterDelegate when the user taps a reminder.
     public static func activation(from response: UNNotificationResponse) -> Activation? {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        let key: String
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            key = routeKey
+        } else if response.actionIdentifier.hasPrefix(actionPrefix) {
+            key = response.actionIdentifier
+        } else {
+            return nil
+        }
         let request = response.notification.request
-        guard let route = request.content.userInfo[routeKey] as? String else { return nil }
+        guard let route = request.content.userInfo[key] as? String else { return nil }
         return Activation(
             id: request.identifier, route: route, deliveredAt: response.notification.date,
             targetContentIdentifier: request.content.targetContentIdentifier

@@ -12,6 +12,7 @@ _RUNTIME_DEPS = [
 rust_static_library(
     name = "native",
     srcs = [
+        "src/application_state_store.rs",
         "src/embedded.rs",
         "src/lib.rs",
     ] + select({
@@ -30,7 +31,11 @@ exports_files(["include/xrack/host.h"], visibility = ["//bindings/mobile:__pkg__
 
 rust_shared_library(
     name = "xrack_cpp_runtime",
-    srcs = ["src/embedded.rs", "src/lib.rs"],
+    srcs = [
+        "src/application_state_store.rs",
+        "src/embedded.rs",
+        "src/lib.rs",
+    ],
     edition = "2024",
     features = select({
         "@platforms//os:linux": ["-static_link_cpp_runtimes"],

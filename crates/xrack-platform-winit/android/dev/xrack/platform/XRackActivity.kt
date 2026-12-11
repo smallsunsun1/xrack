@@ -25,6 +25,9 @@ import androidx.lifecycle.lifecycleScope
 import java.util.ArrayDeque
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 open class XRackActivity : NativeActivity(), LifecycleOwner {
@@ -41,6 +44,8 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = lifecycleRegistry
 
+    private val motionSensors by lazy { XRackMotionSensors(this, lifecycle) }
+    private var contactPicker: Pair<Long, Job>? = null
     private var pending = 0L
     private var pickingDocuments = false
     private var requestingPermission = false
@@ -49,6 +54,7 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         finishXrackLocation(token, fix?.latitude ?: 0.0, fix?.longitude ?: 0.0,
             fix?.accuracy?.toDouble() ?: 0.0, fix?.time ?: 0, error)
     }
+    private val speech = lazy { XRackSpeechSynthesizer(this) }
     private var cameraOutput: Uri? = null
     private var shareCallback: PendingIntent? = null
     private var textInput: XRackTextInput? = null
@@ -83,6 +89,11 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         token: Long, sequence: Long, copies: XRackOpenedDocuments?, paths: Array<String>, error: String?,
     ): Boolean
     private external fun publishXrackNetwork(token: Long, availability: Int, metered: Int)
+    private external fun publishXrackPower(token: Long, lowPowerMode: Boolean, thermalState: Int)
+    private external fun publishXrackMotion(token: Long, time: Double, x: Double, y: Double, z: Double)
+    private external fun finishXrackContact(token: Long, name: String?, value: String?, error: String?)
+    private external fun finishXrackSpeech(token: Long, completed: Boolean, error: String?)
+    private external fun finishXrackMotion(token: Long, error: String?)
     external fun editText(
         token: Long, epoch: Long, serial: Long, kind: Int, value: String, preedit: String,
         start: Int, end: Int, anchorStart: Int, anchorEnd: Int,
@@ -156,11 +167,13 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
     }
 
     override fun onStop() {
+        if (speech.isInitialized()) speech.value.stop()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (speech.isInitialized()) speech.value.close()
         screenPrivacy?.close()
         screenPrivacy = null
         removeFileDrops()
@@ -207,6 +220,11 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         XRackOpenedDocuments.copyInto(this, intent, java.io.File(directory), maxTotalBytes)
             .map { it.absolutePath }.toTypedArray()
 
+    private fun copyXrackOpenedContent(intent: Intent, directory: String, maxTotalBytes: Long): Array<String?> {
+        val content = XRackOpenedDocuments.copySharedInto(this, intent, File(directory), maxTotalBytes)
+        return (listOf(content.text) + content.files.map { it.absolutePath }).toTypedArray()
+    }
+
     private fun copyXrackFolders(locations: Array<String>, directory: String): Array<String> =
         XRackDocumentDirectory.copyAuthorizedFolders(this, locations, File(directory))
 
@@ -221,6 +239,31 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             }
             publishXrackNetwork(token, status.availability.code, metered)
         }
+
+    private fun startXrackPowerWatch(token: Long): XRackPowerMonitor =
+        XRackPowerMonitor(this) { status ->
+            publishXrackPower(token, status.lowPowerMode, status.thermalState?.code ?: -1)
+        }
+
+    private fun startXrackMotionWatch(token: Long, kind: Int, intervalMillis: Int): XRackMotionMonitor? {
+        val sensor = when (kind) {
+            0 -> XRackMotionSensor.ACCELEROMETER
+            1 -> XRackMotionSensor.GYROSCOPE
+            else -> return null
+        }
+        if (!motionSensors.isAvailable(sensor)) return null
+        val job = lifecycleScope.launch {
+            motionSensors.samples(sensor, intervalMillis)
+                .catch { error -> finishXrackMotion(token, error.message ?: "Motion sensing failed.") }
+                .collect { sample ->
+                    if (lifecycle.currentState == Lifecycle.State.RESUMED) {
+                        publishXrackMotion(token, sample.timestampSeconds, sample.x, sample.y, sample.z)
+                    }
+                }
+        }
+        job.invokeOnCompletion { finishXrackMotion(token, null) }
+        return XRackMotionMonitor(job)
+    }
 
     private fun mountApplicationEvents(token: Long, documents: Boolean) {
         runOnUiThread {
@@ -411,15 +454,23 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     private fun syncTextInput(
         token: Long, epoch: Long, serial: Long, value: String, start: Int, end: Int,
-        type: Int, action: Int, assistance: Int, sensitive: Boolean, active: Boolean,
+        type: Int, action: Int, assistance: Int, sensitive: Boolean, active: Boolean, reopenKeyboard: Boolean,
     ) {
         runOnUiThread {
-            if (!isDestroyed) ensureTextInput().sync(token, epoch, serial, value, start, end, type, action, assistance, sensitive, active)
+            if (!isDestroyed) ensureTextInput().sync(
+                token, epoch, serial, value, start, end, type, action, assistance, sensitive, active, reopenKeyboard,
+            )
         }
     }
 
     private fun autofillEnabled(): Boolean =
         getSystemService(AutofillManager::class.java)?.isEnabled == true
+
+    private fun dismissKeyboardForScroll(token: Long) {
+        runOnUiThread {
+            if (token == systemToken && !isDestroyed) textInput?.dismissKeyboardForScroll()
+        }
+    }
 
     private fun syncAutofill(token: Long, fields: Array<XRackAutofillField>) {
         runOnUiThread {
@@ -564,13 +615,60 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         XRackDocumentDirectory.checkPersistedDirectory(this, location, writable)
     }
 
-    @Suppress("DEPRECATION")
-    private fun showPhotoPicker(token: Long, limit: Int) {
-        startDialog(token) {
-            pickingDocuments = true
-            XRackPhotoPicker.launch(this, PICK_FILES, limit)
+    private fun showXrackContactPicker(token: Long, field: Int) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || contactPicker != null) {
+                finishXrackContact(token, null, null, "The contact picker requires an idle Activity.")
+                return@runOnUiThread
+            }
+            val kind = when (field) {
+                0 -> XRackContactPicker.Field.Phone
+                1 -> XRackContactPicker.Field.Email
+                else -> {
+                    finishXrackContact(token, null, null, "The requested contact field is invalid.")
+                    return@runOnUiThread
+                }
+            }
+            val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val selection = XRackContactPicker.pick(this@XRackActivity, kind)
+                    finishXrackContact(token, selection?.name, selection?.value, null)
+                } catch (error: CancellationException) {
+                    finishXrackContact(token, null, null, null)
+                    throw error
+                } catch (error: Exception) {
+                    finishXrackContact(token, null, null, error.message ?: "Android could not pick a contact.")
+                } finally {
+                    if (contactPicker?.first == token) contactPicker = null
+                }
+            }
+            contactPicker = token to job
+            job.start()
         }
     }
+
+    private fun cancelXrackContactPicker(token: Long) {
+        runOnUiThread {
+            val current = contactPicker ?: return@runOnUiThread
+            if (current.first == token) {
+                contactPicker = null
+                current.second.cancel()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showPhotoPicker(token: Long, limit: Int, videos: Boolean) {
+        startDialog(token) {
+            pickingDocuments = true
+            XRackPhotoPicker.launch(this, PICK_FILES, limit, if (videos) "video/*" else "image/*")
+        }
+    }
+
+    private fun copyXrackDocumentStream(input: java.io.InputStream, path: String, budget: Long): Long =
+        File(path).outputStream().use { output ->
+            copyWithinBudget(input, output, budget, "The media selection exceeds the requested byte limit.")
+        }
 
     private fun showCamera(token: Long, directory: String) {
         startDialog(token) {
@@ -581,6 +679,31 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
             }
         }
     }
+
+    private fun startXrackSpeech(token: Long, text: String, language: String, rate: Float) {
+        runOnUiThread {
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                finishXrackSpeech(token, false, "The Android activity is in the background.")
+            } else {
+                speech.value.start(token, text, language.ifEmpty { null }, rate) { result ->
+                    finishXrackSpeech(
+                        token,
+                        result.getOrNull() == XRackSpeechSynthesizer.Outcome.Completed,
+                        result.exceptionOrNull()?.message,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun stopXrackSpeech(token: Long) {
+        runOnUiThread {
+            if (speech.isInitialized()) speech.value.stop(token)
+        }
+    }
+
+    private fun decodeXrackBarcodes(path: String): Array<String> =
+        XRackBarcodeReader.readImage(File(path)).flatMap { listOf(it.format.value, it.text) }.toTypedArray()
 
     private fun savePhotoToLibrary(token: Long, path: String) {
         startDialog(token) {
@@ -608,6 +731,18 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
 
     private fun scheduleLocalNotification(id: String, title: String, body: String, route: String, delay: Long) {
         XRackNotifications.schedule(this, id, title, body, route, delay)
+    }
+
+    private fun scheduleLocalNotificationWithActions(
+        id: String, title: String, body: String, route: String, delay: Long, actionFields: Array<String>,
+    ) {
+        require(actionFields.size % 2 == 0) { "Notification actions require title and route pairs." }
+        val actions = actionFields.asList().chunked(2) { (title, route) ->
+            XRackLocalNotifications.Action(title, route)
+        }
+        XRackNotifications.scheduleWithActions(
+            this, XRackLocalNotifications.Request(id, title, body, route, delay), actions,
+        )
     }
 
     private fun readNotificationSettings(): Int {

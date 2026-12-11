@@ -1,0 +1,263 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationGroundLocation3D, NavigationMesh3D, NavigationMeshLink3D, NavigationMeshObstacle3D, NavigationPlan3D, NavigationTriangle3D }
+    from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
+
+export component ObstacleRelay inherits Window {
+    title: "XRack · Obstacle Relay";
+    width: 756px; height: 510px; background: #132430;
+
+    in property <bool> realtime: true;
+    in-out property <bool> approach-when-blocked: false;
+    out property <int> gate-mode: 0;
+    out property <bool> arrived <- pilot.request-state == NavigationRequestState3D::Arrived && !pilot.travelling;
+    out property <bool> waiting <- pilot.request-state == NavigationRequestState3D::Unreachable;
+    out property <bool> partial-route <- pilot.partial-route;
+    out property <point3d> feet <- root.body > 0 ? pilot.feet : root.start;
+    out property <int> blocked-faces <- nav.blocked-face-count;
+    out property <int> revision <- nav.revision;
+    out property <int> attempts <- pilot.plan-attempts;
+    out property <int> bakes: 0;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> body;
+    private property <int> blocker;
+    private property <point3d> start: Point3D.new(-3.55, 0, 0);
+    private property <point3d> goal: Point3D.new(3.55, 0, 0);
+    private property <point3d> gate-center: Point3D.new(0, 0.65, 0);
+    private property <vector3d> gate-size <- Vector3D.new(0.65, 1.30, root.gate-mode == 2 ? 4.8 : 0.82);
+    private property <[NavigationPoint3D]> vertices;
+    private property <[NavigationTriangle3D]> triangles;
+    private property <[NavigationMeshObstacle3D]> empty;
+    private property <string> phase <- match pilot.request-state {
+        Idle => "Ready",
+        Waiting => "Planning from current position",
+        Travelling => pilot.partial-route ? "Approaching the blocked passage" : "Following route",
+        Arrived => "Beacon reached",
+        Unreachable => pilot.partial-route ? "Waiting at the reachable edge" : "Waiting for a clear route",
+    };
+
+    nav := NavigationMesh3D {
+        vertices <- root.vertices;
+        triangles <- root.triangles;
+        obstacle-padding: 0.26;
+        obstacle-agent-height: 0.96;
+        obstacles <- root.gate-mode == 0 ? root.empty : [
+            NavigationMeshObstacle3D { center: root.gate-center, size: root.gate-size, enabled: true },
+        ];
+    }
+
+    pilot := NavigationNavigator3D {
+        world <- root.world; body <- root.body; foot-offset: 0.48;
+        speed: 2.3; reach-radius: 0.08;
+        navigation-revision <- nav.revision;
+        request-plan(from, to, avoiding) => {
+            root.approach-when-blocked ? nav.plan-partial(from, to, 0.16, avoiding)
+                : root.full-plan(from, to, avoiding)
+        }
+    }
+
+    callback full-plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationPlan3D => {
+        let route = nav.plan-avoiding(from, to, 0.16, avoiding);
+        NavigationPlan3D { route: route, complete: route.found }
+    }
+
+    callback reset() -> bool => {
+        pilot.cancel();
+        Physics3D.clear(root.world);
+        root.blocker = 0;
+        root.gate-mode = 0;
+        root.vertices = [];
+        root.triangles = [];
+        for index in 36 {
+            Model.append(root.vertices, NavigationPoint3D {
+                position: Point3D.new(-4 + index % 9, 0, -2.4 + (index / 9) * 1.6),
+            });
+        }
+        for index in 24 {
+            let a = (index / 8) * 9 + index % 8;
+            Model.append(root.triangles, NavigationTriangle3D { a: a, b: a + 1, c: a + 9, enabled: true });
+            Model.append(root.triangles, NavigationTriangle3D { a: a + 1, b: a + 10, c: a + 9, enabled: true });
+        }
+        let ready = nav.bake();
+        if ready {
+            root.bakes += 1;
+            Physics3D.add-box(root.world, Point3D.new(0, -0.1, 0), Vector3D.new(8, 0.2, 4.8), 0, 0.5, 0);
+            root.body = Physics3D.add-character(root.world, Point3D.new(root.start.x, 0.486, 0), 0.26, 0.44);
+            Physics3D.step(root.world);
+        } else { root.body = 0; }
+        ready
+    }
+
+    callback go() -> bool => {
+        if root.body == 0 { root.reset(); }
+        pilot.navigate(root.goal)
+    }
+
+    callback set-gate(mode: int) -> bool => {
+        if root.body == 0 { root.reset(); }
+        let the-width = mode == 2 ? 4.8 : 0.82;
+        let occupied = Math.abs(root.feet.x) < root.gate-size.x / 2 + 0.26
+            && Math.abs(root.feet.z) < the-width / 2 + 0.26;
+        let allowed = mode >= 0 && mode <= 2 && (mode == 0 || !occupied) && root.body > 0;
+        if allowed && mode != root.gate-mode {
+            if root.blocker > 0 { Physics3D.remove(root.world, root.blocker); }
+            root.gate-mode = mode;
+            root.blocker = mode == 0 ? 0 : Physics3D.add-box(root.world, root.gate-center, root.gate-size, 0, 0.5, 0);
+            nav.refresh-obstacles();
+        }
+        allowed
+    }
+
+    callback advance() => {
+        pilot.drive-prepare();
+        if Physics3D.step(root.world) { pilot.drive-observe(); }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && root.body > 0 && pilot.travelling;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    Text { x: 24px; y: 16px; font-size: 30px; color: #edf8fa; text: "Obstacle Relay"; }
+    Text { x: 422px; y: 29px; width: 310px; color: #b8d4db; horizontal-alignment: right; text <- root.phase; }
+
+    SceneView3D {
+        x: 24px; y: 73px; width: 708px; height: 286px;
+        scene-background: #1b3445; scene-tone-map: none; ambient-intensity: 0.8; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(-1.3, 7.8, 9.5); look-at-point: Point3D.new(0, 0.22, 0);
+            orthographic-height: 5.55;
+        }
+        Light3D { kind: "directional"; intensity: 1.5; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.85, -0.3)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.12, 0); scale: Vector3D.new(8, 0.24, 4.8); color: #4c6f82; }
+        for lane in 2: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, 0.009, (lane * 2 - 1) * 0.8);
+            scale: Vector3D.new(8, 0.016, 0.025); color: #85c0cb;
+        }
+        Model3D { mesh: "primitive:box"; position <- root.gate-center; scale <- root.gate-size;
+            visible <- root.gate-mode > 0; color: #ed9277; }
+        Model3D { mesh: "primitive:sphere"; position: Point3D.new(3.55, 0.26, 0); scale: Vector3D.new(0.39, 0.48, 0.39);
+            color <- root.arrived ? #a1e9c9 : #f5ce87; }
+        Model3D { mesh: "primitive:sphere"; position <- Point3D.new(root.feet.x, root.feet.y + 0.42, root.feet.z);
+            scale: Vector3D.new(0.45, 0.76, 0.45); color: #86d8e7; }
+    }
+
+    Text {
+        x: 24px; y: 375px; color: #b4d0db;
+        text <- Strings.format("Blocked faces {}   ·   Route requests {}   ·   Mesh bakes {}",
+            root.blocked-faces, root.attempts, root.bakes);
+    }
+    go-button := Button { x: 24px; y: 408px; width: 150px; height: 35px;
+        text: "Go to beacon"; enabled <- !pilot.travelling; clicked => { root.go(); } }
+    narrow-button := Button { x: 186px; y: 408px; width: 144px; height: 35px;
+        text: "Close lane"; clicked => { root.set-gate(1); } }
+    seal-button := Button { x: 342px; y: 408px; width: 126px; height: 35px;
+        text: "Seal passage"; clicked => { root.set-gate(2); } }
+    open-button := Button { x: 480px; y: 408px; width: 126px; height: 35px;
+        text: "Open gate"; clicked => { root.set-gate(0); } }
+    reset-button := Button { x: 618px; y: 408px; width: 114px; height: 35px;
+        text: "Reset"; clicked => { root.reset(); } }
+    partial-button := Button { x: 24px; y: 455px; width: 221px; height: 34px; text: "Approach blocked goals";
+        checkable: true; checked <-> root.approach-when-blocked; }
+}
+
+export component NavigationObstacleProbe inherits Window {
+    out property <int> blocked <- nav.blocked-face-count;
+    out property <int> revision <- nav.revision;
+    out property <bool> lower: false;
+    out property <bool> upper: false;
+    in property <int> obstacle: 0;
+    in property <bool> connect-decks: false;
+    out property <bool> plan-found: false;
+    out property <bool> plan-complete: false;
+    out property <point3d> plan-end;
+    out property <int> plan-transfers: 0;
+    private property <NavigationPoint3D> missing-point;
+
+    nav := NavigationMesh3D {
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(0, 0, 0) },
+            NavigationPoint3D { position: Point3D.new(2, 0, 0) },
+            NavigationPoint3D { position: Point3D.new(0, 0, 2) },
+            NavigationPoint3D { position: Point3D.new(0, 3, 0) },
+            NavigationPoint3D { position: Point3D.new(2, 3, 0) },
+            NavigationPoint3D { position: Point3D.new(0, 3, 2) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true },
+            NavigationTriangle3D { a: 3, b: 4, c: 5, enabled: true },
+        ];
+        traversal-links <- [NavigationMeshLink3D {
+            id: "lift", from: Point3D.new(0.5, 0, 0.5), to: Point3D.new(0.5, 3, 0.5),
+            tolerance: 0.08, enabled: root.connect-decks, two-way: false, penalty: 0,
+        }];
+        obstacles <- [NavigationMeshObstacle3D {
+            center: root.obstacle == 1 ? Point3D.new(1.65, 0.45, 1.65) : Point3D.new(0.6, 0.45, 0.6),
+            size: Vector3D.new(root.obstacle == 3 ? -1 : 0.24, 0.9, 0.24), enabled: root.obstacle != 0,
+        }];
+    }
+
+    callback bake() -> bool => { nav.bake() }
+    callback refresh() -> bool => { nav.refresh-obstacles() }
+    callback paths() => {
+        let low = nav.plan(Point3D.new(0.3, 0, 0.3), Point3D.new(1.1, 0, 0.5), 0.05);
+        let high = nav.plan(Point3D.new(0.3, 3, 0.3), Point3D.new(1.1, 3, 0.5), 0.05);
+        root.lower = low.found;
+        root.upper = high.found;
+    }
+
+    callback partial(reverse: bool, skip: bool) => {
+        let from = reverse ? Point3D.new(0.3, 3, 0.3) : Point3D.new(0.3, 0, 0.3);
+        let goal = reverse ? Point3D.new(1.1, 0, 0.5) : Point3D.new(1.1, 3, 0.5);
+        let plan = nav.plan-partial(from, goal, 0.05, skip ? ["lift"] : []);
+        let last = Model.at(plan.route.points, Model.count(plan.route.points) - 1, root.missing-point);
+        root.plan-found = plan.route.found;
+        root.plan-complete = plan.complete;
+        root.plan-end = last.position;
+        root.plan-transfers = Model.count(plan.route.transfers);
+    }
+}
+
+export component NavigationGroundProbe inherits Rectangle {
+    in property <bool> close-ramp: false;
+    in property <float> portal-width: 0;
+    out property <point3d> start <- root.origin.position;
+    out property <int> face <- root.origin.face;
+    private property <NavigationGroundLocation3D> origin;
+
+    mesh := NavigationMesh3D {
+        min-portal-width <- root.portal-width;
+        vertices: [
+            NavigationPoint3D { position: Point3D.new(0, 0, 0) }, NavigationPoint3D { position: Point3D.new(8, 0, 0) },
+            NavigationPoint3D { position: Point3D.new(0, 0, 2) }, NavigationPoint3D { position: Point3D.new(8, 0, 2) },
+            NavigationPoint3D { position: Point3D.new(0, 3, 0) }, NavigationPoint3D { position: Point3D.new(2, 3, 0) },
+            NavigationPoint3D { position: Point3D.new(0, 3, 2) }, NavigationPoint3D { position: Point3D.new(2, 3, 2) },
+            NavigationPoint3D { position: Point3D.new(4, 4, 0) }, NavigationPoint3D { position: Point3D.new(4, 4, 2) },
+            NavigationPoint3D { position: Point3D.new(5, 4, 0) }, NavigationPoint3D { position: Point3D.new(7, 4, 0) },
+            NavigationPoint3D { position: Point3D.new(5, 4, 2) }, NavigationPoint3D { position: Point3D.new(7, 4, 2) },
+        ];
+        triangles: [
+            NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true }, NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: true },
+            NavigationTriangle3D { a: 4, b: 5, c: 6, enabled: true }, NavigationTriangle3D { a: 5, b: 7, c: 6, enabled: true },
+            NavigationTriangle3D { a: 5, b: 8, c: 7, enabled: true }, NavigationTriangle3D { a: 8, b: 9, c: 7, enabled: true },
+            NavigationTriangle3D { a: 10, b: 11, c: 12, enabled: true }, NavigationTriangle3D { a: 11, b: 13, c: 12, enabled: true },
+        ];
+        traversal-links: [NavigationMeshLink3D { id: "gap", from: Point3D.new(3.8, 3.9, 0.5),
+            to: Point3D.new(5.2, 4, 0.5), tolerance: 0.08, two-way: true, enabled: true, penalty: 0 }];
+        obstacles <- [NavigationMeshObstacle3D { center: Point3D.new(3, 4, 1), size: Vector3D.new(0.6, 1.4, 1.9),
+            enabled: root.close-ramp }];
+    }
+
+    callback bake() -> bool => { mesh.bake() }
+    callback refresh() -> bool => { mesh.refresh-obstacles() }
+    callback anchor(point: point3d, tolerance: float) -> bool => {
+        root.origin = mesh.ground-location(point, tolerance);
+        root.origin.valid
+    }
+    callback permits(delta: vector3d) -> bool => { mesh.allows-ground-step(root.origin, delta) }
+    callback route-over-gap() -> bool => {
+        let route = mesh.plan(Point3D.new(0.5, 3, 0.5), Point3D.new(6, 4, 0.5), 0.08);
+        route.found && Model.count(route.transfers) == 1
+    }
+}

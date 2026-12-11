@@ -2262,6 +2262,10 @@ fn paused_embedded_frame_clock_keeps_the_running_animation_after_a_long_gap()
         let (frame, _, _) = view.frame_context().ok_or("missing resumed frame")?;
         assert!(sampling(frame.scene()));
         assert_eq!(view.next_display_frame_delay(), Some(Duration::ZERO));
+        assert!(
+            view.next_display_frame_delay_at_rate(1)
+                .is_some_and(|delay| delay > Duration::ZERO && delay <= Duration::from_secs(1))
+        );
     }
     Ok(())
 }

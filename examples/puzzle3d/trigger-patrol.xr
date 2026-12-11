@@ -1,0 +1,98 @@
+export component TriggerPatrol inherits Window {
+    title: "XRack · Trigger Patrol"; width: 668px; height: 465px; background: #11232b;
+
+    in property <bool> realtime: true;
+    in property <bool> sensor-present: true;
+    in-out property <bool> sensor-enabled: true;
+    in-out property <bool> alpha-present: true;
+    in-out property <bool> beta-reports: true;
+    out property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    out property <int> count <- gate.overlap-count;
+    out property <[int]> occupants <- gate.overlap-handles;
+    out property <[int]> reported <- Physics3D.trigger-bodies(root.world, Physics3D.body-by-id(root.world, "gate"));
+    out property <int> entries: 0;
+    out property <int> exits: 0;
+    out property <int> first-entry-count: -1;
+
+    private property <bool> alpha-inside: false;
+    private property <bool> beta-inside: false;
+
+    callback step() => { Physics3D.step(root.world); }
+    callback move-alpha(inside: bool) -> bool => {
+        let moved = Physics3D.reset-body(root.world, Physics3D.body-by-id(root.world, "alpha"),
+            Point3D.new(inside ? 0 : -2.55, 0.50, -0.49), Vector3D.new(0, 0, 0));
+        if moved { root.alpha-inside = inside; }
+        moved
+    }
+    callback move-beta(inside: bool) -> bool => {
+        let moved = Physics3D.reset-body(root.world, Physics3D.body-by-id(root.world, "beta"),
+            Point3D.new(inside ? 0 : 2.55, 0.50, 0.49), Vector3D.new(0, 0, 0));
+        if moved { root.beta-inside = inside; }
+        moved
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        step(delta, elapsed, tick) => { root.step(); }
+    }
+    Text { x: 23px; y: 13px; text: "Trigger Patrol"; font-size: 31px; color: #eff9f6; }
+    Text { x: 23px; y: 56px; text: "Two compound bodies share one sensor bay."; color: #b5cbd1; }
+    SceneView3D {
+        x: 23px; y: 95px; width: 622px; height: 251px;
+        physics-world <- root.world;
+        scene-background: #223a4a; scene-tone-map: none; ambient-intensity: 0.84; camera: "view";
+        view := Camera3D {
+            position: Point3D.new(4.3, 6.8, 9.0); look-at-point: Point3D.new(0, 0.05, 0); orthographic-height: 5.7;
+        }
+        Light3D { kind: "directional"; intensity: 1.3; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.83, -0.2)); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.13, 0);
+            scale: Vector3D.new(7.6, 0.25, 3.9); color: #425f72; }
+        for rail in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0, 0.03, (rail * 2 - 1) * 1.0);
+            scale: Vector3D.new(2.1, 0.07, 0.07); color <- root.sensor-enabled ? #a0e5db : #8b9fae;
+        }
+        if root.sensor-present: gate := Trigger3D {
+            position: Point3D.new(0, 0.48, 0); simulation-enabled <- root.sensor-enabled;
+            CollisionShape3D { position: Point3D.new(-0.28, 0, 0); size: Vector3D.new(1.4, 0.94, 2.0); }
+            CollisionShape3D { position: Point3D.new(0.28, 0, 0); size: Vector3D.new(1.4, 0.94, 2.0); }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(1.96, 0.94, 2.0); opacity: 0.24;
+                color <- root.count > 0 ? #5fdac2 : #76a3bc; }
+            trigger-entered(body) => {
+                if root.entries == 0 { root.first-entry-count = self.overlap-count; }
+                root.entries += 1;
+            }
+            trigger-exited(body) => { root.exits += 1; }
+        }
+        if root.alpha-present: alpha := RigidBody3D {
+            position: Point3D.new(-2.55, 0.50, -0.49);
+            CollisionShape3D { shape: "sphere"; position: Point3D.new(-0.17, 0, 0); size: Vector3D.new(0.46, 0.46, 0.46); }
+            CollisionShape3D { shape: "sphere"; position: Point3D.new(0.17, 0, 0); size: Vector3D.new(0.46, 0.46, 0.46); }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.78, 0.44, 0.45); color: #eab478; }
+        }
+        beta := RigidBody3D {
+            position: Point3D.new(2.55, 0.50, 0.49); send-trigger-reports <- root.beta-reports;
+            CollisionShape3D { shape: "sphere"; position: Point3D.new(-0.17, 0, 0); size: Vector3D.new(0.46, 0.46, 0.46); }
+            CollisionShape3D { shape: "sphere"; position: Point3D.new(0.17, 0, 0); size: Vector3D.new(0.46, 0.46, 0.46); }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.78, 0.44, 0.45); color: #94cde7; }
+        }
+    }
+
+    Text { x: 23px; y: 358px; width: 400px; color: #e4f6ed;
+        text <- Strings.format("Occupants {}   ·   Entries {}   ·   Exits {}", root.count, root.entries, root.exits); }
+    Text { x: 23px; y: 378px; width: 400px; color: #b4cbd0; font-size: 12px;
+        text <- root.count == 0 ? ""
+            : root.count == 1 ? Strings.format("Handle {}", Model.at(root.occupants, 0, 0))
+            : Strings.format("Handles {} and {}", Model.at(root.occupants, 0, 0), Model.at(root.occupants, 1, 0)); }
+    Text { x: 473px; y: 358px; width: 173px; horizontal-alignment: right; color: #a8ccd5;
+        text <- root.sensor-enabled ? "Sensor enabled" : "Sensor disabled"; }
+    alpha-button := Button { x: 23px; y: 401px; width: 131px; height: 36px;
+        enabled <- root.alpha-present; text <- root.alpha-inside ? "Move Alpha out" : "Move Alpha in";
+        clicked => { root.move-alpha(!root.alpha-inside); } }
+    beta-button := Button { x: 167px; y: 401px; width: 130px; height: 36px;
+        text <- root.beta-inside ? "Move Beta out" : "Move Beta in"; clicked => { root.move-beta(!root.beta-inside); } }
+    detect-button := Button { x: 311px; y: 401px; width: 151px; height: 36px;
+        text <- root.sensor-enabled ? "Disable sensor" : "Enable sensor"; clicked => { root.sensor-enabled = !root.sensor-enabled; } }
+    remove-button := Button { x: 478px; y: 401px; width: 167px; height: 36px;
+        text <- root.alpha-present ? "Remove Alpha" : "Restore Alpha";
+        clicked => { root.alpha-present = !root.alpha-present; root.alpha-inside = false; } }
+}

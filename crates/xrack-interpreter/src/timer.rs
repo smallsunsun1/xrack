@@ -20,13 +20,15 @@ impl Instance {
             };
             let rate = read("steps-per-second", TimerConfig::DEFAULT_GAME_RATE)?;
             let max_steps = read("max-steps-per-frame", TimerConfig::DEFAULT_GAME_MAX_STEPS)?;
+            let initial_tick = read("initial-tick", 0)?;
             let time_scale = match self.binding_value(timer, "time-scale")? {
                 Some(Value::Float(value)) => value,
                 _ => TimerConfig::DEFAULT_GAME_TIME_SCALE,
             };
-            return Ok(Some(TimerConfig::scaled_fixed_step(
-                rate, max_steps, time_scale,
-            )));
+            return Ok(Some(
+                TimerConfig::scaled_fixed_step(rate, max_steps, time_scale)
+                    .with_initial_tick(initial_tick),
+            ));
         }
         if matches!(timer.visual, Visual::Builtin(ItemKind::FrameAnimation)) {
             if !self.timer_running(timer)? {
@@ -65,6 +67,11 @@ impl Instance {
                     .map(|_| ())
             },
         )
+    }
+
+    pub(crate) fn game_clock_tick(&self, target: &str) -> Result<i64> {
+        let (owner, timer) = self.element_owner(target)?;
+        Ok(owner.timer_slot(&timer.key)?.fixed_tick())
     }
 
     pub(crate) fn timer_registration(&self, timer: &Element) -> Result<Option<TimerRegistration>> {

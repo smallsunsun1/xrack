@@ -10,6 +10,8 @@ export component TileStageNavigator3D inherits Rectangle {
     in property <[int]> travel-costs;
     in property <int> cost-revision: 0;
     in property <int> destination: -1;
+    in property <[int]> portal-links;
+    in property <bool> enter-destination: false;
     in property <float> speed: 4;
     in property <float> reach-radius: 0.07;
     in property <float> reach-height: 0.12;
@@ -19,6 +21,9 @@ export component TileStageNavigator3D inherits Rectangle {
     private property <int> planned-revision: -1;
     private property <int> planned-cost-revision: -1;
     private property <int> planned-destination: -1;
+    private property <bool> planned-enter-destination: false;
+    private property <bool> explicit-plan: false;
+    private property <bool> segment-complete: false;
     private property <[NavigationPoint3D]> points;
     private property <[int]> no-route;
     private property <vector3d> stationary: Vector3D.new(0, 0, 0);
@@ -35,21 +40,38 @@ export component TileStageNavigator3D inherits Rectangle {
     }
 
     callback start(feet: point3d) -> bool => {
+        root.explicit-plan = false;
         let level = root.level;
         let count = Model.count(level.cells);
         let cell = root.cell-at(feet);
         let valid = count > 0 && count <= 4096 && level.columns > 0 && count % level.columns == 0
             && Model.at(level.cells, cell, -1) == 0 && Model.at(level.cells, root.destination, -1) == 0;
         let route = valid
-            ? Tiles2D.find-path(level.cells, level.columns, cell, root.destination, [1], false, root.travel-costs)
+            ? Tiles2D.find-linked-path(level.cells, level.columns, cell, root.destination, [1],
+                root.portal-links, root.travel-costs, root.enter-destination)
             : root.no-route;
+        root.follow-segment(feet, route)
+    }
+
+    callback follow-plan(feet: point3d, route: [int]) -> bool => {
+        let cell = root.cell-at(feet);
+        let valid = cell >= 0 && Model.at(route, 0, -1) == cell;
+        root.explicit-plan = valid;
+        root.follow-segment(feet, valid ? route : root.no-route)
+    }
+
+    callback follow-segment(feet: point3d, route: [int]) -> bool => {
         let found = !Model.is-empty(route);
         root.points = [];
         if found {
             // Walk to the current cell's center before rounding any tile corner.
             Model.append(root.points, NavigationPoint3D { position: feet });
+            root.segment-complete = false;
             for waypoint in route {
-                Model.append(root.points, NavigationPoint3D { position: root.cell-center(waypoint) });
+                if waypoint < 0 { root.segment-complete = true; }
+                else if !root.segment-complete {
+                    Model.append(root.points, NavigationPoint3D { position: root.cell-center(waypoint) });
+                }
             }
         }
         let accepted = found && follower.follow-route(NavigationRoute3D {
@@ -61,14 +83,15 @@ export component TileStageNavigator3D inherits Rectangle {
         root.planned-revision = root.revision;
         root.planned-cost-revision = root.cost-revision;
         root.planned-destination = root.destination;
+        root.planned-enter-destination = root.enter-destination;
         root.state = accepted ? TileStageTravelState3D::Walking : TileStageTravelState3D::Unreachable;
         accepted
     }
 
     callback ground-steer(feet: point3d, seconds: float) -> vector3d => {
-        if (root.state == TileStageTravelState3D::Walking || root.state == TileStageTravelState3D::Unreachable)
+        if !root.explicit-plan && (root.state == TileStageTravelState3D::Walking || root.state == TileStageTravelState3D::Unreachable)
             && (root.planned-revision != root.revision || root.planned-cost-revision != root.cost-revision
-                || root.planned-destination != root.destination) {
+                || root.planned-destination != root.destination || root.planned-enter-destination != root.enter-destination) {
             root.start(feet);
         }
         root.state == TileStageTravelState3D::Walking ? follower.ground-steer(feet, seconds) : root.stationary
@@ -83,6 +106,7 @@ export component TileStageNavigator3D inherits Rectangle {
 
     callback stop() => {
         follower.stop();
+        root.explicit-plan = false;
         root.route = [];
         root.state = TileStageTravelState3D::Idle;
     }

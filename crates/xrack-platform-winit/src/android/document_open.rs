@@ -20,12 +20,12 @@ pub(crate) fn copy(
         .to_str()
         .ok_or("The document cache path is not UTF-8.")?;
     let limit = i64::try_from(limit).map_err(|_| "The document byte limit is out of range.")?;
-    let paths = super::directory::with_activity(app, |env, activity| {
+    let (paths, shared_text) = super::directory::with_activity(app, |env, activity| {
         let path = env.new_string(path)?;
         let result = env
             .call_method(
                 activity,
-                jni_str!("copyXrackOpenedDocuments"),
+                jni_str!("copyXrackOpenedContent"),
                 jni_sig!("(Landroid/content/Intent;Ljava/lang/String;J)[Ljava/lang/String;"),
                 &[
                     JValue::Object(intent),
@@ -35,12 +35,19 @@ pub(crate) fn copy(
             )?
             .l()?;
         let strings = env.cast_local::<JObjectArray<JString>>(result)?;
-        let mut paths = Vec::with_capacity(strings.len(env)? as usize);
-        for index in 0..strings.len(env)? {
+        let slots = strings.len(env)? as usize;
+        let text = strings.get_element(env, 0)?;
+        let shared_text = if text.is_null() {
+            None
+        } else {
+            Some(text.try_to_string(env)?)
+        };
+        let mut paths = Vec::with_capacity(slots.saturating_sub(1));
+        for index in 1..slots {
             let path = strings.get_element(env, index)?.try_to_string(env)?;
             paths.push(PathBuf::from(path));
         }
-        Ok(paths)
+        Ok((paths, shared_text))
     })?;
-    Ok(OpenedDocuments::new(directory, paths))
+    Ok(OpenedDocuments::new(directory, paths, shared_text))
 }

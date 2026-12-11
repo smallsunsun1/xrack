@@ -2,6 +2,7 @@ load("@rules_android//android:rules.bzl", "aar_import", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(["file_drop.xr"], visibility = ["//examples/mobile-file-drop:__pkg__"])
@@ -14,7 +15,9 @@ aar_import(
     target_compatible_with = ["@platforms//os:android"],
     deps = [
         "@rules_kotlin//kotlin/compiler:kotlin-stdlib",
+        "@xrack_android_maven//:androidx_core_core",
         "@xrack_android_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@xrack_android_maven//:com_google_zxing_core",
         "@xrack_android_maven//:org_jetbrains_annotations",
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@xrack_android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
@@ -97,6 +100,44 @@ genrule(
     name = "photo_library_module",
     srcs = ["photo_library.xr"],
     outs = ["assets/photo-library.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "video_picker_module",
+    srcs = ["//examples/mobile-video-picker:player.xr"],
+    outs = ["assets/video-picker.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "barcode_reader_module",
+    srcs = ["//examples/mobile-barcodes:reader.xr"],
+    outs = ["assets/barcode-reader.mlir"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
+    tags = ["manual"],
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "barcode_reader_samples",
+    srcs = ["//examples/mobile-barcodes:assets/blank.png", "//examples/mobile-barcodes:assets/codes.png"],
+    outs = ["assets/barcode-blank.png", "assets/barcode-codes.png"],
+    cmd = """
+        cp $(location //examples/mobile-barcodes:assets/blank.png) $(location assets/barcode-blank.png)
+        cp $(location //examples/mobile-barcodes:assets/codes.png) $(location assets/barcode-codes.png)
+    """,
+    tags = ["manual"],
+)
+
+genrule(
+    name = "contact_picker_module",
+    srcs = ["//examples/mobile-contacts:contacts.xr"],
+    outs = ["assets/contact-picker.mlir"],
     cmd = "$(location //crates/xrack-compiler:xrackc) --emit mlir $(SRCS) -o $@",
     tags = ["manual"],
     tools = ["//crates/xrack-compiler:xrackc"],
@@ -340,6 +381,7 @@ kt_android_library(
         "LiveStatusActivity.kt",
         "LocationFixture.kt",
         "MainActivity.kt",
+        "MotionFixture.kt",
         "VisualValuesActivity.kt",
         "VoiceCaptureActivity.kt",
         "WebViewActivity.kt",
@@ -361,8 +403,12 @@ android_binary(
         ":app_links_module",
         ":application_lifecycle_module",
         ":authentication_module",
+        ":barcode_reader_module",
+        ":video_picker_module",
+        ":barcode_reader_samples",
         ":camera_module",
         ":compiled_module",
+        ":contact_picker_module",
         ":credentials_module",
         ":directory_module",
         ":document_picker_module",
@@ -390,6 +436,15 @@ android_binary(
     deps = [":consumer"],
 )
 
+xr_mobile_application(
+    name = "keyboard_scroll",
+    src = "keyboard_scroll_app.rs",
+    display_name = "XRack Scroll and Edit",
+    android_application_id = "dev.xrack.keyboard_scroll",
+    ios_bundle_id = "dev.xrack.keyboard-scroll",
+    deps = [":consumer_aot"],
+)
+
 xr_ui_library(
     name = "consumer_aot",
     src = "consumer.xr",
@@ -400,6 +455,7 @@ xr_ui_library(
         "//examples/mobile-documents:__pkg__",
         "//examples/mobile-feedback:__pkg__",
         "//examples/mobile-frame-pacing:__pkg__",
+        "//examples/mobile-motion:__pkg__",
         "//examples/mobile-network:__pkg__",
         "//examples/mobile-orientation:__pkg__",
         "//examples/mobile-screen-privacy:__pkg__",
@@ -465,12 +521,17 @@ xr_ui_library(
 rust_test(
     name = "composition_host_parity_test",
     srcs = ["composition_host_parity_test.rs"],
-    compile_data = ["composition_host.xr"],
+    compile_data = [
+        "composition_host.xr",
+        "consumer.xr",
+    ],
     edition = "2024",
     deps = [
         ":composition_host_aot",
+        ":consumer_aot",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
     ],

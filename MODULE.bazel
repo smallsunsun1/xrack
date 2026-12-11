@@ -76,7 +76,9 @@ android_maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 android_maven.install(
     name = "xrack_android_maven",
     artifacts = [
+        "androidx.core:core:1.16.0",
         "androidx.lifecycle:lifecycle-runtime-android:2.10.0",
+        "com.google.zxing:core:3.5.4",
         "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
     ],
     excluded_artifacts = [

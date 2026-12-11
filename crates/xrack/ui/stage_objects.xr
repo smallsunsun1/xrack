@@ -1,11 +1,11 @@
 import { TileMarkerKind, TileStage, TileStageCodec, TileStageIssue, TileStageMarker } from "tile_stage.xr";
 
 export enum StageObjectStep { Applied, InvalidStage, InvalidActor, Busy }
-export enum StageObjectEventKind { Entered, Exited, PickedUp }
+export enum StageObjectEventKind { Entered, Exited, PickedUp, CheckpointReached, SwitchReached }
 
 export struct StageActorCell { id: string, cell: int }
 export struct StageObjectEvent { kind: StageObjectEventKind, actor: string, marker: TileStageMarker }
-struct TriggerContact { key: string, actor: string, marker: TileStageMarker }
+struct StageContact { key: string, actor: string, marker: TileStageMarker }
 struct PickupStamp { key: string, id: string, tag: string }
 
 export component GameStageObjects inherits Rectangle {
@@ -15,16 +15,18 @@ export component GameStageObjects inherits Rectangle {
     in property <int> pickup-capacity: 1024;
 
     out property <int> taken-count <- root.bound-stage == root.stage-key ? Model.count(root.consumed) : 0;
-    out property <int> inside-count <- root.bound-stage == root.stage-key ? Model.count(root.contacts) : 0;
+    out property <int> inside-count <- root.bound-stage == root.stage-key ? root.trigger-count : 0;
 
     private property <int> pickup-limit <- Math.clamp(root.pickup-capacity, 1, 4096);
     private property <string> bound-stage: "";
     private property <[PickupStamp]> consumed;
-    private property <[TriggerContact]> contacts;
-    private property <[TriggerContact]> next-contacts;
+    private property <[StageContact]> contacts;
+    private property <[StageContact]> next-contacts;
+    private property <int> trigger-count;
     private property <[TileStageMarker]> markers;
     private property <[StageActorCell]> actors;
     private property <[StageObjectEvent]> emitted;
+    private property <[StageObjectEvent]> activations;
     private property <[PickupStamp]> reading;
     private property <[string]> tokens;
     private property <bool> busy: false;
@@ -61,6 +63,7 @@ export component GameStageObjects inherits Rectangle {
         if ready {
             root.consumed = [];
             root.contacts = [];
+            root.trigger-count = 0;
             root.bound-stage = root.stage-key;
         }
         ready
@@ -68,18 +71,23 @@ export component GameStageObjects inherits Rectangle {
 
     callback stage-contacts() => {
         root.next-contacts = [];
+        root.trigger-count = 0;
         for marker in root.markers {
-            if marker.kind == TileMarkerKind::Trigger {
+            let trigger = marker.kind == TileMarkerKind::Trigger;
+            if trigger || marker.kind == TileMarkerKind::Checkpoint || marker.kind == TileMarkerKind::Switch {
                 for actor in root.actors {
                     if actor.cell == marker.cell {
-                        let key = Strings.format("{}\u0000{}\u0000{}", actor.id, marker.id, marker.tag);
-                        Model.append(root.next-contacts, TriggerContact { key: key, actor: actor.id, marker: marker });
+                        let key = Strings.format("{}\u0000{}\u0000{}\u0000{}", actor.id, marker.id,
+                            trigger ? "trigger" : marker.kind == TileMarkerKind::Switch ? "switch" : "checkpoint",
+                            trigger ? marker.tag : "");
+                        Model.append(root.next-contacts, StageContact { key: key, actor: actor.id, marker: marker });
+                        if trigger { root.trigger-count += 1; }
                     }
                 }
             }
         }
         for entry in root.contacts {
-            if Model.index-of(root.next-contacts, "key", entry.key) < 0 {
+            if entry.marker.kind == TileMarkerKind::Trigger && Model.index-of(root.next-contacts, "key", entry.key) < 0 {
                 Model.append(root.emitted, StageObjectEvent {
                     kind: StageObjectEventKind::Exited, actor: entry.actor, marker: entry.marker,
                 });
@@ -87,9 +95,16 @@ export component GameStageObjects inherits Rectangle {
         }
         for entry in root.next-contacts {
             if Model.index-of(root.contacts, "key", entry.key) < 0 {
-                Model.append(root.emitted, StageObjectEvent {
-                    kind: StageObjectEventKind::Entered, actor: entry.actor, marker: entry.marker,
-                });
+                if entry.marker.kind == TileMarkerKind::Trigger {
+                    Model.append(root.emitted, StageObjectEvent {
+                        kind: StageObjectEventKind::Entered, actor: entry.actor, marker: entry.marker,
+                    });
+                } else {
+                    Model.append(root.activations, StageObjectEvent {
+                        kind: entry.marker.kind == TileMarkerKind::Switch ? StageObjectEventKind::SwitchReached : StageObjectEventKind::CheckpointReached,
+                        actor: entry.actor, marker: entry.marker,
+                    });
+                }
             }
         }
         root.contacts = root.next-contacts;
@@ -136,12 +151,15 @@ export component GameStageObjects inherits Rectangle {
             for actor in actors { Model.append(root.actors, actor); }
             for marker in stage.markers { Model.append(root.markers, marker); }
             root.emitted = [];
+            root.activations = [];
             root.stage-contacts();
             root.grant-pickups(root.pickup-limit);
             for event in root.emitted { root.event(event); }
+            for event in root.activations { root.event(event); }
             root.actors = [];
             root.markers = [];
             root.emitted = [];
+            root.activations = [];
             root.busy = false;
         }
         !ready ? StageObjectStep::Busy : !valid-stage ? StageObjectStep::InvalidStage
@@ -162,34 +180,43 @@ export component GameStageObjects inherits Rectangle {
         state
     }
 
-    callback load-state(tokens: [string]) -> bool => {
-        let ready = !root.busy;
-        if ready {
-            let length = Model.count(tokens);
-            let count = Strings.to-int(Model.at(tokens, 2, ""), -1);
-            root.valid = length >= 3 && count >= 0 && count <= root.pickup-limit
-                && (length - 3) % 2 == 0 && count == (length - 3) / 2 && root.stage-key != ""
-                && Model.at(tokens, 0, "") == "stage-objects-1" && Model.at(tokens, 1, "") == root.stage-key;
-            root.reading = [];
-            if root.valid {
-                for row in count {
-                    if root.valid {
-                        let id = Model.at(tokens, row * 2 + 3, "");
-                        let tag = Model.at(tokens, row * 2 + 4, "");
-                        let key = root.pickup-key(id, tag);
-                        root.valid = id != "" && codec.token(id) && codec.token(tag)
-                            && Model.index-of(root.reading, "key", key) < 0;
-                        if root.valid { Model.append(root.reading, PickupStamp { key: key, id: id, tag: tag }); }
-                    }
+    callback decode-pickups(tokens: [string]) -> bool => {
+        let length = Model.count(tokens);
+        let count = Strings.to-int(Model.at(tokens, 2, ""), -1);
+        root.valid = length >= 3 && count >= 0 && count <= root.pickup-limit
+            && (length - 3) % 2 == 0 && count == (length - 3) / 2 && root.stage-key != ""
+            && Model.at(tokens, 0, "") == "stage-objects-1" && Model.at(tokens, 1, "") == root.stage-key;
+        root.reading = [];
+        if root.valid {
+            for row in count {
+                if root.valid {
+                    let id = Model.at(tokens, row * 2 + 3, "");
+                    let tag = Model.at(tokens, row * 2 + 4, "");
+                    let key = root.pickup-key(id, tag);
+                    root.valid = id != "" && codec.token(id) && codec.token(tag)
+                        && Model.index-of(root.reading, "key", key) < 0;
+                    if root.valid { Model.append(root.reading, PickupStamp { key: key, id: id, tag: tag }); }
                 }
             }
-            if root.valid {
-                root.consumed = root.reading;
-                root.contacts = [];
-                root.bound-stage = root.stage-key;
-            }
-            root.reading = [];
         }
-        ready && root.valid
+        root.valid
+    }
+
+    callback can-load-state(tokens: [string]) -> bool => {
+        let accepted = !root.busy && root.decode-pickups(tokens);
+        root.reading = [];
+        accepted
+    }
+
+    callback load-state(tokens: [string]) -> bool => {
+        let accepted = !root.busy && root.decode-pickups(tokens);
+        if accepted {
+            root.consumed = root.reading;
+            root.contacts = [];
+            root.trigger-count = 0;
+            root.bound-stage = root.stage-key;
+        }
+        root.reading = [];
+        accepted
     }
 }

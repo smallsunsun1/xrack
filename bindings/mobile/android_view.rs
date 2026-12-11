@@ -17,10 +17,10 @@ use std::{
 };
 use xrack_interpreter::{Instance, RecordRowEdit, load_mlir_file};
 use xrack_platform_winit::{
-    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedPoint, EmbeddedPointer, EmbeddedPresent,
-    EmbeddedRect, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase,
-    MobileEmbeddedView, MobileSurfaceTarget, android_embedded_action_request,
-    android_sampled_font_scale,
+    EmbeddedAppearance, EmbeddedEditorAction, EmbeddedFontScale, EmbeddedPoint, EmbeddedPointer,
+    EmbeddedPresent, EmbeddedRect, EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu,
+    EmbeddedTouchPhase, MobileEmbeddedView, MobileSurfaceTarget, android_embedded_action_request,
+    android_sampled_font_scale, measure_embedded_component,
 };
 use xrack_runtime::{
     Color, ColorScheme, KeyEvent, KeyModifiers, LayoutDirection, Length, LocaleContext, RecordList,
@@ -300,6 +300,42 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeDetach(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeMeasureContent<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    width: f32,
+    height: f32,
+    exact: i32,
+    text_scale: f32,
+    font_sizes: JFloatArray<'local>,
+    bold: jboolean,
+    output: JFloatArray<'local>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        let measured = (|| {
+            let state = state(token)?;
+            let scale = android_sampled_font_scale(env, &font_sizes)
+                .or_else(|| EmbeddedFontScale::linear(text_scale))
+                .unwrap_or_default();
+            measure_embedded_component(
+                &state.component,
+                [width, height].map(|value| (value >= 0.0).then_some(value)),
+                [exact & 1 != 0, exact & 2 != 0],
+                scale,
+                bold,
+            )
+        })();
+        if let Ok(size) = measured {
+            output.set_region(env, 0, &size)?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeGeometry<'local>(
     mut env: EnvUnowned<'local>,
     _: JObject<'local>,
@@ -401,15 +437,29 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSubmittedF
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresent(
+    env: EnvUnowned<'_>,
+    activity: JObject<'_>,
+    token: i64,
+    force: jboolean,
+) -> i64 {
+    Java_dev_xrack_platform_XRackSurfaceView_nativePresentAtAnimationRate(
+        env, activity, token, force, 0,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresentAtAnimationRate(
     mut env: EnvUnowned<'_>,
     _: JObject<'_>,
     token: i64,
     force: jboolean,
+    frames_per_second: i32,
 ) -> i64 {
     env.with_env(|env| {
         jni_result(
             env,
             with_view(token, |component, view| {
+                let rate = u16::try_from(frames_per_second).map_err(|error| error.to_string())?;
                 let Some(view) = view else {
                     return Ok(-1);
                 };
@@ -429,9 +479,12 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresent(
                     Some(EmbeddedPresent::Occluded) => return Ok(-1),
                     Some(EmbeddedPresent::Presented) | None => {}
                 }
-                Ok(view.input().next_display_frame_delay().map_or(-1, |delay| {
-                    delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64
-                }))
+                Ok(view
+                    .input()
+                    .next_display_frame_delay_at_rate(rate)
+                    .map_or(-1, |delay| {
+                        delay.as_nanos().div_ceil(1_000_000).min(i64::MAX as u128) as i64
+                    }))
             }),
         )
     })
@@ -439,8 +492,8 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativePresent(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact(
-    _: EnvUnowned<'_>,
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact<'local>(
+    mut env: EnvUnowned<'local>,
     _: JObject<'_>,
     token: i64,
     phase: i32,
@@ -448,14 +501,16 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact(
     x: f32,
     y: f32,
     touch: bool,
-) {
+    scroll_output: JFloatArray<'local>,
+) -> i32 {
     if id < 0 || !x.is_finite() || !y.is_finite() {
-        return;
+        return 0;
     }
     let point = EmbeddedPoint { x, y };
-    let _ = with_view(token, |_, view| {
+    let sends_scroll = !scroll_output.is_null();
+    let (request, motion) = with_view(token, |_, view| {
         let Some(view) = view else {
-            return Ok(());
+            return Ok((0, [0.0; 4]));
         };
         if touch {
             let phase = match phase {
@@ -463,21 +518,127 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeContact(
                 1 => EmbeddedTouchPhase::Move,
                 2 => EmbeddedTouchPhase::End,
                 3 => EmbeddedTouchPhase::Cancel,
-                _ => return Ok(()),
+                _ => return Ok((0, [0.0; 4])),
             };
-            view.input().touch(id as u64, phase, point);
+            let input = view.input();
+            let mut motion = [0.0; 4];
+            if sends_scroll && phase == EmbeddedTouchPhase::End {
+                motion[..2].copy_from_slice(&input.host_scroll_fling(id as u64));
+            }
+            input.touch(id as u64, phase, point);
+            if sends_scroll && phase == EmbeddedTouchPhase::Move {
+                motion = input.take_host_scroll(id as u64);
+            }
+            let request = input
+                .take_touch_keyboard_request()
+                .map_or(0, |request| request as i32);
+            return Ok((request, motion));
         } else {
             let event = match phase {
                 0 => EmbeddedPointer::Down(point),
                 1 => EmbeddedPointer::Move(point),
                 2 => EmbeddedPointer::Up(point),
                 3 => EmbeddedPointer::Cancel,
-                _ => return Ok(()),
+                _ => return Ok((0, [0.0; 4])),
             };
             view.input().pointer(event);
         }
-        Ok(())
-    });
+        Ok((0, [0.0; 4]))
+    })
+    .unwrap_or_default();
+    if sends_scroll {
+        env.with_env(|env| scroll_output.set_region(env, 0, &motion))
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+    request
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeTouchScrollPolicy(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    id: i32,
+) -> i32 {
+    // -1 allows ordinary interception, 0 keeps the touch, and positive values
+    // use Android's nested scroll axis flags.
+    if id < 0 {
+        return 0;
+    }
+    with_view(token, |_, view| {
+        Ok(view
+            .as_mut()
+            .and_then(|view| view.input().touch_scroll_axes(id as u64))
+            .map_or(0, |[x, y]| match (x, y) {
+                (false, false) => -1,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            }))
+    })
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeSetTouchScrollAxes(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    id: i32,
+    axes: i32,
+) {
+    if id >= 0 {
+        let _ = with_view(token, |_, view| {
+            if let Some(view) = view {
+                view.input()
+                    .set_host_scroll_axes(id as u64, [axes & 1 != 0, axes & 2 != 0]);
+            }
+            Ok(())
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeTakeScrollFling<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    id: i32,
+    output: JFloatArray<'local>,
+) -> i32 {
+    if id < 0 || output.is_null() {
+        return 0;
+    }
+    let (pending, sample) = with_view(token, |_, view| {
+        Ok(view.as_mut().map_or((false, None), |view| {
+            view.input().take_host_fling_handoff(id as u64)
+        }))
+    })
+    .unwrap_or_default();
+    if let Some(sample) = sample {
+        env.with_env(|env| output.set_region(env, 0, &sample))
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        i32::from(pending) | 2
+    } else {
+        i32::from(pending)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeCancelScrollFling(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+    token: i64,
+    id: i32,
+) {
+    if id >= 0 {
+        let _ = with_view(token, |_, view| {
+            if let Some(view) = view {
+                view.input().cancel_host_fling(id as u64);
+            }
+            Ok(())
+        });
+    }
 }
 
 #[unsafe(no_mangle)]

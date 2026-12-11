@@ -20,7 +20,17 @@ public final class SenderActivity extends Activity {
                 : "dev.xrack.platform.XRackActivity";
         Uri first = note("first");
         Intent outgoing;
-        if ("multiple".equals(scenario) || "overflow".equals(scenario)) {
+        if ("text".equals(scenario)) {
+            outgoing = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "共享的链接 https://example.org");
+        } else if ("mixed".equals(scenario) || "mixed-overflow".equals(scenario)) {
+            String message = "mixed".equals(scenario) ? "共享说明" : "x".repeat(4096);
+            ClipData clip = ClipData.newUri(getContentResolver(), "XRack note", first);
+            clip.addItem(new ClipData.Item(message));
+            outgoing = new Intent(Intent.ACTION_SEND).setType(NoteProvider.MIME_TYPE)
+                    .putExtra(Intent.EXTRA_STREAM, first).putExtra(Intent.EXTRA_TEXT, message);
+            outgoing.setClipData(clip);
+        } else if ("multiple".equals(scenario) || "overflow".equals(scenario)) {
             Uri second = note("overflow".equals(scenario) ? "large" : "second");
             ClipData clip = ClipData.newUri(getContentResolver(), "XRack notes", first);
             clip.addItem(new ClipData.Item(second));

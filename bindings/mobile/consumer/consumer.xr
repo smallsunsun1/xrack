@@ -83,6 +83,109 @@ export component Consumer inherits Window {
     Label { x <- 24px; y <- 276px; text <- root.response; }
 }
 
+export component MotionConsumer inherits Window {
+    in property <string> acceleration: "Accelerometer waiting";
+    in property <string> rotation: "Gyroscope waiting";
+    in property <string> motion-status: "Motion idle";
+    callback start-motion();
+    callback stop-motion();
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- root.motion-status; }
+        Label { text <- root.acceleration; }
+        Label { text <- root.rotation; }
+        start := Button { text <- "Start motion"; clicked => { root.start-motion(); } }
+        stop := Button { text <- "Stop motion"; clicked => { root.stop-motion(); } }
+    }
+}
+
+export component StoredSettingsConsumer inherits Window {
+    in-out property <int> item-count: 7;
+    in-out property <string> theme-choice: "system";
+    private property <string> temporary-note: "session default";
+    in property <string> storage-status: "Preferences ready";
+    callback save-preferences();
+    callback clear-preferences();
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- "Preferences count: " + root.item-count; }
+        Label { text <- "Preferences theme: " + root.theme-choice; }
+        Label { text <- "Temporary: " + root.temporary-note; }
+        Label { text <- root.storage-status; }
+        edit := Button {
+            text <- "Edit preferences";
+            clicked => {
+                root.item-count += 4;
+                root.theme-choice = "dark";
+                root.temporary-note = "edited";
+            }
+        }
+        save := Button { text <- "Save preferences"; clicked => { root.save-preferences(); } }
+        forget := Button { text <- "Forget preferences"; clicked => { root.clear-preferences(); } }
+    }
+}
+
+export component EmbeddedSizingConsumer inherits Window {
+    preferred-width <- 240px;
+    private property <bool> expanded: false;
+
+    VerticalLayout {
+        padding <- 12px;
+        spacing <- 8px;
+        sizing-toggle := Button {
+            text <- root.expanded ? "Collapse XRack content" : "Expand XRack content";
+            clicked => { root.expanded = !root.expanded; }
+        }
+        if root.expanded: Label {
+            text <- "A longer note that needs several lines in the available width. The host footer follows the measured height.";
+            accessible-name <- "Wrapped XRack note";
+            wrap <- word-wrap;
+        }
+    }
+}
+
+export component KeyboardScrollConsumer inherits Window {
+    title <- "Scroll and edit";
+    width <- 380px;
+    height <- 620px;
+    private property <string> draft: "draft";
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 8px;
+        Label { text <- "Draft: [" + root.draft + "]"; }
+        Label { text <- editor.has-focus ? "Editor focused" : "Editor unfocused"; }
+        Label { text <- reading.content-y < -1px ? "Reading moved" : "Reading at start"; }
+        editor := LineEdit {
+            height <- 44px;
+            accessible-name <- "Reading note";
+            keyboard-capitalization <- none;
+            auto-correct <- false;
+            text <-> root.draft;
+        }
+        append := Button {
+            text <- "Append to draft";
+            focus-on-click <- false;
+            clicked => { root.draft += "!"; }
+        }
+        reading := ScrollView {
+            vertical-stretch <- 1;
+            horizontal-scroll-bar-policy <- always-off;
+            dismiss-keyboard-on-drag <- true;
+            VerticalLayout {
+                for line in ["Reading scroll area", "First note", "Second note", "Third note", "End of reading"]: Label {
+                    height <- 130px;
+                    text <- line;
+                }
+            }
+        }
+    }
+}
+
 export component KeyboardFormConsumer inherits Window {
     width <- 360px;
     height <- 244px;
@@ -436,6 +539,9 @@ export component GeometryConsumer inherits Window {
     width <- 360px;
     height <- 300px;
     background <- #eef2f6;
+    in property <bool> show-viewport-steps: false;
+    in property <int> viewport-shrinks: 0;
+    in property <int> viewport-grows: 0;
 
     safe-top := Label {
         anchor-left: parent.left; anchor-top: parent.top;
@@ -449,11 +555,22 @@ export component GeometryConsumer inherits Window {
         height <- 40px;
         accessible-name <- "Geometry input";
     }
+    if root.show-viewport-steps: Label {
+        anchor-left: parent.left; anchor-top: parent.top;
+        anchor-left-margin: 12px; anchor-top-margin: 110px;
+        text <- "Viewport steps: " + root.viewport-shrinks + "/" + root.viewport-grows;
+    }
     safe-bottom := Button {
         anchor-right: parent.right; anchor-bottom: parent.bottom;
         anchor-right-margin: 8px; anchor-bottom-margin: 8px;
         width <- 120px; height <- 36px;
         text <- "Safe bottom";
+    }
+    Rectangle {
+        anchor-left: parent.left; anchor-bottom: parent.bottom;
+        anchor-left-margin: 12px; anchor-bottom-margin: 3px;
+        width <- 30px; height <- 8px;
+        background <- #fa227e;
     }
 }
 
@@ -870,7 +987,10 @@ export component FramePacingConsumer inherits Window {
     width <- 360px;
     height <- 400px;
     in property <bool> profile-enabled: false;
+    in property <bool> frame-rate-control: false;
     callback finish-capture();
+    callback update-frame-rate(int);
+    private property <bool> frame-rate-limited: false;
     in property <bool> observe-submissions: false;
     callback read-submissions() -> int;
     private property <int> initial-submissions: 0;
@@ -905,6 +1025,16 @@ export component FramePacingConsumer inherits Window {
         }
     }
 
+    rate := Button {
+        x <- 234px; y <- 24px; width <- 126px; height <- 44px;
+        visible <- root.frame-rate-control;
+        enabled <- !root.sampling;
+        text <- root.frame-rate-limited ? "Use display rate" : "Cap at 15 FPS";
+        clicked => {
+            root.frame-rate-limited = !root.frame-rate-limited;
+            root.update-frame-rate(root.frame-rate-limited ? 15 : 0);
+        }
+    }
     Label { x <- 24px; y <- 84px; text <- root.status; }
 
     scroll := Flickable {

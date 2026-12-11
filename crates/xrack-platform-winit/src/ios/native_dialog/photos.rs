@@ -1,5 +1,5 @@
 use super::{ModalQueue, present_panel, presenter, until_canceled};
-use crate::photo_selection::{PhotoSelection, Request};
+use crate::media_selection::{MediaKind, MediaSelection, PhotoSelection, Request};
 use block2::RcBlock;
 use objc2::{
     ClassType, DeclaredClass, ProtocolType, class, declare_class, extern_class, extern_protocol,
@@ -10,10 +10,11 @@ use objc2::{
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSError, NSItemProvider, NSProgress, NSURL};
 use objc2_ui_kit::{UIModalPresentationStyle, UIViewController};
-use objc2_uniform_type_identifiers::{UTType, UTTypeImage};
+use objc2_uniform_type_identifiers::{UTType, UTTypeImage, UTTypeMovie};
 use std::{
     cell::Cell,
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -23,6 +24,7 @@ use winit::window::Window;
 
 mod thumbnail;
 pub use thumbnail::IosPhotoThumbnail;
+pub(in crate::ios) use thumbnail::bounded_photo;
 
 // PhotosUI's iOS picker is outside the generated bindings for objc2 0.5.
 #[link(name = "PhotosUI", kind = "framework")]
@@ -61,20 +63,29 @@ impl PhotoSelection {
     }
 }
 
-pub(crate) async fn select_photos(mut request: Request, window: Arc<Window>, queue: ModalQueue) {
+pub(crate) async fn select_media(mut request: Request, window: Arc<Window>, queue: ModalQueue) {
     let Ok(limit) = isize::try_from(request.limit) else {
         let _ = request.reply.send(Err(
-            "The photo selection limit exceeds the iOS integer range.".into(),
+            "The media selection limit exceeds the iOS integer range.".into(),
         ));
         return;
     };
     let Some(permit) = until_canceled(request.reply.closed(), queue.lock_owned()).await else {
         return;
     };
-    let selection = select_photo_providers(&window, limit, &mut request.reply).await;
+    let selection = select_providers(&window, limit, request.kind, &mut request.reply).await;
     drop(permit);
     let result = match selection {
-        Ok(providers) => until_canceled(request.reply.closed(), import_photos(providers)).await,
+        Ok(providers) if providers.len() > request.limit => {
+            Some(Err(format!("Choose no more than {} files.", request.limit)))
+        }
+        Ok(providers) => {
+            until_canceled(
+                request.reply.closed(),
+                import_media(providers, request.kind, request.max_total_bytes),
+            )
+            .await
+        }
         Err(error) => Some(Err(error)),
     };
     if let Some(result) = result {
@@ -82,10 +93,11 @@ pub(crate) async fn select_photos(mut request: Request, window: Arc<Window>, que
     }
 }
 
-async fn select_photo_providers(
+async fn select_providers(
     window: &Window,
     limit: isize,
-    reply: &mut oneshot::Sender<Result<Option<PhotoSelection>, String>>,
+    kind: MediaKind,
+    reply: &mut oneshot::Sender<Result<Option<MediaSelection>, String>>,
 ) -> Result<Vec<Retained<NSItemProvider>>, String> {
     let (mtm, host) = presenter(window)?;
     let (send, receive) = oneshot::channel();
@@ -94,7 +106,10 @@ async fn select_photo_providers(
     // selection mode are NSInteger values as declared in PHPicker.h.
     let picker: Retained<PHPickerViewController> = unsafe {
         let config: Retained<NSObject> = msg_send_id![class!(PHPickerConfiguration), new];
-        let filter: Retained<NSObject> = msg_send_id![class!(PHPickerFilter), imagesFilter];
+        let filter: Retained<NSObject> = match kind {
+            MediaKind::Photos => msg_send_id![class!(PHPickerFilter), imagesFilter],
+            MediaKind::Videos => msg_send_id![class!(PHPickerFilter), videosFilter],
+        };
         let _: () = msg_send![&config, setFilter: &*filter];
         let _: () = msg_send![&config, setSelectionLimit: limit];
         // PHPickerConfigurationAssetRepresentationModeCurrent preserves the source format.
@@ -114,28 +129,34 @@ async fn select_photo_providers(
     let providers = present_panel(&host, &picker, until_canceled(reply.closed(), receive)).await;
     drop(delegate);
     match providers {
-        Some(result) => result.map_err(|_| "The system did not return a photo selection.".into()),
+        Some(result) => result.map_err(|_| "The system did not return a media selection.".into()),
         None => Ok(Vec::new()),
     }
 }
 
-async fn import_photos(
+async fn import_media(
     providers: Vec<Retained<NSItemProvider>>,
-) -> Result<Option<PhotoSelection>, String> {
+    kind: MediaKind,
+    max_total_bytes: Option<u64>,
+) -> Result<Option<MediaSelection>, String> {
     if providers.is_empty() {
         return Ok(None);
     }
     let directory = Arc::new(
         tempfile::Builder::new()
-            .prefix("xrack-photos-")
+            .prefix("xrack-media-")
             .tempdir()
-            .map_err(|error| format!("Cannot create the photo import directory: {error}"))?,
+            .map_err(|error| format!("Cannot create the media import directory: {error}"))?,
     );
     let mut paths = Vec::with_capacity(providers.len());
+    let mut remaining = max_total_bytes.unwrap_or(u64::MAX);
     for (index, provider) in providers.iter().enumerate() {
-        paths.push(load_photo(provider, directory.clone(), index + 1).await?);
+        let (path, bytes) =
+            load_media(provider, directory.clone(), kind, index + 1, remaining).await?;
+        paths.push(path);
+        remaining -= bytes;
     }
-    Ok(Some(PhotoSelection::new(directory, paths)))
+    Ok(Some(MediaSelection::new(directory, paths)))
 }
 
 declare_class!(
@@ -182,32 +203,42 @@ impl PhotoDelegate {
     }
 }
 
-async fn load_photo(
+async fn load_media(
     provider: &NSItemProvider,
     directory: Arc<TempDir>,
+    kind: MediaKind,
     number: usize,
-) -> Result<PathBuf, String> {
-    // SAFETY: The provider and declared image representations are owned by the picker result.
+    budget: u64,
+) -> Result<(PathBuf, u64), String> {
+    // SAFETY: The provider and declared representations are owned by the picker result.
     let (identifier, extension) = unsafe {
+        let media_type = match kind {
+            MediaKind::Photos => UTTypeImage,
+            MediaKind::Videos => UTTypeMovie,
+        };
         provider
             .registeredTypeIdentifiers()
             .iter_retained()
             .find_map(|identifier| {
                 let ty = UTType::typeWithIdentifier(&identifier)?;
-                ty.conformsToType(UTTypeImage)
+                ty.conformsToType(media_type)
                     .then(|| (identifier, ty.preferredFilenameExtension()))
             })
     }
-    .ok_or("The selected asset has no image representation.")?;
+    .ok_or("The selected asset has no requested media representation.")?;
     let extension = extension
         .as_deref()
         .map(ToString::to_string)
         .filter(|value| {
             !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
         });
+    let name = match kind {
+        MediaKind::Photos => "photo",
+        MediaKind::Videos => "video",
+    };
     let destination = directory.path().join(extension.map_or_else(
-        || format!("photo-{number}"),
-        |ext| format!("photo-{number}.{ext}"),
+        || format!("{name}-{number}"),
+        |ext| format!("{name}-{number}.{ext}"),
     ));
     let (send, receive) = oneshot::channel();
     let send = Mutex::new(Some(send));
@@ -225,26 +256,26 @@ async fn load_photo(
                     Err(error.localizedDescription().to_string())
                 } else {
                     url.as_ref()
-                        .ok_or_else(|| "Photo provider did not return a file.".into())
-                        .and_then(|url| copy_photo(url, &destination))
+                        .ok_or_else(|| "The media provider did not return a file.".into())
+                        .and_then(|url| copy_media(url, &destination, budget))
                 }
             };
-            let _ = send.send(result);
+            let _ = send.send(result.map(|bytes| (destination.clone(), bytes)));
         }
     });
-    // SAFETY: The callback retains only thread-safe Rust values. The photo is
+    // SAFETY: The callback retains only thread-safe Rust values. The file is
     // copied before its provider-owned file URL expires.
     let progress = Progress(unsafe {
         provider.loadFileRepresentationForTypeIdentifier_completionHandler(&identifier, &callback)
     });
     let result = receive
         .await
-        .map_err(|_| "The photo provider closed without returning an image.")?;
+        .map_err(|_| "The media provider closed without returning a file.")?;
     drop(progress);
     result
 }
 
-fn copy_photo(url: &NSURL, target: &Path) -> Result<PathBuf, String> {
+fn copy_media(url: &NSURL, target: &Path, budget: u64) -> Result<u64, String> {
     // SAFETY: The immutable URL is live for the provider callback.
     let source = unsafe {
         if !url.isFileURL()
@@ -252,21 +283,27 @@ fn copy_photo(url: &NSURL, target: &Path) -> Result<PathBuf, String> {
                 .host()
                 .is_some_and(|host| !host.is_empty() && host.to_string() != "localhost")
         {
-            return Err("The photo provider did not return a local file.".into());
+            return Err("The media provider did not return a local file.".into());
         }
         PathBuf::from(
             url.path()
-                .ok_or("The selected photo has no file path.")?
+                .ok_or("The selected media file has no path.")?
                 .to_string(),
         )
     };
     if !source.is_absolute()
         || !fs::symlink_metadata(&source).is_ok_and(|metadata| metadata.is_file())
     {
-        return Err("The selected photo is not a readable file.".into());
+        return Err("The selected media file is not readable.".into());
     }
-    fs::copy(source, target).map_err(|error| format!("Cannot copy the selected photo: {error}"))?;
-    Ok(target.to_path_buf())
+    let input = fs::File::open(source).map_err(|error| error.to_string())?;
+    let mut output = fs::File::create_new(target).map_err(|error| error.to_string())?;
+    let bytes = io::copy(&mut input.take(budget.saturating_add(1)), &mut output)
+        .map_err(|error| format!("Cannot copy the selected media: {error}"))?;
+    if bytes > budget {
+        return Err("The media selection exceeds the requested byte limit.".into());
+    }
+    Ok(bytes)
 }
 
 struct Progress(Retained<NSProgress>);

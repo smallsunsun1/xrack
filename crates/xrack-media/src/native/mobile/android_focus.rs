@@ -24,7 +24,7 @@ pub(crate) fn interruption_generation() -> u32 {
     INTERRUPTIONS.load(Ordering::Acquire)
 }
 
-extern "system" fn lost_audio_focus(_: EnvUnowned<'_>, _: JClass<'_>) {
+extern "system" fn audio_interrupted(_: EnvUnowned<'_>, _: JClass<'_>) {
     INTERRUPTIONS.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -58,12 +58,12 @@ pub fn register_android_focus(env: &mut Env<'_>, context: &JObject<'_>) -> jni::
         )?
         .l()?;
     let class = env.cast_local::<JClass>(class)?;
-    // SAFETY: This is the JVM signature of XRackAudioFocus.lostAudioFocus().
+    // SAFETY: This is the JVM signature of XRackAudioFocus.audioInterrupted().
     let method = unsafe {
         NativeMethod::from_raw_parts(
-            jni_str!("lostAudioFocus"),
+            jni_str!("audioInterrupted"),
             jni_str!("()V"),
-            lost_audio_focus as *mut c_void,
+            audio_interrupted as *mut c_void,
         )
     };
     // SAFETY: method describes the Kotlin static native method above.

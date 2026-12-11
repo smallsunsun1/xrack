@@ -18,10 +18,10 @@ const gameFileFormats = {
         extension: 'xrstage', capabilities: 'stageFiles', input: 'contents' },
 };
 
-function run(command, args, cwd, input) {
+function run(command, args, cwd, input, env) {
     return new Promise((resolve, reject) => {
         const child = execFile(command, args, {
-            cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000,
+            cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000,
         }, (error, stdout, stderr) => {
             if (error) reject(new Error(stderr.trim() || error.message));
             else resolve(stdout);
@@ -1163,6 +1163,7 @@ editor.addEventListener('paste', event => {
     if (text) edit('paste', text);
 });
 let frame;
+let inputView;
 let dynamic = false;
 let treeNavigationEnabled = false;
 let controlNavigationEnabled = false;
@@ -1325,6 +1326,7 @@ function imagePoint(event) {
 function pointerMessage(drag, event, phase, extra = {}) {
     vscode.postMessage({
         type: 'pointer', phase, contact: event.pointerId, primary: drag.primary,
+        inputView: drag.inputView,
         touch: drag.touch, button: drag.button, pan: drag.pan, ...drag.current,
         control: event.ctrlKey, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey,
         ...extra,
@@ -1365,12 +1367,12 @@ image.addEventListener('pointerdown', event => {
     }
     if (event.button < 0 || event.button > 2 || !event.isPrimary && event.pointerType !== 'touch') return;
     if (event.isPrimary) skipClick = false;
-    if (!dynamic || frame === undefined) return;
+    if (!dynamic || inputView === undefined) return;
     const point = imagePoint(event);
     if (!point) return;
     if (event.isPrimary) cancelComposition();
     const drag = {
-        current: point, clientX: event.clientX, clientY: event.clientY,
+        current: point, clientX: event.clientX, clientY: event.clientY, inputView,
         moved: false, pan: event.button === 1, primary: event.isPrimary,
         touch: event.pointerType === 'touch',
         button: ['primary', 'middle', 'secondary'][event.button],
@@ -1380,7 +1382,7 @@ image.addEventListener('pointerdown', event => {
     if (drag.pan || drag.button === 'secondary') event.preventDefault();
     image.setPointerCapture(event.pointerId);
     editor.focus({ preventScroll: true });
-    pointerMessage(drag, event, 'press', { frame });
+    pointerMessage(drag, event, 'press');
 });
 function trackPointer(drag, event) {
     drag.moved ||= Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= 4;
@@ -1422,8 +1424,8 @@ function finishPointer(event, phase) {
     trackPointer(drag, event);
     const click = phase === 'release' && !drag.moved && drag.button === 'primary';
     pointerMessage(drag, event, phase, { click });
-    if (phase === 'release' && drag.button === 'secondary' && frame !== undefined) {
-        vscode.postMessage({ type: 'context_menu', frame, ...drag.current });
+    if (phase === 'release' && drag.button === 'secondary') {
+        vscode.postMessage({ type: 'context_menu', inputView: drag.inputView, ...drag.current });
     }
 }
 image.addEventListener('pointerleave', () => {
@@ -1467,16 +1469,18 @@ image.addEventListener('contextmenu', event => {
     if (dynamic) event.preventDefault();
 });
 image.addEventListener('click', event => {
-    if (skipClick || navigatingCamera || frame === undefined || event.button !== 0) return;
+    if (skipClick || navigatingCamera || event.button !== 0) return;
     const point = imagePoint(event);
     if (!point) return;
     if (editingScene && (!event.shiftKey || measuringScene)) {
+        if (frame === undefined) return;
         vscode.postMessage(measuringScene ? { type: 'measure_scene_point', frame, ...point, follow_surface: measureFollow.checked }
             : { type: 'pick_scene_object', frame, ...point, parent: event.altKey });
         return;
     }
+    if (inputView === undefined) return;
     editor.focus({ preventScroll: true });
-    vscode.postMessage({ type: 'click', frame, ...point });
+    vscode.postMessage({ type: 'click', inputView, ...point });
 });
 window.addEventListener('message', ({data}) => {
     if ('gamepadTarget' in data) gamepads?.setTarget(data.gamepadTarget);
@@ -1590,6 +1594,7 @@ window.addEventListener('message', ({data}) => {
         windowPicker.hidden = true;
         image.onload = null;
         frame = undefined;
+        inputView = undefined;
         dynamic = false;
         image.hidden = true;
         restoreWindow.hidden = true;
@@ -1608,10 +1613,13 @@ window.addEventListener('message', ({data}) => {
         dimensions.textContent = 'No frame';
     }
     if (data.image) {
+        // The previous image can still be hit-tested while another frame of the same view decodes.
+        if (inputView !== data.inputView) inputView = undefined;
         const source = 'data:image/png;base64,' + data.image;
         const show = () => {
             [logicalWidth, logicalHeight] = data.size ?? [image.naturalWidth, image.naturalHeight];
             frame = data.frame;
+            inputView = data.inputView;
             sceneMeasurement = data.sceneMeasurement;
             if (sceneSelection && data.sceneOutline?.token === sceneSelection.token) {
                 sceneSelection.outline = { corners: data.sceneOutline.corners, frame };
@@ -1673,6 +1681,28 @@ watchPixelRatio('ready');
 </script></body></html>`;
 }
 
+function stagePreview(document) {
+    const filename = document.uri.fsPath;
+    const name = path.basename(filename);
+    const text = document.getText();
+    const turns = text.split(/\r?\n/).some(line => line.trim() === '// xrack: turn-grid');
+    const component = turns ? 'GridTurnGame' : 'TileStagePlayer';
+    const module = turns ? 'grid_turn_game.xr' : 'stage_player.xr';
+    const property = turns ? 'initial-stage' : 'stage-text';
+    return {
+        filename: path.join(path.dirname(filename), '.' + name + '.xr'),
+        source: 'import { ' + component + ' } from "xrack/ui/' + module + '";\n'
+            + 'export component StagePlay inherits ' + component + ' { '
+            + property + ': @text-file(' + JSON.stringify('./' + name) + ');'
+            + (turns ? ' initial-stage-id: "stage-preview";' : '') + ' }\n',
+        startup: turns ? 'initialize' : 'load-stage',
+        rejectedDraft: turns
+            ? 'The current run was kept. Check the stage diagnostics and keep both units on walkable cells.'
+            : 'The current run was kept. Check the map and avoid placing a wall on the rover.',
+        draft: text,
+    };
+}
+
 function registerPreview(context, sceneObjectSource) {
     let current;
     let output;
@@ -1683,13 +1713,15 @@ function registerPreview(context, sceneObjectSource) {
         }
         output.append(text);
     };
-    function openPreview(document, debug) {
-        if (document?.languageId !== 'xrack' || document.uri.scheme !== 'file') {
-            void vscode.window.showInformationMessage('Open a saved .xr file to start its preview.');
+    function openPreview(document, debug, refreshExisting = false) {
+        const stageFile = !debug && document?.languageId === 'xrack-stage';
+        if ((!stageFile && document?.languageId !== 'xrack') || document.uri.scheme !== 'file') {
+            void vscode.window.showInformationMessage('Open a saved .xr or .xrstage file to start its preview.');
             return;
         }
         if (!debug && current?.uri === document.uri.toString()) {
             current.panel.reveal(vscode.ViewColumn.Beside, true);
+            if (refreshExisting) current.refresh?.();
             return;
         }
         current?.panel.dispose();
@@ -1707,6 +1739,7 @@ function registerPreview(context, sceneObjectSource) {
         let project;
         let buildCwd;
         let dependencies;
+        let dependencyVersion = 0;
         const target = path.join(context.globalStorageUri.fsPath, 'preview-target');
         const name = `xrack-editor-preview-${randomBytes(6).toString('hex')}`;
         let component = debug?.component;
@@ -1717,6 +1750,7 @@ function registerPreview(context, sceneObjectSource) {
         let animationTimer;
         let disposed = false;
         let frame = 0;
+        let nextInputView = 0;
         let gameFileBusy = false;
         let nextGamepadTarget = 0;
         let ready = false;
@@ -1966,6 +2000,18 @@ function registerPreview(context, sceneObjectSource) {
                 : 'VS Code could not apply the scene edit.');
         }
         const showFrame = (image, metadata = {}) => {
+            if (session) {
+                const { component, window, windowMinimized, size } = session;
+                const previous = session.inputView;
+                if (!previous || previous.component !== component || previous.window !== window
+                    || previous.minimized !== Boolean(windowMinimized)
+                    || previous.width !== size?.[0] || previous.height !== size?.[1]) {
+                    session.inputView = {
+                        id: ++nextInputView, component, window, minimized: Boolean(windowMinimized),
+                        width: size?.[0], height: size?.[1],
+                    };
+                }
+            }
             if (session?.gamepadEnabled && !session.windowMinimized) {
                 if (!session.gamepadTarget || session.gamepadWindow !== session.window) {
                     session.gamepadTarget = ++nextGamepadTarget;
@@ -1976,6 +2022,7 @@ function registerPreview(context, sceneObjectSource) {
             }
             void panel.webview.postMessage({
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
+                inputView: session?.inputView?.id,
                 gamepadTarget: session?.gamepadTarget ?? null,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
@@ -2016,30 +2063,71 @@ function registerPreview(context, sceneObjectSource) {
                 if (isCurrent()) void panel.webview.postMessage(payload);
             };
             try {
+                const stage = stageFile ? stagePreview(document) : undefined;
+                const sourceVersion = document.version;
+                const sourcesRevision = dependencyVersion;
+                const active = session;
+                if (stage && active?.renderer.alive && !active.closed
+                    && active.stageSource === stage.source && active.dependencyVersion === sourcesRevision) {
+                    const update = interactions.then(async () => {
+                        if (!isCurrent() || session !== active) return;
+                        if (stage.draft !== active.stageDraft) {
+                            const reply = await active.renderer.request({ type: 'reload_stage', contents: stage.draft });
+                            if (disposed || session !== active) return;
+                            if (reply.error || !reply.stage_loaded) {
+                                post({
+                                    status: 'Stage draft rejected', phase: 'error',
+                                    error: reply.error ?? stage.rejectedDraft,
+                                });
+                                return;
+                            }
+                            active.stageDraft = stage.draft;
+                            active.inputView = undefined;
+                            if (reply.window_closed) {
+                                closePreviewWindow(active);
+                                return;
+                            }
+                            if (reply.image) applyDynamicFrame(active, reply, 'reload_stage', active.window);
+                        }
+                        active.sourceVersion = sourceVersion;
+                        if (isCurrent()) showActiveFrame(active, undefined, { status: 'Live preview', phase: 'live' });
+                    });
+                    interactions = update.catch(() => {});
+                    await update;
+                    return;
+                }
                 post({ status: 'Compiling preview…', phase: 'busy' });
                 const checkout = findCheckout(path.dirname(document.uri.fsPath))
                     ?? findCheckout(context.asAbsolutePath('preview-sdk'));
                 const compiler = compilerFor(context, document, checkout);
                 const sdk = checkout ?? (path.isAbsolute(compiler) && findCheckout(path.dirname(compiler)));
                 const cwd = sdk || path.dirname(document.uri.fsPath);
+                const importRoots = [
+                    sdk && path.join(sdk, 'crates'),
+                    context.asAbsolutePath('share'),
+                ].filter(root => root && fs.existsSync(path.join(root, 'xrack/ui')));
+                const importPath = [process.env.XRACK_IMPORT_PATH, ...importRoots]
+                    .filter(Boolean).join(path.delimiter);
+                const env = importPath ? { ...process.env, XRACK_IMPORT_PATH: importPath } : undefined;
                 const sources = vscode.workspace.textDocuments
-                    .filter(doc => doc.uri.scheme === 'file' && doc !== document
+                    .filter(doc => doc.uri.scheme === 'file' && doc !== document && doc.isDirty
                         && (dependencies?.has(canonical(doc.uri.fsPath)) ||
-                            (doc.isDirty && (doc.languageId === 'xrack' || path.extname(doc.uri.fsPath) === '.xrstage'))));
+                            doc.languageId === 'xrack' || path.extname(doc.uri.fsPath) === '.xrstage'));
                 const sourceVersions = new Map(sources.map(doc => [canonical(doc.uri.fsPath), doc.version]));
                 const buffers = Object.fromEntries(sources.map(doc => [doc.uri.fsPath, doc.getText()]));
+                if (stage) buffers[document.uri.fsPath] = stage.draft;
                 const executable = interpreterFor(context, checkout);
                 if (executable) {
                     if (!interpreter?.alive) {
                         interpreter = new PreviewProcess(executable, undefined, cwd, 1, appendLog,
-                            debug && (snapshot => debug.stop(snapshot)));
+                            debug && (snapshot => debug.stop(snapshot)), env);
                     }
                     const renderer = interpreter;
                     const requestedScale = scale;
-                    const sourceVersion = document.version;
                     const reply = await renderer.request({
-                        type: 'load', filename: document.uri.fsPath, text: document.getText(),
-                        buffers, component, scale: requestedScale,
+                        type: 'load', filename: stage?.filename ?? document.uri.fsPath,
+                        text: stage?.source ?? document.getText(), buffers, component,
+                        startup: stage?.startup, scale: requestedScale,
                     });
                     if (!isCurrent()) return;
                     if (!reply.unsupported) {
@@ -2075,7 +2163,8 @@ function registerPreview(context, sceneObjectSource) {
                                 stageFiles: debug ? undefined : activated.stage_files,
                                 viewportStatistics: reply.viewport_statistics,
                                 sceneMeasurement: activated.scene_measurement,
-                                sourceVersion, sourceVersions, sceneEditing: Boolean(reply.scene_editing),
+                                sourceVersion, sourceVersions, sceneEditing: !stageFile && Boolean(reply.scene_editing),
+                                stageSource: stage?.source, stageDraft: stage?.draft, dependencyVersion: sourcesRevision,
                             };
                             showFrame(reply.image, {
                                 status: debug ? 'Debug preview' : 'Live preview', phase: 'live',
@@ -2100,11 +2189,13 @@ function registerPreview(context, sceneObjectSource) {
                         return;
                     }
                     if (debug) throw new Error(reply.error ?? 'Component is unavailable in the XRack interpreter.');
+                    if (stageFile) throw new Error(reply.error ?? 'This stage is unavailable in the XRack interpreter.');
                     post({ status: 'Building preview for this component…', phase: 'busy' });
                 }
                 if (debug) throw new Error('Build xrack-preview or use an extension with a bundled interpreter.');
+                if (stageFile) throw new Error('Stage preview requires the XRack interpreter.');
                 const output = await run(compiler, [document.uri.fsPath, '--emit', 'preview'], cwd,
-                    JSON.stringify({ text: document.getText(), buffers }));
+                    JSON.stringify({ text: document.getText(), buffers }), env);
                 if (!isCurrent()) return;
                 const compiled = JSON.parse(output);
                 if (compiled.protocol !== 2) {
@@ -2163,6 +2254,10 @@ function registerPreview(context, sceneObjectSource) {
                 post({ status: 'Preview unavailable', phase: 'error', error: error.message });
             }
         });
+        if (!debug) current.refresh = () => {
+            dependencyVersion++;
+            queue.refresh(0);
+        };
         function scheduleAnimation(active, delay) {
             clearTimeout(animationTimer);
             active.nextFrameDelay = delay;
@@ -2236,7 +2331,7 @@ function registerPreview(context, sceneObjectSource) {
             active.windowMinimized = reply.window_minimized;
             active.gamepadEnabled = Boolean(reply.gamepad_enabled);
             active.viewportStatistics = reply.viewport_statistics;
-            active.sceneEditing = Boolean(reply.scene_editing);
+            active.sceneEditing = !stageFile && Boolean(reply.scene_editing);
             active.sceneMeasurement = reply.scene_measurement;
             active.cameraFramed = Boolean(reply.camera_framed);
             active.cameraOverridden = Boolean(reply.camera_overridden);
@@ -2248,8 +2343,9 @@ function registerPreview(context, sceneObjectSource) {
             if (session === active && !disposed) scheduleAnimation(active, reply.next_frame_ms);
         }
 
-        function showActiveFrame(active, sceneOutline) {
+        function showActiveFrame(active, sceneOutline, metadata) {
             showFrame(active.image, {
+                ...metadata,
                 treeNavigationEnabled: active.treeNavigationEnabled,
                 controlNavigationEnabled: active.controlNavigationEnabled,
                 splitNavigationEnabled: active.splitNavigationEnabled,
@@ -2280,7 +2376,7 @@ function registerPreview(context, sceneObjectSource) {
                 const options = { filters: { ['XRack ' + label]: [format.extension] } };
                 const chosen = save ? await vscode.window.showSaveDialog({
                     ...options, title: format.saveTitle, defaultUri: vscode.Uri.file(
-                        document.uri.fsPath.replace(/\.xr$/i, suffix)),
+                        document.uri.fsPath.replace(/\.(?:xrstage|xr)$/i, suffix)),
                 }) : (await vscode.window.showOpenDialog({
                     ...options, title: 'Open ' + label, canSelectFiles: true, canSelectFolders: false,
                     canSelectMany: false,
@@ -2304,9 +2400,11 @@ function registerPreview(context, sceneObjectSource) {
                     const reply = await active.renderer.request(save
                         ? { type: 'save_' + kind }
                         : { type: 'load_' + kind, [input]: value });
+                    if (!save && kind === 'stage' && reply.stage_loaded === true) active.stageDraft = undefined;
                     if (!current()) return;
                     if (reply.error) throw new Error(reply.error);
                     if (save) return reply[kind + '_' + input];
+                    if (reply[kind + '_loaded'] === true) active.inputView = undefined;
                     scheduleNativeDialog(active, reply.native_dialog);
                     if (reply.window_closed) closePreviewWindow(active);
                     else if (reply.image) {
@@ -2333,6 +2431,7 @@ function registerPreview(context, sceneObjectSource) {
             const gamepad = message.type === 'gamepad';
             if (debug?.stopped && !gamepad) return;
             const pointer = message.type === 'pointer';
+            const viewClick = message.type === 'click' || message.type === 'context_menu';
             const composing = message.type === 'composition';
             const ending = pointer && (message.phase === 'release' || message.phase === 'cancel')
                 || composing && (message.phase === 'commit' || message.phase === 'cancel')
@@ -2350,8 +2449,13 @@ function registerPreview(context, sceneObjectSource) {
             if (active.windowMinimized && !ending
                 && !['restore_window', 'select_window', 'frame', 'scale'].includes(message.type)) return;
             const inputWindow = active.window;
-            if (['click', 'wheel', 'context_menu', 'hover', 'file_drop'].includes(message.type) && (message.frame !== frame
-                || !Number.isFinite(message.x) || !Number.isFinite(message.y)
+            const inputView = active.inputView;
+            const fromInputView = inputView && (message.inputView === undefined
+                ? message.frame === frame : message.inputView === inputView.id);
+            if (viewClick && !fromInputView) return;
+            const framePoint = ['wheel', 'hover', 'file_drop'].includes(message.type);
+            if (framePoint && message.frame !== frame) return;
+            if ((viewClick || framePoint) && (!Number.isFinite(message.x) || !Number.isFinite(message.y)
                 || message.x < 0 || message.y < 0 || message.x >= 2048 || message.y >= 2048)) return;
             if (!active.dynamic && !gamepad && !['click', 'scale'].includes(message.type)
                 && !(message.type === 'frame' && active.gamepadEnabled)) return;
@@ -2377,14 +2481,18 @@ function registerPreview(context, sceneObjectSource) {
                 }
             }
             const contact = message.contact ?? 0;
+            let gesture;
             if (pointer && message.phase === 'press') {
-                const additionalTouch = message.touch && !message.primary
-                    && [...pointerSessions.values()].includes(active);
-                if (message.frame === frame || additionalTouch) pointerSessions.set(contact, active);
-                else pointerSessions.delete(contact);
+                if (!fromInputView) return;
+                pointerSessions.set(contact, { active, inputWindow, inputView });
             }
-            if (pointer && pointerSessions.get(contact) !== active) return;
-            if (pointer && ending) pointerSessions.delete(contact);
+            if (pointer) {
+                gesture = pointerSessions.get(contact);
+                if (gesture?.active !== active || gesture.inputWindow !== inputWindow
+                    || (message.inputView !== undefined && message.inputView !== gesture.inputView.id)) return;
+                if (ending) pointerSessions.delete(contact);
+                else if (gesture.inputView !== inputView) return;
+            }
             if (message.type === 'select_window') pointerSessions.clear();
             let move;
             if (pointer && message.phase === 'move' || message.type === 'hover'
@@ -2424,6 +2532,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (pendingCameraMotion === movement) pendingCameraMotion = undefined;
                 }
                 if (disposed || session !== active || active.closed) return;
+                if (viewClick && active.inputView !== inputView) return;
                 if (gamepad && message.target !== active.gamepadTarget) return;
                 if (cameraGesture && (!editingSceneView || active.cameraNavigation !== message.navigation)) return;
                 const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
@@ -2454,7 +2563,10 @@ function registerPreview(context, sceneObjectSource) {
                     const { viewport_path, row, id } = cameraTarget.request;
                     message = { type: 'use_scene_camera', viewport_path, row, id };
                 }
-                if (pointer && ending && queue.busy) message = { ...message, phase: 'cancel', click: false };
+                if (gesture && (queue.busy || gesture.inputView !== active.inputView)) {
+                    if (!ending) return;
+                    message = { ...message, phase: 'cancel', click: false };
+                }
                 if (composing && ending && queue.busy) message = { ...message, phase: 'cancel' };
                 try {
                     if (cameraFinish) {
@@ -2574,14 +2686,16 @@ function registerPreview(context, sceneObjectSource) {
             || (dependencies ? dependencies.has(canonical(uri.fsPath)) : path.extname(uri.fsPath) === '.xr')
         );
         const watcher = vscode.workspace.createFileSystemWatcher('**/*.{xr,xrstage,txt,md,json,csv,png,jpg,jpeg,svg,gif,ttf,otf,ttc,otc,toml,ftl,gltf,glb,bin,xml,hdr,wgsl,[oO][bB][jJ],[mM][tT][lL]}');
-        const onDiskChange = uri => {
-            if (affected(uri)) queue.refresh();
+        const refreshSource = uri => {
+            if (!affected(uri)) return;
+            if (uri.toString() !== document.uri.toString()) dependencyVersion++;
+            queue.refresh();
         };
         const events = [
             watcher,
-            watcher.onDidCreate(onDiskChange),
-            watcher.onDidChange(onDiskChange),
-            watcher.onDidDelete(onDiskChange),
+            watcher.onDidCreate(refreshSource),
+            watcher.onDidChange(refreshSource),
+            watcher.onDidDelete(refreshSource),
             panel.webview.onDidReceiveMessage(message => {
                 if (message.type === 'ready') {
                     if (Number.isFinite(message.scale)) scale = Math.min(4, Math.max(1, message.scale));
@@ -2626,16 +2740,12 @@ function registerPreview(context, sceneObjectSource) {
                 }
             }),
             vscode.workspace.onDidChangeTextDocument(event => {
-                if (event.contentChanges.length && affected(event.document.uri)) {
-                    queue.refresh();
-                }
+                if (event.contentChanges.length) refreshSource(event.document.uri);
             }),
-            vscode.workspace.onDidSaveTextDocument(saved => {
-                if (affected(saved.uri)) queue.refresh();
-            }),
+            vscode.workspace.onDidSaveTextDocument(saved => refreshSource(saved.uri)),
             vscode.workspace.onDidCloseTextDocument(closed => {
                 if (closed === document) panel.dispose();
-                else if (affected(closed.uri)) queue.refresh();
+                else refreshSource(closed.uri);
             }),
         ];
         panel.onDidDispose(() => {
@@ -2667,4 +2777,4 @@ function registerPreview(context, sceneObjectSource) {
     return openPreview;
 }
 
-module.exports = { compilerFor, findCheckout, presentNativeDialog, registerPreview };
+module.exports = { compilerFor, findCheckout, presentNativeDialog, registerPreview, stagePreview };

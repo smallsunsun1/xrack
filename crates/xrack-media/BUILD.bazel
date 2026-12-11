@@ -464,7 +464,12 @@ rust_test(
 
 exports_files(
     ["tests/sync.mp4"],
-    visibility = ["//bindings/mobile/consumer:__pkg__", "//examples/video:__pkg__", "//tools:__pkg__"],
+    visibility = [
+        "//bindings/mobile/consumer:__pkg__",
+        "//examples/mobile-video-picker:__pkg__",
+        "//examples/video:__pkg__",
+        "//tools:__pkg__",
+    ],
 )
 
 filegroup(

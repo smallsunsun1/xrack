@@ -9,11 +9,11 @@ use rapier3d::prelude::Pose;
 
 use crate::{
     ItemKind, MountedItemId, Node, Point3D, Quaternion3D, SceneFeature, Value, Vector3D,
-    scene::geometry::CharacterStateTarget,
+    scene::geometry::BodyStateTarget,
 };
 
 use super::super::{
-    CharacterBodyObservation, MeshAsset, SceneModel,
+    BodyObservation, MeshAsset, SceneModel,
     physics::{
         AuthoredMass, BodyControl, BodySettings, CharacterControl, DynamicControl, KinematicTarget,
         PhysicsBodyBindings, PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec, PhysicsWorld3D,
@@ -36,7 +36,7 @@ pub(crate) struct PhysicsDeclarations {
     controls: BTreeMap<String, BodyControl>,
     settings: BTreeMap<String, BodySettings>,
     listeners: BTreeMap<String, TransitionListener>,
-    character_targets: Vec<(String, CharacterStateTarget)>,
+    body_targets: Vec<(String, BodyStateTarget)>,
     joints: Vec<PhysicsJointSpec>,
     meshes: BTreeMap<String, MeshAsset>,
 }
@@ -233,7 +233,7 @@ impl PhysicsDeclarations {
         let mut controls = BTreeMap::new();
         let mut settings = BTreeMap::new();
         let mut listeners = BTreeMap::new();
-        let mut character_targets = Vec::new();
+        let mut body_targets = Vec::new();
         let mut names = BTreeSet::new();
         for body in view
             .spatial_children()
@@ -271,19 +271,22 @@ impl PhysicsDeclarations {
                 })
                 .collect();
             let character = body.kind == ItemKind::CharacterController3D;
+            let trigger = body.kind == ItemKind::Trigger3D;
             if !character && shapes.is_empty() {
                 continue;
             }
-            let kind = if character {
-                character_targets.extend(body.geometry_targets().filter_map(|target| {
-                    Some((name.to_owned(), target.resolve()?.character_state_target()?))
+            if character || trigger {
+                body_targets.extend(body.geometry_targets().filter_map(|target| {
+                    Some((name.to_owned(), target.resolve()?.body_state_target()?))
                 }));
+            }
+            let kind = if character {
                 controls.insert(
                     name.to_owned(),
                     BodyControl::Character(character_control(body)),
                 );
                 "character"
-            } else if body.kind == ItemKind::Trigger3D {
+            } else if trigger {
                 "trigger"
             } else {
                 body.text("body-kind").unwrap_or("dynamic")
@@ -369,7 +372,7 @@ impl PhysicsDeclarations {
             controls,
             settings,
             listeners,
-            character_targets,
+            body_targets,
             joints,
             meshes,
         }))
@@ -396,7 +399,7 @@ impl PhysicsDeclarations {
             .into_iter()
             .map(|(id, listener)| (scoped_id(owner, &id), listener))
             .collect();
-        for (id, _) in &mut scoped.character_targets {
+        for (id, _) in &mut scoped.body_targets {
             *id = scoped_id(owner, id);
         }
         for joint in &mut scoped.joints {
@@ -435,17 +438,13 @@ impl PhysicsDeclarations {
             .is_some()
     }
 
-    pub(in crate::scene3d) fn character_bindings(
+    pub(in crate::scene3d) fn body_bindings(
         &self,
         world: &PhysicsWorld3D,
-        bindings: &mut CharacterBindings,
+        bindings: &mut BodyBindings,
     ) {
-        for (id, &target) in self
-            .character_targets
-            .iter()
-            .map(|(id, target)| (id, target))
-        {
-            if let Some(body) = world.observe_character(id) {
+        for (id, &target) in self.body_targets.iter().map(|(id, target)| (id, target)) {
+            if let Some(body) = world.observe_body(id) {
                 bindings
                     .entry(target)
                     .and_modify(|current| {
@@ -483,11 +482,10 @@ pub struct SpatialPhysicsFrame {
     input: Weak<Node>,
     output: Option<Rc<Node>>,
     scopes: Vec<Rc<SpatialPhysicsLease>>,
-    character_targets: BTreeSet<CharacterStateTarget>,
+    body_targets: BTreeSet<BodyStateTarget>,
 }
 
-pub(in crate::scene3d) type CharacterBindings =
-    BTreeMap<CharacterStateTarget, Option<CharacterBodyObservation>>;
+pub(in crate::scene3d) type BodyBindings = BTreeMap<BodyStateTarget, Option<BodyObservation>>;
 
 impl SpatialPhysicsFrame {
     #[doc(hidden)]
@@ -497,20 +495,20 @@ impl SpatialPhysicsFrame {
         }
         self.input = Rc::downgrade(&input);
         let mut scopes = Vec::new();
-        let mut bindings = CharacterBindings::new();
+        let mut bindings = BodyBindings::new();
         reconcile(&input, &mut scopes, &mut bindings);
         // Releasing a lease removes only that scope, including joints.
         self.scopes = scopes;
         let targets = bindings.keys().copied().collect();
-        for removed in self.character_targets.difference(&targets) {
+        for removed in self.body_targets.difference(&targets) {
             if let Some(handle) = removed.resolve() {
-                handle.publish_character_body(None);
+                handle.publish_body_state(None);
             }
         }
-        self.character_targets = targets;
+        self.body_targets = targets;
         for (target, body) in bindings {
             if let Some(handle) = target.resolve() {
-                handle.publish_character_body(body);
+                handle.publish_body_state(body);
             }
         }
         let (mut prepared, mut changed) = project(&input);
@@ -531,11 +529,7 @@ impl SpatialPhysicsFrame {
     }
 }
 
-fn reconcile(
-    node: &Node,
-    scopes: &mut Vec<Rc<SpatialPhysicsLease>>,
-    bindings: &mut CharacterBindings,
-) {
+fn reconcile(node: &Node, scopes: &mut Vec<Rc<SpatialPhysicsLease>>, bindings: &mut BodyBindings) {
     if !node.contains_scene_feature(SceneFeature::SpatialPhysics) {
         return;
     }
@@ -551,7 +545,7 @@ fn reconcile(
             if !declarations.reconcile(world, owner, placement) {
                 tracing::warn!(target: "xrack.scene3d", view = ?node.element_id(), "could not synchronize declarative physics");
             }
-            declarations.character_bindings(world, bindings);
+            declarations.body_bindings(world, bindings);
         }
     };
     if let Some(plan) = &node.spatial_physics {

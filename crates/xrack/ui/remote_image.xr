@@ -1,0 +1,86 @@
+export enum ImageLoadStatus { Null, Loading, Ready, Error }
+
+struct ImageSourceRequest {
+    url: string, width: int, height: int, retry: int,
+}
+
+struct ImageResourceRequest {
+    id: int, source: string, width: int, height: int,
+}
+
+/// Displays the result of an asynchronous image request in a regular Image.
+export component RemoteImage inherits Image {
+    in property <string> source-url: "";
+    in property <int> source-width: 0;
+    in property <int> source-height: 0;
+    in property <image> placeholder;
+    in property <ImageFit> fit: contain;
+    in property <bool> retain-while-loading: false;
+
+    out property <ImageLoadStatus> status <- root.source-url == "" ? ImageLoadStatus::Null
+        : root.requested != root.dispatched || root.in-flight ? ImageLoadStatus::Loading
+        : root.request-error != "" ? ImageLoadStatus::Error : ImageLoadStatus::Ready;
+    out property <string> error <- root.status == ImageLoadStatus::Error ? root.request-error : "";
+
+    callback loaded(url: string);
+    callback failed(url: string, error: string);
+    callback retry() => {
+        if root.source-url != "" { root.retry-count += 1; }
+    }
+
+    private property <int> retry-count: 0;
+    private property <int> request-id: 0;
+    private property <bool> in-flight: false;
+    private property <image> decoded;
+    private property <image> empty-image;
+    private property <[ImageResourceRequest]> no-requests;
+    private property <string> request-error: "";
+    private property <ImageSourceRequest> dispatched;
+    private property <ImageSourceRequest> requested <- ImageSourceRequest {
+        url: root.source-url,
+        width: Math.max(0, root.source-width),
+        height: Math.max(0, root.source-height),
+        retry: root.retry-count,
+    };
+
+    image-fit <- root.fit;
+    source <- root.status == ImageLoadStatus::Ready
+        || (root.status == ImageLoadStatus::Loading && root.retain-while-loading
+            && root.decoded != root.empty-image)
+        ? root.decoded : root.placeholder;
+
+    // Dispatch a new generation once when the URL, dimensions, or retry changes.
+    dispatch := FrameAnimation {
+        running <- root.requested != root.dispatched;
+        triggered(delta, elapsed, frame) => {
+            root.request-id += 1;
+            root.dispatched = root.requested;
+            root.request-error = "";
+            root.in-flight = root.dispatched.url != "";
+            if !root.in-flight || !root.retain-while-loading {
+                root.decoded = root.empty-image;
+            }
+        }
+    }
+
+    resource := Rectangle {
+        width: 0px;
+        height: 0px;
+        canvas-context-idle: true;
+        canvas-image-requests <- root.in-flight && root.requested == root.dispatched ? [
+            ImageResourceRequest {
+                id: root.request-id, source: root.dispatched.url,
+                width: root.dispatched.width, height: root.dispatched.height,
+            }
+        ] : root.no-requests;
+        canvas-frame-result(id, pixels, data-url, width, error, image) => {
+            if root.in-flight && id == root.request-id && root.dispatched == root.requested {
+                root.in-flight = false;
+                root.request-error = error;
+                root.decoded = image;
+                if error == "" { root.loaded(root.dispatched.url); }
+                else { root.failed(root.dispatched.url, error); }
+            }
+        }
+    }
+}

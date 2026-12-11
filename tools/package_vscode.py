@@ -111,6 +111,70 @@ def lsp_message(method, **fields):
     return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
 
 
+def check_lsp_protocol(package: Path, server: Path, stage: Path) -> None:
+    text = "// xrack: turn-grid\nS . G\n. . .\n[markers]\nspawn scout 0 1\nwaypoint slow 1 1 cost=0"
+    document = {"uri": stage.as_uri()}
+    messages = b"".join((
+        lsp_message("initialize", id=1, params={}),
+        lsp_message("initialized", params={}),
+        lsp_message("textDocument/didOpen", params={
+            "textDocument": {**document, "languageId": "xrack-stage", "version": 1, "text": text},
+        }),
+        lsp_message("textDocument/completion", id=2, params={
+            "textDocument": document,
+            "position": {"line": 5, "character": text.splitlines()[5].index("cost=") + len("cost=")},
+        }),
+        lsp_message("textDocument/documentSymbol", id=3, params={"textDocument": document}),
+        lsp_message("xrack/stageGrid", id=5, params={"textDocument": {**document, "version": 1}}),
+        lsp_message("textDocument/didChange", params={
+            "textDocument": {**document, "version": 2},
+            "contentChanges": [{"text": text.replace("cost=0", "cost=2")}],
+        }),
+        lsp_message("xrack/stageGrid", id=6, params={"textDocument": {**document, "version": 1}}),
+        lsp_message("xrack/stageEditObjects", id=7, params={
+            "textDocument": {**document, "version": 1},
+            "action": {"kind": "moveMarker", "marker": "scout", "cell": 5},
+        }),
+        lsp_message("xrack/stageEditObjects", id=8, params={
+            "textDocument": {**document, "version": 2},
+            "action": {"kind": "moveAnchor", "anchor": "G", "cell": 5},
+        }),
+        lsp_message("textDocument/didClose", params={"textDocument": document}),
+        lsp_message("shutdown", id=4),
+        lsp_message("exit"),
+    ))
+    stream = io.BytesIO(subprocess.run(
+        (server,), input=messages, stdout=subprocess.PIPE, check=True, timeout=30
+    ).stdout)
+    results = {}
+    diagnostics = []
+    while header := stream.readline():
+        if not header.startswith(b"Content-Length: ") or stream.readline() != b"\r\n":
+            raise ValueError(f"{package}: invalid language server message header")
+        message = json.loads(stream.read(int(header.split(b":", 1)[1])))
+        if "id" in message:
+            results[message["id"]] = message.get("result")
+        if message.get("method") == "textDocument/publishDiagnostics":
+            diagnostics.append(message["params"])
+    capabilities = results[1]["capabilities"]
+    grid = results[5]["layout"]
+    if not capabilities.get("definitionProvider") or not capabilities.get("semanticTokensProvider"):
+        raise ValueError(f"{package}: language server capabilities are missing")
+    if not (
+        [report.get("version") for report in diagnostics] == [1, 2, None]
+        and [item["code"] for item in diagnostics[0]["diagnostics"]] == ["turn-cost"]
+        and all(not report["diagnostics"] for report in diagnostics[1:])
+        and any(item["label"] == "cost=2" for item in results[2]["items"])
+        and [item["name"] for item in results[3]] == ["scout", "slow"]
+        and grid["columns"] == 3 and grid["rows"] == 2
+        and not grid["cells"][0]["paintable"] and not grid["cells"][3]["paintable"]
+        and grid["cells"][1]["paintable"] and results[6] is None
+        and results[7] is None and results[8]["version"] == 2
+        and [edit["newText"] for edit in results[8]["edits"]] == [".", "G"]
+    ):
+        raise ValueError(f"{package}: stage language server smoke test failed: {diagnostics}")
+
+
 def check_preview_protocol(package, preview, source, mlir):
     requests = [
         ({"type": "load", "filename": str(source), "text": SAMPLE}, "PreviewProbe"),
@@ -173,19 +237,7 @@ def smoke_test(package: Path, directory: Path, suffix: str, media_sample: Path) 
     mlir = probe.with_suffix(".mlir")
     subprocess.run((compiler, probe, "--emit", "mlir", "-o", mlir), check=True, timeout=60)
     check_preview_protocol(package, preview, probe, mlir)
-    messages = (
-        lsp_message("initialize", id=1, params={})
-        + lsp_message("shutdown", id=2)
-        + lsp_message("exit")
-    )
-    output = subprocess.run(
-        (lsp,), input=messages, stdout=subprocess.PIPE, check=True, timeout=30
-    ).stdout
-    header, _, payload = output.partition(b"\r\n\r\n")
-    size = int(header.split(b":", 1)[1])
-    capabilities = json.loads(payload[:size])["result"]["capabilities"]
-    if not capabilities.get("definitionProvider") or not capabilities.get("semanticTokensProvider"):
-        raise ValueError(f"{package}: language server smoke test failed")
+    check_lsp_protocol(package, lsp, directory / "probe.xrstage")
 
 
 def release_packages(directory, extension):

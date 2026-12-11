@@ -1,0 +1,132 @@
+import { CheckpointCodec, CheckpointField, CheckpointSnapshot, CheckpointSpawn, CheckpointValue } from "checkpoints.xr";
+
+struct GameHistoryEntry { label: string, state: CheckpointSnapshot }
+
+export component GameStateHistory inherits Rectangle {
+    in property <int> capacity: 64;
+
+    out property <int> count <- Model.count(root.entries);
+    out property <int> index: -1;
+    out property <bool> can-undo <- root.index > 0;
+    out property <bool> can-redo <- root.index >= 0 && root.index < root.count - 1;
+    out property <string> label <- root.current.label;
+
+    private property <[GameHistoryEntry]> entries;
+    private property <GameHistoryEntry> missing;
+    private property <GameHistoryEntry> current <- Model.at(root.entries, root.index, root.missing);
+    private property <[CheckpointField]> fields;
+    private property <bool> restoring;
+
+    visible: false;
+
+    codec := CheckpointCodec {}
+
+    callback apply(state: CheckpointSnapshot) -> bool => { false }
+
+    callback copy(state: CheckpointSnapshot) -> CheckpointSnapshot => {
+        root.fields = [];
+        for field in state.fields { Model.append(root.fields, field); }
+        let saved = CheckpointSnapshot { fields: root.fields, ..state };
+        root.fields = [];
+        saved
+    }
+
+    callback begin(state: CheckpointSnapshot, label: string) -> bool => {
+        let ready = !root.restoring && codec.accepts(state, false);
+        if ready {
+            let entry = GameHistoryEntry { label: label, state: root.copy(state) };
+            root.entries = [entry];
+            root.index = 0;
+        }
+        ready
+    }
+
+    callback record(state: CheckpointSnapshot, label: string) -> bool => {
+        let ready = !root.restoring && root.index >= 0 && codec.accepts(state, false);
+        if ready {
+            let entry = GameHistoryEntry { label: label, state: root.copy(state) };
+            let count = root.count;
+            let tail = count - root.index - 1;
+            for offset in tail { Model.remove(root.entries, count - 1 - offset); }
+            let overflow = Math.max(0, root.index + 2 - Math.max(1, root.capacity));
+            for old in overflow { Model.remove(root.entries, 0); }
+            Model.append(root.entries, entry);
+            root.index = root.count - 1;
+        }
+        ready
+    }
+
+    callback seek(index: int) -> bool => {
+        let ready = !root.restoring && index >= 0 && index < root.count && index != root.index;
+        let target = Model.at(root.entries, ready ? index : -1, root.missing);
+        if ready { root.restoring = true; }
+        let applied = ready && root.apply(root.copy(target.state));
+        if applied { root.index = index; }
+        if ready { root.restoring = false; }
+        applied
+    }
+
+    callback undo() -> bool => { root.seek(root.index - 1) }
+    callback redo() -> bool => { root.can-redo && root.seek(root.index + 1) }
+
+    callback clear() => {
+        if !root.restoring {
+            root.entries = [];
+            root.index = -1;
+        }
+    }
+}
+
+export component GameSaveHistory inherits Rectangle {
+    in property <int> capacity: 64;
+    out property <int> count <- history.count;
+    out property <int> index <- history.index;
+    out property <bool> can-undo <- history.can-undo;
+    out property <bool> can-redo <- history.can-redo;
+    out property <string> label <- history.label;
+
+    private property <[CheckpointField]> fields;
+    private property <[string]> tokens;
+
+    visible: false;
+
+    callback apply(tokens: [string]) -> bool => { false }
+
+    history := GameStateHistory {
+        capacity <- root.capacity;
+        apply(state) => { root.apply-entry(state) }
+    }
+
+    callback entry(tokens: [string]) -> CheckpointSnapshot => {
+        for token[index] in tokens {
+            Model.append(root.fields, CheckpointField { key: index + "", value: CheckpointValue::Text(token) });
+        }
+        let saved = CheckpointSnapshot { id: "game-save-history", spawn: CheckpointSpawn::Unset, fields: root.fields };
+        root.fields = [];
+        saved
+    }
+
+    callback apply-entry(state: CheckpointSnapshot) -> bool => {
+        for field in state.fields {
+            let token = match field.value {
+                Text(value) => value, Missing => "", Flag(_) => "", Count(_) => "", Number(_) => "",
+                Position2D(_) => "", Position3D(_) => "",
+            };
+            Model.append(root.tokens, token);
+        }
+        let restored = root.tokens;
+        root.tokens = [];
+        root.apply(restored)
+    }
+
+    callback begin(tokens: [string], label: string) -> bool => {
+        !Model.is-empty(tokens) && history.begin(root.entry(tokens), label)
+    }
+    callback record(tokens: [string], label: string) -> bool => {
+        !Model.is-empty(tokens) && history.record(root.entry(tokens), label)
+    }
+    callback seek(index: int) -> bool => { history.seek(index) }
+    callback undo() -> bool => { history.undo() }
+    callback redo() -> bool => { history.redo() }
+    callback clear() => { history.clear(); }
+}

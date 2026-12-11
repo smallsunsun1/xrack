@@ -1,8 +1,8 @@
 import { TileLevel, TileLevelCodec, TileLevelIssue } from "tile_level.xr";
 import { TileWorld3D, TileWorldResult } from "tile_world3d.xr";
 
-export enum TileMarkerKind { Spawn, Pickup, Trigger, Waypoint, Unknown }
-export enum TileStageIssue { Valid, TooLarge, InvalidMap, InvalidSection, InvalidMarker, UnknownKind, DuplicateId, InvalidCell, WallCell }
+export enum TileMarkerKind { Spawn, Pickup, Trigger, Waypoint, Unknown, Portal, Checkpoint, Door, Switch }
+export enum TileStageIssue { Valid, TooLarge, InvalidMap, InvalidSection, InvalidMarker, UnknownKind, DuplicateId, InvalidCell, WallCell, InvalidPortal, InvalidCheckpoint, InvalidDoor, InvalidSwitch }
 export enum TileStageEdit { Applied, Unchanged, InvalidStage, UnknownMarker, InvalidCell, WallCell, MarkerOccupied, WorldRejected, Busy }
 export enum TileStageLayerPlane { Below, Above }
 
@@ -15,6 +15,7 @@ export struct TileStageDocument {
     issue: TileStageIssue, map-issue: TileLevelIssue, line: int, stage: TileStage, layers: [TileStageLayer],
 }
 export struct TileStagePlacement { found: bool, marker: TileStageMarker, map: point2d, world: point3d }
+export struct TileStagePortal { found: bool, source: TileStageMarker, destination: TileStageMarker }
 export struct TileWallChange { cell: int, blocked: bool }
 export enum TileStageCommand {
     Wall(TileWallChange), PutMarker(TileStageMarker), RemoveMarker(string),
@@ -22,9 +23,11 @@ export enum TileStageCommand {
 }
 
 struct TileMarkerLine { text: string, line: int }
+struct TileMarkerCell { key: string }
 struct TileStageLayerDocument { issue: TileStageIssue, line: int, layers: [TileStageLayer] }
 struct TileStageSnapshot { stage: TileStage, layers: [TileStageLayer] }
 struct TileStageHistoryEntry { before: TileStageSnapshot, after: TileStageSnapshot }
+struct TileStageRouteInputs { doors: [int], switches: [int] }
 
 component TileStageLayerCodec inherits Rectangle {
     private property <[TileStageLayer]> layers;
@@ -208,6 +211,15 @@ export component TileStageCodec inherits Rectangle {
     private property <[string]> tokens;
     private property <[string]> encoded;
     private property <[TileStageMarker]> markers;
+    private property <[TileMarkerCell]> special-cells;
+    private property <[int]> link-cells;
+    private property <[int]> route-doors;
+    private property <[int]> route-switches;
+    private property <[int]> projected-cells;
+    private property <[TileStageMarker]> projected-markers;
+    private property <TileStageMarker> missing-marker;
+    private property <TileStagePortal> portal-result;
+    private property <TileStagePortal> no-portal;
     private property <bool> reading-markers: false;
     private property <bool> reading-layers: false;
     private property <int> error-line: 0;
@@ -215,17 +227,24 @@ export component TileStageCodec inherits Rectangle {
     private property <TileStage> empty;
 
     visible: false;
-    terrain := TileLevelCodec { cell-capacity <- root.cells-limit; require-route <- root.require-route; }
+    terrain := TileLevelCodec { cell-capacity <- root.cells-limit; require-route: false; }
     art := TileStageLayerCodec {}
 
     pure function kind(name: string) -> TileMarkerKind {
         name == "spawn" ? TileMarkerKind::Spawn : name == "pickup" ? TileMarkerKind::Pickup
             : name == "trigger" ? TileMarkerKind::Trigger : name == "waypoint" ? TileMarkerKind::Waypoint
+            : name == "portal" ? TileMarkerKind::Portal
+            : name == "checkpoint" ? TileMarkerKind::Checkpoint
+            : name == "door" ? TileMarkerKind::Door : name == "switch" ? TileMarkerKind::Switch
             : TileMarkerKind::Unknown
     }
 
     pure function spelling(kind: TileMarkerKind) -> string {
-        match kind { Spawn => "spawn", Pickup => "pickup", Trigger => "trigger", Waypoint => "waypoint", Unknown => "" }
+        match kind {
+            Spawn => "spawn", Pickup => "pickup", Trigger => "trigger",
+            Waypoint => "waypoint", Portal => "portal", Checkpoint => "checkpoint",
+            Door => "door", Switch => "switch", Unknown => "",
+        }
     }
 
     pure function token(text: string) -> bool {
@@ -239,7 +258,146 @@ export component TileStageCodec inherits Rectangle {
         marker.id == "" || !root.token(marker.id) || !root.token(marker.tag) ? TileStageIssue::InvalidMarker
             : marker.kind == TileMarkerKind::Unknown ? TileStageIssue::UnknownKind
             : cell < 0 ? TileStageIssue::InvalidCell
+            : marker.kind == TileMarkerKind::Door && (marker.cell == level.entrance || marker.cell == level.exit)
+                ? TileStageIssue::InvalidDoor
             : cell != 0 ? TileStageIssue::WallCell : TileStageIssue::Valid
+    }
+
+    pure function portal-destination(markers: [TileStageMarker], source: TileStageMarker) -> TileStageMarker {
+        let target = Model.at(markers, Model.index-of(markers, "id", source.tag), root.missing-marker);
+        source.kind == TileMarkerKind::Portal && target.id != "" && source.cell != target.cell
+            && (target.kind == TileMarkerKind::Portal || target.kind == TileMarkerKind::Waypoint)
+            ? target : root.missing-marker
+    }
+
+    callback portal-at(stage: TileStage, cell: int) -> TileStagePortal => {
+        root.portal-result = root.no-portal;
+        for marker in stage.markers {
+            if !root.portal-result.found && marker.kind == TileMarkerKind::Portal && marker.cell == cell {
+                let target = root.portal-destination(stage.markers, marker);
+                if target.id != "" && root.issue-for(stage.level, marker) == TileStageIssue::Valid
+                    && root.issue-for(stage.level, target) == TileStageIssue::Valid {
+                    root.portal-result = TileStagePortal { found: true, source: marker, destination: target };
+                }
+            }
+        }
+        root.portal-result
+    }
+
+    callback validate-special-markers(markers: [TileStageMarker], lines: [TileMarkerLine]) => {
+        root.special-cells = [];
+        for marker[index] in markers {
+            let portal = marker.kind == TileMarkerKind::Portal;
+            if root.issue == TileStageIssue::Valid && (portal || marker.kind == TileMarkerKind::Checkpoint) {
+                let key = Strings.format("{}/{}", portal ? "p" : "c", marker.cell);
+                let destination = portal ? root.portal-destination(markers, marker) : root.missing-marker;
+                if (portal && destination.id == "") || Model.index-of(root.special-cells, "key", key) >= 0 {
+                    root.issue = portal ? TileStageIssue::InvalidPortal : TileStageIssue::InvalidCheckpoint;
+                    let line = Model.at(lines, index, TileMarkerLine { text: "", line: 0 });
+                    root.error-line = line.line;
+                } else { Model.append(root.special-cells, TileMarkerCell { key: key }); }
+            }
+            if root.issue == TileStageIssue::Valid && marker.kind == TileMarkerKind::Door {
+                for other[row] in markers {
+                    if row != index && other.cell == marker.cell { root.issue = TileStageIssue::InvalidDoor; }
+                }
+            }
+            if root.issue == TileStageIssue::Valid && marker.kind == TileMarkerKind::Switch {
+                let door = Model.at(markers, Model.index-of(markers, "id", marker.tag), root.missing-marker);
+                if door.id == "" || door.kind != TileMarkerKind::Door { root.issue = TileStageIssue::InvalidSwitch; }
+            }
+            if root.issue == TileStageIssue::InvalidDoor || root.issue == TileStageIssue::InvalidSwitch {
+                if root.error-line == 0 {
+                    let line = Model.at(lines, index, TileMarkerLine { text: "", line: 0 });
+                    root.error-line = line.line;
+                }
+            }
+        }
+        root.special-cells = [];
+    }
+
+    callback project-doors(stage: TileStage, opened: [TileStageMarker]) -> TileStage => {
+        root.projected-cells = [];
+        root.projected-markers = [];
+        for marker in stage.markers {
+            if marker.kind == TileMarkerKind::Door {
+                if Model.index-of(opened, "id", marker.id) < 0 {
+                    if Model.is-empty(root.projected-cells) {
+                        for tile in stage.level.cells { Model.append(root.projected-cells, tile); }
+                    }
+                    Model.set(root.projected-cells, marker.cell, 1);
+                }
+            } else if marker.kind != TileMarkerKind::Switch { Model.append(root.projected-markers, marker); }
+        }
+        let projected = TileStage { level: TileLevel {
+            cells: Model.is-empty(root.projected-cells) ? stage.level.cells : root.projected-cells, ..stage.level,
+        }, markers: root.projected-markers };
+        root.projected-cells = [];
+        root.projected-markers = [];
+        projected
+    }
+
+    callback portal-links(stage: TileStage) -> [int] => {
+        root.link-cells = [];
+        let count = Model.count(stage.level.cells);
+        if count <= root.cells-limit {
+            for marker in stage.markers {
+                if marker.kind == TileMarkerKind::Portal && root.issue-for(stage.level, marker) == TileStageIssue::Valid {
+                    let target = root.portal-destination(stage.markers, marker);
+                    if target.id != "" && root.issue-for(stage.level, target) == TileStageIssue::Valid {
+                        if Model.is-empty(root.link-cells) {
+                            for _ in count { Model.append(root.link-cells, -1); }
+                        }
+                        if Model.at(root.link-cells, marker.cell, -1) == -1 {
+                            Model.set(root.link-cells, marker.cell, target.cell);
+                        }
+                    }
+                }
+            }
+        }
+        let result = root.link-cells;
+        root.link-cells = [];
+        result
+    }
+
+    callback route-exists(stage: TileStage) -> bool => {
+        let status = root.route-status(stage);
+        status == 1 || status == -1
+    }
+
+    callback route-inputs(stage: TileStage, opened: [TileStageMarker]) -> TileStageRouteInputs => {
+        root.route-doors = [];
+        root.route-switches = [];
+        for marker in stage.markers {
+            if marker.kind == TileMarkerKind::Door && Model.index-of(opened, "id", marker.id) < 0 {
+                Model.append(root.route-doors, marker.cell);
+            } else if marker.kind == TileMarkerKind::Switch && Model.index-of(opened, "id", marker.tag) < 0 {
+                let door = Model.at(stage.markers, Model.index-of(stage.markers, "id", marker.tag), root.missing-marker);
+                Model.append(root.route-switches, marker.cell);
+                Model.append(root.route-switches, door.id == "" ? -1 : door.cell);
+            }
+        }
+        let inputs = TileStageRouteInputs { doors: root.route-doors, switches: root.route-switches };
+        root.route-doors = [];
+        root.route-switches = [];
+        inputs
+    }
+
+    callback route-status(stage: TileStage) -> int => {
+        let level = stage.level;
+        let links = root.portal-links(stage);
+        let inputs = root.route-inputs(stage, []);
+        Model.is-empty(inputs.doors) && Model.is-empty(inputs.switches)
+            ? (Model.is-empty(Tiles2D.find-linked-path(level.cells, level.columns, level.entrance, level.exit, [1], links)) ? 0 : 1)
+            : Tiles2D.check-stage-route(level.cells, level.columns, level.entrance, level.exit,
+                links, inputs.doors, inputs.switches)
+    }
+
+    callback plan-route(stage: TileStage, start: int, goal: int, opened: [TileStageMarker]) -> [int] => {
+        let level = stage.level;
+        let links = root.portal-links(stage);
+        let inputs = root.route-inputs(stage, opened);
+        Tiles2D.find-stage-route(level.cells, level.columns, start, goal, links, inputs.doors, inputs.switches)
     }
 
     callback validate-markers(stage: TileStage) -> TileStageIssue => {
@@ -254,6 +412,7 @@ export component TileStageCodec inherits Rectangle {
                 }
             }
         }
+        if root.issue == TileStageIssue::Valid { root.validate-special-markers(stage.markers, root.empty-lines); }
         root.issue
     }
 
@@ -295,7 +454,7 @@ export component TileStageCodec inherits Rectangle {
         } else {
             for line[index] in Strings.split(Strings.replace-all(text, "\r\n", "\n"), "\n") {
                 let row = Strings.trim(line);
-                if root.issue == TileStageIssue::Valid {
+                if root.issue == TileStageIssue::Valid && !Strings.starts-with(row, "//") {
                     if root.reading-layers || Strings.starts-with(row, "[layer") {
                         root.reading-layers = true;
                         if row != "" { Model.append(root.layer-lines, TileMarkerLine { text: row, line: index + 1 }); }
@@ -325,14 +484,18 @@ export component TileStageCodec inherits Rectangle {
                 }
             }
         }
+        if root.issue == TileStageIssue::Valid { root.validate-special-markers(root.markers, root.marker-lines); }
+        let stage = TileStage { level: map.level, markers: root.markers };
+        let unreachable = root.issue == TileStageIssue::Valid && root.require-route && !root.route-exists(stage);
+        if unreachable { root.issue = TileStageIssue::InvalidMap; }
         let layer-data = art.decode(map.level, root.issue == TileStageIssue::Valid ? root.layer-lines : root.empty-lines);
         if root.issue == TileStageIssue::Valid && layer-data.issue != TileStageIssue::Valid {
             root.issue = layer-data.issue;
             root.error-line = layer-data.line;
         }
         let document = TileStageDocument {
-            issue: root.issue, map-issue: map.issue, line: root.error-line,
-            stage: root.issue == TileStageIssue::Valid ? TileStage { level: map.level, markers: root.markers } : root.empty,
+            issue: root.issue, map-issue: unreachable ? TileLevelIssue::Unreachable : map.issue, line: root.error-line,
+            stage: root.issue == TileStageIssue::Valid ? stage : root.empty,
             layers: layer-data.layers,
         };
         root.map-lines = [];
@@ -344,7 +507,8 @@ export component TileStageCodec inherits Rectangle {
 
     callback encode(stage: TileStage) -> string => {
         let map = terrain.encode(stage.level);
-        let valid = map != "" && root.validate-markers(stage) == TileStageIssue::Valid;
+        let valid = map != "" && root.validate-markers(stage) == TileStageIssue::Valid
+            && (!root.require-route || root.route-exists(stage));
         root.encoded = [];
         if valid {
             Model.append(root.encoded, map);
@@ -411,6 +575,7 @@ export component TileStage3D inherits Rectangle {
     out property <TileStage> stage <- TileStage { level: yard.level, markers: root.markers };
     out property <[TileStageLayer]> layers;
     out property <[int]> route <- yard.route;
+    out property <[int]> portal-links <- yard.portal-links;
     out property <physicsworld3d> world <- yard.world;
     out property <scenemodel3d> scene <- yard.scene;
     out property <int> revision: 0;
@@ -486,7 +651,8 @@ export component TileStage3D inherits Rectangle {
         if ready { root.busy = true; }
         let marker-issue = ready ? codec.validate-markers(stage) : root.issue;
         let issue = ready && marker-issue == TileStageIssue::Valid ? codec.validate-layers(stage.level, layers) : marker-issue;
-        let wall = ready && issue == TileStageIssue::Valid ? yard.apply(stage.level) : root.wall-result;
+        let wall = ready && issue == TileStageIssue::Valid
+            ? yard.apply-linked(stage.level, codec.portal-links(stage)) : root.wall-result;
         let applied = ready && issue == TileStageIssue::Valid && wall == TileWorldResult::Applied;
         if ready {
             root.issue = issue;
@@ -656,11 +822,13 @@ export component TileStage3D inherits Rectangle {
         let tiles-changed = check-tiles && root.issue == TileStageIssue::Valid && root.tiles-differ(stage.level.cells);
         let markers-changed = root.issue == TileStageIssue::Valid && root.markers-differ(stage.markers);
         let layers-changed = check-layers && root.issue == TileStageIssue::Valid && root.layers-differ(snapshot.layers);
-        if check-tiles && root.issue == TileStageIssue::Valid {
-            root.wall-result = tiles-changed ? yard.replace-tiles(stage.level.cells) : TileWorldResult::Unchanged;
+        let links = markers-changed ? codec.portal-links(stage) : yard.portal-links;
+        let route-changed = tiles-changed || (markers-changed && (!Model.is-empty(links) || !Model.is-empty(yard.portal-links)));
+        if (check-tiles || route-changed) && root.issue == TileStageIssue::Valid {
+            root.wall-result = route-changed ? yard.replace-linked-tiles(stage.level.cells, links) : TileWorldResult::Unchanged;
         }
         let accepted = root.issue == TileStageIssue::Valid
-            && (!tiles-changed || root.wall-result == TileWorldResult::Applied);
+            && (!route-changed || root.wall-result == TileWorldResult::Applied);
         let changed = accepted && (tiles-changed || markers-changed || layers-changed);
         // Edits replace the model. History entries keep the previous stage snapshot.
         if accepted && markers-changed { root.markers = stage.markers; }

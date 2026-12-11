@@ -623,6 +623,9 @@ impl ScrollRoute {
 struct ScrollGesture {
     route: ScrollRoute,
     motion: DragMotion,
+    host_axes: [bool; 2],
+    host_boundary: [bool; 2],
+    host_scroll: [f32; 4],
     grab: ContactGrab<Hit, ()>,
     window_origin: Point,
     touch_point: Option<Point>,
@@ -1170,6 +1173,7 @@ struct ScrollFling {
     route: ScrollRoute,
     motion: FlingMotion,
     transformed: bool,
+    host_axes: [bool; 2],
 }
 
 enum ScrollInput<'a> {
@@ -1178,6 +1182,7 @@ enum ScrollInput<'a> {
         device: PanDevice,
         owners: &'a mut MotionOwners,
         flicking: bool,
+        yields_to_host: bool,
         touch_scene: Option<&'a Node>,
     },
 }
@@ -1188,6 +1193,7 @@ struct AxisMotion {
     bounded: bool,
     elastic: bool,
     dismiss_keyboard: bool,
+    host_scroll: Option<(f32, f32)>,
 }
 
 impl AxisMotion {
@@ -1232,6 +1238,7 @@ pub struct Interaction {
     tumbler_flick: Option<TumblerFlick>,
     wheel_steps: Option<WheelSteps>,
     scroll_fling: Option<ScrollFling>,
+    host_fling_handoff: Option<[f32; 4]>,
     viewport_motion: MotionState,
     overscroll: Overscroll,
     floating_keyboard: Option<Rect>,
@@ -5241,7 +5248,11 @@ impl Interaction {
             {
                 refresh_owner = Some(item);
             }
-            if let ScrollInput::Pan { flicking, .. } = &input
+            if let ScrollInput::Pan {
+                flicking,
+                yields_to_host: false,
+                ..
+            } = &input
                 && delta != 0.0
                 && scroll.max_offset > 0.0
                 && item.viewport_handle().is_some()
@@ -5278,6 +5289,7 @@ impl Interaction {
                 .pull_to_refresh(item, delta, self.reduce_motion)
         {
             result.elastic = true;
+            delta = 0.0;
             if let ScrollInput::Pan { owners, .. } = &mut input {
                 record_motion(owners, item, orientation);
             }
@@ -5384,6 +5396,9 @@ impl Interaction {
                 surface: None,
             },
             motion: DragMotion::new(point, now),
+            host_axes: [false; 2],
+            host_boundary: [false; 2],
+            host_scroll: [0.0; 4],
             grab: ContactGrab::default(),
             window_origin: point,
             touch_point: None,
@@ -5456,6 +5471,7 @@ impl Interaction {
             || self.scroll_fling.is_some()
             || self.overscroll.deadline().is_some();
         self.scroll_fling = None;
+        self.host_fling_handoff = None;
         if interrupted {
             self.viewport_motion.clear();
         }
@@ -5725,6 +5741,9 @@ impl Interaction {
                 surface: projected.map(|surface| Box::new(surface.capture)),
             },
             motion: DragMotion::new(point, now),
+            host_axes: [false; 2],
+            host_boundary: [false; 2],
+            host_scroll: [0.0; 4],
             grab,
             window_origin: window,
             touch_point: (kind == ScrollGestureKind::Touch).then_some(window),
@@ -5961,6 +5980,7 @@ impl Interaction {
         route: &ScrollRoute,
         delta: Point,
         flicking: bool,
+        host_axes: [bool; 2],
     ) -> ([AxisMotion; 2], MotionOwners) {
         let mut owners = MotionOwners::new();
         if !self.scroll_route_is_current(scene, layout, route) {
@@ -5984,7 +6004,11 @@ impl Interaction {
                 return AxisMotion::default();
             }
             let path = &target.path;
-            self.consume_scroll(
+            let host_scale = host_axes[index]
+                .then(|| item.world_transform().axis_scales())
+                .flatten()
+                .map(|scales| scales[index]);
+            let mut result = self.consume_scroll(
                 layout,
                 path,
                 route.input_scope().len(),
@@ -5994,12 +6018,19 @@ impl Interaction {
                     device: route.pan_device,
                     owners: &mut owners,
                     flicking,
+                    yields_to_host: host_scale.is_some(),
                     touch_scene: (!flicking
                         && route.pan_device == PanDevice::Touch
                         && movement.abs() >= [delta.y, delta.x][index].abs())
                     .then_some(scene),
                 },
-            )
+            );
+            if let Some(scale) = host_scale {
+                let unconsumed = result.remaining * scale;
+                let total = movement * scale;
+                result.host_scroll = Some((total - unconsumed, unconsumed));
+            }
+            result
         });
         (moved, owners)
     }
@@ -6066,6 +6097,7 @@ impl Interaction {
         let Some(mut gesture) = self.scroll_gesture.take() else {
             return false;
         };
+        gesture.host_scroll = [0.0; 4];
         if gesture.touch_point.is_some() {
             gesture.touch_point = Some(point);
         }
@@ -6293,7 +6325,21 @@ impl Interaction {
             if let Some(page) = gesture.pages.first() {
                 return self.update_swipe_page_motion(page, scene, layout, point);
             }
-            let (moved, owners) = self.scroll_captured(scene, layout, &gesture.route, delta, false);
+            let (moved, owners) = self.scroll_captured(
+                scene,
+                layout,
+                &gesture.route,
+                delta,
+                false,
+                gesture.host_axes,
+            );
+            for (index, axis) in moved.iter().enumerate() {
+                if let Some((consumed, unconsumed)) = axis.host_scroll {
+                    gesture.host_scroll[index] = consumed;
+                    gesture.host_scroll[index + 2] = unconsumed;
+                    gesture.host_boundary[index] = unconsumed.abs() > 0.001;
+                }
+            }
             self.scroll_keyboard_dismissal = moved.iter().any(|axis| axis.dismiss_keyboard);
             if moved.into_iter().any(AxisMotion::changed) {
                 self.viewport_motion
@@ -6313,6 +6359,91 @@ impl Interaction {
     #[doc(hidden)]
     pub fn take_scroll_keyboard_dismissal(&mut self) -> bool {
         std::mem::take(&mut self.scroll_keyboard_dismissal)
+    }
+
+    /// Axes eligible to share with a native scroll parent. An empty axis set
+    /// means the current touch is observing a tap and the parent can intercept.
+    #[doc(hidden)]
+    pub fn touch_scroll_axes(&self, scene: &Node, layout: &LayoutNode) -> Option<[bool; 2]> {
+        let gesture = self.scroll_gesture.as_ref()?;
+        let route = &gesture.route;
+        if self.button_hold.is_some()
+            || gesture.touch_point.is_none()
+            || !route.scope.is_empty()
+            || route.surface.is_some()
+            || gesture.popup != (false, false)
+            || gesture.drawer.is_some()
+            || !gesture.pages.is_empty()
+            || gesture.tumbler.is_some()
+            || gesture.tab_move.is_some()
+            || gesture.switch.is_some()
+            || gesture.swipe_delegate.is_some()
+            || gesture.swipe.is_some()
+            || gesture.delay_touch
+            || gesture.table_gesture.is_some()
+            || !matches!(
+                gesture.grab.first_observer(),
+                Some(Hit::None | Hit::Target(_))
+            )
+        {
+            return None;
+        }
+        let axes = route.axes.each_ref().map(|axis| {
+            axis.as_ref()
+                .and_then(|target| target.resolve(scene, layout))
+                .is_some_and(|(_, item)| item.world_transform().axis_scales().is_some())
+        });
+        (axes.contains(&true) || route.axes.iter().all(Option::is_none)).then_some(axes)
+    }
+
+    #[doc(hidden)]
+    pub fn set_host_scroll_axes(&mut self, axes: [bool; 2]) {
+        if let Some(gesture) = &mut self.scroll_gesture {
+            gesture.host_axes = axes;
+            gesture.host_boundary = [false; 2];
+            gesture.host_scroll = [0.0; 4];
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn take_host_scroll(&mut self) -> [f32; 4] {
+        self.scroll_gesture
+            .as_mut()
+            .map_or([0.0; 4], |gesture| std::mem::take(&mut gesture.host_scroll))
+    }
+
+    #[doc(hidden)]
+    pub fn host_scroll_fling(&self, now: Instant) -> [f32; 2] {
+        let Some(gesture) = &self.scroll_gesture else {
+            return [0.0; 2];
+        };
+        let Some(velocity) = gesture.motion.measured_release_velocity(now) else {
+            return [0.0; 2];
+        };
+        let [x, y] = gesture.host_boundary;
+        [
+            if x { velocity.x } else { 0.0 },
+            if y { velocity.y } else { 0.0 },
+        ]
+    }
+
+    /// Whether a host handoff is still possible and the last handoff sample,
+    /// containing remaining distance followed by velocity in window coordinates.
+    #[doc(hidden)]
+    pub fn take_host_fling_handoff(&mut self) -> (bool, Option<[f32; 4]>) {
+        let pending = self
+            .scroll_fling
+            .as_ref()
+            .is_some_and(|fling| fling.host_axes.contains(&true));
+        (pending, self.host_fling_handoff.take())
+    }
+
+    #[doc(hidden)]
+    pub fn cancel_host_fling_handoff(&mut self) {
+        self.host_fling_handoff = None;
+        if let Some(fling) = &mut self.scroll_fling {
+            fling.host_axes = [false; 2];
+        }
     }
 
     fn update_swipe_page_motion(
@@ -6637,14 +6768,17 @@ impl Interaction {
         if transformed && elastic_axes.contains(&true) {
             axes = [false; 2];
         } else {
-            for (axis, elastic) in axes.iter_mut().zip(elastic_axes) {
-                *axis &= !elastic;
+            for ((axis, elastic), handed_off) in
+                axes.iter_mut().zip(elastic_axes).zip(gesture.host_boundary)
+            {
+                *axis &= !elastic && !handed_off;
             }
         }
         let interval = self.scroll_frame_interval();
         let rebounded = self.overscroll.return_to_bounds(now, None, interval);
         self.scroll_fling = gesture.motion.finish(now, axes).map(|motion| ScrollFling {
             route: gesture.route,
+            host_axes: std::array::from_fn(|i| gesture.host_axes[i] && motion.velocity()[i] != 0.0),
             motion,
             transformed,
         });
@@ -6745,15 +6879,35 @@ impl Interaction {
             self.scroll_fling = Some(fling);
             return false;
         }
-        let (moved, mut owners) = self.scroll_captured(scene, layout, &fling.route, delta, true);
+        let (moved, mut owners) =
+            self.scroll_captured(scene, layout, &fling.route, delta, true, fling.host_axes);
+        let remaining = moved.map(|axis| axis.host_scroll.map_or(0.0, |(_, remaining)| remaining));
+        let handed_off = remaining.map(|delta| delta.abs() > 0.001);
+        if handed_off.contains(&true) {
+            let velocity = fling.motion.velocity();
+            let output = self.host_fling_handoff.get_or_insert([0.0; 4]);
+            for index in 0..2 {
+                if handed_off[index] {
+                    output[index] = remaining[index];
+                    output[index + 2] = velocity[index];
+                }
+            }
+        }
         self.overscroll.return_to_bounds(now, None, interval);
-        let continuing = moved.map(|axis| axis.bounded && !axis.elastic);
+        let continuing =
+            std::array::from_fn(|i| moved[i].bounded && !moved[i].elastic && !handed_off[i]);
         let axes = if fling.transformed {
             [continuing.contains(&true) && !moved.iter().any(|axis| axis.elastic); 2]
         } else {
             continuing
         };
-        if fling.motion.finish_step(axes) {
+        if fling
+            .motion
+            .finish_step(std::array::from_fn(|i| axes[i] && !handed_off[i]))
+        {
+            for (enabled, velocity) in fling.host_axes.iter_mut().zip(fling.motion.velocity()) {
+                *enabled &= velocity != 0.0;
+            }
             self.scroll_fling = Some(fling);
             owners.retain_mut(|(_, owner_axes)| {
                 for (owned, active) in owner_axes.iter_mut().zip(continuing) {
@@ -7375,6 +7529,7 @@ impl Interaction {
                 .and_then(SwipeRoute::cancel),
         );
         self.scroll_fling = None;
+        self.host_fling_handoff = None;
         self.viewport_motion.clear();
         self.overscroll.clear();
         self.cancel_touch_delay();

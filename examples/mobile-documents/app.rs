@@ -27,11 +27,14 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
 fn read_documents(batch: OpenedDocuments) -> Result<String, String> {
     // This example accepts short UTF-8 notes. The native worker has already
     // copied the entire batch under the 4 KiB limit.
-    let contents = batch
+    let mut contents = batch
         .paths()
         .iter()
         .map(|path| fs::read_to_string(path).map(|text| text.trim().to_owned()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
+    if let Some(text) = batch.shared_text() {
+        contents.insert(0, text.to_owned());
+    }
     Ok(contents.join(" | "))
 }

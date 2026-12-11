@@ -109,8 +109,8 @@ impl Handles {
                 } else {
                     handle
                 };
-                let handle = if definition.character_state_targets.contains(key) {
-                    handle.with_character_state()
+                let handle = if definition.physics_body_targets.contains(key) {
+                    handle.with_physics_body_state()
                 } else {
                     handle
                 };

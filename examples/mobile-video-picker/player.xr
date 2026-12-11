@@ -1,0 +1,49 @@
+export component LibraryVideo inherits Window {
+    width: 390px;
+    height: 560px;
+    title: "Video from Photos";
+    in property <string> video-source: "";
+    in property <bool> picking: false;
+    in property <string> selection-status: "Choose a video";
+    callback choose-video();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        choose := Button {
+            text: "Choose video";
+            enabled <- !root.picking;
+            clicked => { root.choose-video(); }
+        }
+        status := Label {
+            text <- root.selection-status;
+            wrap: word-wrap;
+        }
+        player := MediaPlayer {
+            source <- root.video-source;
+            image-fit: contain;
+            vertical-stretch: 1;
+            accessible-name: "Selected video";
+        }
+        media-status := Label {
+            text <- player.error != "" ? player.error
+                : player.playing ? "Playing video"
+                : player.ready ? (player.position >= 1.25 ? "Seek complete" : "Video ready") : "";
+            wrap: word-wrap;
+        }
+        position := Slider {
+            accessible-name: "Video position";
+            minimum: 0;
+            maximum <- player.duration;
+            enabled <- player.ready && player.seekable;
+            value <- player.position;
+            live: false;
+            changed(seconds) => { player.seek(seconds); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            play := Button { text: "Play"; enabled <- player.ready && !player.playing; clicked => { player.play(); } }
+            pause := Button { text: "Pause"; enabled <- player.playing; clicked => { player.pause(); } }
+        }
+    }
+}

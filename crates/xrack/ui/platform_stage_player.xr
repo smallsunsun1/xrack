@@ -1,0 +1,408 @@
+import { TileCharacter2D } from "game2d.xr";
+import { PlatformLeg2D, PlatformLegKind2D, PlatformMotionProfile2D, PlatformNavigator2D, PlatformRouteMotion2D }
+    from "platform_navigation.xr";
+
+import { TileStageLayer, TileStageLayerPlane, TileStageLayerView2D } from "tile_stage.xr";
+import { PlatformObjectProgress, PlatformStageObject, PlatformStageObjectKind, PlatformStageObjects, PlatformStageSpawn }
+    from "platform_stage_objects.xr";
+
+struct PlatformStageKey { action: string, key: string }
+export enum PlatformStageGoal { None, Entry, Exit }
+export struct PlatformStageRun {
+    valid: bool, position: point2d, velocity: vector2d,
+    columns: int, rows: int, tile-size: vector2d, body-size: vector2d,
+    destination: PlatformStageGoal,
+    progress: PlatformObjectProgress, respawns: int,
+}
+
+export component TilePlatformPlayer inherits Window {
+    title <- root.stage-heading;
+    width: 576px; height: 350px; background: #12212d;
+
+    in property <bool> realtime: true;
+    out property <point2d> position <- rover.position;
+    out property <bool> grounded <- rover.on-floor;
+    out property <int> support <- rover.floor-cell;
+    out property <bool> arrived: false;
+    out property <bool> moving: false;
+    out property <int> jumps <- rover.jump-count;
+    out property <int> walked-legs: 0;
+    out property <[PlatformLeg2D]> route;
+    out property <string> status: "Ready";
+    out property <string> checkpoint-id <- stage.checkpoint;
+    out property <int> pickups <- stage.taken-count;
+    out property <int> respawns: 0;
+    in property <[PlatformStageObject]> objects;
+
+    callback checkpoint-activated(object: PlatformStageObject);
+    callback pickup-collected(object: PlatformStageObject);
+    callback hazard-entered(object: PlatformStageObject);
+    callback respawned(position: point2d);
+
+    in property <string> stage-heading: "Platform Stage";
+    in property <string> entry-label: "Go to entry";
+    in property <string> exit-label: "Go to exit";
+    in property <[int]> tiles;
+    in property <int> columns: 1;
+    in property <length> tile-width: 40px;
+    in property <length> tile-height: 32px;
+    in property <point2d> entry;
+    in property <point2d> exit;
+    in property <length> body-width: 18px;
+    in property <length> body-height: 20px;
+    in property <float> map-zoom: 1;
+    in property <PlatformMotionProfile2D> profile: PlatformMotionProfile2D {
+        speed: 143px, jump-speed: 280px, climb-speed: 110px, gravity: 870px, max-fall-speed: 940px,
+    };
+    in property <[TileStageLayer]> artwork;
+    in property <image> art-atlas;
+    in property <int> atlas-columns: 1;
+    in property <int> atlas-rows: 1;
+    in property <int> atlas-spacing: 0;
+    in property <int> atlas-margin: 0;
+    in property <int> atlas-clip-width: 0;
+    in property <int> atlas-clip-height: 0;
+    in-out property <bool> show-collision: Model.is-empty(root.artwork);
+    in-out property <PlatformStageRun> run-state;
+
+    private property <bool> initialized: false;
+    private property <[int]> blocking: [1];
+    private property <[int]> one-way: [2];
+    private property <[int]> rise-right: [3];
+    private property <[int]> rise-left: [4];
+    private property <bool> ready: false;
+    private property <int> jump-presses: 0;
+    private property <int> drop-presses: 0;
+    private property <int> rows <- Model.count(root.tiles) / Math.max(1, root.columns);
+    private property <point2d> map-end <- Point2D.new(root.columns * root.tile-width, root.rows * root.tile-height);
+    private property <vector2d> half <- Vector2D.new(root.body-width / 2, root.body-height / 2);
+    private property <point2d> start <- root.point-on-ground(root.entry);
+    private property <point2d> goal <- root.point-on-ground(root.exit);
+    private property <string> slope-right <- Strings.format("M 0 {} L {} 0 L {} {} Z",
+        root.tile-height / 1px, root.tile-width / 1px, root.tile-width / 1px, root.tile-height / 1px);
+    private property <string> slope-left <- Strings.format("M 0 0 L {} {} L 0 {} Z",
+        root.tile-width / 1px, root.tile-height / 1px, root.tile-height / 1px);
+    private property <int> cursor: 0;
+    private property <int> leg-tick: 0;
+    private property <PlatformLeg2D> empty-leg;
+    private property <PlatformStageGoal> destination: PlatformStageGoal::None;
+    private property <PlatformStageGoal> pending-route: PlatformStageGoal::None;
+    private property <PlatformObjectProgress> empty-progress;
+
+    stage := PlatformStageObjects {
+        half-size <- root.half;
+        tile-size <- Vector2D.new(root.tile-width, root.tile-height);
+        resolve-spawn(marker) => {
+            let at = root.point-on-ground(marker);
+            PlatformStageSpawn { valid: root.supported(at), position: at }
+        }
+    }
+
+    planner := PlatformNavigator2D {
+        tiles <- root.tiles; map-columns <- root.columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+        blocking <- root.blocking; one-way <- root.one-way; rise-right <- root.rise-right; rise-left <- root.rise-left;
+        body-width <- root.body-width; body-height <- root.body-height; profile <- root.profile;
+    }
+
+    pure function point-on-ground(marker: point2d) -> point2d {
+        let center = Point2D.new(marker.x, marker.y - root.half.y);
+        if Tiles2D.box-clear(root.tiles, root.columns, root.tile-width, root.tile-height,
+                center, root.half, root.blocking, root.rise-right, root.rise-left) {
+            Tiles2D.move-box(root.tiles, root.columns, root.tile-width, root.tile-height,
+                center, root.half, Vector2D.new(0px, root.tile-height), root.blocking,
+                root.one-way, -1, root.rise-right, root.rise-left)
+        } else { center }
+    }
+
+    pure function supported(at: point2d) -> bool {
+        Tiles2D.box-clear(root.tiles, root.columns, root.tile-width, root.tile-height,
+            at, root.half, root.blocking, root.rise-right, root.rise-left)
+        && Tiles2D.contact-cell(root.tiles, root.columns, root.tile-width, root.tile-height,
+            at, root.half, Vector2D.new(0px, 1px), root.blocking, root.one-way, -1,
+            root.rise-right, root.rise-left) >= 0
+    }
+
+    pure function valid-run(state: PlatformStageRun) -> bool {
+        let at = state.position;
+        state.valid && state.columns == root.columns && state.rows == root.rows
+            && state.tile-size == Vector2D.new(root.tile-width, root.tile-height)
+            && state.body-size == Vector2D.new(root.body-width, root.body-height)
+            && at.x >= root.half.x && at.x + root.half.x <= root.map-end.x
+            && at.y >= root.half.y && at.y + root.half.y <= root.map-end.y
+            && Math.is-finite(state.velocity.x / 1px) && Math.is-finite(state.velocity.y / 1px)
+            && Tiles2D.box-clear(root.tiles, root.columns, root.tile-width, root.tile-height,
+                at, root.half, root.blocking, root.rise-right, root.rise-left)
+    }
+
+    callback capture-run() => {
+        root.run-state = PlatformStageRun {
+            valid: root.ready, position: rover.position, velocity: rover.velocity,
+            columns: root.columns, rows: root.rows,
+            tile-size: Vector2D.new(root.tile-width, root.tile-height),
+            body-size: Vector2D.new(root.body-width, root.body-height),
+            destination: root.moving ? root.destination : root.pending-route,
+            progress: stage.progress, respawns: root.respawns,
+        };
+    }
+
+    pure function spawn-position() -> point2d {
+        let anchor = stage.find(root.checkpoint-id);
+        anchor.object.id == "" ? root.start : anchor.spawn
+    }
+
+    callback initialize(resume: bool) -> bool => {
+        let state = root.run-state;
+        root.initialized = true;
+        root.ready = root.columns > 0 && root.columns * root.rows == Model.count(root.tiles)
+            && root.supported(root.start) && root.supported(root.goal)
+            && root.start != root.goal && stage.configure(root.objects) && stage.safe-at(root.start);
+        stage.restore(root.ready && resume && state.valid ? state.progress : root.empty-progress);
+        root.respawns = root.ready && resume && state.valid ? Math.max(0, state.respawns) : 0;
+        root.moving = false;
+        root.arrived = false;
+        root.walked-legs = 0;
+        root.route = [];
+        let retained = root.ready && resume && root.valid-run(state) && stage.safe-at(state.position);
+        root.pending-route = retained ? state.destination : PlatformStageGoal::None;
+        root.jump-presses = controls.action-press-count("jump");
+        root.drop-presses = controls.action-press-count("drop");
+        if root.ready {
+            rover.teleport(retained ? state.position : root.spawn-position());
+            if retained { rover.velocity = state.velocity; }
+            controls.focus();
+        }
+        root.status = !root.ready ? "Check entry, exit and stage objects" : retained ? "Map updated" : "Ready";
+        root.capture-run();
+        root.ready
+    }
+
+    callback reset() -> bool => { root.initialize(false) }
+    callback resume() -> bool => { root.initialize(true) }
+
+    callback respawn() -> bool => {
+        if root.ready {
+            root.moving = false;
+            root.arrived = false;
+            root.route = [];
+            root.pending-route = PlatformStageGoal::None;
+            if root.respawns < 9223372036854775807 { root.respawns += 1; }
+            let spawn = root.spawn-position();
+            rover.teleport(spawn);
+            root.status = root.checkpoint-id == "" ? "Respawned · Entry" : "Respawned · " + root.checkpoint-id;
+            root.capture-run();
+            root.respawned(spawn);
+        }
+        root.ready
+    }
+
+    callback sample-objects(from: point2d) -> bool => {
+        let step = stage.sample(from, rover.position);
+        let hit = step.hazard.id != "";
+        if hit { root.respawn(); }
+        for pickup in step.pickups { root.pickup-collected(pickup); }
+        if step.checkpoint.id != "" { root.checkpoint-activated(step.checkpoint); }
+        if hit { root.hazard-entered(step.hazard); }
+        hit
+    }
+
+    callback go(east: bool) -> bool => {
+        if !root.initialized { root.resume(); }
+        let ready = root.ready && !root.moving && rover.on-floor;
+        if ready {
+            let plan = planner.plan(rover.position, east ? root.goal : root.start);
+            root.route = plan.legs;
+            root.cursor = 0;
+            root.leg-tick = 0;
+            root.walked-legs = 0;
+            root.moving = plan.found && !Model.is-empty(plan.legs);
+            root.arrived = plan.found && !root.moving;
+            root.destination = east ? PlatformStageGoal::Exit : PlatformStageGoal::Entry;
+            root.pending-route = PlatformStageGoal::None;
+            root.status = !plan.found ? "No route" : root.moving ? "Following route" : "Relay reached";
+            root.capture-run();
+        }
+        ready && (root.moving || root.arrived)
+    }
+
+    callback advance() => {
+        if root.moving {
+            let leg = Model.at(root.route, root.cursor, root.empty-leg);
+            let dt = planner.step-seconds;
+            let input = PlatformRouteMotion2D.input-at(rover.position, leg.destination, leg.kind, root.profile, dt, root.leg-tick);
+            let from = rover.position;
+            if input.drop { rover.drop-through(); }
+            rover.step-axis(dt, input.horizontal, input.vertical, input.jump);
+            if !root.sample-objects(from) && root.moving {
+                root.leg-tick += 1;
+                if PlatformRouteMotion2D.at(rover.position, leg.destination) && rover.on-floor {
+                    if leg.kind == PlatformLegKind2D::Walk { root.walked-legs += 1; }
+                    root.cursor += 1;
+                    root.leg-tick = 0;
+                    if root.cursor == Model.count(root.route) {
+                        root.moving = false;
+                        root.arrived = true;
+                        root.status = "Relay reached";
+                    }
+                } else if root.leg-tick > leg.ticks {
+                    root.moving = false;
+                    root.status = "Route blocked";
+                }
+            }
+            root.capture-run();
+        }
+    }
+
+    private property <float> requested-axis <- controls.action-axis("left", "right");
+    private property <bool> jump-requested <- root.jump-presses != controls.action-press-count("jump");
+    private property <bool> drop-requested <- root.drop-presses != controls.action-press-count("drop");
+
+    callback tick(seconds: float) => {
+        if !root.initialized { root.resume(); }
+        else if root.ready {
+            let manual = root.requested-axis != 0 || root.jump-requested || root.drop-requested;
+            if !manual && root.pending-route != PlatformStageGoal::None && rover.on-floor {
+                let east = root.pending-route == PlatformStageGoal::Exit;
+                root.pending-route = PlatformStageGoal::None;
+                root.go(east);
+            }
+            if root.moving && !manual { root.advance(); }
+            else {
+                let jump = root.jump-requested;
+                let drop = root.drop-requested;
+                root.jump-presses = controls.action-press-count("jump");
+                root.drop-presses = controls.action-press-count("drop");
+                root.step-rover(seconds, root.requested-axis, jump, drop);
+            }
+        }
+    }
+
+    callback step-rover(seconds: float, horizontal: float, jump: bool, drop: bool) => {
+        if root.ready && seconds > 0 && Math.is-finite(seconds) && Math.is-finite(horizontal) {
+            if horizontal != 0 || jump || drop {
+                root.moving = false;
+                root.arrived = false;
+                root.pending-route = PlatformStageGoal::None;
+                root.status = "Manual control";
+            }
+            let from = rover.position;
+            let dropping = drop && rover.drop-through();
+            rover.step(seconds, horizontal, jump && !dropping);
+            if !root.sample-objects(from) {
+                if rover.on-floor && Math.abs(rover.position.x - root.goal.x) <= root.half.x
+                    && Math.abs(rover.position.y - root.goal.y) <= root.half.y {
+                    root.arrived = true;
+                    root.status = "Relay reached";
+                } else if rover.position.y > root.map-end.y + root.tile-height {
+                    root.respawn();
+                }
+            }
+            root.capture-run();
+        }
+    }
+
+    clock := GameClock {
+        running <- root.realtime && (!root.initialized || root.ready
+            && (root.moving || root.pending-route != PlatformStageGoal::None || !rover.on-floor
+                || root.requested-axis != 0 || root.jump-requested || root.drop-requested));
+        steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.tick(delta); }
+    }
+
+    controls := FocusScope {
+        anchor-fill: parent;
+        game-actions: [
+            PlatformStageKey { action: "left", key: "ArrowLeft" },
+            PlatformStageKey { action: "right", key: "ArrowRight" },
+            PlatformStageKey { action: "jump", key: "ArrowUp" },
+            PlatformStageKey { action: "drop", key: "ArrowDown" },
+        ];
+
+        Text { x: 24px; y: 15px; width: 278px; font-size: 29px; color: #e6f4f4; text <- root.stage-heading; }
+        Text { x: 307px; y: 25px; width: 245px; horizontal-alignment: right; color: #8ce3c8;
+            text <- root.status; }
+        Text { x: 24px; y: 49px; width: 528px; font-size: 12px; color: #a7c1cd;
+            visible <- !Model.is-empty(root.objects);
+            text <- Strings.format("Pickups {}   ·   Checkpoint {}   ·   Respawns {}", root.pickups,
+                root.checkpoint-id == "" ? "Entry" : root.checkpoint-id, root.respawns); }
+
+        Camera2D {
+            x: 24px; y: 66px; width: 528px; height: 213px;
+            background: #213b4d; zoom <- root.map-zoom;
+            center <- rover.position; limit-min: Point2D.new(0px, 0px); limit-max <- root.map-end;
+
+            TileStageLayerView2D {
+                layers <- root.artwork; source <- root.art-atlas;
+                map-columns <- root.columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+                frame-columns <- root.atlas-columns; frame-rows <- root.atlas-rows;
+                frame-spacing-x <- root.atlas-spacing; frame-spacing-y <- root.atlas-spacing;
+                source-clip-x <- root.atlas-margin; source-clip-y <- root.atlas-margin;
+                source-clip-width <- root.atlas-clip-width; source-clip-height <- root.atlas-clip-height;
+            }
+            Rectangle {
+                visible <- root.show-collision;
+                for tile[index] in root.tiles: Rectangle {
+                    x <- (index % Math.max(1, root.columns)) * root.tile-width;
+                    y <- (index / Math.max(1, root.columns)) * root.tile-height;
+                    width <- root.tile-width; height <- tile == 2 ? Math.min(4px, root.tile-height / 5) : root.tile-height;
+                    visible <- tile == 1 || tile == 2;
+                    background <- tile == 2 ? #80c5db : #386273;
+                    border-width: 1px; border-color: #4e8190;
+                }
+                for tile[index] in root.tiles: Path {
+                    x <- (index % Math.max(1, root.columns)) * root.tile-width;
+                    y <- (index / Math.max(1, root.columns)) * root.tile-height;
+                    width <- root.tile-width; height <- root.tile-height; visible <- tile == 3 || tile == 4;
+                    commands <- tile == 3 ? root.slope-right : root.slope-left;
+                    fill: #386273; stroke: #8ed3c8; stroke-width: 1px;
+                }
+            }
+            Rectangle { x <- root.start.x - 12px; y <- root.start.y + root.half.y - 2px; width: 24px; height: 3px;
+                visible <- root.ready; background: #7cc8ff; }
+            Rectangle { x <- root.goal.x - 12px; y <- root.goal.y + root.half.y - 2px; width: 24px; height: 3px;
+                visible <- root.ready; background: #ffd28a; }
+            for area in stage.areas: Rectangle {
+                x <- area.origin.x; y <- area.origin.y; width <- area.size.x; height <- area.size.y;
+                visible <- root.ready && (area.object.kind != PlatformStageObjectKind::Pickup || !stage.picked-up(area.object.id));
+                border-width: 1px;
+                border-color <- area.object.kind == PlatformStageObjectKind::Hazard ? #f59286
+                    : area.object.kind == PlatformStageObjectKind::Pickup ? #ffd28a : #8ddde8;
+                background <- area.object.kind == PlatformStageObjectKind::Hazard ? #d65b5170
+                    : area.object.kind == PlatformStageObjectKind::Pickup ? #ffca6f
+                    : area.object.id == root.checkpoint-id ? #7ad5c7 : #558c9c76;
+                border-radius <- area.object.kind == PlatformStageObjectKind::Pickup ? 5px : 2px;
+            }
+            rover := TileCharacter2D {
+                tiles <- root.tiles; map-columns <- root.columns;
+                tile-width <- root.tile-width; tile-height <- root.tile-height;
+                blocking <- root.blocking; one-way <- root.one-way;
+                rise-right <- root.rise-right; rise-left <- root.rise-left;
+                body-width <- root.body-width; body-height <- root.body-height;
+                speed <- root.profile.speed; gravity <- root.profile.gravity; jump-speed <- root.profile.jump-speed;
+                max-fall-speed <- root.profile.max-fall-speed;
+                visible <- root.ready;
+                Rectangle { anchor-fill: parent; background: #a9efdb; border-radius: 5px; }
+                Rectangle { x: 3px; y: 6px; width: 12px; height: 5px; background: #1d4e5a; border-radius: 2px; }
+            }
+            TileStageLayerView2D {
+                plane: TileStageLayerPlane::Above;
+                layers <- root.artwork; source <- root.art-atlas;
+                map-columns <- root.columns; tile-width <- root.tile-width; tile-height <- root.tile-height;
+                frame-columns <- root.atlas-columns; frame-rows <- root.atlas-rows;
+                frame-spacing-x <- root.atlas-spacing; frame-spacing-y <- root.atlas-spacing;
+                source-clip-x <- root.atlas-margin; source-clip-y <- root.atlas-margin;
+                source-clip-width <- root.atlas-clip-width; source-clip-height <- root.atlas-clip-height;
+            }
+        }
+        west-button := Button { x: 24px; y: 298px; width: 120px; height: 33px;
+            text <- root.entry-label; enabled <- root.ready && !root.moving;
+            clicked => { root.go(false); controls.focus(); } }
+        east-button := Button { x: 155px; y: 298px; width: 116px; height: 33px;
+            text <- root.exit-label; enabled <- root.ready && !root.moving;
+            clicked => { root.go(true); controls.focus(); } }
+        collision-button := Button { x: 282px; y: 298px; width: 112px; height: 33px;
+            text: "Collision"; checkable: true; checked <-> root.show-collision; visible <- !Model.is-empty(root.artwork);
+            clicked => { controls.focus(); } }
+        reset-button := Button { x: 405px; y: 298px; width: 147px; height: 33px;
+            text: "Reset"; clicked => { root.reset(); } }
+    }
+}

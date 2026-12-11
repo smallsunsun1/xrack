@@ -401,6 +401,11 @@ export component RigidBody2D inherits Rectangle {
 
 export enum TileRouteState2D { Idle, Moving, Replanning, Waiting, Arrived }
 
+struct TilePreparedStep2D {
+    ticket: int, anchor: int, cell: int, destination: int, position: point2d, center: point2d,
+    half-size: vector2d, speed: length, seconds: float, velocity: vector2d,
+}
+
 export component TileNavigationAgent2D inherits Rectangle {
     in property <[int]> tiles;
     in property <[int]> travel-costs;
@@ -423,6 +428,7 @@ export component TileNavigationAgent2D inherits Rectangle {
     out property <bool> reachable <- Model.count(root.route) > 0;
     out property <bool> blocked: false;
     out property <bool> waiting-for-transit: false;
+    out property <vector2d> preferred-motion <- root.current-step(root.prepared.ticket) ? root.prepared.velocity : root.still;
     out property <bool> replanning <- root.leg >= 0 && root.leg != root.planned-next;
     out property <int> next-cell <- root.replanning ? root.recenter-cell : root.planned-next;
     out property <TileRouteState2D> state <- root.replanning
@@ -432,6 +438,10 @@ export component TileNavigationAgent2D inherits Rectangle {
         : root.anchor == root.destination ? TileRouteState2D::Arrived : TileRouteState2D::Moving;
 
     private property <int> leg: -1;
+    private property <int> step-sequence: 0;
+    private property <TilePreparedStep2D> prepared;
+    private property <TilePreparedStep2D> no-step;
+    private property <vector2d> still: Vector2D.new(0px, 0px);
     private property <int> planned-next <- Model.at(root.route, 1, -1);
     private property <int> recenter-cell <- root.cell == root.leg && root.walkable(root.cell) ? root.cell
         : root.walkable(root.anchor) ? root.anchor : -1;
@@ -476,6 +486,7 @@ export component TileNavigationAgent2D inherits Rectangle {
         let center = root.cell-center(cell);
         let accepted = root.valid && root.walkable(cell) && root.finite-center(center);
         if accepted {
+            root.prepared = root.no-step;
             root.anchor = cell;
             root.position = center;
             root.leg = -1;
@@ -485,42 +496,116 @@ export component TileNavigationAgent2D inherits Rectangle {
         accepted
     }
 
-    callback step(seconds: float) => {
+    callback prepare-step(seconds: float) -> int => {
+        let sequence = root.step-sequence;
+        root.prepared = root.no-step;
         if root.valid && root.next-cell >= 0 && Math.is-finite(seconds) && seconds > 0
-            && Math.is-finite(root.speed / 1px) && root.speed > 0px {
+            && Math.is-finite(root.speed / 1px) && root.speed > 0px && root.step-sequence < 9223372036854775807 {
+            root.step-sequence += 1;
+            let ticket = root.step-sequence;
             let cell = root.next-cell;
-            root.waiting-for-transit = root.leg < 0 && !root.allow-transition(root.anchor, cell);
-            root.blocked = false;
-            if !root.waiting-for-transit && root.next-cell == cell && root.valid {
-                let before = root.position;
+            let anchor = root.anchor;
+            let destination = root.destination;
+            let before = root.position;
+            let granted = root.leg >= 0 || root.allow-transition(anchor, cell);
+            if ticket == root.step-sequence && root.anchor == anchor && root.position == before
+                && root.destination == destination && root.next-cell == cell && root.valid {
+                root.waiting-for-transit = !granted;
+                root.blocked = false;
                 let center = root.cell-center(cell);
                 if root.finite-center(center) {
                     let dx = center.x - before.x;
                     let dy = center.y - before.y;
                     let distance = Math.hypot(dx / 1px, dy / 1px);
                     let fraction = distance > 0 ? Math.min(1, (root.speed / 1px) * seconds / distance) : 1;
-                    let motion = Vector2D.new(dx * fraction, dy * fraction);
-                    let moved = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-                        before, root.half-size, motion, root.blocking);
-                    root.blocked = Math.abs(moved.x - before.x - motion.x) > 0.000001px
-                        || Math.abs(moved.y - before.y - motion.y) > 0.000001px;
-                    if !root.blocked && fraction == 1 {
-                        root.position = center;
-                        root.anchor = cell;
-                        root.leg = -1;
-                        if root.state == TileRouteState2D::Arrived { root.reached(cell); }
-                    } else {
-                        root.position = moved;
-                        if root.leg < 0 && (moved.x != before.x || moved.y != before.y) { root.leg = cell; }
+                    if granted {
+                        root.prepared = TilePreparedStep2D {
+                            ticket: ticket, anchor: anchor, cell: cell, destination: destination,
+                            position: before, center: center, half-size: root.half-size, speed: root.speed, seconds: seconds,
+                            velocity: Vector2D.new(dx * fraction / seconds, dy * fraction / seconds),
+                        };
                     }
-                } else {
-                    root.blocked = true;
-                }
+                } else if granted { root.blocked = true; }
             }
         } else {
             root.blocked = false;
             root.waiting-for-transit = false;
         }
+        root.prepared.ticket > sequence && root.step-sequence - sequence == 1 ? root.prepared.ticket : 0
+    }
+
+    pure function current-step(ticket: int) -> bool {
+        let step = root.prepared;
+        ticket > 0 && ticket == step.ticket && root.valid && root.position == step.position && root.anchor == step.anchor
+            && root.destination == step.destination && root.next-cell == step.cell && root.half-size == step.half-size
+            && root.speed == step.speed && root.cell-center(step.cell) == step.center
+    }
+
+    pure function in-leg(at: point2d, step: TilePreparedStep2D) -> bool {
+        let cell = Tiles2D.cell-index(root.tiles, root.map-columns, root.tile-width, root.tile-height, at);
+        let columns = root.map-columns;
+        let x = cell % columns;
+        let y = cell / columns;
+        let ax = step.anchor % columns;
+        let ay = step.anchor / columns;
+        let bx = step.cell % columns;
+        let by = step.cell / columns;
+        cell >= 0 && x >= Math.min(ax, bx) && x <= Math.max(ax, bx)
+            && y >= Math.min(ay, by) && y <= Math.max(ay, by)
+    }
+
+    pure function sweep-step(step: TilePreparedStep2D, motion: vector2d) -> point2d {
+        Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            step.position, step.half-size, motion, root.blocking)
+    }
+
+    pure function same-point(a: point2d, b: point2d) -> bool {
+        Math.abs(a.x - b.x) <= 0.000001px && Math.abs(a.y - b.y) <= 0.000001px
+    }
+
+    pure function fits-step(step: TilePreparedStep2D, velocity: vector2d) -> bool {
+        let speed = Math.hypot(velocity.x / 1px, velocity.y / 1px);
+        let limit = Math.hypot(step.velocity.x / 1px, step.velocity.y / 1px);
+        let motion = Vector2D.new(velocity.x * step.seconds, velocity.y * step.seconds);
+        let end = Point2D.new(step.position.x + motion.x, step.position.y + motion.y);
+        Math.is-finite(speed) && speed <= limit * 1.000000001 && root.finite-center(end)
+            && root.in-leg(end, step) && root.same-point(root.sweep-step(step, motion), end)
+    }
+
+    pure function allows-step(ticket: int, velocity: vector2d) -> bool {
+        root.current-step(ticket) && root.fits-step(root.prepared, velocity)
+    }
+
+    callback commit-step(ticket: int, velocity: vector2d, crowd: bool) -> bool => {
+        let step = root.prepared;
+        let accepted = root.current-step(ticket) && (crowd ? root.fits-step(step, velocity) : velocity == step.velocity);
+        if accepted {
+            root.prepared = root.no-step;
+            let before = step.position;
+            let motion = Vector2D.new(velocity.x * step.seconds, velocity.y * step.seconds);
+            let moved = root.sweep-step(step, motion);
+            let end = Point2D.new(before.x + motion.x, before.y + motion.y);
+            root.blocked = !root.same-point(moved, end);
+            if !root.blocked && root.same-point(moved, step.center) {
+                root.position = step.center;
+                root.anchor = step.cell;
+                root.leg = -1;
+                if root.state == TileRouteState2D::Arrived { root.reached(step.cell); }
+            } else {
+                root.position = moved;
+                if root.leg < 0 && moved != before { root.leg = step.cell; }
+            }
+        }
+        accepted
+    }
+
+    callback apply-step(ticket: int, velocity: vector2d) -> bool => {
+        root.commit-step(ticket, velocity, true)
+    }
+
+    callback step(seconds: float) => {
+        let ticket = root.prepare-step(seconds);
+        if ticket > 0 { root.commit-step(ticket, root.preferred-motion, false); }
     }
 
     @children
@@ -644,10 +729,17 @@ export component TileCrowdSteering2D inherits Rectangle {
 
     visible: false;
 
+    callback allows-motion(actor: TileCrowdActor2D, velocity: vector2d, seconds: float) -> bool => { true }
+
     planner := PlanarCrowdPlanner {
         margin <- root.margin / 1px;
         lookahead <- root.lookahead;
-        clears-world(actor, velocity, seconds) => { root.clears-map(actor, velocity, seconds) }
+        clears-world(actor, velocity, seconds) => {
+            root.clears-map(actor, velocity, seconds) && root.allows-motion(TileCrowdActor2D {
+                id: actor.id, position: Point2D.new(actor.position.x * 1px, actor.position.z * 1px),
+                preferred: Vector2D.new(actor.preferred.x * 1px, actor.preferred.z * 1px), radius: actor.radius * 1px,
+            }, Vector2D.new(velocity.x * 1px, velocity.z * 1px), seconds)
+        }
     }
 
     pure function interval(start: float, travel: float, low: float, high: float) -> TileCrowdInterval {
@@ -999,6 +1091,8 @@ export component TileCharacter2D inherits Rectangle {
     in property <length> tile-height: 32px;
     in property <[int]> blocking: [1];
     in property <[int]> one-way;
+    in property <[int]> rise-right;
+    in property <[int]> rise-left;
     in property <[PlatformTop2D]> moving-platforms;
     in property <bool> inherit-platform-velocity: false;
     in property <[LadderRegion2D]> ladders;
@@ -1054,7 +1148,7 @@ export component TileCharacter2D inherits Rectangle {
     private property <int> surface-floor <- Model.count(root.one-way) == 0 ? root.solid-floor
         : Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width,
         root.tile-height, root.position, root.half-size, Vector2D.new(0px, 1px), root.blocking,
-        root.one-way, root.ignored-platform-row);
+        root.one-way, root.ignored-platform-row, root.rise-right, root.rise-left);
     out property <int> floor-cell <- root.climbing ? -1 : root.velocity.y < 0px ? root.solid-floor : root.surface-floor;
     out property <bool> on-floor <- root.floor-cell >= 0 || root.supporting-platform != "";
     out property <bool> on-one-way <- root.on-floor && root.solid-floor < 0;
@@ -1075,7 +1169,7 @@ export component TileCharacter2D inherits Rectangle {
 
     pure function contact(at: point2d, face: vector2d) -> int {
         Tiles2D.contact-cell(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-            at, root.half-size, face, root.blocking)
+            at, root.half-size, face, root.blocking, [], -1, root.rise-right, root.rise-left)
     }
 
     pure function wall-at(at: point2d, horizontal: float) -> int {
@@ -1092,7 +1186,7 @@ export component TileCharacter2D inherits Rectangle {
 
     pure function sweep(at: point2d, motion: vector2d) -> point2d {
         Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-            at, root.half-size, motion, root.blocking, root.one-way, root.ignored-platform-row)
+            at, root.half-size, motion, root.blocking, root.one-way, root.ignored-platform-row, root.rise-right, root.rise-left)
     }
 
     pure function platform(id: string) -> PlatformTop2D {
@@ -1133,7 +1227,7 @@ export component TileCharacter2D inherits Rectangle {
         let bottom = top + region.height;
         let goal = Math.clamp(before.y + vertical * root.climb-speed * seconds, top, bottom);
         let next = Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-            before, root.half-size, Vector2D.new(0px, goal - before.y), root.blocking);
+            before, root.half-size, Vector2D.new(0px, goal - before.y), root.blocking, [], -1, root.rise-right, root.rise-left);
         root.position = next;
         root.climbing-ladder = region.id;
         root.supporting-platform = "";
@@ -1259,38 +1353,9 @@ export component TileCharacter2D inherits Rectangle {
         root.air-jump-count = 0;
     }
 
-    pure function valid-teleport-grid() -> bool {
-        root.map-columns > 0 && root.tile-width > 0px && root.tile-height > 0px
-            && root.body-width > 0px && root.body-height > 0px
-            && Math.is-finite(root.tile-width / 1px) && Math.is-finite(root.tile-height / 1px)
-            && Math.is-finite(root.body-width / 1px) && Math.is-finite(root.body-height / 1px)
-    }
-
     callback free-at(center: point2d) -> bool => {
-        root.teleport-clear = root.valid-teleport-grid() && Math.is-finite(center.x / 1px)
-            && Math.is-finite(center.y / 1px);
-        if root.teleport-clear {
-            let count = Model.count(root.tiles);
-            let rows = count > 0 ? 1 + (count - 1) / root.map-columns : 0;
-            let epsilon = 0.000001px;
-            let left = Math.clamp(Math.floor((center.x - root.half-size.x + epsilon) / root.tile-width), 0, root.map-columns);
-            let right = Math.clamp(Math.ceil((center.x + root.half-size.x - epsilon) / root.tile-width), 0, root.map-columns);
-            let top = Math.clamp(Math.floor((center.y - root.half-size.y + epsilon) / root.tile-height), 0, rows);
-            let bottom = Math.clamp(Math.ceil((center.y + root.half-size.y - epsilon) / root.tile-height), 0, rows);
-            for row in Math.max(0, bottom - top) {
-                for column in Math.max(0, right - left) {
-                    if root.teleport-clear {
-                        let cell = Tiles2D.cell(root.tiles, root.map-columns, left + column, top + row);
-                        if cell >= 0 {
-                            for solid in root.blocking {
-                                if cell == solid { root.teleport-clear = false; }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        root.teleport-clear
+        Tiles2D.box-clear(root.tiles, root.map-columns, root.tile-width, root.tile-height,
+            center, root.half-size, root.blocking, root.rise-right, root.rise-left)
     }
 
     callback try-teleport(arrival: point2d, destination: point2d, velocity: vector2d) -> bool => {
@@ -1300,7 +1365,7 @@ export component TileCharacter2D inherits Rectangle {
             && Math.is-finite(velocity.x / 1px) && Math.is-finite(velocity.y / 1px);
         let vacant = valid && root.free-at(arrival) && root.free-at(destination);
         let resolved = vacant ? Tiles2D.move-box(root.tiles, root.map-columns, root.tile-width, root.tile-height,
-            arrival, root.half-size, Vector2D.new(dx, dy), root.blocking, root.one-way, -1) : arrival;
+            arrival, root.half-size, Vector2D.new(dx, dy), root.blocking, root.one-way, -1, root.rise-right, root.rise-left) : arrival;
         let epsilon = 0.000001px;
         root.teleport-clear = vacant && Math.abs(resolved.x - destination.x) <= epsilon
             && Math.abs(resolved.y - destination.y) <= epsilon;

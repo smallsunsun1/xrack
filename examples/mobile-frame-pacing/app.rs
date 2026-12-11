@@ -5,9 +5,18 @@ use xrack_platform_winit::{Desktop, FrameProfileOptions};
 fn start(desktop: &Desktop) -> Result<(), String> {
     let mut ui = FramePacingConsumer::new();
     ui.set_profile_enabled(true);
+    ui.set_frame_rate_control(true);
     let reference = ui.as_weak();
     let window = desktop.open(ui)?;
     if let Some(mut ui) = reference.upgrade() {
+        let animation_window = window.clone();
+        ui.on_update_frame_rate(move |rate| {
+            if let Ok(rate) = u16::try_from(rate)
+                && let Err(error) = animation_window.set_animation_frame_rate(rate)
+            {
+                eprintln!("XRack animation frame rate: {error}");
+            }
+        });
         ui.on_finish_capture(move || {
             if let Err(error) = window.close() {
                 eprintln!("XRack frame capture: {error}");

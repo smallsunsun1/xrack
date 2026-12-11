@@ -1,7 +1,9 @@
 use composition_host_aot::{CompositionHost, CompositionKeyboardForm};
+use consumer_aot::EmbeddedSizingConsumer;
 use xrack_interpreter::{HostValue, load_mlir};
+use xrack_layout::measure_embedded_content;
 use xrack_runtime::Component;
-use xrack_testing::{Size, UiDriver};
+use xrack_testing::{FixedText, Size, UiDriver};
 
 fn check_host_update<C: Component>(component: C, update: impl FnOnce(&mut C)) {
     let mut ui = UiDriver::headless(component, Size::new(340.0, 210.0));
@@ -60,6 +62,35 @@ fn host_updates_keep_component_state_until_the_instance_is_replaced()
     assert_eq!(
         replacement.node("counter").text("text"),
         Some("XRack count: 0")
+    );
+    Ok(())
+}
+
+fn embedded_sizes(component: impl Component) -> [Size; 3] {
+    let measure = |scene: &xrack_runtime::Node| {
+        measure_embedded_content(scene, [Some(280.0), None], [false; 2], &mut FixedText)
+    };
+    let collapsed = measure(&component.render());
+    let mut ui = UiDriver::headless(component, collapsed);
+    ui.click("sizing-toggle");
+    let expanded = measure(ui.scene());
+    ui.resize(expanded);
+    ui.click("sizing-toggle");
+    let collapsed_again = measure(ui.scene());
+    assert_eq!(collapsed.width, 240.0);
+    assert_eq!(expanded.width, collapsed.width);
+    assert!(expanded.height > collapsed.height);
+    assert_eq!(collapsed_again, collapsed);
+    [collapsed, expanded, collapsed_again]
+}
+
+#[test]
+fn embedded_content_size_changes_match_rust_aot() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled = xrack_compiler::compile(include_str!("consumer.xr"), "consumer.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    assert_eq!(
+        embedded_sizes(program.create("EmbeddedSizingConsumer")?),
+        embedded_sizes(EmbeddedSizingConsumer::new())
     );
     Ok(())
 }

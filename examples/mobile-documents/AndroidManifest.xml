@@ -21,6 +21,7 @@
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/x-xrack-note" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>

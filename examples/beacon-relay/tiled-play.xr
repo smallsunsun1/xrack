@@ -1,5 +1,60 @@
 import { TileStagePlayer } from "../../crates/xrack/ui/stage_player.xr";
 
+export component PortalRelay inherits TileStagePlayer {
+    title: "XRack · Portal Relay";
+    stage-text: @text-file("portal-relay.xrstage");
+    out property <int> transits: 0;
+    out property <string> landing;
+    portal-used(source, destination) => {
+        root.transits += 1;
+        root.landing = destination;
+    }
+}
+
+export component PortalCrossing inherits PortalRelay {
+    title: "XRack · Portal Crossing";
+    stage-text: @text-file("portal-crossing.xrstage");
+    out property <int> checkpoint-activations: 0;
+    out property <int> respawns: 0;
+    out property <int> last-spawn: -1;
+    private property <[string]> local-save;
+    checkpoint-activated(id, cell) => { root.checkpoint-activations += 1; }
+    respawned(cell) => {
+        root.respawns += 1;
+        root.last-spawn = cell;
+    }
+    callback store-save(tokens: [string]) -> bool => { root.local-save = tokens; true }
+    callback read-save() -> [string] => { root.local-save }
+
+    callback save-game() -> bool => {
+        let tokens = root.export-save();
+        let saved = !Model.is-empty(tokens) && root.store-save(tokens);
+        root.status = saved ? "Checkpoint saved" : "Checkpoint save unavailable";
+        saved
+    }
+
+    callback continue-game() -> bool => {
+        let tokens = root.read-save();
+        let restored = root.import-save(tokens);
+        if !restored {
+            root.status = Model.is-empty(tokens) ? "No saved checkpoint" : "Checkpoint save rejected";
+        }
+        restored
+    }
+
+    save-button := Button { x: 186px; y: 432px; width: 107px; height: 36px; text: "Save";
+        clicked => { root.save-game(); } }
+    load-button := Button { x: 301px; y: 432px; width: 107px; height: 36px; text: "Load";
+        clicked => { root.continue-game(); } }
+}
+
+export component DoorTrial inherits TileStagePlayer {
+    title: "XRack · Door Trial";
+    stage-text: @text-file("stage-doors.xrstage");
+    out property <int> door-events: 0;
+    door-opened(id) => { root.door-events += 1; }
+}
+
 export component ImportedStage inherits TileStagePlayer {
     stage-text: @text-file("tiled-stage.xrstage");
     tile-aspect: 16.0 / 16.0;

@@ -127,6 +127,10 @@ Independent Rust applies the application language preferences provided by the de
 
 In a standalone Android or iOS window, an accessibility click that moves input focus to a control commits the editor's marked text before the click handler runs. The edit goes through the editor's validation and `edited` callback. XRack checks the clicked control again after the edit, since the callback may have disabled or replaced it. A button with `focus-on-click: false` can act while composition continues. See the [embedded SDK input guide](mobile-sdk.md#input-methods-in-embedded-views) for the SDK fixtures.
 
+On Android 11 and later, the standalone viewport follows the system's animated keyboard insets. Android reports the keyboard in window coordinates, and XRack intersects it with the current drawable extent before adjusting the content area. [Android IME animation](https://developer.android.com/develop/ui/views/layout/sw-keyboard#synchronize-animation)
+
+Standalone iOS windows sample the displayed UIKit keyboard layout guide on display refreshes during keyboard transitions. Callbacks registered with `Desktop::open_with_viewport` receive the available content size as it changes, including the final viewport after the transition. [UIKit keyboard layout guide](https://developer.apple.com/documentation/uikit/adjusting-your-layout-with-keyboard-layout-guide)
+
 The Android device suite checks this behavior in the standalone controls app. It uses XRack's test keyboard to send marked text and Android's accessibility API to switch a setting and apply the draft. Run the test on a dedicated emulator.
 
 ```sh
@@ -136,6 +140,12 @@ bazel run //examples/android:device_suite -- --serial emulator-5570 ime_accessib
 ## Animation scheduling in standalone windows
 
 Standalone Android and iOS windows advance continuous animation and draw on display refresh callbacks. While an animation is waiting to start, or when the scene and view size are unchanged, a callback can advance the animation clock without submitting a frame. A system redraw or a visual change submits a new frame. Ordinary timers still wake at their deadlines. Backgrounding pauses pending refreshes. Returning to the foreground resets the frame animation time base. Inertial scrolling, overscroll bounce, page swipes, and picker snapping also use elapsed time at display refresh. The [frame sampling example](../examples/mobile-frame-pacing/README.md) shows the pre-draw callbacks and inertial scrolling after release.
+
+In a standalone Rust app, call `window.set_animation_frame_rate(30)?` to limit continuous animation refreshes, or pass zero to follow the display. A `Desktop::watch_power()` subscription can change the preference when power-saving mode or thermal pressure changes. The host still honors input, geometry, media, and ordinary timer deadlines. Rendering remains synchronized to available display ticks.
+
+## Form contact selection
+
+Android and iOS apps can use the system picker to fill a phone number or email field from the user's selected contact property. The same form works in a standalone Rust app and in the embedded Kotlin and Swift SDKs. [Contact picker example](../examples/mobile-contacts/README.md)
 
 ## Memory pressure on mobile
 
@@ -153,6 +163,8 @@ Use back in interface when opening the system panel or requesting authorization 
 | Automatically fill login information, contacts and receiving addresses | [Auto-fill examples of moving-ends](../examples/mobile-autofill/) |
 | Open sensitive pages and get the system to verify the device owner. | [Example of Device Authentication](../examples/mobile-authentication/README.md) |
 | Photos, multiple selections from photo albums, preservation of photographs | [Example of camera and album](../examples/mobile-camera/README.md) |
+| Pick a video from the system library and play it | [Video library example](../examples/mobile-video-picker/README.md) |
+| Load network photos with placeholders, failure state, and retry | [Network photo example](../examples/mobile-remote-image/README.md) |
 | Receive documents from the system Open Method | [Example of document received](../examples/mobile-documents/README.md) |
 | Drag files into or out of apps in split-screen mode | [System file drag and drop](../examples/mobile-file-drop/README.md) |
 | Read files, remember directories, export or share files | [File & Sharing Interface](desktop.md#ios-files-and-photos) |
@@ -160,11 +172,14 @@ Use back in interface when opening the system panel or requesting authorization 
 | Play clicks, confirmations and beeps | [Move SoundEffect Example](../examples/sound_effect/MOBILE.md) |
 | Play local videos and HTTPS HLS, pause and drag progress | [Move MediaPlayer Example](../examples/video/MOBILE.md) |
 | Request microphone access, access voice input | [Mobile voice input](desktop.md#mobile-voice-input) · [Example of competence](../examples/mobile-permissions/README.md) |
+| Read text aloud with the system voice and stop playback | [Read-aloud example](../examples/mobile-speech/README.md) |
 | Open system settings for browsers, other applications or current applications | [External links and setting interfaces](desktop.md#open-external-links-and-settings) |
 | Request screen screens when entering the playpage, restore system rotation policy when exiting | [Example of screen orientation](../examples/mobile-orientation/README.md) |
 | Toggle system column diagrams to indicate dark and immersion patterns | [Examples of system columns](../examples/mobile-system-bars/README.md) |
 | Show the offline status and adjust the sync strategy to traffic-based hours | [Example of network status](../examples/mobile-network/README.md) |
 | Keep screen bright during navigation, reading or playing | [Screen Lighting Interface](desktop.md#keep-the-display-awake-on-mobile) |
+| Adapt app work to power-saving mode and thermal pressure | [Mobile power example](../examples/mobile-power/README.md) |
+| Read acceleration and angular velocity during foreground use | [Rust motion example](../examples/mobile-motion/) |
 | Read current coordinates on arrival and keep track of positions on the map page | [foreground single and continuous positioning](desktop.md#mobile-location) |
 | Save status on back-to-back switch, open specified page from link | [Apply Events](desktop.md#mobile-app-events) |
 | Schedule local alarms, click notifications jump | [Examples of local notifications](../examples/mobile-notifications/README.md) |

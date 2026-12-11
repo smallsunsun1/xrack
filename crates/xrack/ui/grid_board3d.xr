@@ -1,0 +1,37 @@
+export component GridBoard3D inherits Rectangle {
+    in property <int> columns: 1;
+    in property <int> rows: 1;
+    in property <transform3d> frame: Transform3D.identity();
+
+    out property <bool> valid <- root.columns > 0 && root.rows > 0
+        && root.rows <= 9223372036854775807 / root.columns && Transform3D.is-invertible(root.frame);
+
+    private property <transform3d> inverse <- Transform3D.inverse(root.frame, Transform3D.identity());
+
+    visible: false;
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function center(cell: int, height: float, fallback: point3d) -> point3d {
+        let valid = root.valid && cell >= 0 && cell / root.columns < root.rows && Math.is-finite(height);
+        let point = valid ? Transform3D.map-point(root.frame,
+            Point3D.new(cell % root.columns + 0.5, height, cell / root.columns + 0.5)) : fallback;
+        root.finite(point) ? point : fallback
+    }
+
+    pure function cell-at(world: point3d) -> int {
+        let ready = root.valid && root.finite(world);
+        let point = ready ? Transform3D.map-point(root.inverse, world) : Point3D.new(-1, 0, -1);
+        let inside = ready && root.finite(point) && point.x >= 0 && point.z >= 0
+            && point.x < root.columns && point.z < root.rows;
+        let x = inside ? Math.floor(point.x) : -1;
+        let z = inside ? Math.floor(point.z) : -1;
+        inside && x < root.columns && z < root.rows ? z * root.columns + x : -1
+    }
+
+    pure function hit-cell(hit: hit3d) -> int {
+        hit.valid && hit.hit-kind == "geometry" ? root.cell-at(hit.position) : -1
+    }
+}

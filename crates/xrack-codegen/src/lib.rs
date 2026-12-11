@@ -3506,12 +3506,13 @@ struct Generator<'a> {
     view_empty_state_owners: BTreeMap<&'a str, &'a str>,
     source_scroll_targets: BTreeSet<&'a str>,
     geometry_targets: BTreeSet<&'a str>,
+    area_2d_targets: BTreeSet<&'a str>,
     scene_view_targets: BTreeSet<&'a str>,
     scene_item_targets: BTreeSet<&'a str>,
     scene_texture_size_targets: BTreeSet<&'a str>,
     spatial_pose_targets: BTreeSet<&'a str>,
     camera_2d_targets: BTreeSet<&'a str>,
-    character_state_targets: BTreeSet<&'a str>,
+    physics_body_targets: BTreeSet<&'a str>,
     spatial_bounds_targets: BTreeMap<&'a str, BTreeSet<SpatialBoundsProperty>>,
     render_stats_targets: BTreeSet<&'a str>,
     bound_viewports: Vec<OperationRef<'a>>,
@@ -3855,8 +3856,11 @@ impl<'a> Generator<'a> {
                     self.geometry_targets.insert(owner);
                     self.spatial_pose_targets.insert(owner);
                 }
-                "xr.geometry_read" => {
+                "xr.geometry_read" | "xr.trigger_3d_read" => {
                     self.register_geometry_read(child)?;
+                }
+                "xr.area_2d_read" => {
+                    self.area_2d_targets.insert(child.attr("owner")?);
                 }
                 "xr.scroll_control_read" if observed_scroll_read(child) => {
                     self.geometry_targets.insert(child.attr("owner")?);
@@ -3984,8 +3988,11 @@ impl<'a> Generator<'a> {
                                 self.geometry_targets.insert(owner);
                                 self.spatial_pose_targets.insert(owner);
                             }
-                            "xr.geometry_read" => {
+                            "xr.geometry_read" | "xr.trigger_3d_read" => {
                                 self.register_geometry_read(effect)?;
+                            }
+                            "xr.area_2d_read" => {
+                                self.area_2d_targets.insert(effect.attr("owner")?);
                             }
                             "xr.scene_touch" | "xr.scene_hit_touch" => {
                                 self.geometry_targets.insert(effect.attr("owner")?);
@@ -4235,8 +4242,10 @@ impl<'a> Generator<'a> {
                 .insert(bounds);
         } else if xrack_syntax::builtins::scene_node_pose_property(property).is_some() {
             self.spatial_pose_targets.insert(owner);
-        } else if xrack_syntax::builtins::character_state_property(property).is_some() {
-            self.character_state_targets.insert(owner);
+        } else if xrack_syntax::builtins::character_state_property(property).is_some()
+            || xrack_syntax::builtins::trigger_occupancy_property(property).is_some()
+        {
+            self.physics_body_targets.insert(owner);
         }
         Ok(())
     }
@@ -4335,18 +4344,18 @@ impl<'a> Generator<'a> {
             for handler in children(element, "xr.handler") {
                 let event = handler.attr("name")?;
                 if xrack_syntax::builtins::AREA_2D_EVENTS.contains(&event) {
-                    let body = self.typed_event_values(
-                        element,
-                        event,
-                        &[quote!(__xr_tag.to_owned()), quote!(__xr_handle)],
-                    )?;
+                    let mut values = vec![quote!(__xr_tag.to_owned()), quote!(__xr_handle)];
+                    if event == "area-crossed" && handler.parameters()?.len() == 3 {
+                        values.push(quote!(__xr_fraction));
+                    }
+                    let body = self.typed_event_values(element, event, &values)?;
                     arms.extend(quote!(#event => { #body },));
                 }
             }
             if !arms.is_empty() {
                 let method = area_2d_method(owner);
                 methods.extend(quote! {
-                    fn #method(&self, signal: ::xrack_runtime::Area2DSignal, __xr_tag: &str, __xr_handle: i64) {
+                    fn #method(&self, signal: ::xrack_runtime::Area2DSignal, __xr_tag: &str, __xr_handle: i64, __xr_fraction: f64) {
                         match signal.name() { #arms _ => {} }
                     }
                 });
@@ -5285,6 +5294,20 @@ impl<'a> Generator<'a> {
                 };
                 quote!(#receiver.__state.#handle.#getter())
             }
+            "xr.area_2d_read" => {
+                let target = op.attr("owner")?;
+                let getter = match value {
+                    "overlap-count" => quote!(area_2d_overlap_count),
+                    "overlap-handles" => quote!(area_2d_overlap_handles),
+                    "overlap-tags" => quote!(area_2d_overlap_tags),
+                    _ => return Err("unknown Area2D occupancy property".into()),
+                };
+                quote!(#receiver.__state.__binding_lifetime.item_mounts().#getter(#target))
+            }
+            "xr.game_clock_read" => {
+                let slot = timer_member(op.attr("owner")?, "slot");
+                quote!(#receiver.__state.#slot.fixed_tick())
+            }
             "xr.game_action_read" => {
                 let handle = focus_handle(owner(op));
                 let method = ident(value);
@@ -5566,6 +5589,15 @@ impl<'a> Generator<'a> {
                     let variant = format_ident!("{}", format!("{metric:?}"));
                     quote!(#receiver.__state.#handle.read(::xrack_runtime::GeometryMetric::#variant))
                 }
+            }
+            "xr.trigger_3d_read" => {
+                let handle = geometry_handle(owner(op));
+                let getter = match value {
+                    "overlap-count" => quote!(trigger_overlap_count),
+                    "overlap-handles" => quote!(trigger_overlap_handles),
+                    _ => return Err("unknown Trigger3D occupancy property".into()),
+                };
+                quote!(#receiver.__state.#handle.#getter())
             }
             "xr.dynamic_action" | "xr.dynamic_read" => return self.dynamic_expression(op, context),
             "xr.loader_external_status" => {
@@ -6504,6 +6536,67 @@ impl<'a> Generator<'a> {
                         ))
                     }
                     (
+                        TileFindLinkedPath,
+                        [tiles, columns, start, goal, blocking, links, optional @ ..],
+                    ) if optional.len() <= 2 => {
+                        let costs = optional.first().map_or_else(
+                            || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                            |costs| quote!(::xrack_runtime::TileCells::Model(&(#costs))),
+                        );
+                        let enter_goal = optional.get(1).cloned().unwrap_or_else(|| quote!(false));
+                        quote!(::xrack_runtime::find_linked_tile_path(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#start, #goal],
+                            ::xrack_runtime::TileCells::Model(&(#blocking)),
+                            ::xrack_runtime::TileCells::Model(&(#links)), #costs, #enter_goal,
+                        ))
+                    }
+                    (
+                        kind @ (TileCheckStageRoute | TileFindStageRoute),
+                        [tiles, columns, start, goal, links, doors, switches],
+                    ) => {
+                        let function = if kind == TileCheckStageRoute {
+                            quote!(::xrack_runtime::check_stage_route)
+                        } else {
+                            quote!(::xrack_runtime::find_stage_route)
+                        };
+                        quote!(#function(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#start, #goal],
+                            ::xrack_runtime::TileCells::Model(&(#links)),
+                            ::xrack_runtime::TileCells::Model(&(#doors)),
+                            ::xrack_runtime::TileCells::Model(&(#switches)),
+                        ))
+                    }
+                    (TileFlowField, [tiles, columns, goals, blocking, optional @ ..])
+                        if optional.len() <= 2 =>
+                    {
+                        let diagonal = optional.first().cloned().unwrap_or_else(|| quote!(false));
+                        let costs = optional.get(1).map_or_else(
+                            || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                            |costs| quote!(::xrack_runtime::TileCells::Model(&(#costs))),
+                        );
+                        quote!(::xrack_runtime::tile_flow_field(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns,
+                            ::xrack_runtime::TileCells::Model(&(#goals)),
+                            ::xrack_runtime::TileCells::Model(&(#blocking)), #diagonal, #costs,
+                        ))
+                    }
+                    (TileReachCosts, [tiles, columns, start, budget, blocking, optional @ ..])
+                        if optional.len() <= 2 =>
+                    {
+                        let model = |index| {
+                            optional.get(index).map_or_else(
+                                || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                                |model| quote!(::xrack_runtime::TileCells::Model(&(#model))),
+                            )
+                        };
+                        let costs = model(0);
+                        let occupied = model(1);
+                        quote!(::xrack_runtime::tile_reach_costs(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, #start, #budget,
+                            ::xrack_runtime::TileCells::Model(&(#blocking)), #costs, #occupied,
+                        ))
+                    }
+                    (
                         kind @ (FindNavigationPath3D | NearestReachableWaypoint3D),
                         [points, links, start, target @ ..],
                     ) => {
@@ -6545,22 +6638,63 @@ impl<'a> Generator<'a> {
                             blocking,
                             options @ ..,
                         ],
-                    ) if options.len() <= 2 => {
+                    ) if options.len() <= 4 => {
                         let function = if kind == TileContactCell {
-                            quote!(tile_contact_cell_with_surfaces)
+                            quote!(tile_terrain_contact_cell)
                         } else {
-                            quote!(move_tile_box_with_surfaces)
+                            quote!(move_tile_terrain_box)
                         };
-                        let one_way = options.first().map_or_else(
-                            || quote!(::xrack_runtime::TileCells::Slice(&[])),
-                            |tiles| quote!(::xrack_runtime::TileCells::Model(&(#tiles))),
-                        );
+                        let model = |index| {
+                            options.get(index).map_or_else(
+                                || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                                |tiles| quote!(::xrack_runtime::TileCells::Model(&(#tiles))),
+                            )
+                        };
+                        let one_way = model(0);
                         let ignored = options.get(1).cloned().unwrap_or_else(|| quote!(-1));
+                        let rise_right = model(2);
+                        let rise_left = model(3);
                         quote!(::xrack_runtime::#function(
                             ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
-                            #center, #half, #motion, ::xrack_runtime::TileSurfaces {
-                                blocking: ::xrack_runtime::TileCells::Model(&(#blocking)),
-                                one_way: #one_way, ignored_platform_row: #ignored,
+                            #center, #half, #motion, ::xrack_runtime::TileTerrain {
+                                surfaces: ::xrack_runtime::TileSurfaces {
+                                    blocking: ::xrack_runtime::TileCells::Model(&(#blocking)),
+                                    one_way: #one_way, ignored_platform_row: #ignored,
+                                },
+                                rise_right: #rise_right, rise_left: #rise_left,
+                            },
+                        ))
+                    }
+                    (
+                        TileBoxClear,
+                        [
+                            tiles,
+                            columns,
+                            width,
+                            height,
+                            center,
+                            half,
+                            blocking,
+                            slopes @ ..,
+                        ],
+                    ) if slopes.len() <= 2 => {
+                        let model = |index| {
+                            slopes.get(index).map_or_else(
+                                || quote!(::xrack_runtime::TileCells::Slice(&[])),
+                                |tiles| quote!(::xrack_runtime::TileCells::Model(&(#tiles))),
+                            )
+                        };
+                        let rise_right = model(0);
+                        let rise_left = model(1);
+                        quote!(::xrack_runtime::tile_box_clear(
+                            ::xrack_runtime::TileCells::Model(&(#tiles)), #columns, [#width, #height],
+                            #center, #half, ::xrack_runtime::TileTerrain {
+                                surfaces: ::xrack_runtime::TileSurfaces {
+                                    blocking: ::xrack_runtime::TileCells::Model(&(#blocking)),
+                                    one_way: ::xrack_runtime::TileCells::Slice(&[]),
+                                    ignored_platform_row: -1,
+                                },
+                                rise_right: #rise_right, rise_left: #rise_left,
                             },
                         ))
                     }
@@ -14145,6 +14279,9 @@ impl<'a> Generator<'a> {
             });
         }
         if kind == Some(ItemKind::Area2D) {
+            if self.area_2d_targets.contains(element_key(element)?) {
+                out.extend(quote!(#name.observe_area_2d_occupancy();));
+            }
             let events: Vec<_> = children(element, "xr.handler")
                 .filter_map(|handler| handler.attribute("name"))
                 .filter(|event| xrack_syntax::builtins::AREA_2D_EVENTS.contains(event))
@@ -14153,9 +14290,9 @@ impl<'a> Generator<'a> {
                 let method = area_2d_method(element_key(element)?);
                 out.extend(quote! {
                     let __xr_area_owner = self.as_weak();
-                    #name.listen_for_area_2d(&[#(#events),*], move |signal, tag, handle| {
+                    #name.listen_for_area_2d_events(&[#(#events),*], move |signal, tag, handle, fraction| {
                         if let Some(owner) = __xr_area_owner.upgrade() {
-                            owner.#method(signal, tag, handle);
+                            owner.#method(signal, tag, handle, fraction);
                         }
                     });
                 });
@@ -17779,8 +17916,8 @@ impl<'a> Generator<'a> {
             if self.spatial_pose_targets.contains(target) {
                 initial.extend(quote!(.with_spatial_pose()));
             }
-            if self.character_state_targets.contains(target) {
-                initial.extend(quote!(.with_character_state()));
+            if self.physics_body_targets.contains(target) {
+                initial.extend(quote!(.with_physics_body_state()));
             }
             if let Some(bounds) = self.spatial_bounds_targets.get(target) {
                 let local = bounds.contains(&SpatialBoundsProperty::Local);
@@ -18432,8 +18569,9 @@ impl<'a> Generator<'a> {
                         "time-scale",
                         quote!(::xrack_runtime::TimerConfig::DEFAULT_GAME_TIME_SCALE),
                     )?;
+                    let initial = self.binding_value_or(timer, "initial-tick", quote!(0_i64))?;
                     (
-                        quote!(::xrack_runtime::TimerConfig::scaled_fixed_step(#rate, #limit, #scale)),
+                        quote!(::xrack_runtime::TimerConfig::scaled_fixed_step(#rate, #limit, #scale).with_initial_tick(#initial)),
                         "step",
                     )
                 } else {
@@ -21720,7 +21858,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 116,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 117,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
@@ -22123,12 +22261,13 @@ fn generate_with_resources(
             view_empty_state_owners: BTreeMap::new(),
             source_scroll_targets: BTreeSet::new(),
             geometry_targets: BTreeSet::new(),
+            area_2d_targets: BTreeSet::new(),
             scene_view_targets: BTreeSet::new(),
             scene_item_targets: BTreeSet::new(),
             scene_texture_size_targets: BTreeSet::new(),
             spatial_pose_targets: BTreeSet::new(),
             camera_2d_targets: BTreeSet::new(),
-            character_state_targets: BTreeSet::new(),
+            physics_body_targets: BTreeSet::new(),
             spatial_bounds_targets: BTreeMap::new(),
             render_stats_targets: BTreeSet::new(),
             bound_viewports: Vec::new(),

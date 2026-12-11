@@ -83,6 +83,40 @@ Opens [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) a real-time
 
 In the level you can switch **Floor art** and **Canopy** to draw the decorations below and above the characters, **Brush** select frames or erase them, **Rotate** and **Mirror brush** adjust the direction. Write decorations to `.xrstage` while saving. Directly open files can also be edited, and VS Code will highlight topographic symbols, tags, layering titles and the direction of the drawings. [Decorative Format](controls.md#2d-level-decoration)
 
+The language server checks unsaved `.xrstage` edits for uneven terrain and layer rows, invalid marker coordinates, duplicate IDs and invalid frame transforms. Use **Outline** to jump to a marker or art layer. Completion suggests section headers and marker kinds.
+
+**XRack: Open Stage Grid** opens a visual terrain editor beside the `.xrstage` file. Click a cell with **Inspect** to locate its source token. Choose **Floor** or **Wall**, then click or drag to edit the draft. Each stroke is one VS Code undo step. Entry, objective and marker cells are protected, and a stroke crossing any protected cell is rejected as a whole. **Live Preview** opens the same draft in the playable 2D and 3D views.
+
+In **Objects**, select an open cell to add a spawn, pickup, trigger or waypoint. Choose an existing marker to change its kind, ID or tag, move it to another cell, remove it, or reveal its declaration with **Go to source**. **Move entry** and **Move objective** let you pick a new floor cell for `S` or `G`. Each operation edits the draft in one undo step and retains comments and art layers. For a turn-grid stage, check **Problems** if moving a role breaks its route.
+
+For a standard stage, add a waypoint at the landing cell, then create a **portal** and select its **Destination**. The text editor completes the destination ID and **Go to Definition** opens the target marker. Renaming a target in **Objects** updates its incoming portal links in the same undo step.
+
+Use **Go to exit** in [Portal Crossing](../examples/beacon-relay/portal-crossing.xrstage) to cross isolated rooms through two portals. The grid and Tiled importer check whether the objective is reachable in the direction the portals are defined. While playing, editing a portal destination keeps collected pickups and replans the remaining route.
+
+Add a **checkpoint** in **Objects** to author a respawn location. Walking or landing on its tile activates it. **Respawn** moves to the current location of that marker and keeps collected pickups. If no checkpoint is active, the player respawns at the entrance. You can move the active checkpoint in an unsaved draft and then try its new position.
+
+Use **Save Game…** in the preview toolbar to save the active checkpoint and collected pickups to a separate `.save.json` file. When you reopen the same stage, **Open Game Save…** resumes at that checkpoint. The editor suggests a save filename beside the level, and the `.xrstage` file remains the source for level layout. The standard player checks the stage contents before restoring progress. [Stage save API](controls.md#tilestageplayer)
+
+Use **Objects** to place a **door** on a floor tile, then add a **switch** that names it. In [Door Trial](../examples/beacon-relay/stage-doors.xrstage), click the switch in the 2D map, wait for the rover to open the door, and choose **Go to exit**. Both views show the open passage. The editor completes door IDs, jumps to their definitions and keeps incoming switch references in sync when you rename a door in the grid.
+
+Stage diagnostics and Tiled import check for a complete route from the entry with every door initially closed. [One-Way Trial](../examples/beacon-relay/stage-one-way.xrstage) uses one portal to reach a switch and a return portal to continue through its door. Removing the return portal produces an unreachable-stage diagnostic. A search that reaches its budget is reported as unverified in the editor.
+
+Choose **Guide to exit** in a standard stage with switches to watch the rover follow a complete route. The guide uses the current door state and the rover's position. It shows the route in both views and recalculates after a portal landing or a valid edit.
+
+Open [Stage Campaign](../examples/beacon-relay/stage-campaign.xr) with **XRack: Open Live Preview** to play several stages in order. Use **Next stage** after reaching an exit. **Save Game…** and **Open Game Save…** also work in the campaign and restore both the unlocked levels and the active checkpoint. [Campaign API](controls.md#tilestagecampaign)
+
+Select **BranchingStageCampaignDemo** in the preview's component menu. After Door Trial, use **Choose stage** to take either path. The picker keeps Final Relay locked until both paths have been cleared.
+
+Open [Duo Relay](../examples/beacon-relay/duo-relay.xr) with **XRack: Open Live Preview** to try the split-screen camera. Simulate the second gamepad, drive right, and switch between **Show 3D** and **Show 2D** while both panes are active. [Split-screen API](controls.md#adaptive-split-screen)
+
+Add `// xrack: turn-grid` on its own line to enable the turn-based scenario checks and completions. VS Code checks the scout, gate and switch roles, positive `cost=` tags, and whether the player can reach the switch with the gate closed. It suggests `scout` after `spawn`, `gate` and `switch` after `trigger`, and movement cost tags on waypoints. A line beginning with `//` is a comment in `.xrstage` files. [Turn Relay scenarios](controls.md#author-a-turn-based-grid-scenario)
+
+Choose **XRack: Open Live Preview** directly from a `.xrstage` editor to play its current draft. Turn-grid stages use the same `GridTurnGame` rules as Turn Relay; other stages use `TileStagePlayer`. The two boards reload as you edit, and an invalid draft leaves the last playable preview active until you fix it.
+
+In the standard stage player, an edit that keeps the map dimensions applies in the running preview. The rover keeps its position and collected pickups. If it is walking, the player recalculates its route and follows a moved exit. A rejected draft, including a new wall that would overlap the rover, leaves the current run playable. Resizing the map starts a new run. Use **Reload stage** to restart from the latest accepted draft.
+
+In a turn-grid stage, editing a board of the same size keeps the current round, units, action points, open gate and explored cells. If an edit blocks the next step, movement stops before entering the new obstacle and spends no points for that step. Gameplay edits become part of the game's **Undo** and **Redo** history once the move settles or the next player turn begins. **Reset** loads the latest accepted board and starts a fresh match.
+
 The main interpreter preview displays the corresponding operation according to the callbacks `import-stage(contents: string) -> bool` and `export-stage() -> string` of the entry component. The VS Code file selector determines where to read and write, and the component receives or returns UTF-8 text up to 1 MiB. Marker Workshop validates the import with `TileStageCodec` and updates 2D maps, 3D scenes and collisions. Desktop applications can open the same file **Open…** or `--stage PATH`. [Level Format](controls.md#text-level-objects-tilestagecodec-and-tilestage3d)
 
 <a name="导入-tiled-地图"></a>
@@ -95,7 +129,47 @@ A limited positive map currently supports up to 4096 cells. TMX Layers can be us
 
 The same layer can use multiple PNG collections, including external `.tsx` and `.tsj`. The photo path of the external atlas statement relative to the statement document. Importer types the size of the size that is used into a compact image and renumbers it to keep the original layer and direction. VS Code uses the `xrackc` attached to the plugin. Imports native XML maps, original XML Atlass or maps that need to be combined with multiple atlases using the Node command line, you can use `XRACKC` to point to the compiler. [Original TMX sample](../examples/beacon-relay/tiled-native.tmx) · [Multiple Atlas JSON Samples](../examples/beacon-relay/tiled-multi.tmj)
 
-Mark with point objects `entry`, `exit`, `spawn`, `pickup`, `trigger` or `waypoint`. Retains the name and optional `tag` attribute for pick-up and trigger tags. When the entry or export is omitted, the importer selects a pair of connected open spaces. VS Code uses the unsaved draft of the current map and maintains the existing output directory. [Example: Tiled Map](../examples/beacon-relay/tiled-stage.tmj)
+Mark with point objects `entry`, `exit`, `spawn`, `pickup`, `trigger`, `waypoint`, `portal`, `checkpoint`, `door` or `switch`. Set a portal's string `target` property to the name of a portal or waypoint, and set a switch's `target` to the name of a door. The importer retains the name and optional `tag` for pickups, triggers and checkpoints. When the entry or exit is omitted, the importer selects a pair of connected open spaces. VS Code uses the unsaved draft of the current map and maintains the existing output directory. [Tiled map example](../examples/beacon-relay/tiled-stage.tmj)
+
+#### Import a Tiled platformer
+
+Set the map's string property `xr_mode` to `platformer` in [the sample TMX](../examples/beacon-relay/tiled-platformer.tmx) or your own finite orthogonal map. Use a tile layer named **Collision**, or set its string property `xr_role` to `collision`. In the tileset, set `xr_collision` on tiles that need a special shape. The values are `solid`, `none`, `one-way`, `rise-right` and `rise-left`. Untagged nonempty collision tiles are blocks.
+
+Use two point objects with classes `entry` and `exit`, placed at or just above ground. The player probes one tile down at each point. A horizontal flip swaps the slope direction. The importer checks the transformed triangle and reports its cell if it faces the ceiling, or if a transform moves a one-way collision face away from the top. [Tiled tile transformations](https://doc.mapeditor.org/en/latest/reference/global-tile-ids/)
+
+Run **XRack: Import Tiled Stage…** with the map. The generated `stage.xr` uses [TilePlatformPlayer](controls.md#tileplatformplayer) and the packed PNG atlas when the source has artwork. Use the arrow keys to play, switch on **Collision** to inspect the imported shapes, and try **Go to exit** to test a route. To import and run the sample as a native Rust application, use `bazel run //examples/beacon-relay:play_imported_platformer`. Top-down maps continue to produce `stage.xrstage`.
+
+For stage objects, add `checkpoint` and `pickup` point objects and `hazard` rectangles in Tiled. Place checkpoints at or just above ground and keep hazard rectangles unrotated. Give objects unique names for stable progress across edits. A pickup can also carry a string `tag` for game logic. In [the platformer objects sample](../examples/beacon-relay/tiled-platformer-objects.tmx), run right to collect the first item and activate the checkpoint. Walk into the red hazard to respawn, then jump over it to reach the second item. The native sample uses `bazel run //examples/beacon-relay:play_imported_platformer -- --objects`.
+
+#### Reimport a Tiled platformer
+
+Put game logic, custom controls and styling in `stage.xr`. The reimport command owns `terrain.generated.xr` and records the source map in `.xrack-tiled.json`. Open the bundle's `stage.xr` and run **XRack: Reimport Tiled Platformer**. The command uses the latest Tiled source, including the unsaved buffer when open in VS Code. It publishes a new terrain module and reuses an atlas revision when its image is unchanged. An invalid map or an edited generated module leaves the previous terrain playable.
+
+The open preview reloads the generated terrain with the same entry component. It keeps the player's position and velocity when the map dimensions, body size and current footprint remain valid. If the new layout blocks that position, the player returns to the entry. An active route is planned again against the new map after the player has ground support.
+
+From the command line, use `node crates/xrack-lsp/vscode/tiled-stage.js --reimport path/to/map-xrack`.
+
+### Test a moving 3D destination
+
+Open [Traverse Relay](../examples/relay-outpost/traverse-relay.xr) in Live Preview. Choose **Track beacon**, then choose **Move beacon** while the character is jumping or after it arrives. Watch the route request count and the final position to see when [the navigator](controls.md#reach-moving-targets-and-replan-3d-routes) chooses a new route.
+
+In [Obstacle Relay](../examples/relay-outpost/obstacle-relay.xr), start **Go to beacon** and choose **Close lane** before the character reaches the gate. The character takes a side lane using the same baked mesh. Try **Seal passage**, then **Open gate** to see an unreachable request resume. [Obstacle API](controls.md#dynamic-obstacles-on-a-3d-navigation-mesh)
+
+Enable **Approach blocked goals** before sending the character through a sealed passage. The preview shows the character walk to the reachable edge and wait. Choose **Open gate** to let the same request finish. [Partial-route API](controls.md#partial-routes-on-a-3d-navigation-mesh)
+
+Open **Passage Relay** and choose **Dispatch both**. The preview shows which courier holds the crossing permit and how many are waiting. Choose **Withdraw East** while East is queued to watch West finish and the queue empty. [Passage Relay](../examples/relay-outpost/passage-relay.xr) · [Passage API](controls.md#reserve-a-shared-3d-passage)
+
+Open **Cross Dock** and dispatch the rovers along intersecting or head-on routes. Choose **Raised deck** to see how many candidate moves the planner rejects at the marked walkable edges. The rovers continue to their original docks. [Cross Dock](../examples/relay-outpost/cross-dock.xr) · [Local avoidance API](controls.md#local-avoidance-for-3d-ground-navigation)
+
+In **Aisle Crossing**, dispatch the two carts and choose **Close lane** before either reaches the crossing. The colored dots show the updated tile routes as the carts detour to their original docks. [Aisle Crossing](../examples/beacon-relay/aisle-crossing.xr) · [Tile navigation and avoidance](controls.md#local-avoidance-for-2d-tile-navigation)
+
+Open **Sensor Patrol**, select **Corner**, then cycle the sensor shape. The preview shows when the same relative corner position falls inside the rectangle and outside the rounded sensor. [Sensor Patrol](../examples/beacon-relay/sensor-patrol.xr)
+
+Choose **Center**, then **Add partner** to see both occupants in **Sensor Patrol**. Moving the first scout **Outside** leaves the partner in the snapshot. Open the inspection panel to read the current count, handles and tags. [Area2D occupancy](controls.md#2d-sensory-area)
+
+In **Sensor Patrol**, select **Outside**, then **Dash**. The scout crosses the sensor between displayed poses. Watch the entry percentage for first contact along the dash and the crossing count. Choose **Teleport** to reposition it and retain the previous crossing count. [Area2D crossings](controls.md#2d-sensory-area)
+
+In **Trigger Patrol**, move Alpha and Beta into the same 3D sensor. Inspect `count`, `occupants` and `reported` to compare the declared trigger state with the physics query. Disable the sensor or remove a scout to watch the lists update. [Trigger Patrol](../examples/puzzle3d/trigger-patrol.xr)
 
 ### Step through .xr code
 

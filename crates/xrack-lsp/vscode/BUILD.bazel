@@ -64,5 +64,6 @@ filegroup(
         ("preview_gamepad", "preview-gamepad.test.js"),
         ("preview_queue", "preview-queue.test.js"),
         ("scene_translation", "scene-translation.test.js"),
+        ("stage_grid", "stage-grid.test.js"),
     ]
 ]

@@ -1,0 +1,40 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+exports_files(
+    ["reader.xr", "assets/blank.png", "assets/codes.png"],
+    visibility = ["//bindings/mobile/consumer:__pkg__"],
+)
+
+xr_ui_library(
+    name = "barcode_ui",
+    src = "reader.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.mobile_barcodes",
+    compile_data = ["assets/blank.png", "assets/codes.png"],
+    display_name = "XRack Barcode Reader",
+    ios_bundle_id = "dev.xrack.mobile-barcodes",
+    ios_infoplists = ["Info.plist"],
+    deps = [":barcode_ui"],
+)
+
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    compile_data = ["reader.xr"],
+    edition = "2024",
+    deps = [
+        ":barcode_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)

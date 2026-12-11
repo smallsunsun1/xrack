@@ -13,13 +13,13 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIBarButtonItem, UIBarButtonItemStyle, UIBarButtonSystemItem,
-    UIKeyboardDidChangeFrameNotification, UIKeyboardType, UIPasteboard, UIReturnKeyType,
-    UIScrollViewDelegate, UITextAutocapitalizationType, UITextAutocorrectionType,
-    UITextContentType, UITextContentTypeAddressCity, UITextContentTypeAddressState,
-    UITextContentTypeCountryName, UITextContentTypeEmailAddress, UITextContentTypeFamilyName,
-    UITextContentTypeFullStreetAddress, UITextContentTypeGivenName, UITextContentTypeMiddleName,
-    UITextContentTypeName, UITextContentTypeNewPassword, UITextContentTypeOneTimeCode,
-    UITextContentTypePassword, UITextContentTypePostalCode, UITextContentTypeStreetAddressLine1,
+    UIKeyboardType, UIPasteboard, UIReturnKeyType, UIScrollViewDelegate,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentType,
+    UITextContentTypeAddressCity, UITextContentTypeAddressState, UITextContentTypeCountryName,
+    UITextContentTypeEmailAddress, UITextContentTypeFamilyName, UITextContentTypeFullStreetAddress,
+    UITextContentTypeGivenName, UITextContentTypeMiddleName, UITextContentTypeName,
+    UITextContentTypeNewPassword, UITextContentTypeOneTimeCode, UITextContentTypePassword,
+    UITextContentTypePostalCode, UITextContentTypeStreetAddressLine1,
     UITextContentTypeStreetAddressLine2, UITextContentTypeSublocality,
     UITextContentTypeTelephoneNumber, UITextContentTypeURL, UITextContentTypeUsername, UITextField,
     UITextFieldDelegate, UITextFieldTextDidChangeNotification, UITextInput, UITextInputTraits,
@@ -597,7 +597,7 @@ pub(crate) struct TextInput {
     delegate: Retained<TextDelegate>,
     undo_manager: super::keyboard::UndoManagerSlot,
     center: Retained<NSNotificationCenter>,
-    observers: [Retained<NSObject>; 3],
+    observers: [Retained<NSObject>; 2],
     revision: Rc<Revision>,
     applied: u64,
     focused: Option<(Target, Mode)>,
@@ -643,12 +643,6 @@ impl TextInput {
             let queue = NSOperationQueue::mainQueue();
             let field_change = text_changes(field.clone(), false, actions.clone());
             let view_change = text_changes(multiline.clone(), true, actions);
-            let geometry_update = {
-                let events = events.clone();
-                RcBlock::new(move |_: NonNull<NSNotification>| {
-                    events.post(UserEvent::IosContentGeometryChanged);
-                })
-            };
             let observers = [
                 center.addObserverForName_object_queue_usingBlock(
                     Some(UITextFieldTextDidChangeNotification),
@@ -661,12 +655,6 @@ impl TextInput {
                     Some(multiline.view()),
                     Some(&queue),
                     &view_change,
-                ),
-                center.addObserverForName_object_queue_usingBlock(
-                    Some(UIKeyboardDidChangeFrameNotification),
-                    None,
-                    Some(&queue),
-                    &geometry_update,
                 ),
             ];
             Some(Self {

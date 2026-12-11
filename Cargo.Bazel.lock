@@ -1,5 +1,5 @@
 {
-  "checksum": "4b09a31fca32bb2c0afa180f661fc9a79789a0a330202161ad20bc4b2e5be5f1",
+  "checksum": "504edc774e482b44a5c511ac028e00247136b5f1f4114f9a21e9c7f60b1d9815",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -14518,6 +14518,54 @@
         {
           "Library": {
             "crate_name": "objc2_core_location",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.2.2"
+    },
+    "objc2-core-motion 0.2.2": {
+      "common_attrs": {
+        "crate_features": [
+          "CMAccelerometer",
+          "CMGyro",
+          "CMLogItem",
+          "CMMotionManager",
+          "block2"
+        ],
+        "deps": [
+          {
+            "id": "block2 0.5.1",
+            "target": "block2"
+          },
+          {
+            "id": "objc2 0.5.3",
+            "target": "objc2"
+          },
+          {
+            "id": "objc2-foundation 0.2.2",
+            "target": "objc2_foundation"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "objc2_core_motion",
+      "license": "MIT",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "objc2-core-motion",
+      "package_url": "https://github.com/madsmtm/objc2",
+      "repository": {
+        "Http": {
+          "sha256": "7e71f121971077091c41a1ea1f51c1661ca18083630941d3a358b077fa08c3a3",
+          "url": "https://static.crates.io/crates/objc2-core-motion/0.2.2/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "objc2_core_motion",
             "crate_root": "src/lib.rs"
           }
         }
@@ -31798,6 +31846,10 @@
                 "target": "objc2_core_location"
               },
               {
+                "id": "objc2-core-motion 0.2.2",
+                "target": "objc2_core_motion"
+              },
+              {
                 "id": "objc2-foundation 0.2.2",
                 "target": "objc2_foundation"
               },
@@ -34141,6 +34193,7 @@
     "objc2-core-foundation 0.3.2",
     "objc2-core-graphics 0.3.2",
     "objc2-core-location 0.2.2",
+    "objc2-core-motion 0.2.2",
     "objc2-core-text 0.3.2",
     "objc2-foundation 0.2.2",
     "objc2-foundation 0.3.2",

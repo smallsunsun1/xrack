@@ -322,6 +322,8 @@ struct Commands {
     application_state: tokio::sync::watch::Sender<ApplicationState>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     state_handler: RefCell<Option<StateHandler>>,
+    #[cfg(target_os = "ios")]
+    motion: crate::ios::motion::MotionService,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     url_handler: RefCell<Option<UrlHandler>>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -387,6 +389,13 @@ impl Desktop {
         commands.application_data_dir.clone()
     }
 
+    /// Open a durable snapshot store in the mobile application's private data directory.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn application_state_store(&self) -> Result<crate::ApplicationStateStore, String> {
+        self.application_data_dir()
+            .map(crate::ApplicationStateStore::new)
+    }
+
     /// Locate private, discardable storage for this Android or iOS application.
     /// The system may remove cached files. Create needed directories before writing.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -408,6 +417,86 @@ impl Desktop {
     pub fn watch_network(&self) -> Result<crate::NetworkWatch, String> {
         let _commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
         crate::NetworkWatch::new(
+            #[cfg(target_os = "android")]
+            &_commands.android_app,
+        )
+    }
+
+    /// Subscribe to accelerometer or gyroscope readings while the app is active.
+    ///
+    /// Sampling pauses in the background and resumes with the next foreground session.
+    /// The requested period is a hint, with a minimum of five milliseconds.
+    /// Returns an error if the device does not provide the requested sensor.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn watch_motion(
+        &self,
+        sensor: crate::MotionSensor,
+        period: std::time::Duration,
+    ) -> Result<crate::MotionUpdates, String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        crate::MotionUpdates::new(
+            #[cfg(target_os = "android")]
+            &commands.android_app,
+            #[cfg(target_os = "ios")]
+            &commands.motion,
+            sensor,
+            period,
+        )
+    }
+
+    /// Decode distinct textual barcodes from a local image on a worker thread.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn decode_image_barcodes(
+        &self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<Vec<crate::DecodedBarcode>, String> {
+        let _commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        crate::barcode::decode(
+            path.into(),
+            #[cfg(target_os = "android")]
+            _commands.android_app.clone(),
+        )
+        .await
+    }
+
+    /// Speak text through the system voice. Starting another utterance stops the current one.
+    /// Dropping the future stops its utterance without affecting a newer request.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub async fn speak_text(
+        &self,
+        text: &str,
+        options: crate::SpeechOptions,
+    ) -> Result<crate::SpeechOutcome, String> {
+        options.validate(text)?;
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        #[cfg(target_os = "android")]
+        let result = crate::android::speech::speak(&commands.android_app, text, &options).await;
+        #[cfg(target_os = "ios")]
+        let result = {
+            drop(commands);
+            crate::ios::speech::speak(text, &options).await
+        };
+        result
+    }
+
+    /// Stop the current utterance. Its pending request completes with `SpeechOutcome::Stopped`.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn stop_speech(&self) -> Result<(), String> {
+        let _commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        #[cfg(target_os = "android")]
+        return crate::android::speech::stop(&_commands.android_app);
+        #[cfg(target_os = "ios")]
+        {
+            crate::ios::speech::stop();
+            Ok(())
+        }
+    }
+
+    /// Observe the current power-saving policy and thermal state.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn watch_power(&self) -> Result<crate::PowerWatch, String> {
+        let _commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        crate::PowerWatch::new(
             #[cfg(target_os = "android")]
             &_commands.android_app,
         )
@@ -671,6 +760,25 @@ impl DesktopWindow {
             return Err("Request a location from the active application.".into());
         }
         Ok((commands.events(self.key), lifecycle))
+    }
+
+    /// Limit continuous animation refreshes for this window. Zero uses the display cadence.
+    ///
+    /// The window may refresh sooner for user input, layout changes, and ordinary timers.
+    pub fn set_animation_frame_rate(&self, frames_per_second: u16) -> Result<(), String> {
+        let commands = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?;
+        if commands
+            .events(self.key)
+            .post(UserEvent::SetAnimationFrameRate(frames_per_second))
+        {
+            Ok(())
+        } else {
+            Err("the XRack desktop is closed".into())
+        }
     }
 
     /// Request that the system keep the screen awake while this window is open
@@ -972,6 +1080,29 @@ impl DesktopWindow {
             .map_err(|_| "the window closed before the photo was saved")?
     }
 
+    /// Pick one phone or email through the system contacts interface.
+    /// Cancellation returns `Ok(None)`.
+    pub async fn select_contact(
+        &self,
+        field: crate::ContactField,
+    ) -> Result<Option<crate::SelectedContact>, String> {
+        let events = self
+            .desktop
+            .0
+            .upgrade()
+            .ok_or("the XRack desktop is closed")?
+            .events(self.key);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if !events.post(UserEvent::SelectContact(
+            crate::contact_selection::Request { field, reply },
+        )) {
+            return Err("the XRack desktop is closed".into());
+        }
+        result
+            .await
+            .map_err(|_| "the window closed before the contact picker finished")?
+    }
+
     /// Pick images with the mobile system picker. The selection owns app-local copies.
     /// The selection limit must be positive. Cancellation returns `Ok(None)`.
     pub async fn select_photos(
@@ -981,6 +1112,54 @@ impl DesktopWindow {
         if selection_limit == 0 {
             return Err("The photo selection limit must be positive.".into());
         }
+        self.select_media(
+            crate::media_selection::MediaKind::Photos,
+            selection_limit,
+            None,
+        )
+        .await
+        .map(|selection| selection.map(crate::PhotoSelection))
+    }
+
+    /// Pick videos through the system media picker, with a total budget of 256 MiB.
+    ///
+    /// Keep the returned selection alive while playing or copying its files.
+    /// Cancellation returns `Ok(None)`.
+    pub async fn select_videos(
+        &self,
+        selection_limit: usize,
+    ) -> Result<Option<crate::VideoSelection>, String> {
+        self.select_videos_with_byte_limit(selection_limit, 256 * 1024 * 1024)
+            .await
+    }
+
+    /// Pick up to 32 videos and limit the total size of the app-local copies.
+    pub async fn select_videos_with_byte_limit(
+        &self,
+        selection_limit: usize,
+        max_total_bytes: u64,
+    ) -> Result<Option<crate::VideoSelection>, String> {
+        if !(1..=32).contains(&selection_limit) {
+            return Err("The video selection limit must be between 1 and 32.".into());
+        }
+        if max_total_bytes == 0 || max_total_bytes > i64::MAX as u64 {
+            return Err("The video selection byte limit must be positive and fit in a signed 64-bit integer.".into());
+        }
+        self.select_media(
+            crate::media_selection::MediaKind::Videos,
+            selection_limit,
+            Some(max_total_bytes),
+        )
+        .await
+        .map(|selection| selection.map(crate::VideoSelection))
+    }
+
+    async fn select_media(
+        &self,
+        kind: crate::media_selection::MediaKind,
+        limit: usize,
+        max_total_bytes: Option<u64>,
+    ) -> Result<Option<crate::media_selection::MediaSelection>, String> {
         let events = self
             .desktop
             .0
@@ -988,15 +1167,17 @@ impl DesktopWindow {
             .ok_or("the XRack desktop is closed")?
             .events(self.key);
         let (reply, result) = tokio::sync::oneshot::channel();
-        if !events.post(UserEvent::SelectPhotos(crate::photo_selection::Request {
-            limit: selection_limit,
+        if !events.post(UserEvent::SelectMedia(crate::media_selection::Request {
+            kind,
+            limit,
+            max_total_bytes,
             reply,
         })) {
             return Err("the XRack desktop is closed".into());
         }
         result
             .await
-            .map_err(|_| "the window closed before the photo picker finished")?
+            .map_err(|_| "the window closed before the media picker finished")?
     }
 
     /// Schedule a local notification. The app must already have notification authorization.
@@ -1004,7 +1185,18 @@ impl DesktopWindow {
         &self,
         notification: crate::LocalNotification,
     ) -> Result<(), String> {
+        self.schedule_local_notification_with_actions(notification, Vec::new())
+            .await
+    }
+
+    /// Schedule a reminder with foreground buttons that each open an application route.
+    pub async fn schedule_local_notification_with_actions(
+        &self,
+        notification: crate::LocalNotification,
+        actions: Vec<crate::LocalNotificationAction>,
+    ) -> Result<(), String> {
         crate::local_notification::validate_id(&notification.id)?;
+        crate::local_notification::validate_actions(&actions)?;
         if notification.title.trim().is_empty() {
             return Err("A local notification requires a nonempty title.".into());
         }
@@ -1015,8 +1207,11 @@ impl DesktopWindow {
         {
             return Err("Notification permission has not been granted.".into());
         }
-        self.local_notification(crate::local_notification::Operation::Schedule(notification))
-            .await?;
+        self.local_notification(crate::local_notification::Operation::Schedule(
+            notification,
+            actions,
+        ))
+        .await?;
         self.refresh_permission_observers();
         Ok(())
     }
@@ -1538,6 +1733,8 @@ impl DesktopRuntime {
                 application_state: tokio::sync::watch::Sender::new(ApplicationState::Background),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 state_handler: RefCell::new(None),
+                #[cfg(target_os = "ios")]
+                motion: crate::ios::motion::MotionService::default(),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 url_handler: RefCell::new(None),
                 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1740,8 +1937,14 @@ impl DesktopRuntime {
             })
         {
             self.sync_screen_awake();
+            #[cfg(target_os = "ios")]
+            self.commands
+                .motion
+                .set_active(state == ApplicationState::Active);
             if state == ApplicationState::Background {
                 self.trim_render_caches();
+                #[cfg(target_os = "ios")]
+                crate::ios::speech::stop();
             }
             let handler = self.commands.state_handler.borrow().clone();
             if let Some(handler) = handler {
@@ -1754,6 +1957,8 @@ impl DesktopRuntime {
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn trim_render_caches(&mut self) {
+        // Android may destroy the window surface before reporting background.
+        Renderer::trim_shared_image_cache();
         for window in self.windows.values_mut() {
             window.trim_render_caches();
         }

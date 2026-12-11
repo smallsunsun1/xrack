@@ -3010,6 +3010,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-motion"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e71f121971077091c41a1ea1f51c1661ca18083630941d3a358b077fa08c3a3"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-core-location",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6248,6 +6260,7 @@ dependencies = [
  "xrack-assets",
  "xrack-ir",
  "xrack-parser",
+ "xrack-syntax",
 ]
 
 [[package]]
@@ -6398,6 +6411,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-location",
+ "objc2-core-motion",
  "objc2-foundation 0.2.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.2.2",

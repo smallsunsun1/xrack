@@ -15,7 +15,7 @@ struct TileWorldGeometry {
 
 struct TileWorldLayout {
     level: TileLevel, geometry: TileWorldGeometry, solids: [TileWorldSolid3D],
-    cell-bodies: [int], route: [int], revision: int,
+    cell-bodies: [int], route: [int], portal-links: [int], revision: int,
 }
 
 struct TileWorldBox { shape: string, position: point3d, size: vector3d }
@@ -36,6 +36,7 @@ export component TileWorld3D inherits Rectangle {
     out property <TileLevel> level <- root.committed.level;
     out property <[TileWorldSolid3D]> solids <- root.committed.solids;
     out property <[int]> route <- root.committed.route;
+    out property <[int]> portal-links <- root.committed.portal-links;
     out property <int> revision <- root.committed.revision;
     out property <int> wall-count <- Math.max(0, Model.count(root.solids) - 1);
     out property <scenemodel3d> scene <- Scene3D.prepare(root.solids);
@@ -44,6 +45,7 @@ export component TileWorld3D inherits Rectangle {
     private property <TileWorldLayout> committed;
     private property <[int]> patch-cells;
     private property <[int]> next-cells;
+    private property <[int]> next-links;
     private property <[int]> next-bodies;
     private property <[int]> created;
     private property <[TileWorldSolid3D]> next-solids;
@@ -172,13 +174,29 @@ export component TileWorld3D inherits Rectangle {
         root.wall(grid, level.columns);
     }
 
-    callback rebuild(level: TileLevel, grid: TileWorldGeometry) -> TileWorldResult => {
+    callback copy-links(links: [int], level: TileLevel) -> bool => {
+        root.next-links = [];
+        let count = Model.count(links);
+        if count == Model.count(level.cells) {
+            for target[cell] in links {
+                if target == -1 || (target != cell && Model.at(level.cells, cell, -1) == 0
+                    && Model.at(level.cells, target, -1) == 0) {
+                    Model.append(root.next-links, target);
+                }
+            }
+        }
+        Model.count(root.next-links) == count
+    }
+
+    callback rebuild(level: TileLevel, grid: TileWorldGeometry, links: [int]) -> TileWorldResult => {
         let ready = !root.busy;
         if ready {
             root.busy = true;
             root.result = TileWorldResult::Applied;
             root.next-cells = [];
-            if !root.valid-enclosure(level) { root.result = TileWorldResult::InvalidMap; }
+            if !root.valid-enclosure(level) || !root.copy-links(links, level) {
+                root.result = TileWorldResult::InvalidMap;
+            }
             else {
                 let rows = Model.count(level.cells) / level.columns;
                 if !root.valid-geometry(grid, level.columns, rows) { root.result = TileWorldResult::InvalidGeometry; }
@@ -195,7 +213,8 @@ export component TileWorld3D inherits Rectangle {
                         }
                     }
                     if root.result == TileWorldResult::Applied {
-                        let path = Tiles2D.find-path(root.next-cells, level.columns, level.entrance, level.exit, [1]);
+                        let path = Tiles2D.find-linked-path(root.next-cells, level.columns,
+                            level.entrance, level.exit, [1], root.next-links);
                         if root.require-route && Model.is-empty(path) { root.result = TileWorldResult::RouteBlocked; }
                         else {
                             root.stage-solids(level, grid, rows);
@@ -208,7 +227,7 @@ export component TileWorld3D inherits Rectangle {
                                 root.committed = TileWorldLayout {
                                     level: TileLevel { cells: root.next-cells, ..level }, geometry: grid,
                                     solids: root.next-solids, cell-bodies: root.next-bodies,
-                                    route: path, revision: root.revision + 1,
+                                    route: path, portal-links: root.next-links, revision: root.revision + 1,
                                 };
                             } else {
                                 for body in root.created { Physics3D.remove(root.physics, body); }
@@ -221,6 +240,7 @@ export component TileWorld3D inherits Rectangle {
                 }
             }
             root.next-cells = [];
+            root.next-links = [];
             let result = root.result;
             if result == TileWorldResult::Applied { root.changed(root.revision); }
             root.busy = false;
@@ -229,16 +249,24 @@ export component TileWorld3D inherits Rectangle {
     }
 
     callback apply(level: TileLevel) -> TileWorldResult => {
+        root.apply-linked(level, [])
+    }
+
+    callback apply-linked(level: TileLevel, links: [int]) -> TileWorldResult => {
         root.rebuild(level, TileWorldGeometry {
             origin: root.origin, cell-size: root.cell-size, wall-height: root.wall-height,
             floor-depth: root.floor-depth, wall-color: root.wall-color, floor-color: root.floor-color,
-        })
+        }, links)
     }
 
     callback replace-tiles(tiles: [int]) -> TileWorldResult => {
+        root.replace-linked-tiles(tiles, root.portal-links)
+    }
+
+    callback replace-linked-tiles(tiles: [int], links: [int]) -> TileWorldResult => {
         root.busy ? TileWorldResult::Busy
             : Model.count(tiles) != Model.count(root.level.cells) ? TileWorldResult::InvalidMap
-            : root.rebuild(TileLevel { cells: tiles, ..root.level }, root.committed.geometry)
+            : root.rebuild(TileLevel { cells: tiles, ..root.level }, root.committed.geometry, links)
     }
 
     callback with-wall(index: int, tile: int) -> TileLevel => {
@@ -257,7 +285,7 @@ export component TileWorld3D inherits Rectangle {
         root.busy ? TileWorldResult::Busy
             : current < 0 ? TileWorldResult::InvalidMap
             : current == tile ? TileWorldResult::Unchanged
-            : root.rebuild(root.with-wall(index, tile), root.committed.geometry)
+            : root.rebuild(root.with-wall(index, tile), root.committed.geometry, root.portal-links)
     }
 
 }

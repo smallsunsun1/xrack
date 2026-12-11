@@ -15,10 +15,14 @@ cc_library(
     name = "ios_authorization_frameworks",
     linkopts = [
         "-Wl,-needed_framework,AVFoundation",
+        "-Wl,-needed_framework,Contacts",
+        "-Wl,-needed_framework,ContactsUI",
         "-Wl,-needed_framework,CoreLocation",
+        "-Wl,-needed_framework,CoreMotion",
         "-Wl,-needed_framework,LocalAuthentication",
         "-Wl,-needed_framework,Security",
         "-Wl,-needed_framework,UserNotifications",
+        "-Wl,-needed_framework,Vision",
     ],
     target_compatible_with = ["@platforms//os:ios"],
 )

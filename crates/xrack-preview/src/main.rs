@@ -100,6 +100,7 @@ enum Request {
         buffers: BTreeMap<PathBuf, String>,
         component: Option<String>,
         scale: Option<f32>,
+        startup: Option<String>,
     },
     LoadMlir {
         filename: PathBuf,
@@ -125,6 +126,9 @@ enum Request {
     },
     SaveGameSave,
     LoadStage {
+        contents: String,
+    },
+    ReloadStage {
         contents: String,
     },
     SaveStage,
@@ -645,11 +649,22 @@ impl Host {
         buffers: BTreeMap<PathBuf, String>,
         component: Option<String>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        self.load_with_startup(filename, text, buffers, component, None)
+    }
+
+    fn load_with_startup(
+        &mut self,
+        filename: &str,
+        text: &str,
+        buffers: BTreeMap<PathBuf, String>,
+        component: Option<String>,
+        startup: Option<&str>,
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
         self.pending = None;
         self.start_renderer();
         let preview = xrack_compiler::prepare_preview(text, filename, buffers)
             .map_err(|error| failure(error.to_string()))?;
-        self.stage_module(preview, filename, component)
+        self.stage_module(preview, filename, component, startup)
     }
 
     fn stage_module(
@@ -657,6 +672,7 @@ impl Host {
         mut preview: PreviewModule,
         filename: &str,
         component: Option<String>,
+        startup: Option<&str>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let translations = preview.take_translation_catalog();
         let (program, assets) = if let Some(debugger) = &self.debugger {
@@ -676,6 +692,7 @@ impl Host {
             preview.components,
             preview.inputs.into_iter().collect(),
             component,
+            startup,
         )
     }
 
@@ -686,6 +703,7 @@ impl Host {
         components: Vec<String>,
         inputs: Vec<PathBuf>,
         component: Option<String>,
+        startup: Option<&str>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let selected = component
             .filter(|name| components.contains(name))
@@ -705,6 +723,13 @@ impl Host {
             && active.filename == filename
         {
             instance.restore_preview_state(&active.instance)?;
+        }
+        if let Some(startup) = startup
+            && instance.invoke(startup, &[])? != Some(Value::Bool(true))
+        {
+            return Err(failure(
+                "Stage could not be loaded. Check diagnostics in the stage editor.",
+            ));
         }
         let mut windows = Windows::new(Box::new(instance.clone()));
         if let Some(active) = &self.active
@@ -960,11 +985,16 @@ impl Host {
                 buffers,
                 component,
                 scale,
+                startup,
             } => {
                 if let Some(scale) = scale {
                     self.scale = Some(scale);
                 }
-                self.load(&filename, &text, buffers, component)
+                if let Some(startup) = startup.as_deref() {
+                    self.load_with_startup(&filename, &text, buffers, component, Some(startup))
+                } else {
+                    self.load(&filename, &text, buffers, component)
+                }
             }
             Request::LoadMlir {
                 filename,
@@ -977,7 +1007,7 @@ impl Host {
                 self.start_renderer();
                 let preview = xrack_compiler::prepare_mlir_preview(&source, &filename)
                     .map_err(|error| failure(error.to_string()))?;
-                self.stage_module(preview, &filename, component)
+                self.stage_module(preview, &filename, component, None)
             }
             Request::Activate { scene_selection } => {
                 let mut preview = self
@@ -1040,6 +1070,12 @@ impl Host {
             Request::SaveGameSave => self.save_game_file(game_file::GameFile::Save),
             Request::LoadStage { contents } => {
                 self.load_game_file(game_file::GameFile::Stage, Value::String(contents))
+            }
+            Request::ReloadStage { contents } => {
+                let accepted = game_file::reload_stage(self.game_file_instance()?, contents)?;
+                let (mut reply, frame) = self.render_active(accepted && !self.check)?;
+                reply.stage_loaded = Some(accepted);
+                Ok((reply, frame))
             }
             Request::SaveStage => self.save_game_file(game_file::GameFile::Stage),
             Request::ViewportStatistics { enabled } => {
@@ -1815,6 +1851,11 @@ mod tests {
                     if valid { root.stage = contents; }
                     valid
                 }
+                callback reload-stage(contents: string) -> bool => {
+                    let valid = Strings.contains(contents, "[markers]") && root.stage != "";
+                    if valid { root.stage = contents; }
+                    valid
+                }
                 callback export-stage() -> string => { root.stage }
             }
             export component WrongTypes inherits Window {
@@ -1865,6 +1906,29 @@ mod tests {
         assert_eq!(saved.stage_contents.as_deref(), Some(stage));
         assert!(saved.game_save_tokens.is_none() && saved.replay_tokens.is_none());
 
+        let draft = stage.replace("battery", "charge");
+        let active = host.active.as_ref().unwrap().scope;
+        let refreshed = host
+            .request(Request::ReloadStage {
+                contents: draft.clone(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(refreshed.stage_loaded, Some(true));
+        assert_eq!(host.active.as_ref().unwrap().scope, active);
+        assert!(host.pending.is_none());
+        let rejected = host
+            .request(Request::ReloadStage {
+                contents: "invalid stage".into(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(rejected.stage_loaded, Some(false));
+        assert_eq!(
+            host.request(Request::SaveStage).unwrap().0.stage_contents,
+            Some(draft)
+        );
+
         host.load(
             "preview-stage.xr",
             source,
@@ -1880,6 +1944,12 @@ mod tests {
             .0;
         assert!(active.stage_files.is_none());
         assert!(host.request(Request::SaveStage).is_err());
+        assert!(
+            host.request(Request::ReloadStage {
+                contents: stage.into()
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -2206,6 +2276,49 @@ export component Stepper inherits Window {
         })
         .unwrap();
         assert_eq!(value(&host), xrack_interpreter::HostValue::Int(3));
+    }
+
+    #[test]
+    fn startup_rejection_keeps_the_active_preview() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = |value, ready| {
+            format!(
+                "export component Stage inherits Window {{
+                    out property <int> cells: 0;
+                    callback initialize() -> bool => {{ root.cells = {value}; {ready} }}
+                }}"
+            )
+        };
+        let load = |host: &mut Host, value, ready| {
+            host.load_with_startup(
+                "stage-preview.xr",
+                &source(value, ready),
+                BTreeMap::new(),
+                None,
+                Some("initialize"),
+            )
+        };
+        load(&mut host, 48, true).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let cells = |host: &Host| host.active.as_ref().unwrap().instance.get("cells").unwrap();
+        assert_eq!(cells(&host), Value::Int(48));
+
+        assert!(load(&mut host, 0, false).is_err());
+        assert!(host.pending.is_none());
+        assert_eq!(cells(&host), Value::Int(48));
+
+        load(&mut host, 35, true).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        assert_eq!(cells(&host), Value::Int(35));
     }
 
     #[test]

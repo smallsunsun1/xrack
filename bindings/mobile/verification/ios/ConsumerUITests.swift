@@ -3,6 +3,183 @@ import XCTest
 
 final class ConsumerUITests: XCTestCase {
     @MainActor
+    func testMotionSensorsReportSimulatorAvailability() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--motion"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Motion idle"].waitForExistence(timeout: 15))
+        app.buttons["Start motion"].tap()
+        XCTAssertTrue(app.staticTexts["Motion unavailable"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The accelerometer is unavailable."].exists)
+        XCTAssertTrue(app.staticTexts["The gyroscope is unavailable."].exists)
+        app.buttons["Stop motion"].tap()
+        XCTAssertTrue(app.staticTexts["Motion stopped"].waitForExistence(timeout: 5))
+        #else
+        throw XCTSkip("This test covers unavailable Core Motion sensors in the simulator.")
+        #endif
+    }
+
+    @MainActor
+    func testApplicationStateStoreSurvivesColdLaunchAndClearsSelectedPreferences() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func launch(reset: Bool = false) {
+            app.launchArguments = ["--state-store", "--fresh-scene-state"]
+            if reset { app.launchArguments.append("--state-store-reset") }
+            app.launch()
+        }
+
+        launch(reset: true)
+        XCTAssertTrue(app.staticTexts["Preferences count: 7"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Preferences theme: system"].exists)
+        for count in [11, 15] {
+            app.buttons["Edit preferences"].tap()
+            XCTAssertTrue(app.staticTexts["Preferences count: \(count)"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Temporary: edited"].exists)
+            app.buttons["Save preferences"].tap()
+            XCTAssertTrue(app.staticTexts["Preferences saved"].waitForExistence(timeout: 5))
+            app.terminate()
+            launch()
+            XCTAssertTrue(app.staticTexts["Preferences restored"].waitForExistence(timeout: 15))
+            XCTAssertTrue(app.staticTexts["Preferences count: \(count)"].exists)
+            XCTAssertTrue(app.staticTexts["Preferences theme: dark"].exists)
+            XCTAssertTrue(app.staticTexts["Temporary: session default"].exists)
+        }
+
+        app.buttons["Forget preferences"].tap()
+        XCTAssertTrue(app.staticTexts["Preferences cleared"].waitForExistence(timeout: 5))
+        app.terminate()
+        launch()
+        XCTAssertTrue(app.staticTexts["Preferences count: 7"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Preferences ready"].exists)
+        XCTAssertTrue(app.staticTexts["Preferences theme: system"].exists)
+    }
+
+    @MainActor
+    func testSwiftUIScrollContainerSizesCardsAndContinuesTheInnerDrag() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--swiftui-scroll"]
+        app.launch()
+        let expand = app.buttons["Expand XRack content"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 15))
+        let footer = app.staticTexts["SwiftUI scroll footer"]
+        XCTAssertTrue(footer.exists)
+        let top = footer.frame.minY
+        expand.tap()
+        let collapse = app.buttons["Collapse XRack content"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(footer.frame.minY, top + 28, app.debugDescription)
+        collapse.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertEqual(footer.frame.minY, top, accuracy: 2)
+
+        let first = app.staticTexts["Reading scroll area"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        first.press(forDuration: 0.05, thenDragTo: first.withOffset(CGVector(dx: 0, dy: -48)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+        XCTAssertEqual(footer.frame.minY, top, accuracy: 2)
+        let row = app.staticTexts["Second note"]
+        XCTAssertTrue(row.isHittable)
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -300)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["End of reading"].waitForExistence(timeout: 5))
+        XCTAssertTrue(!footer.isHittable || footer.frame.minY < top - 15, app.debugDescription)
+
+        app.launch()
+        XCTAssertTrue(expand.waitForExistence(timeout: 15))
+        let passiveTop = footer.frame.minY
+        let button = expand.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        button.press(forDuration: 0.05, thenDragTo: button.withOffset(CGVector(dx: 0, dy: -46)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertLessThan(footer.frame.minY, passiveTop - 15)
+        XCTAssertTrue(expand.exists)
+    }
+
+    @MainActor
+    func testSwiftUIScrollContainerReceivesFlingAfterTheInnerRelease() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--swiftui-scroll"]
+        for hold in [0.2, 0.0] {
+            app.launch()
+            let footer = app.staticTexts["SwiftUI scroll footer"]
+            XCTAssertTrue(footer.waitForExistence(timeout: 15))
+            let startY = footer.frame.minY
+            let first = app.staticTexts["Reading scroll area"]
+                .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            first.press(forDuration: 0.05, thenDragTo: first.withOffset(CGVector(dx: 0, dy: -26)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+            let row = app.staticTexts["Second note"]
+            XCTAssertTrue(row.isHittable)
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -230)),
+                        withVelocity: .fast, thenHoldForDuration: hold)
+            if hold > 0 {
+                XCTAssertEqual(footer.frame.minY, startY, accuracy: 2)
+            } else {
+                let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    !footer.isHittable || footer.frame.minY < startY - 15
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed, app.debugDescription)
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testSwiftUIScrollContainerMeasuresHorizontalContent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--swiftui-horizontal-scroll"]
+        app.launch()
+        let left = app.staticTexts["SwiftUI left card"]
+        let right = app.staticTexts["SwiftUI right card"]
+        XCTAssertTrue(left.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["SwiftUI locale: fr_FR"].exists, app.debugDescription)
+        XCTAssertFalse(right.isHittable)
+        left.swipeLeft()
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in right.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, app.debugDescription)
+    }
+
+    @MainActor
+    func testSwiftUIContentSizeFollowsWrappedXRackContent() {
+        verifyContentSize("--content-size")
+    }
+
+    @MainActor
+    func testUIKitIntrinsicSizeFollowsWrappedXRackContent() {
+        verifyContentSize("--uikit-content-size")
+    }
+
+    @MainActor
+    private func verifyContentSize(_ mode: String) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [mode]
+        app.launch()
+        let expand = app.buttons["Expand XRack content"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 15))
+        let footer = app.staticTexts["Native sizing footer"]
+        XCTAssertTrue(footer.exists, app.debugDescription)
+        let collapsed = footer.frame.minY
+        XCTAssertLessThan(expand.frame.maxX, 280)
+        expand.tap()
+        let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "A longer note")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThan(footer.frame.minY, collapsed + 28, app.debugDescription)
+        app.buttons["Collapse XRack content"].tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertEqual(footer.frame.minY, collapsed, accuracy: 2)
+    }
+
+    @MainActor
     func testPermissionObservationRefreshesAfterReturningFromSettings() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -157,6 +334,181 @@ final class ConsumerUITests: XCTestCase {
             field.tap()
             probe.tap()
             XCTAssertTrue(app.staticTexts["UIKit purpose: \(purpose.rawValue)"].waitForExistence(timeout: 5), label)
+        }
+    }
+
+    @MainActor
+    func testEmbeddedScrollDismissesKeyboardAndKeepsEditorFocused() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-scroll"]
+        app.launch()
+        let field = app.descendants(matching: .any)["Reading note"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.tap()
+        func visibleKeyboard() -> XCUIElement? {
+            app.keyboards.allElementsBoundByIndex.first { !$0.frame.isEmpty && app.frame.contains($0.frame) }
+        }
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleKeyboard() != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 8), .completed)
+        let draft = app.staticTexts["Draft: [draft]"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+
+        let reading = app.staticTexts["Reading scroll area"]
+        XCTAssertTrue(reading.exists)
+        let start = reading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let end = reading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleKeyboard() == nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        XCTAssertTrue(draft.exists)
+        XCTAssertTrue(app.staticTexts["Editor focused"].exists)
+
+        app.buttons["Append to draft"].tap()
+        let updatedDraft = app.staticTexts["Draft: [draft!]"]
+        XCTAssertTrue(updatedDraft.waitForExistence(timeout: 5))
+        XCTAssertNil(visibleKeyboard())
+        field.tap()
+        let reopened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleKeyboard() != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 8), .completed)
+        XCTAssertTrue(updatedDraft.exists)
+    }
+
+    @MainActor
+    func testEmbeddedTapSurvivesUIKitParentScrollCancellation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-scroll", "--parent-scroll"]
+        app.launch()
+
+        let append = app.buttons["Append to draft"]
+        XCTAssertTrue(append.waitForExistence(timeout: 15))
+        append.tap()
+        let draft = app.staticTexts["Draft: [draft!]"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        let startY = append.frame.midY
+        let start = append.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -72)),
+                    withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertLessThan(append.frame.midY, startY - 25, "The UIKit scroll view must move the XRack view")
+        app.buttons["Reset parent scroll"].tap()
+        XCTAssertEqual(append.frame.midY, startY, accuracy: 2)
+        XCTAssertTrue(draft.exists, "The canceled drag must not append to the draft")
+
+        let field = app.descendants(matching: .any)["Reading note"].firstMatch
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testUIKitParentScrollsAfterXRackViewportReachesItsEdge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-scroll", "--nested-parent-scroll"]
+        app.launch()
+
+        let append = app.buttons["Append to draft"]
+        XCTAssertTrue(append.waitForExistence(timeout: 15))
+        let startY = append.frame.midY
+        XCTAssertTrue(app.staticTexts["Reading at start"].exists)
+        let reading = app.staticTexts["Reading scroll area"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        reading.press(forDuration: 0.05, thenDragTo: reading.withOffset(CGVector(dx: 0, dy: -48)),
+                      withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+        XCTAssertEqual(append.frame.midY, startY, accuracy: 2)
+
+        let row = app.staticTexts["Second note"]
+        XCTAssertTrue(row.isHittable)
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -300)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["End of reading"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(append.frame.midY, startY - 15, "Residual XRack drag must move the UIKit parent")
+
+        app.buttons["Reset parent scroll"].tap()
+        XCTAssertEqual(append.frame.midY, startY, accuracy: 2)
+        append.tap()
+        let draft = app.staticTexts["Draft: [draft!]"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        let button = append.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        button.press(forDuration: 0.05, thenDragTo: button.withOffset(CGVector(dx: 0, dy: -52)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertLessThan(append.frame.midY, startY - 15, "Passive taps must still yield to UIKit scrolling")
+        app.buttons["Reset parent scroll"].tap()
+        XCTAssertTrue(draft.exists)
+        app.descendants(matching: .any)["Reading note"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testUIKitParentContinuesXRackFlingUntilNextTouch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-scroll", "--parent-scroll-momentum"]
+        app.launch()
+        let firstRow = app.staticTexts["Reading scroll area"]
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 15))
+        let warmup = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        warmup.press(forDuration: 0.05, thenDragTo: warmup.withOffset(CGVector(dx: 0, dy: -48)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+
+        let row = app.staticTexts["Second note"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Parent momentum ready"].exists)
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -325)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+
+        let advanced = app.staticTexts["Parent momentum advanced"]
+        XCTAssertTrue(advanced.exists || advanced.waitForExistence(timeout: 3), app.debugDescription)
+        let parent = app.scrollViews["Native parent scroll"]
+        XCTAssertTrue(advanced.exists, "Momentum must still be running when the next touch starts")
+        parent.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["Parent momentum stopped"].waitForExistence(timeout: 3))
+        app.buttons["Reset parent scroll"].tap()
+        XCTAssertTrue(app.buttons["Append to draft"].isHittable)
+    }
+
+    @MainActor
+    func testUIKitParentReceivesFlingWhenXRackReachesEdgeAfterRelease() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-scroll", "--parent-scroll-momentum"]
+
+        for hold in [0.2, 0.0] {
+            app.launch()
+            let append = app.buttons["Append to draft"]
+            XCTAssertTrue(append.waitForExistence(timeout: 15))
+            let parentY = append.frame.midY
+            let first = app.staticTexts["Reading scroll area"]
+                .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            first.press(forDuration: 0.05, thenDragTo: first.withOffset(CGVector(dx: 0, dy: -26)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertTrue(app.staticTexts["Reading moved"].waitForExistence(timeout: 5))
+            let row = app.staticTexts["Second note"]
+            XCTAssertTrue(row.isHittable)
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -230)),
+                        withVelocity: .fast, thenHoldForDuration: hold)
+
+            if hold > 0 {
+                XCTAssertEqual(append.frame.midY, parentY, accuracy: 2,
+                               "The drag endpoint must be inside the XRack scroll range")
+                XCTAssertTrue(app.staticTexts["Parent momentum ready"].exists)
+            } else {
+                let advanced = app.staticTexts["Parent momentum advanced"]
+                XCTAssertTrue(advanced.exists || advanced.waitForExistence(timeout: 3), app.debugDescription)
+            }
+            app.terminate()
         }
     }
 
@@ -468,7 +820,7 @@ final class ConsumerUITests: XCTestCase {
         app.launch()
         let start = app.buttons["Start frame sample"]
         XCTAssertTrue(start.waitForExistence(timeout: 30))
-        for run in 1...3 {
+        for run in 1...4 {
             let prefix = "Frame sample \(run): "
             let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
             if run == 3 {
@@ -480,11 +832,17 @@ final class ConsumerUITests: XCTestCase {
                 )
                 XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
             }
+            if run == 2 {
+                app.buttons["Cap at 15 FPS"].tap()
+            } else if run == 4 {
+                app.buttons["Use display rate"].tap()
+            }
             start.tap()
             XCTAssertTrue(status.waitForExistence(timeout: 5))
             let frameCount = Int(status.label.dropFirst(prefix.count)) ?? 0
             print("XRack UIKit frame sample \(run): \(frameCount) callbacks in one second")
-            XCTAssertTrue((20...240).contains(frameCount), status.label)
+            let expected = run == 2 || run == 3 ? 8...18 : 20...240
+            XCTAssertTrue(expected.contains(frameCount), status.label)
             let submissionPrefix = "Submissions before result: "
             let submitted = app.staticTexts.matching(
                 NSPredicate(format: "label BEGINSWITH %@", submissionPrefix)
@@ -654,6 +1012,83 @@ final class ConsumerUITests: XCTestCase {
         let result = XCTWaiter.wait(for: [rotated], timeout: 10)
         XCTAssertEqual(result, .completed,
                        "UIKit bounds: \(portraitBounds) → \(safeArea.frame); \(rotate.value ?? "")")
+    }
+
+    @MainActor
+    func testStandaloneViewportSamplesKeyboardAnimation() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let originalOrientation = device.orientation
+        defer { device.orientation = originalOrientation == .unknown ? .portrait : originalOrientation }
+        device.orientation = .portrait
+        let app = XCUIApplication(bundleIdentifier: "dev.xrack.keyboard-scroll")
+        app.launchArguments = ["--geometry"]
+        app.launch()
+        let bottom = app.buttons["Safe bottom"]
+        let samples = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Viewport steps: ")).firstMatch
+        XCTAssertTrue(samples.waitForExistence(timeout: 20))
+        XCTAssertTrue(bottom.waitForExistence(timeout: 5))
+        func counts() -> [Int] {
+            samples.label.dropFirst("Viewport steps: ".count).split(separator: "/").compactMap { Int($0) }
+        }
+        let before = bottom.frame.maxY
+        let initial = counts()
+        XCTAssertEqual(initial.count, 2)
+        app.descendants(matching: .any)["Geometry input"].firstMatch.tap()
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let current = counts()
+            return current.count == 2 && current[0] >= initial[0] + 2
+                && bottom.frame.maxY < before - 80
+                && app.keyboards.allElementsBoundByIndex.contains { app.frame.contains($0.frame) && !$0.frame.isEmpty }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 12), .completed, app.debugDescription)
+        let opening = counts()
+        let focusedBottom = bottom.frame.maxY
+        bottom.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let current = counts()
+            return current.count == 2 && current[1] >= opening[1] + 2
+                && abs(bottom.frame.maxY - before) <= 3
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 12), .completed, app.debugDescription)
+        print("Standalone viewport steps: \(initial) → \(opening) → \(counts()), bottom \(before) → \(focusedBottom) → \(bottom.frame.maxY)")
+
+        let portrait = app.frame
+        device.orientation = .landscapeLeft
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width > portrait.width + 20 && bottom.isHittable && app.frame.contains(bottom.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 12), .completed, app.debugDescription)
+    }
+
+    @MainActor
+    func testNativeHostKeyboardInsetsAreNotAppliedTwice() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original == .unknown ? .portrait : original }
+        device.orientation = .portrait
+        let app = XCUIApplication()
+        var positions: [(before: CGFloat, opened: CGFloat)] = []
+        for hostPadsKeyboard in [false, true] {
+            app.launchArguments = hostPadsKeyboard
+                ? ["--geometry", "--geometry-safe-host", "--geometry-keyboard-host", "--geometry-test-occlusion"]
+                : ["--geometry", "--geometry-test-occlusion"]
+            app.launch()
+            let bottom = app.buttons["Safe bottom"]
+            XCTAssertTrue(bottom.waitForExistence(timeout: 20))
+            let before = bottom.frame.maxY
+            app.buttons["Apply keyboard occlusion"].tap()
+            let keyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                abs(bottom.frame.maxY - (app.frame.maxY - 280 - 8)) <= 3
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [keyboard], timeout: 12), .completed, app.debugDescription)
+            positions.append((before, bottom.frame.maxY))
+            app.terminate()
+        }
+        XCTAssertEqual(positions[0].before, positions[1].before, accuracy: 2)
+        XCTAssertEqual(positions[0].opened, positions[1].opened, accuracy: 3)
+        print("Synthetic keyboard bounds without and with UIKit layout: \(positions)")
     }
 
     @MainActor

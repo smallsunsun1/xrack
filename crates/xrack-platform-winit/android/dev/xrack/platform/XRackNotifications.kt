@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -16,6 +17,7 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -24,20 +26,33 @@ class XRackNotifications : BroadcastReceiver() {
     private data class Reminder(
         val generation: String, val dueAt: Long, val activity: String,
         val title: String, val body: String, val route: String, val hostActivation: Boolean,
+        val documentUri: String?,
+        val actions: List<XRackLocalNotifications.Action>,
     ) {
         fun encode() = JSONObject().put("generation", generation).put("dueAt", dueAt)
             .put("activity", activity).put("title", title).put("body", body).put("route", route)
-            .put("hostActivation", hostActivation).toString()
+            .put("hostActivation", hostActivation).put("documentUri", documentUri)
+            .put("actions", JSONArray().apply {
+                for (action in actions) {
+                    put(JSONObject().put("title", action.title).put("route", action.route))
+                }
+            }).toString()
 
         companion object {
             fun decode(value: String?): Reminder? {
                 if (value == null || !value.startsWith('{')) return null
                 return try {
                     val json = JSONObject(value)
+                    val entries = json.optJSONArray("actions")
+                    val actions = if (entries == null) emptyList() else List(entries.length()) { index ->
+                        val entry = entries.getJSONObject(index)
+                        XRackLocalNotifications.Action(entry.getString("title"), entry.getString("route"))
+                    }
                     Reminder(json.getString("generation"), json.getLong("dueAt"),
                         json.getString("activity"), json.getString("title"),
                         json.getString("body"), json.getString("route"),
-                        json.optBoolean("hostActivation"))
+                        json.optBoolean("hostActivation"), json.optString("documentUri").takeIf { it.isNotEmpty() },
+                        actions)
                 } catch (_: JSONException) {
                     Log.w(TAG, "Could not read a saved reminder")
                     null
@@ -58,11 +73,21 @@ class XRackNotifications : BroadcastReceiver() {
 
         @JvmStatic
         fun schedule(activity: Activity, id: String, title: String, body: String, route: String, delay: Long) {
-            schedule(activity, XRackLocalNotifications.Request(id, title, body, route, delay), hostActivation = false)
+            scheduleWithActions(activity, XRackLocalNotifications.Request(id, title, body, route, delay), emptyList())
         }
 
-        internal fun scheduleForHost(activity: Activity, request: XRackLocalNotifications.Request) {
-            schedule(activity, request, hostActivation = true)
+        internal fun scheduleWithActions(
+            activity: Activity, request: XRackLocalNotifications.Request, actions: List<XRackLocalNotifications.Action>,
+        ) {
+            XRackLocalNotifications.validateActions(actions)
+            schedule(activity, request, hostActivation = false, actions = actions)
+        }
+
+        internal fun scheduleForHost(
+            activity: Activity, request: XRackLocalNotifications.Request, documentUri: Uri?,
+            actions: List<XRackLocalNotifications.Action>,
+        ) {
+            schedule(activity, request, hostActivation = true, documentUri = documentUri?.toString(), actions = actions)
         }
 
         internal fun settingsForHost(context: Context): XRackLocalNotifications.Settings {
@@ -77,6 +102,8 @@ class XRackNotifications : BroadcastReceiver() {
 
         private fun schedule(
             activity: Activity, request: XRackLocalNotifications.Request, hostActivation: Boolean,
+            documentUri: String? = null,
+            actions: List<XRackLocalNotifications.Action>,
         ) {
             val (id, title, body, route, delay) = request
             synchronized(recordsLock) {
@@ -89,15 +116,16 @@ class XRackNotifications : BroadcastReceiver() {
                 ) { "XRack reminders are disabled in Android notification settings." }
                 val records = records(activity)
                 val previous = records.getString(id, null)
-                val activityName = activity.javaClass.name
+                val reminder = Reminder(
+                    UUID.randomUUID().toString(), Math.addExact(System.currentTimeMillis(), delay),
+                    activity.javaClass.name, title, body, route, hostActivation, documentUri, actions,
+                )
                 if (delay == 0L) {
                     removeAlarm(activity, id, previous)
-                    show(activity, id, title, body, openReminder(activity, id, activityName, route, hostActivation))
+                    showReminder(activity, id, reminder)
                     return
                 }
                 val deadline = Math.addExact(SystemClock.elapsedRealtime(), delay)
-                val reminder = Reminder(UUID.randomUUID().toString(),
-                    Math.addExact(System.currentTimeMillis(), delay), activityName, title, body, route, hostActivation)
                 val encoded = reminder.encode()
                 arm(activity, id, reminder.generation, AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline)
                 if (!records.edit().putString(id, encoded).commit()) {
@@ -181,21 +209,43 @@ class XRackNotifications : BroadcastReceiver() {
         }
 
         private fun openReminder(
-            context: Context, id: String, activity: String, route: String, hostActivation: Boolean,
+            context: Context, id: String, reminder: Reminder, route: String, action: Int? = null,
         ): PendingIntent {
-            val intent = Intent().setClassName(context, activity).addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
+            val intent = Intent().setClassName(context, reminder.activity)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val documentUri = reminder.documentUri
+            if (documentUri != null) {
+                intent.setData(Uri.parse(documentUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
             when {
-                hostActivation -> XRackLocalNotifications.markActivation(intent, id, route)
+                reminder.hostActivation -> XRackLocalNotifications.markActivation(intent, id, route)
                 route.isEmpty() -> intent.action = Intent.ACTION_MAIN
                 else -> intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse(route))
             }
             intent.addCategory("dev.xrack.notification.$id")
+            // PendingIntent ignores extras when comparing targets. Keep the document's URI
+            // intact and use the action slot to distinguish its buttons from the default tap.
+            if (action != null) intent.addCategory("dev.xrack.notification-action.$action")
             return PendingIntent.getActivity(context, 0, intent, IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
 
-        private fun show(context: Context, id: String, title: String?, body: String?, tap: PendingIntent?) {
+        private fun showReminder(context: Context, id: String, reminder: Reminder) {
+            val tap = openReminder(context, id, reminder, reminder.route)
+            val actions = reminder.actions.mapIndexed { index, action ->
+                Notification.Action.Builder(
+                    Icon.createWithResource("android", android.R.drawable.ic_popup_reminder), action.title,
+                    openReminder(context, id, reminder, action.route, index),
+                ).build()
+            }
+            show(context, id, reminder.title, reminder.body, tap, actions)
+        }
+
+        private fun show(
+            context: Context, id: String, title: String?, body: String?, tap: PendingIntent?,
+            actions: List<Notification.Action> = emptyList(),
+        ) {
             val notification = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(title)
@@ -203,6 +253,7 @@ class XRackNotifications : BroadcastReceiver() {
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setContentIntent(tap)
                 .setAutoCancel(true)
+                .apply { actions.forEach { addAction(it) } }
                 .build()
             notifications(context).notify(id, 0, notification)
         }
@@ -233,8 +284,7 @@ class XRackNotifications : BroadcastReceiver() {
                     show(context, id, delivery.getStringExtra("title"), delivery.getStringExtra("body"),
                         delivery.getParcelableExtra("tap"))
                 } else {
-                    show(context, id, reminder.title, reminder.body,
-                        openReminder(context, id, reminder.activity, reminder.route, reminder.hostActivation))
+                    showReminder(context, id, reminder)
                 }
             }
             if (!records.edit().remove(id).commit()) Log.e(TAG, "Could not retire a delivered Android reminder")

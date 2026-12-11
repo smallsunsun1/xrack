@@ -26,6 +26,8 @@ INPUTS = Path(__file__).resolve().parent
 UI_MODULES = INPUTS.parents[1] / "crates/xrack/ui"
 APPLE_TOOL_BUNDLE = "xrackc.artifactbundle"
 DEP_VERSIONS = (
+    ("androidx.core", "core", "1.16.0"),
+    ("com.google.zxing", "core", "3.5.4"),
     ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.21"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-android", "1.10.2"),
     ("androidx.lifecycle", "lifecycle-runtime-android", "2.10.0"),
@@ -33,10 +35,14 @@ DEP_VERSIONS = (
 FRAMEWORKS = (
     "AudioToolbox",
     "AVFoundation",
+    "Contacts",
+    "ContactsUI",
     "CoreAudio",
     "CoreFoundation",
     "CoreGraphics",
     "CoreLocation",
+    "CoreML",
+    "CoreMotion",
     "CoreText",
     "Foundation",
     "ImageIO",
@@ -50,6 +56,7 @@ FRAMEWORKS = (
     "UIKit",
     "UniformTypeIdentifiers",
     "UserNotifications",
+    "Vision",
     "WebKit",
 )
 
@@ -100,6 +107,8 @@ def check_aar(path: Path) -> None:
         with ZipFile(io.BytesIO(archive.read("classes.jar"))) as classes:
             for name in (
                 "XRackAppLinks",
+                "XRackBarcodeReader",
+                "XRackSpeechSynthesizer",
                 "XRackApplicationLifecycle",
                 "XRackActivity",
                 "XRackAnchoredWebView",
@@ -107,6 +116,7 @@ def check_aar(path: Path) -> None:
                 "XRackCamera",
                 "XRackCameraProvider",
                 "XRackCapturedPhoto",
+                "XRackContactPicker",
                 "XRackCredentialStore",
                 "XRackDeviceAuthentication",
                 "XRackDocumentDirectory",
@@ -115,6 +125,8 @@ def check_aar(path: Path) -> None:
                 "XRackLocalNotifications",
                 "XRackLocationClient",
                 "XRackMediaPermissions",
+                "XRackMotionSensors",
+                "XRackPowerMonitor",
                 "XRackNotifications",
                 "XRackPhotoLibrary",
                 "XRackPhotoPicker",
@@ -354,9 +366,13 @@ import PackageDescription
 let package = Package(
     name: "XRackMobile",
     platforms: [.iOS("18.2")],
-    products: [.library(name: "XRackMobile", targets: ["XRackMobile"]){products}],
+    products: [
+        .library(name: "XRackMobile", targets: ["XRackMobile"]),
+        .library(name: "XRackShareInbox", targets: ["XRackShareInbox"]){products}
+    ],
     targets: [
         .binaryTarget(name: "{SWIFT_MODULE}", {framework}),
+        .target(name: "XRackShareInbox"),
         .target(name: "XRackMobile", dependencies: ["{SWIFT_MODULE}"], linkerSettings: [
                 {links}
         ]){tools}
@@ -439,8 +455,11 @@ def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None
     archive.writestr(zip_entry("Package.swift"), manifest)
     for source in (
         "XRackAppLinks.swift",
+        "XRackBarcodeReader.swift",
+        "XRackSpeechSynthesizer.swift",
         "XRackApplicationLifecycle.swift",
         "XRackCamera.swift",
+        "XRackContactPicker.swift",
         "XRackCredentialStore.swift",
         "XRackDocumentDirectory.swift",
         "XRackDocumentPicker.swift",
@@ -449,8 +468,10 @@ def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None
         "XRackLocationClient.swift",
         "XRackMediaPermissions.swift",
         "XRackMobile.swift",
+        "XRackMotionSensors.swift",
         "XRackPhotoLibrary.swift",
         "XRackPhotoPicker.swift",
+        "XRackPowerMonitor.swift",
         "XRackScreenAwake.swift",
         "XRackShareSheet.swift",
         "XRackTypedRecordModel.swift",
@@ -458,6 +479,7 @@ def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None
         "XRackVoicePlayback.swift",
     ):
         include_file(archive, INPUTS / source, f"Sources/XRackMobile/{source}")
+    include_file(archive, INPUTS / "XRackShareInbox.swift", "Sources/XRackShareInbox/XRackShareInbox.swift")
     if plugin:
         include_file(
             archive,

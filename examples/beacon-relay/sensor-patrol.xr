@@ -1,0 +1,110 @@
+export component SensorPatrol inherits Window {
+    title: "XRack · Sensor Patrol"; width: 590px; height: 475px; background: #102027;
+
+    in-out property <string> sensor-shape: "rectangle";
+    in-out property <int> spot: 0;
+    in-out property <bool> partner-present: false;
+    out property <int> occupied <- gate.overlap-count;
+    out property <[int]> occupants <- gate.overlap-handles;
+    out property <[string]> tags <- gate.overlap-tags;
+    out property <bool> detected <- root.occupied > 0;
+    out property <int> enters: 0;
+    out property <int> exits: 0;
+    out property <int> crossings: 0;
+    out property <float> crossing-fraction: -1;
+    private property <int> scout-sweep-epoch: 0;
+
+    private property <length> sensor-width <- root.sensor-shape == "capsule" ? 174px : 124px;
+    private property <length> sensor-height <- root.sensor-shape == "capsule" ? 68px : 124px;
+    private property <length> sensor-x <- 278px - root.sensor-width / 2;
+    private property <length> sensor-y <- 110px - root.sensor-height / 2;
+    private property <point2d> corner <- Point2D.new(root.sensor-x + 4px, root.sensor-y + 4px);
+    private property <point2d> scout <- root.spot == 1 ? root.corner
+        : root.spot == 2 ? Point2D.new(278px, 110px)
+        : root.spot == 3 ? Point2D.new(478px, 110px) : Point2D.new(68px, 110px);
+
+    callback cycle-shape() => {
+        root.sensor-shape = root.sensor-shape == "rectangle" ? "ellipse"
+            : root.sensor-shape == "ellipse" ? "capsule" : "rectangle";
+    }
+    callback place(spot: int) => {
+        root.scout-sweep-epoch += 1;
+        root.spot = spot;
+    }
+    callback dash() => {
+        if root.spot == 0 || root.spot == 3 { root.spot = root.spot == 0 ? 3 : 0; }
+    }
+
+    Text { x: 22px; y: 13px; text: "Sensor Patrol"; font-size: 30px; color: #eff8f5; }
+    Text { x: 22px; y: 52px; text: "Compare sensor shapes at the same layout corner."; color: #a8c1c3; }
+
+    board := Rectangle {
+        x: 22px; y: 84px; width: 546px; height: 206px; background: #1d3540; border-radius: 10px;
+        Rectangle {
+            x <- root.sensor-x; y <- root.sensor-y; width <- root.sensor-width; height <- root.sensor-height;
+            border-width: 1px; border-color: #67828b;
+        }
+        Rectangle {
+            x <- root.sensor-x; y <- root.sensor-y; width <- root.sensor-width; height <- root.sensor-height;
+            border-radius <- root.sensor-shape == "rectangle" ? 0px : root.sensor-height / 2;
+            background <- root.detected ? #38695d : #284b55;
+            border-width: 2px; border-color <- root.detected ? #9edac1 : #65a9b7;
+        }
+        gate := Area2D {
+            x <- root.sensor-x; y <- root.sensor-y; width <- root.sensor-width; height <- root.sensor-height;
+            area-shape <- root.sensor-shape; monitorable: false; collision-mask: 1;
+            area-entered(other, handle) => { root.enters += 1; }
+            area-exited(other, handle) => { root.exits += 1; }
+            area-crossed(other, handle, fraction) => {
+                root.crossings += 1;
+                root.crossing-fraction = fraction;
+            }
+        }
+        Rectangle { x <- root.corner.x - 3px; y <- root.corner.y - 3px;
+            width: 6px; height: 6px; border-radius: 3px; background: #dbab79; }
+        Rectangle { x: 275px; y: 107px; width: 6px; height: 6px; border-radius: 3px; background: #dbab79; }
+        rover := Area2D {
+            x <- root.scout.x - 6px; y <- root.scout.y - 6px; width: 12px; height: 12px;
+            area-tag: "scout"; area-shape: "ellipse"; monitoring: false;
+            area-sweep-epoch <- root.scout-sweep-epoch;
+        }
+        Rectangle {
+            x <- root.scout.x - 6px; y <- root.scout.y - 6px; width: 12px; height: 12px;
+            border-radius: 6px; background: #ffce8f; border-color: #fff3d8; border-width: 1px;
+        }
+        if root.partner-present: partner := Area2D {
+            x: 302px; y: 104px; width: 12px; height: 12px;
+            area-tag: "scout"; area-shape: "ellipse"; monitoring: false;
+        }
+        Rectangle {
+            x: 302px; y: 104px; width: 12px; height: 12px; visible <- root.partner-present;
+            border-radius: 6px; background: #a7daff; border-color: #eef8ff; border-width: 1px;
+        }
+        Text { x: 14px; y: 14px; text <- root.detected ? "Scout detected" : "Sensor clear";
+            color <- root.detected ? #a6e8ca : #c0dbe0; }
+        Text { x: 390px; y: 14px; width: 140px; horizontal-alignment: right;
+            text <- Strings.format("Entries {} · Exits {}", root.enters, root.exits); color: #b4ccd0; }
+    }
+
+    shape-button := Button { x: 22px; y: 315px; width: 160px; height: 38px;
+        text <- root.sensor-shape == "rectangle" ? "Rectangle sensor"
+            : root.sensor-shape == "ellipse" ? "Ellipse sensor" : "Capsule sensor";
+        clicked => { root.cycle-shape(); } }
+    outside-button := Button { x: 195px; y: 315px; width: 112px; height: 38px; text: "Outside"; clicked => { root.place(0); } }
+    corner-button := Button { x: 320px; y: 315px; width: 112px; height: 38px; text: "Corner"; clicked => { root.place(1); } }
+    center-button := Button { x: 445px; y: 315px; width: 123px; height: 38px; text: "Center"; clicked => { root.place(2); } }
+    partner-button := Button { x: 22px; y: 368px; width: 160px; height: 34px;
+        text <- root.partner-present ? "Remove partner" : "Add partner";
+        clicked => { root.partner-present = !root.partner-present; } }
+    Text { x: 195px; y: 372px; width: 365px; color: #b4ccd0;
+        text <- root.occupied == 0 ? "Occupants 0"
+            : root.occupied == 1 ? Strings.format("Occupants 1 · {}", Model.at(root.tags, 0, ""))
+            : Strings.format("Occupants 2 · {} and {}", Model.at(root.tags, 0, ""), Model.at(root.tags, 1, "")); }
+    dash-button := Button { x: 22px; y: 421px; width: 113px; height: 34px; text: "Dash";
+        enabled <- root.spot == 0 || root.spot == 3; clicked => { root.dash(); } }
+    teleport-button := Button { x: 148px; y: 421px; width: 116px; height: 34px; text: "Teleport";
+        clicked => { root.place(root.spot == 0 ? 3 : 0); } }
+    Text { x: 280px; y: 425px; color: #b4ccd0;
+        text <- root.crossings == 0 ? "Crossings 0"
+            : Strings.format("Crossings {} · Entry {}%", root.crossings, Math.round(root.crossing-fraction * 100)); }
+}

@@ -1,10 +1,128 @@
 import { GameInput, GamepadButtonBinding, GamepadButtons, GamepadInputMapper, GamepadPlayerRouter, GamepadSnapshot } from "../../crates/xrack/ui/replay.xr";
 
+import { GameSplitScreen, SplitScreenAxis } from "../../crates/xrack/ui/split_screen.xr";
+
+struct DuoSceneRow {
+    id: string, mesh: string, x: float, y: float, z: float,
+    yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+
+global DuoWorld {
+    pure function object(id: string, mesh: string, at: point3d, scale: vector3d, tint: color) -> DuoSceneRow {
+        DuoSceneRow { id: id, mesh: mesh, x: at.x, y: at.y, z: at.z,
+            yaw: 0, pitch: 0, roll: 0,
+            scale-x: scale.x, scale-y: scale.y, scale-z: scale.z, color: tint }
+    }
+
+    pure function center(point: point2d, height: float) -> point3d {
+        Point3D.new((point.x - 340px) / 64px, height, (point.y - 109px) / 64px)
+    }
+
+    pure function blend(from: point2d, to: point2d, amount: float) -> point2d {
+        Point2D.new(from.x + (to.x - from.x) * amount, from.y + (to.y - from.y) * amount)
+    }
+}
+
+component DuoMapPane inherits Rectangle {
+    in property <point2d> focus-point;
+    in property <point2d> one-position;
+    in property <point2d> two-position;
+    in property <point2d> one-relay;
+    in property <point2d> two-relay;
+    in property <bool> one-powered;
+    in property <bool> two-powered;
+
+    Camera2D {
+        anchor-fill: parent; center <- root.focus-point;
+        limit-min: Point2D.new(0px, 0px);
+        limit-max: Point2D.new(680px, 218px);
+        background: @linear-gradient(145deg, #172e43, #1b3f50);
+        Rectangle { x: 24px; y: 62px; width: 632px; height: 1px; background: #45c5e04d; }
+        Rectangle { x: 24px; y: 153px; width: 632px; height: 1px; background: #ffb66d4d; }
+        Rectangle {
+            x <- root.one-relay.x - 25px; y <- root.one-relay.y - 25px;
+            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #75e0f8;
+            background <- root.one-powered ? #4ca6b9 : #224e63;
+            Text { width: 100%; height: 100%; text: "1"; horizontal-alignment: center; vertical-alignment: center; color: #baf1ff; }
+        }
+        Rectangle {
+            x <- root.two-relay.x - 25px; y <- root.two-relay.y - 25px;
+            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #ffc182;
+            background <- root.two-powered ? #ad7248 : #604332;
+            Text { width: 100%; height: 100%; text: "2"; horizontal-alignment: center; vertical-alignment: center; color: #ffe6c9; }
+        }
+        Rectangle {
+            x <- root.one-position.x - 19px; y <- root.one-position.y - 19px;
+            width: 38px; height: 38px; border-radius: 19px; background: #4fc4dc63;
+            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; }
+        }
+        Rectangle {
+            x <- root.two-position.x - 19px; y <- root.two-position.y - 19px;
+            width: 38px; height: 38px; border-radius: 19px; background: #f9af6463;
+            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; frame-index: 1; }
+        }
+    }
+}
+
+component DuoSpatialPane inherits Rectangle {
+    in property <scenemodel3d> world;
+    in property <point2d> focus-point;
+    in property <float> view-height: 4.6;
+    private property <point3d> aim <- DuoWorld.center(root.focus-point, 0);
+
+    SceneView3D {
+        anchor-fill: parent; model <- root.world;
+        camera: "eye";
+        scene-background: #102231;
+        ambient-intensity: 0.7;
+        scene-tone-map: none;
+        eye := Camera3D {
+            position <- Point3D.new(root.aim.x, 4.9, root.aim.z + 2.8);
+            look-at-point <- root.aim;
+            orthographic-height <- root.view-height;
+        }
+        Light3D {
+            kind: "directional"; intensity: 2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.6, -1, -0.5));
+        }
+    }
+}
+
+component DuoPane inherits Rectangle {
+    in property <bool> spatial;
+    in property <scenemodel3d> world;
+    in property <point2d> focus-point;
+    in property <float> view-height: 4.6;
+    in property <point2d> one-position;
+    in property <point2d> two-position;
+    in property <point2d> one-relay;
+    in property <point2d> two-relay;
+    in property <bool> one-powered;
+    in property <bool> two-powered;
+
+    map := DuoMapPane {
+        anchor-fill: parent; visible <- !root.spatial;
+        focus-point <- root.focus-point;
+        one-position <- root.one-position; two-position <- root.two-position;
+        one-relay <- root.one-relay; two-relay <- root.two-relay;
+        one-powered <- root.one-powered; two-powered <- root.two-powered;
+    }
+    scene := DuoSpatialPane {
+        anchor-fill: parent; visible <- root.spatial;
+        world <- root.world; focus-point <- root.focus-point; view-height <- root.view-height;
+    }
+}
+
 export component DuoRelay inherits Window {
     title: "XRack · Duo Relay";
-    width: 720px; height: 438px; background: #0f1b28;
+    width: 720px; height: 474px; background: #0f1b28;
 
     in property <bool> realtime: true;
+    in-out property <bool> spatial: false;
+    in-out property <SplitScreenAxis> split-axis: SplitScreenAxis::SideBySide;
+    out property <bool> view-split <- field.split;
+    out property <float> split-progress <- field.split-progress;
     out property <int> player-one <- players.device-for(1);
     out property <int> player-two <- players.device-for(2);
     out property <point2d> one-position: Point2D.new(96px, 62px);
@@ -14,6 +132,35 @@ export component DuoRelay inherits Window {
     out property <bool> one-powered: false;
     out property <bool> two-powered: false;
     out property <bool> linked <- root.one-powered && root.two-powered;
+
+    private property <point2d> one-start: Point2D.new(96px, 62px);
+    private property <point2d> two-start: Point2D.new(96px, 153px);
+    private property <point2d> group-focus <- DuoWorld.blend(root.one-position, root.two-position, 0.5);
+    private property <point2d> primary-focus <- DuoWorld.blend(root.group-focus, root.one-position, field.split-progress);
+    private property <float> view-distance <- Math.hypot(
+        (root.two-position.x - root.one-position.x) / 1px, (root.two-position.y - root.one-position.y) / 1px);
+    private property <scenemodel3d> arena <- Scene3D.fragment([
+        DuoWorld.object("floor", "primitive:box", Point3D.new(0, -0.12, 0),
+            Vector3D.new(10.625, 0.24, 3.4), #34495f),
+        DuoWorld.object("track-one", "primitive:box", DuoWorld.center(Point2D.new(340px, 62px), 0.012),
+            Vector3D.new(10, 0.02, 0.035), #4b9eae),
+        DuoWorld.object("track-two", "primitive:box", DuoWorld.center(Point2D.new(340px, 153px), 0.012),
+            Vector3D.new(10, 0.02, 0.035), #bd8658),
+    ]);
+    private property <scenemodel3d> movers <- Scene3D.fragment([
+        DuoWorld.object("rover-one", "primitive:sphere", DuoWorld.center(root.one-position, 0.22),
+            Vector3D.new(0.52, 0.43, 0.52), #75e0f8),
+        DuoWorld.object("rover-two", "primitive:sphere", DuoWorld.center(root.two-position, 0.22),
+            Vector3D.new(0.52, 0.43, 0.52), #ffc182),
+        DuoWorld.object("relay-one", "primitive:box", DuoWorld.center(root.one-relay, 0.04),
+            Vector3D.new(0.78, 0.08, 0.78), root.one-powered ? #75e0f8 : #316173),
+        DuoWorld.object("relay-two", "primitive:box", DuoWorld.center(root.two-relay, 0.04),
+            Vector3D.new(0.78, 0.08, 0.78), root.two-powered ? #ffc182 : #754c33),
+    ]);
+    private property <point3d> scene-origin: Point3D.new(0, 0, 0);
+    private property <scenemodel3d> world <- Scene3D.combine(
+        Scene3D.mount(root.arena, "arena", root.scene-origin, true),
+        Scene3D.mount(root.movers, "players", root.scene-origin, true));
 
     private property <point2d> one-relay: Point2D.new(308px, 62px);
     private property <point2d> two-relay: Point2D.new(512px, 153px);
@@ -103,6 +250,7 @@ export component DuoRelay inherits Window {
                 root.two-pulses += 1;
                 if root.on-relay(root.two-position, root.two-relay) { root.two-powered = true; }
             }
+            field.advance(seconds);
         }
     }
 
@@ -118,34 +266,37 @@ export component DuoRelay inherits Window {
         color <- root.linked ? #9df2c7 : #b3cedf;
     }
 
-    field := Rectangle {
-        x: 20px; y: 65px; width: 680px; height: 218px; border-radius: 14px; clip: true;
-        border-color: #294860; border-width: 1px;
-        background: @linear-gradient(145deg, #172e43, #1b3f50);
-        Rectangle { x: 24px; y: 62px; width: 632px; height: 1px; background: #45c5e04d; }
-        Rectangle { x: 24px; y: 153px; width: 632px; height: 1px; background: #ffb66d4d; }
-        one-pad := Rectangle {
-            x <- root.one-relay.x - 25px; y <- root.one-relay.y - 25px;
-            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #75e0f8;
-            background <- root.one-powered ? #4ca6b9 : #224e63;
-            Text { width: 100%; height: 100%; text: "1"; horizontal-alignment: center; vertical-alignment: center; color: #baf1ff; }
+    field := GameSplitScreen {
+        x: 20px; y: 65px; width: 680px; height: 218px;
+        axis <- root.split-axis;
+        separation <- root.view-distance; split-distance: 235; merge-distance: 174;
+        slot primary {
+            DuoPane {
+                anchor-fill: parent;
+                spatial <- root.spatial; world <- root.world;
+                focus-point <- root.primary-focus; view-height <- 4.3 - field.split-progress * 1.4;
+                one-position <- root.one-position; two-position <- root.two-position;
+                one-relay <- root.one-relay; two-relay <- root.two-relay;
+                one-powered <- root.one-powered; two-powered <- root.two-powered;
+            }
         }
-        two-pad := Rectangle {
-            x <- root.two-relay.x - 25px; y <- root.two-relay.y - 25px;
-            width: 50px; height: 50px; border-radius: 14px; border-width: 2px; border-color: #ffc182;
-            background <- root.two-powered ? #ad7248 : #604332;
-            Text { width: 100%; height: 100%; text: "2"; horizontal-alignment: center; vertical-alignment: center; color: #ffe6c9; }
+        slot secondary {
+            DuoPane {
+                anchor-fill: parent;
+                spatial <- root.spatial; world <- root.world;
+                focus-point <- root.two-position; view-height: 2.9;
+                one-position <- root.one-position; two-position <- root.two-position;
+                one-relay <- root.one-relay; two-relay <- root.two-relay;
+                one-powered <- root.one-powered; two-powered <- root.two-powered;
+            }
         }
-        one-rover := Rectangle {
-            x <- root.one-position.x - 19px; y <- root.one-position.y - 19px;
-            width: 38px; height: 38px; border-radius: 19px; background: #4fc4dc63;
-            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; }
-        }
-        two-rover := Rectangle {
-            x <- root.two-position.x - 19px; y <- root.two-position.y - 19px;
-            width: 38px; height: 38px; border-radius: 19px; background: #f9af6463;
-            Sprite2D { x: 3px; y: 3px; width: 32px; height: 32px; source: @image-url("rover-atlas.png"); frame-columns: 2; frame-rows: 2; image-rendering: pixelated; frame-index: 1; }
-        }
+    }
+
+    callback regroup() => {
+        if root.one-driving { root.toggle-drive(1); }
+        if root.two-driving { root.toggle-drive(2); }
+        root.one-position = root.one-start;
+        root.two-position = root.two-start;
     }
 
     Text { x: 20px; y: 298px; width: 320px; height: 25px; text: "Player 1 · South button"; color: #9ee8fa; }
@@ -174,4 +325,22 @@ export component DuoRelay inherits Window {
         text <- root.two-driving ? "Stop" : "Drive right"; clicked => { root.toggle-drive(2); } }
     two-pulse := Button { x: 607px; y: 362px; width: 93px; height: 35px; enabled <- root.two-sim;
         text: "Pulse"; clicked => { root.sim-pulse(2); } }
+    toggle-spatial := Button {
+        x: 20px; y: 415px; width: 115px; height: 35px;
+        text <- root.spatial ? "Show 2D" : "Show 3D"; clicked => { root.spatial = !root.spatial; }
+    }
+    toggle-axis := Button {
+        x: 146px; y: 415px; width: 119px; height: 35px;
+        text <- root.split-axis == SplitScreenAxis::Stacked ? "Side by side" : "Stack panes";
+        clicked => { root.split-axis = root.split-axis == SplitScreenAxis::Stacked
+            ? SplitScreenAxis::SideBySide : SplitScreenAxis::Stacked; }
+    }
+    regroup-button := Button {
+        x: 276px; y: 415px; width: 111px; height: 35px; text: "Regroup";
+        clicked => { root.regroup(); }
+    }
+    Text {
+        x: 500px; y: 423px; width: 200px; horizontal-alignment: right; color: #adc4d7;
+        text <- root.view-split ? "Individual cameras" : "Shared camera";
+    }
 }

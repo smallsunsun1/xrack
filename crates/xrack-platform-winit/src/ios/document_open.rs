@@ -49,7 +49,7 @@ pub(crate) fn copy(urls: Vec<Retained<NSURL>>, limit: u64) -> Result<OpenedDocum
             remaining -= length;
             paths.push(path);
         }
-        Ok(OpenedDocuments::new(directory, paths))
+        Ok(OpenedDocuments::new(directory, paths, None))
     })
 }
 

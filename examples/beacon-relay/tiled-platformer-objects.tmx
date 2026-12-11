@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.11.2" orientation="orthogonal" renderorder="right-down" width="12" height="6" tilewidth="40" tileheight="32" infinite="0" nextlayerid="4" nextobjectid="8">
+ <properties><property name="xr_mode" value="platformer"/></properties>
+ <tileset firstgid="1" source="tilesets/platform-tiles.tsx"/>
+ <layer id="1" name="Ground" width="12" height="6">
+  <data encoding="csv">
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,2,2,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,3,1,1,2147483651,0,0,0,0,0,
+1,1,1,1,1,1,1,1,1,1,1,1
+  </data>
+ </layer>
+ <layer id="2" name="Collision" width="12" height="6" visible="0">
+  <data encoding="csv">
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,2,2,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,3,1,1,2147483651,0,0,0,0,0,
+1,1,1,1,1,1,1,1,1,1,1,1
+  </data>
+ </layer>
+ <objectgroup id="3" name="Markers">
+  <object id="1" name="Entry" type="entry" x="60" y="144"><point/></object>
+  <object id="2" name="Exit" type="exit" x="420" y="144"><point/></object>
+  <object id="3" name="amber" type="pickup" x="82" y="149">
+   <properties><property name="tag" value="cell"/></properties><point/>
+  </object>
+  <object id="4" name="Cache" type="checkpoint" x="101" y="154"><point/></object>
+  <object id="5" name="Breach" type="hazard" x="311" y="144" width="20" height="16"/>
+  <object id="6" name="jade" type="pickup" x="390" y="149"><point/></object>
+ </objectgroup>
+</map>

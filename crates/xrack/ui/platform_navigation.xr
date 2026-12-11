@@ -189,6 +189,8 @@ export component PlatformNavigator2D inherits Rectangle {
     in property <length> tile-height: 24px;
     in property <[int]> blocking: [1];
     in property <[int]> one-way;
+    in property <[int]> rise-right;
+    in property <[int]> rise-left;
     in property <[LadderRegion2D]> ladders;
     in property <[PlatformLiftLink2D]> lift-links;
     in property <[PlatformPortalLink2D]> portal-links;
@@ -217,6 +219,9 @@ export component PlatformNavigator2D inherits Rectangle {
     private property <[int]> frozen-tiles;
     private property <[int]> frozen-blocking;
     private property <[int]> frozen-one-way;
+    private property <[int]> frozen-rise-right;
+    private property <[int]> frozen-rise-left;
+    private property <bool> has-slopes <- !Model.is-empty(root.frozen-rise-right) || !Model.is-empty(root.frozen-rise-left);
     private property <[LadderRegion2D]> frozen-ladders;
     private property <[PlatformLiftLink2D]> frozen-lifts;
     private property <[PlatformPortalLink2D]> frozen-portals;
@@ -250,7 +255,6 @@ export component PlatformNavigator2D inherits Rectangle {
     private property <NavigationPoint3D> missing-point;
     private property <PlatformEdge2D> missing-edge;
     private property <bool> found-tile;
-    private property <bool> clear-box;
     private property <int> stop-index;
     private property <bool> probe-running;
     private property <int> arrival-tick;
@@ -274,6 +278,7 @@ export component PlatformNavigator2D inherits Rectangle {
         tiles <- root.frozen-tiles; map-columns <- root.snapshot.map-columns; tile-width <- root.snapshot.tile-width; tile-height <- root.snapshot.tile-height;
         body-width <- root.snapshot.body-width; body-height <- root.snapshot.body-height; ladders <- root.frozen-ladders;
         blocking <- root.frozen-blocking; one-way <- root.frozen-one-way;
+        rise-right <- root.frozen-rise-right; rise-left <- root.frozen-rise-left;
         moving-platforms <- root.probe-lift-active ? [probe-lift.surface] : root.no-platforms;
         speed <- root.snapshot.profile.speed; climb-speed <- root.snapshot.profile.climb-speed; jump-speed <- root.snapshot.profile.jump-speed;
         gravity <- root.snapshot.profile.gravity; max-fall-speed <- root.snapshot.profile.max-fall-speed;
@@ -300,9 +305,10 @@ export component PlatformNavigator2D inherits Rectangle {
             && root.positive(root.map-columns * root.tile-width) && root.positive(rows * root.tile-height)
             && root.positive(root.body-width) && root.positive(root.body-height)
             && root.positive(root.profile.speed) && root.positive(root.profile.climb-speed)
-            && root.positive(root.profile.jump-speed) && root.positive(root.profile.gravity)
+            && root.profile.jump-speed >= 0px && Math.is-finite(root.profile.jump-speed / 1px)
+            && root.positive(root.profile.gravity)
             && root.positive(root.profile.max-fall-speed)
-            && (!root.double-jump-enabled || root.positive(root.settings.air-jump-speed))
+            && (!root.double-jump-enabled || root.positive(root.profile.jump-speed) && root.positive(root.settings.air-jump-speed))
             && root.step-seconds >= 1.0 / 240 && root.step-seconds <= 1.0 / 20
             && root.max-leg-ticks >= 1 && root.max-leg-ticks <= 240
     }
@@ -315,7 +321,8 @@ export component PlatformNavigator2D inherits Rectangle {
 
     pure function floor(at: point2d) -> int {
         Tiles2D.contact-cell(root.frozen-tiles, root.snapshot.map-columns, root.snapshot.tile-width, root.snapshot.tile-height,
-            at, root.half, Vector2D.new(0px, 1px), root.frozen-blocking, root.frozen-one-way, -1)
+            at, root.half, Vector2D.new(0px, 1px), root.frozen-blocking, root.frozen-one-way, -1,
+            root.frozen-rise-right, root.frozen-rise-left)
     }
 
     callback fits(at: point2d) -> bool => {
@@ -323,21 +330,11 @@ export component PlatformNavigator2D inherits Rectangle {
         let right = at.x + root.half.x;
         let top = at.y - root.half.y;
         let bottom = at.y + root.half.y;
-        root.clear-box = left >= 0px && top >= 0px && right <= root.snapshot.map-columns * root.snapshot.tile-width
-            && bottom <= root.rows * root.snapshot.tile-height && root.floor(at) >= 0;
-        if root.clear-box {
-            let first-x = Math.floor(left / root.snapshot.tile-width);
-            let last-x = Math.ceil(right / root.snapshot.tile-width);
-            let first-y = Math.floor(top / root.snapshot.tile-height);
-            let last-y = Math.round(bottom / root.snapshot.tile-height);
-            for row in (last-y - first-y) {
-                for column in (last-x - first-x) {
-                    let value = Tiles2D.cell(root.frozen-tiles, root.snapshot.map-columns, first-x + column, first-y + row);
-                    if root.contains(root.frozen-blocking, value) { root.clear-box = false; }
-                }
-            }
-        }
-        root.clear-box
+        left >= 0px && top >= 0px && right <= root.snapshot.map-columns * root.snapshot.tile-width
+            && bottom <= root.rows * root.snapshot.tile-height && root.floor(at) >= 0
+            && Tiles2D.box-clear(root.frozen-tiles, root.snapshot.map-columns,
+                root.snapshot.tile-width, root.snapshot.tile-height, at, root.half,
+                root.frozen-blocking, root.frozen-rise-right, root.frozen-rise-left)
     }
 
     pure function at-node(index: int) -> point2d {
@@ -375,9 +372,16 @@ export component PlatformNavigator2D inherits Rectangle {
         let ladder-count = root.rows * Model.count(root.frozen-ladders);
         if index < tile-count {
             let tile = Model.at(root.frozen-tiles, index, -1);
+            let above = Point2D.new((index % root.snapshot.map-columns + 0.5) * root.snapshot.tile-width,
+                (index / root.snapshot.map-columns) * root.snapshot.tile-height - root.half.y);
             if root.contains(root.frozen-blocking, tile) || root.contains(root.frozen-one-way, tile) {
-                root.add-stop(Point2D.new((index % root.snapshot.map-columns + 0.5) * root.snapshot.tile-width,
-                    (index / root.snapshot.map-columns) * root.snapshot.tile-height - root.half.y));
+                root.add-stop(above);
+            } else if root.has-slopes && (root.contains(root.frozen-rise-right, tile) || root.contains(root.frozen-rise-left, tile)) {
+                let landing = Tiles2D.move-box(root.frozen-tiles, root.snapshot.map-columns,
+                    root.snapshot.tile-width, root.snapshot.tile-height, above, root.half,
+                    Vector2D.new(0px, root.snapshot.tile-height), root.frozen-blocking,
+                    root.frozen-one-way, -1, root.frozen-rise-right, root.frozen-rise-left);
+                if root.floor(landing) == index { root.add-stop(landing); }
             }
         } else if index < tile-count + ladder-count {
             let sample = index - tile-count;
@@ -614,18 +618,20 @@ export component PlatformNavigator2D inherits Rectangle {
         let dx = Math.abs(to.x - from.x);
         let dy = to.y - from.y;
         let seconds = root.snapshot.max-leg-ticks * root.snapshot.step-seconds;
-        let walk = dx <= root.snapshot.tile-width + 0.000001px && (dy == 0px || dy > 0px && dx > 0px);
+        let uphill = root.has-slopes && -dy <= root.snapshot.tile-height && dx > 0px;
+        let walk = dx <= root.snapshot.tile-width + 0.000001px && (dy == 0px || dx > 0px && (dy > 0px || uphill));
         let climb = dx <= 0.000001px && dy != 0px && Math.abs(dy) <= root.snapshot.profile.climb-speed * seconds;
         let drop = dy > 0px && dx <= root.snapshot.tile-width / 2 && dy <= root.snapshot.profile.max-fall-speed * seconds;
         let linked = walk && root.connect(i, j, from, to, PlatformLegKind2D::Walk)
             || climb && root.connect(i, j, from, to, PlatformLegKind2D::Climb)
             || drop && root.connect(i, j, from, to, PlatformLegKind2D::Drop);
-        if !linked {
+        if !linked && root.snapshot.profile.jump-speed > 0px {
             let lift = root.jump-lift(root.snapshot.profile.jump-speed);
             if dx <= root.snapshot.profile.speed * seconds && dy <= root.snapshot.profile.max-fall-speed * seconds
                 && (dy != 0px || root.floor(Point2D.new((from.x + to.x) / 2, from.y)) < 0
                     || !PlatformRouteMotion2D.at(Tiles2D.move-box(root.frozen-tiles, root.snapshot.map-columns, root.snapshot.tile-width, root.snapshot.tile-height,
-                        from, root.half, Vector2D.new(to.x - from.x, 0px), root.frozen-blocking), to)) {
+                        from, root.half, Vector2D.new(to.x - from.x, 0px), root.frozen-blocking,
+                        [], -1, root.frozen-rise-right, root.frozen-rise-left), to)) {
                 let single = dy >= -lift && root.connect(i, j, from, to, PlatformLegKind2D::Jump);
                 if !single && root.snapshot.double-jump-enabled && root.snapshot.max-leg-ticks > 1
                     && dy >= -lift - root.jump-lift(root.snapshot.air-jump-speed) {
@@ -713,6 +719,8 @@ export component PlatformNavigator2D inherits Rectangle {
         root.frozen-tiles = [];
         root.frozen-blocking = [];
         root.frozen-one-way = [];
+        root.frozen-rise-right = [];
+        root.frozen-rise-left = [];
         root.frozen-ladders = [];
         root.frozen-lifts = [];
         root.frozen-portals = [];
@@ -721,6 +729,8 @@ export component PlatformNavigator2D inherits Rectangle {
         for tile in root.tiles { Model.append(root.frozen-tiles, tile); }
         for tile in root.blocking { Model.append(root.frozen-blocking, tile); }
         for tile in root.one-way { Model.append(root.frozen-one-way, tile); }
+        for tile in root.rise-right { Model.append(root.frozen-rise-right, tile); }
+        for tile in root.rise-left { Model.append(root.frozen-rise-left, tile); }
         for ladder in root.ladders { Model.append(root.frozen-ladders, ladder); }
         for lift in root.lift-links { Model.append(root.frozen-lifts, lift); }
         for link in root.portal-links { Model.append(root.frozen-portals, link); }
@@ -735,6 +745,7 @@ export component PlatformNavigator2D inherits Rectangle {
     pure function current-map() -> bool {
         root.current-settings() && root.tiles == root.frozen-tiles && root.blocking == root.frozen-blocking
             && root.one-way == root.frozen-one-way && root.ladders == root.frozen-ladders
+            && root.rise-right == root.frozen-rise-right && root.rise-left == root.frozen-rise-left
             && root.lift-links == root.frozen-lifts && root.portal-links == root.frozen-portals
     }
 

@@ -3,18 +3,74 @@ use crate::{
     preview::{ClipboardRequest, PointerContact, PreviewScene},
 };
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     rc::{Rc, Weak},
     time::Duration,
 };
 use xrack_layout::{
-    AutofillField, AutofillForm, EditAction, Interaction, Point, PreparedFrame, Rect, Size, Target,
+    AutofillField, AutofillForm, EditAction, FontScale, Interaction, Point, PreparedFrame, Rect,
+    Size, Target,
 };
 use xrack_runtime::{
     ColorScheme, Component, ControlAction, InputPurpose, InputType, ItemKind, KeyEvent,
     KeyboardAssistance, LayoutDirection, Node, PointerEvent, RangeAction, ReturnKey, TextCommand,
     WheelEvent,
 };
+
+struct EmbeddedMeasurement {
+    scene: Weak<Node>,
+    bounds: [Option<f32>; 2],
+    exact: [bool; 2],
+    scale: FontScale,
+    bold: bool,
+    size: Size,
+}
+
+thread_local! {
+    static EMBEDDED_MEASUREMENT: RefCell<Option<(crate::TextSystem, Option<EmbeddedMeasurement>)>>
+        = const { RefCell::new(None) };
+}
+
+/// Measure before a native view has a drawable or a GPU renderer.
+#[doc(hidden)]
+pub fn measure_embedded_component(
+    component: &impl Component,
+    bounds: [Option<f32>; 2],
+    exact: [bool; 2],
+    scale: FontScale,
+    bold: bool,
+) -> Result<[f32; 2], String> {
+    let scene = component.render_shared();
+    EMBEDDED_MEASUREMENT.with(|cache| {
+        let mut cache = cache.try_borrow_mut().map_err(|error| error.to_string())?;
+        if cache.is_none() {
+            *cache = Some((crate::TextSystem::system()?, None));
+        }
+        let (text, previous) = cache.as_mut().ok_or("missing embedded text measurer")?;
+        if let Some(previous) = previous
+            && previous.scene.as_ptr() == Rc::as_ptr(&scene)
+            && previous.bounds == bounds
+            && previous.exact == exact
+            && previous.scale == scale
+            && previous.bold == bold
+        {
+            return Ok([previous.size.width, previous.size.height]);
+        }
+        text.set_font_scale(scale.clone());
+        text.set_system_bold_text(bold);
+        let size = xrack_layout::measure_embedded_content(&scene, bounds, exact, text);
+        *previous = Some(EmbeddedMeasurement {
+            scene: Rc::downgrade(&scene),
+            bounds,
+            exact,
+            scale,
+            bold,
+            size,
+        });
+        Ok([size.width, size.height])
+    })
+}
 
 /// Mouse events in logical coordinates relative to the embedded viewport.
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +164,14 @@ pub enum EmbeddedKeyboard {
     Email = 5,
     Url = 6,
     Tel = 7,
+}
+
+/// Requests a native keyboard visibility change without moving scene focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum EmbeddedKeyboardRequest {
+    Dismiss = 1,
+    Show = 2,
 }
 
 impl EmbeddedKeyboard {
@@ -513,6 +577,7 @@ impl EmbeddedView {
 
     /// Route a touch contact using host-local coordinates and an ID stable until its terminal event.
     pub fn touch(&mut self, id: u64, phase: EmbeddedTouchPhase, point: Point) -> bool {
+        let _ = self.scene.take_touch_keyboard_request();
         if !self.scene.window_status().active || !point.x.is_finite() || !point.y.is_finite() {
             return false;
         }
@@ -567,8 +632,52 @@ impl EmbeddedView {
         }
     }
 
+    /// Consume the keyboard request made by the most recent touch event.
+    pub fn take_touch_keyboard_request(&mut self) -> Option<EmbeddedKeyboardRequest> {
+        let request = self.scene.take_touch_keyboard_request();
+        if self.native_preedit.is_some() {
+            return None;
+        }
+        request
+    }
+
     pub fn cancel_touches(&mut self) -> bool {
         !self.touches.is_empty() && self.pointer(EmbeddedPointer::Cancel)
+    }
+
+    /// Check after touch begin, before the host chooses the native scroll route.
+    #[doc(hidden)]
+    pub fn touch_scroll_axes(&self, id: u64) -> Option<[bool; 2]> {
+        if self.touches.len() == 1 && self.touches.get(&id) == Some(&true) {
+            self.scene.touch_scroll_axes(id)
+        } else {
+            None
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_host_scroll_axes(&mut self, id: u64, axes: [bool; 2]) {
+        self.scene.set_host_scroll_axes(id, axes);
+    }
+
+    #[doc(hidden)]
+    pub fn take_host_scroll(&mut self, id: u64) -> [f32; 4] {
+        self.scene.take_host_scroll(id)
+    }
+
+    #[doc(hidden)]
+    pub fn host_scroll_fling(&self, id: u64) -> [f32; 2] {
+        self.scene.host_scroll_fling(id)
+    }
+
+    #[doc(hidden)]
+    pub fn take_host_fling_handoff(&mut self, id: u64) -> (bool, Option<[f32; 4]>) {
+        self.scene.take_host_fling_handoff(id)
+    }
+
+    #[doc(hidden)]
+    pub fn cancel_host_fling(&mut self, id: u64) {
+        self.scene.cancel_host_fling(id);
     }
 
     pub fn wheel(&mut self, position: Point, event: WheelEvent) {
@@ -898,7 +1007,13 @@ impl EmbeddedView {
 
     /// Delay before requesting a display callback. Zero means the next refresh.
     pub fn next_display_frame_delay(&self) -> Option<Duration> {
-        self.scene.next_display_frame_delay()
+        self.next_display_frame_delay_at_rate(0)
+    }
+
+    /// Schedule automatic animation refreshes at up to the requested rate.
+    /// Zero keeps display-synchronized scheduling with no additional limit.
+    pub fn next_display_frame_delay_at_rate(&self, animation_rate: u16) -> Option<Duration> {
+        self.scene.next_display_frame_delay(animation_rate)
     }
 
     pub fn accessibility_action(

@@ -36,6 +36,8 @@ enum Emit {
     TileAtlas,
     /// Read a native Tiled map or tileset as stage importer JSON.
     TiledXml,
+    /// Check stage reachability from a JSON grid with portal and switch links.
+    StageRoute,
     /// Print the lowered MLIR before native verification and optimization.
     MlirRaw,
     /// Report source-linked paint, binding and row cache decisions as JSON.
@@ -141,6 +143,33 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if matches!(args.emit, Emit::StageRoute) {
+        let path = PathBuf::from(&args.input);
+        let json = fs::read(&path).map_err(|source| CompilerError::Io { path, source })?;
+        let route: xrack_syntax::stage_route::StageRoute = serde_json::from_slice(&json)?;
+        let result = route.check();
+        return if args.check {
+            match result {
+                xrack_syntax::stage_route::StageRouteResult::Reachable => Ok(()),
+                xrack_syntax::stage_route::StageRouteResult::Unreachable => {
+                    Err(CompilerError::Resources(
+                        "The objective is unreachable with the authored switches and portals."
+                            .into(),
+                    ))
+                }
+                xrack_syntax::stage_route::StageRouteResult::Limit => {
+                    Err(CompilerError::Resources(
+                        "The stage route checker reached its search budget.".into(),
+                    ))
+                }
+                xrack_syntax::stage_route::StageRouteResult::Invalid => Err(
+                    CompilerError::Resources("Invalid stage route geometry.".into()),
+                ),
+            }
+        } else {
+            write_output(args.output, serde_json::to_string(&result)?)
+        };
+    }
     if matches!(args.emit, Emit::TiledXml) {
         let json = xrack_resources::normalize_tiled_xml(std::path::Path::new(&args.input))
             .map_err(CompilerError::Resources)?;
@@ -360,6 +389,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
         | Emit::LightmapsFromSamples
         | Emit::TileAtlas
         | Emit::TiledXml
+        | Emit::StageRoute
         | Emit::UiTest
         | Emit::UiTestRust => {
             unreachable!("handled before emitting text")

@@ -1,0 +1,152 @@
+import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationCharacterAction3D, NavigationCharacterLink3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
+import { NavigationRoute3D, NavigationTransfer3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
+import { NavigationPassage3D } from "../../crates/xrack/ui/navigation_passage.xr";
+
+component PassageCourier inherits NavigationNavigator3D {
+    in property <string> callsign;
+    in property <int> origin-deck;
+    in property <int> destination-deck;
+    in property <float> direction;
+    in property <float> lane;
+    in property <bool> link-enabled: true;
+
+    out property <bool> cleared <- root.request-state == NavigationRequestState3D::Arrived;
+    out property <bool> airborne <- root.state == NavigationCharacterState3D::Jumping;
+    out property <bool> blocked <- root.request-state == NavigationRequestState3D::Unreachable;
+    private property <[NavigationTransfer3D]> no-transfers;
+
+    foot-offset: 0.48; reach-radius: 0.06; speed: 2.25; recover-transfers: false;
+    links <- [NavigationCharacterLink3D {
+        id: "relay", action: NavigationCharacterAction3D::Jump, enabled: root.link-enabled,
+        forward-support: root.direction > 0 ? root.destination-deck : root.origin-deck,
+        reverse-support: root.direction > 0 ? root.origin-deck : root.destination-deck,
+    }];
+
+    request-route(from, to, avoiding) => {
+        let takeoff = Point3D.new(-root.direction * 0.82, 0, root.lane);
+        let landing = Point3D.new(root.direction * 0.82, 0, root.lane);
+        let crossing = (from.x < 0) != (to.x < 0);
+        NavigationRoute3D { found: true, faces: [], points: crossing ? [
+            NavigationPoint3D { position: from }, NavigationPoint3D { position: takeoff },
+            NavigationPoint3D { position: landing }, NavigationPoint3D { position: to },
+        ] : [NavigationPoint3D { position: from }, NavigationPoint3D { position: to }], transfers: crossing ? [NavigationTransfer3D {
+            id: "relay", from: takeoff, to: landing, reversed: root.direction < 0, departure: 1, arrival: 2,
+        }] : root.no-transfers }
+    }
+}
+
+export component PassageRelay inherits Window {
+    title: "XRack · Passage Relay"; width: 720px; height: 462px; background: #102027;
+    in property <bool> realtime: true;
+    out property <string> holder <- gate.holder;
+    out property <int> queued <- gate.waiting-count;
+    out property <bool> west-crossing <- west.airborne;
+    out property <bool> east-crossing <- east.airborne;
+    out property <bool> west-arrived <- west.cleared;
+    out property <bool> east-arrived <- east.cleared;
+    out property <bool> west-failed <- west.blocked;
+    out property <bool> east-failed <- east.blocked;
+    out property <bool> east-waiting <- east.waiting-for-transfer;
+    out property <point3d> east-feet <- root.east-body == 0 ? root.east-start : east.feet;
+    out property <int> released: 0;
+
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
+    private property <int> west-deck;
+    private property <int> east-deck;
+    private property <int> west-body;
+    private property <int> east-body;
+    private property <point3d> west-start: Point3D.new(-2.30, 0.488, -0.42);
+    private property <point3d> east-start: Point3D.new(2.49, 0.488, 0.42);
+    private property <vector3d> deck-size: Vector3D.new(3.3, 0.24, 2.3);
+    private property <bool> west-link: true;
+
+    gate := NavigationPassage3D {}
+    west := PassageCourier {
+        callsign: "West"; world <- root.world; body <- root.west-body; direction: 1; lane: -0.42;
+        origin-deck <- root.west-deck; destination-deck <- root.east-deck; link-enabled <- root.west-link;
+        permit-transfer(request) => { gate.request(self.callsign, request.ticket) }
+        release-transfer(request) => { if gate.release(self.callsign, request.ticket) { root.released += 1; } }
+    }
+    east := PassageCourier {
+        callsign: "East"; world <- root.world; body <- root.east-body; direction: -1; lane: 0.42;
+        origin-deck <- root.east-deck; destination-deck <- root.west-deck;
+        permit-transfer(request) => { gate.request(self.callsign, request.ticket) }
+        release-transfer(request) => { if gate.release(self.callsign, request.ticket) { root.released += 1; } }
+    }
+    clock := GameClock {
+        running <- root.realtime && (west.travelling || east.travelling);
+        time-scale: 0.5;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+
+    callback reset() => {
+        west.cancel(); east.cancel();
+        Physics3D.clear(root.world);
+        root.west-deck = Physics3D.add-box(root.world, Point3D.new(-2.2, -0.12, 0), root.deck-size, 0, 0.5, 0);
+        root.east-deck = Physics3D.add-box(root.world, Point3D.new(2.2, -0.12, 0), root.deck-size, 0, 0.5, 0);
+        root.west-body = Physics3D.add-character(root.world, root.west-start, 0.24, 0.48);
+        root.east-body = Physics3D.add-character(root.world, root.east-start, 0.24, 0.48);
+        Physics3D.step(root.world);
+        root.west-link = true;
+        root.released = 0;
+    }
+
+    callback dispatch() -> bool => {
+        root.reset();
+        let first = west.navigate(Point3D.new(2.30, 0, -0.42));
+        let second = east.navigate(Point3D.new(-2.30, 0, 0.42));
+        first && second
+    }
+    callback withdraw-east() => { if east.waiting-for-transfer { east.cancel(); } }
+    callback retarget-east() -> bool => { east.navigate(east.feet) }
+    callback interrupt-west() => { root.west-link = false; }
+    callback advance() => {
+        west.drive-prepare(); east.drive-prepare();
+        if Physics3D.step(root.world) { west.drive-observe(); east.drive-observe(); }
+    }
+
+    Text { x: 24px; y: 16px; text: "Passage Relay"; font-size: 28px; color: #f0f9f5; }
+    Text { x: 24px; y: 57px; text: "Two couriers. One crossing permit."; color: #a4c2c1; }
+    SceneView3D {
+        x: 24px; y: 94px; width: 672px; height: 262px;
+        scene-background: #1d363f; scene-tone-map: none; ambient-intensity: 0.72; camera: "eye";
+        eye := Camera3D {
+            position: Point3D.new(-1.2, 5, 8); look-at-point: Point3D.new(0, 0.15, 0); orthographic-height: 3.8;
+        }
+        Light3D { kind: "directional"; intensity: 1.6; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.45, -0.86, -0.24)); }
+        for deck in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((2 * deck - 1) * 2.2, -0.12, 0);
+            scale <- root.deck-size; color: #4e6e78;
+        }
+        for marker in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((2 * marker - 1) * 0.64, 0.024, 0);
+            scale: Vector3D.new(0.09, 0.04, 2.0); color <- root.holder == "" ? #92d9bc : #f3c077;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.west-body == 0 ? root.west-start : Physics3D.position(root.world, root.west-body);
+            scale: Vector3D.new(0.47, 0.80, 0.47); color: #79d8bc;
+        }
+        Model3D {
+            mesh: "primitive:sphere"; position <- root.east-body == 0 ? root.east-start : Physics3D.position(root.world, root.east-body);
+            scale: Vector3D.new(0.47, 0.80, 0.47); color: #f2ba72;
+        }
+    }
+    Text { x: 24px; y: 371px; width: 530px; color: #e5f4ec;
+        text <- root.west-arrived && root.east-arrived ? "Both couriers delivered"
+            : Strings.format("Permit {}   ·   Waiting {}   ·   Released {}", root.holder == "" ? "available" : root.holder, root.queued, root.released); }
+    dispatch-button := Button { x: 24px; y: 406px; width: 126px; height: 34px; text: "Dispatch both";
+        enabled <- !west.travelling && !east.travelling; clicked => { root.dispatch(); } }
+    withdraw-button := Button { x: 164px; y: 406px; width: 134px; height: 34px; text: "Withdraw East";
+        enabled <- east.waiting-for-transfer; clicked => { root.withdraw-east(); } }
+    reset-button := Button { x: 312px; y: 406px; width: 94px; height: 34px; text: "Reset"; clicked => { root.reset(); } }
+}
+
+export component NavigationPassageProbe inherits Rectangle {
+    gate := NavigationPassage3D { }
+    out property <string> holder <- gate.holder;
+    out property <int> queued <- gate.waiting-count;
+    callback request(actor: string, ticket: int) -> bool => { gate.request(actor, ticket) }
+    callback release(actor: string, ticket: int) -> bool => { gate.release(actor, ticket) }
+}

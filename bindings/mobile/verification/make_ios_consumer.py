@@ -36,6 +36,10 @@ def make_project(
     visual_values: bool = False,
     record_models: bool = False,
     live_status: bool = False,
+    share_package: dict[str, Any] | None = None,
+    contact_picker: bool = False,
+    barcode_reader: bool = False,
+    video_picker: bool = False,
 ) -> None:
     bundle_identifier = "dev.xrack.swift-consumer"
     if location:
@@ -74,7 +78,24 @@ def make_project(
         bundle_identifier += ".record-models"
     elif live_status:
         bundle_identifier += ".live-status"
+    elif share_package is not None:
+        bundle_identifier += ".share-inbox"
+    elif contact_picker:
+        bundle_identifier += ".contact-picker"
+    elif barcode_reader:
+        bundle_identifier += ".barcode-reader"
+    elif video_picker:
+        bundle_identifier += ".video-picker"
     signing: dict[str, str] = {}
+    app_group = f"group.{bundle_identifier}"
+    if share_package is not None:
+        entitlement = "ShareInbox.entitlements"
+        (output / entitlement).write_bytes(
+            plistlib.dumps({"com.apple.security.application-groups": [app_group]})
+        )
+        signing["CODE_SIGN_ENTITLEMENTS"] = entitlement
+        signing["CURRENT_PROJECT_VERSION"] = "1"
+        signing["MARKETING_VERSION"] = "1.0"
     if credentials:
         entitlement = "SimulatorKeychain.entitlements"
         (output / entitlement).write_bytes(
@@ -93,6 +114,19 @@ def make_project(
     (output / "Info.plist").write_bytes(
         plistlib.dumps(
             {
+                "NSMotionUsageDescription": "Read motion sensors when you start the XRack motion example.",
+                **(
+                    {
+                        "CFBundleDisplayName": "XRack Share Inbox",
+                        "CFBundleVersion": "1",
+                        "CFBundleShortVersionString": "1.0",
+                        "XRackShareInboxGroup": app_group,
+                        "UIFileSharingEnabled": True,
+                        "LSSupportsOpeningDocumentsInPlace": True,
+                    }
+                    if share_package is not None
+                    else {}
+                ),
                 **({"CFBundleLocalizations": ["en", "fr"]} if localization else {}),
                 **(
                     {"CFBundleDisplayName": "XRack Permission Observer"}
@@ -100,6 +134,14 @@ def make_project(
                     else {}
                 ),
                 **face_id,
+                **(
+                    {
+                        "NSCameraUsageDescription": "Take a photo to read its barcodes.",
+                        "NSPhotoLibraryAddUsageDescription": "Save the sample barcode image.",
+                    }
+                    if barcode_reader
+                    else {}
+                ),
                 **(
                     {"NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}}
                     if web_view
@@ -275,6 +317,82 @@ def make_project(
             phase("PBXFrameworksBuildPhase", package_build),
         ],
     )
+    package_references = [package]
+    extension_targets: list[str] = []
+    if share_package is not None:
+        pack = object_id(**share_package)
+        package_references.append(pack)
+        host_product = object_id(
+            "XCSwiftPackageProductDependency", package=pack, productName="XRackShareInbox"
+        )
+        objects[target]["packageProductDependencies"].append(host_product)
+        host_frameworks = objects[target]["buildPhases"][1]
+        objects[host_frameworks]["files"].append(object_id("PBXBuildFile", productRef=host_product))
+        extension = object_id(
+            "PBXFileReference", path="ShareInboxExtension.swift",
+            sourceTree="<group>", lastKnownFileType="sourcecode.swift",
+        )
+        extension_bundle = object_id(
+            "PBXFileReference", path="XRackShareInboxExtension.appex",
+            sourceTree="BUILT_PRODUCTS_DIR", explicitFileType="wrapper.app-extension",
+        )
+        objects[main]["children"].append(extension)
+        objects[products]["children"].append(extension_bundle)
+        (output / "ShareInboxExtension.plist").write_bytes(plistlib.dumps({
+            "CFBundleDisplayName": "Save to XRack Inbox",
+            "CFBundleVersion": "1",
+            "CFBundleShortVersionString": "1.0",
+            "XRackShareInboxGroup": app_group,
+            "NSExtension": {
+                "NSExtensionPointIdentifier": "com.apple.share-services",
+                "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).ShareInboxExtension",
+                "NSExtensionAttributes": {
+                    "NSExtensionActivationRule": {
+                        "NSExtensionActivationSupportsText": True,
+                        "NSExtensionActivationSupportsWebURLWithMaxCount": 32,
+                        "NSExtensionActivationSupportsImageWithMaxCount": 32,
+                        "NSExtensionActivationSupportsFileWithMaxCount": 32,
+                    }
+                },
+            },
+        }))
+        extension_product = object_id(
+            "XCSwiftPackageProductDependency", package=pack, productName="XRackShareInbox"
+        )
+        extension_target = object_id(
+            "PBXNativeTarget",
+            name="XRackShareInboxExtension",
+            productName="XRackShareInboxExtension",
+            productType="com.apple.product-type.app-extension",
+            productReference=extension_bundle,
+            buildConfigurationList=configuration(
+                PRODUCT_NAME="XRackShareInboxExtension",
+                PRODUCT_BUNDLE_IDENTIFIER=f"{bundle_identifier}.extension",
+                GENERATE_INFOPLIST_FILE="YES",
+                INFOPLIST_FILE="ShareInboxExtension.plist",
+                APPLICATION_EXTENSION_API_ONLY="YES",
+                SKIP_INSTALL="YES",
+                SWIFT_VERSION="5.0",
+                TARGETED_DEVICE_FAMILY="1,2",
+                ARCHS="arm64",
+                **signing,
+            ),
+            dependencies=[],
+            packageProductDependencies=[extension_product],
+            buildPhases=[
+                phase("PBXSourcesBuildPhase", object_id("PBXBuildFile", fileRef=extension)),
+                phase("PBXFrameworksBuildPhase", object_id("PBXBuildFile", productRef=extension_product)),
+            ],
+        )
+        extension_targets.append(extension_target)
+        objects[target]["dependencies"].append(object_id("PBXTargetDependency", target=extension_target))
+        embedded_extension = object_id(
+            "PBXBuildFile", fileRef=extension_bundle, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]}
+        )
+        copy_phase = phase("PBXCopyFilesBuildPhase", embedded_extension)
+        objects[copy_phase].update(dstSubfolderSpec=13, dstPath="")
+        objects[target]["buildPhases"].append(copy_phase)
+
     ui_source = object_id(
         "PBXFileReference",
         path="ConsumerUITests.m" if location else "ConsumerUITests.swift",
@@ -319,8 +437,8 @@ def make_project(
         mainGroup=main,
         productRefGroup=products,
         projectDirPath="",
-        packageReferences=[package],
-        targets=[target, ui_target],
+        packageReferences=package_references,
+        targets=[target, ui_target, *extension_targets],
         compatibilityVersion="Xcode 15.0",
         buildConfigurationList=configuration(
             SDKROOT="iphoneos", IPHONEOS_DEPLOYMENT_TARGET="18.2"
@@ -531,16 +649,37 @@ def main() -> None:
         action="store_true",
         help="Generate the mobile accessibility live region fixture.",
     )
+    source.add_argument(
+        "--share-inbox", action="store_true",
+        help="Generate the App Group Share Extension and Files round-trip UI test.",
+    )
+    source.add_argument(
+        "--contact-picker", action="store_true",
+        help="Generate the system contact picker fixture.",
+    )
+    source.add_argument(
+        "--barcode-reader", action="store_true",
+        help="Generate the mobile image barcode fixture.",
+    )
+    source.add_argument(
+        "--video-picker", action="store_true",
+        help="Generate the media-library video selection and playback fixture.",
+    )
     args = parser.parse_args()
     if args.local_package is not None:
         path = args.local_package.resolve()
         reference = f"path: {json.dumps(str(path))}"
         package_name = path.name.lower()
+        sdk_reference: dict[str, Any] = {"isa": "XCLocalSwiftPackageReference", "relativePath": str(path)}
     else:
         reference = (
             f"url: {json.dumps(args.package_url)}, exact: {json.dumps(args.version)}"
         )
         package_name = args.package_url.removesuffix(".git").split("/")[-1].lower()
+        sdk_reference = {
+            "isa": "XCRemoteSwiftPackageReference", "repositoryURL": args.package_url,
+            "requirement": {"kind": "exactVersion", "version": args.version},
+        }
     root = args.out / "ConsumerUI"
     target = root / "Sources/ConsumerUI"
     (target / "UI").mkdir(parents=True)
@@ -549,6 +688,15 @@ def main() -> None:
         app_source = "VisualValuesApp.swift"
     elif args.record_models:
         app_source = "RecordModelsApp.swift"
+    elif args.contact_picker:
+        app_source = "ContactPickerApp.swift"
+    elif args.barcode_reader:
+        app_source = "BarcodeReaderApp.swift"
+    elif args.video_picker:
+        app_source = "VideoPickerApp.swift"
+    elif args.share_inbox:
+        app_source = "ShareInboxApp.swift"
+        shutil.copy2(HERE / "ios/ShareInboxExtension.swift", args.out / "ShareInboxExtension.swift")
     shutil.copy2(HERE / "ios" / app_source, args.out / "ConsumerApp.swift")
     tests: str = "ConsumerUITests.swift"
     if args.localization:
@@ -605,6 +753,14 @@ def main() -> None:
         tests = "RecordModelsUITests.swift"
     elif args.live_status:
         tests = "LiveStatusUITests.swift"
+    elif args.contact_picker:
+        tests = "ContactPickerUITests.swift"
+    elif args.barcode_reader:
+        tests = "BarcodeReaderUITests.swift"
+    elif args.video_picker:
+        tests = "VideoPickerUITests.swift"
+    elif args.share_inbox:
+        tests = "ShareInboxUITests.swift"
     if args.location:
         location_test = (
             HERE.parents[2] / "examples/mobile-location/ios_location_ui_test.m"
@@ -677,12 +833,23 @@ def main() -> None:
         (target / "UI/.xrack-swift-bindings").touch()
     elif args.live_status:
         shutil.copy2(HERE.parent / "consumer/live_status.xr", target / "UI/main.xr")
+    elif args.contact_picker:
+        example = HERE.parents[2] / "examples/mobile-contacts/contacts.xr"
+        shutil.copy2(example, target / "UI/main.xr")
+    elif args.barcode_reader:
+        example = HERE.parents[2] / "examples/mobile-barcodes"
+        shutil.copy2(example / "reader.xr", target / "UI/main.xr")
+        shutil.copytree(example / "assets", target / "BarcodeFixtures")
+    elif args.video_picker:
+        example = HERE.parents[2] / "examples/mobile-video-picker"
+        shutil.copy2(example / "player.xr", target / "UI/main.xr")
     elif args.packaged_sdk:
         shutil.copytree(HERE / "sdk_ui", target / "UI", dirs_exist_ok=True)
     elif ui_source.is_dir():
         shutil.copytree(ui_source, target / "UI", dirs_exist_ok=True)
     else:
         shutil.copy2(ui_source, target / "UI/main.xr")
+    resources = 'resources: [.copy("BarcodeFixtures")],' if args.barcode_reader else ""
     (root / "Package.swift").write_text(
         f'''// swift-tools-version: 6.0
 import PackageDescription
@@ -696,6 +863,7 @@ let package = Package(
         name: "ConsumerUI",
         dependencies: [.product(name: "XRackMobile", package: "{package_name}")],
         exclude: ["UI"],
+        {resources}
         plugins: [.plugin(name: "XRackCompile", package: "{package_name}")]
     )]
 )
@@ -708,6 +876,9 @@ let package = Package(
 public enum UIResources {
     public static var module: URL? { Bundle.module.url(forResource: "ui", withExtension: "mlir") }
     public static var interface: URL? { Bundle.module.url(forResource: "ui", withExtension: "json") }
+    public static func barcodeFixture(_ name: String) -> URL? {
+        Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "BarcodeFixtures")
+    }
 }
 """,
         encoding="utf-8",
@@ -736,6 +907,10 @@ public enum UIResources {
         visual_values=args.visual_values,
         record_models=args.record_models,
         live_status=args.live_status,
+        share_package=sdk_reference if args.share_inbox else None,
+        contact_picker=args.contact_picker,
+        barcode_reader=args.barcode_reader,
+        video_picker=args.video_picker,
     )
 
 

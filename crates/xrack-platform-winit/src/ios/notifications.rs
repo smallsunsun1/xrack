@@ -1,8 +1,8 @@
 use super::native_dialog::ModalQueue;
 use crate::{
-    MobileNotificationSettings, NotificationAuthorization, NotificationPreference,
-    PermissionStatus, desktop::DesktopEvent, local_notification, native_dialog::until_canceled,
-    notification_delivery::RecentDeliveries, permission,
+    LocalNotificationAction, MobileNotificationSettings, NotificationAuthorization,
+    NotificationPreference, PermissionStatus, desktop::DesktopEvent, local_notification,
+    native_dialog::until_canceled, notification_delivery::RecentDeliveries, permission,
 };
 use block2::{Block, RcBlock};
 use objc2::{
@@ -14,6 +14,7 @@ use objc2::{
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSDictionary, NSError, NSString};
 use std::{
+    fmt::Write as _,
     ptr::NonNull,
     sync::{Arc, Mutex},
 };
@@ -22,6 +23,10 @@ use winit::event_loop::EventLoopProxy;
 
 const IDENTIFIER_PREFIX: &str = "xrack.local/";
 const ROUTE_KEY: &str = "xrack.local.route";
+const ACTION_PREFIX: &str = "xrack.local.action/";
+const CATEGORY_PREFIX: &str = "xrack.local.category/";
+const FOREGROUND_ACTION: usize = 1 << 2;
+static CATEGORY_REGISTRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const AUTHORIZATION_OPTIONS: usize = (1 << 1) | (1 << 2); // sound, alert
 const PRESENTATION_OPTIONS: usize = (1 << 1) | (1 << 3) | (1 << 4); // sound, list, banner
 
@@ -153,8 +158,8 @@ pub(crate) async fn present(request: local_notification::Request) {
     }
     let center = center();
     let result = match request.operation {
-        local_notification::Operation::Schedule(notification) => {
-            schedule(&center, notification).await
+        local_notification::Operation::Schedule(notification, actions) => {
+            schedule(&center, notification, actions).await
         }
         local_notification::Operation::Cancel(id) => {
             let identifier = NSString::from_str(&format!("{IDENTIFIER_PREFIX}{id}"));
@@ -174,11 +179,27 @@ pub(crate) async fn present(request: local_notification::Request) {
 async fn schedule(
     center: &AnyObject,
     notification: crate::LocalNotification,
+    actions: Vec<LocalNotificationAction>,
 ) -> Result<(), String> {
     let identifier = NSString::from_str(&format!("{IDENTIFIER_PREFIX}{}", notification.id));
     let title = NSString::from_str(&notification.title);
     let body = NSString::from_str(&notification.body);
     let interval = notification.delay.as_secs_f64();
+    let mut route_keys = Vec::new();
+    let mut routes = Vec::new();
+    if let Some(route) = notification.route.filter(|route| !route.is_empty()) {
+        route_keys.push(NSString::from_str(ROUTE_KEY));
+        routes.push(NSString::from_str(&route));
+    }
+    for (index, action) in actions.iter().enumerate() {
+        route_keys.push(NSString::from_str(&format!("{ACTION_PREFIX}{index}")));
+        routes.push(NSString::from_str(&action.route));
+    }
+    let category = if actions.is_empty() {
+        None
+    } else {
+        Some(register_category(center, actions).await?)
+    };
     let (reply, result) = oneshot::channel();
     let reply = Mutex::new(Some(reply));
     let completion = RcBlock::new(move |error: *mut NSError| {
@@ -200,10 +221,14 @@ async fn schedule(
         let _: () = msg_send![&*content, setTitle: &*title];
         let _: () = msg_send![&*content, setBody: &*body];
         let _: () = msg_send![&*content, setSound: &*sound];
-        if let Some(route) = notification.route.filter(|route| !route.is_empty()) {
-            let key = NSString::from_str(ROUTE_KEY);
-            let user_info = NSDictionary::from_vec(&[&*key], vec![NSString::from_str(&route)]);
+        if !routes.is_empty() {
+            let keys = route_keys.iter().map(|key| &**key).collect::<Vec<_>>();
+            let user_info = NSDictionary::from_vec(&keys, routes);
             let _: () = msg_send![&*content, setUserInfo: &*user_info];
+        }
+        if let Some(category) = category {
+            let name = NSString::from_str(&category);
+            let _: () = msg_send![&*content, setCategoryIdentifier: &*name];
         }
         let trigger: Option<Retained<AnyObject>> = if interval > 0.0 {
             msg_send_id![class!(UNTimeIntervalNotificationTrigger), triggerWithTimeInterval: interval, repeats: Bool::NO]
@@ -216,6 +241,68 @@ async fn schedule(
     result
         .await
         .map_err(|_| "iOS did not complete notification scheduling.")?
+}
+
+async fn register_category(
+    center: &AnyObject,
+    actions: Vec<LocalNotificationAction>,
+) -> Result<String, String> {
+    // Categories belong to the application, while routes belong to each delivery.
+    // Equal ordered button labels reuse one category across reminders and relaunches.
+    let mut identifier = CATEGORY_PREFIX.to_owned();
+    for action in &actions {
+        let _ = write!(identifier, "{}:{}", action.title.len(), action.title);
+    }
+    let name = identifier.clone();
+    // UserNotifications replaces the full set. Serialize XRack's read and merge.
+    let _registration = CATEGORY_REGISTRATION.lock().await;
+    let (reply, result) = oneshot::channel();
+    let reply = Mutex::new(Some(reply));
+    let block = RcBlock::new(move |categories: NonNull<AnyObject>| {
+        // SAFETY: The system passes a live NSSet of UNNotificationCategory objects.
+        // The Foundation and UserNotifications objects remain in this callback.
+        unsafe {
+            let categories = categories.as_ref();
+            let identifier = NSString::from_str(&name);
+            let existing: Retained<NSArray<AnyObject>> = msg_send_id![categories, allObjects];
+            let registered = existing.iter().any(|category| {
+                let id: Retained<NSString> = msg_send_id![category, identifier];
+                id.isEqualToString(&identifier)
+            });
+            if !registered {
+                let mut buttons = Vec::with_capacity(actions.len());
+                for (index, action) in actions.iter().enumerate() {
+                    let key = NSString::from_str(&format!("{ACTION_PREFIX}{index}"));
+                    let title = NSString::from_str(&action.title);
+                    let button: Retained<AnyObject> = msg_send_id![class!(UNNotificationAction),
+                        actionWithIdentifier: &*key, title: &*title, options: FOREGROUND_ACTION];
+                    buttons.push(button);
+                }
+                let buttons = NSArray::from_vec(buttons);
+                let intentions = NSArray::<NSString>::from_vec(Vec::new());
+                let category: Retained<AnyObject> = msg_send_id![class!(UNNotificationCategory),
+                    categoryWithIdentifier: &*identifier, actions: &*buttons,
+                    intentIdentifiers: &*intentions, options: 0usize];
+                let updated: Retained<AnyObject> =
+                    msg_send_id![categories, setByAddingObject: &*category];
+                let notifications = self::center();
+                let _: () = msg_send![&*notifications, setNotificationCategories: &*updated];
+            }
+        }
+        if let Ok(mut reply) = reply.lock()
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(());
+        }
+    });
+    // SAFETY: The center copies the block, which owns the action descriptions.
+    unsafe {
+        let _: () = msg_send![center, getNotificationCategoriesWithCompletionHandler: &*block];
+    }
+    result
+        .await
+        .map_err(|_| "iOS did not finish notification action registration.")?;
+    Ok(identifier)
 }
 
 extern_protocol!(
@@ -312,14 +399,19 @@ fn response_route(response: &AnyObject) -> Option<(String, f64, String)> {
     // SAFETY: This object is the UNNotificationResponse passed to the delegate.
     unsafe {
         let action: Retained<NSString> = msg_send_id![response, actionIdentifier];
-        if !action.isEqualToString(UNNotificationDefaultActionIdentifier) {
+        let action_key = action.to_string();
+        let route_key = if action.isEqualToString(UNNotificationDefaultActionIdentifier) {
+            ROUTE_KEY
+        } else if action_key.starts_with(ACTION_PREFIX) {
+            &action_key
+        } else {
             return None;
-        }
+        };
         let notification: Retained<AnyObject> = msg_send_id![response, notification];
         let request = local_request(&notification)?;
         let content: Retained<AnyObject> = msg_send_id![&*request, content];
         let info: Retained<NSDictionary<NSString, AnyObject>> = msg_send_id![&*content, userInfo];
-        let route = info.objectForKey(&NSString::from_str(ROUTE_KEY))?;
+        let route = info.objectForKey(&NSString::from_str(route_key))?;
         let is_string: Bool = msg_send![&*route, isKindOfClass: class!(NSString)];
         if !is_string.as_bool() {
             return None;

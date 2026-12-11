@@ -324,6 +324,7 @@ mod tests {
         assert!(trigger > 0 && body > 0);
         assert!(world.step());
         assert_eq!(world.trigger_count(trigger), 1);
+        assert_eq!(world.trigger_bodies(trigger), [body]);
         assert_eq!(world.trigger_entered(trigger), [body]);
         assert!(world.apply_impulse(body, Vector3D::new(4.0, 0.0, 0.0)));
         let mut exited = Vec::new();
@@ -333,6 +334,7 @@ mod tests {
         }
         assert_eq!(exited, [body]);
         assert_eq!(world.trigger_count(trigger), 0);
+        assert!(world.trigger_bodies(trigger).is_empty());
     }
 
     #[test]

@@ -19,18 +19,19 @@ rust_generated_source = rule(
     attrs = {"src": attr.label(allow_single_file = [".rs"], mandatory = True)},
 )
 
-def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _COMPILER):
+def xr_ui_library(name, src, visibility = None, assets = [], sources = [], live_reload = False, compiler = _COMPILER, ui_sdk_imports = False):
     """Generate a Rust UI library using the XRack compiler for the execution platform."""
     generated = name + ".rs"
     compiler = native.package_relative_label(compiler)
     asset_args = "".join([" --asset \"$(location %s)\"" % asset for asset in assets])
     source_args = "".join([" --source \"$(location %s)\"" % file for file in sources])
+    imports = "XRACK_IMPORT_PATH=crates " if ui_sdk_imports else ""
     native.genrule(
         name = name + "_codegen",
         srcs = [src] + assets + sources,
         outs = [generated],
         tools = [compiler],
-        cmd = '"$(execpath %s)" --emit %s --restrict-assets --restrict-sources%s%s -o "$@" "$(location %s)"' % (compiler, "rust-live" if live_reload else "rust", asset_args, source_args, src),
+        cmd = imports + '"$(execpath %s)" --emit %s --restrict-assets --restrict-sources%s%s -o "$@" "$(location %s)"' % (compiler, "rust-live" if live_reload else "rust", asset_args, source_args, src),
     )
     rust_library(
         name = name,

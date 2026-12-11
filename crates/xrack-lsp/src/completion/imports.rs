@@ -1,5 +1,5 @@
 use crate::analysis::Source;
-use crate::completion::{CLASS, ENUM, Index, Member, Role, STRUCT};
+use crate::completion::{CLASS, ENUM, Index, Member, Role, STRUCT, declared_slots};
 use crate::editor_tokens::{self, Token, name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -184,6 +184,16 @@ impl<'a> Workspace<'a> {
         })
     }
 
+    pub(super) fn imported_slots(&self, tokens: &[Token<'_>], alias: &str) -> BTreeSet<String> {
+        let mut slots = BTreeSet::new();
+        if let Some(target) = self.import_targets(tokens).remove(alias) {
+            self.visit_interface(target, &mut BTreeMap::new(), |component| {
+                slots.extend(component.slots.iter().cloned());
+            });
+        }
+        slots
+    }
+
     pub(super) fn record_fields<'m>(
         &'m self,
         record: &str,
@@ -277,10 +287,28 @@ impl<'a> Workspace<'a> {
 
     fn interface(
         &self,
-        mut target: Target,
+        target: Target,
         modules: &mut BTreeMap<PathBuf, Module>,
     ) -> Option<(Vec<Member>, Option<builtins::ItemKind>, bool)> {
         let mut members = Vec::new();
+        let (root, global) = self.visit_interface(target, modules, |component| {
+            members.extend(
+                component
+                    .members
+                    .iter()
+                    .filter(|member| member.visibility != "private")
+                    .cloned(),
+            );
+        })?;
+        Some((members, root, global))
+    }
+
+    fn visit_interface(
+        &self,
+        mut target: Target,
+        modules: &mut BTreeMap<PathBuf, Module>,
+        mut visit: impl FnMut(&Component),
+    ) -> Option<(Option<builtins::ItemKind>, bool)> {
         let mut root = None;
         let mut visited = BTreeSet::new();
         let mut exported = true;
@@ -302,13 +330,7 @@ impl<'a> Workspace<'a> {
                 global = component.base == "global";
             }
             resolved = true;
-            members.extend(
-                component
-                    .members
-                    .iter()
-                    .filter(|member| member.visibility != "private")
-                    .cloned(),
-            );
+            visit(component);
             if module.components.contains_key(&component.base) {
                 target.name.clone_from(&component.base);
                 exported = false;
@@ -320,7 +342,7 @@ impl<'a> Workspace<'a> {
                 break;
             }
         }
-        resolved.then_some((members, root, global))
+        resolved.then_some((root, global))
     }
 }
 
@@ -345,6 +367,7 @@ pub(super) struct Component {
     pub(super) exported: bool,
     pub(super) range: Range<usize>,
     members: Vec<Member>,
+    slots: BTreeSet<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +495,7 @@ impl Module {
                             base: base.into(),
                             exported,
                             range,
+                            slots: declared_slots(&code, scope.body..scope.close),
                             members: scope.members,
                         },
                     );
@@ -4953,6 +4977,7 @@ pub(super) fn scene_string_options(
             xrack_parser::builtins::SCENE_COLLISION_SHAPES
         }
         "shape" => xrack_parser::builtins::SCENE_PARAMETRIC_SHAPES,
+        "area-shape" => xrack_parser::builtins::AREA_2D_SHAPES,
         "topology" if in_authored_geometry(tokens, end - 3) => {
             xrack_parser::builtins::SCENE_MESH_TOPOLOGIES
         }
@@ -5140,6 +5165,11 @@ pub(super) fn scene_string_options(
         )
     {
         true
+    } else if field.text == "area-shape" {
+        matches!(
+            role,
+            Role::Element { kind: "Area2D", .. } | Role::Component { base: "Area2D", .. }
+        )
     } else if field.text == "mass-mode" {
         matches!(
             role,

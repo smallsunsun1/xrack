@@ -2,6 +2,8 @@ import { GameSelection, SelectableUnit } from "../../crates/xrack/ui/game_select
 import { FormationMember, FormationOrder, FormationPlanner, FormationResult, FormationShape }
     from "../../crates/xrack/ui/formation.xr";
 import { PlanarCrowdActor, PlanarCrowdPlanner } from "../../crates/xrack/ui/crowd_motion.xr";
+import { GameUnitOrders, UnitMoveOrder, UnitMoveRequest, UnitOrderEnd, UnitOrderMode }
+    from "../../crates/xrack/ui/unit_orders.xr";
 
 struct FormationPilot { id: string, position: point3d, goal: point3d, tint: color }
 struct FormationProbeShape { shape: string, position: point3d, size: vector3d }
@@ -10,13 +12,16 @@ export component FormationRelay inherits Window {
     title: "XRack · Formation Relay"; width: 794px; height: 449px; background: #132029;
 
     in-out property <bool> realtime: true;
+    in-out property <bool> appending: false;
     out property <int> orders-issued: 0;
+    out property <int> pending-count <- itinerary.pending-count;
+    out property <int> arrivals: 0;
     out property <string> status: "Choose a rally point";
-    out property <bool> moving: false;
+    out property <bool> moving <- itinerary.pending-count > 0;
     out property <float> lead-x <- root.lead.position.x;
     out property <float> lead-z <- root.lead.position.z;
-    out property <float> lead-goal-x <- root.lead.goal.x;
-    out property <float> wing-goal-x <- root.wing.goal.x;
+    out property <float> lead-goal-x <- root.lead-order.ticket > 0 ? root.lead-order.destination.x : root.lead.goal.x;
+    out property <float> wing-goal-x <- root.wing-order.ticket > 0 ? root.wing-order.destination.x : root.wing.goal.x;
 
     private property <bool> ready: false;
     private property <bool> grid: true;
@@ -30,11 +35,15 @@ export component FormationRelay inherits Window {
     private property <FormationPilot> missing;
     private property <FormationPilot> lead <- Model.at(root.pilots, 0, root.missing);
     private property <FormationPilot> wing <- Model.at(root.pilots, 1, root.missing);
+    private property <UnitMoveOrder> lead-order <- itinerary.current("A");
+    private property <UnitMoveOrder> wing-order <- itinerary.current("B");
     private property <[FormationPilot]> pilots: [
         root.pilot("A", -1.22, 0.6, #83dfd1), root.pilot("B", -0.42, 0.78, #a6b9f8),
         root.pilot("C", 0.43, 0.57, #ffc583), root.pilot("D", 1.28, 0.72, #e4a6c8),
     ];
     private property <[FormationMember]> members;
+    private property <[UnitMoveRequest]> requests;
+    private property <point3d> projected-origin;
     private property <[PlanarCrowdActor]> actors;
     private property <physicshit3d> miss;
     private property <[FormationProbeShape]> probe: [
@@ -42,6 +51,11 @@ export component FormationRelay inherits Window {
     ];
 
     crew := GameSelection {}
+    itinerary := GameUnitOrders {
+        finished(order, reason) => {
+            if reason == UnitOrderEnd::Arrived { root.arrivals += 1; }
+        }
+    }
     layout-order := FormationPlanner {
         allows(member, slot) => { Model.is-empty(Physics3D.shape-overlap(
             root.world, slot.position, root.zero, root.probe, 1, 0, false)) }
@@ -66,6 +80,7 @@ export component FormationRelay inherits Window {
                 SelectableUnit { id: "A", enabled: true }, SelectableUnit { id: "B", enabled: true },
                 SelectableUnit { id: "C", enabled: true }, SelectableUnit { id: "D", enabled: true },
             ]);
+            itinerary.sync-roster(["A", "B", "C", "D"]);
             crew.commit(["A", "B", "C", "D"]);
         }
     }
@@ -81,30 +96,41 @@ export component FormationRelay inherits Window {
         else { root.barrier = Physics3D.add-box(root.world, root.barrier-center, root.barrier-size, 0, 0.5, 0); }
     }
 
+    callback future-position(unit: FormationPilot) -> point3d => {
+        root.projected-origin = unit.position;
+        if root.appending {
+            for order in itinerary.orders {
+                if order.unit == unit.id { root.projected-origin = order.destination; }
+            }
+        }
+        root.projected-origin
+    }
+
     callback rally(east: bool) -> bool => {
         root.prepare();
         root.members = [];
         for selected in crew.selection {
             let unit = Model.at(root.pilots, Model.index-of(root.pilots, "id", selected.id), root.missing);
-            Model.append(root.members, FormationMember { id: unit.id, position: unit.position, radius: root.radius });
+            Model.append(root.members, FormationMember { id: unit.id, position: root.future-position(unit), radius: root.radius });
         }
         let result = layout-order.plan(root.members, Point3D.new(east ? 0.6 : -0.6, 0.16, -0.36), 0,
             root.grid ? FormationShape::Grid(2) : FormationShape::Line, 0.52);
+        root.requests = [];
         if result == FormationResult::Planned {
             for order in layout-order.orders {
-                let row = Model.index-of(root.pilots, "id", order.id);
-                let unit = Model.at(root.pilots, row, root.missing);
-                Model.set(root.pilots, row, FormationPilot { goal: order.slot.position, ..unit });
-                root.orders-issued += 1;
+                Model.append(root.requests, UnitMoveRequest { unit: order.id, destination: order.slot.position });
             }
-            root.moving = true;
         }
+        let issued = result == FormationResult::Planned && itinerary.issue(root.requests,
+            root.appending ? UnitOrderMode::AppendTogether : UnitOrderMode::Replace);
+        if issued { root.orders-issued += Model.count(root.requests); }
+        root.requests = [];
         root.members = [];
         root.status = match result {
-            Planned => east ? "East formation assigned" : "West formation assigned",
+            Planned => !issued ? "Order rejected" : east ? "East formation assigned" : "West formation assigned",
             Invalid => "No valid formation", Blocked => "Rally point blocked",
         };
-        result == FormationResult::Planned
+        issued
     }
 
     pure function clears(position: point3d, velocity: vector3d, seconds: float) -> bool {
@@ -114,9 +140,9 @@ export component FormationRelay inherits Window {
         hit.body == 0
     }
 
-    pure function preferred(unit: FormationPilot, seconds: float) -> vector3d {
-        let dx = unit.goal.x - unit.position.x;
-        let dz = unit.goal.z - unit.position.z;
+    pure function preferred(unit: FormationPilot, target: point3d, seconds: float) -> vector3d {
+        let dx = target.x - unit.position.x;
+        let dz = target.z - unit.position.z;
         let distance = Math.hypot(dx, dz);
         let speed = Math.min(1.4, distance / seconds);
         distance < 0.0001 ? root.zero : Vector3D.new(dx / distance * speed, 0, dz / distance * speed)
@@ -125,24 +151,28 @@ export component FormationRelay inherits Window {
     callback move-once() => {
         let seconds = 1.0 / 60;
         root.actors = [];
-        root.moving = false;
         for unit in root.pilots {
-            let direction = root.preferred(unit, seconds);
-            if direction != root.zero { root.moving = true; }
+            let order = itinerary.current(unit.id);
+            let direction = order.ready ? root.preferred(unit, order.destination, seconds) : root.zero;
             Model.append(root.actors, PlanarCrowdActor {
                 id: unit.id, position: unit.position, preferred: direction, radius: root.radius, segment-height: 0,
             });
         }
-        if root.moving {
-            for move in crowd.plan(root.actors, seconds) {
-                let row = Model.index-of(root.pilots, "id", move.id);
+        for move in crowd.plan(root.actors, seconds) {
+            let row = Model.index-of(root.pilots, "id", move.id);
+            let order = itinerary.current(move.id);
+            if order.ready {
                 let unit = Model.at(root.pilots, row, root.missing);
                 let position = unit.position;
-                if move.velocity != root.zero {
-                    Model.set(root.pilots, row, FormationPilot {
-                        position: Point3D.new(position.x + move.velocity.x * seconds, position.y,
-                            position.z + move.velocity.z * seconds), ..unit
-                    });
+                let next = Point3D.new(position.x + move.velocity.x * seconds, position.y,
+                    position.z + move.velocity.z * seconds);
+                let goal = order.destination;
+                let arrived = Math.hypot(next.x - goal.x, next.z - goal.z) < 0.0001;
+                if arrived {
+                    Model.set(root.pilots, row, FormationPilot { position: goal, goal: goal, ..unit });
+                    itinerary.complete(unit.id, order.ticket, true);
+                } else if move.velocity != root.zero {
+                    Model.set(root.pilots, row, FormationPilot { position: next, ..unit });
                 }
             }
         }
@@ -156,7 +186,7 @@ export component FormationRelay inherits Window {
     Text { x: 24px; y: 14px; text: "Formation Relay"; font-size: 32px; color: #eff6f6; }
     formation-status := Text { x: 24px; y: 62px; color: #adc5cb; text <- root.status; }
     issued-count := Text { x: 475px; y: 62px; width: 295px; horizontal-alignment: right; color: #ffc77f;
-        text <- Strings.format("{} unit orders", root.orders-issued); }
+        text <- Strings.format("{} pending    ·    {} arrived", root.pending-count, root.arrivals); }
 
     Camera2D {
         x: 24px; y: 100px; width: 364px; height: 241px; center: Point2D.new(0px, 0px); background: #203642;
@@ -164,8 +194,8 @@ export component FormationRelay inherits Window {
         Rectangle { x: -157px; y: -36px; width: 314px; height: 2px; background: #6a9c9c; }
         Rectangle { x: 67px; y: -79px; width: 36px; height: 30px; background: #df925f;
             visible <- root.barrier > 0; }
-        for order in layout-order.orders: Rectangle {
-            x <- order.slot.position.x * 100px - 16px; y <- order.slot.position.z * 100px - 16px;
+        for order in itinerary.orders: Rectangle {
+            x <- order.destination.x * 100px - 16px; y <- order.destination.z * 100px - 16px;
             width: 32px; height: 32px; border-radius: 16px; border-width: 1px; border-color: #91bbbe;
         }
         for unit in root.pilots: Rectangle {
@@ -189,8 +219,8 @@ export component FormationRelay inherits Window {
             scale: Vector3D.new(3.14, 0.02, 0.02); color: #6a9c9c; }
         if root.barrier > 0 : Model3D { mesh: "primitive:box"; position <- root.barrier-center;
             scale <- root.barrier-size; color: #df925f; }
-        for order in layout-order.orders: Model3D {
-            mesh: "primitive:box"; position <- Point3D.new(order.slot.position.x, 0.04, order.slot.position.z);
+        for order in itinerary.orders: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(order.destination.x, 0.04, order.destination.z);
             scale: Vector3D.new(0.32, 0.016, 0.32); color: #6a9c9c;
         }
         for unit in root.pilots: Model3D { mesh: "primitive:sphere"; position <- unit.position;
@@ -199,16 +229,68 @@ export component FormationRelay inherits Window {
     Text { x: 38px; y: 111px; text: "2D · Rally map"; color: #e0f2f2; }
     Text { x: 421px; y: 111px; text: "3D · Rally deck"; color: #e0f2f2; }
 
-    shape-button := Button { x: 24px; y: 373px; width: 136px; height: 41px;
+    shape-button := Button { x: 24px; y: 373px; width: 116px; height: 41px;
         text <- root.grid ? "Grid" : "Line"; clicked => { root.toggle-grid(); } }
-    pair-button := Button { x: 177px; y: 373px; width: 136px; height: 41px;
+    pair-button := Button { x: 150px; y: 373px; width: 116px; height: 41px;
         text <- root.pair ? "Pair selected" : "All selected"; clicked => { root.toggle-pair(); } }
-    west-button := Button { x: 330px; y: 373px; width: 136px; height: 41px;
+    west-button := Button { x: 276px; y: 373px; width: 116px; height: 41px;
         text: "Rally West"; clicked => { root.rally(false); } }
-    east-button := Button { x: 483px; y: 373px; width: 136px; height: 41px;
+    east-button := Button { x: 402px; y: 373px; width: 116px; height: 41px;
         text: "Rally East"; clicked => { root.rally(true); } }
-    barrier-button := Button { x: 636px; y: 373px; width: 134px; height: 41px;
+    barrier-button := Button { x: 528px; y: 373px; width: 116px; height: 41px;
         text <- root.barrier > 0 ? "Open east" : "Block east"; clicked => { root.toggle-barrier(); } }
+    queue-button := Button { x: 654px; y: 373px; width: 116px; height: 41px;
+        text <- root.appending ? "Queue squad" : "Replace"; clicked => { root.appending = !root.appending; } }
+}
+
+export component UnitOrdersProbe inherits Window {
+    out property <int> first-a <- root.a.ticket;
+    out property <int> first-b <- root.b.ticket;
+    out property <float> destination-a <- root.a.destination.x;
+    out property <int> pending <- itinerary.pending-count;
+    out property <int> pending-at-event: -1;
+    out property <int> a-at-event: -1;
+    out property <bool> ready-a <- root.a.ready;
+    out property <bool> ready-b <- root.b.ready;
+    out property <string> trace;
+
+    private property <UnitMoveOrder> a <- itinerary.current("a");
+    private property <UnitMoveOrder> b <- itinerary.current("b");
+
+    itinerary := GameUnitOrders {
+        finished(order, reason) => {
+            let label = match reason {
+                Arrived => "arrived", Failed => "failed", Superseded => "superseded",
+                Cancelled => "cancelled", UnitRemoved => "removed",
+            };
+            root.trace += Strings.format("{}#{}:{};", order.unit, order.ticket, label);
+            root.pending-at-event = itinerary.pending-count;
+            root.a-at-event = root.a.ticket;
+        }
+    }
+
+    pure function request(id: string, x: float) -> UnitMoveRequest {
+        UnitMoveRequest { unit: id, destination: Point3D.new(x, 0, 0) }
+    }
+
+    callback roster(profile: int) -> bool => {
+        itinerary.sync-roster(profile == 1 ? ["b", "a"] : profile == 2 ? ["b"]
+            : profile == 3 ? ["a", "a"] : ["a", "b"])
+    }
+    callback first-orders() -> bool => {
+        itinerary.issue([root.request("a", 1), root.request("b", 2)], UnitOrderMode::Replace)
+    }
+    callback issue-a(x: float, append: bool) -> bool => {
+        itinerary.issue([root.request("a", x)], append ? UnitOrderMode::Append : UnitOrderMode::Replace)
+    }
+    callback together() -> bool => {
+        itinerary.issue([root.request("a", 3), root.request("b", 4)], UnitOrderMode::AppendTogether)
+    }
+    callback invalid-batch(duplicate: bool) -> bool => {
+        itinerary.issue([root.request("a", 4), root.request(duplicate ? "a" : "absent", 5)], UnitOrderMode::Replace)
+    }
+    callback complete(id: string, ticket: int, arrived: bool) -> bool => { itinerary.complete(id, ticket, arrived) }
+    callback cancel(id: string) -> bool => { itinerary.cancel(id) }
 }
 
 export component FormationProbe inherits Window {

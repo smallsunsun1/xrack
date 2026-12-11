@@ -143,6 +143,10 @@ pub(crate) struct FlingMotion {
 }
 
 impl FlingMotion {
+    pub(crate) fn velocity(&self) -> [f32; 2] {
+        [self.velocity.x, self.velocity.y]
+    }
+
     pub(crate) fn deadline(&self, interval: Duration) -> Instant {
         self.updated + interval
     }

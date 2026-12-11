@@ -95,12 +95,16 @@ fn the_rovers_finish_crossing_and_head_on_routes_without_overlapping() -> TestRe
     let live = interpret(include_str!("cross-dock.xr"), "cross-dock.xr", "CrossDock")?;
     native.set_realtime(false);
     live.set("realtime", false.into())?;
-    for head_on in [false, true] {
-        if head_on {
+    for (head_on, narrow) in [(false, false), (true, false), (true, true)] {
+        if narrow {
+            native.invoke_switch_deck();
+            live.invoke("switch-deck", &[])?;
+        } else if head_on {
             native.invoke_switch_routes();
             live.invoke("switch-routes", &[])?;
         }
         assert_eq!(native.get_head_on(), head_on);
+        assert_eq!(native.get_narrow_deck(), narrow);
         native.invoke_dispatch();
         live.invoke("dispatch", &[])?;
         for _ in 0..480 {
@@ -116,9 +120,16 @@ fn the_rovers_finish_crossing_and_head_on_routes_without_overlapping() -> TestRe
                     ("deviations", native.get_deviations().into()),
                     ("closest", native.get_closest().into()),
                     ("docked", native.get_docked().into()),
+                    ("route-requests", native.get_route_requests().into()),
+                    ("edge-rejections", native.get_edge_rejections().into()),
                 ],
             )?;
             assert!(swept_distance(a, b, native.get_red(), native.get_blue()) >= 0.56 - 1e-8);
+            if narrow {
+                for center in [native.get_red(), native.get_blue()] {
+                    assert!(center.z.abs() <= 0.442 && center.y > 1.73, "{center:?}");
+                }
+            }
             if native.get_docked() {
                 break;
             }
@@ -130,6 +141,10 @@ fn the_rovers_finish_crossing_and_head_on_routes_without_overlapping() -> TestRe
             native.get_blue()
         );
         assert!(native.get_deviations() > 0);
+        assert_eq!(native.get_route_requests(), 2);
+        if narrow {
+            assert!(native.get_edge_rejections() > 0);
+        }
     }
     Ok(())
 }

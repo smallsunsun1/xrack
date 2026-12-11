@@ -17,6 +17,12 @@ bazel test --config=ios-sim //examples/mobile-frame-pacing:ios_frame_pacing_test
 ```
 
 
+## Try an animation frame-rate limit
+
+Take one sample at the display cadence. Tap **Cap at 15 FPS** and take a second sample. Background and reactivate the app, then take another sample to check the preference survived. Tap **Use display rate** to restore the display cadence. The tests run the same sequence in standalone windows and SDK views.
+
+The limit applies to automatic continuous animation work. Explicit updates, layout, timers, and media can still request a frame. Callback counts depend on the display refresh rate and work per frame.
+
 ## Read the frame reports
 
 On Android, the app writes reports to `xrack-frame-profile` in its external files directory. Pull the report from the device.

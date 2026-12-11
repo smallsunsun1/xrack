@@ -1,5 +1,6 @@
 const { constants } = require('node:fs');
 const { execFile } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,6 +15,10 @@ const horizontal = 0x80000000;
 const vertical = 0x40000000;
 const diagonal = 0x20000000;
 const gidMask = 0x0fffffff;
+const platformMapFile = 'terrain.generated.xr';
+const platformManifestFile = '.xrack-tiled.json';
+const platformStamp = '// XRack platform terrain v1 ';
+const activeReimports = new Set();
 
 function requireFormat(condition, message) {
     if (!condition) throw new Error(message);
@@ -131,7 +136,8 @@ async function readTilesets(map, filename, compiler) {
         requireFormat(data && unsigned(data.tilecount, gidMask) && data.tilecount > 0
             && entry.firstgid + data.tilecount <= gidMask + 1, 'Invalid tile count in ' + path.basename(source) + '.');
         const animated = new Set((data.tiles ?? []).filter(tile => tile.animation?.length).map(tile => tile.id));
-        return { first: entry.firstgid, last: entry.firstgid + data.tilecount - 1, source, data, animated };
+        const collision = new Map((data.tiles ?? []).map(tile => [tile.id, property(tile, 'xr_collision')]));
+        return { first: entry.firstgid, last: entry.firstgid + data.tilecount - 1, source, data, animated, collision };
     }));
     sets.sort((left, right) => left.first - right.first);
     requireFormat(!sets.some((set, index) => index > 0 && set.first <= sets[index - 1].last), 'Overlapping tileset IDs.');
@@ -162,14 +168,81 @@ function property(owner, name) {
     return owner.properties?.find(entry => entry.name === name)?.value;
 }
 
-function reachedCells(walls, columns, start) {
+function platformCollision(tile, sets, column, row) {
+    const gid = tile & gidMask;
+    if (!gid) return -1;
+    const set = sets.find(candidate => gid >= candidate.first && gid <= candidate.last);
+    requireFormat(set, `Collision cell (${column}, ${row}) uses unknown tile ID ${gid}.`);
+    const configured = set.collision.get(gid - set.first);
+    const kind = configured === undefined ? 'solid' : configured;
+    if (kind === 'none') return -1;
+    if (kind === 'solid') return 1;
+    const where = `Collision cell (${column}, ${row})`;
+    if (kind === 'one-way') {
+        requireFormat(!(tile & (vertical | diagonal)), where + ' must keep its one-way face at the top.');
+        return 2;
+    }
+    requireFormat(kind === 'rise-right' || kind === 'rise-left',
+        where + ' needs xr_collision set to solid, none, one-way, rise-right or rise-left.');
+    // The missing corner of a floor triangle starts on the top edge.
+    let x = kind === 'rise-right' ? 0 : 1;
+    let y = 0;
+    if (tile & diagonal) [x, y] = [y, x];
+    if (tile & horizontal) x = 1 - x;
+    if (tile & vertical) y = 1 - y;
+    requireFormat(y === 0, where + ' has a ceiling-facing triangle. Use a floor-facing slope.');
+    return x === 0 ? 3 : 4;
+}
+
+function platformPoints(objects, width, height) {
+    const points = new Map();
+    const stageObjects = [];
+    const ids = new Set();
+    const objectKinds = new Map([['checkpoint', 'Checkpoint'], ['pickup', 'Pickup'], ['hazard', 'Hazard']]);
+    for (const object of objects) {
+        const type = object.class || object.type || object.name?.toLowerCase();
+        const kind = type === 'entrance' ? 'entry' : type;
+        if (kind !== 'entry' && kind !== 'exit' && !objectKinds.has(kind)) continue;
+        const inside = Number.isFinite(object.x) && Number.isFinite(object.y)
+            && object.x >= 0 && object.x < width && object.y >= 0 && object.y < height;
+        if (kind === 'hazard') {
+            requireFormat(inside && !object.point && !object.ellipse && !object.polygon && !object.polyline
+                && !object.text && object.gid === undefined && !object.template
+                && (object.rotation === undefined || Number.isFinite(object.rotation) && object.rotation % 360 === 0)
+                && Number.isFinite(object.width) && Number.isFinite(object.height)
+                && object.width > 0 && object.height > 0
+                && object.x + object.width <= width && object.y + object.height <= height,
+            'Platformer hazard "' + (object.name || object.id) + '" must be an unrotated rectangle inside the map.');
+        } else {
+            requireFormat(inside && object.point === true,
+                'Platformer marker "' + kind + '" must be a point inside the map.');
+        }
+        if (kind === 'entry' || kind === 'exit') {
+            requireFormat(!points.has(kind), 'A platformer map can have one "' + kind + '" point.');
+            points.set(kind, { x: object.x, y: object.y });
+        } else {
+            const id = object.name || (unsigned(object.id, 0xffffffff) && object.id > 0 ? kind + '-' + object.id : '');
+            const tag = property(object, 'tag') ?? '';
+            requireFormat(typeof id === 'string' && id.trim() !== '' && !ids.has(id) && typeof tag === 'string',
+                'Use a unique name or object ID and a string tag for platformer object "' + id + '".');
+            ids.add(id);
+            stageObjects.push({ id, tag, kind: objectKinds.get(kind), x: object.x, y: object.y,
+                width: kind === 'hazard' ? object.width : 0, height: kind === 'hazard' ? object.height : 0 });
+        }
+    }
+    const entry = points.get('entry');
+    const exit = points.get('exit');
+    requireFormat(entry && exit && (entry.x !== exit.x || entry.y !== exit.y),
+        'Place distinct entry and exit point objects in the platformer map.');
+    return { entry, exit, objects: stageObjects };
+}
+
+function reachedCells(start, neighbors) {
     const seen = new Set([start]);
     const open = [start];
     for (let index = 0; index < open.length; index += 1) {
-        const cell = open[index];
-        for (const next of [cell - columns, cell + columns,
-            cell % columns ? cell - 1 : -1, cell % columns + 1 < columns ? cell + 1 : -1]) {
-            if (walls[next] === false && !seen.has(next)) {
+        for (const next of neighbors(open[index])) {
+            if (!seen.has(next)) {
                 seen.add(next);
                 open.push(next);
             }
@@ -180,12 +253,14 @@ function reachedCells(walls, columns, start) {
 
 function stageMarkers(objects, walls, columns, rows, tileWidth, tileHeight) {
     const markers = [];
-    const ids = new Set();
+    const ids = new Map();
+    const checkpoints = new Set();
     let entry = -1;
     let exit = -1;
     for (const object of objects) {
         const kind = object.class || object.type || object.name?.toLowerCase();
-        if (!['entry', 'entrance', 'exit', 'spawn', 'pickup', 'trigger', 'waypoint'].includes(kind)) continue;
+        if (!['entry', 'entrance', 'exit', 'spawn', 'pickup', 'trigger', 'waypoint',
+            'portal', 'checkpoint', 'door', 'switch'].includes(kind)) continue;
         const label = object.name || '#' + object.id;
         requireFormat(object.point === true && Number.isFinite(object.x) && Number.isFinite(object.y),
             'Marker "' + label + '" must be a point object.');
@@ -202,22 +277,82 @@ function stageMarkers(objects, walls, columns, rows, tileWidth, tileHeight) {
             entry = cell;
         } else {
             const id = object.name || kind + '-' + object.id;
-            const tag = property(object, 'tag') ?? '';
+            const reference = kind === 'portal' || kind === 'switch';
+            const tag = (reference ? property(object, 'target') : undefined) ?? property(object, 'tag') ?? '';
             requireFormat(/^[^\s\u0000]{1,64}$/u.test(id) && typeof tag === 'string' && /^[^\s\u0000]{0,64}$/u.test(tag),
                 'Marker "' + label + '" needs a name and optional tag without spaces.');
             requireFormat(!ids.has(id) && markers.length < 256, 'Duplicate marker or more than 256 markers: ' + id + '.');
-            ids.add(id);
-            markers.push([kind, id, column, row, tag].filter(word => word !== '').join(' '));
+            if (kind === 'checkpoint') {
+                requireFormat(!checkpoints.has(cell), 'More than one checkpoint on the tile for "' + label + '".');
+                checkpoints.add(cell);
+            }
+            const marker = { kind, id, column, row, cell, tag };
+            ids.set(id, marker);
+            markers.push(marker);
         }
     }
-    if (entry < 0) {
-        const component = exit < 0 ? null : reachedCells(walls, columns, exit);
-        entry = walls.findIndex((wall, index) => !wall && index !== exit && (!component || component.has(index)));
+    const doorCells = new Set();
+    for (const marker of markers) {
+        if (marker.kind === 'door') {
+            requireFormat(marker.cell !== entry && marker.cell !== exit
+                && !markers.some(other => other !== marker && other.cell === marker.cell),
+            'Door "' + marker.id + '" needs a floor tile of its own, away from the entry and exit.');
+            doorCells.add(marker.cell);
+        } else if (marker.kind === 'switch') {
+            requireFormat(ids.get(marker.tag)?.kind === 'door',
+                'Switch "' + marker.id + '" needs a door target.');
+        }
     }
-    const reachable = entry < 0 ? new Set() : reachedCells(walls, columns, entry);
-    if (exit < 0) exit = walls.findLastIndex((wall, index) => !wall && index !== entry && reachable.has(index));
+    const portalCells = new Map();
+    for (const portal of markers.filter(marker => marker.kind === 'portal')) {
+        const target = ids.get(portal.tag);
+        requireFormat(target && ['portal', 'waypoint'].includes(target.kind) && target.cell !== portal.cell,
+            'Portal "' + portal.id + '" needs a portal or waypoint target on a different tile.');
+        requireFormat(!portalCells.has(portal.cell), 'More than one portal on the tile for "' + portal.id + '".');
+        portalCells.set(portal.cell, target.cell);
+    }
+    const neighbors = cell => [cell - columns, cell + columns,
+        cell % columns ? cell - 1 : -1, cell % columns + 1 < columns ? cell + 1 : -1]
+        .filter(next => walls[next] === false).map(next => portalCells.get(next) ?? next);
+    let reachingExit;
+    if (entry < 0 && exit >= 0) {
+        const incoming = Array.from(walls, () => []);
+        walls.forEach((wall, cell) => {
+            if (!wall) for (const next of neighbors(cell)) incoming[next].push(cell);
+        });
+        reachingExit = reachedCells(exit, cell => incoming[cell]);
+    }
+    if (entry < 0) {
+        entry = walls.findIndex((wall, index) => !wall && index !== exit && !doorCells.has(index)
+            && (!reachingExit || reachingExit.has(index)));
+    }
+    const reachable = entry < 0 ? new Set() : reachedCells(entry, neighbors);
+    if (exit < 0) exit = walls.findLastIndex((wall, index) => !wall && index !== entry
+        && !doorCells.has(index) && reachable.has(index));
     requireFormat(entry >= 0 && exit >= 0 && entry !== exit && reachable.has(exit), 'The stage needs distinct connected entry and exit tiles.');
-    return { entry, exit, markers };
+    const route = doorCells.size ? {
+        tiles: walls.map(Number), columns, start: entry, goal: exit,
+        links: walls.map((_, cell) => portalCells.get(cell) ?? -1),
+        doors: [...doorCells],
+        switches: markers.filter(marker => marker.kind === 'switch')
+            .flatMap(marker => [marker.cell, ids.get(marker.tag).cell]),
+    } : undefined;
+    return { entry, exit, route, markers: markers.map(({ kind, id, column, row, tag }) =>
+        [kind, id, column, row, tag].filter(word => word !== '').join(' ')) };
+}
+
+async function validateStageRoute(route, compiler) {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'xrack-tiled-stage-route-'));
+    try {
+        const input = path.join(temp, 'route.json');
+        await fs.writeFile(input, JSON.stringify(route));
+        const result = JSON.parse(await runTiledCompiler(compiler,
+            ['--emit', 'stage-route', input], 'Checking switches and portals'));
+        if (result === 'unreachable') throw new Error('The objective is unreachable with the authored switches and portals.');
+        requireFormat(result === 'reachable' || result === 'limit', 'Invalid stage route geometry.');
+    } finally {
+        await fs.rm(temp, { recursive: true, force: true });
+    }
 }
 
 async function buildArtworkAtlas(usedTiles, compiler) {
@@ -290,8 +425,12 @@ async function convertTiledStage(filename, text, compiler = process.env.XRACKC |
         && unsigned(tileheight, 8192) && tileheight > 0, 'The map needs positive tile dimensions and at most 4096 cells.');
     requireFormat(Array.isArray(map.layers) && map.layers.length <= 64
         && Array.isArray(map.tilesets) && map.tilesets.length <= 32, 'Invalid layer or tileset list.');
+    const configuredMode = property(map, 'xr_mode');
+    const mode = configuredMode === undefined ? 'top-down' : configuredMode;
+    requireFormat(mode === 'top-down' || mode === 'platformer', 'Set xr_mode to top-down or platformer.');
     const sets = await readTilesets(map, filename, compiler);
     let walls = new Array(width * height).fill(false);
+    let terrain;
     let hasCollision = false;
     const objects = [];
     const layers = [];
@@ -314,7 +453,11 @@ async function convertTiledStage(filename, text, compiler = process.env.XRACKC |
         const tiles = layerData(layer, width, height);
         if (collision) {
             requireFormat(!hasCollision, 'Use a single collision tile layer.');
-            walls = tiles.map(tile => (tile & gidMask) !== 0);
+            if (mode === 'platformer') {
+                terrain = tiles.map((tile, index) => platformCollision(tile, sets, index % width, Math.floor(index / width)));
+            } else {
+                walls = tiles.map(tile => (tile & gidMask) !== 0);
+            }
             hasCollision = true;
             continue;
         }
@@ -344,18 +487,24 @@ async function convertTiledStage(filename, text, compiler = process.env.XRACKC |
         }
         layers.push({ name, plane, tiles });
     }
-    const { entry, exit, markers } = stageMarkers(objects, walls, width, height, tilewidth, tileheight);
-    const base = rowsOf(walls.map((wall, index) => index === entry ? 'S' : index === exit ? 'G' : wall ? '#' : '.'), width);
+    const platformer = mode === 'platformer' ? platformPoints(objects, width * tilewidth, height * tileheight) : undefined;
+    requireFormat(!platformer || terrain, 'A platformer map needs a collision tile layer.');
+    const topDown = !platformer ? stageMarkers(objects, walls, width, height, tilewidth, tileheight) : undefined;
+    if (topDown?.route) await validateStageRoute(topDown.route, compiler);
     const { atlas, frames, image } = await buildArtworkAtlas(usedTiles, compiler);
-    const artwork = layers.map(({ name, plane, tiles }) => {
-        const cells = tiles.map(tile => {
-            const frame = frames.get(tile & gidMask);
-            const transform = tileTransform(tile);
-            return frame === undefined ? '.' : transform ? frame + '@' + transform : String(frame);
-        });
+    const artwork = layers.map(({ name, plane, tiles }) => ({
+        name, plane,
+        frames: tiles.map(tile => frames.get(tile & gidMask) ?? -1),
+        transforms: tiles.map(tile => (tile & gidMask) ? tileTransform(tile) : 0),
+    }));
+    if (platformer) return { platformer, terrain, artwork, columns: width, atlas, image, tileWidth: tilewidth, tileHeight: tileheight };
+    const { entry, exit, markers } = topDown;
+    const base = rowsOf(walls.map((wall, index) => index === entry ? 'S' : index === exit ? 'G' : wall ? '#' : '.'), width);
+    const artSections = artwork.map(({ name, plane, frames, transforms }) => {
+        const cells = frames.map((frame, index) => frame < 0 ? '.' : transforms[index] ? frame + '@' + transforms[index] : String(frame));
         return '[layer ' + name + ' ' + plane + ']\n' + rowsOf(cells, width);
     });
-    const stage = [base, ...(markers.length ? ['[markers]\n' + markers.join('\n')] : []), ...artwork].join('\n');
+    const stage = [base, ...(markers.length ? ['[markers]\n' + markers.join('\n')] : []), ...artSections].join('\n');
     return { stage, atlas, image, tileWidth: tilewidth, tileHeight: tileheight };
 }
 
@@ -365,20 +514,86 @@ function rowsOf(cells, columns) {
     return rows.join('\n');
 }
 
-function stageEntry({ atlas, tileWidth, tileHeight }) {
+function atlasBindings(atlas, atlasFile = 'atlas.png') {
+    return atlas ? [
+        '    art-atlas: @image-url(' + JSON.stringify(atlasFile) + ');',
+        '    atlas-columns: ' + atlas.columns + '; atlas-rows: ' + atlas.rows + ';',
+        '    atlas-spacing: ' + atlas.spacing + '; atlas-margin: ' + atlas.margin + ';',
+        '    atlas-clip-width: ' + atlas.width + '; atlas-clip-height: ' + atlas.height + ';',
+    ] : [];
+}
+
+function platformMap({ platformer, terrain, artwork, columns, atlas, tileWidth, tileHeight }, atlasFile) {
+    const length = number => number.toFixed(6).replace(/\.?0+$/, '') + 'px';
+    const point = ({ x, y }) => 'Point2D.new(' + length(x) + ', ' + length(y) + ')';
+    const list = (values, indentation) => {
+        const rows = ['['];
+        for (let start = 0; start < values.length; start += Math.min(columns, 32)) {
+            rows.push(indentation + '    ' + values.slice(start, start + Math.min(columns, 32)).join(', ') + ',');
+        }
+        return rows.concat(indentation + ']').join('\n');
+    };
+    return [
+        'import { TilePlatformPlayer } from "xrack/ui/platform_stage_player.xr";',
+        ...(platformer.objects.length ? [
+            'import { PlatformStageObject, PlatformStageObjectKind } from "xrack/ui/platform_stage_objects.xr";',
+        ] : []),
+        'import { TileStageLayer, TileStageLayerPlane } from "xrack/ui/tile_stage.xr";',
+        '',
+        'export component TiledPlatformMap inherits TilePlatformPlayer {',
+        '    columns: ' + columns + '; tile-width: ' + tileWidth + 'px; tile-height: ' + tileHeight + 'px;',
+        '    body-width: ' + length(tileWidth * 0.45) + '; body-height: ' + length(tileHeight * 0.625) + ';',
+        '    entry: ' + point(platformer.entry) + ';',
+        '    exit: ' + point(platformer.exit) + ';',
+        '    tiles: ' + list(terrain, '    ') + ';',
+        ...(platformer.objects.length ? [
+            '    objects: [',
+            ...platformer.objects.map(object =>
+                '        PlatformStageObject { id: ' + JSON.stringify(object.id) + ', tag: ' + JSON.stringify(object.tag)
+                    + ', kind: PlatformStageObjectKind::' + object.kind + ', position: ' + point(object)
+                    + ', size: Vector2D.new(' + length(object.width) + ', ' + length(object.height) + ') },'),
+            '    ];',
+        ] : []),
+        ...atlasBindings(atlas, atlasFile),
+        ...(artwork.length ? [
+            '    artwork: [',
+            ...artwork.flatMap(({ name, plane, frames, transforms }) => [
+                '        TileStageLayer { id: ' + JSON.stringify(name) + ', plane: TileStageLayerPlane::' + (plane === 'above' ? 'Above' : 'Below') + ',',
+                '            frames: ' + list(frames, '            ') + ',',
+                '            transforms: ' + list(transforms, '            '),
+                '        },',
+            ]),
+            '    ];',
+        ] : []),
+        '}', '',
+    ].join('\n');
+}
+
+function hash(contents) {
+    return createHash('sha256').update(contents).digest('hex');
+}
+
+function generatedPlatformMap(converted, atlasFile) {
+    const body = platformMap(converted, atlasFile);
+    return platformStamp + hash(body) + '\n' + body;
+}
+
+function stageEntry(converted) {
+    if (converted.platformer) return [
+        'import { TiledPlatformMap } from "' + platformMapFile + '";',
+        '',
+        'export component ImportedPlatformStage inherits TiledPlatformMap {}',
+        '',
+    ].join('\n');
+    const { atlas, tileWidth, tileHeight } = converted;
     const lines = [
         'import { TileStagePlayer } from "xrack/ui/stage_player.xr";',
         '',
         'export component ImportedStage inherits TileStagePlayer {',
         '    stage-text: @text-file("stage.xrstage");',
         '    tile-aspect: ' + tileWidth + '.0 / ' + tileHeight + '.0;',
+        ...atlasBindings(atlas),
     ];
-    if (atlas) lines.push(
-        '    art-atlas: @image-url("atlas.png");',
-        '    atlas-columns: ' + atlas.columns + '; atlas-rows: ' + atlas.rows + ';',
-        '    atlas-spacing: ' + atlas.spacing + '; atlas-margin: ' + atlas.margin + ';',
-        '    atlas-clip-width: ' + atlas.width + '; atlas-clip-height: ' + atlas.height + ';',
-    );
     return lines.concat('}', '').join('\n');
 }
 
@@ -398,8 +613,15 @@ async function writeTiledStageBundle(input, parentDirectory, text, compiler) {
         }
     }
     try {
-        await write('stage.xrstage', converted.stage);
+        if (converted.stage !== undefined) await write('stage.xrstage', converted.stage);
         if (converted.image) await write('atlas.png', converted.image);
+        if (converted.platformer) {
+            await write(platformMapFile, generatedPlatformMap(converted, 'atlas.png'));
+            await write(platformManifestFile, JSON.stringify({
+                version: 1,
+                source: path.relative(directory, path.resolve(input)),
+            }, null, 2) + '\n');
+        }
         await write('stage.xr', stageEntry(converted));
     } catch (error) {
         await Promise.allSettled(files.map(file => fs.unlink(file)));
@@ -409,16 +631,78 @@ async function writeTiledStageBundle(input, parentDirectory, text, compiler) {
     return path.join(directory, 'stage.xr');
 }
 
-module.exports = { convertTiledStage, writeTiledStageBundle };
+async function tiledPlatformerSource(directory) {
+    const file = path.join(directory, platformManifestFile);
+    const manifest = decodeJson(await readFile(file, 64 * 1024), file);
+    requireFormat(manifest?.version === 1 && typeof manifest.source === 'string'
+        && manifest.source.length > 0 && !manifest.source.includes('\0')
+        && ['.tmx', '.tmj', '.json'].includes(path.extname(manifest.source).toLowerCase()),
+    'Invalid Tiled platformer source manifest.');
+    return path.resolve(directory, manifest.source);
+}
+
+async function readPlatformMap(filename) {
+    requireFormat((await fs.lstat(filename)).isFile(), 'The generated terrain map must be a regular file.');
+    return (await readFile(filename, maxMapBytes)).toString('utf8');
+}
+
+async function reimportTiledPlatformer(input, directory, text, compiler) {
+    const bundle = await fs.realpath(directory);
+    requireFormat(!activeReimports.has(bundle), 'This platformer is already being reimported.');
+    activeReimports.add(bundle);
+    let temp;
+    try {
+        const source = await tiledPlatformerSource(directory);
+        requireFormat(path.resolve(input) === source, 'The Tiled source changed. Reopen the original map and try again.');
+        const generated = path.join(bundle, platformMapFile);
+        const old = await readPlatformMap(generated);
+        const newline = old.indexOf('\n');
+        requireFormat(newline >= 0 && old.slice(0, newline) === platformStamp + hash(old.slice(newline + 1)),
+            platformMapFile + ' was edited. Move custom code into stage.xr before reimporting.');
+        const converted = await convertTiledStage(source, text, compiler);
+        requireFormat(converted.platformer, 'The source map must still use xr_mode=platformer.');
+
+        temp = await fs.mkdtemp(path.join(bundle, '.tiled-reimport-'));
+        const atlasFile = converted.image ? 'atlas-' + hash(converted.image) + '.png' : undefined;
+        if (atlasFile) {
+            const revision = path.join(bundle, atlasFile);
+            const stagedAtlas = path.join(temp, 'atlas.png');
+            await fs.writeFile(stagedAtlas, converted.image);
+            // Publish an immutable atlas before switching the module that references it.
+            try {
+                requireFormat((await readFile(revision, maxAtlasBytes)).equals(converted.image),
+                    'The generated atlas revision was modified.');
+            } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+                await fs.rename(stagedAtlas, revision);
+            }
+        }
+        const stagedMap = path.join(temp, platformMapFile);
+        await fs.writeFile(stagedMap, generatedPlatformMap(converted, atlasFile));
+        requireFormat(await readPlatformMap(generated) === old, 'The generated terrain changed during reimport.');
+        await fs.rename(stagedMap, generated);
+        return path.join(directory, 'stage.xr');
+    } finally {
+        activeReimports.delete(bundle);
+        if (temp) await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+module.exports = { convertTiledStage, platformMapFile, reimportTiledPlatformer, tiledPlatformerSource, writeTiledStageBundle };
 
 if (require.main === module) {
     const [, , input, output] = process.argv;
     if (!input || !output || process.argv.length !== 4) {
-        process.stderr.write('Usage: node tiled-stage.js MAP.tmj|MAP.tmx OUTPUT_DIRECTORY\n');
+        process.stderr.write('Usage: node tiled-stage.js MAP.tmj|MAP.tmx OUTPUT_DIRECTORY\n'
+            + '       node tiled-stage.js --reimport PLATFORMER_BUNDLE\n');
         process.exitCode = 2;
     } else {
         const cwd = process.env.BUILD_WORKING_DIRECTORY ?? process.cwd();
-        writeTiledStageBundle(path.resolve(cwd, input), path.resolve(cwd, output)).then(entry => process.stdout.write(entry + '\n'), error => {
+        const destination = path.resolve(cwd, output);
+        const result = input === '--reimport'
+            ? tiledPlatformerSource(destination).then(source => reimportTiledPlatformer(source, destination))
+            : writeTiledStageBundle(path.resolve(cwd, input), destination);
+        result.then(entry => process.stdout.write(entry + '\n'), error => {
             process.stderr.write(error.message + '\n');
             process.exitCode = 1;
         });

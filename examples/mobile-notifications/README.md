@@ -4,6 +4,8 @@ The page shows the current notification settings. Android shows the app notifica
 
 Click **Enable notifications** and grant permission. **Show now** requests an immediate notification. Pick 8, 30, or 90 seconds with **Reminder delay**, then click **Schedule reminder**. Return to the home screen and wait. Tap **Water the plants** to open the example and see **Opened plant reminder**. **Cancel reminder** cancels a pending reminder or removes a displayed one.
 
+Expand **Water the plants** to try **Care instructions** or **Watering log**. The app shows the selected route even after a cold start. The example schedules these buttons with `schedule_local_notification_with_actions`. Android's reboot regression selects **Watering log** after the notification is restored.
+
 ## Android
 
 ```sh

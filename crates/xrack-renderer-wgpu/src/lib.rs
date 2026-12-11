@@ -22,8 +22,9 @@ mod embedded;
 pub mod preview;
 pub use embedded::{
     EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedEditorAction,
-    EmbeddedKeyboard, EmbeddedPointer, EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit,
-    EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
+    EmbeddedKeyboard, EmbeddedKeyboardRequest, EmbeddedPointer, EmbeddedPresent,
+    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
+    measure_embedded_component,
 };
 mod preview_pointer;
 mod scene3d;
@@ -860,6 +861,14 @@ impl Renderer {
         true
     }
 
+    /// Release images held by the current UI thread after their views are gone.
+    ///
+    /// This also works when a mobile host has already destroyed its surface.
+    #[doc(hidden)]
+    pub fn trim_shared_image_cache() {
+        items::canvas_images::trim_retained_images();
+    }
+
     /// Release render resources that can be regenerated on the next draw.
     /// Call between frames, on the thread that owns this renderer. In-flight
     /// submissions keep GPU resources alive until the device completes them.
@@ -869,6 +878,7 @@ impl Renderer {
         self.images.trim(&mut self.canvas);
         self.scroll_images = Default::default();
         self.canvas_tiles.trim(&mut self.canvas);
+        Self::trim_shared_image_cache();
         self.glyph_masks.discard_texture(&mut self.canvas);
         self.geometry_cache.trim();
         self.row_layouts = Default::default();

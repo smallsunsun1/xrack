@@ -622,6 +622,18 @@ def XR_GameActionReadOp : XR_ExpressionOp<"game_action_read",
 def XR_Camera2DQueryOp : XR_ExpressionOp<"camera_2d_query",
     (ins Variadic<XR_Point2D>:$inputs, StrAttr:$owner), XR_Point2D,
     [MemoryEffects<[MemRead]>]> { let hasVerifier = 1; }
+def XR_Area2DReadOp : XR_ExpressionOp<"area_2d_read", (ins StrAttr:$owner),
+    AnyTypeOf<[XR_Int, XR_IntList, XR_StringList]>, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
+def XR_Trigger3DReadOp : XR_ExpressionOp<"trigger_3d_read", (ins StrAttr:$owner),
+    AnyTypeOf<[XR_Int, XR_IntList]>, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
+def XR_GameClockReadOp : XR_ExpressionOp<"game_clock_read", (ins StrAttr:$owner),
+    XR_Int, [MemoryEffects<[MemRead]>]> {
+  let hasVerifier = 1;
+}
 def XR_TextSelectionReadOp : XR_ExpressionOp<"text_selection_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Int, XR_String]>>;
 def XR_TextCommandAvailableOp : XR_ExpressionOp<"text_command_available", (ins StrAttr:$owner), XR_Bool>;
 def XR_ControlReadOp : XR_ExpressionOp<"control_read", (ins StrAttr:$owner), XR_Value, [Pure]> {

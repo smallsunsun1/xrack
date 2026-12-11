@@ -8,6 +8,35 @@ const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { runInNewContext } = require('node:vm');
 
+test('a stage preview uses the current draft to choose its player', () => {
+    const load = Module._load;
+    let stagePreview;
+    try {
+        delete require.cache[require.resolve('./preview')];
+        Module._load = (name, ...args) => name === 'vscode' ? {} : load(name, ...args);
+        ({ stagePreview } = require('./preview'));
+    } finally {
+        Module._load = load;
+        delete require.cache[require.resolve('./preview')];
+    }
+    let draft = '// xrack: turn-grid\nS . G';
+    const filename = path.join(os.tmpdir(), 'yard "west".xrstage');
+    const doc = { uri: { fsPath: filename }, getText: () => draft };
+    const turns = stagePreview(doc);
+    assert.equal(path.dirname(turns.filename), path.dirname(filename));
+    assert.equal(turns.draft, draft);
+    assert.equal(turns.startup, 'initialize');
+    assert.match(turns.rejectedDraft, /both units/);
+    assert(turns.source.includes('inherits GridTurnGame'));
+    assert(turns.source.includes(JSON.stringify('./' + path.basename(filename))));
+    draft = 'S . G';
+    const ordinary = stagePreview(doc);
+    assert.equal(ordinary.draft, draft);
+    assert.equal(ordinary.startup, 'load-stage');
+    assert.match(ordinary.rejectedDraft, /rover/);
+    assert(ordinary.source.includes('inherits TileStagePlayer'));
+});
+
 test('exports a snapshot only after the current preview chooses a destination', async () => {
     const directory = await files.mkdtemp(path.join(os.tmpdir(), 'xrack-preview-export-'));
     try {
@@ -114,8 +143,18 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 case 'activate':
                     return new Promise(resolve => events.emit('activating', resolve, message.scene_selection));
                 case 'click':
-                    return { window_closed: true };
+                    events.emit('previewInput', message);
+                    if (message.x === 12) return { window_closed: true };
+                    return { image: 'clicked', size: [120, 80], next_frame_ms: 0 };
+                case 'frame':
+                    return { image: 'animated', size: [120, 80] };
+                case 'pointer':
+                    events.emit('previewInput', message);
+                    return {};
+                case 'select_window':
+                    return { image: 'selected-window', size: [140, 80], window: message.window };
                 case 'scale':
+                    if (message.scale === 3) return { image: 'resized', size: [140, 80] };
                     instanceRow = 6;
                     return { image: 'scaled', size: [120, 80], scene_editing: true };
                 case 'frame_scene_selection':
@@ -213,6 +252,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         };
         const bounds = { left: 34, top: 55, width: 240, height: 160 };
         const imageListeners = new Map();
+        const windowListeners = new Map();
         const imageCommands = [];
         let recordImageCommands = false;
         const measureAttributes = new Map();
@@ -235,6 +275,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             snapshot: {
                 addEventListener: (type, listener) => imageListeners.set(type, listener),
                 getBoundingClientRect: () => bounds,
+                setPointerCapture() {},
             },
             editor: { addEventListener() {}, focus() {} },
             canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
@@ -249,7 +290,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             document: { getElementById: id => elements[id] ?? { addEventListener() {} } },
             navigator: { platform: 'MacIntel' },
             ResizeObserver: class { observe() {} },
-            window: { addEventListener() {}, matchMedia: () => ({ addEventListener() {} }) },
+            window: { addEventListener: (type, listener) => windowListeners.set(type, listener),
+                matchMedia: () => ({ addEventListener() {} }) },
         };
         runInNewContext(script + `
             this.setOutline = (selection, selectedFrame, editing = true) => {
@@ -266,6 +308,15 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 sceneMeasurement = measurement;
                 positionSceneMeasurement();
             };
+            this.beginInputTest = (inputFrame, view) => {
+                editingScene = false;
+                dynamic = true;
+                skipClick = false;
+                frame = inputFrame;
+                inputView = view;
+                logicalWidth = 120;
+                logicalHeight = 80;
+            };
         `, webview, { filename: 'xrack-preview-webview.js', timeout: 1000 });
         const [activate] = await activating;
         assert.equal(messages.some(message => message.image), false);
@@ -277,6 +328,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         assert.equal((await failed)[0].error, 'syntax error');
         const frame = messages.find(message => message.image);
         assert.equal(frame?.status, 'Live preview');
+        webview.beginInputTest(frame.frame, frame.inputView);
         await new Promise(resolve => setImmediate(resolve));
         assert.ok(frame.gamepadTarget);
         const delivered = once(events, 'gamepadRequest');
@@ -433,9 +485,90 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
 
         await new Promise(resolve => setImmediate(resolve));
         events.emit('incoming', { type: 'scene_edit_mode', enabled: false });
+
+        // Input uses the viewport that produced the picture, even while decoding another frame.
+        const event = { button: 0, isPrimary: true, pointerId: 1, pointerType: 'mouse',
+            clientX: bounds.left + bounds.width / 4, clientY: bounds.top + bounds.height / 4 };
+        webview.beginInputTest(reloaded.frame, reloaded.inputView);
+        recordImageCommands = true;
+        imageCommands.length = 0;
+        windowListeners.get('message')({ data: { image: 'decoding', inputView: reloaded.inputView } });
+        imageListeners.get('click')(event);
+        imageListeners.get('pointerdown')(event);
+        imageListeners.get('pointerup')(event);
+        assert.deepEqual(imageCommands.map(message => [message.type, message.phase, message.inputView]), [
+            ['click', undefined, reloaded.inputView], ['pointer', 'press', reloaded.inputView],
+            ['pointer', 'release', reloaded.inputView],
+        ]);
+        assert.equal(imageCommands[0].x, 30);
+        assert.equal(imageCommands[2].click, true);
+        webview.beginInputTest(reloaded.frame, reloaded.inputView);
+        imageCommands.length = 0;
+        windowListeners.get('message')({ data: { image: 'decoding-resize', inputView: reloaded.inputView + 1 } });
+        imageListeners.get('click')(event);
+        imageListeners.get('pointerdown')(event);
+        assert.deepEqual(imageCommands, []);
+        recordImageCommands = false;
+
+        // Animation advances the picture sequence while retaining its input viewport.
+        assert.notEqual(reloaded.inputView, throughLens.inputView);
+        const inputs = [];
+        events.on('previewInput', message => inputs.push(message));
+        const waitForImage = async (image, after = 0) => {
+            const matches = message => message.image === image && message.frame > after;
+            while (!messages.some(matches)) await once(events, 'previewFrame');
+            return messages.find(matches);
+        };
+        events.emit('incoming', { type: 'click', inputView: throughLens.inputView, x: 90, y: 16 });
+        events.emit('incoming', { type: 'click', inputView: reloaded.inputView, x: 20, y: 16 });
+        const animated = await waitForImage('animated');
+        assert.ok(animated.frame > reloaded.frame);
+        assert.equal(animated.inputView, reloaded.inputView);
+        assert.deepEqual(inputs.map(input => input.x), [20]);
+
+        const clicked = once(events, 'previewInput');
+        events.emit('incoming', { type: 'click', frame: reloaded.frame, inputView: reloaded.inputView, x: 30, y: 16 });
+        assert.equal((await clicked)[0].x, 30);
+        const pressed = once(events, 'previewInput');
+        events.emit('incoming', { type: 'pointer', phase: 'press', contact: 2, inputView: reloaded.inputView, x: 32, y: 16 });
+        assert.equal((await pressed)[0].phase, 'press');
+        const secondAnimation = await waitForImage('animated', animated.frame);
+        assert.equal(secondAnimation.inputView, reloaded.inputView);
+        const releaseOnSameView = once(events, 'previewInput');
+        events.emit('incoming', { type: 'pointer', phase: 'release', contact: 2, inputView: reloaded.inputView,
+            x: 32, y: 16, click: true });
+        const [completed] = await releaseOnSameView;
+        assert.equal(completed.phase, 'release');
+        assert.equal(completed.click, true);
+
+        const beforeResize = once(events, 'previewInput');
+        events.emit('incoming', { type: 'pointer', phase: 'press', contact: 3, inputView: reloaded.inputView, x: 32, y: 16 });
+        await beforeResize;
+        events.emit('incoming', { type: 'scale', scale: 3 });
+        const resized = await waitForImage('resized');
+        assert.notEqual(resized.inputView, reloaded.inputView);
+        events.emit('incoming', { type: 'click', inputView: reloaded.inputView, x: 90, y: 16 });
+        const released = once(events, 'previewInput');
+        events.emit('incoming', { type: 'pointer', phase: 'release', contact: 3, inputView: reloaded.inputView,
+            x: 32, y: 16, click: true });
+        const [canceled] = await released;
+        assert.equal(canceled.phase, 'cancel');
+        assert.equal(canceled.click, false);
+
+        events.emit('incoming', { type: 'select_window', window: 3 });
+        const childWindow = await waitForImage('selected-window');
+        assert.notEqual(childWindow.inputView, resized.inputView);
+        events.emit('incoming', { type: 'click', inputView: resized.inputView, x: 90, y: 16 });
+        events.emit('incoming', { type: 'select_window', window: null });
+        const rootWindow = await waitForImage('selected-window', childWindow.frame);
+        assert.notEqual(rootWindow.inputView, resized.inputView);
+        events.emit('incoming', { type: 'click', inputView: resized.inputView, x: 90, y: 16 });
+        assert.equal(inputs.filter(input => input.x === 90).length, 0);
+
         const closed = once(events, 'Preview window closed');
-        events.emit('incoming', { type: 'click', frame: reloaded.frame, x: 12, y: 16 });
+        events.emit('incoming', { type: 'click', inputView: rootWindow.inputView, x: 12, y: 16 });
         assert.equal((await closed)[0].windowClosed, true);
+        assert.equal(inputs.filter(input => input.x === 90).length, 0);
     } finally {
         events.emit('dispose');
     }
@@ -626,6 +759,8 @@ test('transfers game files through the preview file picker and guards stale or d
     const stageInput = path.join(directory, 'frontier.xrstage');
     const stageOutput = path.join(directory, 'frontier-edited.xrstage');
     const brokenStage = path.join(directory, 'bad.xrstage');
+    const importRoot = path.join(directory, 'share');
+    await fs.mkdir(path.join(importRoot, 'xrack', 'ui'), { recursive: true });
     const corrupt = path.join(directory, 'truncated.replay.json');
     const large = path.join(directory, 'oversized.replay.json');
     const tokens = ['xrack-game-save-1', '选手\nA'];
@@ -711,6 +846,9 @@ test('transfers game files through the preview file picker and guards stale or d
     };
     class PreviewProcess {
         alive = true;
+        constructor(_program, _component, _cwd, _scale, _log, _debug, env) {
+            assert(env.XRACK_IMPORT_PATH.split(path.delimiter).includes(importRoot));
+        }
         request(message) {
             switch (message.type) {
                 case 'load':

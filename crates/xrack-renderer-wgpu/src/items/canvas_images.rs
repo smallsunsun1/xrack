@@ -9,6 +9,8 @@ use std::{
     sync::{Arc, mpsc},
     task::Poll,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Instant;
 use xrack_assets::MAX_IMAGE_DIMENSION;
 use xrack_runtime::{Image, LoadedImage, MountedItemId, TextureData2D, WeakLoadedImage};
 
@@ -16,6 +18,8 @@ use super::canvas_bitmaps::BitmapFormat;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
+#[cfg(not(target_arch = "wasm32"))]
+mod fresh_cache;
 mod host;
 mod icns;
 mod jpeg2000;
@@ -68,6 +72,15 @@ const IMAGE_SUFFIXES: &[&str] = &[
     "xpm",
 ];
 type Loaded = Result<Image, String>;
+type LoadedWithPolicy = Result<(Image, ImageReuse), String>;
+
+#[derive(Clone, Copy)]
+enum ImageReuse {
+    WhileReferenced,
+    #[cfg(not(target_arch = "wasm32"))]
+    Until(Instant),
+    Never,
+}
 
 enum ImageSource {
     Url(Arc<str>),
@@ -102,14 +115,14 @@ struct Request {
     source: ImageSource,
     size: [u32; 2],
     cancellation: Cancellation,
-    complete: mpsc::SyncSender<Loaded>,
+    complete: mpsc::SyncSender<LoadedWithPolicy>,
 }
 
 struct Pending {
     cancellation: Option<Cancellation>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     abort: web_sys::AbortController,
-    complete: mpsc::Receiver<Loaded>,
+    complete: mpsc::Receiver<LoadedWithPolicy>,
 }
 
 impl Drop for Pending {
@@ -123,7 +136,7 @@ impl Drop for Pending {
 }
 
 impl Pending {
-    fn poll(&mut self) -> Poll<Loaded> {
+    fn poll(&mut self) -> Poll<LoadedWithPolicy> {
         let result = match self.complete.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return Poll::Pending,
@@ -153,6 +166,7 @@ impl Load {
                     return Poll::Pending;
                 };
                 SHARED_IMAGES.with(|images| images.borrow_mut().finished(&self.key, &result));
+                let result = result.map(|(image, _)| image);
                 *state = LoadState::Finished(result.clone());
                 Poll::Ready(result)
             }
@@ -177,6 +191,11 @@ struct Subscription {
 #[derive(Default)]
 pub(crate) struct CanvasImageLoader {
     subscriptions: HashMap<(MountedItemId, i64), Subscription>,
+}
+
+pub(crate) fn trim_retained_images() {
+    #[cfg(not(target_arch = "wasm32"))]
+    SHARED_IMAGES.with(|images| images.borrow_mut().fresh.clear());
 }
 
 impl CanvasImageLoader {
@@ -249,6 +268,8 @@ struct SharedImages {
     active: HashMap<Rc<LoadKey>, Weak<Load>>,
     cache: VecDeque<(Rc<LoadKey>, WeakLoadedImage)>,
     #[cfg(not(target_arch = "wasm32"))]
+    fresh: fresh_cache::FreshCache,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<mpsc::SyncSender<Request>>,
 }
 
@@ -263,6 +284,10 @@ impl SharedImages {
         });
         if let Some(load) = self.active.get(&key).and_then(Weak::upgrade) {
             return Ok(SharedRequest::Active(load));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(image) = self.fresh.get(&key, Instant::now()) {
+            return Ok(SharedRequest::Cached(image));
         }
         if let Some(position) = self.cache.iter().position(|(cached, _)| cached == &key) {
             if let Some(image) = self.cache[position].1.upgrade() {
@@ -284,15 +309,27 @@ impl SharedImages {
         Ok(SharedRequest::Started(load))
     }
 
-    fn finished(&mut self, key: &Rc<LoadKey>, result: &Loaded) {
+    fn finished(&mut self, key: &Rc<LoadKey>, result: &LoadedWithPolicy) {
         self.active.remove(key);
-        if key.url.len() <= MAX_CACHED_URL_BYTES
-            && let Ok(Image::Loaded(image)) = result
-        {
-            if self.cache.len() == CACHED_IMAGES {
-                self.cache.pop_front();
+        let Ok((Image::Loaded(image), reuse)) = result else {
+            return;
+        };
+        if key.url.len() > MAX_CACHED_URL_BYTES {
+            return;
+        }
+        match reuse {
+            ImageReuse::WhileReferenced => {
+                if self.cache.len() == CACHED_IMAGES {
+                    self.cache.pop_front();
+                }
+                self.cache.push_back((key.clone(), image.downgrade()));
             }
-            self.cache.push_back((key.clone(), image.downgrade()));
+            #[cfg(not(target_arch = "wasm32"))]
+            ImageReuse::Until(expires) => {
+                self.fresh
+                    .insert(key.clone(), image.clone(), *expires, Instant::now());
+            }
+            ImageReuse::Never => {}
         }
     }
 
@@ -343,13 +380,24 @@ impl SharedImages {
         wasm_bindgen_futures::spawn_local(async move {
             let result = match source {
                 ImageSource::Url(url) => match browser::read_source(&url, &fetch.signal()).await {
-                    Ok(bytes) => load_image(bytes, size),
+                    Ok(bytes) => {
+                        // The browser manages HTTP freshness when fetching a URL.
+                        let reuse = if is_http_url(&url) {
+                            ImageReuse::Never
+                        } else {
+                            ImageReuse::WhileReferenced
+                        };
+                        load_image(bytes, size).map(|image| (image, reuse))
+                    }
                     Err(error) => {
                         fetch.abort();
                         Err(error)
                     }
                 },
-                ImageSource::Host(source) => source.load(size, browser_cancellation).await,
+                ImageSource::Host(source) => source
+                    .load(size, browser_cancellation)
+                    .await
+                    .map(|image| (image, ImageReuse::WhileReferenced)),
             };
             let _ = complete.try_send(result);
         });
@@ -386,11 +434,15 @@ fn start_worker() -> Result<mpsc::SyncSender<Request>, String> {
                     if !job.cancellation.is_cancelled() {
                         let result = match job.source {
                             ImageSource::Url(url) => {
-                                read_image_source(&http, &url, &job.cancellation)
-                                    .and_then(|bytes| load_image(bytes, job.size))
+                                read_image_source(&http, &url, &job.cancellation).and_then(
+                                    |(bytes, reuse)| {
+                                        load_image(bytes, job.size).map(|image| (image, reuse))
+                                    },
+                                )
                             }
                             ImageSource::Host(source) => {
                                 pollster::block_on(source.load(job.size, job.cancellation))
+                                    .map(|image| (image, ImageReuse::WhileReferenced))
                             }
                         };
                         let _ = job.complete.send(result);
@@ -402,27 +454,35 @@ fn start_worker() -> Result<mpsc::SyncSender<Request>, String> {
     Ok(sender)
 }
 
+#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+fn is_http_url(source: &str) -> bool {
+    source.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_image_source(
     http: &native_http::Http,
     source: &str,
     cancellation: &Cancellation,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, ImageReuse), String> {
+    let locally_reusable = |bytes| (bytes, ImageReuse::WhileReferenced);
     if let Some(data) = data_url_payload(source) {
-        return decode_data_url(data, || cancellation.is_cancelled());
+        return decode_data_url(data, || cancellation.is_cancelled()).map(locally_reusable);
+    }
+    if is_http_url(source) {
+        let request = source.split_once('#').map_or(source, |(url, _)| url);
+        return http.read(request, cancellation);
     }
     if let Some((scheme, _)) = source.split_once("://") {
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            let request = source.split_once('#').map_or(source, |(url, _)| url);
-            return http.read(request, cancellation);
-        }
         if !scheme.eq_ignore_ascii_case("file") {
             return Err("unsupported Canvas image URL scheme".into());
         }
         let path = xrack_runtime::canvas_image_file_path(source)?;
-        return read_local_image(&path, cancellation);
+        return read_local_image(&path, cancellation).map(locally_reusable);
     }
-    read_local_image(Path::new(source), cancellation)
+    read_local_image(Path::new(source), cancellation).map(locally_reusable)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -51,6 +51,9 @@ impl Relay {
             ("reroutes", self.native.get_reroutes().into()),
             ("last-excluded", self.native.get_last_excluded().into()),
             ("recovery-failed", self.native.get_recovery_failed().into()),
+            ("plan-attempts", self.native.get_plan_attempts().into()),
+            ("mesh-bakes", self.native.get_mesh_bakes().into()),
+            ("beacon", self.native.get_beacon().into()),
         ] {
             assert_eq!(self.live.get(name)?, expected, "{name}");
         }
@@ -86,6 +89,63 @@ impl Relay {
         )
         .into())
     }
+}
+
+#[test]
+fn the_beacon_can_move_during_a_jump_and_after_arrival() -> TestResult {
+    let mut relay = Relay::load()?;
+    assert!(relay.native.invoke_follow_beacon());
+    assert_eq!(relay.live.invoke("follow-beacon", &[])?, Some(true.into()));
+    relay.wait_for(TraverseRelay::get_jumping)?;
+    relay.native.invoke_move_beacon();
+    relay.live.invoke("move-beacon", &[])?;
+    for _ in 0..6 {
+        relay.advance()?;
+        assert!(relay.native.get_jumping());
+        assert_eq!(relay.native.get_plan_attempts(), 1);
+    }
+    relay.wait_for(TraverseRelay::get_arrived)?;
+    let feet = relay.native.get_feet();
+    let target = relay.native.get_beacon();
+    assert!((feet.x - target.x).hypot(feet.z - target.z) < 0.10);
+    assert_eq!(relay.native.get_reroutes(), 1);
+    assert_eq!(relay.native.get_jump_transfers(), 1);
+    assert_eq!(relay.native.get_failures(), 0);
+
+    relay.native.invoke_move_beacon();
+    relay.live.invoke("move-beacon", &[])?;
+    assert!(relay.native.get_active());
+    relay.advance()?;
+    relay.wait_for(TraverseRelay::get_arrived)?;
+    let feet = relay.native.get_feet();
+    let target = relay.native.get_beacon();
+    assert!((feet.x - target.x).hypot(feet.z - target.z) < 0.10);
+    assert_eq!(relay.native.get_reroutes(), 2);
+    assert_eq!(relay.native.get_jump_transfers(), 1);
+    assert_eq!(relay.native.get_mesh_bakes(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_unreachable_goal_retries_only_when_the_navigation_changes() -> TestResult {
+    let mut relay = Relay::load()?;
+    relay.native.set_gap_enabled(false);
+    relay.live.set("gap-enabled", false.into())?;
+    assert!(!relay.native.invoke_follow_beacon());
+    assert_eq!(relay.live.invoke("follow-beacon", &[])?, Some(false.into()));
+    for _ in 0..60 {
+        relay.advance()?;
+    }
+    assert_eq!(relay.native.get_plan_attempts(), 1);
+    assert!(!relay.native.get_active());
+    relay.native.invoke_toggle_portal();
+    relay.live.invoke("toggle-portal", &[])?;
+    assert!(relay.native.get_active());
+    relay.wait_for(TraverseRelay::get_arrived)?;
+    assert_eq!(relay.native.get_plan_attempts(), 2);
+    assert_eq!(relay.native.get_mesh_bakes(), 2);
+    assert_eq!(relay.native.get_portal_transfers(), 1);
+    Ok(())
 }
 
 #[test]
@@ -281,5 +341,141 @@ fn obstructing_or_cancelling_a_climb_releases_the_capsule() -> TestResult {
         assert_eq!(relay.native.get_failures(), i64::from(blocked));
         assert_eq!(relay.native.get_ladder_transfers(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn walking_into_a_wall_replans_once_then_resumes_when_a_detour_opens() -> TestResult {
+    use navigation_navigator_probe_ui::NavigationNavigatorProbe;
+
+    let prepared = xrack_compiler::prepare_preview(
+        include_str!("navigation-navigator-probe.xr"),
+        "examples/relay-outpost/navigation-navigator-probe.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&prepared.module)?.create("NavigationNavigatorProbe")?;
+    let mut native = NavigationNavigatorProbe::new();
+    assert!(native.invoke_start());
+    assert_eq!(live.invoke("start", &[])?, Some(true.into()));
+
+    let step = |native: &mut NavigationNavigatorProbe| -> TestResult {
+        native.invoke_step();
+        live.invoke("step", &[])?;
+        for (name, expected) in [
+            ("attempted", native.get_attempted().into()),
+            ("unreachable", native.get_unreachable().into()),
+            ("active", native.get_active().into()),
+            ("feet", native.get_feet().into()),
+        ] {
+            assert_eq!(live.get(name)?, expected, "{name}");
+        }
+        assert_eq!(live.take_error(), None);
+        Ok(())
+    };
+
+    for _ in 0..180 {
+        step(&mut native)?;
+        if native.get_unreachable() {
+            break;
+        }
+    }
+    assert!(native.get_unreachable());
+    assert_eq!(native.get_attempted(), 2);
+    for _ in 0..30 {
+        step(&mut native)?;
+    }
+    assert_eq!(native.get_attempted(), 2);
+    assert!(!native.get_active());
+
+    native.invoke_open_detour();
+    live.invoke("open-detour", &[])?;
+    let mut beyond_wall = false;
+    for _ in 0..250 {
+        step(&mut native)?;
+        beyond_wall |= native.get_feet().z > 1.0;
+        if native.get_arrived() {
+            break;
+        }
+    }
+    assert!(beyond_wall);
+    assert!(native.get_arrived());
+    assert_eq!(native.get_attempted(), 3);
+    assert_eq!(native.get_replans(), 2);
+    Ok(())
+}
+
+#[test]
+fn crowd_motion_is_bounded_to_the_prepared_physics_step() -> TestResult {
+    use navigation_navigator_probe_ui::NavigationNavigatorProbe;
+    use xrack_runtime::Vector3D;
+
+    let prepared = xrack_compiler::prepare_preview(
+        include_str!("navigation-navigator-probe.xr"),
+        "examples/relay-outpost/navigation-navigator-probe.xr",
+        Default::default(),
+    )?;
+    let live = Program::from_module(&prepared.module)?.create("NavigationNavigatorProbe")?;
+    let mut native = NavigationNavigatorProbe::new();
+    assert!(native.invoke_start());
+    assert_eq!(live.invoke("start", &[])?, Some(true.into()));
+
+    let ready = |native: &NavigationNavigatorProbe, expected: bool| -> TestResult {
+        assert_eq!(native.get_steering_ready(), expected);
+        assert_eq!(live.get("steering-ready")?, expected.into());
+        assert_eq!(live.get("preferred")?, native.get_preferred().into());
+        assert_eq!(native.get_preferred() != Vector3D::default(), expected);
+        Ok(())
+    };
+    let apply = |native: &mut NavigationNavigatorProbe, motion, expected: bool| -> TestResult {
+        assert_eq!(native.invoke_apply_steering(motion), expected);
+        assert_eq!(
+            live.invoke("apply-steering", &[motion.into()])?,
+            Some(expected.into())
+        );
+        Ok(())
+    };
+    let advance = |native: &mut NavigationNavigatorProbe| -> TestResult {
+        native.invoke_physics_step();
+        live.invoke("physics-step", &[])?;
+        assert_eq!(live.get("feet")?, native.get_feet().into());
+        Ok(())
+    };
+    let zero = Vector3D::default();
+    ready(&native, false)?;
+    apply(&mut native, zero, false)?;
+
+    native.invoke_prepare_steering(true);
+    live.invoke("prepare-steering", &[true.into()])?;
+    ready(&native, true)?;
+    assert!(native.get_preferred().x > 0.0);
+    apply(&mut native, Vector3D::new(0.0, 0.01, 0.0), false)?;
+    apply(&mut native, Vector3D::new(5.0, 0.0, 0.0), false)?;
+    let before = native.get_feet();
+    apply(&mut native, Vector3D::new(0.0, 0.0, 1.0), true)?;
+    advance(&mut native)?;
+    assert!(native.get_feet().z > before.z + 0.01);
+    assert!((native.get_feet().x - before.x).abs() < 0.002);
+    ready(&native, false)?;
+    apply(&mut native, zero, false)?;
+
+    // An ordinary prepare uses the route's own steering and invalidates an earlier sample.
+    native.invoke_prepare_steering(true);
+    live.invoke("prepare-steering", &[true.into()])?;
+    native.invoke_prepare_steering(false);
+    live.invoke("prepare-steering", &[false.into()])?;
+    ready(&native, false)?;
+    apply(&mut native, zero, false)?;
+    let before = native.get_feet();
+    advance(&mut native)?;
+    assert!(native.get_feet().x > before.x + 0.02);
+
+    native.invoke_prepare_steering(true);
+    live.invoke("prepare-steering", &[true.into()])?;
+    ready(&native, true)?;
+    native.invoke_cancel();
+    live.invoke("cancel", &[])?;
+    ready(&native, false)?;
+    apply(&mut native, zero, false)?;
+    assert_eq!(live.take_error(), None);
     Ok(())
 }

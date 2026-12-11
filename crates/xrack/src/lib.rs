@@ -9,12 +9,15 @@ pub use xrack_platform_winit as platform;
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use xrack_platform_winit::{
-    ApplicationState, CapturedPhoto, DeviceAuthentication, HapticFeedback, LocalNotification,
+    ApplicationState, BarcodeFormat, CapturedPhoto, ContactField, DecodedBarcode,
+    DeviceAuthentication, HapticFeedback, LocalNotification, LocalNotificationAction,
     LocationAuthorization, LocationFix, LocationUpdates, MobileCredentialStore,
     MobileNotificationSettings, MobilePermission, MobileSettingsUpdates, MobileSystemBars,
-    NetworkAvailability, NetworkStatus, NetworkWatch, NotificationAuthorization,
-    NotificationPreference, OpenedDocuments, PermissionStatus, PermissionUpdates, PhotoSelection,
-    ReminderChannel, ScreenAwakeGuard, ScreenOrientation, SystemBarContent,
+    MotionSample, MotionSensor, MotionUpdates, NetworkAvailability, NetworkStatus, NetworkWatch,
+    NotificationAuthorization, NotificationPreference, OpenedDocuments, PermissionStatus,
+    PermissionUpdates, PhotoSelection, PowerStatus, PowerWatch, ReminderChannel, ScreenAwakeGuard,
+    ScreenOrientation, SelectedContact, SpeechOptions, SpeechOutcome, SystemBarContent,
+    ThermalState, VideoSelection,
 };
 pub use xrack_platform_winit::{
     Desktop, DesktopTray, DesktopWindow, FrameProfileOptions, LocalTask, PresentationProfile,
@@ -24,7 +27,9 @@ pub use xrack_platform_winit::{
     EmbeddedAccessibility, EmbeddedPointer, EmbeddedView, offscreen_view,
 };
 #[cfg(target_os = "ios")]
-pub use xrack_platform_winit::{IosDirectory, IosPhotoSelection, IosPhotoThumbnail};
+pub use xrack_platform_winit::{
+    IosDirectory, IosPhotoSelection, IosPhotoThumbnail, IosReceivedShare, IosShareInbox,
+};
 pub use xrack_platform_winit::{WebView, WebViewOptions, WebViewStatus};
 #[cfg(not(feature = "interpreter"))]
 pub use xrack_platform_winit::{

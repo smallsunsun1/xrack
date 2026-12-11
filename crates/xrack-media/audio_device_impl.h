@@ -124,6 +124,54 @@ static void output(ma_device *device, void *buffer, const void *input, ma_uint32
 }
 
 #if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+static pthread_mutex_t route_observer_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned route_observer_users;
+static id route_observer;
+
+static bool output_was_removed(AVAudioSession *session, NSNotification *notification) {
+    NSNumber *reason = notification.userInfo[AVAudioSessionRouteChangeReasonKey];
+    if (reason.unsignedIntegerValue != AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
+        return false;
+    AVAudioSessionRouteDescription *previous = notification.userInfo[AVAudioSessionRouteChangePreviousRouteKey];
+    if (!previous)
+        return true;
+    NSMutableSet<NSString *> *current = [NSMutableSet set];
+    for (AVAudioSessionPortDescription *port in session.currentRoute.outputs)
+        [current addObject:port.UID];
+    for (AVAudioSessionPortDescription *port in previous.outputs) {
+        if (![current containsObject:port.UID])
+            return true;
+    }
+    return false;
+}
+
+static void watch_output_route(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&route_observer_lock);
+        if (route_observer_users++ == 0) {
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            route_observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:AVAudioSessionRouteChangeNotification object:session queue:nil
+                usingBlock:^(NSNotification *notification) {
+                    @autoreleasepool {
+                        if (output_was_removed(session, notification))
+                            atomic_fetch_add_explicit(&audio_interruptions, 1, memory_order_release);
+                    }
+                }];
+        }
+        pthread_mutex_unlock(&route_observer_lock);
+    }
+}
+
+static void unwatch_output_route(void) {
+    pthread_mutex_lock(&route_observer_lock);
+    if (--route_observer_users == 0) {
+        [[NSNotificationCenter defaultCenter] removeObserver:route_observer];
+        route_observer = nil;
+    }
+    pthread_mutex_unlock(&route_observer_lock);
+}
+
 static ma_result open_effect_device(ma_device *device, const ma_device_config *config) {
     ma_backend backend = ma_backend_coreaudio;
     ma_context_config context = ma_context_config_init();
@@ -172,6 +220,7 @@ static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool eff
     audio->fixture = test_audio_device();
     ma_result result;
 #if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+    watch_output_route();
     audio->host_session = effect && !audio->fixture;
     if (audio->host_session)
         result = open_effect_device(&audio->device, &config);
@@ -181,6 +230,9 @@ static XrackAudioDevice *audio_open(xr_audio_render render, void *user, bool eff
 #endif
         result = open_device(&audio->device, &config, audio->fixture);
     if (result != MA_SUCCESS) {
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+        unwatch_output_route();
+#endif
         free(audio);
         return NULL;
     }
@@ -197,6 +249,9 @@ XrackAudioDevice *xr_sound_audio_open(xr_audio_render render, void *user) {
 
 void xr_audio_close(XrackAudioDevice *audio) {
     close_device(&audio->device, audio->fixture || audio->host_session);
+#if defined(MA_APPLE_MOBILE) && defined(XRACK_MOBILE_VOICE)
+    unwatch_output_route();
+#endif
     free(audio);
 }
 

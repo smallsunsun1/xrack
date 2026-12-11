@@ -2,6 +2,37 @@ import XCTest
 
 final class MediaPlayerUITests: XCTestCase {
     @MainActor
+    func testRemovingAnAudioOutputPausesEmbeddedPlayer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--media-player", "--audio-route"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Video ready"].waitForExistence(timeout: 25))
+        let play = app.buttons["Play video"]
+        let playing = app.staticTexts["Playing video"]
+        play.tap()
+        XCTAssertTrue(playing.waitForExistence(timeout: 10))
+
+        app.buttons["Keep audio output"].tap()
+        let unexpectedPause = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: play
+        )
+        unexpectedPause.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [unexpectedPause], timeout: 1), .completed)
+        XCTAssertTrue(playing.waitForExistence(timeout: 5), app.debugDescription)
+
+        app.buttons["Disconnect audio output"].tap()
+        let paused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: play
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 10), .completed)
+        XCTAssertFalse(playing.waitForExistence(timeout: 1))
+        play.tap()
+        XCTAssertTrue(playing.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testAudioInterruptionPausesEmbeddedPlayer() {
         continueAfterFailure = false
         let app = XCUIApplication()

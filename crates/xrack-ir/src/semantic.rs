@@ -477,6 +477,8 @@ pub fn builtin_property_info(kind: &str, name: &str) -> Option<BuiltinProperty> 
 /// Intrinsic state that can be read without declaring a property on the item.
 pub fn builtin_read_only_property(kind: &str, name: &str) -> Option<Type> {
     let ty = geometry_property_for(kind, name)
+        .or_else(|| (kind == "GameClock" && name == "tick").then_some(Type::Int))
+        .or_else(|| builtins::area_2d_occupancy_property(kind, name))
         .or_else(|| media_object_read_type(kind, name))
         .or_else(|| builtins::loader_output_type(kind, name))
         .or_else(|| builtins::mesh_loader_output_type(kind, name))
@@ -833,7 +835,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if kind == ItemKind::GameClock {
         return match name {
             "running" => Some(Type::Bool),
-            "steps-per-second" | "max-steps-per-frame" => Some(Type::Int),
+            "steps-per-second" | "max-steps-per-frame" | "initial-tick" | "tick" => Some(Type::Int),
             "time-scale" => Some(Type::Float),
             _ => None,
         };
@@ -919,10 +921,10 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     }
     if kind == ItemKind::Area2D {
         return match name {
-            "area-tag" => Some(Type::String),
-            "collision-layer" | "collision-mask" => Some(Type::Int),
+            "area-tag" | "area-shape" => Some(Type::String),
+            "collision-layer" | "collision-mask" | "area-sweep-epoch" => Some(Type::Int),
             "enabled" | "visible" | "monitoring" | "monitorable" => Some(Type::Bool),
-            _ => None,
+            _ => builtins::area_2d_occupancy_property("Area2D", name),
         };
     }
     if kind == ItemKind::Camera2D {
@@ -6598,6 +6600,8 @@ impl<'a> Scope<'a> {
                     .scroll_control_read(current, reference, span)?
                     .is_some()
                 || self.geometry_read(current, reference, span)?.is_some()
+                || self.game_clock_read(current, reference, span).is_some()
+                || self.area_2d_read(current, reference, span)?.is_some()
                 || self.gesture_read(current, reference, span)?.is_some()
                 || self.split_resizing(current, reference, span)?.is_some()
                 || self.control_state_read(current, reference, span)?.is_some()
@@ -7197,11 +7201,71 @@ impl<'a> Scope<'a> {
             ancestor = target.parent.as_deref();
         }
         Ok(Some(ir::Expr {
-            op: "geometry_read".into(),
+            op: if builtins::trigger_occupancy_property(name).is_some() {
+                "trigger_3d_read"
+            } else {
+                "geometry_read"
+            }
+            .into(),
             owner: Some(owner.into()),
             value: name.into(),
             ty,
             args: vec![],
+            span,
+        }))
+    }
+
+    fn game_clock_read(&self, current: &str, reference: &str, span: Span) -> Option<ir::Expr> {
+        let (owner, name) = self
+            .member_owner(current, reference, "property", span, |element, name| {
+                element.properties.contains_key(name)
+                    || element.kind == "GameClock" && name == "tick"
+            })
+            .ok()?;
+        let element = &self.owners[owner];
+        (element.kind == "GameClock" && !element.instance && name == "tick").then(|| ir::Expr {
+            op: "game_clock_read".into(),
+            owner: Some(owner.into()),
+            value: name.into(),
+            ty: Type::Int,
+            args: Vec::new(),
+            span,
+        })
+    }
+
+    fn area_2d_read(&self, current: &str, reference: &str, span: Span) -> Result<Option<ir::Expr>> {
+        let Ok((owner, name)) =
+            self.member_owner(current, reference, "property", span, |element, name| {
+                element.properties.contains_key(name)
+                    || builtins::area_2d_occupancy_property(&element.kind, name).is_some()
+            })
+        else {
+            return Ok(None);
+        };
+        let element = &self.owners[owner];
+        if element.instance {
+            return Ok(None);
+        }
+        let Some(ty) = builtins::area_2d_occupancy_property(&element.kind, name) else {
+            return Ok(None);
+        };
+        let mut ancestor = Some(owner);
+        while let Some(key) = ancestor {
+            let target = &self.owners[key];
+            if target.repeated {
+                return fail(
+                    span,
+                    "Area2D occupancy on repeated elements requires a component delegate",
+                );
+            }
+            ancestor = target.parent.as_deref();
+        }
+        Ok(Some(ir::Expr {
+            op: "area_2d_read".into(),
+            owner: Some(owner.into()),
+            value: name.into(),
+            ty,
+            args: Vec::new(),
             span,
         }))
     }
@@ -10504,6 +10568,8 @@ fn element<'a>(
                 }
                 let viewport_offset = viewport_offset_property(kind, &b.name);
                 if geometry_property(&b.name).is_some()
+                    || kind == "GameClock" && b.name == "tick"
+                    || builtins::area_2d_occupancy_property(kind, &b.name).is_some()
                     || spatial_pose_property_for(
                         ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
                         &b.name,
@@ -12143,6 +12209,20 @@ fn element<'a>(
                 if kind == "StackView" && b.name == "initial-page" {
                     scope.check_stack_route(owner, &value)?;
                 }
+                if kind == "Area2D"
+                    && b.name == "area-shape"
+                    && value.op == "literal"
+                    && !serde_json::from_str::<String>(&value.value).is_ok_and(|name| {
+                        builtins::AREA_2D_SHAPES
+                            .iter()
+                            .any(|(shape, _)| *shape == name)
+                    })
+                {
+                    return fail(
+                        b.value.span,
+                        "Area2D area-shape requires rectangle, ellipse, or capsule",
+                    );
+                }
                 if kind == "TreeRow"
                     && matches!(b.name.as_str(), "key" | "parent-key")
                     && !scope.repeat_source.as_ref().is_some_and(|repeat| {
@@ -12289,6 +12369,10 @@ fn element<'a>(
                 };
                 let parameter_types = if let Some(types) = &scene_parameters {
                     types.as_slice()
+                } else if let Some(types) =
+                    builtins::area_2d_crossing_parameters(kind, &h.name, h.parameters.len())
+                {
+                    types
                 } else {
                     event_parameters(
                         kind,
@@ -12298,7 +12382,9 @@ fn element<'a>(
                     )?
                 };
                 if h.parameters.len() != parameter_types.len() {
-                    let message = if parameter_types.is_empty() {
+                    let message = if kind == "Area2D" && h.name == "area-crossed" {
+                        "event area-crossed expects a string tag, an int handle and an optional float fraction".into()
+                    } else if parameter_types.is_empty() {
                         format!("event {} takes no parameters", h.name)
                     } else if kind == "Repeater3D" {
                         format!(
@@ -15698,6 +15784,8 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                 .or(scope.viewport_read(owner, s, span)?)
                 .or(scope.scroll_control_read(owner, s, span)?)
                 .or(scope.geometry_read(owner, s, span)?)
+                .or_else(|| scope.game_clock_read(owner, s, span))
+                .or(scope.area_2d_read(owner, s, span)?)
                 .or(scope.gesture_read(owner, s, span)?)
                 .or(scope.split_resizing(owner, s, span)?)
                 .or(scope.check_group_read(s, span)?)
@@ -16833,6 +16921,9 @@ fn collect_bindings(
         if matches!(
             e.op.as_str(),
             "focus_read"
+                | "game_clock_read"
+                | "area_2d_read"
+                | "trigger_3d_read"
                 | "combo_popup_read"
                 | "button_pressed"
                 | "text_selection_read"

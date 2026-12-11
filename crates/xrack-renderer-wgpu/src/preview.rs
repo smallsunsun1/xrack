@@ -2,8 +2,9 @@
 mod gamepad;
 pub use crate::preview_pointer::Contact as PointerContact;
 use crate::{
-    EmbeddedEditor, EmbeddedEditorAction, EmbeddedKeyboard, EmbeddedTextCommand, EmbeddedTextEdit,
-    EmbeddedTextMenu, EmbeddedTouchPhase, PointerCaret, Renderer, TextSystem, TouchSelectionDrag,
+    EmbeddedEditor, EmbeddedEditorAction, EmbeddedKeyboard, EmbeddedKeyboardRequest,
+    EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, PointerCaret,
+    Renderer, TextSystem, TouchSelectionDrag,
     preview_pointer::{Captures, Context as PointerContext},
 };
 pub use gamepad::GamepadInput;
@@ -139,7 +140,9 @@ pub struct PreviewScene {
     loader_redraw: bool,
     pointer_capture: Option<PointerCapture>,
     widget_contact: Option<u64>,
+    host_fling_contact: Option<u64>,
     last_button_click: Option<ButtonClick<bool>>,
+    tapped_text_editor: bool,
     pending_button_double_click: Option<ButtonClick<bool>>,
     pending_button_click: Option<xrack_layout::Target>,
     direct_pointers: Captures,
@@ -206,7 +209,9 @@ impl PreviewScene {
             loader_redraw: false,
             pointer_capture: None,
             widget_contact: None,
+            host_fling_contact: None,
             last_button_click: None,
+            tapped_text_editor: false,
             pending_button_double_click: None,
             pending_button_click: None,
             direct_pointers: Captures::default(),
@@ -1726,6 +1731,8 @@ impl PreviewScene {
     }
 
     pub fn press_contact(&mut self, contact: PointerContact, point: Point, pan: bool) -> bool {
+        self.host_fling_contact = None;
+        self.input.cancel_host_fling_handoff();
         if self.touch_scale_rotate(contact, point, TouchPhase::Started) {
             return true;
         }
@@ -1831,6 +1838,62 @@ impl PreviewScene {
             layout,
         };
         self.direct_pointers.begin(&mut context, contact, point) || captured
+    }
+
+    pub(crate) fn touch_scroll_axes(&self, id: u64) -> Option<[bool; 2]> {
+        if self.widget_contact != Some(id)
+            || !matches!(self.pointer_capture, Some(PointerCapture::ScrollGesture))
+            || self.direct_pointers.contains(id)
+            || self
+                .scale_rotate
+                .observes_touch(scale_rotate_gestures::ContactId((), id))
+            || self.embedded_selection_drag.is_some()
+        {
+            return None;
+        }
+        let (scene, layout) = self.frame.as_ref()?.parts();
+        self.input.touch_scroll_axes(scene, layout)
+    }
+
+    pub(crate) fn set_host_scroll_axes(&mut self, id: u64, axes: [bool; 2]) {
+        if self.widget_contact == Some(id) {
+            self.input.set_host_scroll_axes(axes);
+            self.host_fling_contact = axes.contains(&true).then_some(id);
+        }
+    }
+
+    pub(crate) fn take_host_scroll(&mut self, id: u64) -> [f32; 4] {
+        if self.widget_contact == Some(id) {
+            self.input.take_host_scroll()
+        } else {
+            [0.0; 4]
+        }
+    }
+
+    pub(crate) fn host_scroll_fling(&self, id: u64) -> [f32; 2] {
+        if self.widget_contact == Some(id) {
+            self.input.host_scroll_fling(Instant::now())
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    pub(crate) fn take_host_fling_handoff(&mut self, id: u64) -> (bool, Option<[f32; 4]>) {
+        if self.host_fling_contact != Some(id) {
+            return (false, None);
+        }
+        let (pending, sample) = self.input.take_host_fling_handoff();
+        if !pending {
+            self.host_fling_contact = None;
+        }
+        (pending, sample)
+    }
+
+    pub(crate) fn cancel_host_fling(&mut self, id: u64) {
+        if self.host_fling_contact == Some(id) {
+            self.host_fling_contact = None;
+            self.input.cancel_scroll_gesture();
+        }
     }
 
     pub fn move_contact(&mut self, contact: PointerContact, point: Point) -> bool {
@@ -1955,10 +2018,33 @@ impl PreviewScene {
             };
             self.direct_pointers
                 .click(&mut context, &target, contact, point);
+            if contact.primary && contact.event.is_touch {
+                self.note_text_editor_tap(point);
+            }
         } else if contact.primary && contact.event.button == PointerButton::Primary {
             self.direct_pointers.clear_click();
         }
         true
+    }
+
+    fn note_text_editor_tap(&mut self, point: Point) {
+        if let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) {
+            self.tapped_text_editor = self
+                .input
+                .touch_text_target(scene, layout, point)
+                .is_some_and(|target| self.input.focused.as_ref() == Some(&target));
+        }
+    }
+
+    pub(crate) fn take_touch_keyboard_request(&mut self) -> Option<EmbeddedKeyboardRequest> {
+        let tapped_editor = std::mem::take(&mut self.tapped_text_editor);
+        if self.input.take_scroll_keyboard_dismissal() {
+            Some(EmbeddedKeyboardRequest::Dismiss)
+        } else if tapped_editor {
+            Some(EmbeddedKeyboardRequest::Show)
+        } else {
+            None
+        }
     }
 
     fn cancel_contact_capture<const N: usize>(&mut self, contacts: [u64; N]) {
@@ -3098,6 +3184,9 @@ impl PreviewScene {
             }
             self.input.spin_press(scene, layout);
             self.release_pressed_click(modifiers, touch, previous, lifecycle);
+            if touch {
+                self.note_text_editor_tap(point);
+            }
             return;
         };
         if let Some(input) = action {
@@ -3836,7 +3925,7 @@ impl PreviewScene {
     }
 
     pub fn next_frame_delay(&self) -> Option<Duration> {
-        self.frame_delay(Duration::from_millis(16))
+        self.frame_delay(Duration::from_millis(16), 0)
     }
 
     pub(crate) fn embedded_frame_animations_active(&self) -> bool {
@@ -3892,19 +3981,26 @@ impl PreviewScene {
     }
 
     /// A display-synchronized host already waits for its next refresh.
-    pub(crate) fn next_display_frame_delay(&self) -> Option<Duration> {
-        self.frame_delay(Duration::ZERO)
+    pub(crate) fn next_display_frame_delay(&self, animation_rate: u16) -> Option<Duration> {
+        self.frame_delay(Duration::ZERO, animation_rate)
     }
 
-    fn frame_delay(&self, frame_interval: Duration) -> Option<Duration> {
+    fn frame_delay(&self, frame_interval: Duration, animation_rate: u16) -> Option<Duration> {
         if self.window_closed {
             return None;
         }
+        // Pace automatic animation work independently of input, media and ordinary timers.
+        let sampled = self.clock + self.sampled_at;
+        let earliest_animation = (animation_rate != 0)
+            .then(|| sampled + Duration::from_secs_f64(1.0 / f64::from(animation_rate)));
+        let pace = |deadline: Instant| {
+            earliest_animation.map_or(deadline, |earliest| earliest.max(deadline))
+        };
         // Use the sampled time so an expensive render still requests the final frame.
         let deadline = self
             .transition
             .next_frame(self.sampled_at)
-            .map(|deadline| self.clock + deadline);
+            .map(|deadline| pace(self.clock + deadline));
         let now = Instant::now();
         let hold = self
             .input
@@ -3918,13 +4014,13 @@ impl PreviewScene {
             .chain(self.timers.deadline())
             .chain(
                 (self.window_status.minimized != Some(true) && self.timers.has_frame_animations())
-                    .then(|| self.clock + self.sampled_at + frame_interval),
+                    .then(|| pace(sampled + frame_interval)),
             )
-            .chain(self.button_animations.deadline())
+            .chain(self.button_animations.deadline().map(pace))
             .chain(self.input.tooltip_deadline())
             .chain(self.input.button_hold_deadline())
             .chain(self.direct_pointers.deadline())
-            .chain(self.input.scroll_motion_deadline())
+            .chain(self.input.scroll_motion_deadline().map(pace))
             .chain(self.input.text_selection_scroll_deadline())
             .chain(self.input.password_echo_deadline())
             .chain(self.observers.scroll_activity_deadline())
@@ -3964,11 +4060,10 @@ impl PreviewScene {
             .chain(self.input.has_pending_swipe_events().then_some(now))
             .chain(hold)
             .chain(
-                (self.renderer_needs_redraw
-                    || self.loader_redraw
-                    || self.stack_transitions.is_active())
-                .then_some(now + frame_interval),
+                (self.renderer_needs_redraw || self.stack_transitions.is_active())
+                    .then(|| pace(now + frame_interval)),
             )
+            .chain(self.loader_redraw.then_some(now + frame_interval))
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).max(frame_interval))
     }

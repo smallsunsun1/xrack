@@ -1,0 +1,25 @@
+export component BarcodeReaderDemo inherits Window {
+    width <- 390px;
+    height <- 540px;
+    title <- "XRack Barcode Reader";
+    in property <bool> busy: false;
+    in property <string> status: "Choose an image";
+    in property <string> contents: "";
+    callback take-photo;
+    callback choose-photo;
+    callback scan-sample;
+    callback scan-blank;
+    callback save-sample;
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        status-label := Label { text <- root.status; }
+        contents-label := Label { text <- root.contents; wrap <- word-wrap; }
+        take := Button { text <- "Take photo"; enabled <- !root.busy; clicked => { root.take-photo(); } }
+        choose := Button { text <- "Choose photo"; enabled <- !root.busy; clicked => { root.choose-photo(); } }
+        sample := Button { text <- "Read sample"; enabled <- !root.busy; clicked => { root.scan-sample(); } }
+        blank := Button { text <- "Read blank image"; enabled <- !root.busy; clicked => { root.scan-blank(); } }
+        save := Button { text <- "Save sample to Photos"; enabled <- !root.busy; clicked => { root.save-sample(); } }
+    }
+}

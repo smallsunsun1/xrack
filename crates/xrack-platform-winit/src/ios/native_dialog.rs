@@ -36,11 +36,14 @@ use xrack_runtime::{
 
 mod camera;
 mod color;
+mod contact;
 mod photos;
 pub(crate) use camera::capture_photo;
 pub(crate) use color::ColorRequest;
+pub(crate) use contact::select_contact;
 pub use photos::IosPhotoThumbnail;
-pub(crate) use photos::select_photos;
+pub(super) use photos::bounded_photo;
+pub(crate) use photos::select_media;
 
 // Rust requests and declarative dialogs share the presenting view controller.
 pub(crate) type ModalQueue = Arc<Mutex<()>>;

@@ -1,0 +1,15 @@
+export component PowerDemo inherits Window {
+    in property <bool> low-power-mode: false;
+    in property <string> thermal-state: "Unknown";
+    in property <string> monitor-status: "Monitoring";
+    callback stop-monitoring();
+
+    VerticalLayout {
+        padding <- 16px;
+        spacing <- 12px;
+        power := Label { text <- root.low-power-mode ? "Power saver: On" : "Power saver: Off"; }
+        thermal := Label { text <- "Thermal: " + root.thermal-state; }
+        monitor := Label { text <- root.monitor-status; }
+        stop := Button { text <- "Stop monitoring"; clicked => { root.stop-monitoring(); } }
+    }
+}

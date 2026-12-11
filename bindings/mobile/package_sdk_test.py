@@ -6,9 +6,18 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from package_sdk import ANDROID, NATIVE_LIBRARY, assemble_aar, check_aar
+from package_sdk import (
+    ANDROID,
+    NATIVE_LIBRARY,
+    assemble_aar,
+    check_aar,
+    dependency_pom,
+    include_swift_package,
+    swift_manifest,
+)
 
 
 def elf_header(machine: int) -> bytes:
@@ -34,6 +43,8 @@ def host_aar(
     with ZipFile(jar, "w") as classes:
         for name in (
             "XRackAppLinks",
+            "XRackBarcodeReader",
+            "XRackSpeechSynthesizer",
             "XRackApplicationLifecycle",
             "XRackActivity",
             "XRackAnchoredWebView",
@@ -41,6 +52,7 @@ def host_aar(
             "XRackCamera",
             "XRackCameraProvider",
             "XRackCapturedPhoto",
+            "XRackContactPicker",
             "XRackCredentialStore",
             "XRackDeviceAuthentication",
             "XRackDocumentDirectory",
@@ -49,6 +61,8 @@ def host_aar(
             "XRackLocalNotifications",
             "XRackLocationClient",
             "XRackMediaPermissions",
+            "XRackMotionSensors",
+            "XRackPowerMonitor",
             "XRackNotifications",
             "XRackPhotoLibrary",
             "XRackPhotoPicker",
@@ -88,7 +102,50 @@ def host_aar(
         aar.writestr("classes.jar", jar.getvalue())
 
 
+class SwiftPackageTests(TestCase):
+    def test_share_inbox_is_available_as_a_separate_extension_product(self) -> None:
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            include_swift_package(archive, swift_manifest(), plugin=False)
+            manifest = archive.read("Package.swift")
+            entry = "Sources/XRackShareInbox/XRackShareInbox.swift"
+            self.assertIn(entry, archive.namelist())
+            self.assertIn(b'.library(name: "XRackShareInbox"', manifest)
+            self.assertIn(b'.target(name: "XRackShareInbox")', manifest)
+            self.assertNotIn(b"import UIKit", archive.read(entry))
+
+    def test_platform_sources_ship_in_the_package(self) -> None:
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            include_swift_package(archive, "// package fixture", plugin=False)
+            for source in (
+                "XRackBarcodeReader.swift",
+                "XRackSpeechSynthesizer.swift",
+                "XRackContactPicker.swift",
+                "XRackMotionSensors.swift",
+                "XRackPowerMonitor.swift",
+            ):
+                entry = f"Sources/XRackMobile/{source}"
+                self.assertIn(entry, archive.namelist())
+                self.assertIn(b"public", archive.read(entry))
+
+
 class AndroidPackageTests(TestCase):
+    def test_pom_provides_the_barcode_decoder_at_runtime(self) -> None:
+        namespace: dict[str, str] = {"m": "http://maven.apache.org/POM/4.0.0"}
+        pom: ElementTree.Element = ElementTree.fromstring(dependency_pom("1.2.3"))
+        decoder: ElementTree.Element | None = pom.find(
+            "m:dependencies/m:dependency[m:groupId='com.google.zxing'][m:artifactId='core']",
+            namespace,
+        )
+        self.assertIsNotNone(decoder)
+        assert decoder is not None
+        self.assertTrue(decoder.findtext("m:version", namespaces=namespace))
+        self.assertIn(
+            decoder.findtext("m:scope", default="compile", namespaces=namespace),
+            ("compile", "runtime"),
+        )
+
     def test_camera_provider_must_be_private(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

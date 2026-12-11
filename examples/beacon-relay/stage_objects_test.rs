@@ -9,6 +9,11 @@ fn check(native: &StageDispatch, live: &Instance) -> TestResult {
         ("entered", native.get_entered().into()),
         ("exited", native.get_exited().into()),
         ("picked", native.get_picked().into()),
+        (
+            "checkpoint-crossings",
+            native.get_checkpoint_crossings().into(),
+        ),
+        ("checkpoint-loot", native.get_checkpoint_loot().into()),
         ("inside", native.get_inside().into()),
         ("taken", native.get_taken().into()),
         ("batteries", native.get_batteries().into()),
@@ -102,6 +107,9 @@ fn the_same_stage_resolves_two_coordinate_spaces_and_claims_each_pickup_once() -
     play(&mut native, &live, "take-crate")?;
     play(&mut native, &live, "take-crate")?;
     assert_eq!((native.get_picked(), native.get_batteries()), (1, 1));
+    assert_eq!(native.get_checkpoint_crossings(), 2);
+    assert_eq!(native.get_checkpoint_loot(), 1);
+    assert_eq!(native.get_inside(), 0);
     assert_eq!(native.get_winner(), "scout");
     assert_eq!(
         native.get_order(),

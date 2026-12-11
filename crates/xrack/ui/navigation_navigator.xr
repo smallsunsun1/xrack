@@ -1,0 +1,224 @@
+import { NavigationCharacter3D, NavigationCharacterIssue3D, NavigationCharacterState3D }
+    from "navigation_character.xr";
+import { NavigationPlan3D, NavigationRoute3D } from "navigation_mesh.xr";
+
+export enum NavigationRequestState3D { Idle, Waiting, Travelling, Arrived, Unreachable }
+
+// Schedules routes around the action controller. The caller owns the world step.
+export component NavigationNavigator3D inherits NavigationCharacter3D {
+    in property <point3d> target;
+    in property <int> navigation-revision: 0;
+    in property <float> retarget-distance: 0.20;
+    in property <float> replan-interval: 0.18;
+    in property <float> blocked-seconds: 0.30;
+    in property <bool> recover-transfers: true;
+
+    out property <NavigationRequestState3D> request-state: NavigationRequestState3D::Idle;
+    out property <bool> travelling <- root.active || root.pending || root.requested
+        && (root.target-moved || (root.navigation-revision != root.revision
+            && root.request-state != NavigationRequestState3D::Arrived));
+    out property <int> plan-attempts: 0;
+    out property <int> replans: 0;
+    out property <string> last-excluded: "";
+    out property <bool> partial-route: false;
+
+    private property <bool> requested: false;
+    private property <bool> tracking: false;
+    private property <bool> pending: false;
+    private property <point3d> goal;
+    private property <int> revision;
+    private property <float> try-after: 0;
+    private property <float> stalled-seconds: 0;
+    private property <point3d> previous-feet;
+    private property <bool> retried-stall: false;
+    private property <point3d> stalled-at;
+    private property <[string]> excluded;
+    private property <NavigationRoute3D> no-route;
+    private property <bool> planning: false;
+    private property <bool> excluded-match: false;
+    private property <bool> target-moved <- root.tracking && root.valid-goal(root.target)
+        && root.displaced(root.goal, root.target, root.retarget-distance);
+
+    callback request-route(from: point3d, to: point3d, avoiding: [string]) -> NavigationRoute3D => { root.no-route }
+    callback request-plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationPlan3D => {
+        let route = root.request-route(from, to, avoiding);
+        NavigationPlan3D { route: route, complete: route.found }
+    }
+    callback replanned();
+
+    pure function valid-goal(goal: point3d) -> bool {
+        Math.is-finite(goal.x) && Math.is-finite(goal.y) && Math.is-finite(goal.z)
+    }
+
+    pure function configured() -> bool {
+        root.enabled && root.body > 0 && root.positive(Physics3D.timestep(root.world))
+            && root.positive(root.retarget-distance)
+            && root.replan-interval >= 0 && Math.is-finite(root.replan-interval)
+            && root.blocked-seconds >= 0 && Math.is-finite(root.blocked-seconds)
+    }
+
+    pure function current-seconds() -> float {
+        Physics3D.step-count(root.world) * Physics3D.timestep(root.world)
+    }
+
+    pure function horizontal-distance(a: point3d, b: point3d) -> float {
+        Math.hypot(a.x - b.x, a.z - b.z)
+    }
+
+    pure function displaced(from: point3d, to: point3d, distance: float) -> bool {
+        Math.hypot(root.horizontal-distance(from, to), from.y - to.y) >= distance
+    }
+
+    pure function may-plan() -> bool {
+        (root.state == NavigationCharacterState3D::Walking || !root.active)
+            && Physics3D.character-grounded(root.world, root.body)
+    }
+
+    callback queue-route() => {
+        root.pending = true;
+        root.stalled-seconds = 0;
+        root.request-state = NavigationRequestState3D::Waiting;
+    }
+
+    pure function reached-state() -> NavigationRequestState3D {
+        root.partial-route ? NavigationRequestState3D::Unreachable : NavigationRequestState3D::Arrived
+    }
+
+    callback plan-now() -> bool => {
+        root.pending = false;
+        let replanning = root.plan-attempts > 0;
+        if root.plan-attempts < 9223372036854775807 { root.plan-attempts += 1; }
+        root.try-after = root.current-seconds() + root.replan-interval;
+        root.planning = true;
+        let plan = root.request-plan(root.feet, root.goal, root.excluded);
+        root.planning = false;
+        let accepted = root.requested && root.follow-route(plan.route);
+        if accepted {
+            root.partial-route = !plan.complete;
+            if replanning && root.replans < 9223372036854775807 { root.replans += 1; }
+            root.request-state = root.state == NavigationCharacterState3D::Arrived
+                ? root.reached-state() : NavigationRequestState3D::Travelling;
+            if replanning { root.replanned(); }
+        } else if root.requested {
+            root.partial-route = false;
+            root.stop();
+            root.request-state = NavigationRequestState3D::Unreachable;
+        }
+        accepted
+    }
+
+    callback begin(goal: point3d, tracking: bool) -> bool => {
+        let accepted = !root.planning && root.configured() && root.valid-goal(goal);
+        if accepted {
+            root.goal = goal;
+            root.tracking = tracking;
+            root.requested = true;
+            root.revision = root.navigation-revision;
+            root.excluded = [];
+            root.last-excluded = "";
+            root.plan-attempts = 0;
+            root.replans = 0;
+            root.partial-route = false;
+            root.try-after = 0;
+            root.retried-stall = false;
+            root.queue-route();
+        }
+        if accepted && root.may-plan() { root.plan-now() }
+        else { accepted }
+    }
+
+    callback navigate(goal: point3d) -> bool => { root.begin(goal, false) }
+    callback track-target() -> bool => { root.begin(root.target, true) }
+
+    callback cancel() => {
+        root.requested = false;
+        root.pending = false;
+        root.partial-route = false;
+        root.stop();
+        root.request-state = NavigationRequestState3D::Idle;
+    }
+
+    callback sync-request() => {
+        if root.navigation-revision != root.revision {
+            root.revision = root.navigation-revision;
+            root.excluded = [];
+            root.last-excluded = "";
+            root.retried-stall = false;
+            if root.request-state != NavigationRequestState3D::Arrived { root.queue-route(); }
+        }
+        if root.target-moved {
+            root.goal = root.target;
+            root.retried-stall = false;
+            root.queue-route();
+        }
+    }
+
+    callback recover() => {
+        let failed = root.failed-transfer.transfer.id;
+        root.excluded-match = false;
+        for id in root.excluded {
+            if id == failed { root.excluded-match = true; }
+        }
+        if root.requested && root.recover-transfers && root.issue != NavigationCharacterIssue3D::Interrupted
+            && failed != "" && !root.excluded-match {
+            Model.append(root.excluded, failed);
+            root.last-excluded = failed;
+            root.queue-route();
+        } else if root.requested {
+            root.pending = false;
+            root.partial-route = false;
+            root.request-state = NavigationRequestState3D::Unreachable;
+            if root.issue == NavigationCharacterIssue3D::Interrupted { root.requested = false; }
+        }
+    }
+
+    callback drive-prepare-motion(crowd: bool) -> bool => {
+        if root.requested {
+            if !root.configured() { root.cancel(); }
+            else {
+                root.sync-request();
+                if root.pending && root.may-plan() && root.current-seconds() >= root.try-after { root.plan-now(); }
+                let moving = root.active;
+                root.previous-feet = root.feet;
+                if crowd { root.prepare-crowd(); }
+                else { root.prepare(); }
+                if moving && root.state == NavigationCharacterState3D::Failed { root.recover(); }
+            }
+        }
+        root.travelling
+    }
+
+    callback drive-prepare() -> bool => { root.drive-prepare-motion(false) }
+    callback drive-prepare-crowd() -> bool => { root.drive-prepare-motion(true) }
+
+    callback check-stall() => {
+        let dt = Physics3D.timestep(root.world);
+        let still = root.horizontal-distance(root.feet, root.previous-feet) < root.speed * dt * 0.10;
+        let blocked = root.blocked-seconds > 0 && Physics3D.character-hit-wall(root.world, root.body) && still;
+        root.stalled-seconds = blocked ? root.stalled-seconds + dt : 0;
+        if blocked && root.stalled-seconds >= root.blocked-seconds {
+            root.stop();
+            if root.retried-stall && !root.displaced(root.stalled-at, root.feet, root.reach-radius) {
+                root.pending = false;
+                root.partial-route = false;
+                root.request-state = NavigationRequestState3D::Unreachable;
+            } else {
+                root.retried-stall = true;
+                root.stalled-at = root.feet;
+                root.queue-route();
+            }
+        }
+    }
+
+    callback drive-observe() => {
+        if root.requested && root.active {
+            root.observe();
+            if root.state == NavigationCharacterState3D::Failed { root.recover(); }
+            else if root.state == NavigationCharacterState3D::Arrived && !root.pending {
+                root.request-state = root.reached-state();
+            } else if root.state == NavigationCharacterState3D::Walking && !root.pending && !root.waiting-for-transfer {
+                root.check-stall();
+            } else { root.stalled-seconds = 0; }
+        }
+    }
+}

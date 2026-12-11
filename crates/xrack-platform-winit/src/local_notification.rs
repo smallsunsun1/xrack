@@ -71,8 +71,29 @@ pub struct LocalNotification {
     pub route: Option<String>,
 }
 
+/// A button displayed by the system notification interface.
+#[derive(Clone, Debug)]
+pub struct LocalNotificationAction {
+    pub title: String,
+    /// The application route opened when this button is selected.
+    pub route: String,
+}
+
+pub(crate) fn validate_actions(actions: &[LocalNotificationAction]) -> Result<(), String> {
+    if actions.len() > 3 {
+        return Err("A notification can show up to three actions.".into());
+    }
+    if actions
+        .iter()
+        .any(|action| action.title.trim().is_empty() || action.route.trim().is_empty())
+    {
+        return Err("Each notification action requires a title and a route.".into());
+    }
+    Ok(())
+}
+
 pub(crate) enum Operation {
-    Schedule(LocalNotification),
+    Schedule(LocalNotification, Vec<LocalNotificationAction>),
     Cancel(String),
 }
 

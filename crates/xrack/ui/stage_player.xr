@@ -1,11 +1,17 @@
-import { TileMarkerKind, TileStage3D, TileStageCodec, TileStageEdit, TileStageIssue, TileStageLayerPlane, TileStageLayerView2D } from "tile_stage.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { TileMarkerKind, TileStage, TileStage3D, TileStageCodec, TileStageDocument, TileStageEdit, TileStageIssue, TileStageLayer, TileStageLayerPlane, TileStageLayerView2D, TileStageMarker, TileStagePortal } from "tile_stage.xr";
 import { TileStageNavigator3D, TileStageTravelState3D } from "stage_navigation.xr";
 import { GameStageObjects, StageActorCell, StageObjectEventKind } from "stage_objects.xr";
+
+struct TileDoorRestore { valid: bool, opened: [TileStageMarker] }
 
 export component TileStagePlayer inherits Window {
     title: "XRack · Tiled Stage";
     width: 824px; height: 487px; background: #10212b;
+    in property <string> stage-heading: "Tiled Stage";
     in property <string> stage-text;
+    in property <string> save-stage-id;
+    in property <bool> require-authored-route: true;
     in property <image> art-atlas;
     in property <float> tile-aspect: 1;
     in property <int> atlas-columns: 1;
@@ -23,11 +29,33 @@ export component TileStagePlayer inherits Window {
     out property <int> destination: -1;
     out property <int> pickups <- objects.taken-count;
     out property <string> last-marker: "";
+    out property <string> last-portal: "";
+    out property <string> checkpoint-id <- root.checkpoint.id;
+    out property <int> checkpoint-cell <- root.checkpoint-id != "" ? root.checkpoint.cell : -1;
+    out property <int> opened-door-count <- Model.count(root.opened-doors);
     out property <bool> reached-exit: false;
     out property <bool> walking: false;
     out property <string> status: "Loading stage";
 
     private property <bool> initialized: false;
+    private property <bool> startup-attempted: false;
+    private property <bool> protect-character: false;
+    private property <TileStage> authored-stage;
+    private property <[TileStageMarker]> opened-doors;
+    private property <[TileStageMarker]> door-draft;
+    private property <[TileStageMarker]> pending-switches;
+    private property <[string]> saved-doors;
+    private property <bool> goal-is-exit: false;
+    private property <bool> guiding-exit: false;
+    private property <bool> has-switches: false;
+    private property <string> live-stage-text: "";
+    private property <int> sampled-cell: -1;
+    private property <string> active-checkpoint;
+    private property <TileStageMarker> checkpoint <- root.find-checkpoint(yard.stage, root.active-checkpoint);
+    private property <TileStageMarker> no-checkpoint;
+    private property <TileStageDocument> no-document;
+    private property <[TileStageMarker]> pending-checkpoints;
+    private property <TileStagePortal> no-portal;
     private property <int> character: 0;
     private property <point3d> actor <- Physics3D.position(yard.world, root.character);
     private property <point3d> feet <- Point3D.new(root.actor.x, root.actor.y - 0.43, root.actor.z);
@@ -39,55 +67,309 @@ export component TileStagePlayer inherits Window {
     private property <length> tile-width <- root.tile-height * root.aspect;
     private property <vector3d> stationary: Vector3D.new(0, 0, 0);
 
-    codec := TileStageCodec {}
-    yard := TileStage3D { tile-width <- root.tile-width; tile-height <- root.tile-height; }
+    codec := TileStageCodec { require-route <- root.require-authored-route; }
+    saves := GameSaveCodec {}
+    yard := TileStage3D {
+        tile-width <- root.tile-width; tile-height <- root.tile-height;
+        require-route: false;
+        occupant-groups <- root.protect-character ? 2 : 0;
+    }
     navigator := TileStageNavigator3D {
-        level <- yard.stage.level; revision <- yard.terrain-revision; destination <- root.destination;
+        level <- yard.stage.level; revision <- yard.revision; destination <- root.destination;
+        portal-links <- yard.portal-links; enter-destination <- !root.goal-is-exit;
         travel-costs <- root.travel-costs; cost-revision <- root.cost-revision;
         cell-at(feet) => { yard.world-cell(feet) }
         cell-center(cell) => { yard.world-center(cell) }
     }
     objects := GameStageObjects {
-        stage <- yard.stage;
+        stage <- root.authored-stage;
         event(change) => {
             if change.kind == StageObjectEventKind::Entered || change.kind == StageObjectEventKind::PickedUp {
                 root.last-marker = change.marker.id;
             }
+            if change.kind == StageObjectEventKind::CheckpointReached && change.marker.id != root.active-checkpoint {
+                root.active-checkpoint = change.marker.id;
+                Model.append(root.pending-checkpoints, change.marker);
+            }
+            if change.kind == StageObjectEventKind::SwitchReached {
+                Model.append(root.pending-switches, change.marker);
+            }
         }
     }
     clock := GameClock {
-        running <- !root.initialized || root.walking;
+        running <- (!root.initialized && !root.startup-attempted) || root.walking;
         steps-per-second: 60;
         step(delta, elapsed, tick) => {
-            if !root.initialized { root.load-stage(); }
-            else { root.advance(); }
+            if !root.initialized && !root.startup-attempted {
+                root.startup-attempted = true;
+                root.load-stage();
+            } else { root.advance(); }
         }
     }
 
     callback load-stage() -> bool => { root.import-stage(root.stage-text) }
-    callback export-stage() -> string => { codec.encode-with-layers(yard.stage, yard.layers) }
+    callback export-stage() -> string => { codec.encode-with-layers(root.authored-stage, yard.layers) }
+    callback exit-reached();
+    callback portal-used(source: string, destination: string);
+    callback checkpoint-activated(id: string, cell: int);
+    callback respawned(cell: int);
+    callback door-opened(id: string);
 
     callback import-stage(contents: string) -> bool => {
-        root.initialized = true;
+        let accepted = root.update-stage(contents, false);
+        if accepted { root.live-stage-text = ""; }
+        accepted
+    }
+
+    callback reload-stage(contents: string) -> bool => {
+        let accepted = root.update-stage(contents, true);
+        if accepted { root.live-stage-text = contents; }
+        accepted
+    }
+
+    callback restart-stage() -> bool => {
+        root.live-stage-text == "" ? root.load-stage() : root.update-stage(root.live-stage-text, false)
+    }
+
+    callback update-stage(contents: string, live-edit: bool) -> bool => {
         let document = codec.decode(contents);
+        let level = document.stage.level;
+        let preserve = live-edit && root.character > 0 && level.columns == yard.stage.level.columns
+            && Model.count(level.cells) == Model.count(yard.stage.level.cells);
+        let empty: [TileStageMarker] = [];
+        let opened = preserve ? root.retained-doors(document.stage) : empty;
+        root.protect-character = preserve;
         let accepted = document.issue == TileStageIssue::Valid
-            && yard.apply-with-layers(document.stage, document.layers) == TileStageEdit::Applied;
+            && root.apply-board(document.stage, document.layers, opened);
+        root.protect-character = false;
         if accepted {
-            root.stop();
-            let entry = yard.world-center(yard.stage.level.entrance);
-            let spawn = Point3D.new(entry.x, entry.y + 0.435, entry.z);
-            if root.character > 0 { Physics3D.teleport-character(yard.world, root.character, spawn); }
-            else { root.character = Physics3D.add-character(yard.world, spawn, 0.22, 0.42); }
-            Physics3D.step(yard.world);
-            objects.reset();
-            root.destination = -1;
-            root.reached-exit = false;
-            root.last-marker = "";
-            root.status = "Ready to play";
-        } else {
+            root.initialized = true;
+            if preserve {
+                if root.checkpoint-id == "" { root.active-checkpoint = ""; }
+                root.reached-exit = root.reached-exit && root.actor-cell == level.exit;
+                if root.walking {
+                    if root.goal-is-exit { root.destination = level.exit; }
+                    if !root.start-navigation() {
+                        root.stop();
+                        root.guiding-exit = false;
+                        root.status = "Route blocked";
+                    }
+                } else if !root.reached-exit { root.status = "Stage updated"; }
+            } else { root.restart-run(); }
+        } else if !live-edit {
+            root.initialized = true;
             root.status = document.line > 0 ? Strings.format("Stage line {} rejected", document.line) : "Invalid stage";
         }
         accepted
+    }
+
+    callback apply-board(stage: TileStage, layers: [TileStageLayer], opened: [TileStageMarker]) -> bool => {
+        let projected = codec.project-doors(stage, opened);
+        let accepted = yard.apply-with-layers(projected, layers) == TileStageEdit::Applied;
+        if accepted {
+            root.authored-stage = stage;
+            root.opened-doors = opened;
+            root.has-switches = false;
+            for marker in stage.markers {
+                if marker.kind == TileMarkerKind::Switch { root.has-switches = true; }
+            }
+        }
+        accepted
+    }
+
+    pure function door-marker(stage: TileStage, id: string) -> TileStageMarker {
+        let marker = Model.at(stage.markers, Model.index-of(stage.markers, "id", id), root.no-checkpoint);
+        marker.kind == TileMarkerKind::Door ? marker : root.no-checkpoint
+    }
+
+    pure function door-open(id: string) -> bool { Model.index-of(root.opened-doors, "id", id) >= 0 }
+
+    callback retained-doors(stage: TileStage) -> [TileStageMarker] => {
+        root.door-draft = [];
+        for door in root.opened-doors {
+            let marker = root.door-marker(stage, door.id);
+            if marker.id != "" { Model.append(root.door-draft, marker); }
+        }
+        let retained = root.door-draft;
+        root.door-draft = [];
+        retained
+    }
+
+    callback open-door(id: string) -> bool => {
+        let stage = root.authored-stage;
+        let marker = root.door-marker(stage, id);
+        let ready = marker.id != "" && !root.door-open(id);
+        let accepted = ready && root.apply-board(stage, yard.layers, root.with-opened-door(stage, marker));
+        if accepted {
+            root.status = "Door open · " + id;
+            root.door-opened(id);
+        }
+        accepted
+    }
+
+    callback with-opened-door(stage: TileStage, marker: TileStageMarker) -> [TileStageMarker] => {
+        root.door-draft = root.retained-doors(stage);
+        Model.append(root.door-draft, marker);
+        let opened = root.door-draft;
+        root.door-draft = [];
+        opened
+    }
+
+    callback sample-objects(cell: int) => {
+        objects.sample([StageActorCell { id: "player", cell: cell }]);
+        let switches = root.pending-switches;
+        root.pending-switches = [];
+        for marker in switches { root.open-door(marker.tag); }
+    }
+
+    callback restart-run() => {
+        root.stop();
+        let spawn = root.stage-position(yard.stage.level.entrance, 0.435);
+        if root.character > 0 { Physics3D.teleport-character(yard.world, root.character, spawn); }
+        else {
+            root.character = Physics3D.add-character(yard.world, spawn, 0.22, 0.42);
+            Physics3D.set-collision-filter(yard.world, root.character, 1, 0);
+        }
+        Physics3D.step(yard.world);
+        root.sampled-cell = root.actor-cell;
+        objects.reset();
+        root.destination = -1;
+        root.goal-is-exit = false;
+        root.guiding-exit = false;
+        root.reached-exit = false;
+        root.last-marker = "";
+        root.last-portal = "";
+        root.active-checkpoint = "";
+        root.pending-checkpoints = [];
+        root.pending-switches = [];
+        root.status = "Ready to play";
+    }
+
+    pure function find-checkpoint(stage: TileStage, id: string) -> TileStageMarker {
+        let marker = Model.at(stage.markers, Model.index-of(stage.markers, "id", id), root.no-checkpoint);
+        marker.kind == TileMarkerKind::Checkpoint ? marker : root.no-checkpoint
+    }
+
+    callback notify-checkpoints() => {
+        let notices = root.pending-checkpoints;
+        root.pending-checkpoints = [];
+        for marker in notices { root.checkpoint-activated(marker.id, marker.cell); }
+    }
+
+    callback respawn() -> bool => {
+        let checkpoint = root.checkpoint-id;
+        let cell = checkpoint == "" ? yard.stage.level.entrance : root.checkpoint-cell;
+        let accepted = root.place-player(cell);
+        if accepted {
+            root.status = checkpoint == "" ? "Respawn · Entry" : "Respawn · " + checkpoint;
+            root.sample-objects(cell);
+            root.notify-checkpoints();
+            root.respawned(cell);
+        }
+        accepted
+    }
+
+    callback place-player(cell: int) -> bool => {
+        let accepted = root.character > 0 && Model.at(yard.stage.level.cells, cell, -1) == 0
+            && Physics3D.teleport-character(yard.world, root.character, root.stage-position(cell, 0.435));
+        if accepted {
+            root.stop();
+            Physics3D.step(yard.world);
+            root.sampled-cell = cell;
+            root.destination = -1;
+            root.goal-is-exit = false;
+            root.guiding-exit = false;
+            root.reached-exit = false;
+        }
+        accepted
+    }
+
+    callback save-identity(stage: TileStage, layers: [TileStageLayer]) -> string => {
+        let canonical = root.save-stage-id == "" ? codec.encode-with-layers(stage, layers) : "";
+        root.save-stage-id != "" ? "id:" + root.save-stage-id
+            : canonical == "" ? "" : "layout:" + canonical
+    }
+
+    callback export-save() -> [string] => { root.capture-stage-save() }
+
+    callback capture-stage-save() -> [string] => {
+        let identity = root.character > 0 ? root.save-identity(root.authored-stage, yard.layers) : "";
+        if identity == "" { [] }
+        else {
+            saves.encode([
+                GameSaveSection { id: "tile-stage-checkpoint", tokens: ["2", identity, root.checkpoint-id] },
+                GameSaveSection { id: "objects", tokens: objects.save-state() },
+                GameSaveSection { id: "doors", tokens: root.door-tokens() },
+            ])
+        }
+    }
+
+    callback door-tokens() -> [string] => {
+        root.saved-doors = [];
+        for door in root.opened-doors { Model.append(root.saved-doors, door.id); }
+        let tokens = root.saved-doors;
+        root.saved-doors = [];
+        tokens
+    }
+
+    callback decode-doors(stage: TileStage, tokens: [string]) -> TileDoorRestore => {
+        root.door-draft = [];
+        if Model.count(tokens) <= Model.count(stage.markers) {
+            for token in tokens {
+                let marker = root.door-marker(stage, token);
+                if marker.id != "" && Model.index-of(root.door-draft, "id", token) < 0 {
+                    Model.append(root.door-draft, marker);
+                }
+            }
+        }
+        let result = TileDoorRestore {
+            valid: Model.count(tokens) == Model.count(root.door-draft), opened: root.door-draft,
+        };
+        root.door-draft = [];
+        result
+    }
+
+    callback import-save(tokens: [string]) -> bool => { root.restore-stage-save(tokens, "") }
+
+    callback restore-stage-save(tokens: [string], contents: string) -> bool => {
+        let bundle = saves.decode(tokens);
+        let run = saves.section(bundle, "tile-stage-checkpoint");
+        let saved-objects = saves.section(bundle, "objects");
+        let doors = saves.section(bundle, "doors");
+        let version = Model.at(run.tokens, 0, "");
+        let count = Model.count(bundle.sections);
+        let format-valid = bundle.valid && Model.count(run.tokens) == 3
+            && ((version == "1" && count == 2) || (version == "2" && count == 3 && doors.id == "doors"));
+        let running = contents == "" && root.character > 0;
+        let initial = running || !format-valid ? root.no-document
+            : codec.decode(contents == "" ? root.stage-text : contents);
+        let stage = running ? root.authored-stage : initial.stage;
+        let layers = running ? yard.layers : initial.layers;
+        let identity = format-valid && (running || initial.issue == TileStageIssue::Valid)
+            ? root.save-identity(stage, layers) : "";
+        let id = Model.at(run.tokens, 2, "");
+        let checkpoint = root.find-checkpoint(stage, id);
+        let cell = id == "" ? stage.level.entrance : checkpoint.cell;
+        let opened = root.decode-doors(stage, doors.tokens);
+        let ready = identity != "" && Model.at(run.tokens, 1, "") == identity
+            && (id == "" || checkpoint.id == id) && opened.valid && objects.can-load-state(saved-objects.tokens);
+        let update-doors = !Model.is-empty(opened.opened) || (running && !Model.is-empty(root.opened-doors));
+        let restored = ready && (running || (contents == "" ? root.load-stage() : root.import-stage(contents)))
+            && (!update-doors || root.apply-board(stage, layers, opened.opened))
+            && root.place-player(cell) && objects.load-state(saved-objects.tokens);
+        if restored {
+            root.active-checkpoint = id;
+            root.pending-checkpoints = [];
+            root.last-marker = "";
+            root.last-portal = "";
+            root.status = id == "" ? "Save restored · Entry" : "Save restored · " + id;
+        }
+        restored
+    }
+
+    pure function stage-position(cell: int, height: float) -> point3d {
+        let ground = yard.world-center(cell);
+        Point3D.new(ground.x, ground.y + height, ground.z)
     }
 
     callback stop() => {
@@ -96,45 +378,120 @@ export component TileStagePlayer inherits Window {
         if root.character > 0 { Physics3D.set-character-movement(yard.world, root.character, root.stationary); }
     }
 
-    callback go(cell: int) -> bool => {
+    callback start-navigation() -> bool => {
+        let feet = root.feet;
+        let empty: [int] = [];
+        let plan = root.guiding-exit
+            ? codec.plan-route(root.authored-stage, root.actor-cell, root.destination, root.opened-doors)
+            : empty;
+        root.guiding-exit ? navigator.follow-plan(feet, plan) : navigator.start(feet)
+    }
+
+    callback travel(cell: int, to-exit: bool) -> bool => { root.travel-mode(cell, to-exit, false) }
+
+    callback travel-mode(cell: int, to-exit: bool, guide: bool) -> bool => {
         let ready = root.character > 0 && Physics3D.character-grounded(yard.world, root.character)
             && Model.at(yard.stage.level.cells, cell, -1) == 0;
         if ready {
+            root.goal-is-exit = to-exit;
+            root.guiding-exit = guide;
             root.destination = cell;
-            root.walking = navigator.start(root.feet);
-            root.status = root.walking ? "Walking" : "No route";
+            root.walking = root.start-navigation();
+            root.guiding-exit = guide && root.walking;
+            root.status = root.walking ? (guide ? "Following guide" : "Walking") : guide ? "Guide unavailable" : "No route";
         }
         ready && root.walking
     }
 
-    callback go-to-exit() -> bool => { root.go(yard.stage.level.exit) }
+    callback go(cell: int) -> bool => { root.travel(cell, false) }
+    callback go-to-exit() -> bool => { root.travel(yard.stage.level.exit, true) }
+    callback guide-to-exit() -> bool => { root.travel-mode(yard.stage.level.exit, true, true) }
+
+    callback sample-ground(cell: int) -> bool => {
+        let entered = cell != root.sampled-cell;
+        root.sampled-cell = cell;
+        let opened-before = root.opened-door-count;
+        root.sample-objects(cell);
+        let portal = entered ? codec.portal-at(yard.stage, cell) : root.no-portal;
+        let traveled = portal.found && Physics3D.teleport-character(yard.world, root.character,
+            root.stage-position(portal.destination.cell, 0.435));
+        if traveled {
+            root.stop();
+            Physics3D.step(yard.world);
+            root.sampled-cell = portal.destination.cell;
+            root.last-portal = portal.source.id;
+            root.reached-exit = portal.destination.cell == yard.stage.level.exit;
+            root.sample-objects(portal.destination.cell);
+            let opened = root.opened-door-count != opened-before;
+            let final-transit = (!root.goal-is-exit && root.destination == portal.source.cell)
+                || root.destination == portal.destination.cell;
+            if final-transit {
+                root.destination = portal.destination.cell;
+                root.guiding-exit = false;
+                root.status = root.reached-exit ? "Exit reached" : opened ? root.status : "Portal · " + portal.destination.id;
+            } else {
+                root.walking = root.start-navigation();
+                root.guiding-exit = root.guiding-exit && root.walking;
+                root.status = !root.walking ? "Route blocked" : opened ? root.status : "Portal · " + portal.destination.id;
+            }
+            root.portal-used(portal.source.id, portal.destination.id);
+        }
+        traveled
+    }
 
     callback advance() => {
         if root.walking {
+            let was-complete = root.reached-exit;
             let motion = navigator.ground-steer(root.feet, 1.0 / 60);
             Physics3D.set-character-movement(yard.world, root.character, motion);
             if Physics3D.step(yard.world) {
                 navigator.observe-ground(root.feet);
-                if root.actor-cell >= 0 && Physics3D.character-grounded(yard.world, root.character) {
-                    objects.sample([StageActorCell { id: "player", cell: root.actor-cell }]);
-                }
-                if navigator.state == TileStageTravelState3D::Arrived {
+                let traveled = root.actor-cell >= 0 && Physics3D.character-grounded(yard.world, root.character)
+                    && root.sample-ground(root.actor-cell);
+                if !traveled && navigator.state == TileStageTravelState3D::Arrived {
                     root.reached-exit = root.actor-cell == yard.stage.level.exit;
-                    root.status = root.reached-exit ? "Exit reached" : "Arrived";
+                    root.guiding-exit = false;
+                    root.status = root.reached-exit ? "Exit reached" : Strings.starts-with(root.status, "Door open · ")
+                        ? root.status : Model.is-empty(root.pending-checkpoints) ? "Arrived" : "Checkpoint · " + root.checkpoint-id;
                     root.stop();
-                } else if navigator.state == TileStageTravelState3D::Unreachable
-                    || Physics3D.character-hit-wall(yard.world, root.character) {
+                } else if !traveled && (navigator.state == TileStageTravelState3D::Unreachable
+                    || Physics3D.character-hit-wall(yard.world, root.character)) {
                     root.status = "Route blocked";
+                    root.guiding-exit = false;
                     root.stop();
                 }
+                root.notify-checkpoints();
+                if !was-complete && root.reached-exit && !root.walking { root.exit-reached(); }
             }
         }
     }
 
-    Text { x: 24px; y: 15px; font-size: 30px; color: #edf8f7; text: "Tiled Stage"; }
+    pure function marker-radius(kind: TileMarkerKind) -> length {
+        kind == TileMarkerKind::Portal ? 9px : kind == TileMarkerKind::Checkpoint || kind == TileMarkerKind::Door ? 7px
+            : kind == TileMarkerKind::Switch ? 6px : 4px
+    }
+
+    pure function checkpoint-tint(id: string) -> color {
+        id == root.checkpoint-id ? #a0fce1 : #4bac97
+    }
+
+    pure function gate-tint(marker: TileStageMarker) -> color {
+        let id = marker.kind == TileMarkerKind::Door ? marker.id : marker.tag;
+        root.door-open(id) ? #8decc3 : marker.kind == TileMarkerKind::Door ? #e79c64 : #ffd385
+    }
+
+    Text {
+        x: 24px; y: 15px; width <- root.has-switches ? 190px : 374px;
+        font-size: 30px; color: #edf8f7; text <- root.stage-heading;
+    }
     status-label := Text {
         x: 421px; y: 29px; width: 379px; height: 28px; horizontal-alignment: right;
         text <- root.status; color: #a9dfc9; font-size: 17px;
+    }
+    guide-button := Button {
+        x: 222px; y: 16px; width: 171px; height: 39px;
+        text: "Guide to exit"; visible <- root.has-switches; enabled <- root.character > 0;
+        clicked => { root.guide-to-exit(); }
     }
     Rectangle {
         x: 24px; y: 76px; width: 380px; height: 300px; border-radius: 12px; background: #1e3847;
@@ -162,17 +519,25 @@ export component TileStagePlayer inherits Window {
                 border-width: 1px; border-color: #f3b66d; background: #c9803641;
             }
             for cell in root.route: Rectangle {
-                visible <- !Model.is-empty(root.travel-costs);
+                visible <- cell >= 0 && (root.guiding-exit || !Model.is-empty(root.travel-costs) || !Model.is-empty(yard.portal-links));
                 x <- (cell % root.columns + 0.5) * root.tile-width - 3px;
                 y <- (cell / root.columns + 0.5) * root.tile-height - 3px;
                 width: 6px; height: 6px; border-radius: 3px; background: #60ddb4;
             }
-            for marker in yard.stage.markers: Rectangle {
+            for marker in root.authored-stage.markers: Rectangle {
                 visible <- marker.kind != TileMarkerKind::Pickup || !objects.picked-up(marker.id, marker.tag);
-                x <- (marker.cell % root.columns + 0.5) * root.tile-width - 4px;
-                y <- (marker.cell / root.columns + 0.5) * root.tile-height - 4px;
-                width: 8px; height: 8px; border-radius: 4px;
-                background <- marker.kind == TileMarkerKind::Pickup ? #ffce8f : #a0d9e4;
+                x <- (marker.cell % root.columns + 0.5) * root.tile-width - root.marker-radius(marker.kind);
+                y <- (marker.cell / root.columns + 0.5) * root.tile-height - root.marker-radius(marker.kind);
+                width <- root.marker-radius(marker.kind) * 2; height <- root.marker-radius(marker.kind) * 2;
+                border-radius <- marker.kind == TileMarkerKind::Checkpoint || marker.kind == TileMarkerKind::Door
+                    ? 3px : root.marker-radius(marker.kind);
+                border-width <- marker.kind == TileMarkerKind::Portal || marker.kind == TileMarkerKind::Door ? 2px : 0px;
+                border-color <- marker.kind == TileMarkerKind::Door ? root.gate-tint(marker) : #bba4ff;
+                background <- marker.kind == TileMarkerKind::Portal ? #7555a277
+                    : marker.kind == TileMarkerKind::Checkpoint ? root.checkpoint-tint(marker.id)
+                    : marker.kind == TileMarkerKind::Door ? #293e3b
+                    : marker.kind == TileMarkerKind::Switch ? root.gate-tint(marker)
+                    : marker.kind == TileMarkerKind::Pickup ? #ffce8f : #a0d9e4;
             }
             Rectangle {
                 visible <- root.actor-cell >= 0;
@@ -204,6 +569,22 @@ export component TileStagePlayer inherits Window {
         camera-yaw: -28; camera-pitch: 56;
         scene-background: #25434f; ambient-intensity: 0.82;
         Light3D { kind: "directional"; intensity: 1.4; orientation: Quaternion3D.look-rotation(Vector3D.new(-0.65, -0.7, -0.25)); }
+        for cell in root.route: Model3D {
+            visible <- root.guiding-exit && cell >= 0;
+            mesh: "primitive:box"; position <- root.stage-position(cell, 0.035);
+            scale: Vector3D.new(0.14, 0.07, 0.14); color: #60ddb4; pickable: false; casts-shadow: false;
+        }
+        for marker in root.authored-stage.markers: Model3D {
+            visible <- marker.kind == TileMarkerKind::Portal || marker.kind == TileMarkerKind::Checkpoint
+                || marker.kind == TileMarkerKind::Door || marker.kind == TileMarkerKind::Switch;
+            mesh: "primitive:box";
+            position <- root.stage-position(marker.cell, marker.kind == TileMarkerKind::Door && !root.door-open(marker.id)
+                ? 0.85 : marker.kind == TileMarkerKind::Checkpoint ? 0.17 : 0.05);
+            scale <- marker.kind == TileMarkerKind::Checkpoint ? Vector3D.new(0.36, 0.34, 0.36) : Vector3D.new(0.65, 0.1, 0.65);
+            color <- marker.kind == TileMarkerKind::Portal ? #bba4ff
+                : marker.kind == TileMarkerKind::Checkpoint ? root.checkpoint-tint(marker.id) : root.gate-tint(marker);
+            pickable: false;
+        }
         Model3D {
             visible <- root.character > 0;
             mesh: "primitive:sphere"; position <- root.actor;
@@ -212,9 +593,12 @@ export component TileStagePlayer inherits Window {
     }
     Text { x: 438px; y: 86px; color: #aad0d8; text: "3D / COLLISION WORLD"; }
     Text { x: 24px; y: 393px; font-size: 15px; color: #abd0d7;
-        text <- Strings.format("Cell {}   ·   Pickups {}", root.actor-cell, root.pickups); }
+        text <- Strings.format("Cell {}   ·   Pickups {}", root.actor-cell, root.pickups)
+            + (root.checkpoint-id == "" ? "" : "   ·   Checkpoint " + root.checkpoint-id); }
     reload-button := Button { x: 24px; y: 432px; width: 142px; height: 36px; text: "Reload stage";
-        clicked => { root.load-stage(); } }
+        clicked => { root.restart-stage(); } }
+    respawn-button := Button { x: 438px; y: 432px; width: 165px; height: 36px; text: "Respawn";
+        enabled <- root.character > 0; clicked => { root.respawn(); } }
     exit-button := Button { x: 629px; y: 432px; width: 171px; height: 36px; text: "Go to exit";
         enabled <- root.character > 0; clicked => { root.go-to-exit(); } }
 }

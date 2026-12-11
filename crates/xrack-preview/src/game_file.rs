@@ -105,6 +105,26 @@ pub(crate) fn load(
     }
     validate(kind, &value)?;
     let (import, _) = kind.hooks();
+    invoke_import(instance, import, value)
+}
+
+pub(crate) fn reload_stage(instance: &Instance, contents: String) -> Result<bool, PreviewError> {
+    let value = Value::String(contents);
+    validate(GameFile::Stage, &value)?;
+    let reload = "reload-stage";
+    if !instance
+        .callbacks()
+        .into_iter()
+        .any(|(name, parameters, result)| {
+            name == reload && parameters == [ValueType::String] && result == Some(ValueType::Bool)
+        })
+    {
+        return Err(failure("This component does not reload stages in place."));
+    }
+    invoke_import(instance, reload, value)
+}
+
+fn invoke_import(instance: &Instance, import: &str, value: Value) -> Result<bool, PreviewError> {
     match instance.invoke(import, &[value])? {
         Some(Value::Bool(accepted)) => Ok(accepted),
         _ => Err(failure(format!("{import} must return a bool."))),

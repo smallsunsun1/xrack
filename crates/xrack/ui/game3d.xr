@@ -723,10 +723,17 @@ export component CrowdSteering3D inherits Rectangle {
 
     visible: false;
 
+    callback allows-motion(actor: CrowdActor3D, velocity: vector3d, seconds: float) -> bool => { true }
+
     planner := PlanarCrowdPlanner {
         margin <- root.margin;
         lookahead <- root.lookahead;
-        clears-world(actor, velocity, seconds) => { root.clears-world(actor, velocity, seconds) }
+        clears-world(actor, velocity, seconds) => {
+            root.clears-world(actor, velocity, seconds) && root.allows-motion(CrowdActor3D {
+                id: actor.id, position: actor.position, preferred: actor.preferred,
+                radius: actor.radius, segment-height: actor.segment-height,
+            }, velocity, seconds)
+        }
     }
 
     pure function clears-world(actor: PlanarCrowdActor, velocity: vector3d, seconds: float) -> bool {

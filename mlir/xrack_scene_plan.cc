@@ -948,6 +948,10 @@ struct StaticSceneAnalysis {
         observe(op, pose.getOwner());
       if (auto focus = dyn_cast<FocusReadOp>(op))
         observe(op, focus.getOwner());
+      if (auto area = dyn_cast<Area2DReadOp>(op))
+        observe(op, area.getOwner());
+      if (auto trigger = dyn_cast<Trigger3DReadOp>(op))
+        observe(op, trigger.getOwner());
       if (auto action = dyn_cast<GameActionReadOp>(op))
         observe(op, action.getOwner());
       if (auto selection = dyn_cast<TextSelectionReadOp>(op))

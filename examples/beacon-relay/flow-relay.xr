@@ -1,0 +1,253 @@
+import { GridMove, GridMoveIntent, GridMoveStatus, GridTraffic } from "../../crates/xrack/ui/grid_traffic.xr";
+
+struct FlowRover { id: string, cell: int, tint: color, delivered: bool }
+
+export component FlowRelay inherits Window {
+    title: "XRack · Flow Relay"; width: 794px; height: 449px; background: #132029;
+
+    in-out property <bool> realtime: true;
+    out property <int> gate-next <- Model.at(root.flow, 12, -1);
+    out property <int> north-delivered: 0;
+    out property <int> south-delivered: 0;
+    out property <int> delivered <- root.north-delivered + root.south-delivered;
+    out property <int> traffic-waits: 0;
+    out property <int> lead-cell <- root.lead.cell;
+    out property <int> second-cell <- root.second.cell;
+    out property <bool> gate-closed <- Model.at(root.tiles, 13, 1) == 1;
+    out property <bool> rough-gate <- Model.at(root.costs, 13, 1) > 1;
+
+    private property <bool> both-exits: false;
+    private property <bool> running: false;
+    private property <[int]> goals <- root.both-exits ? [16, 43] : [16];
+    private property <[int]> flow <- Tiles2D.flow-field(root.tiles, 9, root.goals, [1], false, root.costs);
+    private property <[int]> tiles: [
+        0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    private property <[int]> costs: [
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ];
+    private property <[FlowRover]> rovers: [
+        FlowRover { id: "A", cell: 9, tint: #83dfd1, delivered: false },
+        FlowRover { id: "B", cell: 19, tint: #a6b9f8, delivered: false },
+        FlowRover { id: "C", cell: 29, tint: #ffc583, delivered: false },
+        FlowRover { id: "D", cell: 36, tint: #e4a6c8, delivered: false },
+    ];
+    private property <FlowRover> missing;
+    private property <FlowRover> lead <- Model.at(root.rovers, 0, root.missing);
+    private property <FlowRover> second <- Model.at(root.rovers, 1, root.missing);
+    private property <[GridMoveIntent]> intents;
+    private property <bool> gate-free;
+
+    traffic := GridTraffic {
+        columns: 9; cell-count <- Model.count(root.tiles);
+        can-enter(intent, cell) => { Model.at(root.tiles, cell, 1) == 0 }
+    }
+    clock := GameClock {
+        running <- root.realtime && root.running; steps-per-second: 10;
+        step(delta, elapsed, tick) => { root.advance(1); }
+    }
+
+    callback reset() => {
+        root.running = false;
+        root.north-delivered = 0; root.south-delivered = 0;
+        root.traffic-waits = 0;
+        for rover[row] in root.rovers {
+            Model.set(root.rovers, row, FlowRover {
+                cell: row == 0 ? 9 : row == 1 ? 19 : row == 2 ? 29 : 36, delivered: false, ..rover
+            });
+        }
+        traffic.resolve([]);
+    }
+
+    callback toggle-gate() -> bool => {
+        root.gate-free = true;
+        for rover in root.rovers {
+            if !rover.delivered && rover.cell == 13 { root.gate-free = false; }
+        }
+        let accepted = root.gate-closed || root.gate-free;
+        if accepted { Model.set(root.tiles, 13, root.gate-closed ? 0 : 1); }
+        accepted
+    }
+
+    callback toggle-rough() => { Model.set(root.costs, 13, root.rough-gate ? 1 : 20); }
+    callback toggle-exits() => { root.both-exits = !root.both-exits; }
+    callback toggle-running() => {
+        if root.delivered == Model.count(root.rovers) { root.reset(); }
+        root.running = !root.running;
+    }
+
+    callback move-rovers() => {
+        let field = root.flow;
+        root.intents = [];
+        for rover in root.rovers {
+            if !rover.delivered {
+                Model.append(root.intents, GridMoveIntent {
+                    id: rover.id, from: rover.cell, to: Model.at(field, rover.cell, -1), priority: 0,
+                });
+            }
+        }
+        if traffic.resolve(root.intents) {
+            for move in traffic.moves {
+                let arrived = Model.at(field, move.cell, -1) == move.cell;
+                if move.status == GridMoveStatus::Contested || move.status == GridMoveStatus::Occupied {
+                    root.traffic-waits += 1;
+                }
+                if move.status == GridMoveStatus::Moved || arrived {
+                    let row = Model.index-of(root.rovers, "id", move.id);
+                    let rover = Model.at(root.rovers, row, root.missing);
+                    if arrived {
+                        if move.cell == 16 { root.north-delivered += 1; }
+                        else { root.south-delivered += 1; }
+                    }
+                    Model.set(root.rovers, row, FlowRover { cell: move.cell, delivered: arrived, ..rover });
+                }
+            }
+        }
+        root.intents = [];
+        if root.delivered == Model.count(root.rovers) { root.running = false; }
+    }
+
+    callback advance(steps: int) => {
+        for index in Math.clamp(steps, 0, 120) { root.move-rovers(); }
+    }
+
+    pure function tile-color(cell: int) -> color {
+        Model.at(root.tiles, cell, 1) == 1 ? #263542
+            : cell == 13 && root.rough-gate ? #ab7348
+            : Model.at(root.flow, cell, -1) == cell ? #3e886f : #385968
+    }
+    pure function arrow(cell: int) -> string {
+        let next = Model.at(root.flow, cell, -1);
+        next < 0 ? "" : next == cell ? "◎"
+            : next == cell - 1 ? "←" : next == cell + 1 ? "→" : next < cell ? "↑" : "↓"
+    }
+    pure function grid-point(cell: int, height: float) -> point3d {
+        Point3D.new(cell % 9 - 4, height, cell / 9 - 2)
+    }
+
+    Text { x: 24px; y: 14px; text: "Flow Relay"; font-size: 32px; color: #eff6f6; }
+    flow-status := Text {
+        x: 24px; y: 62px; color: #adc5cb;
+        text <- root.gate-next == 13 ? "North crossing" : "South detour";
+    }
+    deliveries := Text {
+        x: 415px; y: 62px; width: 355px; horizontal-alignment: right; color: #ffc77f;
+        text <- Strings.format("North {}    ·    South {}", root.north-delivered, root.south-delivered);
+    }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 241px; border-radius: 8px; background: #203642;
+        Text { x: 14px; y: 11px; text: "2D · Flow map"; color: #e0f2f2; }
+        for cell in 45: Rectangle {
+            x <- 38px + (cell % 9) * 32px; y <- 51px + (cell / 9) * 32px;
+            width: 30px; height: 30px; border-radius: 4px; background <- root.tile-color(cell);
+            Text { width: 30px; height: 30px; horizontal-alignment: center; vertical-alignment: center;
+                text <- root.arrow(cell); color: #a0bbbf; }
+        }
+        for rover in root.rovers: Rectangle {
+            visible <- !rover.delivered;
+            x <- 46px + (rover.cell % 9) * 32px; y <- 59px + (rover.cell / 9) * 32px;
+            width: 14px; height: 14px; border-radius: 7px; background <- rover.tint;
+        }
+        traffic-note := Text { x: 14px; y: 218px; height: 18px; width: 336px; color: #adc5cb;
+            text <- Strings.format("Traffic waits {}", root.traffic-waits); }
+    }
+    SceneView3D {
+        x: 406px; y: 100px; width: 364px; height: 241px; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 1;
+        eye := Camera3D {
+            position: Point3D.new(1.25, 8.8, 7.4); look-at-point: Point3D.new(0, 0.06, 0);
+            orthographic-height: 6.8;
+        }
+        Light3D { kind: "directional"; intensity: 1.2;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.48, -0.8, -0.32)); }
+        for cell in 45: Model3D {
+            mesh: "primitive:box"; position <- root.grid-point(cell, 0);
+            scale <- Vector3D.new(0.95, Model.at(root.tiles, cell, 1) == 1 ? 0.6 : 0.1, 0.95);
+            color <- root.tile-color(cell);
+        }
+        for rover in root.rovers: Model3D {
+            mesh: "primitive:sphere"; visible <- !rover.delivered; position <- root.grid-point(rover.cell, 0.32);
+            scale: Vector3D.new(0.22, 0.22, 0.22); color <- rover.tint;
+        }
+    }
+    Text { x: 421px; y: 111px; text: "3D · Service deck"; color: #e0f2f2; }
+
+    gate-button := Button { x: 24px; y: 373px; width: 136px; height: 41px;
+        text <- root.gate-closed ? "Open north" : "Close north"; clicked => { root.toggle-gate(); } }
+    rough-button := Button { x: 177px; y: 373px; width: 136px; height: 41px;
+        text <- root.rough-gate ? "Smooth gate" : "Rough gate"; clicked => { root.toggle-rough(); } }
+    exits-button := Button { x: 330px; y: 373px; width: 136px; height: 41px;
+        text <- root.both-exits ? "Both exits" : "North exit"; clicked => { root.toggle-exits(); } }
+    deploy-button := Button { x: 483px; y: 373px; width: 136px; height: 41px;
+        text <- root.running ? "Pause" : "Send rovers"; clicked => { root.toggle-running(); } }
+    reset-button := Button { x: 636px; y: 373px; width: 134px; height: 41px;
+        text: "Reset"; clicked => { root.reset(); } }
+}
+
+export component GridTrafficProbe inherits Window {
+    in-out property <bool> rotations: false;
+    in-out property <bool> diagonals: false;
+    in-out property <int> closed-cell: -1;
+    out property <string> trace;
+    out property <[GridMove]> result <- traffic.moves;
+
+    traffic := GridTraffic {
+        columns: 4; cell-count: 12;
+        allow-rotation <- root.rotations; diagonal <- root.diagonals;
+        can-enter(intent, cell) => { cell != root.closed-cell }
+    }
+
+    pure function intent(id: string, from: int, to: int, priority: int) -> GridMoveIntent {
+        GridMoveIntent { id: id, from: from, to: to, priority: priority }
+    }
+
+    callback run(scenario: int) -> bool => {
+        let accepted = scenario == 0 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 5, 6, 0), root.intent("C", 6, 7, 0)])
+            : scenario == 1 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 6, 5, 0)])
+            : scenario == 2 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 5, 6, 0), root.intent("C", 6, 6, 0)])
+            : scenario == 3 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 5, 4, 0)])
+            : scenario == 4 ? traffic.resolve([root.intent("A", 0, 1, 0), root.intent("B", 1, 5, 0), root.intent("C", 5, 4, 0), root.intent("D", 4, 0, 0)])
+            : scenario == 5 ? traffic.resolve([root.intent("A", 0, 5, 1), root.intent("B", 1, 4, 2)])
+            : scenario == 6 ? traffic.resolve([root.intent("A", 0, 5, 0)])
+            : scenario == 7 ? traffic.resolve([root.intent("A", 4, 5, 0), root.intent("B", 4, 3, 0)])
+            : scenario == 8 ? traffic.resolve([root.intent("A", 3, 4, 0), root.intent("B", 7, -2, 0)])
+            : scenario == 9 ? traffic.resolve([root.intent("A", 4, 5, 1), root.intent("B", 6, 5, 2)])
+            : traffic.resolve([root.intent("A", 4, 5, 0), root.intent("A", 6, 5, 0)]);
+        if accepted {
+            root.trace = "";
+            for move in traffic.moves {
+                let label = match move.status {
+                    Moved => "move", Stayed => "stay", InvalidStep => "invalid", Blocked => "wall",
+                    Contested => "claimed", Crossing => "crossing", Occupied => "occupied", Cycle => "cycle",
+                };
+                root.trace += Strings.format("{}:{}:{};", move.id, move.cell, label);
+            }
+        }
+        accepted
+    }
+}
+
+export component FlowFieldProbe inherits Window {
+    out property <int> edited;
+    out property <int> independent;
+    private property <[int]> first;
+    private property <[int]> second;
+    private property <[int]> tiles: [0, 0, 0];
+
+    callback exercise() => {
+        root.first = Tiles2D.flow-field(root.tiles, 3, [2], []);
+        root.second = Tiles2D.flow-field(root.tiles, 3, [2], []);
+        Model.set(root.first, 0, 77);
+        root.edited = Model.at(root.first, 0, -1);
+        root.independent = Model.at(root.second, 0, -1);
+    }
+}

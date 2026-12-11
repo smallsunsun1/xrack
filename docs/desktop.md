@@ -190,6 +190,10 @@ Opens the system settings for the current application with `DesktopWindow::open_
 
 <a name="移动端定位"></a>
 
+Android SEND intents can provide text along with files. Read `OpenedDocuments::shared_text()` inside the existing `on_open_documents` handler. Use the same byte budget for the text and paths.
+
+A standalone iOS Rust app can open `IosShareInbox::new(app_group)` to read batches written by the Swift Share Extension product. List batches with `pending()` on app activation and acknowledge each ID after import. The extension and app need the same App Group entitlement. [Share inbox example](../examples/mobile-documents/README.md#ios-share-extension)
+
 ### Mobile location
 
 Call `window.request_permission(MobilePermission::Location).await` first in the user operation. Once approved, use `window.current_location().await` to get `LocationFix` once applied to the foreground active, which contains longitude, horizontal precision (m) and systematic measurement time. XRack cancels the waiting position when applying the loss of active status, window closure or caller release of Future. The application can determine whether or not to accept the result based on precision. [Examples of dual platform positioning](../examples/mobile-location/README.md) · [Android's location authorization](https://developer.android.com/develop/sensors-and-location/location/permissions/runtime) · [iOS Single Positioning](https://developer.apple.com/documentation/corelocation/cllocationmanager/requestlocation())
@@ -204,6 +208,20 @@ Release `LocationUpdates` when tracking is stopped. The loss of the front-office
 
 <a name="移动端本地通知"></a>
 
+### Mobile power and thermal status
+
+Use `desktop.watch_power()` on Android and iOS, then await `watch.next()` from a `spawn_local` task. The first value is the current system state. Later reads deliver changes to power-saving mode or thermal pressure. The OS can report thermal pressure as unknown, including on Android 26–28. Drop the watch to release the platform subscriptions.
+
+Power-saving mode is separate from thermal pressure. An app can reduce animation work in power-saving mode and react to `ThermalState::Serious` or `ThermalState::Critical` even while charging. [Mobile power example](../examples/mobile-power/README.md)
+
+Use `window.set_animation_frame_rate(30)?` to request a lower cadence for continuous animations when your policy requires it. Pass zero to restore display-driven animation. User input and ordinary timers can request additional draws. [Frame pacing example](../examples/mobile-frame-pacing/README.md)
+
+### Mobile motion sensors
+
+On Android and iOS, subscribe with `desktop.watch_motion(MotionSensor::Accelerometer, Duration::from_millis(20))` or select `MotionSensor::Gyroscope`. A missing sensor returns an error when the subscription opens. The app can await `updates.next_sample()` in `spawn_local` to update the component on the UI thread.
+
+Samples include a monotonic timestamp and three device-axis values. Acceleration includes gravity and is measured in m/s². Angular velocity is measured in rad/s. XRack pauses sampling when the app leaves the foreground and resumes when it becomes active. Drop `MotionUpdates` to release the listener. [Motion example](../examples/mobile-motion/README.md)
+
 ### Mobile local notifications
 
 On Android or iOS, use `window.request_permission(MobilePermission::Notifications).await` to process a user to initiate a notification. After getting `PermissionStatus::Granted`, hand `LocalNotification` over `window.schedule_local_notification(reminder).await`. `delay` = 0:00 for immediate service. Apply to arrange multiple IDs. An appointment with the same ID will replace the alarm to be delivered, and the call `window.cancel_local_notification(id).await` will cancel the pending alarm and remove the displayed identical ID notification.
@@ -215,6 +233,8 @@ XRack routes a new notification tap after session restoration when the applicati
 `notification_settings().await` Reads the current notification settings, `observe_notification_settings()` refreshs after the window has been activated, authorized or successfully scheduled. Android returns the state of the application switch and alarm channel, iOS returns the authorization level and the alarm, sound, angle setting. Open the system settings with `open_notification_settings().await`. Android Application Notices are open and reach the alarm channel when it exists. [Android Channel Settings](https://developer.android.com/reference/android/provider/Settings#ACTION_CHANNEL_NOTIFICATION_SETTINGS) · [Apple Notification Settings](https://developer.apple.com/documentation/usernotifications/unnotificationsettings)
 
 Android applies the `RECEIVE_BOOT_COMPLETED` that you can declare in your own Manifest and add `dev.xrack.platform.XRackNotifications` filters to `BOOT_COMPLETED` to enable restart. Restoring a new or updated appointment to take effect from this version. After the system is unlocked, XRack reads the pending alarms in the private storage application. Future alarms are re-registered by appointment, and expired alarms are in the drop-in queue. The system only restores each ID of the latest unresolved appointment. [Example](../examples/mobile-notifications/AndroidManifest.xml) · [Android alarm restored.](https://developer.android.com/develop/background-work/services/alarms#boot)
+
+Use `window.schedule_local_notification_with_actions(notification, actions).await?` to attach buttons. Each `LocalNotificationAction` supplies a title and a route. Selecting the button opens the app and delivers its route through `Desktop::on_open_url`, including when the app starts cold. The notification's main tap continues to use `LocalNotification::route`. [Mobile reminders example](../examples/mobile-notifications/README.md)
 
 ## Multiple windows
 
@@ -262,6 +282,14 @@ Select to save directories for both ends `DesktopWindow::select_writable_directo
 
 - Android saves read and write permissions with `persist_write_access()`, restarts with `AndroidDirectory::from_persisted_writable_uri(&android_app, &saved)`. `create_directory("exports")` returns the subdirectories, which can then be called `create_file("note.txt", "text/plain", bytes)`. Use `release_persisted_access()` to remove the read-and-write permission for the root directory, and after moving the directory, you can also call with the saved URI `AndroidDirectory::release_persisted_uri()`.
 - iOS saves bookmarks with `bookmark_data()`, restarts and calls `IosDirectory::from_writable_bookmark(&saved)`. `create_directory("exports")` Callable after `create_file("exports/note.txt", bytes)`. Each operation is opened during the Files coordination visit.
+
+### Read barcodes from photos
+
+Call `desktop.decode_image_barcodes(path).await?` with a local image. For a newly captured photo or a photo from the picker, keep its owning result alive until decoding completes. The decoder runs on a worker and returns distinct pairs of format and text. A valid image with no textual codes returns an empty list. [Barcode photo example](../examples/mobile-barcodes/README.md)
+
+### Android and iOS contact picker
+
+Use `window.select_contact(ContactField::Phone).await?` to open the system picker during a user action. `ContactField::Email` requests an email address instead. The result contains the contact's display name and the selected value. Cancellation returns `Ok(None)`. [Contact picker example](../examples/mobile-contacts/README.md)
 
 ### Android and iOS album selection
 

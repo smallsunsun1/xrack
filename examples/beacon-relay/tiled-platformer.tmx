@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" tiledversion="1.11.2" orientation="orthogonal" renderorder="right-down" width="12" height="6" tilewidth="40" tileheight="32" infinite="0" nextlayerid="4" nextobjectid="3">
+ <properties><property name="xr_mode" value="platformer"/></properties>
+ <tileset firstgid="1" source="tilesets/platform-tiles.tsx"/>
+ <layer id="1" name="Ground" width="12" height="6">
+  <data encoding="csv">
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,2,2,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,3,1,1,2147483651,0,0,0,0,0,
+1,1,1,1,1,1,1,1,1,1,1,1
+  </data>
+ </layer>
+ <layer id="2" name="Collision" width="12" height="6" visible="0">
+  <data encoding="csv">
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,2,2,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,3,1,1,2147483651,0,0,0,0,0,
+1,1,1,1,1,1,1,1,1,1,1,1
+  </data>
+ </layer>
+ <objectgroup id="3" name="Markers">
+  <object id="1" name="Entry" type="entry" x="60" y="144"><point/></object>
+  <object id="2" name="Exit" type="exit" x="420" y="144"><point/></object>
+ </objectgroup>
+</map>

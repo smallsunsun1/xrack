@@ -4,8 +4,8 @@ import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
-/// App-private copies of the selected photos, in the order delivered by the picker.
-public final class XRackPhotoSelection: Sendable {
+/// App-private copies of selected media in the order delivered by the picker.
+public final class XRackMediaSelection: Sendable {
     private let batches: [XRackOpenedDocuments]
     public let files: [URL]
 
@@ -15,6 +15,8 @@ public final class XRackPhotoSelection: Sendable {
     }
 }
 
+public typealias XRackPhotoSelection = XRackMediaSelection
+
 /// Presents the system photo picker without requesting general library access.
 @MainActor public enum XRackPhotoPicker {
     /// Returns nil if the user dismisses the picker. Keep the selection alive while reading its files.
@@ -23,12 +25,28 @@ public final class XRackPhotoSelection: Sendable {
         limit: Int = 1,
         maxTotalBytes: UInt64 = 64 * 1024 * 1024
     ) async throws -> XRackPhotoSelection? {
+        try await pick(from: presenter, filter: .images, type: .image, limit: limit, maxTotalBytes: maxTotalBytes)
+    }
+
+    /// Returns private copies of the user's selected videos, or nil on dismissal.
+    public static func pickVideos(
+        from presenter: UIViewController,
+        limit: Int = 1,
+        maxTotalBytes: UInt64 = 256 * 1024 * 1024
+    ) async throws -> XRackMediaSelection? {
+        try await pick(from: presenter, filter: .videos, type: .movie, limit: limit, maxTotalBytes: maxTotalBytes)
+    }
+
+    private static func pick(
+        from presenter: UIViewController, filter: PHPickerFilter, type: UTType, limit: Int,
+        maxTotalBytes: UInt64
+    ) async throws -> XRackMediaSelection? {
         try Task.checkCancellation()
         guard (1...32).contains(limit) else {
-            throw XRackError(message: "The photo selection limit must be between 1 and 32.")
+            throw XRackError(message: "The media selection limit must be between 1 and 32.")
         }
         guard maxTotalBytes > 0 else {
-            throw XRackError(message: "The photo selection byte limit must be positive.")
+            throw XRackError(message: "The media selection byte limit must be positive.")
         }
         guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil,
               !presenter.isBeingPresented, !presenter.isBeingDismissed else {
@@ -36,7 +54,7 @@ public final class XRackPhotoSelection: Sendable {
         }
 
         var configuration = PHPickerConfiguration()
-        configuration.filter = .images
+        configuration.filter = filter
         configuration.selectionLimit = limit
         configuration.preferredAssetRepresentationMode = .current
         if limit > 1 { configuration.selection = .ordered }
@@ -44,39 +62,39 @@ public final class XRackPhotoSelection: Sendable {
         let providers = try await request.pick(from: presenter)
         guard !providers.isEmpty else { return nil }
         guard providers.count <= limit else {
-            throw XRackError(message: "Choose no more than \(limit) photos.")
+            throw XRackError(message: "Choose no more than \(limit) files.")
         }
 
         var remaining = maxTotalBytes
         var batches: [XRackOpenedDocuments] = []
         for provider in providers {
             try Task.checkCancellation()
-            guard remaining > 0 else { throw XRackError(message: "The photos exceed the requested byte limit.") }
-            guard let identifier = imageRepresentationType(provider) else {
-                throw XRackError(message: "The selected asset has no image representation.")
+            guard remaining > 0 else { throw XRackError(message: "The selected media exceeds the requested byte limit.") }
+            guard let identifier = mediaRepresentationType(provider, conformingTo: type) else {
+                throw XRackError(message: "The selected asset has no requested media representation.")
             }
-            let batch = try await copyImageRepresentation(from: provider, type: identifier, maxBytes: remaining)
+            let batch = try await copyMediaRepresentation(from: provider, type: identifier, maxBytes: remaining)
             guard let file = batch.files.first,
                   let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   let copied = UInt64(exactly: size), copied <= remaining else {
-                throw XRackError(message: "The copied photo has no valid size.")
+                throw XRackError(message: "The copied media file has no valid size.")
             }
             remaining -= copied
             batches.append(batch)
         }
         try Task.checkCancellation()
-        return XRackPhotoSelection(batches)
+        return XRackMediaSelection(batches)
     }
 }
 
-@MainActor func imageRepresentationType(_ provider: NSItemProvider) -> String? {
-    provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+@MainActor func mediaRepresentationType(_ provider: NSItemProvider, conformingTo type: UTType) -> String? {
+    provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: type) == true }
 }
 
-@MainActor func copyImageRepresentation(
+@MainActor func copyMediaRepresentation(
     from provider: NSItemProvider, type: String, maxBytes: UInt64
 ) async throws -> XRackOpenedDocuments {
-    let copy = ImageProviderCopy()
+    let copy = MediaProviderCopy()
     let batch = try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             guard copy.start(continuation) else { return }
@@ -84,7 +102,7 @@ public final class XRackPhotoSelection: Sendable {
                 guard copy.wantsResult else { return }
                 copy.finish(Result {
                     if let error { throw error }
-                    guard let url else { throw XRackError(message: "The image provider returned no file URL.") }
+                    guard let url else { throw XRackError(message: "The media provider returned no file URL.") }
                     // The provider can remove the URL when its callback returns.
                     return try XRackOpenedDocuments.copyOnWorker([url], maxTotalBytes: maxBytes)
                 })
@@ -142,7 +160,7 @@ public final class XRackPhotoSelection: Sendable {
 }
 
 /// Provider callbacks and task cancellation can complete on different threads.
-private final class ImageProviderCopy: Sendable {
+private final class MediaProviderCopy: Sendable {
     private typealias Completion = CheckedContinuation<XRackOpenedDocuments, any Error>
     private struct State {
         var completion: Completion?

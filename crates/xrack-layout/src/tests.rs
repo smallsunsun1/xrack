@@ -6,6 +6,34 @@ mod stack_back;
 mod touch_spin;
 
 #[test]
+fn embedded_measurement_honors_content_preferences_and_host_bounds() {
+    let mut scene = node("Window", "host");
+    let mut content = node("Rectangle", "content");
+    length(&mut content, "width", 150.0);
+    length(&mut content, "height", 34.0);
+    length(&mut content, "y", 6.0);
+    let mut overlay = node("PopupWindow", "overlay");
+    length(&mut overlay, "height", 480.0);
+    scene.children.extend([content, overlay]);
+    assert_eq!(
+        measure_embedded_content(&scene, [None, None], [false; 2], &mut Text),
+        Size::new(150.0, 40.0)
+    );
+
+    length(&mut scene, "preferred-width", 240.0);
+    length(&mut scene, "min-width", 120.0);
+    length(&mut scene, "max-width", 200.0);
+    assert_eq!(
+        measure_embedded_content(&scene, [Some(220.0), None], [false; 2], &mut Text),
+        Size::new(200.0, 40.0)
+    );
+    assert_eq!(
+        measure_embedded_content(&scene, [Some(80.0), Some(30.0)], [true, false], &mut Text),
+        Size::new(80.0, 30.0)
+    );
+}
+
+#[test]
 fn automatic_repeats_share_parent_tracks_and_keep_scene_paths() {
     let tile = |width| {
         let mut item = Node::new("Rectangle", None);
@@ -4645,6 +4673,90 @@ fn an_ancestor_consumes_scroll_before_a_nested_view_can_refresh() {
         input.end_scroll_gesture(&outer, &layout, end, now + Duration::from_millis(120));
         assert_eq!(input.refresh_request.is_some(), refresh);
     }
+}
+
+#[test]
+fn host_scroll_receives_only_the_distance_beyond_both_xrack_viewports() {
+    use std::time::{Duration, Instant};
+
+    let mut outer = node("ScrollView", "outer");
+    length(&mut outer, "content-height", 240.0);
+    let mut inner = node("ScrollView", "inner");
+    length(&mut inner, "width", 160.0);
+    length(&mut inner, "height", 100.0);
+    length(&mut inner, "content-height", 140.0);
+    outer.children.push(inner);
+
+    let mut input = Interaction::default();
+    let size = Size::new(200.0, 180.0);
+    let frame = layout(&outer, size, &mut Text);
+    let now = Instant::now();
+    let start = Point { x: 60.0, y: 80.0 };
+    assert!(input.begin_scroll_gesture(&outer, &frame, start, now, ScrollGestureKind::Touch));
+    assert_eq!(input.touch_scroll_axes(&outer, &frame), Some([false, true]));
+    input.set_host_scroll_axes([false, true]);
+
+    let first = Point { y: 50.0, ..start };
+    input.move_scroll_gesture(&outer, &frame, first, now + Duration::from_millis(50));
+    assert_eq!(input.take_host_scroll(), [0.0, 22.0, 0.0, 0.0]);
+    assert_eq!(input.take_host_scroll(), [0.0; 4]);
+    let frame = layout_with_input(&outer, size, &mut Text, &input);
+    let end = Point { y: -40.0, ..start };
+    input.move_scroll_gesture(&outer, &frame, end, now + Duration::from_millis(100));
+    assert_eq!(input.take_host_scroll(), [0.0, 78.0, 0.0, 12.0]);
+    assert!(input.host_scroll_fling(now + Duration::from_millis(102))[1] > 0.0);
+    let release = input.end_scroll_gesture(&outer, &frame, end, now + Duration::from_millis(102));
+    assert!(!release.tap);
+    assert!(!input.scroll_motion_active());
+}
+
+#[test]
+fn host_fling_handoff_waits_for_the_child_to_reach_its_edge() {
+    use std::time::{Duration, Instant};
+
+    let mut view = node("ScrollView", "viewport");
+    length(&mut view, "content-height", 300.0);
+    let size = Size::new(200.0, 180.0);
+    let mut input = Interaction::default();
+    let frame = layout(&view, size, &mut Text);
+    let now = Instant::now();
+    let start = Point { x: 60.0, y: 140.0 };
+    assert!(input.begin_scroll_gesture(&view, &frame, start, now, ScrollGestureKind::Touch));
+    input.set_host_scroll_axes([false, true]);
+    input.move_scroll_gesture(
+        &view,
+        &frame,
+        Point { y: 90.0, ..start },
+        now + Duration::from_millis(40),
+    );
+    let end = Point { y: 60.0, ..start };
+    let release = now + Duration::from_millis(70);
+    input.move_scroll_gesture(&view, &frame, end, release);
+    assert_eq!(input.host_scroll_fling(release), [0.0; 2]);
+    let frame = layout_with_input(&view, size, &mut Text, &input);
+    assert!(!input.end_scroll_gesture(&view, &frame, end, release).tap);
+    assert_eq!(input.take_host_fling_handoff(), (true, None));
+
+    let mut handoff = None;
+    for step in 1..=30 {
+        let frame = layout_with_input(&view, size, &mut Text, &input);
+        input.advance_scroll_motion(&view, &frame, release + Duration::from_millis(16 * step));
+        let (pending, sample) = input.take_host_fling_handoff();
+        if let Some(sample) = sample {
+            assert!(!pending);
+            handoff = Some(sample);
+            break;
+        }
+        assert!(pending);
+    }
+    let [dx, dy, vx, vy] = handoff.expect("fling reaches the viewport edge");
+    assert_eq!((dx, vx), (0.0, 0.0));
+    assert!(dy > 0.0 && vy > 0.0);
+    let frame = layout_with_input(&view, size, &mut Text, &input);
+    let scroll = frame.scroll_on(Orientation::Vertical).unwrap();
+    assert_eq!(scroll.offset, scroll.max_offset);
+    assert_eq!(input.take_host_fling_handoff(), (false, None));
+    assert!(!input.scroll_motion_active());
 }
 
 #[test]

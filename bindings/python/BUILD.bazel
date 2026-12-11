@@ -369,6 +369,72 @@ copy_file(
 )
 
 copy_file(
+    name = "unit_orders_module",
+    src = "//crates/xrack:ui/unit_orders.xr",
+    out = "xrack/ui/unit_orders.xr",
+)
+
+copy_file(
+    name = "grid_traffic_module",
+    src = "//crates/xrack:ui/grid_traffic.xr",
+    out = "xrack/ui/grid_traffic.xr",
+)
+
+copy_file(
+    name = "game_history_module",
+    src = "//crates/xrack:ui/game_history.xr",
+    out = "xrack/ui/game_history.xr",
+)
+
+copy_file(
+    name = "game_turns_module",
+    src = "//crates/xrack:ui/game_turns.xr",
+    out = "xrack/ui/game_turns.xr",
+)
+
+copy_file(
+    name = "grid_route_module",
+    src = "//crates/xrack:ui/grid_route.xr",
+    out = "xrack/ui/grid_route.xr",
+)
+
+copy_file(
+    name = "grid_targeting_module",
+    src = "//crates/xrack:ui/grid_targeting.xr",
+    out = "xrack/ui/grid_targeting.xr",
+)
+
+copy_file(
+    name = "grid_board3d_module",
+    src = "//crates/xrack:ui/grid_board3d.xr",
+    out = "xrack/ui/grid_board3d.xr",
+)
+
+copy_file(
+    name = "grid_terrain_module",
+    src = "//crates/xrack:ui/grid_terrain.xr",
+    out = "xrack/ui/grid_terrain.xr",
+)
+
+copy_file(
+    name = "grid_turn_planner_module",
+    src = "//crates/xrack:ui/grid_turn_planner.xr",
+    out = "xrack/ui/grid_turn_planner.xr",
+)
+
+copy_file(
+    name = "grid_turn_stage_module",
+    src = "//crates/xrack:ui/grid_turn_stage.xr",
+    out = "xrack/ui/grid_turn_stage.xr",
+)
+
+copy_file(
+    name = "grid_turn_game_module",
+    src = "//crates/xrack:ui/grid_turn_game.xr",
+    out = "xrack/ui/grid_turn_game.xr",
+)
+
+copy_file(
     name = "inventory_module",
     src = "//crates/xrack:ui/inventory.xr",
     out = "xrack/ui/inventory.xr",
@@ -483,6 +549,12 @@ copy_file(
 )
 
 copy_file(
+    name = "tile_exploration_module",
+    src = "//crates/xrack:ui/tile_exploration.xr",
+    out = "xrack/ui/tile_exploration.xr",
+)
+
+copy_file(
     name = "tile_stage_module",
     src = "//crates/xrack:ui/tile_stage.xr",
     out = "xrack/ui/tile_stage.xr",
@@ -567,6 +639,17 @@ filegroup(
         ":group_camera_module",
         ":game_selection_module",
         ":formation_module",
+        ":unit_orders_module",
+        ":grid_traffic_module",
+        ":game_history_module",
+        ":game_turns_module",
+        ":grid_route_module",
+        ":grid_targeting_module",
+        ":grid_board3d_module",
+        ":grid_terrain_module",
+        ":grid_turn_planner_module",
+        ":grid_turn_stage_module",
+        ":grid_turn_game_module",
         ":input_commands_module",
         ":inventory_module",
         ":measure3d_module",
@@ -587,6 +670,7 @@ filegroup(
         ":stage_player_module",
         ":status_effects_module",
         ":tile_level_module",
+        ":tile_exploration_module",
         ":tile_stage_module",
         ":tile_world3d_module",
         ":transform_gizmo3d_module",

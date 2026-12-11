@@ -94,7 +94,9 @@ fn attach_properties(node: Node<'_, '_>, data: &mut Fields) -> Result<(), String
     let mut properties = Vec::new();
     for group in children(node, "properties") {
         for property in children(group, "property") {
-            let Some(name @ ("xr_role" | "xr_plane" | "tag")) = property.attribute("name") else {
+            let Some(name @ ("xr_role" | "xr_plane" | "xr_mode" | "xr_collision" | "tag")) =
+                property.attribute("name")
+            else {
                 continue;
             };
             if property.attribute("type").unwrap_or("string") != "string" {
@@ -120,6 +122,7 @@ fn map(root: Node<'_, '_>) -> Result<Fields, String> {
         &[],
         &["infinite"],
     )?;
+    attach_properties(root, &mut data)?;
     let mut layers = Vec::new();
     let mut tilesets = Vec::new();
     for node in root.children().filter(Node::is_element) {
@@ -167,19 +170,22 @@ fn tileset(node: Node<'_, '_>) -> Result<Fields, String> {
             Value::Object(fields(offset, &[], &["x", "y"], &[], &[])?),
         );
     }
-    let mut animated = Vec::new();
+    let mut tiles = Vec::new();
     for tile in children(node, "tile") {
+        let mut entry = fields(tile, &[], &["id"], &[], &[])?;
+        attach_properties(tile, &mut entry)?;
         if children(tile, "animation")
             .any(|animation| children(animation, "frame").next().is_some())
         {
-            let mut entry = fields(tile, &[], &["id"], &[], &[])?;
             // The stage importer only needs to know which source tiles are animated.
             entry.insert("animation".into(), json!([{}]));
-            animated.push(Value::Object(entry));
+        }
+        if entry.contains_key("animation") || entry.contains_key("properties") {
+            tiles.push(Value::Object(entry));
         }
     }
-    if !animated.is_empty() {
-        data.insert("tiles".into(), Value::Array(animated));
+    if !tiles.is_empty() {
+        data.insert("tiles".into(), Value::Array(tiles));
     }
     Ok(data)
 }
@@ -218,11 +224,22 @@ fn layer(node: Node<'_, '_>) -> Result<Fields, String> {
 }
 
 fn marker(node: Node<'_, '_>) -> Result<Fields, String> {
-    let mut data = fields(node, &["name", "class", "type"], &["id"], &["x", "y"], &[])?;
+    let mut data = fields(
+        node,
+        &["name", "class", "type", "template"],
+        &["id", "gid"],
+        &["x", "y", "width", "height", "rotation"],
+        &[],
+    )?;
     data.insert(
         "point".into(),
         json!(children(node, "point").next().is_some()),
     );
+    for shape in ["ellipse", "polygon", "polyline", "text"] {
+        if children(node, shape).next().is_some() {
+            data.insert(shape.into(), json!(true));
+        }
+    }
     attach_properties(node, &mut data)?;
     Ok(data)
 }

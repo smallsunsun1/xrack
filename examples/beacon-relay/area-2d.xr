@@ -52,3 +52,102 @@ export component Area2DProbe inherits Window {
         }
     }
 }
+
+export component AreaOccupancyProbe inherits Window {
+    width: 150px; height: 100px;
+    in-out property <bool> first-present: false;
+    in-out property <bool> second-present: false;
+    in-out property <bool> scanning: true;
+    in-out property <int> second-layer: 1;
+    in-out property <string> second-tag: "rover";
+    out property <int> count <- gate.overlap-count;
+    out property <[int]> handles <- gate.overlap-handles;
+    out property <[string]> tags <- gate.overlap-tags;
+    out property <int> silent-count <- silent.overlap-count;
+    out property <int> enters: 0;
+    out property <int> exits: 0;
+    out property <int> first-enter-count: -1;
+    out property <int> first-exit-count: -1;
+
+    gate := Area2D {
+        x: 20px; y: 20px; width: 80px; height: 60px; monitoring <- root.scanning; monitorable: false;
+        area-entered(other, handle) => {
+            if root.enters == 0 { root.first-enter-count = self.overlap-count; }
+            root.enters += 1;
+        }
+        area-exited(other, handle) => {
+            if root.exits == 0 { root.first-exit-count = self.overlap-count; }
+            root.exits += 1;
+        }
+    }
+    silent := Area2D { x: 20px; y: 20px; width: 80px; height: 60px; monitorable: false; }
+    if root.first-present: first := Area2D {
+        x: 32px; y: 32px; width: 10px; height: 10px; area-tag: "rover"; monitoring: false;
+    }
+    if root.second-present: second := Area2D {
+        x: 73px; y: 65px; width: 10px; height: 10px; area-tag <- root.second-tag;
+        collision-layer <- root.second-layer; monitoring: false;
+    }
+    Camera2D {
+        width: 150px; height: 100px;
+        unrelated := Area2D { x: 45px; y: 45px; width: 10px; height: 10px; area-tag: "outside-world"; monitoring: false; }
+    }
+}
+
+export component AreaCrossingsProbe inherits Window {
+    width: 150px; height: 100px;
+    in-out property <length> rover-x: 5px;
+    in-out property <length> rover-width: 4px;
+    in-out property <length> gate-offset: 0px;
+    in-out property <int> rover-epoch: 0;
+    in-out property <int> gate-mask: 1;
+    out property <int> crossings: 0;
+    out property <int> enters: 0;
+    out property <int> exits: 0;
+    out property <int> gate-occupancy <- first.overlap-count;
+    out property <int> unrelated-crossings: 0;
+    out property <float> first-fraction: -1;
+    out property <float> second-fraction: -1;
+    out property <int> last-handle: 0;
+    out property <string> last-tag: "";
+    out property <string> trace: "";
+
+    Camera2D {
+        width: 150px; height: 100px;
+        first := Area2D {
+            x <- 31px + root.gate-offset; y: 20px; width: 8px; height: 24px;
+            area-shape: "ellipse"; collision-mask <- root.gate-mask; monitorable: false;
+            area-entered(other, handle) => { root.enters += 1; }
+            area-exited(other, handle) => { root.exits += 1; }
+            area-crossed(other, handle, fraction) => {
+                root.crossings += 1;
+                root.last-handle = handle;
+                root.last-tag = other;
+                root.first-fraction = fraction;
+                root.trace = root.trace + "A";
+            }
+        }
+        second := Area2D {
+            x <- 68px + root.gate-offset; y: 23px; width: 8px; height: 18px;
+            area-shape: "capsule"; collision-mask <- root.gate-mask; monitorable: false;
+            area-crossed(other, handle, fraction) => {
+                root.crossings += 1;
+                root.second-fraction = fraction;
+                root.trace = root.trace + "B";
+            }
+        }
+        scout := Area2D {
+            x <- root.rover-x; y: 28px; width <- root.rover-width; height: 6px;
+            area-tag: "scout"; area-shape: "ellipse"; monitoring: false;
+            area-sweep-epoch <- root.rover-epoch;
+        }
+    }
+    Camera2D {
+        width: 150px; height: 100px;
+        unrelated := Area2D {
+            x: 40px; y: 27px; width: 5px; height: 8px; monitorable: false;
+            area-crossed(other, handle) => { root.unrelated-crossings += 1; }
+        }
+    }
+    Text { text <- root.trace; }
+}

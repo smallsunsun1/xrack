@@ -1,0 +1,210 @@
+import { GameTurns, TurnBudgetEffect, TurnParticipant } from "../../crates/xrack/ui/game_turns.xr";
+import { GridBoard3D } from "../../crates/xrack/ui/grid_board3d.xr";
+import { GridRouteMotion } from "../../crates/xrack/ui/grid_route.xr";
+import { GridAim, GridTargeting } from "../../crates/xrack/ui/grid_targeting.xr";
+import { GridTerrain, GridTerrainChange } from "../../crates/xrack/ui/grid_terrain.xr";
+import { GridTurnGoal, GridTurnPlan, GridTurnPlanner } from "../../crates/xrack/ui/grid_turn_planner.xr";
+import { GridContactMemory, GridSightContact, GridSightEntity } from "../../crates/xrack/ui/tile_exploration.xr";
+
+import { GridTurnGame } from "../../crates/xrack/ui/grid_turn_game.xr";
+
+export component TurnRelay inherits GridTurnGame {
+    title: "XRack · Turn Relay";
+    initial-stage: @text-file("turn-relay-yard.xrstage");
+    secondary-stage: @text-file("turn-relay-crossing.xrstage");
+}
+
+export component TurnProbe inherits Window {
+    out property <int> round <- turns.round;
+    out property <int> ticket <- turns.active.ticket;
+    out property <int> remaining <- turns.active.remaining;
+    out property <int> budget <- turns.active.budget;
+    out property <int> observed-budget;
+    out property <bool> event-queued;
+    out property <string> id <- turns.active.participant.id;
+    out property <string> log;
+
+    turns := GameTurns {
+        began(turn) => {
+            root.observed-budget = turn.budget;
+            root.event-queued = turns.schedule-budget(turn.ticket, turn.participant.id,
+                TurnBudgetEffect { id: "from-event", adjustment: 1, turns: 1 }, 0);
+            root.log += Strings.format("{}:{};", turns.round, turn.participant.id);
+        }
+    }
+
+    pure function participant(id: string, initiative: int, points: int) -> TurnParticipant {
+        TurnParticipant { id: id, initiative: initiative, action-points: points }
+    }
+
+    callback start(invalid: bool) -> bool => {
+        turns.start(invalid ? [root.participant("a", 1, 2), root.participant("a", 2, 1)]
+            : [root.participant("a", 1, 2), root.participant("b", 4, 3), root.participant("c", 4, 0)])
+    }
+    callback join(id: string, initiative: int) -> bool => { turns.join(root.participant(id, initiative, 1)) }
+    callback remove(id: string) -> bool => { turns.remove(id) }
+    callback spend(ticket: int, cost: int) -> bool => { turns.spend(ticket, cost) }
+    callback queue(ticket: int, participant: string, id: string, adjustment: int, count: int, cost: int) -> bool => {
+        turns.schedule-budget(ticket, participant, TurnBudgetEffect { id: id, adjustment: adjustment, turns: count }, cost)
+    }
+    callback pending(participant: string, id: string) -> int => {
+        let effect = turns.pending-budget-effect(participant, id);
+        effect.turns
+    }
+    callback save-turn() -> [string] => { turns.save-state() }
+    callback restore-turn(tokens: [string]) -> bool => { turns.load-state(tokens) }
+    callback end(ticket: int) -> bool => { turns.end(ticket) }
+}
+
+export component ReachProbe inherits Window {
+    private property <[int]> tiles: [0, 0, 0];
+    out property <[int]> reachable <- Tiles2D.reach-costs(root.tiles, 3, 0, 2, [1]);
+    out property <int> before-wall;
+    out property <int> after-wall;
+
+    callback block-middle() => {
+        let before = Tiles2D.reach-costs(root.tiles, 3, 0, 2, [1]);
+        Model.set(root.tiles, 1, 1);
+        let after = Tiles2D.reach-costs(root.tiles, 3, 0, 2, [1]);
+        root.before-wall = Model.at(before, 2, -2);
+        root.after-wall = Model.at(after, 2, -2);
+    }
+}
+
+export component GridRouteProbe inherits Window {
+    in-out property <int> blocked: -1;
+    in-out property <int> initial: 5;
+    out property <int> cell <- motion.cell;
+    out property <int> target <- motion.pose.to;
+    out property <float> progress <- motion.pose.progress;
+    out property <bool> moving <- motion.moving;
+    out property <bool> reentrant;
+    out property <string> events;
+
+    private property <[int]> path: [5, 4, 7];
+
+    motion := GridRouteMotion {
+        initial-cell <- root.initial; ticks-per-cell: 4;
+        can-enter(from, to) => { to != root.blocked }
+        entered(from, to) => {
+            root.events += Strings.format("{}>{}:{};", from, to, motion.cell);
+            root.reentrant = motion.place(99);
+        }
+        ended(outcome) => {
+            root.events += match outcome {
+                Arrived(at) => Strings.format("arrived:{};", at),
+                Blocked(at, next) => Strings.format("blocked:{}>{};", at, next),
+                Cancelled(at) => Strings.format("cancelled:{};", at),
+            };
+        }
+    }
+
+    callback begin(invalid: bool) -> bool => { motion.follow(invalid ? [5, 6] : root.path, 3) }
+    callback step() -> bool => { motion.step() }
+    callback cancel() -> bool => { motion.cancel() }
+    callback place(cell: int) -> bool => { motion.place(cell) }
+    callback rewrite-destination() => { Model.set(root.path, 2, 1); }
+}
+
+export component GridAimProbe inherits Window {
+    in-out property <int> source: 0;
+    in-out property <int> target: 2;
+    in-out property <int> limit: 3;
+    out property <int> distance <- root.result.distance;
+    out property <string> state <- match root.result.state {
+        Invalid => "invalid", TooClose => "too close", OutOfRange => "out of range", Occluded => "occluded", Clear => "clear",
+    };
+
+    private property <GridAim> result <- targeting.aim(root.source, root.target);
+    private property <[int]> tiles: [0, 1, 0, 0, 0, 0, 0, 0];
+
+    targeting := GridTargeting { tiles <- root.tiles; columns: 3; max-range <- root.limit; }
+
+    callback set-wall(cell: int, wall: bool) => { Model.set(root.tiles, cell, wall ? 1 : 0); }
+}
+
+export component GridContactProbe inherits Window {
+    in-out property <string> board: "alpha";
+    out property <int> last-cell <- root.sample.cell;
+    out property <bool> seen-now <- root.sample.seen-now;
+    out property <int> count <- Model.count(contacts.contacts);
+
+    private property <[int]> states: [2, 0, 0, 0];
+    private property <GridSightContact> sample <- contacts.contact("scout");
+    private property <[GridSightEntity]> absent;
+
+    contacts := GridContactMemory { states <- root.states; map-key <- root.board; }
+
+    callback sight(cell: int, state: int) => { Model.set(root.states, cell, state); }
+    callback report(cell: int, duplicate: bool) -> bool => {
+        let entity = GridSightEntity { id: "scout", cell: cell };
+        contacts.observe(duplicate ? [entity, entity] : cell == -1 ? root.absent : [entity])
+    }
+}
+
+export component GridBoardProbe inherits Window {
+    in-out property <bool> singular: false;
+    in-out property <int> columns: 3;
+    out property <bool> valid <- board.valid;
+
+    board := GridBoard3D {
+        columns <- root.columns; rows: 2;
+        frame <- Transform3D.from-basis(Point3D.new(-2, 3, 4), Vector3D.new(0, 0, 2),
+            root.singular ? Vector3D.new(0, 0, 2) : Vector3D.new(0, 3, 0), Vector3D.new(-4, 0, 0));
+    }
+
+    callback center(cell: int, height: float) -> point3d => { board.center(cell, height, Point3D.new(-99, -99, -99)) }
+    callback locate(world: point3d) -> int => { board.cell-at(world) }
+}
+
+export component GridTerrainProbe inherits Window {
+    out property <[int]> tiles <- terrain.tiles;
+    out property <int> revision <- terrain.revision;
+    out property <bool> modified <- terrain.modified;
+    private property <[int]> source: [0, 0, 1, 0];
+
+    terrain := GridTerrain {
+        source <- root.source;
+        can-change(change, current) => { change.cell != 1 || change.tile != 1 }
+    }
+
+    callback edit(first-cell: int, first-tile: int, second-cell: int, second-tile: int) -> string => {
+        let result = terrain.apply([GridTerrainChange { cell: first-cell, tile: first-tile },
+            GridTerrainChange { cell: second-cell, tile: second-tile }]);
+        match result {
+            Applied => "applied", Unchanged => "unchanged", InvalidCell => "invalid", Duplicate => "duplicate", Denied => "denied",
+        }
+    }
+    callback change-source() => { Model.set(root.source, 0, 7); }
+    callback reset() => { terrain.reset(); }
+}
+
+export component GridTurnPlannerProbe inherits Window {
+    out property <string> goal <- root.result.goal.id;
+    out property <int> destination <- root.result.destination;
+    out property <int> cost <- root.result.movement-cost;
+    out property <[int]> path <- root.result.path;
+    out property <bool> ready <- root.result.ready-to-act;
+    out property <string> kind <- match root.result.kind { Wait => "wait", Move => "move", AtGoal => "at goal", };
+
+    private property <GridTurnPlan> result;
+    private property <[int]> tiles: [0, 0, 1, 0, 0, 0, 0, 0, 0];
+    private property <[int]> costs: [1, 1, 1, 1, 8, 1, 1, 1, 1];
+    private property <[GridTurnGoal]> goals: [
+        GridTurnGoal { id: "signal", cell: 2, priority: 10, arrival-cost: 2 },
+        GridTurnGoal { id: "farther", cell: 8, priority: 1, arrival-cost: 0 },
+        GridTurnGoal { id: "nearer", cell: 6, priority: 1, arrival-cost: 1 },
+    ];
+    private property <[GridTurnGoal]> tied: [
+        GridTurnGoal { id: "south", cell: 3, priority: 1, arrival-cost: 0 },
+        GridTurnGoal { id: "east", cell: 1, priority: 1, arrival-cost: 0 },
+    ];
+
+    planner := GridTurnPlanner { tiles <- root.tiles; columns: 3; costs <- root.costs; }
+
+    callback choose(start: int, points: int, tie: bool) => {
+        root.result = planner.plan(start, points, tie ? root.tied : root.goals);
+    }
+    callback open-signal() => { Model.set(root.tiles, 2, 0); }
+    callback price-east(cost: int) => { Model.set(root.costs, 1, cost); }
+}

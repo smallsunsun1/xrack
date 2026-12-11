@@ -91,6 +91,7 @@ test_suite(
         "//crates/xrack-lsp/vscode:preview_test",
         "//crates/xrack-lsp/vscode:preview_gamepad_test",
         "//crates/xrack-lsp/vscode:scene_translation_test",
+        "//crates/xrack-lsp/vscode:stage_grid_test",
     ],
 )
 

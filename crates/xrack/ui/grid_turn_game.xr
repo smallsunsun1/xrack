@@ -1,0 +1,861 @@
+import { GameSaveHistory } from "game_history.xr";
+import { GameSaveCodec, GameSaveSection } from "game_save.xr";
+import { GameTurns, TurnBudgetEffect, TurnParticipant, TurnSavedParticipant, TurnSaveState } from "game_turns.xr";
+import { GridBoard3D } from "grid_board3d.xr";
+import { GridRouteMotion, GridRoutePose } from "grid_route.xr";
+import { GridAim, GridAimState, GridTargeting } from "grid_targeting.xr";
+import { GridTerrain, GridTerrainChange, GridTerrainEdit } from "grid_terrain.xr";
+import { GridTurnGoal, GridTurnPlan, GridTurnPlanKind, GridTurnPlanner } from "grid_turn_planner.xr";
+import { GridTurnStage, GridTurnStageCodec, GridTurnStageIssue } from "grid_turn_stage.xr";
+import { GridContactMemory, GridSightContact, GridSightEntity, TileExploration2D, TileSightSource2D } from "tile_exploration.xr";
+
+export component GridTurnGame inherits Window {
+    title: "XRack · Turn Grid"; width: 794px; height: 449px; background: #132029;
+
+    in property <string> initial-stage;
+    in property <string> secondary-stage;
+    in property <string> initial-stage-id: "signal-yard";
+    in property <string> secondary-stage-id: "crossing";
+    in-out property <bool> autoplay: true;
+    out property <string> scenario-id;
+    out property <int> stage-columns <- root.stage.columns;
+    out property <int> stage-rows <- root.stage.rows;
+    out property <string> active-id <- turns.active.participant.id;
+    out property <int> round <- turns.round;
+    out property <int> points <- turns.active.remaining;
+    out property <int> pilot <- pilot-motion.cell;
+    out property <int> scout <- scout-motion.cell;
+    out property <GridTurnPlan> scout-plan;
+    out property <string> winner;
+    out property <bool> moving <- pilot-motion.moving || scout-motion.moving;
+    out property <bool> fog-enabled: false;
+    out property <bool> alternate-view: false;
+    out property <bool> gate-open <- root.gate-cell >= 0 && root.walkable(root.gate-cell);
+    out property <bool> gate-enabled <- root.pilot-active && !root.moving && root.pilot == root.switch-cell
+        && root.points >= 1 && (!root.gate-open || !root.gate-occupied);
+    out property <string> save-status;
+    out property <bool> can-undo <- root.history-idle && history.can-undo;
+    out property <bool> can-redo <- root.history-idle && history.can-redo;
+    out property <int> history-count <- history.count;
+    out property <[int]> sight-states <- exploration.states;
+    out property <GridSightContact> scout-contact <- contacts.contact("Scout");
+    out property <bool> scout-visible <- root.stage-ready && (!root.fog-enabled || root.scout-contact.seen-now);
+    out property <point2d> pilot-map-position <- root.map-position(pilot-motion.pose);
+    out property <point3d> pilot-world-position <- root.world-position(pilot-motion.pose);
+    out property <GridAim> jam-aim <- root.scout-visible ? targeting.aim(root.pilot, root.scout)
+        : GridAim { state: GridAimState::Invalid, distance: -1 };
+    out property <bool> scout-jammed <- root.jam-effect.turns > 0;
+    out property <bool> pilot-charged <- root.charge-effect.turns > 0;
+    out property <bool> jam-enabled <- root.link-visible && !root.scout-jammed && root.shown-points >= 2;
+    out property <bool> charge-enabled <- root.pilot-active && !root.moving && !root.pilot-charged && root.shown-points >= 2;
+    out property <[int]> reachable <- root.pilot-active && !root.moving ? Tiles2D.reach-costs(
+        root.fog-enabled ? root.observed-map : root.walls, root.columns, root.pilot,
+        root.shown-points, [1], root.costs, root.fog-enabled ? [] : [root.scout]) : [];
+    out property <[int]> preview-route <- root.move-enabled && (map-hover.hovered || deck-hover.hovered)
+        ? root.path-to(root.hovered-cell) : root.empty-path;
+
+    private property <GridTurnStage> stage;
+    private property <GridTurnStage> checked-stage;
+    private property <GridTurnStage> empty-stage;
+    private property <string> stage-text;
+    private property <string> live-stage-text;
+    private property <string> live-scenario-id;
+    private property <bool> stage-rules-changed;
+    private property <bool> stage-edit-pending;
+    private property <bool> attempted-stage: false;
+    private property <bool> stage-ready <- root.scenario-id != "";
+    private property <int> columns <- Math.max(1, root.stage.columns);
+    private property <int> rows <- Math.max(1, root.stage.rows);
+    private property <int> cell-count <- Model.count(root.stage.tiles);
+    private property <length> cell-size <- Math.min(32px, Math.min(288px / root.columns, 192px / root.rows));
+    private property <length> map-left <- (364px - root.columns * root.cell-size) / 2;
+    private property <length> map-top <- 42px + (192px - root.rows * root.cell-size) / 2;
+    private property <float> camera-scale <- Math.max(root.columns / 8.0, root.rows / 6.0);
+    private property <int> relay-cell <- root.stage.signal;
+    private property <int> claim-cost: 2;
+    private property <int> switch-cell <- root.stage.switch-cell;
+    private property <int> gate-cell <- root.stage.gate;
+    private property <bool> gate-occupied <- root.pilot == root.gate-cell || root.scout == root.gate-cell;
+    private property <length> deck-x: 406px;
+    private property <length> deck-y: 100px;
+    private property <length> deck-width: 364px;
+    private property <length> deck-height: 241px;
+    private property <int> shown-points <- root.round == 0 ? 3 : root.points;
+    private property <TurnBudgetEffect> jam-effect <- turns.pending-budget-effect("Scout", "jam");
+    private property <TurnBudgetEffect> charge-effect <- turns.pending-budget-effect("Pilot", "charge");
+    private property <bool> pilot-active <- root.stage-ready && root.winner == "" && (root.round == 0 || root.active-id == "Pilot");
+    private property <bool> move-enabled <- root.pilot-active && !root.moving && (root.round == 0 || root.points > 0);
+    private property <bool> claim-enabled <- root.pilot-active && !root.moving && root.pilot == root.relay-cell
+        && root.points >= root.claim-cost;
+    private property <point2d> scout-map-position <- root.map-position(scout-motion.pose);
+    private property <point3d> scout-world-position <- root.world-position(scout-motion.pose);
+    private property <bool> scout-drawn <- root.scout-visible
+        && (!root.fog-enabled || !scout-motion.moving || root.sight-at(scout-motion.pose.to) == 2);
+    private property <bool> scout-remembered <- root.fog-enabled && root.scout-contact.id != "" && !root.scout-contact.seen-now;
+    private property <point2d> scout-memory-position <- Point2D.new(
+        root.tile-x(root.scout-contact.cell) + root.cell-size * 0.1875,
+        root.tile-y(root.scout-contact.cell) + root.cell-size * 0.1875);
+    private property <bool> link-visible <- root.pilot-active && !root.moving && root.jam-aim.state == GridAimState::Clear;
+    private property <color> link-color <- root.scout-jammed ? #84dfaa : #ffc77f;
+    private property <vector3d> link-direction <- Vector3D.new(root.scout-world-position.x - root.pilot-world-position.x,
+        0, root.scout-world-position.z - root.pilot-world-position.z);
+    private property <[int]> walls <- terrain.tiles;
+    private property <[int]> costs <- root.stage.costs;
+    private property <[int]> pilot-map;
+    private property <[int]> empty-path;
+    private property <int> hovered-cell: -1;
+    private property <int> move-origin: -1;
+    private property <bool> history-idle <- !root.moving && (root.active-id == "Pilot" || root.winner != "");
+    private property <[string]> checkpoint;
+    private property <TurnSavedParticipant> missing-seat;
+    private property <TurnParticipant> missing-participant;
+    private property <[int]> observed-map;
+    private property <[int]> scout-map;
+    private property <GridTurnPlan> no-plan;
+    private property <bool> show-scout-route <- scout-motion.moving && !root.fog-enabled;
+    private property <[int]> shown-route <- root.show-scout-route ? root.scout-plan.path : root.preview-route;
+    private property <int> route-origin <- root.show-scout-route ? root.scout : root.pilot;
+    private property <color> route-color <- root.show-scout-route ? #ffcf99 : #b4fff2;
+    private property <GridTurnGoal> scout-target <- GridTurnGoal {
+        id: "signal", cell: root.relay-cell, priority: 10, arrival-cost: root.claim-cost,
+    };
+    private property <[GridTurnGoal]> scout-goals <- root.pilot != root.relay-cell ? [root.scout-target] : [
+        root.scout-target,
+        GridTurnGoal { id: "west approach", cell: root.relay-cell % root.columns > 0 ? root.relay-cell - 1 : -1, priority: 1, arrival-cost: 0 },
+        GridTurnGoal { id: "east approach", cell: root.relay-cell % root.columns + 1 < root.columns ? root.relay-cell + 1 : -1, priority: 1, arrival-cost: 0 },
+        GridTurnGoal { id: "south approach", cell: root.relay-cell + root.columns, priority: 1, arrival-cost: 0 },
+        GridTurnGoal { id: "north approach", cell: root.relay-cell - root.columns, priority: 1, arrival-cost: 0 },
+    ];
+    private property <[TurnParticipant]> participants: [
+        TurnParticipant { id: "Pilot", initiative: 2, action-points: 3 },
+        TurnParticipant { id: "Scout", initiative: 1, action-points: 2 },
+    ];
+
+    turns := GameTurns {
+        began(turn) => {
+            if turns.round > 1 && turn.participant.id == "Pilot" {
+                root.record-history(Strings.format("Round {}", turns.round));
+            }
+        }
+    }
+    save-codec := GameSaveCodec {}
+    stage-codec := GridTurnStageCodec {}
+    terrain := GridTerrain {
+        source <- root.stage.tiles;
+        can-change(change, current) => { change.cell == root.gate-cell && (change.tile == 0 || !root.gate-occupied) }
+    }
+    history := GameSaveHistory {
+        apply(tokens) => { root.apply-save(tokens) }
+    }
+    board := GridBoard3D {
+        columns <- root.columns; rows <- root.rows;
+        frame <- Transform3D.from-trs(Point3D.new(-root.columns / 2.0, 0, -root.rows / 2.0),
+            Quaternion3D.identity(), Vector3D.new(1, 1, 1));
+    }
+    targeting := GridTargeting { tiles <- root.walls; columns <- root.columns; }
+    scout-planner := GridTurnPlanner { tiles <- root.scout-map; columns <- root.columns; costs <- root.costs; }
+    exploration := TileExploration2D {
+        tiles <- root.walls; map-columns <- root.columns;
+        tile-width <- root.cell-size; tile-height <- root.cell-size;
+    }
+    exploration-check := TileExploration2D { tiles <- root.checked-stage.tiles; map-columns <- root.checked-stage.columns; }
+    contacts := GridContactMemory { states <- exploration.states; }
+    pilot-motion := GridRouteMotion {
+        initial-cell <- root.stage.pilot;
+        can-enter(from, to) => { root.can-step("Pilot", to) }
+        entered(from, to) => { root.commit-step(from, to); }
+        ended(outcome) => {
+            let settled = match outcome { Arrived(_) => true, Blocked(_, _) => true, Cancelled(_) => false, };
+            if settled && (root.pilot != root.move-origin || root.stage-edit-pending) { root.record-history("Move"); }
+        }
+    }
+    scout-motion := GridRouteMotion {
+        initial-cell <- root.stage.scout;
+        can-enter(from, to) => { root.can-step("Scout", to) }
+        entered(from, to) => { root.commit-step(from, to); }
+        ended(outcome) => {
+            let pass = match outcome { Arrived(_) => root.points == 0, Blocked(_, _) => true, Cancelled(_) => false, };
+            if pass && root.active-id == "Scout" { turns.end(turns.active.ticket); }
+        }
+    }
+    motion-clock := GameClock {
+        running <- root.autoplay && root.moving; steps-per-second: 60;
+        step(delta, elapsed, tick) => { root.step-movement(); }
+    }
+    scout-clock := Timer {
+        interval: 350; running <- root.autoplay && root.active-id == "Scout" && root.winner == "";
+        repeat: true;
+        triggered => { root.scout-step(); }
+    }
+    stage-clock := Timer {
+        interval: 1; running <- !root.attempted-stage; repeat: false;
+        triggered => { root.initialize(); }
+    }
+
+    pure function walkable(cell: int) -> bool { Model.at(root.walls, cell, 1) == 0 }
+    pure function cost-to(cell: int) -> int { Model.at(root.reachable, cell, -1) }
+    pure function sight-at(cell: int) -> int { Model.at(root.sight-states, cell, 0) }
+    pure function tile-color(cell: int) -> color {
+        let seen = root.sight-at(cell);
+        root.fog-enabled && seen == 0 ? #162630 : root.fog-enabled && seen == 1 && root.cost-to(cell) <= 0
+            ? (!root.walkable(cell) ? #263a45 : cell == root.relay-cell ? #305b51
+                : Model.at(root.costs, cell, 1) > 1 ? #584a3e : #2c464f) : root.board-color(cell)
+    }
+    pure function board-color(cell: int) -> color {
+        !root.walkable(cell) ? (cell == root.gate-cell ? #80513f : #293e49)
+        : cell == root.switch-cell ? (root.cost-to(cell) > 0 ? #675b90 : #4e426b)
+        : cell == root.relay-cell
+            ? (root.cost-to(cell) > 0 ? #5aa477 : #3a715a) : root.cost-to(cell) > 0
+            ? #397c82 : Model.at(root.costs, cell, 1) > 1 ? #6c5849 : #385866
+    }
+    pure function position(cell: int, height: float) -> point3d {
+        board.center(cell, height, Point3D.new(0, height, 0))
+    }
+    pure function tile-x(cell: int) -> length { root.map-left + (cell % root.columns) * root.cell-size }
+    pure function tile-y(cell: int) -> length { root.map-top + (cell / root.columns) * root.cell-size }
+    pure function world-position(pose: GridRoutePose) -> point3d {
+        let start = root.position(pose.from, 0.38);
+        let target = root.position(pose.to, 0.38);
+        Point3D.new(start.x + (target.x - start.x) * pose.progress, start.y,
+            start.z + (target.z - start.z) * pose.progress)
+    }
+    pure function map-position(pose: GridRoutePose) -> point2d {
+        let at = root.world-position(pose);
+        Point2D.new(root.map-left + (at.x + root.columns / 2.0 - 0.3125) * root.cell-size,
+            root.map-top + (at.z + root.rows / 2.0 - 0.3125) * root.cell-size)
+    }
+
+    callback initialize() -> bool => { root.stage-ready || root.select-scenario(0) }
+
+    callback select-scenario(index: int) -> bool => {
+        (index == 0 || (index == 1 && root.secondary-stage != ""))
+            && root.import-scenario(index == 0 ? root.initial-stage-id : root.secondary-stage-id,
+                index == 0 ? root.initial-stage : root.secondary-stage)
+    }
+
+    callback import-scenario(id: string, text: string) -> bool => {
+        root.attempted-stage = true;
+        let decoded = stage-codec.decode(text);
+        let accepted = root.start-scenario(id, text, decoded, false);
+        if accepted {
+            root.live-stage-text = "";
+            root.live-scenario-id = "";
+        } else { root.save-status = "Scenario rejected"; }
+        accepted
+    }
+
+    callback start-scenario(id: string, text: string, decoded: GridTurnStage, replace-run: bool) -> bool => {
+        let ready = (replace-run || !root.moving) && id != "" && Strings.trim(id) == id
+            && decoded.issue == GridTurnStageIssue::Valid;
+        let accepted = ready && (!root.stage-ready || turns.start(root.participants));
+        if accepted {
+            root.attempted-stage = true;
+            root.stage = decoded;
+            root.scenario-id = id;
+            root.stage-text = text;
+            root.reset-board();
+            root.save-status = "";
+        }
+        accepted
+    }
+
+    callback changes-rules(decoded: GridTurnStage) -> bool => {
+        let current = root.stage;
+        root.stage-rules-changed = decoded.pilot != current.pilot || decoded.scout != current.scout
+            || decoded.signal != current.signal || decoded.gate != current.gate
+            || decoded.switch-cell != current.switch-cell;
+        for tile[cell] in decoded.tiles {
+            if !root.stage-rules-changed {
+                root.stage-rules-changed = tile != Model.at(current.tiles, cell, -1)
+                    || Model.at(decoded.costs, cell, -1) != Model.at(current.costs, cell, -1);
+            }
+        }
+        root.stage-rules-changed
+    }
+
+    callback reload-stage(contents: string) -> bool => {
+        let decoded = stage-codec.decode(contents);
+        let id = root.stage-ready ? root.scenario-id : root.initial-stage-id;
+        let same-size = root.stage-ready && decoded.columns == root.stage.columns && decoded.rows == root.stage.rows;
+        let open = root.gate-open && decoded.gate >= 0;
+        let safe = root.round == 0 || (root.saved-walkable(decoded, root.pilot, open)
+            && root.saved-walkable(decoded, root.scout, open));
+        let ready = decoded.issue == GridTurnStageIssue::Valid;
+        let accepted = ready && (same-size ? safe : root.start-scenario(id, contents, decoded, true));
+        if accepted {
+            if same-size {
+                let changed = root.changes-rules(decoded);
+                root.stage-text = contents;
+                if changed {
+                    root.stage = decoded;
+                    if root.round == 0 { root.reset-board(); }
+                    else { root.apply-live-board(decoded, open); }
+                    root.save-status = "Stage updated";
+                }
+            }
+            root.live-stage-text = contents;
+            root.live-scenario-id = id;
+        }
+        accepted
+    }
+
+    callback apply-live-board(decoded: GridTurnStage, open: bool) => {
+        if (root.winner == "Pilot" && root.pilot != decoded.signal)
+            || (root.winner == "Scout" && root.scout != decoded.signal) {
+            root.winner = "";
+        }
+        root.hovered-cell = -1;
+        if !scout-motion.moving { root.scout-plan = root.no-plan; }
+        terrain.reset();
+        if open { terrain.apply([GridTerrainChange { cell: decoded.gate, tile: 0 }]); }
+        let last = root.scout-contact.cell;
+        if last >= 0 && (last == root.pilot || !root.saved-walkable(decoded, last, true)) { contacts.reset(); }
+        root.refresh-maps();
+        root.refresh-vision();
+        root.stage-edit-pending = true;
+        root.record-history("Stage edited");
+    }
+
+    callback prepare() => {
+        if root.round == 0 && turns.start(root.participants) {
+            root.refresh-maps();
+            root.refresh-vision();
+            history.begin(root.capture-save(), "First turn");
+        }
+    }
+
+    callback refresh-maps() => {
+        root.pilot-map = [];
+        root.scout-map = [];
+        for tile[cell] in root.walls {
+            Model.append(root.pilot-map, cell == root.scout ? 1 : tile);
+            Model.append(root.scout-map, cell == root.pilot ? 1 : tile);
+        }
+    }
+
+    callback refresh-vision() => {
+        let center = Point2D.new((root.pilot % root.columns + 0.5) * root.cell-size,
+            (root.pilot / root.columns + 0.5) * root.cell-size);
+        exploration.observe([TileSightSource2D { position: center, radius: root.cell-size * 3 }]);
+        contacts.observe([GridSightEntity { id: "Scout", cell: root.scout }]);
+        root.observed-map = [];
+        for tile[cell] in root.walls {
+            let blocked = root.sight-at(cell) == 0 || (cell == root.scout && root.scout-contact.seen-now);
+            Model.append(root.observed-map, blocked ? 1 : tile);
+        }
+    }
+
+    callback set-fog(enabled: bool) => {
+        root.refresh-vision();
+        root.fog-enabled = enabled;
+    }
+
+    callback rotate-view() => {
+        root.alternate-view = !root.alternate-view;
+        root.hovered-cell = -1;
+    }
+
+    callback preview-cell(cell: int) => {
+        if root.round == 0 && Model.is-empty(root.pilot-map) { root.refresh-maps(); }
+        root.hovered-cell = cell;
+    }
+
+    pure function can-step(id: string, target: int) -> bool {
+        root.winner == "" && root.active-id == id && root.walkable(target)
+            && target != (id == "Pilot" ? root.scout : root.pilot)
+            && root.points >= Model.at(root.costs, target, 1)
+    }
+
+    callback commit-step(from: int, to: int) => {
+        turns.spend(turns.active.ticket, Model.at(root.costs, to, 1));
+        let tile = Model.at(root.walls, from, 1);
+        if root.active-id == "Pilot" {
+            Model.set(root.scout-map, from, tile);
+            Model.set(root.scout-map, to, 1);
+        } else {
+            Model.set(root.pilot-map, from, tile);
+            Model.set(root.pilot-map, to, 1);
+        }
+        root.refresh-vision();
+    }
+
+    callback reset-board() => {
+        root.stage-edit-pending = false;
+        pilot-motion.cancel(); scout-motion.cancel();
+        pilot-motion.place(root.stage.pilot); scout-motion.place(root.stage.scout);
+        root.winner = "";
+        root.hovered-cell = -1;
+        root.scout-plan = root.no-plan;
+        terrain.reset();
+        root.refresh-maps();
+        exploration.reset();
+        contacts.reset();
+        root.refresh-vision();
+        if root.round > 0 { history.begin(root.capture-save(), "First turn"); }
+    }
+
+    callback reset() => {
+        if root.initialize() && turns.start(root.participants) {
+            if root.live-scenario-id == root.scenario-id && root.live-stage-text != ""
+                && root.live-stage-text != root.stage-text {
+                let decoded = stage-codec.decode(root.live-stage-text);
+                if decoded.issue == GridTurnStageIssue::Valid {
+                    root.stage = decoded;
+                    root.stage-text = root.live-stage-text;
+                }
+            }
+            root.reset-board();
+        }
+    }
+
+    callback store-save(tokens: [string]) -> bool => { root.checkpoint = tokens; true }
+    callback read-save() -> [string] => { root.checkpoint }
+
+    callback capture-save() -> [string] => {
+        save-codec.encode([
+            GameSaveSection { id: "board", tokens: ["turn-relay-2", root.pilot + "", root.scout + "",
+                root.winner, root.fog-enabled ? "1" : "0", root.alternate-view ? "1" : "0", root.scout-contact.cell + "",
+                root.gate-open ? "1" : "0"] },
+            GameSaveSection { id: "scenario", tokens: [root.scenario-id, root.stage-text] },
+            GameSaveSection { id: "turns", tokens: turns.save-state() },
+            GameSaveSection { id: "exploration", tokens: exploration.save-state() },
+        ])
+    }
+
+    callback record-history(label: string) => {
+        if root.history-idle {
+            let snapshot-label = root.stage-edit-pending ? "Stage edited" : label;
+            root.stage-edit-pending = false;
+            let saved = root.capture-save();
+            if history.count == 0 { history.begin(saved, snapshot-label); }
+            else { history.record(saved, snapshot-label); }
+        }
+    }
+
+    callback save-game() -> bool => {
+        let ready = root.stage-ready && !root.moving;
+        if ready { root.prepare(); }
+        let saved = ready && root.store-save(root.capture-save());
+        root.save-status = saved ? "Checkpoint saved" : ready ? "Checkpoint unavailable" : "Finish moving to save";
+        saved
+    }
+
+    pure function matches-seat(saved: TurnParticipant, expected: TurnParticipant) -> bool {
+        saved.id == expected.id && saved.initiative == expected.initiative && saved.action-points == expected.action-points
+    }
+
+    pure function valid-roster(saved: TurnSaveState) -> bool {
+        let pilot = Model.at(saved.participants, 0, root.missing-seat);
+        let scout = Model.at(saved.participants, 1, root.missing-seat);
+        saved.valid && Model.count(saved.participants) == 2
+            && root.matches-seat(pilot.participant, Model.at(root.participants, 0, root.missing-participant))
+            && root.matches-seat(scout.participant, Model.at(root.participants, 1, root.missing-participant))
+    }
+
+    pure function saved-walkable(layout: GridTurnStage, cell: int, gate-open: bool) -> bool {
+        cell == layout.gate ? gate-open : Model.at(layout.tiles, cell, 1) == 0
+    }
+
+    callback apply-save(tokens: [string]) -> bool => {
+        let bundle = save-codec.decode(tokens);
+        let board = save-codec.section(bundle, "board");
+        let scenario = save-codec.section(bundle, "scenario");
+        let schedule = save-codec.section(bundle, "turns");
+        let discovered = save-codec.section(bundle, "exploration");
+        let legacy-scenario = scenario.id == "";
+        let id = legacy-scenario ? root.initial-stage-id : Model.at(scenario.tokens, 0, "");
+        let stage-text = legacy-scenario ? root.initial-stage : Model.at(scenario.tokens, 1, "");
+        let layout = stage-codec.decode(stage-text);
+        let pilot = Strings.to-int(Model.at(board.tokens, 1, ""), -1);
+        let scout = Strings.to-int(Model.at(board.tokens, 2, ""), -1);
+        let winner = Model.at(board.tokens, 3, "");
+        let fog = Model.at(board.tokens, 4, "");
+        let view = Model.at(board.tokens, 5, "");
+        let last = Strings.to-int(Model.at(board.tokens, 6, ""), -2);
+        let version = Model.at(board.tokens, 0, "");
+        let count = Model.count(board.tokens);
+        let old = version == "turn-relay-1" && count == 7;
+        let gate = old ? "0" : Model.at(board.tokens, 7, "");
+        let open = gate == "1";
+        let valid-scenario = id != "" && Strings.trim(id) == id && (legacy-scenario || Model.count(scenario.tokens) == 2)
+            && layout.issue == GridTurnStageIssue::Valid;
+        let valid-board = bundle.valid && valid-scenario && (old || (version == "turn-relay-2" && count == 8))
+            && (gate == "0" || (open && layout.gate >= 0))
+            && root.saved-walkable(layout, pilot, open) && root.saved-walkable(layout, scout, open) && pilot != scout
+            && (last == -1 || (root.saved-walkable(layout, last, true) && last != pilot))
+            && (fog == "0" || fog == "1") && (view == "0" || view == "1")
+            && (winner == "" || (winner == "Pilot" && pilot == layout.signal) || (winner == "Scout" && scout == layout.signal));
+        let saved-turn = turns.inspect-state(schedule.tokens);
+        root.checked-stage = layout;
+        let restored = !root.moving && valid-board && root.valid-roster(saved-turn)
+            && (winner == "" || winner == saved-turn.active-id)
+            && exploration-check.can-load-state(discovered.tokens) && turns.load-state(schedule.tokens);
+        root.checked-stage = root.empty-stage;
+        if restored {
+            root.stage-edit-pending = false;
+            root.stage = layout;
+            root.scenario-id = id;
+            root.stage-text = stage-text;
+            root.attempted-stage = true;
+            pilot-motion.place(pilot);
+            scout-motion.place(scout);
+            root.winner = winner;
+            root.scout-plan = root.no-plan;
+            root.fog-enabled = fog == "1";
+            root.alternate-view = view == "1";
+            root.hovered-cell = -1;
+            terrain.reset();
+            if open { terrain.apply([GridTerrainChange { cell: root.gate-cell, tile: 0 }]); }
+            root.refresh-maps();
+            exploration.load-state(discovered.tokens);
+            if last >= 0 { contacts.restore([GridSightEntity { id: "Scout", cell: last }]); }
+            else { contacts.reset(); }
+            root.refresh-vision();
+        }
+        restored
+    }
+
+    callback continue-game() -> bool => {
+        let ready = !root.moving;
+        let tokens = ready ? root.read-save() : root.checkpoint;
+        let restored = ready && root.apply-save(tokens);
+        if restored {
+            if root.history-idle { history.begin(tokens, "Loaded checkpoint"); }
+            else { history.clear(); }
+        }
+        root.save-status = restored ? "Checkpoint restored" : !ready ? "Finish moving to load"
+            : Model.is-empty(tokens) ? "No saved checkpoint" : "Invalid checkpoint";
+        restored
+    }
+
+    callback undo-game() -> bool => {
+        let restored = root.can-undo && history.undo();
+        if restored { root.save-status = "Rewound to " + history.label; }
+        restored
+    }
+
+    callback redo-game() -> bool => {
+        let restored = root.can-redo && history.redo();
+        if restored { root.save-status = "Replayed " + history.label; }
+        restored
+    }
+
+    callback step-movement() -> bool => {
+        if pilot-motion.moving { pilot-motion.step() } else { scout-motion.step() }
+    }
+
+    callback move-pilot(dx: int, dy: int) -> bool => {
+        let cardinal = (dx == 1 || dx == -1) && dy == 0 || dx == 0 && (dy == 1 || dy == -1);
+        let ready = cardinal && root.move-enabled;
+        if ready { root.prepare(); }
+        let target = root.pilot + (ready ? dx + root.columns * dy : 0);
+        let started = ready && (!root.fog-enabled || root.sight-at(target) > 0)
+            && root.can-step("Pilot", target) && pilot-motion.follow([root.pilot, target], root.columns);
+        if started { root.move-origin = root.pilot; }
+        started
+    }
+
+    pure function path-to(cell: int) -> [int] {
+        let map = root.fog-enabled ? root.observed-map : root.pilot-map;
+        root.cost-to(cell) > 0 ? Tiles2D.find-path(map, root.columns, root.pilot, cell, [1], false, root.costs) : root.empty-path
+    }
+
+    pure function map-cell-at(point: point2d) -> int { Tiles2D.cell-index(root.walls, root.columns, root.cell-size, root.cell-size, point) }
+    pure function deck-cell-at(point: point2d) -> int { board.hit-cell(deck.hit(point)) }
+    pure function project-cell(cell: int) -> projectedpoint3d { deck.project(root.position(cell, 0.06)) }
+
+    callback move-to(cell: int) -> bool => {
+        let ready = root.cost-to(cell) > 0;
+        if ready { root.prepare(); }
+        let started = ready && pilot-motion.follow(root.path-to(cell), root.columns);
+        if started { root.move-origin = root.pilot; }
+        started
+    }
+
+    callback move-on-deck(point: point2d) -> bool => {
+        root.move-enabled && root.move-to(root.deck-cell-at(point))
+    }
+
+    callback claim(id: string) -> bool => {
+        let turn = turns.active;
+        let cell = id == "Pilot" ? root.pilot : root.scout;
+        let accepted = root.winner == "" && !root.moving && turn.participant.id == id && cell == root.relay-cell
+            && turns.spend(turn.ticket, root.claim-cost);
+        if accepted {
+            root.winner = id;
+            root.record-history(id + " secured the signal");
+        }
+        accepted
+    }
+
+    callback end-pilot() -> bool => {
+        root.prepare();
+        root.pilot-active && !root.moving && turns.end(turns.active.ticket)
+    }
+
+    callback jam() -> bool => {
+        let ready = root.jam-enabled;
+        if ready { root.prepare(); }
+        let accepted = ready && turns.schedule-budget(turns.active.ticket, "Scout",
+            TurnBudgetEffect { id: "jam", adjustment: -1, turns: 1 }, 2);
+        if accepted { root.record-history("Jam"); }
+        accepted
+    }
+
+    callback charge() -> bool => {
+        let ready = root.charge-enabled;
+        if ready { root.prepare(); }
+        let accepted = ready && turns.schedule-budget(turns.active.ticket, "Pilot",
+            TurnBudgetEffect { id: "charge", adjustment: 1, turns: 1 }, 2);
+        if accepted { root.record-history("Charge"); }
+        accepted
+    }
+
+    callback toggle-gate() -> bool => {
+        let opens = !root.gate-open;
+        let changed = root.gate-enabled
+            && terrain.apply([GridTerrainChange { cell: root.gate-cell, tile: opens ? 0 : 1 }]) == GridTerrainEdit::Applied;
+        if changed {
+            turns.spend(turns.active.ticket, 1);
+            root.refresh-maps();
+            root.refresh-vision();
+            root.record-history(opens ? "Open gate" : "Close gate");
+        }
+        changed
+    }
+
+    callback scout-step() -> bool => {
+        let turn = turns.active;
+        let ready = root.winner == "" && !root.moving && turn.participant.id == "Scout";
+        if ready {
+            let plan = scout-planner.plan(root.scout, root.points, root.scout-goals);
+            root.scout-plan = plan;
+            let captured = plan.kind == GridTurnPlanKind::AtGoal && plan.goal.id == "signal"
+                && plan.ready-to-act && root.claim("Scout");
+            if !captured {
+                let next = Model.at(plan.path, 1, -1);
+                let started = plan.kind == GridTurnPlanKind::Move && root.can-step("Scout", next)
+                    && scout-motion.follow([root.scout, next], root.columns);
+                if !started { turns.end(turn.ticket); }
+            }
+        }
+        ready
+    }
+
+    pure function jam-hint() -> string {
+        root.winner != "" ? "" : root.scout-jammed ? "Scout tagged · loses 1 AP next turn"
+        : root.active-id == "Scout" && root.scout-visible && root.scout-plan.kind == GridTurnPlanKind::Move
+            ? "Scout route · " + root.scout-plan.goal.id
+        : root.moving ? "Moving to destination" : !root.pilot-active ? ""
+        : !root.scout-visible ? (root.scout-remembered ? "Scout out of view · Last sighting marked" : "Scout outside current vision")
+        : match root.jam-aim.state {
+            Clear => root.jam-enabled ? "Clear signal · Jam costs 2 AP" : "Clear signal · Need 2 AP to jam",
+            Occluded => "Wall blocks the signal", OutOfRange => "Scout is out of signal range",
+            TooClose => "Scout is too close", Invalid => "Signal unavailable",
+        }
+    }
+
+    Text { x: 24px; y: 14px; text <- root.initial-stage-id == "signal-yard" ? "Turn Relay" : "Turn Grid"; font-size: 32px; color: #eff6f6; }
+    undo-button := Button {
+        x: 222px; y: 10px; width: 74px; height: 42px;
+        text: "Undo"; enabled <- root.can-undo; clicked => { root.undo-game(); }
+    }
+    redo-button := Button {
+        x: 306px; y: 10px; width: 74px; height: 42px;
+        text: "Redo"; enabled <- root.can-redo; clicked => { root.redo-game(); }
+    }
+    save-button := Button {
+        x: 390px; y: 10px; width: 82px; height: 42px;
+        text: "Save"; enabled <- !root.moving; clicked => { root.save-game(); }
+    }
+    load-button := Button {
+        x: 484px; y: 10px; width: 82px; height: 42px;
+        text: "Load"; enabled <- !root.moving; clicked => { root.continue-game(); }
+    }
+    rotate-button := Button {
+        x: 578px; y: 10px; width: 92px; height: 42px;
+        text: "Rotate"; accessible-name: "Change the 3D board viewpoint";
+        clicked => { root.rotate-view(); }
+    }
+    fog-button := Button {
+        x: 678px; y: 10px; width: 92px; height: 42px;
+        text <- root.fog-enabled ? "Fog on" : "Fog off";
+        accessible-name: "Toggle fog of war";
+        clicked => { root.set-fog(!root.fog-enabled); }
+    }
+    turn-status := Text {
+        x: 24px; y: 62px; color: #adc5cb;
+        text <- root.winner != "" ? root.winner + " secured the signal"
+            : Strings.format("{}    ·    Round {}", root.round == 0 ? "Pilot" : root.active-id, Math.max(1, root.round));
+    }
+    point-status := Text {
+        x: 442px; y: 62px; width: 328px; horizontal-alignment: right; color: #ffc77f;
+        text <- Strings.format("{} AP", root.shown-points);
+    }
+    route-status := Text {
+        x: 304px; y: 62px; width: 186px; horizontal-alignment: center; color: #99ede2;
+        text <- Model.count(root.preview-route) > 1 ? Strings.format("Route · {} AP", root.cost-to(root.hovered-cell)) : "";
+    }
+
+    Rectangle {
+        x: 24px; y: 100px; width: 364px; height: 241px; border-radius: 8px; background: #203642;
+        Text {
+            x: 14px; y: 11px; color: #e0f2f2;
+            text <- root.scenario-id == "signal-yard" ? "2D · Signal yard" : root.scenario-id == "crossing" ? "2D · Crossing"
+                : root.stage-ready ? "2D · Scenario" : "Loading scenario";
+        }
+        scenario-button := Button {
+            x: 246px; y: 2px; width: 104px; height: 38px;
+            visible <- root.secondary-stage != ""; enabled <- !root.moving;
+            text <- root.scenario-id == root.initial-stage-id ? "Crossing" : "Signal yard";
+            accessible-name: "Switch tactical scenario";
+            clicked => { root.select-scenario(root.scenario-id == root.initial-stage-id ? 1 : 0); }
+        }
+        for cell in root.cell-count: Rectangle {
+            x <- root.tile-x(cell); y <- root.tile-y(cell);
+            width <- root.cell-size * 0.9375; height <- root.cell-size * 0.9375; border-radius: 3px;
+            background <- root.tile-color(cell);
+        }
+        signal-link := Path {
+            visible <- root.link-visible;
+            width: 364px; height: 241px; viewbox-width: 364; viewbox-height: 241;
+            commands <- Strings.format("M {} {} L {} {}", (root.pilot-map-position.x + root.cell-size * 0.28125) / 1px,
+                (root.pilot-map-position.y + root.cell-size * 0.28125) / 1px,
+                (root.scout-map-position.x + root.cell-size * 0.28125) / 1px,
+                (root.scout-map-position.y + root.cell-size * 0.28125) / 1px);
+            fill: #00000000; stroke <- root.link-color; stroke-width: 2px;
+        }
+        for cell in root.cell-count: Text {
+            visible <- root.cost-to(cell) > 0;
+            x <- root.tile-x(cell); y <- root.tile-y(cell);
+            width <- root.cell-size * 0.9375; height <- root.cell-size * 0.9375;
+            font-size <- root.cell-size * 0.5; text <- root.cost-to(cell) + "";
+            horizontal-alignment: center; vertical-alignment: center; color: #f0ffff;
+        }
+        for cell in root.shown-route: Rectangle {
+            visible <- cell != root.route-origin;
+            x <- root.tile-x(cell) + root.cell-size * 0.71875; y <- root.tile-y(cell) + root.cell-size * 0.71875;
+            width <- root.cell-size * 0.125; height <- root.cell-size * 0.125; border-radius: 2px; background <- root.route-color;
+        }
+        pilot-token := Rectangle {
+            visible <- root.stage-ready;
+            x <- root.pilot-map-position.x; y <- root.pilot-map-position.y;
+            width <- root.cell-size * 0.5625; height <- root.cell-size * 0.5625; border-radius: 9px; background: #82dfd0;
+        }
+        scout-token := Rectangle {
+            visible <- root.scout-drawn;
+            x <- root.scout-map-position.x; y <- root.scout-map-position.y;
+            width <- root.cell-size * 0.5625; height <- root.cell-size * 0.5625; border-radius: 4px; background: #ffbe7f;
+        }
+        scout-memory := Rectangle {
+            visible <- root.scout-remembered;
+            x <- root.scout-memory-position.x; y <- root.scout-memory-position.y;
+            width <- root.cell-size * 0.5625; height <- root.cell-size * 0.5625;
+            border-radius: 4px; border-width: 2px; border-color: #9c9a81;
+            background: #00000000;
+        }
+        map-hover := HoverHandler {
+            x <- root.map-left; y <- root.map-top; width <- root.columns * root.cell-size; height <- root.rows * root.cell-size;
+            enabled <- root.move-enabled;
+            entered => { root.preview-cell(root.map-cell-at(Point2D.new(self.hover-x, self.hover-y))); }
+            moved => { root.preview-cell(root.map-cell-at(Point2D.new(self.hover-x, self.hover-y))); }
+            map-input := TouchArea {
+                width: 100%; height: 100%; enabled <- root.move-enabled;
+                accessible-name: "Signal map";
+                clicked => { root.move-to(root.map-cell-at(Point2D.new(self.mouse-x, self.mouse-y))); }
+            }
+        }
+    }
+    deck := SceneView3D {
+        x <- root.deck-x; y <- root.deck-y; width <- root.deck-width; height <- root.deck-height; camera: "eye";
+        scene-background: #203642; scene-tone-map: none; ambient-intensity: 0.9;
+        eye := Camera3D {
+            position <- root.alternate-view ? Point3D.new(-5.4 * root.camera-scale, 8.5 * root.camera-scale, 3 * root.camera-scale)
+                : Point3D.new(1.1 * root.camera-scale, 8.7 * root.camera-scale, 6.4 * root.camera-scale);
+            look-at-point: Point3D.new(0, 0.1, 0);
+            orthographic-height <- (root.alternate-view ? 8.3 : 7.3) * root.camera-scale;
+        }
+        Light3D { kind: "directional"; intensity: 1.25;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.52, -0.76, -0.33)); }
+        for cell in root.cell-count: Model3D {
+            mesh: "primitive:box"; position <- root.position(cell, 0);
+            scale <- Vector3D.new(0.95, root.walkable(cell) || (root.fog-enabled && root.sight-at(cell) == 0) ? 0.12 : 0.48, 0.95);
+            color <- root.tile-color(cell);
+        }
+        for cell in root.shown-route: Model3D {
+            visible <- cell != root.route-origin;
+            mesh: "primitive:box"; position <- root.position(cell, 0.093);
+            scale: Vector3D.new(0.24, 0.04, 0.24); color <- root.route-color;
+            pickable: false; casts-shadow: false;
+        }
+        signal-beam := Model3D {
+            visible <- root.link-visible;
+            mesh: "primitive:box"; color <- root.link-color;
+            position <- Point3D.new(root.pilot-world-position.x + root.link-direction.x * 0.5, 0.38,
+                root.pilot-world-position.z + root.link-direction.z * 0.5);
+            scale <- Vector3D.new(0.04, 0.04, Math.hypot(root.link-direction.x, root.link-direction.z));
+            orientation <- Quaternion3D.look-rotation(root.link-direction);
+            pickable: false; casts-shadow: false;
+        }
+        pilot-model := Model3D { visible <- root.stage-ready; mesh: "primitive:sphere"; position <- root.pilot-world-position;
+            scale: Vector3D.new(0.30, 0.30, 0.30); color: #82dfd0; pickable: false; }
+        scout-model := Model3D { visible <- root.scout-drawn; mesh: "primitive:box"; position <- root.scout-world-position;
+            scale: Vector3D.new(0.54, 0.54, 0.54); color: #ffbe7f; pickable: false; }
+        scout-memory-model := Model3D {
+            visible <- root.scout-remembered; mesh: "primitive:box";
+            position <- root.position(root.scout-contact.cell, 0.13);
+            scale: Vector3D.new(0.40, 0.11, 0.40); color: #9c9a81;
+            pickable: false; casts-shadow: false;
+        }
+    }
+    Text { x: 421px; y: 111px; text: "3D · Signal deck"; color: #e0f2f2; }
+    deck-hover := HoverHandler {
+        x <- root.deck-x; y <- root.deck-y; width <- root.deck-width; height <- root.deck-height;
+        enabled <- root.move-enabled;
+        entered => { root.preview-cell(root.deck-cell-at(Point2D.new(self.hover-x, self.hover-y))); }
+        moved => { root.preview-cell(root.deck-cell-at(Point2D.new(self.hover-x, self.hover-y))); }
+        deck-input := TouchArea {
+            width: 100%; height: 100%; enabled <- root.move-enabled;
+            accessible-name: "Move on the 3D signal deck";
+            clicked => { root.move-on-deck(Point2D.new(self.mouse-x, self.mouse-y)); }
+        }
+    }
+    gate-button := Button {
+        x: 646px; y: 105px; width: 114px; height: 42px;
+        visible <- root.stage-ready && root.gate-cell >= 0;
+        text <- root.gate-open ? "Close · 1 AP" : "Open · 1 AP";
+        accessible-name <- root.gate-open ? "Close the gate from the switch" : "Open the gate from the switch";
+        enabled <- root.gate-enabled;
+        clicked => { root.toggle-gate(); }
+    }
+    jam-status := Text { x: 24px; y: 347px; text <- root.jam-hint(); color: #adc5cb; }
+    charge-status := Text {
+        x: 475px; y: 347px; width: 295px; horizontal-alignment: right; color: #98e3b2;
+        text <- root.pilot-charged && root.winner == "" ? "Charged · +1 AP next turn"
+            : root.charge-enabled ? "Charge · spend 2 AP, gain 1 next turn" : "";
+    }
+
+    left-button := Button { x: 24px; y: 373px; width: 74px; height: 42px; text: "Left";
+        enabled <- root.move-enabled; clicked => { root.move-pilot(-1, 0); } }
+    up-button := Button { x: 108px; y: 373px; width: 74px; height: 42px; text: "Up";
+        enabled <- root.move-enabled; clicked => { root.move-pilot(0, -1); } }
+    down-button := Button { x: 192px; y: 373px; width: 74px; height: 42px; text: "Down";
+        enabled <- root.move-enabled; clicked => { root.move-pilot(0, 1); } }
+    right-button := Button { x: 276px; y: 373px; width: 74px; height: 42px; text: "Right";
+        enabled <- root.move-enabled; clicked => { root.move-pilot(1, 0); } }
+    end-button := Button { x: 360px; y: 373px; width: 74px; height: 42px; text: "Pass";
+        accessible-name: "End the pilot's turn";
+        enabled <- root.pilot-active && !root.moving; clicked => { root.end-pilot(); } }
+    jam-button := Button { x: 444px; y: 373px; width: 74px; height: 42px; text: "Jam";
+        accessible-name: "Jam the scout for two action points";
+        enabled <- root.jam-enabled; clicked => { root.jam(); } }
+    charge-button := Button { x: 528px; y: 373px; width: 74px; height: 42px; text: "Charge";
+        accessible-name: "Spend two action points to gain one next turn";
+        enabled <- root.charge-enabled; clicked => { root.charge(); } }
+    claim-button := Button { x: 612px; y: 373px; width: 74px; height: 42px; text: "Claim";
+        accessible-name: "Claim the signal for two action points";
+        enabled <- root.claim-enabled; clicked => { root.claim("Pilot"); } }
+    reset-button := Button { x: 696px; y: 373px; width: 74px; height: 42px; text: "Reset";
+        clicked => { root.reset(); } }
+    save-message := Text { x: 24px; y: 422px; text <- root.save-status; color: #adc5cb; }
+}

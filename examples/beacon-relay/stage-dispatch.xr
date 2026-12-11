@@ -21,6 +21,8 @@ export component StageDispatch inherits Window {
     out property <int> entered: 0;
     out property <int> exited: 0;
     out property <int> picked: 0;
+    out property <int> checkpoint-crossings: 0;
+    out property <int> checkpoint-loot: 0;
     out property <int> inside <- objects.inside-count;
     out property <int> taken <- objects.taken-count;
     out property <bool> crate-taken <- objects.picked-up("crate", "battery");
@@ -37,7 +39,7 @@ export component StageDispatch inherits Window {
     private property <point2d> scout;
     private property <point3d> rover;
     private property <string> level:
-        "S . . . . . G\n. # . . . # .\n. . . . . . .\n[markers]\nspawn scout 0 0\nspawn rover 0 2\ntrigger relay 2 0 beacon\npickup crate 4 0 battery\npickup spare 4 2 battery";
+        "S . . . . . G\n. # . . . # .\n. . . . . . .\n[markers]\nspawn scout 0 0\nspawn rover 0 2\ntrigger relay 2 0 beacon\npickup crate 4 0 battery\ncheckpoint dock 4 0\npickup spare 4 2 battery";
 
     codec := TileStageCodec {}
     yard := TileStage3D { origin: Point3D.new(-3.5, 0, -1.5); tile-width <- root.tile; tile-height <- root.tile; }
@@ -57,10 +59,13 @@ export component StageDispatch inherits Window {
             } else if event.kind == StageObjectEventKind::Exited {
                 root.exited += 1;
                 root.order = Strings.format("{}-{} ", root.order, event.actor);
-            } else {
+            } else if event.kind == StageObjectEventKind::PickedUp {
                 root.picked += 1;
                 root.winner = event.actor;
                 root.order = Strings.format("{}*{} ", root.order, event.actor);
+            } else if event.kind == StageObjectEventKind::CheckpointReached {
+                root.checkpoint-crossings += 1;
+                root.checkpoint-loot = root.picked;
             }
         }
     }
@@ -85,6 +90,7 @@ export component StageDispatch inherits Window {
             root.rover = rover.world;
             root.ready = true;
             root.entered = 0; root.exited = 0; root.picked = 0;
+            root.checkpoint-crossings = 0; root.checkpoint-loot = 0;
             root.winner = ""; root.order = "";
             bag.restore([]);
             objects.reset();

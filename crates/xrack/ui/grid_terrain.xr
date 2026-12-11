@@ -1,0 +1,65 @@
+export struct GridTerrainChange { cell: int, tile: int }
+export enum GridTerrainEdit { Applied, Unchanged, InvalidCell, Duplicate, Denied }
+struct GridTerrainDraft { id: string, change: GridTerrainChange }
+
+export component GridTerrain inherits Rectangle {
+    in property <[int]> source;
+    out property <[int]> tiles <- root.modified ? root.edited : root.source;
+    out property <bool> modified: false;
+    out property <int> revision: 0;
+
+    private property <[int]> edited;
+    private property <[GridTerrainDraft]> staged;
+    private property <GridTerrainEdit> status;
+    private property <bool> changed;
+
+    visible: false;
+
+    pure callback can-change(change: GridTerrainChange, current: int) -> bool => { true }
+
+    callback apply(changes: [GridTerrainChange]) -> GridTerrainEdit => {
+        let map-size = Model.count(root.tiles);
+        root.status = GridTerrainEdit::Unchanged;
+        root.changed = false;
+        for change in changes {
+            if root.status == GridTerrainEdit::Unchanged {
+                let id = change.cell + "";
+                let current = Model.at(root.tiles, change.cell, -1);
+                if change.cell < 0 || change.cell >= map-size {
+                    root.status = GridTerrainEdit::InvalidCell;
+                } else if Model.index-of(root.staged, "id", id) >= 0 {
+                    root.status = GridTerrainEdit::Duplicate;
+                } else if change.tile != current && !root.can-change(change, current) {
+                    root.status = GridTerrainEdit::Denied;
+                } else {
+                    Model.append(root.staged, GridTerrainDraft { id: id, change: change });
+                    root.changed = root.changed || change.tile != current;
+                }
+            }
+        }
+        if root.status == GridTerrainEdit::Unchanged && root.changed {
+            if !root.modified {
+                for tile in root.source { Model.append(root.edited, tile); }
+            }
+            for item in root.staged {
+                let change = item.change;
+                if Model.at(root.edited, change.cell, -1) != change.tile {
+                    Model.set(root.edited, change.cell, change.tile);
+                }
+            }
+            root.modified = true;
+            if root.revision < 9223372036854775807 { root.revision += 1; }
+            root.status = GridTerrainEdit::Applied;
+        }
+        root.staged = [];
+        root.status
+    }
+
+    callback reset() => {
+        if root.modified {
+            root.modified = false;
+            root.edited = [];
+            if root.revision < 9223372036854775807 { root.revision += 1; }
+        }
+    }
+}

@@ -13,3 +13,4 @@ serde_json.workspace = true
 xrack-assets.workspace = true
 xrack-ir.workspace = true
 xrack-parser.workspace = true
+xrack-syntax.workspace = true

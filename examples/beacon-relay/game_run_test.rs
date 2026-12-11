@@ -84,6 +84,41 @@ fn edit(tokens: &[String], marker: &str, offset: usize, value: &str) -> TestResu
 }
 
 #[test]
+fn game_run_restores_a_graph_checkpoint_with_the_player_profile() -> TestResult {
+    let mut native = CrossingArchive::new();
+    let live = interpreted()?;
+    native.set_branching(true);
+    live.set("branching", true.into())?;
+    for action in [
+        "begin",
+        "travel",
+        "travel",
+        "progress-run",
+        "next-stage",
+        "travel",
+        "travel",
+        "progress-run",
+    ] {
+        play(&mut native, &live, action)?;
+    }
+    assert_eq!(native.get_checkpoint(), "tower-platform");
+    let tokens = save(&mut native, &live)?;
+    assert!(tokens.iter().any(|token| token == "xrack-campaign-3"));
+
+    let mut resumed = CrossingArchive::new();
+    let replay = interpreted()?;
+    load(&mut resumed, &replay, tokens.clone(), false)?;
+    resumed.set_branching(true);
+    replay.set("branching", true.into())?;
+    load(&mut resumed, &replay, tokens.clone(), true)?;
+    assert_eq!(resumed.get_checkpoint(), "tower-platform");
+    assert_eq!(resumed.get_drive(), "coil");
+    assert_eq!(resumed.get_journal(), 2);
+    assert!(resumed.get_coherent());
+    Ok(())
+}
+
+#[test]
 fn restoring_a_cleared_stage_retains_advance_and_rejects_stale_work() -> TestResult {
     let mut native = CrossingArchive::new();
     let live = interpreted()?;

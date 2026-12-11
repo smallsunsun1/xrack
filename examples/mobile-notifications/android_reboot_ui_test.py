@@ -104,6 +104,7 @@ def test_launch_route_is_consumed_once(device: Device) -> None:
     restored_pid: str = device.call("shell", "pidof", PACKAGE)
     assert restored_pid and restored_pid != original_pid
     print("PASS Android resumed the task without replaying its reminder route", flush=True)
+    device.call("shell", "am", "force-stop", PACKAGE)
 
 
 def test_reboot(device: Device) -> None:
@@ -166,11 +167,11 @@ def test_reboot(device: Device) -> None:
         timeout=60,
     )
     device.call("shell", "cmd", "statusbar", "expand-notifications")
-    device.tap("Water the plants")
-    device.find("Opened plant reminder")
+    device.tap("Watering log")
+    device.find("Opened watering log")
     assert not alarms(device)
     print(
-        "PASS Android delivered the overdue reminder and opened its original route",
+        "PASS Android restored the overdue reminder and opened its selected action route",
         flush=True,
     )
 

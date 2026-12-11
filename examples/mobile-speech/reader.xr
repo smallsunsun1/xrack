@@ -1,0 +1,30 @@
+export component SpeechDemo inherits Window {
+    width: 390px;
+    height: 460px;
+    title: "Read aloud";
+    in-out property <string> speech-text: "XRack is ready to read.";
+    in-out property <string> language: "en-US";
+    in property <bool> reading: false;
+    in property <string> status: "Ready to read";
+    callback speak;
+    callback stop;
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Label { text: "Text"; }
+        LineEdit { text <-> root.speech-text; accessible-name: "Text to read"; }
+        Label { text: "Voice language"; }
+        LineEdit { text <-> root.language; accessible-name: "Voice language tag"; }
+        HorizontalLayout {
+            spacing: 8px;
+            read := Button {
+                text: "Read aloud";
+                enabled <- !root.reading && root.speech-text != "";
+                clicked => { root.speak(); }
+            }
+            stop-button := Button { text: "Stop"; enabled <- root.reading; clicked => { root.stop(); } }
+        }
+        status-label := Label { text <- root.status; wrap: word-wrap; }
+    }
+}

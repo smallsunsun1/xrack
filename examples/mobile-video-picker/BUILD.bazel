@@ -1,0 +1,69 @@
+load("@rules_apple//apple:ios.bzl", "ios_ui_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+xr_ui_library(
+    name = "library_video_ui",
+    src = "player.xr",
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "app.rs",
+    android_application_id = "dev.xrack.video_picker",
+    display_name = "XRack Video Picker",
+    ios_bundle_id = "dev.xrack.video-picker",
+    deps = [":library_video_ui"],
+)
+
+exports_files(["player.xr"], visibility = ["//bindings/mobile/consumer:__pkg__"])
+
+objc_library(
+    name = "ios_picker_test_src",
+    testonly = True,
+    srcs = ["ios_picker_test.m"],
+    sdk_frameworks = ["XCTest"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+py_binary(
+    name = "seed_gallery",
+    srcs = ["seed_gallery.py"],
+    data = ["fixtures/library-video.mov"],
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+ios_xctestrun_runner(
+    name = "ios_picker_runner",
+    pre_action = ":seed_gallery",
+    reuse_simulator = False,
+    tags = ["manual"],
+    xcodebuild_args = ["-parallel-testing-enabled", "NO"],
+)
+
+ios_ui_test(
+    name = "ios_ui_test",
+    size = "medium",
+    minimum_os_version = "18.2",
+    runner = ":ios_picker_runner",
+    tags = ["local", "manual"],
+    test_host = ":ios_app",
+    deps = [":ios_picker_test_src"],
+)
+
+py_test(
+    name = "android_ui_test",
+    size = "medium",
+    srcs = ["android_ui_test.py"],
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    python_version = "3.11",
+    tags = ["external", "local", "manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//examples/android:uiautomator"],
+)

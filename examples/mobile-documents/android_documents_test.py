@@ -53,9 +53,22 @@ def verify(device: Device, package: str, *, embedded: bool) -> None:
     wait_for_error(device)
     device.find("Deliveries: 2")
     device.find("Hello once | 收到第二份文档")
+    send(device, "mixed", embedded=embedded)
+    device.find("共享说明 | Hello once")
+    device.find("Deliveries: 3")
+    send(device, "mixed-overflow", embedded=embedded)
+    wait_for_error(device)
+    device.find("共享说明 | Hello once")
+    device.find("Deliveries: 3")
     if device.call("shell", "pidof", package) != pid:
-        raise AssertionError("The app restarted while opening the next document")
-    print(f"PASS {package}: cold open, warm batch, duplicate names and byte limit")
+        raise AssertionError("The app restarted while receiving the next share")
+
+    device.call("shell", "am", "force-stop", package)
+    send(device, "text", embedded=embedded)
+    device.find("Documents received")
+    device.find("共享的链接 https://example.org")
+    device.find("Deliveries: 1")
+    print(f"PASS {package}: documents, mixed payload, combined byte limit and cold text share")
 
 
 def main() -> None:

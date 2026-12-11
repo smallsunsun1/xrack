@@ -3,7 +3,11 @@ mod accessibility;
 mod accessibility_text;
 #[cfg(any(target_os = "android", test))]
 mod android;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod barcode;
 mod clipboard;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod contact_selection;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod credentials;
 mod desktop;
@@ -17,6 +21,8 @@ mod frame_profiler;
 mod haptics;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod ios_share_inbox;
 #[cfg(any(target_os = "linux", test))]
 mod linux_gamepad;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -25,6 +31,8 @@ mod local_notification;
 mod location;
 #[cfg(target_os = "macos")]
 mod macos_gamepad;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod speech;
 #[cfg(any(target_os = "windows", test))]
 mod windows_gamepad;
 #[cfg(target_os = "ios")]
@@ -32,13 +40,18 @@ use ios::file_drop;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod file_drag;
 use xrack_runtime::ItemKind;
+mod application_state_store;
 mod keyboard;
 mod local_task;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod media_selection;
 #[cfg(target_os = "macos")]
 mod metal_presentation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_accessibility;
 mod mobile_entry;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod mobile_frame_rate;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_navigation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -47,6 +60,8 @@ mod mobile_orientation;
 mod mobile_system_bars;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_view;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod motion;
 mod native_dialog;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod network;
@@ -61,7 +76,7 @@ mod photo_capture;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod photo_library;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-mod photo_selection;
+mod power;
 mod queue;
 mod scale_rotate;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
@@ -99,7 +114,12 @@ use android::host::{ActiveEventLoop, AndroidEvent, DeviceId, Touch, Window};
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use android::text::sampled_font_scale as android_sampled_font_scale;
+pub use application_state_store::ApplicationStateStore;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use barcode::{BarcodeFormat, DecodedBarcode};
 use clipboard::{ClipboardPort, ClipboardValue, Reply as ClipboardReply};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use contact_selection::{ContactField, SelectedContact};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use credentials::MobileCredentialStore;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -122,19 +142,25 @@ pub use ios::file_drag::NativeFileDrag as EmbeddedIosFileDrag;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use ios::screen_privacy::IosScreenPrivacy;
+#[cfg(target_os = "ios")]
+pub use ios_share_inbox::{IosReceivedShare, IosShareInbox};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use local_notification::{
-    LocalNotification, MobileNotificationSettings, NotificationAuthorization,
-    NotificationPreference, ReminderChannel,
+    LocalNotification, LocalNotificationAction, MobileNotificationSettings,
+    NotificationAuthorization, NotificationPreference, ReminderChannel,
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use location::{LocationAuthorization, LocationFix, LocationUpdates};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use media_selection::{PhotoSelection, VideoSelection};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile_orientation::ScreenOrientation;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile_system_bars::{MobileSystemBars, SystemBarContent};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use mobile_view::{MobileEmbeddedView, MobileSurfaceTarget};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use motion::{MotionSample, MotionSensor, MotionUpdates};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use network::{NetworkAvailability, NetworkStatus, NetworkWatch};
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -146,18 +172,22 @@ pub use permission::{
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use photo_capture::CapturedPhoto;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub use photo_selection::PhotoSelection;
+pub use power::{PowerStatus, PowerWatch, ThermalState};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use speech::{SpeechOptions, SpeechOutcome};
 #[cfg(target_os = "ios")]
 pub use web_view::EmbeddedAppleWebView;
 pub use web_view::{WebView, WebViewOptions, WebViewStatus};
 #[cfg(target_os = "android")]
 pub use web_view::{android_web_message_script, android_web_origin};
+#[doc(hidden)]
+pub use xrack_layout::FontScale as EmbeddedFontScale;
 pub use xrack_layout::Point as EmbeddedPoint;
 pub use xrack_layout::Rect as EmbeddedRect;
 pub use xrack_renderer_wgpu::{
     EmbeddedAccessAction, EmbeddedAppearance, EmbeddedEditor, EmbeddedEditorAction,
     EmbeddedKeyboard, EmbeddedPointer, EmbeddedPresent, EmbeddedTextCommand, EmbeddedTextEdit,
-    EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
+    EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView, measure_embedded_component,
 };
 
 /// Create a readback-capable view without creating a native window or event loop.
@@ -206,9 +236,9 @@ use keyboard::KeyEvent;
 use local_task::LocalExecutor;
 pub use local_task::{LocalTask, SpawnLocalError, TaskCancelled, spawn_local};
 #[cfg(target_os = "ios")]
-pub use native_dialog::IosPhotoThumbnail;
+pub use media_selection::PhotoSelection as IosPhotoSelection;
 #[cfg(target_os = "ios")]
-pub use photo_selection::PhotoSelection as IosPhotoSelection;
+pub use native_dialog::IosPhotoThumbnail;
 #[cfg(not(target_os = "android"))]
 use std::cell::Cell;
 use std::{
@@ -325,6 +355,8 @@ enum CaretFollow {
 }
 
 struct WindowState {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    animation_rate: mobile_frame_rate::MobileFrameRate,
     surface: wgpu::Surface<'static>,
     renderer: Renderer,
     config: wgpu::SurfaceConfiguration,
@@ -373,6 +405,8 @@ struct WindowState {
     #[cfg(target_os = "ios")]
     ios_keyboard_occlusion: ios::KeyboardOcclusion,
     #[cfg(target_os = "ios")]
+    ios_keyboard_deadline: Option<Instant>,
+    #[cfg(target_os = "ios")]
     ios_keyboard: Option<ios::keyboard::KeyboardInput>,
     #[cfg(target_os = "ios")]
     ios_pointer: Option<ios::pointer::PointerInput>,
@@ -381,7 +415,7 @@ struct WindowState {
     #[cfg(target_os = "ios")]
     _ios_scene_binding: Option<ios::scene::SceneBinding>,
     #[cfg(target_os = "ios")]
-    _ios_content_geometry_observer: Option<ios::ContentGeometryObserver>,
+    ios_content_geometry_observer: Option<ios::ContentGeometryObserver>,
     #[cfg(target_os = "ios")]
     _ios_scroll_to_top: Option<ios::ScrollToTop>,
     #[cfg(target_os = "ios")]
@@ -539,9 +573,22 @@ impl WindowState {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn content_insets(&self) -> [f64; 4] {
         #[cfg(target_os = "ios")]
-        return ios::content_geometry(&self.window, self.ios_text.as_ref()).0;
+        return self.ios_content_geometry().0;
         #[cfg(target_os = "android")]
         return android_safe_area(&self.window, self.android_insets);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn ios_content_geometry(&self) -> ([f64; 4], ios::KeyboardOcclusion) {
+        let animated_keyboard = self
+            .ios_content_geometry_observer
+            .as_ref()
+            .filter(|_| {
+                self.ios_keyboard_deadline
+                    .is_some_and(|deadline| Instant::now() < deadline)
+            })
+            .map(ios::ContentGeometryObserver::keyboard_frame);
+        ios::content_geometry(&self.window, self.ios_text.as_ref(), animated_keyboard)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -694,6 +741,8 @@ impl WindowState {
             #[cfg(target_os = "ios")]
             ios_keyboard_occlusion: ios::KeyboardOcclusion::None,
             #[cfg(target_os = "ios")]
+            ios_keyboard_deadline: None,
+            #[cfg(target_os = "ios")]
             ios_keyboard: None,
             #[cfg(target_os = "ios")]
             ios_pointer: None,
@@ -702,7 +751,7 @@ impl WindowState {
             #[cfg(target_os = "ios")]
             _ios_scene_binding: None,
             #[cfg(target_os = "ios")]
-            _ios_content_geometry_observer: None,
+            ios_content_geometry_observer: None,
             #[cfg(target_os = "ios")]
             _ios_scroll_to_top: None,
             #[cfg(target_os = "ios")]
@@ -717,12 +766,22 @@ impl WindowState {
             android_spin_step_focus: None,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             mobile_presented_frame: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            animation_rate: mobile_frame_rate::MobileFrameRate::default(),
             #[cfg(target_os = "android")]
             android_insets: android::text::WindowInsets::default(),
         })
     }
 
     fn request_animation_frame(&self, wake: &mut Option<Instant>) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.animation_rate.defer(Instant::now()) {
+            return;
+        }
+        self.request_display_frame(wake);
+    }
+
+    fn request_display_frame(&self, wake: &mut Option<Instant>) {
         #[cfg(target_os = "android")]
         let scheduled = self.window.request_display_frame();
         #[cfg(target_os = "ios")]
@@ -747,6 +806,8 @@ impl WindowState {
             self.owner.attach();
         } else {
             self.owner.detach();
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.animation_rate.pause();
             #[cfg(target_os = "ios")]
             if let Some(clock) = &self.ios_frame_clock {
                 clock.pause();
@@ -860,6 +921,8 @@ pub(crate) enum UserEvent {
     #[cfg(target_os = "ios")]
     IosContentGeometryChanged,
     #[cfg(target_os = "ios")]
+    IosKeyboardTransition(Option<Duration>),
+    #[cfg(target_os = "ios")]
     IosAccessibilityPreferencesChanged,
     #[cfg(target_os = "ios")]
     IosAppearanceChanged,
@@ -867,6 +930,8 @@ pub(crate) enum UserEvent {
     IosSceneActive(bool),
     #[cfg(target_os = "ios")]
     IosDisplayFrame,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SetAnimationFrameRate(u16),
     #[cfg(target_os = "ios")]
     IosScrollToTop,
     #[cfg(target_os = "ios")]
@@ -878,7 +943,9 @@ pub(crate) enum UserEvent {
     #[cfg(target_os = "ios")]
     IosSelectDirectory(native_dialog::DirectoryRequest),
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    SelectPhotos(photo_selection::Request),
+    SelectMedia(media_selection::Request),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SelectContact(contact_selection::Request),
     #[cfg(target_os = "ios")]
     IosSelectColor(native_dialog::ColorRequest),
     #[cfg(target_os = "android")]
@@ -1283,6 +1350,8 @@ struct Application<C> {
     reduce_motion: bool,
     transition_epoch: Instant,
     animation_wake: Option<Instant>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    animation_frame_rate: u16,
     timers: TimerQueue,
     button_animations: xrack_runtime::ButtonAnimations,
     image_playback: ImagePlaybackQueue,
@@ -1388,6 +1457,8 @@ impl<C: Component> Application<C> {
             reduce_motion: false,
             transition_epoch: Instant::now(),
             animation_wake: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            animation_frame_rate: 0,
             timers: TimerQueue::default(),
             button_animations: xrack_runtime::ButtonAnimations::default(),
             image_playback: ImagePlaybackQueue::default(),
@@ -1566,6 +1637,22 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(target_os = "ios")]
+            UserEvent::IosKeyboardTransition(duration) => {
+                if self.ios_application_active
+                    && let Some(state) = &mut self.state
+                {
+                    state.ios_keyboard_deadline = duration
+                        .filter(|duration| !duration.is_zero())
+                        .and_then(|duration| Instant::now().checked_add(duration));
+                    if state.ios_keyboard_deadline.is_some() {
+                        state.request_display_frame(&mut self.animation_wake);
+                    }
+                    self.publish_viewport();
+                    self.relayout();
+                }
+                false
+            }
+            #[cfg(target_os = "ios")]
             UserEvent::IosAccessibilityPreferencesChanged => {
                 if self.sync_ios_accessibility_preferences() {
                     self.relayout();
@@ -1588,8 +1675,21 @@ impl<C: Component> Application<C> {
                 }
                 false
             }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::SetAnimationFrameRate(rate) => {
+                self.animation_frame_rate = rate;
+                if let Some(state) = &mut self.state
+                    && state.animation_rate.set(rate)
+                {
+                    state.request_animation_frame(&mut self.animation_wake);
+                }
+                false
+            }
             #[cfg(target_os = "ios")]
             UserEvent::IosDisplayFrame => {
+                if self.ios_application_active {
+                    self.advance_ios_keyboard_geometry();
+                }
                 if self.ios_application_active && self.ios_frame_callbacks.is_none() {
                     self.ios_frame_callbacks = self.mobile_display_frame();
                     if self.ios_frame_callbacks.is_some()
@@ -1673,13 +1773,31 @@ impl<C: Component> Application<C> {
                 false
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            UserEvent::SelectPhotos(request) => {
+            UserEvent::SelectContact(request) => {
                 if let Some(state) = &self.state {
                     #[cfg(target_os = "android")]
                     let task =
-                        android::native_dialog::select_photos(request, state.android_app.clone());
+                        android::native_dialog::select_contact(request, state.android_app.clone());
                     #[cfg(target_os = "ios")]
-                    let task = ios::native_dialog::select_photos(
+                    let task = ios::native_dialog::select_contact(
+                        request,
+                        state.window.clone(),
+                        state.ios_modal_queue.clone(),
+                    );
+                    let _ = self.tasks.spawn(task);
+                } else {
+                    let _ = request.reply.send(Err("the window is unavailable".into()));
+                }
+                false
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            UserEvent::SelectMedia(request) => {
+                if let Some(state) = &self.state {
+                    #[cfg(target_os = "android")]
+                    let task =
+                        android::native_dialog::select_media(request, state.android_app.clone());
+                    #[cfg(target_os = "ios")]
+                    let task = ios::native_dialog::select_media(
                         request,
                         state.window.clone(),
                         state.ios_modal_queue.clone(),
@@ -3274,8 +3392,7 @@ impl<C: Component> Application<C> {
         let insets = {
             #[cfg(target_os = "ios")]
             let insets = {
-                let (insets, occlusion) =
-                    ios::content_geometry(&state.window, state.ios_text.as_ref());
+                let (insets, occlusion) = state.ios_content_geometry();
                 state.ios_keyboard_occlusion = occlusion;
                 insets
             };
@@ -4261,6 +4378,26 @@ impl<C: Component> Application<C> {
             },
         );
         self.sync_base_scene();
+    }
+
+    #[cfg(target_os = "ios")]
+    fn advance_ios_keyboard_geometry(&mut self) {
+        let Some(state) = &mut self.state else {
+            return;
+        };
+        let Some(deadline) = state.ios_keyboard_deadline else {
+            return;
+        };
+        if Instant::now() < deadline {
+            state.request_display_frame(&mut self.animation_wake);
+        } else {
+            state.ios_keyboard_deadline = None;
+        }
+        let (insets, occlusion) = state.ios_content_geometry();
+        if insets != state.safe_area || occlusion != state.ios_keyboard_occlusion {
+            self.publish_viewport();
+            self.relayout();
+        }
     }
 
     fn sync_base_scene(&mut self) -> bool {
@@ -7954,6 +8091,8 @@ impl<C: Component> Application<C> {
         });
         #[cfg(target_os = "ios")]
         let dismissed_keyboard = self.dismiss_ios_keyboard_for_scroll();
+        #[cfg(target_os = "android")]
+        self.dismiss_android_keyboard_for_scroll();
         #[cfg(not(target_os = "ios"))]
         let dismissed_keyboard = false;
         let claimed = self.input.mouse_viewport_pan_claimed();
@@ -8005,6 +8144,26 @@ impl<C: Component> Application<C> {
         true
     }
 
+    #[cfg(target_os = "android")]
+    fn dismiss_android_keyboard_for_scroll(&mut self) {
+        if !self.input.take_scroll_keyboard_dismissal() {
+            return;
+        }
+        // Android IMEs can mark an already committed word for suggestions.
+        self.finish_committed_suggestion();
+        if !self
+            .input
+            .editor
+            .as_ref()
+            .is_some_and(|editor| !editor.preedit.is_empty())
+            && let Some(state) = &self.state
+            && let Some((native, target)) =
+                state.android_text.as_ref().zip(self.input.focused.as_ref())
+        {
+            native.dismiss_keyboard_for_scroll(target);
+        }
+    }
+
     fn relayout_after_scroll(&mut self) {
         if self.component.scene_dirty() {
             self.sync_base_scene();
@@ -8023,6 +8182,8 @@ impl<C: Component> Application<C> {
             .end_scroll_gesture(self.frame.scene(), layout, point, now);
         #[cfg(target_os = "ios")]
         self.dismiss_ios_keyboard_for_scroll();
+        #[cfg(target_os = "android")]
+        self.dismiss_android_keyboard_for_scroll();
         if self.input.has_pending_swipe_events() {
             self.refresh_after_update(false);
         }
@@ -9194,6 +9355,9 @@ impl<C: Component> Application<C> {
     /// Sample the display tick and return the work needed for a paint, if any.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn mobile_display_frame(&mut self) -> Option<FrameCallbacks> {
+        if let Some(state) = &self.state {
+            state.animation_rate.sampled(Instant::now());
+        }
         if !self.timers.has_frame_animations() || !self.can_reuse_mobile_presentation() {
             return Some(FrameCallbacks::Pending);
         }
@@ -9216,6 +9380,10 @@ impl<C: Component> Application<C> {
         #[cfg(target_os = "ios")]
         if !self.ios_application_active {
             return Ok(());
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(state) = &self.state {
+            state.animation_rate.sampled(Instant::now());
         }
         let _canvas = self.canvas_callback_scope();
         let loader_redraw = std::mem::take(&mut self.loader_redraw);
@@ -9763,6 +9931,8 @@ impl<C: Component> HostedWindow for Application<C> {
             #[cfg(target_os = "android")]
             event_loop.android_app().clone(),
         )?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        state.animation_rate.set(self.animation_frame_rate);
         #[cfg(target_os = "android")]
         {
             match android::text::TextInput::new(state.android_app.clone(), events.clone()) {
@@ -9774,7 +9944,7 @@ impl<C: Component> HostedWindow for Application<C> {
         {
             state.ios_frame_clock = ios::frame_clock::FrameClock::new(events.clone());
             state._ios_scene_binding = ios::scene::SceneBinding::new(&state.window, events.clone());
-            state._ios_content_geometry_observer =
+            state.ios_content_geometry_observer =
                 ios::ContentGeometryObserver::new(&state.window, events.clone());
             state._ios_accessibility_observer =
                 Some(ios::AccessibilityObserver::new(events.clone()));
@@ -9898,6 +10068,8 @@ impl<C: Component> HostedWindow for Application<C> {
             self.ios_frame_callbacks = None;
             if let Some(state) = &mut self.state {
                 state.mobile_presented_frame = None;
+                state.animation_rate.pause();
+                state.ios_keyboard_deadline = None;
                 if let Some(clock) = &state.ios_frame_clock {
                     clock.pause();
                 }
@@ -10003,6 +10175,7 @@ impl<C: Component> HostedWindow for Application<C> {
                 }
             }
             AndroidEvent::RenderingPaused => {
+                state.animation_rate.pause();
                 self.timers.reset_frame_baselines();
                 self.animation_wake = None;
                 self.input.suspend_scroll_motion();
@@ -10139,6 +10312,12 @@ impl<C: Component> HostedWindow for Application<C> {
                 state.window.request_redraw();
             }
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(state) = &self.state
+            && state.animation_rate.take_due(now)
+        {
+            state.request_display_frame(&mut self.animation_wake);
+        }
         let motion_wake = self.input.scroll_motion_deadline();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let motion_wake = if self.input.scroll_motion_active()
@@ -10190,6 +10369,10 @@ impl<C: Component> HostedWindow for Application<C> {
                 .then_some(now + Duration::from_millis(8)),
             (self.state.is_some() && self.component.has_window_commands()).then_some(now),
             self.animation_wake,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.state
+                .as_ref()
+                .and_then(|state| state.animation_rate.deadline()),
             scroll_wake,
             self.input.text_selection_scroll_deadline(),
             self.input.password_echo_deadline(),

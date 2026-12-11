@@ -116,7 +116,8 @@ export component MarkerWorkshop inherits Window {
 
     pure function tint(kind: TileMarkerKind) -> color {
         match kind {
-            Spawn => #83ddba, Pickup => #ffc281, Trigger => #c9a7ed, Waypoint => #83bbef, Unknown => #f1f8fa,
+            Spawn => #83ddba, Pickup => #ffc281, Trigger => #c9a7ed, Waypoint => #83bbef,
+            Portal => #bba4ff, Checkpoint => #74e8cf, Door => #de9b61, Switch => #f9d691, Unknown => #f1f8fa,
         }
     }
 

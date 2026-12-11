@@ -1,0 +1,74 @@
+export enum GridTurnPlanKind { Wait, Move, AtGoal }
+export struct GridTurnGoal { id: string, cell: int, priority: int, arrival-cost: int }
+export struct GridTurnPlan {
+    kind: GridTurnPlanKind, goal: GridTurnGoal, destination: int, path: [int],
+    movement-cost: int, ready-to-act: bool,
+}
+
+export component GridTurnPlanner inherits Rectangle {
+    in property <[int]> tiles;
+    in property <int> columns: 1;
+    in property <[int]> blocking: [1];
+    in property <[int]> costs;
+
+    private property <GridTurnPlan> best;
+    private property <GridTurnGoal> no-goal;
+    private property <[int]> prefix;
+    private property <int> destination;
+    private property <int> spent;
+    private property <int> total;
+    private property <int> best-total;
+    private property <bool> advancing;
+
+    visible: false;
+
+    callback consider(goal: GridTurnGoal, start: int, points: int) => {
+        let path = Tiles2D.find-path(root.tiles, root.columns, start, goal.cell, root.blocking, false, root.costs);
+        if !Model.is-empty(path) {
+            root.destination = start;
+            root.spent = 0;
+            root.total = 0;
+            root.advancing = true;
+            root.prefix = [start];
+            for cell[index] in path {
+                if index > 0 {
+                    let cost = Model.at(root.costs, cell, 1);
+                    root.total += Math.min(cost, 9223372036854775807 - root.total);
+                    root.advancing = root.advancing && cost <= points - root.spent;
+                    if root.advancing {
+                        root.spent += cost;
+                        root.destination = cell;
+                        Model.append(root.prefix, cell);
+                    }
+                }
+            }
+            let at-goal = start == goal.cell;
+            let usable = at-goal || root.destination != start;
+            let better = root.best.kind == GridTurnPlanKind::Wait || goal.priority > root.best.goal.priority
+                || (goal.priority == root.best.goal.priority && root.total < root.best-total);
+            if usable && better {
+                root.best-total = root.total;
+                root.best = GridTurnPlan {
+                    kind: at-goal ? GridTurnPlanKind::AtGoal : GridTurnPlanKind::Move,
+                    goal: goal, destination: root.destination, path: root.prefix, movement-cost: root.spent,
+                    ready-to-act: root.destination == goal.cell && goal.arrival-cost <= points - root.spent,
+                };
+            }
+            root.prefix = [];
+        }
+    }
+
+    callback plan(start: int, points: int, goals: [GridTurnGoal]) -> GridTurnPlan => {
+        root.best = GridTurnPlan { kind: GridTurnPlanKind::Wait, goal: root.no-goal,
+            destination: start, path: [], movement-cost: 0, ready-to-act: false };
+        if start >= 0 && points >= 0 {
+            for goal in goals {
+                if goal.id != "" && goal.arrival-cost >= 0
+                    && (root.best.kind == GridTurnPlanKind::Wait || goal.priority >= root.best.goal.priority) {
+                    root.consider(goal, start, points);
+                }
+            }
+        }
+        root.best
+    }
+}

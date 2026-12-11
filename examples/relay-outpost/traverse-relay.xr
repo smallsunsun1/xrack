@@ -1,19 +1,25 @@
 import { NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
 import { LadderRegion3D } from "../../crates/xrack/ui/ladder_motion.xr";
-import { NavigationCharacter3D, NavigationCharacterAction3D, NavigationCharacterIssue3D, NavigationCharacterLink3D, NavigationCharacterPortal3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
-import { NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationCharacterAction3D, NavigationCharacterIssue3D, NavigationCharacterLink3D, NavigationCharacterPortal3D, NavigationCharacterState3D } from "../../crates/xrack/ui/navigation_character.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
+import { NavigationMesh3D, NavigationMeshLink3D, NavigationMeshLinkCost3D, NavigationRoute3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
 import { PortalMouth3D } from "../../crates/xrack/ui/physics_portal.xr";
 
+struct TraverseMeshSettings { gap: bool, gate: bool, slow: bool }
+
 export component TraverseRelay inherits Window {
-    title: "XRack · Traverse Relay"; width: 776px; height: 523px; background: #132430;
+    title: "XRack · Traverse Relay"; width: 776px; height: 570px; background: #132430;
 
     in property <bool> realtime: true;
     in-out property <bool> gap-enabled: true;
     in-out property <bool> portal-enabled: false;
     in-out property <bool> slow-gate: false;
     in-out property <bool> recover-route: false;
-    out property <bool> active <- pilot.active || root.replan-pending;
-    out property <bool> arrived <- pilot.state == NavigationCharacterState3D::Arrived;
+    out property <bool> active <- pilot.travelling;
+    out property <int> plan-attempts <- pilot.plan-attempts;
+    out property <int> mesh-bakes: 0;
+    out property <point3d> beacon <- root.north;
+    out property <bool> arrived <- pilot.request-state == NavigationRequestState3D::Arrived && !pilot.travelling;
     out property <bool> climbing <- pilot.state == NavigationCharacterState3D::Climbing;
     out property <bool> attached-to-ladder <- Physics3D.character-climbing(root.world, root.body);
     out property <bool> jumping <- pilot.state == NavigationCharacterState3D::Jumping;
@@ -25,12 +31,12 @@ export component TraverseRelay inherits Window {
     out property <int> portal-transfers: 0;
     out property <int> failures: 0;
     out property <int> reroutes: 0;
-    out property <string> last-excluded;
-    out property <bool> recovery-failed;
+    out property <string> last-excluded <- pilot.last-excluded;
+    out property <bool> recovery-failed <- pilot.last-excluded != "" && pilot.request-state == NavigationRequestState3D::Unreachable;
     out property <int> support <- Physics3D.character-support(root.world, root.body);
-    out property <string> phase <- root.replan-pending ? "Finding a route around the blockage"
+    out property <string> phase <- pilot.request-state == NavigationRequestState3D::Waiting && pilot.last-excluded != "" ? "Finding a route around the blockage"
         : root.recovery-failed ? "No route around the blockage" : match pilot.state {
-        Idle => root.hint,
+        Idle => pilot.request-state == NavigationRequestState3D::Unreachable ? "No route to this destination" : root.hint,
         Walking => "Walking along the route",
         Jumping => "Jumping the gap",
         Climbing => "Climbing the ladder",
@@ -60,9 +66,9 @@ export component TraverseRelay inherits Window {
     private property <int> east;
     private property <int> shutter;
     private property <int> portal-shutter;
-    private property <[string]> excluded-links;
-    private property <point3d> destination;
-    private property <bool> replan-pending;
+    private property <int> nav-revision: 0;
+    private property <NavigationRoute3D> empty-route;
+    private property <TraverseMeshSettings> baked-settings;
     private property <point3d> start: Point3D.new(-2.04, 0, 0);
     private property <point3d> north: Point3D.new(6.55, 2.48, 0);
     private property <point3d> ladder-low: Point3D.new(-0.42, 0, 0);
@@ -133,7 +139,11 @@ export component TraverseRelay inherits Window {
         traversal-costs <- [NavigationMeshLinkCost3D { id: "phase", cost: root.slow-gate ? 30 : 0.35 }];
     }
 
-    pilot := NavigationCharacter3D {
+    pilot := NavigationNavigator3D {
+        target <- root.north; navigation-revision <- root.nav-revision;
+        recover-transfers <- root.recover-route;
+        request-route(from, to, avoiding) => { root.plan(from, to, avoiding) }
+        replanned => { root.reroutes += 1; }
         world <- root.world; body <- root.body; foot-offset: 0.70;
         reach-radius: 0.09; reach-height: 0.12;
         links <- [
@@ -149,15 +159,18 @@ export component TraverseRelay inherits Window {
             else if request.transfer.id == "gap" { root.jump-transfers += 1; }
             else if request.transfer.id == "phase" { root.portal-transfers += 1; }
         }
-        route-failed(reason) => {
-            root.failures += 1;
-            let failed = pilot.failed-transfer.transfer.id;
-            if root.recover-route && reason != NavigationCharacterIssue3D::Interrupted && failed != "" {
-                Model.append(root.excluded-links, failed);
-                root.last-excluded = failed;
-                root.replan-pending = true;
-            }
+        route-failed(reason) => { root.failures += 1; }
+    }
+
+    callback plan(from: point3d, to: point3d, avoiding: [string]) -> NavigationRoute3D => {
+        let settings = TraverseMeshSettings { gap: root.gap-enabled, gate: root.portal-enabled, slow: root.slow-gate };
+        let current = root.mesh-bakes > 0 && settings == root.baked-settings;
+        let ready = current || nav.bake();
+        if ready && !current {
+            root.baked-settings = settings;
+            root.mesh-bakes += 1;
         }
+        ready ? nav.plan-avoiding(from, to, 0.17, avoiding) : root.empty-route
     }
 
     clock := GameClock {
@@ -167,7 +180,7 @@ export component TraverseRelay inherits Window {
     }
 
     callback reset() => {
-        pilot.stop();
+        pilot.cancel();
         Physics3D.clear(root.world);
         root.floor = Physics3D.add-box(root.world, root.base-center, root.base-size, 0, 0.5, 0);
         root.middle = Physics3D.add-box(root.world, root.deck-center, root.deck-size, 0, 0.5, 0);
@@ -183,10 +196,9 @@ export component TraverseRelay inherits Window {
         root.portal-transfers = 0;
         root.failures = 0;
         root.reroutes = 0;
-        root.last-excluded = "";
-        root.excluded-links = [];
-        root.replan-pending = false;
-        root.recovery-failed = false;
+        root.mesh-bakes = 0;
+        root.nav-revision = 0;
+        root.north = Point3D.new(6.55, 2.48, 0);
         root.hint = "Climb to the middle deck, then jump to the beacon";
         Physics3D.step(root.world);
         clock.restart();
@@ -194,31 +206,26 @@ export component TraverseRelay inherits Window {
 
     callback send(back: bool) -> bool => {
         if root.body == 0 { root.reset(); }
-        let ready = !root.active && nav.bake();
-        if ready {
-            root.excluded-links = [];
-            root.last-excluded = "";
-            root.recovery-failed = false;
-            root.destination = back ? root.start : root.north;
-        }
-        let accepted = ready && pilot.follow-route(nav.plan(root.feet, root.destination, 0.17));
+        let ready = !root.active;
+        let accepted = ready && pilot.navigate(back ? root.start : root.north);
         if ready && !accepted { root.hint = "No route to this destination"; }
         accepted
     }
 
-    callback stop() => {
-        root.replan-pending = false;
-        root.recovery-failed = false;
-        pilot.stop();
-        root.hint = "Route cancelled";
+    callback follow-beacon() -> bool => {
+        if root.body == 0 { root.reset(); }
+        pilot.track-target()
     }
 
-    callback reroute() => {
-        root.replan-pending = false;
-        let accepted = nav.bake()
-            && pilot.follow-route(nav.plan-avoiding(root.feet, root.destination, 0.17, root.excluded-links));
-        if accepted { root.reroutes += 1; }
-        else { root.recovery-failed = true; }
+    callback move-beacon() => {
+        root.north = root.north.x > 6 ? Point3D.new(5.72, 2.48, 0.36) : Point3D.new(6.55, 2.48, 0);
+    }
+
+    callback revise-navigation() => { root.nav-revision += 1; }
+
+    callback stop() => {
+        pilot.cancel();
+        root.hint = "Route cancelled";
     }
 
     callback toggle-shutter() => {
@@ -230,6 +237,7 @@ export component TraverseRelay inherits Window {
     callback toggle-portal() => {
         if root.body == 0 { root.reset(); }
         root.portal-enabled = !root.portal-enabled;
+        root.revise-navigation();
         if !root.active { root.hint = root.portal-enabled ? "Phase gate ready" : "Phase gate disabled"; }
     }
 
@@ -245,10 +253,8 @@ export component TraverseRelay inherits Window {
 
     callback advance() => {
         if root.body > 0 {
-            if root.replan-pending && !root.recover-route { root.replan-pending = false; }
-            if root.replan-pending && Physics3D.character-grounded(root.world, root.body) { root.reroute(); }
-            pilot.prepare();
-            if Physics3D.step(root.world) { pilot.observe(); }
+            pilot.drive-prepare();
+            if Physics3D.step(root.world) { pilot.drive-observe(); }
         }
     }
 
@@ -299,7 +305,7 @@ export component TraverseRelay inherits Window {
         }
         Model3D { mesh: "primitive:box"; position: Point3D.new(5.3, 2.51, 0);
             scale: Vector3D.new(0.13, 0.025, 1.12); color: #96dcca; }
-        Model3D { mesh: "primitive:sphere"; position: Point3D.new(6.55, 2.77, 0);
+        Model3D { mesh: "primitive:sphere"; position <- Point3D.new(root.north.x, root.north.y + 0.29, root.north.z);
             scale: Vector3D.new(0.38, 0.50, 0.38); color <- root.arrived ? #a3edba : #f3cc88; }
         Model3D {
             mesh: "primitive:sphere"; position <- Point3D.new(root.feet.x, root.feet.y + 0.70, root.feet.z);
@@ -314,7 +320,7 @@ export component TraverseRelay inherits Window {
     shutter-button := Button { x: 269px; y: 420px; width: 128px; height: 37px;
         text <- root.ladder-blocked ? "Open ladder" : "Block ladder"; clicked => { root.toggle-shutter(); } }
     gap-button := Button { x: 407px; y: 420px; width: 126px; height: 37px;
-        text <- root.gap-enabled ? "Disable gap" : "Enable gap"; clicked => { root.gap-enabled = !root.gap-enabled; } }
+        text <- root.gap-enabled ? "Disable gap" : "Enable gap"; clicked => { root.gap-enabled = !root.gap-enabled; root.revise-navigation(); } }
     stop-button := Button { x: 543px; y: 420px; width: 93px; height: 37px; text: "Stop";
         enabled <- root.active; clicked => { root.stop(); } }
     reset-button := Button { x: 646px; y: 420px; width: 108px; height: 37px; text: "Reset";
@@ -329,7 +335,7 @@ export component TraverseRelay inherits Window {
     phase-speed-button := Button { x: 339px; y: 470px; width: 144px; height: 37px;
         enabled <- root.portal-enabled && !root.active;
         text <- root.slow-gate ? "Speed up gate" : "Slow gate";
-        clicked => { root.slow-gate = !root.slow-gate; } }
+        clicked => { root.slow-gate = !root.slow-gate; root.revise-navigation(); } }
     recovery-button := Button { x: 493px; y: 470px; width: 145px; height: 37px;
         text <- root.recover-route ? "Disable reroute" : "Enable reroute";
         clicked => { root.recover-route = !root.recover-route; } }
@@ -337,4 +343,10 @@ export component TraverseRelay inherits Window {
         x: 648px; y: 476px; width: 106px; height: 25px; horizontal-alignment: right;
         text <- Strings.format("Reroutes {}", root.reroutes); color: #96ccbe;
     }
+    track-button := Button { x: 22px; y: 519px; width: 153px; height: 34px; text: "Track beacon";
+        enabled <- !root.active; clicked => { root.follow-beacon(); } }
+    move-button := Button { x: 185px; y: 519px; width: 144px; height: 34px; text: "Move beacon";
+        clicked => { root.move-beacon(); } }
+    Text { x: 500px; y: 526px; width: 254px; horizontal-alignment: right;
+        text <- Strings.format("Route requests {}   ·   Bakes {}", root.plan-attempts, root.mesh-bakes); color: #adc3ce; }
 }

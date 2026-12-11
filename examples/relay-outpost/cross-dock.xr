@@ -1,4 +1,6 @@
-import { CrowdActor3D, CrowdMove3D, CrowdSteering3D } from "../../crates/xrack/ui/game3d.xr";
+import { CrowdActor3D, CrowdMove3D, CrowdSteering3D, NavigationPoint3D } from "../../crates/xrack/ui/game3d.xr";
+import { NavigationGroundLocation3D, NavigationMesh3D, NavigationTriangle3D } from "../../crates/xrack/ui/navigation_mesh.xr";
+import { NavigationNavigator3D, NavigationRequestState3D } from "../../crates/xrack/ui/navigation_navigator.xr";
 
 struct DockFinish { unlit: bool }
 
@@ -8,73 +10,121 @@ export component CrossDock inherits Window {
 
     in property <bool> realtime: true;
     out property <bool> head-on: false;
+    out property <bool> narrow-deck: false;
     out property <bool> moving: false;
     out property <bool> docked <- root.red-docked && root.blue-docked;
     out property <int> deviations: 0;
     out property <float> closest: 9;
-    out property <point3d> red: Point3D.new(-2.9, 0.52, 0);
-    out property <point3d> blue: Point3D.new(-0.25, 0.52, 2.65);
+    out property <point3d> red <- root.red-body > 0 ? Physics3D.position(root.world, root.red-body) : root.red-start;
+    out property <point3d> blue <- root.blue-body > 0 ? Physics3D.position(root.world, root.blue-body) : root.blue-start;
+    out property <int> route-requests <- red-pilot.plan-attempts + blue-pilot.plan-attempts;
+    out property <int> edge-rejections: 0;
     out property <string> message: "Dispatch both rovers through the crossing.";
 
-    private property <bool> red-docked <- root.near(root.red, root.red-goal);
-    private property <bool> blue-docked <- root.near(root.blue, root.blue-goal);
-    private property <point3d> red-goal: Point3D.new(2.9, 0.52, 0);
-    private property <point3d> blue-start <- root.head-on ? root.red-goal : Point3D.new(-0.25, 0.52, 2.65);
-    private property <point3d> blue-goal <- root.head-on ? Point3D.new(-2.9, 0.52, 0) : Point3D.new(-0.25, 0.52, -2.65);
-    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 1.0 / 60);
+    private property <bool> red-docked <- red-pilot.request-state == NavigationRequestState3D::Arrived;
+    private property <bool> blue-docked <- blue-pilot.request-state == NavigationRequestState3D::Arrived;
+    private property <float> deck-height <- root.narrow-deck ? 1.25 : 0;
+    private property <float> deck-depth <- root.narrow-deck ? 1.38 : 6.35;
+    private property <float> walkable-half-depth <- root.narrow-deck ? 0.44 : 3.0;
+    private property <float> spawn-height <- root.deck-height + 0.52;
+    private property <point3d> red-start <- Point3D.new(-2.9, root.spawn-height, 0);
+    private property <point3d> red-goal <- Point3D.new(2.9, root.spawn-height, 0);
+    private property <point3d> blue-start <- root.head-on ? root.red-goal : Point3D.new(-0.25, root.spawn-height, 2.65);
+    private property <point3d> blue-goal <- root.head-on ? root.red-start : Point3D.new(-0.25, root.spawn-height, -2.65);
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, -9.81, 0), 1.0 / 60);
     private property <CrowdMove3D> missing;
     private property <DockFinish> unlit: DockFinish { unlit: true };
-    private property <bool> prepared: false;
+    private property <int> red-body;
+    private property <int> blue-body;
+    private property <float> radius: 0.25;
+    private property <float> segment: 0.50;
+    private property <NavigationGroundLocation3D> red-ground;
+    private property <NavigationGroundLocation3D> blue-ground;
 
-    steering := CrowdSteering3D { world <- root.world; obstacle-mask: 2; lookahead: 0.6; margin: 0.06; }
-
-    pure function near(a: point3d, b: point3d) -> bool { Math.hypot(a.x - b.x, a.z - b.z) < 0.018 }
-
-    pure function toward(start: point3d, goal: point3d, delta: float) -> vector3d {
-        let distance = Math.hypot(goal.x - start.x, goal.z - start.z);
-        let speed = Math.min(2.35, distance / delta);
-        distance > 0.018 ? Vector3D.new((goal.x - start.x) * speed / distance, 0, (goal.z - start.z) * speed / distance)
-            : Vector3D.new(0, 0, 0)
+    steering := CrowdSteering3D {
+        world <- root.world; obstacle-mask: 2; lookahead: 0.6; margin: 0.07;
+        allows-motion(actor, velocity, seconds) => {
+            let origin = actor.id == "red" ? root.red-ground : root.blue-ground;
+            let movement = Vector3D.new(velocity.x * seconds, 0, velocity.z * seconds);
+            let allowed = mesh.allows-ground-step(origin, movement);
+            if !allowed { root.edge-rejections += 1; }
+            allowed
+        }
     }
-
-    pure function move(start: point3d, velocity: vector3d, delta: float) -> point3d {
-        Point3D.new(start.x + velocity.x * delta, start.y, start.z + velocity.z * delta)
+    mesh := NavigationMesh3D {
+        vertices <- [NavigationPoint3D { position: Point3D.new(-3.5, root.deck-height, -root.walkable-half-depth) },
+            NavigationPoint3D { position: Point3D.new(3.5, root.deck-height, -root.walkable-half-depth) },
+            NavigationPoint3D { position: Point3D.new(-3.5, root.deck-height, root.walkable-half-depth) },
+            NavigationPoint3D { position: Point3D.new(3.5, root.deck-height, root.walkable-half-depth) }];
+        triangles: [NavigationTriangle3D { a: 0, b: 1, c: 2, enabled: true },
+            NavigationTriangle3D { a: 1, b: 3, c: 2, enabled: true }];
+    }
+    red-pilot := NavigationNavigator3D {
+        world <- root.world; body <- root.red-body; speed: 2.35; reach-radius: 0.035;
+        request-route(from, to, avoiding) => { mesh.plan-avoiding(from, to, 0.14, avoiding) }
+    }
+    blue-pilot := NavigationNavigator3D {
+        world <- root.world; body <- root.blue-body; speed: 2.35; reach-radius: 0.035;
+        request-route(from, to, avoiding) => { mesh.plan-avoiding(from, to, 0.14, avoiding) }
     }
 
     callback reset() => {
         root.moving = false;
-        root.red = Point3D.new(-2.9, 0.52, 0);
-        root.blue = root.blue-start;
+        red-pilot.cancel(); blue-pilot.cancel();
+        Physics3D.clear(root.world);
+        root.red-body = 0;
+        root.blue-body = 0;
         root.deviations = 0;
+        root.edge-rejections = 0;
         root.closest = Math.hypot(root.red.x - root.blue.x, root.red.z - root.blue.z);
         root.message = "Dispatch both rovers through the crossing.";
     }
 
-    callback switch-routes() => { if !root.moving { root.head-on = !root.head-on; root.reset(); } }
+    callback switch-routes() => { if !root.moving && !root.narrow-deck { root.head-on = !root.head-on; root.reset(); } }
+
+    callback switch-deck() => {
+        if !root.moving {
+            root.narrow-deck = !root.narrow-deck;
+            if root.narrow-deck { root.head-on = true; }
+            root.reset();
+        }
+    }
 
     callback dispatch() => {
-        if !root.prepared {
-            let west = Physics3D.add-box(root.world, Point3D.new(-3.8, 0.37, 0), Vector3D.new(0.16, 0.74, 6.2), 0, 0.4, 0);
-            let east = Physics3D.add-box(root.world, Point3D.new(3.8, 0.37, 0), Vector3D.new(0.16, 0.74, 6.2), 0, 0.4, 0);
-            Physics3D.set-collision-filter(root.world, west, 1, 0);
-            Physics3D.set-collision-filter(root.world, east, 1, 0);
-            root.prepared = true;
-        }
         root.reset();
-        root.moving = true;
-        root.message = "Rovers en route";
+        Physics3D.add-box(root.world, Point3D.new(0, root.deck-height - 0.17, 0), Vector3D.new(7.8, 0.34, root.deck-depth), 0, 0.5, 0);
+        let west = Physics3D.add-box(root.world, Point3D.new(-3.8, root.deck-height + 0.37, 0), Vector3D.new(0.16, 0.74, root.deck-depth), 0, 0.4, 0);
+        let east = Physics3D.add-box(root.world, Point3D.new(3.8, root.deck-height + 0.37, 0), Vector3D.new(0.16, 0.74, root.deck-depth), 0, 0.4, 0);
+        Physics3D.set-collision-filter(root.world, west, 1, 0);
+        Physics3D.set-collision-filter(root.world, east, 1, 0);
+        root.red-body = Physics3D.add-character(root.world, root.red-start, root.radius, root.segment);
+        root.blue-body = Physics3D.add-character(root.world, root.blue-start, root.radius, root.segment);
+        Physics3D.step(root.world);
+        if mesh.bake() {
+            let red = red-pilot.navigate(Point3D.new(root.red-goal.x, root.deck-height, root.red-goal.z));
+            let blue = blue-pilot.navigate(Point3D.new(root.blue-goal.x, root.deck-height, root.blue-goal.z));
+            root.moving = red && blue;
+            if !root.moving { red-pilot.cancel(); blue-pilot.cancel(); }
+        }
+        root.message = root.moving ? "Rovers en route" : "Could not plan the routes";
     }
 
     callback advance(delta: float) => {
         if root.moving && delta > 0 && Math.is-finite(delta) {
+            red-pilot.drive-prepare-crowd(); blue-pilot.drive-prepare-crowd();
+            root.red-ground = mesh.ground-location(red-pilot.feet, 0.14);
+            root.blue-ground = mesh.ground-location(blue-pilot.feet, 0.14);
             let planned = steering.plan([
-                CrowdActor3D { id: "red", position: root.red, preferred: root.toward(root.red, root.red-goal, delta), radius: 0.25, segment-height: 0.5 },
-                CrowdActor3D { id: "blue", position: root.blue, preferred: root.toward(root.blue, root.blue-goal, delta), radius: 0.25, segment-height: 0.5 },
-            ], delta);
+                CrowdActor3D { id: "red", position: root.red, preferred: red-pilot.preferred-ground-motion,
+                    radius: root.radius, segment-height: root.segment },
+                CrowdActor3D { id: "blue", position: root.blue, preferred: blue-pilot.preferred-ground-motion,
+                    radius: root.radius, segment-height: root.segment },
+            ], Physics3D.timestep(root.world));
             let red: CrowdMove3D = Model.at(planned, 0, root.missing);
             let blue: CrowdMove3D = Model.at(planned, 1, root.missing);
-            root.red = root.move(root.red, red.velocity, delta);
-            root.blue = root.move(root.blue, blue.velocity, delta);
+            if red.id == "red" { red-pilot.apply-ground-motion(red.velocity); }
+            if blue.id == "blue" { blue-pilot.apply-ground-motion(blue.velocity); }
+            if Physics3D.step(root.world) { red-pilot.drive-observe(); blue-pilot.drive-observe(); }
             root.closest = Math.min(root.closest, Math.hypot(root.red.x - root.blue.x, root.red.z - root.blue.z));
             if red.diverted || blue.diverted {
                 root.deviations += 1;
@@ -83,6 +133,9 @@ export component CrossDock inherits Window {
             if root.docked {
                 root.moving = false;
                 root.message = "Both rovers docked";
+            } else if !red-pilot.travelling && !blue-pilot.travelling {
+                root.moving = false;
+                root.message = "A rover could not reach its dock";
             }
         }
     }
@@ -105,26 +158,32 @@ export component CrossDock inherits Window {
         x: 20px; y: 59px; width: 678px; height: 285px;
         scene-background: #20374f; scene-tone-map: none; ambient-intensity: 0.82; camera: "eye";
         eye := Camera3D {
-            position: Point3D.new(0.3, 7.7, 6.5); look-at-point: Point3D.new(0, 0.14, 0); orthographic-height: 6.4;
+            position <- Point3D.new(0.3, root.deck-height + 7.7, 6.5);
+            look-at-point <- Point3D.new(0, root.deck-height + 0.14, 0); orthographic-height: 6.4;
         }
         Light3D {
             kind: "directional"; intensity: 1.25;
             orientation: Quaternion3D.look-rotation(Vector3D.new(-0.42, -0.89, -0.52));
         }
-        Model3D { mesh: "primitive:box"; position: Point3D.new(0, -0.17, 0); scale: Vector3D.new(7.8, 0.34, 6.35); color: #385876; }
-        Model3D { mesh: "primitive:box"; position: Point3D.new(-3.8, 0.37, 0); scale: Vector3D.new(0.16, 0.74, 6.2); color: #7c95b6; }
-        Model3D { mesh: "primitive:box"; position: Point3D.new(3.8, 0.37, 0); scale: Vector3D.new(0.16, 0.74, 6.2); color: #7c95b6; }
-        Model3D { mesh: "primitive:box"; position: Point3D.new(0, 0.018, 0); scale: Vector3D.new(6.5, 0.036, 0.037); color: #e4ad73; material <- root.unlit; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(0, root.deck-height - 0.17, 0); scale <- Vector3D.new(7.8, 0.34, root.deck-depth); color: #385876; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(-3.8, root.deck-height + 0.37, 0); scale <- Vector3D.new(0.16, 0.74, root.deck-depth); color: #7c95b6; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(3.8, root.deck-height + 0.37, 0); scale <- Vector3D.new(0.16, 0.74, root.deck-depth); color: #7c95b6; }
+        Model3D { mesh: "primitive:box"; position <- Point3D.new(0, root.deck-height + 0.018, 0); scale: Vector3D.new(6.5, 0.036, 0.037); color: #e4ad73; material <- root.unlit; }
+        for edge in 2 : Model3D {
+            mesh: "primitive:box"; visible <- root.narrow-deck;
+            position <- Point3D.new(0, root.deck-height + 0.015, (2 * edge - 1) * root.walkable-half-depth);
+            scale: Vector3D.new(7.0, 0.03, 0.024); color: #96beca; material <- root.unlit;
+        }
         Model3D {
             mesh: "primitive:box"; position: Point3D.new(-0.25, 0.018, 0);
             scale: Vector3D.new(0.04, 0.036, 5.6); color: #78bbb6; visible <- !root.head-on; material <- root.unlit;
         }
         Model3D {
-            mesh: "primitive:cylinder"; position <- Point3D.new(root.red-goal.x, 0.034, root.red-goal.z);
+            mesh: "primitive:cylinder"; position <- Point3D.new(root.red-goal.x, root.deck-height + 0.034, root.red-goal.z);
             scale: Vector3D.new(0.79, 0.068, 0.79); color <- root.red-docked ? #fbd9af : #b9805d; material <- root.unlit;
         }
         Model3D {
-            mesh: "primitive:cylinder"; position <- Point3D.new(root.blue-goal.x, 0.034, root.blue-goal.z);
+            mesh: "primitive:cylinder"; position <- Point3D.new(root.blue-goal.x, root.deck-height + 0.034, root.blue-goal.z);
             scale: Vector3D.new(0.79, 0.068, 0.79); color <- root.blue-docked ? #a8f2e5 : #559995; material <- root.unlit;
         }
         Model3D { mesh: "primitive:sphere"; position <- root.red; scale: Vector3D.new(0.48, 0.78, 0.48); color: #ffc181; }
@@ -132,12 +191,21 @@ export component CrossDock inherits Window {
     }
     mode-button := Button {
         x: 20px; y: 358px; width: 162px; height: 40px;
-        text <- root.head-on ? "Head-on routes" : "Crossing routes"; enabled <- !root.moving;
+        text <- root.head-on ? "Head-on routes" : "Crossing routes"; enabled <- !root.moving && !root.narrow-deck;
         clicked => { root.switch-routes(); }
     }
     dispatch-button := Button {
         x: 194px; y: 358px; width: 127px; height: 40px;
         text: "Dispatch"; enabled <- !root.moving; clicked => { root.dispatch(); }
+    }
+    deck-button := Button {
+        x: 333px; y: 358px; width: 137px; height: 40px;
+        text <- root.narrow-deck ? "Wide floor" : "Raised deck"; enabled <- !root.moving;
+        clicked => { root.switch-deck(); }
+    }
+    Text {
+        x: 504px; y: 366px; width: 194px; height: 25px; horizontal-alignment: right;
+        text <- Strings.format("Edge rejections  {}", root.edge-rejections); color: #a8cce2;
     }
     status := Text {
         x: 20px; y: 409px; width: 678px; height: 28px;

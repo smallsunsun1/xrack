@@ -1,7 +1,7 @@
-export enum UnitOrderMode { Replace, Append }
+export enum UnitOrderMode { Replace, Append, AppendTogether }
 export enum UnitOrderEnd { Arrived, Failed, Superseded, Cancelled, UnitRemoved }
 export struct UnitMoveRequest { unit: string, destination: point3d }
-export struct UnitMoveOrder { unit: string, ticket: int, destination: point3d }
+export struct UnitMoveOrder { unit: string, ticket: int, destination: point3d, batch: int, ready: bool }
 struct OrderUnit { id: string }
 struct OrderEvent { order: UnitMoveOrder, reason: UnitOrderEnd }
 enum OrderRemoval { Orphaned, Replaced, ForUnit(string) }
@@ -14,11 +14,13 @@ export component GameUnitOrders inherits Rectangle {
     private property <[OrderUnit]> roster-draft;
     private property <[UnitMoveRequest]> batch;
     private property <[UnitMoveOrder]> queue;
+    private property <[int]> waiting-batches;
     private property <[OrderEvent]> events;
     private property <UnitMoveOrder> absent;
     private property <int> sequence: 0;
     private property <int> cursor: 0;
     private property <bool> valid;
+    private property <bool> waiting;
     private property <bool> delivering;
 
     visible: false;
@@ -48,6 +50,30 @@ export component GameUnitOrders inherits Rectangle {
         }
     }
 
+    callback release-batches() => {
+        let count = Model.count(root.waiting-batches);
+        for index in count {
+            let row = count - 1 - index;
+            let batch = Model.at(root.waiting-batches, row, 0);
+            root.waiting = false;
+            for order in root.queue {
+                if order.batch == batch {
+                    let head = root.current(order.unit);
+                    if head.ticket != order.ticket { root.waiting = true; }
+                }
+            }
+            if !root.waiting {
+                for column in Model.count(root.queue) {
+                    let order = Model.at(root.queue, column, root.absent);
+                    if order.batch == batch {
+                        Model.set(root.queue, column, UnitMoveOrder { ready: true, ..order });
+                    }
+                }
+                Model.remove(root.waiting-batches, row);
+            }
+        }
+    }
+
     callback deliver() => {
         if !Model.is-empty(root.events) {
             root.delivering = true;
@@ -71,6 +97,7 @@ export component GameUnitOrders inherits Rectangle {
             if root.valid {
                 root.roster = root.roster-draft;
                 root.retire(OrderRemoval::Orphaned, UnitOrderEnd::UnitRemoved);
+                root.release-batches();
                 root.deliver();
             }
             root.roster-draft = [];
@@ -98,12 +125,17 @@ export component GameUnitOrders inherits Rectangle {
         let accepted = !root.delivering && root.prepare-orders(requests);
         if accepted {
             if mode == UnitOrderMode::Replace { root.retire(OrderRemoval::Replaced, UnitOrderEnd::Superseded); }
+            let together = mode == UnitOrderMode::AppendTogether;
+            let batch = together ? root.sequence + 1 : 0;
             for request in root.batch {
                 root.sequence += 1;
                 Model.append(root.queue, UnitMoveOrder {
                     unit: request.unit, ticket: root.sequence, destination: request.destination,
+                    batch: batch, ready: !together,
                 });
             }
+            if together { Model.append(root.waiting-batches, batch); }
+            root.release-batches();
             root.deliver();
         }
         if !root.delivering { root.batch = []; }
@@ -113,11 +145,12 @@ export component GameUnitOrders inherits Rectangle {
     callback complete(unit: string, ticket: int, arrived: bool) -> bool => {
         let row = Model.index-of(root.queue, "unit", unit);
         let current = Model.at(root.queue, row, root.absent);
-        let accepted = !root.delivering && ticket > 0 && current.ticket == ticket;
+        let accepted = !root.delivering && ticket > 0 && current.ticket == ticket && current.ready;
         if accepted {
             Model.remove(root.queue, row);
             Model.append(root.events, OrderEvent { order: current,
                 reason: arrived ? UnitOrderEnd::Arrived : UnitOrderEnd::Failed });
+            root.release-batches();
             root.deliver();
         }
         accepted
@@ -127,6 +160,7 @@ export component GameUnitOrders inherits Rectangle {
         let accepted = !root.delivering && Model.index-of(root.queue, "unit", unit) >= 0;
         if accepted {
             root.retire(OrderRemoval::ForUnit(unit), UnitOrderEnd::Cancelled);
+            root.release-batches();
             root.deliver();
         }
         accepted

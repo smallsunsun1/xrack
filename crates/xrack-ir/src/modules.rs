@@ -375,19 +375,19 @@ impl Loader<'_> {
                     "imports require a relative .xr path or xrack-module.json".into(),
                 ));
             }
-            let requested = if self.declared.is_some() {
-                file.parent().unwrap_or(Path::new(".")).join(relative)
-            } else {
+            let requested =
                 resolve_import_path_with_ui(file, relative, self.lookup.ui_modules, |path| {
                     let normalized = normalize_source_path(path);
+                    if let Some(declared) = &self.declared {
+                        return declared.contains(&normalized);
+                    }
                     self.lookup.buffers.contains_key(&normalized)
                         || self
                             .lookup
                             .parsed
                             .is_some_and(|parsed| parsed.contains_key(&normalized))
                         || path.is_file()
-                })
-            };
+                });
             let entry_import = entry_import.unwrap_or(import.span);
             let input = if packaged {
                 let manifest_path = normalize_source_path(&requested);

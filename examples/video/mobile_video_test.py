@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
+from collections.abc import Callable
 
 from examples.android import simulator_ui_test as images
 from examples.android.uiautomator import Device
@@ -21,6 +23,8 @@ def verify(
     untrusted_url: str | None,
     live: bool,
     focus: bool = False,
+    audio_route: bool = False,
+    audio_route_fixture: bool = False,
 ) -> None:
     target = f"{package}/{activity}"
     device.call("shell", "am", "force-stop", package)
@@ -66,6 +70,15 @@ def verify(
         if focus:
             verify_focus(device, screen)
             print(f"PASS {package}: competing Android focus paused playback until Play")
+        if audio_route:
+            verify_audio_route(device, screen)
+            print(f"PASS {package}: disconnecting headphones paused playback until Play")
+        if audio_route_fixture:
+            verify_output_disconnect(
+                device, screen,
+                lambda: screen.tap(screen.visible("Playing video"), "Simulate audio unplug"),
+            )
+            print(f"PASS {package}: the noisy-route receiver paused playback until Play")
         if untrusted_url:
             device.tap("Media URL")
             screen.type_text(untrusted_url)
@@ -159,6 +172,42 @@ def verify_focus(device: Device, screen: images.Emulator) -> None:
     device.find("Stopped video")
 
 
+def verify_audio_route(device: Device, screen: images.Emulator) -> None:
+    def headset(connected: bool) -> None:
+        result: str = device.call(
+            "emu", "event", "send",
+            f"EV_SW:SW_HEADPHONE_INSERT:{int(connected)}", "EV_SYN:0:0",
+        )
+        assert result == "OK", result
+
+    headset(True)
+    try:
+        for _ in range(10):
+            audio: str = device.call("shell", "dumpsys", "audio")
+            connected: str = audio.partition("Connected devices:")[2].partition("\n\n")[0]
+            if re.search(r"(?i)wired_(?:headphone|headset)|0x(?:4|8)\b", connected):
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("The emulator image did not publish a wired output to Android AudioService.")
+        verify_output_disconnect(device, screen, lambda: headset(False))
+    finally:
+        headset(False)
+
+
+def verify_output_disconnect(
+    device: Device, screen: images.Emulator, disconnect: Callable[[], None]
+) -> None:
+    device.tap("Play video")
+    screen.visible("Playing video")
+    disconnect()
+    device.find("Video ready", "Seek complete")
+    device.tap("Play video")
+    screen.visible("Playing video")
+    screen.tap(screen.visible("Stop video"), "Stop video")
+    device.find("Stopped video")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", type=Path, required=True)
@@ -169,7 +218,11 @@ def main() -> None:
     parser.add_argument("--untrusted-url")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--focus-apk", type=Path)
+    parser.add_argument("--audio-route", action="store_true")
+    parser.add_argument("--audio-route-fixture", action="store_true")
     args = parser.parse_args()
+    if args.audio_route and not args.serial.startswith("emulator-"):
+        parser.error("--audio-route requires a dedicated Android emulator")
     device = Device(args.adb, args.serial)
     for apk in (args.apk, args.embedded_apk, args.focus_apk):
         if apk is None:
@@ -202,17 +255,23 @@ def main() -> None:
             args.untrusted_url,
             args.live,
             args.focus_apk is not None,
+            args.audio_route,
         )
+        embedded_extras: tuple[str, ...] = ("--ez", "xrack-media-player", "true")
+        if args.audio_route_fixture:
+            embedded_extras += ("--ez", "xrack-audio-route-fixture", "true")
         verify(
             device,
             screen,
             "dev.xrack.sdk.consumer",
             ".EmbeddedActivity",
-            ("--ez", "xrack-media-player", "true"),
+            embedded_extras,
             args.https,
             args.untrusted_url,
             args.live,
             args.focus_apk is not None,
+            args.audio_route,
+            args.audio_route_fixture,
         )
 
 

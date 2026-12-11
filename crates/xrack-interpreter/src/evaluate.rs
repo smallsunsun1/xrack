@@ -2958,6 +2958,13 @@ impl Instance {
             Camera2DCenter(target) => {
                 self.geometry_value(target, |handle| handle.camera_2d_center().into())
             }
+            Trigger3DRead(target, property) => self.geometry_value(target, |handle| {
+                Ok(match property.as_str() {
+                    "overlap-count" => Value::Int(handle.trigger_overlap_count()),
+                    "overlap-handles" => Value::IntModel(handle.trigger_overlap_handles()),
+                    _ => return Err(evaluation("unknown Trigger3D occupancy property")),
+                })
+            })?,
             Camera2DQuery(target, to_world, inputs) => {
                 let inputs = self.arguments(inputs, args)?;
                 let (point, fallback) = match inputs.as_slice() {
@@ -3788,6 +3795,20 @@ impl Instance {
                 } else {
                     handle.has_focus()
                 }))
+            }
+            GameClockTick(target) => self.game_clock_tick(target).map(Value::Int),
+            Area2DRead(target, property) => {
+                let mounts = self.0.binding_lifetime.item_mounts();
+                Ok(match property.as_str() {
+                    "overlap-count" => Value::Int(mounts.area_2d_overlap_count(target)),
+                    "overlap-handles" => Value::IntModel(mounts.area_2d_overlap_handles(target)),
+                    "overlap-tags" => Value::StringModel(mounts.area_2d_overlap_tags(target)),
+                    _ => {
+                        return Err(Error::Invalid(format!(
+                            "unknown Area2D occupancy property {property}"
+                        )));
+                    }
+                })
             }
             GameActionRead(target, method, operands) => {
                 let handle = self.focus_handle(target)?;
@@ -5696,6 +5717,9 @@ impl Instance {
             });
         }
         if node.kind == ItemKind::Area2D {
+            if self.definition().area_2d_targets.contains(&element.key) {
+                node.observe_area_2d_occupancy();
+            }
             let events: Vec<_> = xrack_syntax::builtins::AREA_2D_EVENTS
                 .iter()
                 .copied()
@@ -5704,15 +5728,21 @@ impl Instance {
             if !events.is_empty() {
                 let owner = self.as_weak();
                 let key = element.key.clone();
-                node.listen_for_area_2d(&events, move |signal, tag, handle| {
+                node.listen_for_area_2d_events(&events, move |signal, tag, handle, fraction| {
                     if let Some(owner) = owner.upgrade()
                         && let Some(element) = owner.definition().root.find_key(&key)
                     {
-                        let result = owner.handler(
-                            element,
-                            signal.name(),
-                            &[tag.to_owned().into(), Value::Int(handle)],
-                        );
+                        let event = signal.name();
+                        let mut args = vec![tag.to_owned().into(), Value::Int(handle)];
+                        if event == "area-crossed"
+                            && element
+                                .handlers
+                                .get(event)
+                                .is_some_and(|handler| handler.parameters.len() == 3)
+                        {
+                            args.push(Value::Float(fraction));
+                        }
+                        let result = owner.handler(element, event, &args);
                         owner.capture_result(result);
                     }
                 });
@@ -9024,6 +9054,9 @@ fn physics_function(
         (TriggerCount, [Value::PhysicsWorld3D(world), Value::Int(trigger)]) => {
             world.trigger_count(*trigger).into()
         }
+        (TriggerBodies, [Value::PhysicsWorld3D(world), Value::Int(trigger)]) => {
+            Value::IntModel(world.trigger_bodies(*trigger).into())
+        }
         (
             TriggerOverlaps,
             [
@@ -9765,6 +9798,16 @@ fn geometry_function(
             _ => Err(evaluation("expected a tile index list")),
         }
     }
+    fn tile_path_options(inputs: &[Value]) -> Result<(bool, xrack_runtime::TileCells<'_>)> {
+        match inputs {
+            [] => Ok((false, xrack_runtime::TileCells::Slice(&[]))),
+            [Value::Bool(diagonal)] => Ok((*diagonal, xrack_runtime::TileCells::Slice(&[]))),
+            [Value::Bool(diagonal), costs] => Ok((*diagonal, tile_cells(costs)?)),
+            _ => Err(evaluation(
+                "expected an optional diagonal flag and traversal costs",
+            )),
+        }
+    }
     let look_up = |tail: &[Value]| match tail {
         [] => Ok(xrack_runtime::Vector3D::new(0.0, 1.0, 0.0)),
         [Value::Vector3D(up)] => Ok(*up),
@@ -10413,16 +10456,7 @@ fn geometry_function(
                 optional @ ..,
             ],
         ) => {
-            let (diagonal, costs) = match optional {
-                [] => (false, xrack_runtime::TileCells::Slice(&[])),
-                [Value::Bool(diagonal)] => (*diagonal, xrack_runtime::TileCells::Slice(&[])),
-                [Value::Bool(diagonal), costs] => (*diagonal, tile_cells(costs)?),
-                _ => {
-                    return Err(evaluation(
-                        "expected an optional diagonal flag and traversal costs",
-                    ));
-                }
-            };
+            let (diagonal, costs) = tile_path_options(optional)?;
             Value::IntModel(xrack_runtime::find_tile_path_with_costs(
                 tile_cells(cells)?,
                 *columns,
@@ -10431,6 +10465,97 @@ fn geometry_function(
                 tile_cells(blocking)?,
                 diagonal,
                 costs,
+            ))
+        }
+        (
+            TileFindLinkedPath,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Int(start),
+                Value::Int(goal),
+                blocking,
+                links,
+                optional @ ..,
+            ],
+        ) if optional.len() <= 2 => {
+            let costs = optional
+                .first()
+                .map_or(Ok(xrack_runtime::TileCells::Slice(&[])), tile_cells)?;
+            let enter_goal = optional
+                .get(1)
+                .is_some_and(|value| matches!(value, Value::Bool(true)));
+            Value::IntModel(xrack_runtime::find_linked_tile_path(
+                tile_cells(cells)?,
+                *columns,
+                [*start, *goal],
+                tile_cells(blocking)?,
+                tile_cells(links)?,
+                costs,
+                enter_goal,
+            ))
+        }
+        (
+            kind @ (TileCheckStageRoute | TileFindStageRoute),
+            [
+                cells,
+                Value::Int(columns),
+                Value::Int(start),
+                Value::Int(goal),
+                links,
+                doors,
+                switches,
+            ],
+        ) => {
+            let cells = tile_cells(cells)?;
+            let endpoints = [*start, *goal];
+            let links = tile_cells(links)?;
+            let doors = tile_cells(doors)?;
+            let switches = tile_cells(switches)?;
+            if kind == TileCheckStageRoute {
+                xrack_runtime::check_stage_route(cells, *columns, endpoints, links, doors, switches)
+                    .into()
+            } else {
+                Value::IntModel(xrack_runtime::find_stage_route(
+                    cells, *columns, endpoints, links, doors, switches,
+                ))
+            }
+        }
+        (TileFlowField, [cells, Value::Int(columns), goals, blocking, optional @ ..]) => {
+            let (diagonal, costs) = tile_path_options(optional)?;
+            Value::IntModel(xrack_runtime::tile_flow_field(
+                tile_cells(cells)?,
+                *columns,
+                tile_cells(goals)?,
+                tile_cells(blocking)?,
+                diagonal,
+                costs,
+            ))
+        }
+        (
+            TileReachCosts,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Int(start),
+                Value::Int(budget),
+                blocking,
+                optional @ ..,
+            ],
+        ) if optional.len() <= 2 => {
+            let model = |index| {
+                optional
+                    .get(index)
+                    .map_or(Ok(xrack_runtime::TileCells::Slice(&[])), tile_cells)
+            };
+            Value::IntModel(xrack_runtime::tile_reach_costs(
+                tile_cells(cells)?,
+                *columns,
+                *start,
+                *budget,
+                tile_cells(blocking)?,
+                model(0)?,
+                model(1)?,
             ))
         }
         (
@@ -10495,35 +10620,72 @@ fn geometry_function(
                 blocking,
                 options @ ..,
             ],
-        ) => {
+        ) if options.len() <= 4 => {
             let cells = tile_cells(cells)?;
-            let (one_way, ignored_platform_row) = match options {
-                [] => (xrack_runtime::TileCells::Slice(&[]), -1),
-                [tiles] => (tile_cells(tiles)?, -1),
-                [tiles, Value::Int(row)] => (tile_cells(tiles)?, *row),
-                _ => {
-                    return Err(evaluation(
-                        "expected optional one-way tiles and an ignored row index",
-                    ));
-                }
+            let list = |index| {
+                options
+                    .get(index)
+                    .map_or(Ok(xrack_runtime::TileCells::Slice(&[])), tile_cells)
             };
-            let surfaces = xrack_runtime::TileSurfaces {
-                blocking: tile_cells(blocking)?,
-                one_way,
-                ignored_platform_row,
+            let ignored_platform_row = match options.get(1) {
+                Some(Value::Int(row)) => *row,
+                None => -1,
+                _ => return Err(evaluation("expected an ignored platform row index")),
+            };
+            let terrain = xrack_runtime::TileTerrain {
+                surfaces: xrack_runtime::TileSurfaces {
+                    blocking: tile_cells(blocking)?,
+                    one_way: list(0)?,
+                    ignored_platform_row,
+                },
+                rise_right: list(2)?,
+                rise_left: list(3)?,
             };
             let tile_size = [*width, *height];
             if kind == TileContactCell {
-                xrack_runtime::tile_contact_cell_with_surfaces(
-                    cells, *columns, tile_size, *center, *half, *motion, surfaces,
+                xrack_runtime::tile_terrain_contact_cell(
+                    cells, *columns, tile_size, *center, *half, *motion, terrain,
                 )
                 .into()
             } else {
-                xrack_runtime::move_tile_box_with_surfaces(
-                    cells, *columns, tile_size, *center, *half, *motion, surfaces,
+                xrack_runtime::move_tile_terrain_box(
+                    cells, *columns, tile_size, *center, *half, *motion, terrain,
                 )
                 .into()
             }
+        }
+        (
+            TileBoxClear,
+            [
+                cells,
+                Value::Int(columns),
+                Value::Length(width),
+                Value::Length(height),
+                Value::Point2D(center),
+                Value::Vector2D(half),
+                blocking,
+                slopes @ ..,
+            ],
+        ) if slopes.len() <= 2 => {
+            let empty = xrack_runtime::TileCells::Slice(&[]);
+            let list = |index| slopes.get(index).map_or(Ok(empty), tile_cells);
+            xrack_runtime::tile_box_clear(
+                tile_cells(cells)?,
+                *columns,
+                [*width, *height],
+                *center,
+                *half,
+                xrack_runtime::TileTerrain {
+                    surfaces: xrack_runtime::TileSurfaces {
+                        blocking: tile_cells(blocking)?,
+                        one_way: empty,
+                        ignored_platform_row: -1,
+                    },
+                    rise_right: list(0)?,
+                    rise_left: list(1)?,
+                },
+            )
+            .into()
         }
         (TexturePixel, [Value::TextureData2D(data), Value::Int(x), Value::Int(y)]) => {
             data.pixel(*x, *y).into()

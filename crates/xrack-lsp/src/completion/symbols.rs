@@ -593,10 +593,10 @@ impl<'a, 'w> Symbols<'a, 'w> {
                 index.imported_globals,
             ) = workspace.interfaces(&imports, &mut modules);
         }
-        index.infer_repeat_items(false);
+        index.infer_repeat_items(&code, false);
         index.infer_choice_roles(tokens);
         index.infer_handler_parameters(&code);
-        index.infer_repeat_items(true);
+        index.infer_repeat_items(&code, true);
         let elements = index
             .scopes
             .iter()
