@@ -117,6 +117,10 @@ enum Request {
         breakpoints: Breakpoints,
     },
     Frame,
+    PauseSimulation {
+        paused: bool,
+    },
+    StepSimulation,
     LoadReplay {
         tokens: Vec<String>,
     },
@@ -326,6 +330,8 @@ struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<[u32; 2]>,
     next_frame_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<SimulationSnapshot>,
     table_tab_enabled: bool,
     tree_navigation_enabled: bool,
     control_navigation_enabled: bool,
@@ -479,6 +485,63 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
         "resources": resources,
         "frameTiming": frame_timing,
     })
+}
+
+#[derive(Debug, Serialize)]
+struct SimulationSnapshot {
+    paused: bool,
+    steps: u64,
+    clocks: Vec<GameClockSample>,
+    values: Vec<(String, String)>,
+}
+
+#[derive(Debug, Serialize)]
+struct GameClockSample {
+    // JS numbers cannot represent every tick counter exactly.
+    tick: String,
+    rate: u32,
+    scale: f64,
+}
+
+impl SimulationSnapshot {
+    fn capture(instance: &Instance, windows: &Windows) -> Self {
+        let paused = windows.paused();
+        let scene = windows.selected();
+        let clocks = if paused {
+            scene
+                .game_clocks()
+                .take(16)
+                .map(|(tick, rate, scale)| GameClockSample {
+                    tick: tick.to_string(),
+                    rate,
+                    scale,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let values = if paused && windows.selection().is_none() {
+            let include_text = scene
+                .inspect_frame()
+                .is_some_and(|(root, _, _)| !contains_password(root));
+            instance.cached_preview_values(include_text)
+        } else {
+            Vec::new()
+        };
+        Self {
+            paused,
+            steps: windows.manual_steps(),
+            clocks,
+            values,
+        }
+    }
+}
+
+fn contains_password(root: &xrack_runtime::Node) -> bool {
+    root.is_password()
+        || root
+            .materialized_children()
+            .any(|(_, child)| contains_password(child))
 }
 
 #[derive(Debug, Serialize)]
@@ -737,6 +800,7 @@ impl Host {
             && active.component == selected
         {
             windows.release_restored_gamepads(&active.windows);
+            windows.set_paused(active.windows.paused());
         }
         let initial_scene = instance.try_render().map_err(PreviewError::from)?;
         let png = if self.check {
@@ -768,6 +832,10 @@ impl Host {
             inputs,
             component: Some(selected.clone()),
             next_frame_ms: next_frame_ms(&windows),
+            simulation: self
+                .debugger
+                .is_none()
+                .then(|| SimulationSnapshot::capture(&instance, &windows)),
             windows: windows.descriptions(),
             window: windows.selection(),
             window_minimized: windows.selected().window_status().minimized,
@@ -894,6 +962,10 @@ impl Host {
                 window_closed: windows.closed(),
                 window_minimized: scene.window_status().minimized,
                 gamepad_enabled: scene.accepts_gamepad(),
+                simulation: self
+                    .debugger
+                    .is_none()
+                    .then(|| SimulationSnapshot::capture(instance, windows)),
                 next_frame_ms: next_frame_ms(windows)
                     .into_iter()
                     .chain(renderer.render_stats_pending().then_some(8))
@@ -1060,6 +1132,19 @@ impl Host {
                 Ok((reply, Vec::new()))
             }
             Request::Frame => self.render_active(true),
+            Request::PauseSimulation { paused } => {
+                if self.debugger.is_some() {
+                    return Err(failure("Clock controls require a live preview"));
+                }
+                self.active_windows()?.set_paused(paused);
+                self.render_active(true)
+            }
+            Request::StepSimulation => {
+                if self.debugger.is_some() || !self.active_windows()?.step() {
+                    return Err(failure("Pause the simulation before stepping"));
+                }
+                self.render_active(true)
+            }
             Request::LoadReplay { tokens } => {
                 self.load_game_file(game_file::GameFile::Replay, Value::StringList(tokens))
             }
@@ -2133,6 +2218,51 @@ export component Stepper inherits Window {
     }
 
     #[test]
+    fn paused_properties_use_cached_public_state_without_forcing_bindings() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let text = r#"export component Probe inherits Window {
+            out property <int> tick: 3;
+            out property <string> stage: "Dock";
+            private property <int> hidden: 12;
+            out property <int> unused <- root.tick * 11;
+            Text { text <- root.stage + " " + root.tick + " " + root.hidden; }
+        }"#;
+        host.load("clock.xr", text, BTreeMap::new(), None).unwrap();
+        host.request(Request::Activate {
+            scene_selection: None,
+        })
+        .unwrap();
+        let active = host.active.as_mut().unwrap();
+        assert!(!active.windows.step());
+        active.windows.set_paused(true);
+        let values = active.instance.cached_preview_values(true);
+        assert_eq!(values.len(), 2, "{values:?}");
+        assert!(values.contains(&("tick".into(), "3".into())));
+        assert!(values.contains(&("stage".into(), "\"Dock\"".into())));
+        assert_eq!(
+            active.instance.cached_preview_values(false),
+            [("tick".into(), "3".into())]
+        );
+        assert!(active.windows.step());
+        assert_eq!(active.windows.manual_steps(), 1);
+
+        let (reply, _) = host.load("clock.xr", text, BTreeMap::new(), None).unwrap();
+        let simulation = reply.simulation.unwrap();
+        assert!(simulation.paused);
+        assert_eq!(simulation.steps, 0);
+        assert!(
+            host.load("clock.xr", "invalid", BTreeMap::new(), None)
+                .is_err()
+        );
+        assert!(host.active.as_ref().unwrap().windows.paused());
+        let (reply, _) = host.load("other.xr", text, BTreeMap::new(), None).unwrap();
+        assert!(!reply.simulation.unwrap().paused);
+    }
+
+    #[test]
     fn inspection_reports_frame_geometry_and_omits_password_text() {
         struct Text;
         impl xrack_layout::TextMeasurer for Text {
@@ -2161,6 +2291,7 @@ export component Stepper inherits Window {
         assert!(field.focused);
         assert!(field.bounds[2] > 0.0);
         assert!(field.label.is_none());
+        assert!(contains_password(&scene));
     }
 
     #[test]

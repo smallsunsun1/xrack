@@ -1272,6 +1272,8 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(fresh.waitForExistence(timeout: 30))
         let originalProcess = fresh.identifier
         XCTAssertTrue(originalProcess.hasPrefix("xrack-restoration-"))
+        app.buttons["Order history"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
         app.buttons["Prepare draft"].tap()
         XCTAssertTrue(app.staticTexts["Restoration details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Transient: 1"].exists)
@@ -1291,6 +1293,10 @@ final class ConsumerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
         XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
+        app.buttons["Back from details"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
+        app.buttons["Back to home"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 5))
 
         func verifyClearedDraft(transient: Int) {
             XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 5))

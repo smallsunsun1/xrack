@@ -1,7 +1,25 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
-load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 exports_files(["host_probe.xr"])
+
+rust_library(
+    name = "host",
+    srcs = [
+        "host/lib.rs",
+        "host/state.rs",
+    ],
+    crate_name = "xrack_host",
+    crate_root = "host/lib.rs",
+    edition = "2024",
+    visibility = ["//bindings:__subpackages__"],
+    deps = [
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
 
 xr_ui_library(
     name = "host_probe_aot",

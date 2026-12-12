@@ -134,6 +134,16 @@ class SwiftPackageTests(TestCase):
             self.assertIn(b'.target(name: "XRackShareInbox")', manifest)
             self.assertNotIn(b"import UIKit", archive.read(entry))
 
+    def test_compiler_plugin_is_only_in_compiler_packages(self) -> None:
+        for plugin in (False, True):
+            with self.subTest(plugin=plugin), ZipFile(BytesIO(), "w") as archive:
+                include_swift_package(archive, "// package fixture", plugin=plugin)
+                paths = archive.namelist()
+                self.assertEqual(paths.count("Plugins/XRackCompile/XRackCompile.swift"), int(plugin))
+                self.assertNotIn("Sources/XRackMobile/XRackCompile.swift", paths)
+                self.assertNotIn("Sources/XRackMobile/XRackShareInbox.swift", paths)
+                self.assertIn("Sources/XRackMobile/XRackMobile.swift", paths)
+
     def test_platform_sources_ship_in_the_package(self) -> None:
         data = BytesIO()
         with ZipFile(data, "w") as archive:

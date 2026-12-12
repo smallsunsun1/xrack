@@ -61,12 +61,6 @@ pub(super) struct PlacedDecal {
     pub material: Option<Arc<SceneAppearance>>,
 }
 
-impl PlacedDecal {
-    pub(super) fn layers(&self) -> u64 {
-        self.layers
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct DecalJob {
     pub placement: PlacedDecal,

@@ -26,7 +26,26 @@ def version(manifest: Path) -> str:
         return str(tomllib.load(source)["workspace"]["package"]["version"])
 
 
-def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
+def verify_ui_modules(archive: zipfile.ZipFile, root: Path) -> None:
+    sources = {f"xrack/ui/{path.relative_to(root).as_posix()}": path for path in root.rglob("*.xr")}
+    if not sources:
+        raise ValueError(f"No XRack UI modules found in {root}")
+    packaged = [
+        name for name in archive.namelist() if name.startswith("xrack/ui/") and name.endswith(".xr")
+    ]
+    names = set(packaged)
+    if len(names) != len(packaged):
+        raise ValueError("Duplicate XRack UI module in wheel")
+    if names != sources.keys():
+        missing = sorted(sources.keys() - names)
+        extra = sorted(names - sources.keys())
+        raise ValueError(f"XRack UI module mismatch: missing {missing}, unexpected {extra}")
+    for name, source in sources.items():
+        if archive.read(name) != source.read_bytes():
+            raise ValueError(f"Wheel entry {name!r} differs from {source}")
+
+
+def verify_wheel(wheel: Path, release_version: str, platform: str, manifest: Path) -> None:
     dist_info = f"xrack-{release_version}.dist-info"
     filename_prefix = f"xrack-{release_version}-{ABI}-"
     if not wheel.name.startswith(filename_prefix):
@@ -52,117 +71,15 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             "values.py",
             "stubgen.py",
             "py.typed",
-            "ui/animation3d.xr",
-            "ui/animation_blend3d.xr",
-            "ui/animation_graph.xr",
-            "ui/two_bone_ik.xr",
-            "ui/foot_plant.xr",
-            "ui/biped_gait.xr",
-            "ui/audio_zones.xr",
-            "ui/camera_sequence.xr",
-            "ui/spawn_pool.xr",
-            "ui/spawn_bodies.xr",
-            "ui/spawn_save.xr",
-            "ui/game_maze.xr",
-            "ui/physics_grab.xr",
-            "ui/race_course.xr",
-            "ui/race_driver.xr",
-            "ui/race_ghost.xr",
-            "ui/race_ghost_archive.xr",
-            "ui/vehicle3d.xr",
-            "ui/game_circuit.xr",
-            "ui/chunk_mesh.xr",
-            "ui/chunk_save.xr",
-            "ui/chunk_stream.xr",
-            "ui/chunk_walker.xr",
-            "ui/scene_navigation.xr",
-            "ui/navigation_mesh.xr",
-            "ui/navigation_jump.xr",
-            "ui/navigation_character.xr",
-            "ui/platform_navigation.xr",
-            "ui/capsule_vault.xr",
-            "ui/capsule_stance.xr",
-            "ui/ladder_motion.xr",
-            "ui/animation_timeline.xr",
-            "ui/attack.xr",
-            "ui/attack_chain.xr",
-            "ui/health.xr",
-            "ui/hit_reaction.xr",
-            "ui/guard.xr",
-            "ui/camera3d.xr",
-            "ui/campaign.xr",
-            "ui/canvas.xr",
-            "ui/drag3d.xr",
-            "ui/game2d.xr",
-            "ui/game_controls.xr",
-            "ui/checkpoints.xr",
-            "ui/crowd_motion.xr",
-            "ui/dialogue.xr",
-            "ui/game3d.xr",
-            "ui/grapple.xr",
-            "ui/force_fields.xr",
-            "ui/trigger_zone.xr",
-            "ui/breakable.xr",
-            "ui/radial_pulse.xr",
-            "ui/game_time.xr",
-            "ui/game_scheduler.xr",
-            "ui/physics_motion.xr",
-            "ui/route_motion.xr",
-            "ui/game_transit.xr",
-            "ui/group_camera.xr",
-            "ui/game_selection.xr",
-            "ui/formation.xr",
-            "ui/unit_orders.xr",
-            "ui/grid_traffic.xr",
-            "ui/cooperative_grid.xr",
-            "ui/cooperative_motion.xr",
-            "ui/game_history.xr",
-            "ui/game_turns.xr",
-            "ui/grid_route.xr",
-            "ui/grid_targeting.xr",
-            "ui/grid_board3d.xr",
-            "ui/grid_terrain.xr",
-            "ui/grid_turn_planner.xr",
-            "ui/grid_turn_stage.xr",
-            "ui/grid_turn_game.xr",
-            "ui/tile_exploration.xr",
-            "ui/physics_portal.xr",
-            "ui/hearing.xr",
-            "ui/buoyancy.xr",
-            "ui/input_commands.xr",
-            "ui/game_save.xr",
-            "ui/game_run.xr",
-            "ui/inventory.xr",
-            "ui/charts.xr",
-            "ui/charts3d.xr",
-            "ui/measure3d.xr",
-            "ui/minimap3d.xr",
-            "ui/objectives.xr",
-            "ui/pdf.xr",
-            "ui/player_profile.xr",
-            "ui/replay.xr",
-            "ui/command_replay.xr",
-            "ui/checkpoint_replay.xr",
-            "ui/replay_archive.xr",
-            "ui/replay_audit.xr",
-            "ui/scene_transition.xr",
-            "ui/room_travel.xr",
-            "ui/tile_level.xr",
-            "ui/encounter.xr",
-            "ui/stage_encounter.xr",
-            "ui/stage_objects.xr",
-            "ui/stage_navigation.xr",
-            "ui/stage_player.xr",
-            "ui/tile_stage.xr",
-            "ui/tile_world3d.xr",
-            "ui/transform_gizmo3d.xr",
             "_native.pyi",
             f"_native.{ext}",
         ]:
             archive.getinfo(f"xrack/{name}")
+        verify_ui_modules(archive, manifest.parent / "crates/xrack/ui")
         for license_name in [
             "LICENSE-APACHE",
             "LICENSE-MIT",
+            "LICENSE-XRACK-PAINTER",
             "LICENSE-X11-RGB",
             "LICENSE-PDF-ASSETS",
         ]:
@@ -207,7 +124,7 @@ def verify_artifact(
 ) -> None:
     if raw_wheel is not None:
         verify_linux_cpp_runtime(raw_wheel)
-    verify_wheel(wheel, version(manifest), platform)
+    verify_wheel(wheel, version(manifest), platform, manifest)
     shutil.copyfile(wheel, output)
 
 
@@ -223,7 +140,7 @@ def verify_release(directory: Path, tag: str, manifest: Path) -> None:
         if len(matching) != 1:
             raise ValueError(f"Expected exactly one wheel for {expected}")
         wheel = matching[0]
-        verify_wheel(wheel, release_version, expected)
+        verify_wheel(wheel, release_version, expected, manifest)
         remaining.remove(wheel)
     if remaining:
         raise ValueError(f"Unexpected wheel files: {sorted(remaining)}")

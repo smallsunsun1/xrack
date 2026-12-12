@@ -8,6 +8,8 @@ final class SessionRestorationUITests: XCTestCase {
         app.launchArguments = ["--fresh-session"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Restoration home"].waitForExistence(timeout: 30))
+        app.buttons["Order history"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
         app.buttons["Prepare draft"].tap()
         XCTAssertTrue(app.staticTexts["Restoration details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Transient: 1"].exists)
@@ -23,6 +25,8 @@ final class SessionRestorationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Orders: 1"].exists)
         XCTAssertTrue(app.staticTexts["Restoration details"].exists)
         XCTAssertTrue(app.staticTexts["Transient: 0"].exists)
+        app.buttons["Back from details"].tap()
+        XCTAssertTrue(app.staticTexts["Restoration history"].waitForExistence(timeout: 5))
 
         let homeLink = try XCTUnwrap(URL(string: "xrack-session://home"))
         relaunchAfterBackground(app, opening: homeLink)

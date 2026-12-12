@@ -2200,3 +2200,21 @@ rust_test(
         "//crates/xrack-testing:xrack_testing",
     ],
 )
+
+rust_test(
+    name = "chain_drill_clock_test",
+    size = "small",
+    srcs = ["chain_drill_clock_test.rs"],
+    compile_data = ["chain-drill.xr"],
+    data = _CHAIN_DRILL_SOURCES + _SPARRING_YARD_ASSETS,
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":chain_drill_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

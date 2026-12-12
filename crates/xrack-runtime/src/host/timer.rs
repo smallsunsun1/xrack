@@ -626,6 +626,58 @@ impl TimerQueue {
             })
     }
 
+    /// Time to the next fixed tick across the active clocks. Keep the same
+    /// fractional accumulator and scale as FrameClock::fixed_steps.
+    pub fn next_game_step(&self) -> Option<Duration> {
+        self.frames
+            .values()
+            .filter_map(|entry| {
+                let TimerSchedule::Fixed { rate, scale, .. } = entry.registration.config.0 else {
+                    return None;
+                };
+                if scale == 0 || entry.clock.fixed_tick.as_ref()?.get() == i64::MAX {
+                    return None;
+                }
+                let remaining = FIXED_STEP_DENOMINATOR - u128::from(entry.clock.fixed_fraction);
+                let nanos = remaining.div_ceil(u128::from(rate) * u128::from(scale));
+                Some(Duration::from_nanos(nanos as u64))
+            })
+            .min()
+    }
+
+    /// Active game clocks in registration order, including clocks held at scale zero.
+    pub fn game_clocks(&self) -> impl Iterator<Item = (i64, u32, f64)> + '_ {
+        self.frames.values().filter_map(|entry| {
+            let TimerSchedule::Fixed { rate, scale, .. } = entry.registration.config.0 else {
+                return None;
+            };
+            Some((
+                entry.clock.fixed_tick.as_ref()?.get(),
+                rate,
+                f64::from(scale) / f64::from(GAME_SCALE_ONE),
+            ))
+        })
+    }
+
+    /// Move an existing timer schedule between manual time and wall time.
+    /// Interval timers retain their remaining delay and fixed clocks keep
+    /// both their tick and their accumulated fraction.
+    pub fn rebase_time(&mut self, from: Instant, to: Instant) {
+        for entry in self.entries.values_mut() {
+            entry.deadline = entry
+                .deadline
+                .and_then(|deadline| to.checked_add(deadline.saturating_duration_since(from)));
+        }
+        self.set_frame_baselines(to);
+    }
+
+    /// Include clocks newly registered during a manual pause in the next step.
+    pub fn set_frame_baselines(&mut self, at: Instant) {
+        for entry in self.frames.values_mut() {
+            entry.clock.last = Some(at);
+        }
+    }
+
     /// Capture the frame's eligible registrations before invoking handlers.
     pub fn frame_deliveries(&mut self, now: Instant) -> Vec<TimerDelivery> {
         let cutoff = component_handle_cutoff();
@@ -890,6 +942,44 @@ mod tests {
         assert_eq!(slot.fixed_tick(), i64::MAX);
         assert!(!queue.has_frame_animations());
         assert!(queue.frame_deliveries(at(2000)).is_empty());
+    }
+
+    #[test]
+    fn stepping_mixed_rates_preserves_partial_ticks_and_timer_delays_on_resume() {
+        let start = Instant::now();
+        let fast = TimerSlot::frame().register(TimerConfig::fixed_step(60, 4), |_| true);
+        let slow =
+            TimerSlot::frame().register(TimerConfig::scaled_fixed_step(60, 4, 0.5), |_| true);
+        let paused = TimerSlot::frame()
+            .register(TimerConfig::scaled_fixed_step(180, 4, 0.0), |_| {
+                panic!("a game clock paused by the application must stay paused")
+            });
+        let interval =
+            TimerSlot::default().register(TimerConfig::new(50, false, false).unwrap(), |_| true);
+        let mut queue = TimerQueue::default();
+        queue.sync(start, [&fast, &slow, &paused, &interval]);
+        assert!(queue.frame_deliveries(start).is_empty());
+        let mut now = start + Duration::from_millis(8);
+        assert!(queue.frame_deliveries(now).is_empty());
+        for (fast_tick, slow_tick) in [(1, 0), (2, 1)] {
+            now += queue.next_game_step().unwrap();
+            for delivery in queue.frame_deliveries(now) {
+                assert!(delivery.fire());
+            }
+            assert_eq!(
+                queue.game_clocks().collect::<Vec<_>>(),
+                [(fast_tick, 60, 1.0), (slow_tick, 60, 0.5), (0, 180, 0.0)]
+            );
+        }
+        assert_eq!(now - start, Duration::from_nanos(33_333_334));
+        let resume = start + Duration::from_secs(10);
+        queue.rebase_time(now, resume);
+        assert!(queue.frame_deliveries(resume).is_empty());
+        assert!(queue.next_due(resume).is_none());
+        let step = queue.next_game_step().unwrap();
+        assert_eq!(step, Duration::from_nanos(16_666_666));
+        assert!(queue.next_due(resume + step).unwrap().fire());
+        assert_eq!(queue.frame_deliveries(resume + step).len(), 1);
     }
 
     #[test]

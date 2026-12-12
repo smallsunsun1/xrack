@@ -207,6 +207,20 @@ pub(crate) fn describe(value: &Value) -> String {
         Value::Int(value) => value.to_string(),
         Value::Float(value) => value.to_string(),
         Value::Length(value) => format!("{}px", value.0),
+        Value::Color(value) => format!("#{:08x}", value.0),
+        Value::Point2D(value) => format!("({}px, {}px)", value.x.0, value.y.0),
+        Value::Vector2D(value) => format!("({}px, {}px)", value.x.0, value.y.0),
+        Value::Point3D(value) => format!("({}, {}, {})", value.x, value.y, value.z),
+        Value::Vector3D(value) => format!("({}, {}, {})", value.x, value.y, value.z),
+        Value::Quaternion3D(value) => {
+            format!(
+                "({}, {}, {}, {})",
+                value.x(),
+                value.y(),
+                value.z(),
+                value.w()
+            )
+        }
         Value::String(value) => {
             let prefix = value.chars().take(256).collect::<String>();
             if prefix.len() < value.len() {

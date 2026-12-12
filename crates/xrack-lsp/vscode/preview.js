@@ -288,6 +288,10 @@ function page(webview, media, filename) {
             <button type="button" id="open-stage">Open Stage…</button>
             <button type="button" id="save-stage">Save Stage…</button>
         </div>
+        <div class="view-controls" id="simulation-controls" role="group" aria-label="Simulation clocks" hidden>
+            <button type="button" id="pause-simulation" title="Pause GameClock, FrameAnimation and Timer">Pause clocks</button>
+            <button type="button" id="step-simulation" title="Advance to the next game tick" disabled>Step</button>
+        </div>
         <button type="button" id="inspect" hidden>Inspect</button>
         <button type="button" id="scene-edit-toggle" aria-pressed="false" hidden>3D Edit</button>
         <button type="button" id="viewport-stats-toggle" aria-pressed="false" hidden>3D Stats</button>
@@ -298,6 +302,10 @@ function page(webview, media, filename) {
 <details id="diagnostics" class="diagnostics" hidden open>
     <summary>Preview diagnostics</summary>
     <pre id="error"></pre>
+</details>
+<details id="simulation-state" class="diagnostics scene-tree" hidden open>
+    <summary id="simulation-summary">Paused</summary>
+    <dl id="simulation-values" aria-label="Cached public properties"></dl>
 </details>
 <details id="scene-tree" class="diagnostics scene-tree" hidden open>
     <summary>Scene tree</summary>
@@ -417,6 +425,54 @@ openGameSave.addEventListener('click', () => vscode.postMessage({ type: 'open_ga
 writeGameSave.addEventListener('click', () => vscode.postMessage({ type: 'write_game_save_file' }));
 openStage.addEventListener('click', () => vscode.postMessage({ type: 'open_stage_file' }));
 saveStage.addEventListener('click', () => vscode.postMessage({ type: 'save_stage_file' }));
+const simulationControls = document.getElementById('simulation-controls');
+const pauseSimulation = document.getElementById('pause-simulation');
+const stepSimulation = document.getElementById('step-simulation');
+const simulationState = document.getElementById('simulation-state');
+const simulationSummary = document.getElementById('simulation-summary');
+const simulationValues = document.getElementById('simulation-values');
+let clockPaused = false;
+let previousValues = new Map();
+let clockView;
+pauseSimulation.onclick = () => {
+    if (inputView !== undefined) vscode.postMessage({ type: 'pause_simulation', inputView, paused: !clockPaused });
+};
+stepSimulation.onclick = () => {
+    if (clockPaused && inputView !== undefined) vscode.postMessage({ type: 'step_simulation', inputView });
+};
+function showSimulation(state) {
+    simulationControls.hidden = !state;
+    clockPaused = Boolean(state?.paused);
+    pauseSimulation.textContent = clockPaused ? 'Resume clocks' : 'Pause clocks';
+    pauseSimulation.title = clockPaused ? 'Resume simulation at the displayed time' : 'Pause GameClock, FrameAnimation and Timer';
+    stepSimulation.disabled = !clockPaused;
+    simulationState.hidden = !clockPaused;
+    if (!clockPaused || clockView !== inputView) {
+        clockView = inputView;
+        previousValues.clear();
+        if (simulationValues.childElementCount) simulationValues.replaceChildren();
+    }
+    if (!clockPaused) return;
+    const clocks = state.clocks.map(clock =>
+        'Tick ' + clock.tick + ' · ' + clock.rate + ' Hz' + (clock.scale === 1 ? '' : ' × ' + clock.scale));
+    const summary = ['Paused', 'Step ' + state.steps, ...clocks].join('   /   ');
+    const samples = state.values;
+    if (simulationSummary.textContent === summary && previousValues.size === samples.length
+        && samples.every(([name, value]) => previousValues.get(name) === value)) return;
+    simulationSummary.textContent = summary;
+    const entries = samples.map(([name, value]) => {
+        const entry = document.createElement('div');
+        const label = document.createElement('dt');
+        const reading = document.createElement('dd');
+        label.textContent = name;
+        reading.textContent = value;
+        if (previousValues.has(name) && previousValues.get(name) !== value) entry.className = 'changed';
+        entry.append(label, reading);
+        return entry;
+    });
+    simulationValues.replaceChildren(...entries);
+    previousValues = new Map(samples);
+}
 const inspect = document.getElementById('inspect');
 const viewportStatsToggle = document.getElementById('viewport-stats-toggle');
 const viewportStats = document.getElementById('viewport-stats');
@@ -1616,6 +1672,7 @@ window.addEventListener('message', ({data}) => {
         restoreWindow.hidden = true;
         viewControls.hidden = true;
         gameFileControls.hidden = true;
+        showSimulation(undefined);
         inspect.hidden = true;
         sceneEditToggle.hidden = true;
         setSceneEditing(false);
@@ -1650,6 +1707,7 @@ window.addEventListener('message', ({data}) => {
             updateCameraNavigation(data.cameraNavigation);
             dynamic = Boolean(data.dynamic);
             inspect.hidden = !dynamic;
+            showSimulation(dynamic && !data.windowMinimized ? data.simulation : undefined);
             sceneEditToggle.hidden = !dynamic || !data.sceneEditing || Boolean(data.windowMinimized);
             if (sceneEditToggle.hidden && editingScene) setSceneEditing(false);
             viewportStatsToggle.hidden = !dynamic || Boolean(data.windowMinimized);
@@ -2051,6 +2109,7 @@ function registerPreview(context, sceneObjectSource) {
             void panel.webview.postMessage({
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
                 inputView: session?.inputView?.id,
+                simulation: debug ? undefined : session?.simulation,
                 gamepadTarget: session?.gamepadTarget ?? null,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
@@ -2186,6 +2245,7 @@ function registerPreview(context, sceneObjectSource) {
                                 renderer, image: reply.image, component: selected, dynamic: true, cwd, window: reply.window ?? null,
                                 size: reply.size, scale: requestedScale, windowMinimized: reply.window_minimized,
                                 gamepadEnabled: Boolean(reply.gamepad_enabled),
+                                simulation: reply.simulation,
                                 replayFiles: debug ? undefined : activated.replay_files,
                                 gameSaveFiles: debug ? undefined : activated.game_save_files,
                                 stageFiles: debug ? undefined : activated.stage_files,
@@ -2358,6 +2418,7 @@ function registerPreview(context, sceneObjectSource) {
             active.window = reply.window ?? null;
             active.windowMinimized = reply.window_minimized;
             active.gamepadEnabled = Boolean(reply.gamepad_enabled);
+            active.simulation = reply.simulation;
             active.viewportStatistics = reply.viewport_statistics;
             active.sceneEditing = !stageFile && Boolean(reply.scene_editing);
             active.sceneMeasurement = reply.scene_measurement;
@@ -2460,6 +2521,7 @@ function registerPreview(context, sceneObjectSource) {
             if (debug?.stopped && !gamepad) return;
             const pointer = message.type === 'pointer';
             const viewClick = message.type === 'click' || message.type === 'context_menu';
+            const clockControl = message.type === 'pause_simulation' || message.type === 'step_simulation';
             const composing = message.type === 'composition';
             const ending = pointer && (message.phase === 'release' || message.phase === 'cancel')
                 || composing && (message.phase === 'commit' || message.phase === 'cancel')
@@ -2481,6 +2543,7 @@ function registerPreview(context, sceneObjectSource) {
             const fromInputView = inputView && (message.inputView === undefined
                 ? message.frame === frame : message.inputView === inputView.id);
             if (viewClick && !fromInputView) return;
+            if (clockControl && (debug || !active.simulation || !inputView || message.inputView !== inputView.id)) return;
             const framePoint = ['wheel', 'hover', 'file_drop'].includes(message.type);
             if (framePoint && message.frame !== frame) return;
             if ((viewClick || framePoint) && (!Number.isFinite(message.x) || !Number.isFinite(message.y)
@@ -2560,7 +2623,8 @@ function registerPreview(context, sceneObjectSource) {
                     if (pendingCameraMotion === movement) pendingCameraMotion = undefined;
                 }
                 if (disposed || session !== active || active.closed) return;
-                if (viewClick && active.inputView !== inputView) return;
+                if ((viewClick || clockControl) && active.inputView !== inputView) return;
+                if (message.type === 'step_simulation' && !active.simulation?.paused) return;
                 if (gamepad && message.target !== active.gamepadTarget) return;
                 if (cameraGesture && (!editingSceneView || active.cameraNavigation !== message.navigation)) return;
                 const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
@@ -2735,6 +2799,10 @@ function registerPreview(context, sceneObjectSource) {
                 } else if (!debug && message.type === 'select' && typeof message.component === 'string') {
                     component = message.component;
                     queue.refresh(0);
+                } else if (!debug && message.type === 'pause_simulation' && typeof message.paused === 'boolean') {
+                    interact({ type: 'pause_simulation', paused: message.paused, inputView: message.inputView });
+                } else if (!debug && message.type === 'step_simulation') {
+                    interact({ type: 'step_simulation', inputView: message.inputView });
                 } else if (!debug && message.type === 'scene_edit_mode') {
                     editingSceneView = Boolean(message.enabled) && Boolean(session?.sceneEditing);
                     if (!editingSceneView) {

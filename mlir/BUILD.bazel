@@ -74,7 +74,20 @@ gentbl_cc_library(
 
 cc_library(
     name = "xrack_dialect",
-    srcs = ["xrack_dialect.cc"],
+    srcs = [
+        "verify/actions.cc",
+        "verify/callbacks.cc",
+        "verify/controls.cc",
+        "verify/controls.h",
+        "verify/element.cc",
+        "verify/geometry.cc",
+        "verify/literals.cc",
+        "verify/module.h",
+        "verify/physics.cc",
+        "verify/records.cc",
+        "verify/references.cc",
+        "xrack_dialect.cc",
+    ],
     hdrs = ["xrack_dialect.h"],
     linkstatic = True,
     deps = [

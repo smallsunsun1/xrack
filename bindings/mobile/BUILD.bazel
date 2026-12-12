@@ -3,19 +3,10 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
 load(":android_sdk.bzl", "android_universal_aar")
 
-rust_library(
+alias(
     name = "saved_state",
-    srcs = ["state.rs"],
-    crate_name = "xrack_mobile_state",
-    crate_root = "state.rs",
-    edition = "2024",
+    actual = "//bindings:host",
     visibility = ["//bindings/cpp:__pkg__", "//bindings/mobile/consumer:__pkg__"],
-    deps = [
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:serde",
-        "@crates//:serde_json",
-    ],
 )
 
 rust_library(
@@ -35,7 +26,7 @@ rust_library(
 rust_test(
     name = "saved_state_test",
     size = "small",
-    crate = ":saved_state",
+    crate = "//bindings:host",
 )
 
 rust_shared_library(
@@ -47,6 +38,8 @@ rust_shared_library(
         "android_view.rs",
         "android_view/dialog.rs",
         "android_view/file_drop.rs",
+        "android_view/models.rs",
+        "android_view/values.rs",
         "android_view/web_view.rs",
         "android_voice.rs",
     ],
@@ -62,8 +55,8 @@ rust_shared_library(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
     deps = [
-        ":saved_state",
         ":voice",
+        "//bindings:host",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
@@ -79,41 +72,22 @@ filegroup(
 
 filegroup(
     name = "swift_package_sources",
-    srcs = [
-        "XRackAppLinks.swift",
-        "XRackAppShortcuts.swift",
-        "XRackBrowserAuthorization.swift",
-        "XRackCalendar.swift",
-        "XRackBarcodeReader.swift",
-        "XRackSpeechSynthesizer.swift",
-        "XRackApplicationLifecycle.swift",
-        "XRackCamera.swift",
-        "XRackContactPicker.swift",
-        "XRackCompile.swift",
-        "XRackCredentialStore.swift",
-        "XRackDateTimePicker.swift",
-        "XRackDocumentDirectory.swift",
-        "XRackDocumentPicker.swift",
-        "XRackDocumentPreview.swift",
-        "XRackDownloads.swift",
-        "XRackOpenDocument.swift",
-        "XRackImageClipboard.swift",
-        "XRackLocalNotifications.swift",
-        "XRackLocationClient.swift",
-        "XRackMediaPermissions.swift",
-        "XRackMobile.swift",
-        "XRackMotionSensors.swift",
-        "XRackPhotoLibrary.swift",
-        "XRackPdfPrinting.swift",
-        "XRackPhotoPicker.swift",
-        "XRackPowerMonitor.swift",
-        "XRackScreenAwake.swift",
-        "XRackShareInbox.swift",
-        "XRackShareSheet.swift",
-        "XRackTypedRecordModel.swift",
-        "XRackVoiceCapture.swift",
-        "XRackVoicePlayback.swift",
-    ],
+    srcs = glob(
+        [
+            "swift/Sources/**/*.swift",
+            "swift/Plugins/**/*.swift",
+        ],
+        allow_empty = False,
+    ),
+)
+
+# AAR assembly only reads its host archive and native libraries.
+py_binary(
+    name = "assemble_aar",
+    srcs = ["package_sdk.py"],
+    main = "package_sdk.py",
+    python_version = "3.11",
+    tags = ["manual"],
 )
 
 py_binary(
@@ -148,12 +122,12 @@ genrule(
         "//crates/xrack-platform-winit/android:activity.aar",
     ],
     outs = ["xrack-mobile.aar"],
-    cmd = "$(location :package_sdk) aar " +
+    cmd = "$(location :assemble_aar) aar " +
           "--host $(location //crates/xrack-platform-winit/android:activity.aar) " +
           "--library $(location :xrack_mobile_runtime) --out $@",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
-    tools = [":package_sdk"],
+    tools = [":assemble_aar"],
     visibility = ["//bindings/mobile/consumer:__pkg__"],
 )
 
@@ -161,7 +135,7 @@ android_universal_aar(
     name = "android_sdk_universal",
     out = "xrack-mobile-universal.aar",
     host = "//crates/xrack-platform-winit/android:activity.aar",
-    packager = ":package_sdk",
+    packager = ":assemble_aar",
     runtime = ":xrack_mobile_runtime",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:android"],
@@ -175,7 +149,7 @@ apple_static_xcframework(
         "simulator": ["arm64"],
     },
     minimum_os_versions = {"ios": "18.2"},
-    public_hdrs = ["//bindings/cpp:include/xrack/host.h"],
+    public_hdrs = ["//bindings/cpp:host_headers"],
     tags = ["manual"],
     deps = ["//bindings/cpp:native"],
 )

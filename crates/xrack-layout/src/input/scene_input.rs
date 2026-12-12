@@ -1,0 +1,315 @@
+use super::*;
+
+impl Interaction {
+    #[doc(hidden)]
+    pub fn set_system_back_offset(&mut self, offset: Option<(Vec<usize>, f32)>) -> bool {
+        if self.system_back_offset == offset {
+            return false;
+        }
+        self.system_back_offset = offset;
+        true
+    }
+
+    /// Move only the stack's painted contents while the system holds a Back gesture.
+    #[doc(hidden)]
+    pub fn follow_system_back(&mut self, path: &[usize], displacement: f32) -> bool {
+        if !displacement.is_finite() || self.reduce_motion() {
+            return self.set_system_back_offset(None);
+        }
+        let offset = (displacement * 0.18).clamp(-28.0, 28.0);
+        self.set_system_back_offset((offset != 0.0).then(|| (path.to_vec(), offset)))
+    }
+
+    #[doc(hidden)]
+    pub fn system_back_offset(&self, path: &[usize]) -> Option<f32> {
+        self.system_back_offset
+            .as_ref()
+            .filter(|(stack, _)| stack == path)
+            .map(|(_, x)| *x)
+    }
+
+    #[doc(hidden)]
+    pub fn has_system_back_offset(&self) -> bool {
+        self.system_back_offset.is_some()
+    }
+
+    pub fn begin_pointer_sequence(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        point: Point,
+        event: xrack_runtime::PointerEvent,
+        now: Instant,
+    ) -> Option<(crate::PointerSequence, crate::PointerDelivery)> {
+        if self.menu_open() || self.choice_open() {
+            return None;
+        }
+        let (hit, projection) =
+            self.hit_at_for_position(scene, layout, point, HitPurpose::Button(event.button));
+        let Hit::Target(target) = hit else {
+            return None;
+        };
+        crate::PointerSequence::begin(
+            target,
+            self,
+            scene,
+            layout,
+            (point, projection.map(|projection| projection.capture)),
+            event,
+            now,
+        )
+    }
+
+    pub(crate) fn scene_touch_target(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        source: &[usize],
+        point: Point,
+    ) -> Option<Target> {
+        let Hit::Target(mut target) = hit_subtree(
+            scene.at_path(source)?,
+            layout.at_path(source)?,
+            point,
+            &mut source.to_vec(),
+            &self.transitioning_stacks,
+            HitPurpose::Button(xrack_runtime::PointerButton::Primary),
+        ) else {
+            return None;
+        };
+        target.row_key = scene.row_key_at(&target.path);
+        if target.node_in(scene)?.kind == ItemKind::RangeThumb {
+            let (owner, node) = slider_target(&target, scene, layout)?;
+            return Some(Target::from_node(
+                owner.to_vec(),
+                node,
+                focusable(node),
+                scene.row_key_at(owner),
+            ));
+        }
+        Some(target)
+    }
+
+    pub(crate) fn sample_scene_texture(
+        &self,
+        capture: &crate::scene_texture_input::Capture,
+        scene: &Node,
+        layout: &LayoutNode,
+        physical: Point,
+        button: xrack_runtime::PointerButton,
+    ) -> Option<Point> {
+        self.sample_texture_for(capture, scene, layout, physical, HitPurpose::Button(button))
+    }
+
+    pub(crate) fn sample_scale_rotate_texture(
+        &self,
+        capture: &crate::scene_texture_input::Capture,
+        scene: &Node,
+        layout: &LayoutNode,
+        physical: Point,
+    ) -> Option<Point> {
+        self.sample_texture_for(
+            capture,
+            scene,
+            layout,
+            physical,
+            HitPurpose::Gesture(ItemKind::ScaleRotateGestureHandler),
+        )
+    }
+
+    fn sample_texture_for(
+        &self,
+        capture: &crate::scene_texture_input::Capture,
+        scene: &Node,
+        layout: &LayoutNode,
+        physical: Point,
+        purpose: HitPurpose,
+    ) -> Option<Point> {
+        self.hit_at_for_position(scene, layout, physical, purpose)
+            .1
+            .filter(|projection| &projection.capture == capture)
+            .map(|projection| projection.point)
+    }
+
+    pub(crate) fn touch_area_hover<'a>(
+        &self,
+        scene: &'a Node,
+        layout: &LayoutNode,
+        point: Point,
+    ) -> Option<(&'a Node, (Length, Length))> {
+        if self.menu_open() || self.choice_open() {
+            return None;
+        }
+        let (hit, projection) = self.hit_at_for_position(scene, layout, point, HitPurpose::Hover);
+        let Hit::Target(target) = hit else {
+            return None;
+        };
+        let point = projection.map_or(point, |projection| projection.point);
+        let node = scene.interactive_at_path(&target.path)?;
+        if !matches!(node.kind, ItemKind::TouchArea | ItemKind::CustomItem) {
+            return None;
+        }
+        let (_, x, y) =
+            crate::pointer_events::local_position(layout.at_path(&target.path)?, point)?;
+        Some((node, (x, y)))
+    }
+
+    pub fn direct_pointer_claimed(&self) -> bool {
+        self.scroll_table_drag_claimed()
+            || self.scroll_gesture.as_ref().is_some_and(|gesture| {
+                gesture.grab.exclusive.is_some()
+                    && (gesture.route.axes.iter().any(Option::is_some)
+                        || gesture.drawer.is_some()
+                        || !gesture.pages.is_empty()
+                        || gesture.tumbler.is_some()
+                        || gesture.switch.is_some()
+                        || gesture.swipe_delegate.is_some()
+                        || matches!(
+                            gesture.swipe,
+                            Some(SwipeRoute::Captured(_) | SwipeRoute::Cancelled)
+                        ))
+            })
+    }
+
+    pub fn owns_pointer_press(&self, target: &Target) -> bool {
+        self.pressed.as_ref() == Some(target)
+            || self.scroll_gesture.as_ref().is_some_and(
+                |gesture| matches!(gesture.grab.first_observer(), Some(Hit::Target(tap)) if tap == target),
+            )
+    }
+
+    pub(crate) fn begin_scene_control(
+        &mut self,
+        scene: &Node,
+        target: Target,
+        finger: i64,
+        press: Option<(&LayoutNode, Point)>,
+    ) {
+        let node = press.and_then(|_| target.node_in(scene));
+        let switch = node
+            .filter(|node| {
+                matches!(
+                    item_paint(node),
+                    ItemPaint::Toggle(crate::item::ToggleStyle::Switch)
+                )
+            })
+            .zip(press)
+            .and_then(|(node, (layout, point))| {
+                let item = layout.at_path(&target.path)?;
+                let drag = SwitchDrag::new(target.clone(), node, item, point)?;
+                Some(Box::new(SceneSwitch {
+                    drag,
+                    down: point,
+                    motion: SwitchMotion::Tap,
+                }))
+            });
+        if let Some(node) = node {
+            self.start_button_contact(scene, target.clone(), ButtonContactSource::Scene(finger));
+            if node.boolean("focus-on-click", true)
+                && let Some(handle) = node.focus_handle()
+            {
+                handle.request(xrack_runtime::FocusAction::Focus);
+            }
+        }
+        self.scene_controls.push(SceneControlVisual {
+            finger,
+            target,
+            pressed: true,
+            thumb: None,
+            preview: None,
+            switch,
+        });
+    }
+
+    pub(crate) fn sample_scene_button(
+        &mut self,
+        finger: i64,
+        scene: &Node,
+        layout: &LayoutNode,
+        point: Point,
+        inside: bool,
+    ) -> bool {
+        let Some(control) = self
+            .scene_controls
+            .iter_mut()
+            .find(|control| control.finger == finger)
+        else {
+            return false;
+        };
+        let tap = control.switch.as_mut().is_none_or(|switch| {
+            switch.sample(scene, layout, point);
+            switch.motion == SwitchMotion::Tap
+        });
+        control.pressed = inside && tap;
+        control.pressed
+    }
+
+    pub(crate) fn scene_switch_action(
+        &self,
+        finger: i64,
+        scene: &Node,
+        layout: &LayoutNode,
+    ) -> Option<ControlInput> {
+        let switch = self
+            .scene_controls
+            .iter()
+            .find(|control| control.finger == finger)?
+            .switch
+            .as_ref()?;
+        switch.drag.finish(scene, layout)
+    }
+
+    pub(crate) fn update_scene_control(
+        &mut self,
+        finger: i64,
+        pressed: bool,
+        thumb: Option<usize>,
+        preview: Option<f64>,
+    ) {
+        if let Some(control) = self
+            .scene_controls
+            .iter_mut()
+            .find(|control| control.finger == finger)
+        {
+            control.pressed = pressed;
+            control.thumb = thumb;
+            control.preview = preview;
+        }
+    }
+
+    pub(crate) fn finish_scene_control(&mut self, finger: i64, released: bool) {
+        self.scene_controls
+            .retain(|control| control.finger != finger);
+        self.finish_button_contact(ButtonContactSource::Scene(finger), released);
+    }
+
+    pub fn has_slider_preview(&self) -> bool {
+        self.slider_fraction.is_some() && self.pressed.is_some()
+    }
+
+    pub fn cancel_slider_preview(&mut self) -> bool {
+        if !self.has_slider_preview() {
+            return false;
+        }
+        self.cancel_press();
+        true
+    }
+
+    pub fn slider_release(&mut self, scene: &Node, layout: &LayoutNode) -> Option<RangeInput> {
+        let fraction = self.slider_fraction.take();
+        self.clear_range_preview();
+        slider_target(self.pressed.as_ref()?, scene, layout)?;
+        self.range_pointer = RangePointerMotion::default();
+        let path = self.pressed.take()?.path;
+        Some(RangeInput {
+            path,
+            action: fraction.map_or(RangeAction::Release, RangeAction::CommitFraction),
+        })
+    }
+
+    pub(super) fn clear_range_preview(&mut self) {
+        if let Some(handle) = self.range_position_handle.take() {
+            handle.publish_preview(None);
+        }
+    }
+}

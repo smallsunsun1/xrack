@@ -421,8 +421,16 @@ def include_static_xcframework(framework: Path, target: ZipFile) -> None:
             original = directory / library["LibraryPath"]
             library["LibraryPath"] = f"lib{SWIFT_MODULE}.a"
             library["HeadersPath"] = "Headers"
-            header = source.read(str(original / "Headers/host.h"))
-            target.writestr(zip_entry(str(directory / "Headers/host.h")), header)
+            # The framework's umbrella header uses framework-style imports.
+            # The static package exposes host.h and its sibling headers.
+            headers = original / "Headers"
+            source.getinfo(str(headers / "host.h"))
+            for path in map(PurePosixPath, source.namelist()):
+                if path.parent == headers and path.match("host*.h"):
+                    target.writestr(
+                        zip_entry(str(directory / "Headers" / path.name)),
+                        source.read(str(path)),
+                    )
             target.writestr(
                 zip_entry(str(directory / "Headers/module.modulemap")),
                 f'module {SWIFT_MODULE} {{ header "host.h" export * }}\n',
@@ -468,47 +476,13 @@ def package_ios(
 
 def include_swift_package(archive: ZipFile, manifest: str, plugin: bool) -> None:
     archive.writestr(zip_entry("Package.swift"), manifest)
-    for source in (
-        "XRackAppLinks.swift",
-        "XRackAppShortcuts.swift",
-        "XRackBrowserAuthorization.swift",
-        "XRackCalendar.swift",
-        "XRackBarcodeReader.swift",
-        "XRackSpeechSynthesizer.swift",
-        "XRackApplicationLifecycle.swift",
-        "XRackCamera.swift",
-        "XRackContactPicker.swift",
-        "XRackCredentialStore.swift",
-        "XRackDateTimePicker.swift",
-        "XRackDocumentDirectory.swift",
-        "XRackDocumentPicker.swift",
-        "XRackDocumentPreview.swift",
-        "XRackDownloads.swift",
-        "XRackOpenDocument.swift",
-        "XRackImageClipboard.swift",
-        "XRackLocalNotifications.swift",
-        "XRackLocationClient.swift",
-        "XRackMediaPermissions.swift",
-        "XRackMobile.swift",
-        "XRackMotionSensors.swift",
-        "XRackPhotoLibrary.swift",
-        "XRackPdfPrinting.swift",
-        "XRackPhotoPicker.swift",
-        "XRackPowerMonitor.swift",
-        "XRackScreenAwake.swift",
-        "XRackShareSheet.swift",
-        "XRackTypedRecordModel.swift",
-        "XRackVoiceCapture.swift",
-        "XRackVoicePlayback.swift",
-    ):
-        include_file(archive, INPUTS / source, f"Sources/XRackMobile/{source}")
-    include_file(archive, INPUTS / "XRackShareInbox.swift", "Sources/XRackShareInbox/XRackShareInbox.swift")
-    if plugin:
-        include_file(
-            archive,
-            INPUTS / "XRackCompile.swift",
-            "Plugins/XRackCompile/XRackCompile.swift",
-        )
+    root = INPUTS / "swift"
+    for directory in ("Sources", "Plugins") if plugin else ("Sources",):
+        sources = sorted((root / directory).rglob("*.swift"))
+        if not sources:
+            raise ValueError(f"No Swift files found in {root / directory}")
+        for source in sources:
+            include_file(archive, source, source.relative_to(root).as_posix())
 
 
 def sha256(path: Path) -> str:

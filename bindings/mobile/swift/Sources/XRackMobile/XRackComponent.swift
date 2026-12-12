@@ -1,0 +1,420 @@
+import Foundation
+import XRackMobileCore
+
+private func withNativeValues<T>(
+    _ values: [XRackValue], _ body: (UnsafeBufferPointer<OpaquePointer?>) throws -> T
+) throws -> T {
+    var inputs: [OpaquePointer?] = []
+    inputs.reserveCapacity(values.count)
+    defer { inputs.forEach { xrack_value_drop($0) } }
+    for value in values { inputs.append(try value.makeNative()) }
+    return try inputs.withUnsafeBufferPointer(body)
+}
+
+private func withFieldNames<T>(_ names: [String], _ body: (UnsafeBufferPointer<xrack_bytes>) -> T) -> T {
+    var utf8: [CChar] = []
+    let ranges = names.map { name in
+        let start = utf8.count
+        utf8.append(contentsOf: name.utf8.map { CChar(bitPattern: $0) })
+        return start..<utf8.count
+    }
+    return utf8.withUnsafeBufferPointer { text in
+        let fields = ranges.map { xrack_bytes(data: text.baseAddress?.advanced(by: $0.lowerBound), size: $0.count) }
+        return fields.withUnsafeBufferPointer(body)
+    }
+}
+
+/// An XRack length in logical pixels.
+public struct XRackLength: Equatable, Sendable {
+    public let pixels: Double
+
+    public init(pixels: Double) { self.pixels = pixels }
+}
+
+/// A packed sRGB color with eight bits per channel, in 0xRRGGBBAA order.
+public struct XRackColor: Equatable, Sendable {
+    public let rgba: UInt32
+
+    public init(rgba: UInt32) { self.rgba = rgba }
+
+    public init(red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8 = 255) {
+        rgba = UInt32(red) << 24 | UInt32(green) << 16 | UInt32(blue) << 8 | UInt32(alpha)
+    }
+}
+
+/// A value shared by the component and its native host. Collections carry their XRack type.
+public indirect enum XRackValue: Equatable, Sendable {
+    case bool(Bool)
+    case int(Int64)
+    case float(Double)
+    case string(String)
+    case length(XRackLength)
+    case color(XRackColor)
+    case date(DateComponents)
+    case time(DateComponents)
+    case record(type: String, fields: [String: XRackValue])
+    case list(elementType: String, values: [XRackValue])
+
+    init(_ pointer: OpaquePointer) throws {
+        switch xrack_value_kind(pointer) {
+        case 1:
+            var value: UInt8 = 0
+            guard xrack_read_bool(pointer, &value) == 0 else { throw XRackError.runtime() }
+            self = .bool(value != 0)
+        case 2:
+            var value: Int64 = 0
+            guard xrack_read_int(pointer, &value) == 0 else { throw XRackError.runtime() }
+            self = .int(value)
+        case 3:
+            var value: Double = 0
+            guard xrack_read_float(pointer, &value) == 0 else { throw XRackError.runtime() }
+            self = .float(value)
+        case 4:
+            var bytes = xrack_bytes()
+            guard xrack_read_string(pointer, &bytes) == 0 else { throw XRackError.runtime() }
+            self = .string(decodeBytes(bytes))
+        case 5:
+            var count = 0
+            guard xrack_record_field_count(pointer, &count) == 0 else { throw XRackError.runtime() }
+            var fields: [String: XRackValue] = [:]
+            fields.reserveCapacity(count)
+            for index in 0..<count {
+                var name = xrack_bytes()
+                var field: OpaquePointer?
+                guard xrack_record_entry(pointer, index, &name, &field) == 0, let field else {
+                    throw XRackError.runtime()
+                }
+                defer { xrack_value_drop(field) }
+                fields[decodeBytes(name)] = try XRackValue(field)
+            }
+            self = .record(type: try Self.collectionType(pointer), fields: fields)
+        case 6:
+            var count = 0
+            guard xrack_list_length(pointer, &count) == 0 else { throw XRackError.runtime() }
+            let values = try (0..<count).map { index in
+                guard let value = xrack_list_at(pointer, index) else { throw XRackError.runtime() }
+                defer { xrack_value_drop(value) }
+                return try XRackValue(value)
+            }
+            self = .list(elementType: try Self.collectionType(pointer), values: values)
+        case 7:
+            var pixels: Double = 0
+            guard xrack_read_length(pointer, &pixels) == 0 else { throw XRackError.runtime() }
+            self = .length(XRackLength(pixels: pixels))
+        case 8:
+            var rgba: UInt32 = 0
+            guard xrack_read_color(pointer, &rgba) == 0 else { throw XRackError.runtime() }
+            self = .color(XRackColor(rgba: rgba))
+        case 9:
+            var fields = xrack_date_fields()
+            guard xrack_read_date(pointer, &fields) == 0 else { throw XRackError.runtime() }
+            self = .date(DateComponents(year: Int(fields.year), month: Int(fields.month), day: Int(fields.day)))
+        case 10:
+            var fields = xrack_time_fields()
+            guard xrack_read_time(pointer, &fields) == 0 else { throw XRackError.runtime() }
+            self = .time(DateComponents(hour: Int(fields.hour), minute: Int(fields.minute), second: Int(fields.second)))
+        case 0:
+            throw XRackError(message: "Unsupported XRack value for the mobile SDK")
+        default:
+            throw XRackError.runtime()
+        }
+    }
+
+    private static func collectionType(_ pointer: OpaquePointer) throws -> String {
+        var name = xrack_bytes()
+        guard xrack_collection_type(pointer, &name) == 0 else { throw XRackError.runtime() }
+        return decodeBytes(name)
+    }
+
+    fileprivate func makeNative() throws -> OpaquePointer {
+        let value: OpaquePointer?
+        switch self {
+        case .bool(let input): value = xrack_bool(input ? 1 : 0)
+        case .int(let input): value = xrack_int(input)
+        case .float(let input): value = xrack_float(input)
+        case .string(let input): value = withBytes(input) { xrack_string($0) }
+        case .length(let input): value = xrack_length(input.pixels)
+        case .color(let input): value = xrack_color(input.rgba)
+        case .date(let input):
+            guard let year = input.year, let month = input.month, let day = input.day else {
+                throw XRackError(message: "A date requires year, month and day.")
+            }
+            value = xrack_date(xrack_date_fields(year: Int64(year), month: Int64(month), day: Int64(day)))
+        case .time(let input):
+            guard let hour = input.hour, let minute = input.minute, (input.nanosecond ?? 0) == 0 else {
+                throw XRackError(message: "A time requires hour, minute and whole seconds.")
+            }
+            value = xrack_time(xrack_time_fields(hour: Int64(hour), minute: Int64(minute), second: Int64(input.second ?? 0)))
+        case .record(let type, let fields):
+            let ordered = fields.sorted { $0.key < $1.key }
+            value = try withNativeValues(ordered.map(\.value)) { input in
+                withFieldNames(ordered.map(\.key)) { names in
+                    withBytes(type) { xrack_record($0, names.baseAddress, input.baseAddress, input.count) }
+                }
+            }
+        case .list(let type, let values):
+            value = try withNativeValues(values) { input in
+                withBytes(type) { xrack_list($0, input.baseAddress, input.count) }
+            }
+        }
+        guard let value else { throw XRackError.runtime() }
+        return value
+    }
+}
+
+/// Stores explicit UI snapshots in the application's Application Support directory.
+public struct XRackStateStore: Sendable {
+    private let directory = URL.applicationSupportDirectory
+
+    public init() {}
+
+    /// Read a snapshot for XRackComponent's restoring initializer.
+    public func load(_ key: String) async throws -> Data? {
+        try await Task.detached(priority: .utility) { () throws -> Data? in
+            var state: OpaquePointer?
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in xrack_state_store_load(path, name, &state) }
+            }
+            if status == 0 { return nil }
+            guard status == 1, let state else { throw XRackError.runtime() }
+            defer { xrack_state_data_drop(state) }
+            var bytes = xrack_bytes()
+            guard xrack_state_data_bytes(state, &bytes) == 0, let data = bytes.data else {
+                throw XRackError.runtime()
+            }
+            return Data(bytes: data, count: bytes.size)
+        }.value
+    }
+
+    /// Replace a snapshot atomically. Capture the component state on the main actor first.
+    public func save(_ state: Data, for key: String) async throws {
+        try await Task.detached(priority: .utility) {
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in
+                    state.withUnsafeBytes { data in
+                        xrack_state_store_save(path, name, xrack_bytes(
+                            data: data.bindMemory(to: CChar.self).baseAddress, size: data.count))
+                    }
+                }
+            }
+            guard status == 0 else { throw XRackError.runtime() }
+        }.value
+    }
+
+    /// Delete the snapshot and report whether it existed.
+    public func remove(_ key: String) async throws -> Bool {
+        try await Task.detached(priority: .utility) {
+            let status = withBytes(directory.path) { path in
+                withBytes(key) { name in xrack_state_store_remove(path, name) }
+            }
+            guard status >= 0 else { throw XRackError.runtime() }
+            return status == 1
+        }.value
+    }
+}
+
+/// An exported component loaded from resources built by XRackCompile.
+@MainActor
+public final class XRackComponent {
+    private let native: NativeHandle
+    private let views = NSHashTable<XRackView>.weakObjects()
+    var pointer: OpaquePointer { native.pointer }
+
+    @MainActor
+    private final class Callback {
+        weak var owner: XRackComponent?
+        let handler: (XRackComponent, [XRackValue]) throws -> XRackValue?
+
+        init(_ owner: XRackComponent, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> XRackValue?) {
+            self.owner = owner
+            self.handler = handler
+        }
+    }
+
+    public init(module: URL, interface: URL, exportedName: String, restoring: Data? = nil) throws {
+        guard module.isFileURL && interface.isFileURL else {
+            throw XRackError(message: "XRack expects compiled resources in the application bundle")
+        }
+        let description = try String(contentsOf: interface, encoding: .utf8)
+        let component = withBytes(module.path) { path in
+            withBytes(exportedName) { name in
+                withBytes(description) { metadata in
+                    guard let restoring else { return xrack_open(path, name, metadata) }
+                    return restoring.withUnsafeBytes { data in
+                        xrack_open_with_state(path, name, metadata, xrack_bytes(
+                            data: data.bindMemory(to: CChar.self).baseAddress, size: data.count))
+                    }
+                }
+            }
+        }
+        guard let component else { throw XRackError.runtime() }
+        native = NativeHandle(component) { xrack_close($0) }
+    }
+
+    /// Override the interface language. Pass nil to use the app's system languages again.
+    public func setLocale(_ locale: String?) throws {
+        guard withBytes(locale ?? "", { xrack_component_set_ios_locale(pointer, $0) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        for view in views.allObjects { view.requestFrame() }
+    }
+
+    /// Save the named public writable properties for a new component or scene.
+    public func saveState(_ properties: [String]) throws -> Data {
+        guard let value = withFieldNames(properties, {
+            xrack_component_save_state(pointer, $0.baseAddress, $0.count)
+        }) else { throw XRackError.runtime() }
+        defer { xrack_value_drop(value) }
+        var bytes = xrack_bytes()
+        guard xrack_read_string(value, &bytes) == 0, let data = bytes.data else {
+            throw XRackError.runtime()
+        }
+        return Data(bytes: data, count: bytes.size)
+    }
+
+    public func value(_ property: String) throws -> XRackValue {
+        guard let value = withBytes(property, { xrack_get(pointer, $0) }) else {
+            throw XRackError.runtime()
+        }
+        defer { xrack_value_drop(value) }
+        return try XRackValue(value)
+    }
+
+    public func int(_ property: String) throws -> Int64 {
+        guard case .int(let result) = try value(property) else {
+            throw XRackError(message: "XRack property \(property) is not an int")
+        }
+        return result
+    }
+
+    public func set(_ property: String, to input: XRackValue) throws {
+        let value = try input.makeNative()
+        defer { xrack_value_drop(value) }
+        guard withBytes(property, { xrack_set(pointer, $0, value) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        requestFrames()
+    }
+
+    public func setInt(_ property: String, to number: Int64) throws { try set(property, to: .int(number)) }
+
+    /// Invoke a declared callback with typed arguments on the main thread.
+    public func invoke(_ name: String, _ arguments: [XRackValue] = []) throws -> XRackValue? {
+        var result: OpaquePointer?
+        defer {
+            xrack_value_drop(result)
+            requestFrames()
+        }
+        let status = try withNativeValues(arguments) { inputs in
+            withBytes(name) { xrack_invoke(pointer, $0, inputs.baseAddress, inputs.count, &result) }
+        }
+        guard status == 0 else { throw XRackError.runtime() }
+        return try result.map(XRackValue.init)
+    }
+
+    /// Replace a callback's handler. Its context is retained until replaced or the component is released.
+    public func on(_ name: String, _ handler: @escaping (XRackComponent, [XRackValue]) throws -> XRackValue?) throws {
+        let context = Unmanaged.passRetained(Callback(self, handler)).toOpaque()
+        let status = withBytes(name) {
+            xrack_on(pointer, $0, { context, arguments, count, output in
+                MainActor.assumeIsolated {
+                    guard let context, let output else { return -1 }
+                    let callback = Unmanaged<Callback>.fromOpaque(context).takeUnretainedValue()
+                    guard let owner = callback.owner else { return -1 }
+                    do {
+                        let inputs = try UnsafeBufferPointer(start: arguments, count: count).map { pointer in
+                            guard let pointer else { throw XRackError(message: "Missing XRack callback argument") }
+                            return try XRackValue(pointer)
+                        }
+                        output.pointee = try callback.handler(owner, inputs)?.makeNative()
+                        return 0
+                    } catch {
+                        withBytes(error.localizedDescription) { xrack_set_error($0) }
+                        return -1
+                    }
+                }
+            }, context, { context in
+                if let context { Unmanaged<Callback>.fromOpaque(context).release() }
+            })
+        }
+        guard status == 0 else { throw XRackError.runtime() }
+        requestFrames()
+    }
+
+    public func recordModel(_ property: String) throws -> XRackRecordModel {
+        let model = XRackRecordModel(self, property: property)
+        _ = try model.count()
+        return model
+    }
+
+    fileprivate func requestFrames() {
+        for view in views.allObjects { view.requestFrame() }
+    }
+
+    func attach(_ view: XRackView) { views.add(view) }
+    func detach(_ view: XRackView) { views.remove(view) }
+}
+
+/// Mutable access to the record list currently bound to an XRack property.
+@MainActor
+public final class XRackRecordModel {
+    private let component: XRackComponent
+    private let property: String
+
+    fileprivate init(_ component: XRackComponent, property: String) {
+        self.component = component
+        self.property = property
+    }
+
+    public func count() throws -> Int {
+        var count = 0
+        guard withBytes(property, { xrack_record_model_length(component.pointer, $0, &count) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        return count
+    }
+
+    public func row(at index: Int) throws -> XRackValue {
+        guard index >= 0 else { throw XRackError(message: "Negative XRack row index") }
+        guard let row = withBytes(property, { xrack_record_model_row(component.pointer, $0, index) }) else {
+            throw XRackError.runtime()
+        }
+        defer { xrack_value_drop(row) }
+        return try XRackValue(row)
+    }
+
+    public func key(at index: Int) throws -> XRackRowKey {
+        guard index >= 0 else { throw XRackError(message: "Negative XRack row index") }
+        var key = xrack_model_row_key()
+        guard withBytes(property, { xrack_record_model_key(component.pointer, $0, index, &key) }) == 0 else {
+            throw XRackError.runtime()
+        }
+        return XRackRowKey(key)
+    }
+
+    public func index(of key: XRackRowKey) throws -> Int? {
+        var index = 0
+        let result = withBytes(property) {
+            xrack_record_model_index_of_key(component.pointer, $0, key.native, &index)
+        }
+        guard result >= 0 else { throw XRackError.runtime() }
+        return result == 1 ? index : nil
+    }
+
+    public func append(_ row: XRackValue) throws { try insert(row, at: count()) }
+    public func insert(_ row: XRackValue, at index: Int) throws { try edit(0, index, row: row) }
+    public func replace(at index: Int, with row: XRackValue) throws { try edit(1, index, row: row) }
+    public func remove(at index: Int) throws { try edit(2, index) }
+    public func move(from: Int, to: Int) throws { try edit(3, from, destination: to) }
+
+    private func edit(_ operation: UInt32, _ index: Int, destination: Int = 0, row: XRackValue? = nil) throws {
+        guard index >= 0, destination >= 0 else { throw XRackError(message: "Negative XRack row index") }
+        let row = try row?.makeNative()
+        defer { xrack_value_drop(row) }
+        let status = withBytes(property) {
+            xrack_record_model_edit(component.pointer, $0, operation, index, destination, row)
+        }
+        guard status == 0 else { throw XRackError.runtime() }
+        component.requestFrames()
+    }
+}

@@ -2,6 +2,20 @@
 
 load("@rules_python//python:packaging.bzl", "PyWheelInfo")
 
+def _python_ui_modules_impl(ctx):
+    # Both py_library runfiles and the wheel load these next to xrack/__init__.py.
+    modules = []
+    for source in ctx.files.srcs:
+        output = ctx.actions.declare_file(source.short_path.removeprefix("crates/"))
+        ctx.actions.symlink(output = output, target_file = source)
+        modules.append(output)
+    return DefaultInfo(files = depset(modules), runfiles = ctx.runfiles(files = modules))
+
+python_ui_modules = rule(
+    implementation = _python_ui_modules_impl,
+    attrs = {"srcs": attr.label_list(allow_files = [".xr"], mandatory = True)},
+)
+
 def _release_wheel_impl(ctx):
     wheel = ctx.attr.raw_wheel[PyWheelInfo].wheel
     stem, platform = wheel.basename[:-len(".whl")].rsplit("-", 1)
@@ -47,7 +61,7 @@ exec "$1" repair --plat "$3" --only-plat --wheel-dir "$PWD/$4" "$PWD/$5"
     ctx.actions.run(
         executable = ctx.attr._verifier[DefaultInfo].files_to_run,
         arguments = [args],
-        inputs = depset([wheel, prepared, ctx.file.manifest]),
+        inputs = depset([wheel, prepared, ctx.file.manifest] + ctx.files._ui_modules),
         outputs = [result],
         env = {"PYTHONDONTWRITEBYTECODE": "1"},
         execution_requirements = {"block-network": "1"},
@@ -65,6 +79,7 @@ release_wheel = rule(
         "manifest": attr.label(allow_single_file = True, mandatory = True),
         "patchelf": attr.label(cfg = "exec", executable = True),
         "raw_wheel": attr.label(providers = [PyWheelInfo], mandatory = True),
+        "_ui_modules": attr.label(default = Label("//crates/xrack:ui_modules")),
         "_verifier": attr.label(default = Label("//bindings/python:verify_wheel"), cfg = "exec", executable = True),
     },
 )

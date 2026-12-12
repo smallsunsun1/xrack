@@ -1,9 +1,5 @@
 use bevy_mikktspace::{Geometry, TangentSpace};
-use gltf::{
-    Primitive,
-    accessor::{DataType, Dimensions},
-    mesh::Semantic,
-};
+use gltf::{Primitive, mesh::Semantic};
 use nalgebra::{Matrix4, Vector3};
 use xrack_runtime::scene3d::{MeshTangent, MeshVertex, TextureTransform};
 

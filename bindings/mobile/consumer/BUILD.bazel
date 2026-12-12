@@ -626,7 +626,7 @@ rust_test(
         ":record_models_aot",
         ":visual_values_aot",
         ":web_view_aot",
-        "//bindings/mobile:saved_state",
+        "//bindings:host",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-platform-winit:xrack_platform_winit",

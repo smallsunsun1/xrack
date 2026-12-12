@@ -1609,6 +1609,7 @@ impl<'m> AnimationRef<'m> {
 #[derive(Clone)]
 pub enum StackRead {
     CurrentPage,
+    RoutePath,
     Depth,
     CanGoBack,
     PageActive(String),
@@ -1629,6 +1630,7 @@ impl StackRead {
         };
         Ok(match op.attr("value")? {
             "current-page" => Self::CurrentPage,
+            "route-path" => Self::RoutePath,
             "depth" => Self::Depth,
             "can-go-back" => Self::CanGoBack,
             "active" => Self::PageActive(route()?),

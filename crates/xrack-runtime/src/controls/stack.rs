@@ -97,6 +97,12 @@ impl StackSnapshot {
         &self.routes
     }
 
+    /// A detached model of the committed routes, from the root to the active page.
+    pub fn route_path(&self) -> crate::VecModel<String> {
+        let routes: Vec<_> = self.routes.iter().map(ToString::to_string).collect();
+        routes.into()
+    }
+
     pub fn current(&self) -> Option<&str> {
         self.routes.last().map(Cow::as_ref)
     }

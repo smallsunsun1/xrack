@@ -75,6 +75,8 @@ def verify_saved_state_after_process_death(device: Device) -> None:
 
     device.call("shell", "am", "start", "-W", "-n", RESTORATION_ACTIVITY)
     device.find("Fresh Android activity")
+    device.tap("Order history")
+    device.find("Restoration history")
     device.tap("Prepare draft")
     device.find("Restoration details")
     device.find("Transient: 1")
@@ -91,6 +93,8 @@ def verify_saved_state_after_process_death(device: Device) -> None:
     device.find("Orders: 1")
     device.find("Transient: 0")
     device.find("Restoration details")
+    device.call("shell", "input", "keyevent", "KEYCODE_BACK")
+    device.find("Restoration history")
     device.call("shell", "input", "keyevent", "KEYCODE_BACK")
     device.find("Restoration home")
 

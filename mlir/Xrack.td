@@ -595,7 +595,7 @@ def XR_ViewCountOp : XR_ExpressionOp<"view_count", (ins StrAttr:$owner), XR_Int>
 def XR_ViewIndexOp : XR_ExpressionOp<"view_index", (ins XR_Int:$index, StrAttr:$owner), XR_Int> {
   let hasVerifier = 1;
 }
-def XR_StackReadOp : XR_ExpressionOp<"stack_read", (ins Optional<XR_String>:$route, StrAttr:$owner), AnyTypeOf<[XR_String, XR_Int, XR_Bool]>> {
+def XR_StackReadOp : XR_ExpressionOp<"stack_read", (ins Optional<XR_String>:$route, StrAttr:$owner), AnyTypeOf<[XR_String, XR_StringList, XR_Int, XR_Bool]>> {
   let hasVerifier = 1;
 }
 def XR_ImagePlaybackReadOp : XR_ExpressionOp<"image_playback_read", (ins StrAttr:$owner), XR_Int> {

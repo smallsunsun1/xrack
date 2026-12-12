@@ -9,6 +9,7 @@ use xrack_runtime::{
 pub(crate) fn read(snapshot: &StackSnapshot, read: &StackRead) -> Value {
     match read {
         StackRead::CurrentPage => snapshot.current_page().into(),
+        StackRead::RoutePath => Value::StringModel(snapshot.route_path()),
         StackRead::Depth => (snapshot.depth() as i64).into(),
         StackRead::CanGoBack => snapshot.can_go_back().into(),
         StackRead::PageActive(route) => snapshot.page_active(route).into(),

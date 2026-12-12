@@ -131,6 +131,8 @@ pub struct PreviewScene {
     image_playback: ImagePlaybackQueue,
     media: xrack_runtime::MediaQueue,
     timers: TimerQueue,
+    manual_time: Option<Instant>,
+    step_pending: bool,
     button_animations: xrack_runtime::ButtonAnimations,
     dialogs: NativeDialogQueue,
     window_closed: bool,
@@ -204,6 +206,8 @@ impl PreviewScene {
             image_playback: ImagePlaybackQueue::default(),
             media: xrack_runtime::MediaQueue::default(),
             timers: TimerQueue::default(),
+            manual_time: None,
+            step_pending: false,
             button_animations: xrack_runtime::ButtonAnimations::default(),
             dialogs: NativeDialogQueue::default(),
             window_closed: false,
@@ -3931,6 +3935,45 @@ impl PreviewScene {
         self.component.secondary_windows()
     }
 
+    /// Freeze DSL callbacks at the displayed frame. Window input, media and
+    /// renderer maintenance keep their ordinary wall clock.
+    #[doc(hidden)]
+    pub fn set_simulation_paused(&mut self, paused: bool) {
+        if paused {
+            self.manual_time.get_or_insert(self.clock + self.sampled_at);
+        } else if let Some(at) = self.manual_time.take() {
+            self.timers.rebase_time(at, Instant::now());
+            self.step_pending = false;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn next_game_step(&self) -> Option<Duration> {
+        if self.window_closed || self.window_status.minimized == Some(true) {
+            return None;
+        }
+        self.timers.next_game_step()
+    }
+
+    #[doc(hidden)]
+    pub fn game_clocks(&self) -> impl Iterator<Item = (i64, u32, f64)> + '_ {
+        self.timers.game_clocks()
+    }
+
+    /// Schedule one manual delivery on the next prepared frame. The preview
+    /// host supplies the same duration for every window in this simulation.
+    #[doc(hidden)]
+    pub fn step_simulation(&mut self, delta: Duration) {
+        if let Some(now) = self.manual_time
+            && let Some(next) = now.checked_add(delta)
+        {
+            // Clocks created by input while paused need an initial sample too.
+            self.timers.set_frame_baselines(now);
+            self.manual_time = Some(next);
+            self.step_pending = true;
+        }
+    }
+
     pub fn next_frame_delay(&self) -> Option<Duration> {
         self.frame_delay(Duration::from_millis(16), 0)
     }
@@ -4018,10 +4061,16 @@ impl PreviewScene {
             .chain(self.image_playback.deadline())
             .chain(self.media.deadline(now))
             .chain(xrack_runtime::mesh_loader_deadline(now))
-            .chain(self.timers.deadline())
             .chain(
-                (self.window_status.minimized != Some(true) && self.timers.has_frame_animations())
-                    .then(|| pace(sampled + frame_interval)),
+                self.timers
+                    .deadline()
+                    .filter(|_| self.manual_time.is_none()),
+            )
+            .chain(
+                (self.manual_time.is_none()
+                    && self.window_status.minimized != Some(true)
+                    && self.timers.has_frame_animations())
+                .then(|| pace(sampled + frame_interval)),
             )
             .chain(self.button_animations.deadline().map(pace))
             .chain(self.input.tooltip_deadline())
@@ -4387,6 +4436,9 @@ impl PreviewScene {
                 prepared = self.settle_frame(renderer, animated);
                 (scene, layout) = prepared.parts();
             }
+        }
+        if animated && (self.manual_time.is_none() || std::mem::take(&mut self.step_pending)) {
+            let now = self.manual_time.unwrap_or(self.clock + self.sampled_at);
             for _ in 0..64 {
                 let Some(delivery) = self.timers.next_due(now) else {
                     break;
@@ -4834,7 +4886,10 @@ impl PreviewScene {
 
     fn sync_window_effects(&mut self, frame: &PreparedFrame) -> bool {
         let effects = frame.window_effects();
-        self.timers.sync(Instant::now(), effects.timers());
+        self.timers.sync(
+            self.manual_time.unwrap_or_else(Instant::now),
+            effects.timers(),
+        );
         self.button_animations.sync(&effects.button_animations);
         self.dialogs.sync(&effects.dialogs());
         let media_changed = self.media.sync(effects.media());

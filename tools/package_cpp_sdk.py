@@ -357,6 +357,7 @@ def verify(artifacts: Path, tag: str, commit: str, target: str) -> None:
             f"bin/{layout.lsp}",
             layout.library,
             "include/xrack/host.h",
+            "include/xrack/host_ios.h",
             "include/xrack/host.hpp",
             "lib/cmake/XRack/XRackConfig.cmake",
             "lib/cmake/XRack/XRackConfigVersion.cmake",

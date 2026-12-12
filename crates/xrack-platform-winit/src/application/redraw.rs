@@ -1,0 +1,497 @@
+use super::*;
+
+impl<C: Component> Application<C> {
+    pub(super) fn prepare_canvases(&mut self) {
+        let canvas_available = {
+            let _scope = self.tasks.enter();
+            let _focus = self.focus_requests.enter();
+            let _scroll = self.scroll_requests.enter();
+            self.state
+                .as_mut()
+                .is_some_and(|state| state.renderer.prepare_canvas_frame(self.frame.scene()))
+        };
+        if canvas_available {
+            self.refresh_after_update(false);
+        }
+    }
+
+    fn run_frame_animations(&mut self) -> (bool, bool) {
+        if !self.timers.has_frame_animations() {
+            return (false, false);
+        }
+        let mut ran = false;
+        let mut redraw = false;
+        for delivery in self.timers.frame_deliveries(Instant::now()) {
+            if self.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
+                ran = true;
+                redraw |= self.prepare_after_update(false, true, |_| {});
+            }
+        }
+        (ran, redraw)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn can_reuse_mobile_presentation(&self) -> bool {
+        use xrack_runtime::SceneFeature;
+
+        let (Some(state), Some(frame)) = (&self.state, self.frame.prepared()) else {
+            return false;
+        };
+        #[cfg(target_os = "android")]
+        if state.window.redraw_pending() {
+            return false;
+        }
+        let Some((revision, scene)) = &state.mobile_presented_frame else {
+            return false;
+        };
+        let size = drawable_size(&state.window);
+        if *revision != frame.generation()
+            || scene.as_ptr() != Rc::as_ptr(frame.scene())
+            || size.width != state.config.width
+            || size.height != state.config.height
+            || !state.window.has_focus()
+            || state.frame.is_dirty()
+            || state.renderer.needs_redraw()
+            || self.loader_redraw
+            || self.component.scene_dirty()
+            || !self.focus_requests.is_empty()
+            || !self.scroll_requests.is_empty()
+            || self.input.has_pending_swipe_events()
+            || self.transition.running(Duration::ZERO)
+            || self.stack_transitions.is_active()
+            || self.input.scroll_motion_deadline().is_some()
+            || self.input.delay_deadline().is_some()
+            || self.button_animations.deadline().is_some()
+        {
+            return false;
+        }
+        // These renderers and playback queues can update pixels without replacing the layout.
+        let now = Instant::now();
+        self.media.deadline(now).is_none()
+            && self.image_playback.deadline().is_none()
+            && [
+                SceneFeature::CanvasFrame,
+                SceneFeature::CustomItem,
+                SceneFeature::SceneViewport,
+                SceneFeature::SceneTextureSource,
+                SceneFeature::SceneImageTexture,
+            ]
+            .into_iter()
+            .all(|feature| !frame.scene().contains_scene_feature(feature))
+    }
+
+    /// Sample the display tick and return the work needed for a paint, if any.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) fn mobile_display_frame(&mut self) -> Option<FrameCallbacks> {
+        if let Some(state) = &self.state {
+            state.animation_rate.sampled(Instant::now());
+        }
+        if !self.timers.has_frame_animations() || !self.can_reuse_mobile_presentation() {
+            return Some(FrameCallbacks::Pending);
+        }
+        let (ran, redraw) = self.run_frame_animations();
+        if redraw || !self.can_reuse_mobile_presentation() {
+            return Some(FrameCallbacks::Sampled(ran));
+        }
+        if let Some(profiler) = &mut self.frame_profiler {
+            profiler.preparation = Default::default();
+        }
+        if self.timers.has_frame_animations()
+            && let Some(state) = &self.state
+        {
+            state.request_animation_frame(&mut self.animation_wake);
+        }
+        None
+    }
+
+    pub(crate) fn redraw(&mut self, display_tick: bool) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        if !self.ios_application_active {
+            return Ok(());
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(state) = &self.state {
+            state.animation_rate.sampled(Instant::now());
+        }
+        let _canvas = self.canvas_callback_scope();
+        let loader_redraw = std::mem::take(&mut self.loader_redraw);
+        if loader_redraw
+            || self.component.scene_dirty()
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.frame.slider_preview_changed(&self.input))
+        {
+            self.refresh_dependencies();
+        }
+        // Mounting can invalidate bindings that read Loader.status in the same scene.
+        if loader_redraw && self.component.scene_dirty() {
+            self.refresh_dependencies();
+        }
+        let now = Instant::now();
+        self.tick_button_holds(now);
+        self.tick_table_hold(now);
+        self.tick_pointer_hold(now);
+        self.tick_touch_hold(now);
+        let animating = self.transition.running(Duration::ZERO);
+        let elapsed = self.transition_epoch.elapsed();
+        let tumbler = self.frame.layout().map_or_else(Default::default, |layout| {
+            self.input
+                .advance_tumbler_motion(self.frame.scene(), layout, now)
+        });
+        if let Some(control) = tumbler.control {
+            self.apply_control(control);
+        }
+        let scrolled = self.frame.layout().is_some_and(|layout| {
+            self.input
+                .advance_scroll_motion(self.frame.scene(), layout, now)
+                || self
+                    .input
+                    .advance_drag_scroll(self.frame.scene(), layout, now)
+                || self
+                    .input
+                    .advance_table_column_move(self.frame.scene(), layout, now)
+                || self
+                    .input
+                    .advance_table_row_move(self.frame.scene(), layout, now)
+                || self
+                    .input
+                    .advance_table_drag_selection(self.frame.scene(), layout, now)
+        });
+        if scrolled || tumbler.scrolled {
+            self.relayout_after_scroll();
+        } else if animating
+            || self.frame.layout().is_none()
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.frame.slider_preview_changed(&self.input))
+        {
+            self.prepare_frame(elapsed);
+        }
+        self.prepare_canvases();
+        #[cfg(target_os = "android")]
+        let early_callbacks = if display_tick {
+            match self.mobile_display_frame() {
+                Some(FrameCallbacks::Sampled(ran)) => Some(ran),
+                Some(FrameCallbacks::Pending) => None,
+                None => return Ok(()),
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "android"))]
+        let _ = display_tick;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let early_callbacks = None;
+        let Some(state) = &mut self.state else {
+            return Ok(());
+        };
+        let size = drawable_size(&state.window);
+        if size.width == 0 || size.height == 0 {
+            self.timers.reset_frame_baselines();
+            return Ok(());
+        }
+        // Configuring waits for GPU work. Apply the latest size once before acquiring a drawable.
+        if (state.config.width, state.config.height) != (size.width, size.height) {
+            state.configure_surface(size)?;
+        }
+        let inspector = self.component.window_inspector(&self.base_scene);
+        let profile = inspector.as_ref().filter(|inspector| inspector.profiling());
+        state
+            .renderer
+            .set_scene_observation(self.component.source_generation(), profile.is_some());
+        state
+            .renderer
+            .set_viewport_statistics_enabled(profile.is_some());
+        let acquire_start = self.frame_profiler.is_some().then(Instant::now);
+        #[cfg(target_os = "macos")]
+        let metal_frame = if self.frame_presentation != PresentationProfile::Disabled {
+            metal_presentation::acquire(
+                &state.surface,
+                &state.renderer.device,
+                self.frame_presentation == PresentationProfile::PresentedAndGpu,
+            )
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let native = metal_frame.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let native = false;
+        let (frame, suboptimal) = if native {
+            (None, false)
+        } else {
+            #[cfg(target_os = "macos")]
+            let acquiring = (self.frame_presentation == PresentationProfile::PresentedAndGpu)
+                .then(Instant::now);
+            let texture = state.surface.get_current_texture();
+            #[cfg(target_os = "macos")]
+            if let Some(acquiring) = acquiring {
+                eprintln!(
+                    "xrack_metal event=surface_acquire elapsed_us={}",
+                    acquiring.elapsed().as_micros()
+                );
+            }
+            match texture {
+                wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (Some(frame), true),
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    state.window.request_redraw();
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => {
+                    self.timers.reset_frame_baselines();
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    state.configure_surface(drawable_size(&state.window))?;
+                    self.relayout();
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    let size = drawable_size(&state.window);
+                    if size.width == 0 || size.height == 0 {
+                        return Ok(());
+                    }
+                    state.surface = state
+                        .renderer
+                        .instance
+                        .create_surface(state.window.clone())
+                        .map_err(|e| e.to_string())?;
+                    state.configure_surface(size)?;
+                    self.relayout();
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err("GPU surface validation failed".into());
+                }
+            }
+        };
+        let acquire_us = acquire_start.map_or(0, |start| {
+            xrack_runtime::frame_profile::micros(start.elapsed())
+        });
+        // If we sampled the callbacks while checking for visual changes, use
+        // those results for this draw. Other frames sample after acquisition.
+        #[cfg(not(target_os = "ios"))]
+        let ran_frame_callbacks = early_callbacks.unwrap_or_else(|| self.run_frame_animations().0);
+        #[cfg(target_os = "ios")]
+        let ran_frame_callbacks = match self.ios_frame_callbacks.take() {
+            Some(FrameCallbacks::Sampled(ran)) => ran,
+            Some(FrameCallbacks::Pending) => self.run_frame_animations().0,
+            None if state.ios_frame_clock.is_none() => self.run_frame_animations().0,
+            // UIKit can request a paint independently of the animation clock.
+            None => false,
+        };
+        let animating = if ran_frame_callbacks {
+            self.transition.running(Duration::ZERO)
+        } else {
+            animating
+        };
+        let elapsed = if ran_frame_callbacks {
+            self.transition_epoch.elapsed()
+        } else {
+            elapsed
+        };
+        let Some(state) = &mut self.state else {
+            return Ok(());
+        };
+        let target = frame.as_ref().map(|frame| &frame.texture);
+        #[cfg(target_os = "macos")]
+        let target = target.or_else(|| metal_frame.as_ref().map(|frame| &frame.texture));
+        let target = target.ok_or("missing window drawable")?;
+        self.stack_transitions.advance(Instant::now());
+        let prepared = self
+            .frame
+            .prepared()
+            .ok_or("layout was not prepared for the window")?;
+        let (scene, layout) = prepared.parts();
+        let pointer_changed = self.input.sync_stack_transitions(&self.stack_transitions);
+        if pointer_changed {
+            self.input.reconcile(scene, layout);
+        }
+        let outline = inspector.as_ref().and_then(|inspector| {
+            if let Some((path, object)) = inspector.spatial_selection_path() {
+                let node = scene.at_path(&path)?;
+                let item = layout.at_path(&path).filter(|item| item.visible)?;
+                let Some(xrack_runtime::Value::SceneObjects(model)) = node.properties.get("model")
+                else {
+                    return None;
+                };
+                let row = u32::try_from(model.named_row(&object)?).ok()?;
+                let gizmo = xrack_runtime::scene3d::inspect_scene_transform(
+                    node,
+                    [item.bounds.width.into(), item.bounds.height.into()],
+                    row,
+                )?;
+                let point = item.map_to_window(Point {
+                    x: item.bounds.x + gizmo.origin.x.0 as f32,
+                    y: item.bounds.y + gizmo.origin.y.0 as f32,
+                });
+                return Some(xrack_layout::Rect::new(
+                    point.x - 9.0,
+                    point.y - 9.0,
+                    18.0,
+                    18.0,
+                ));
+            }
+            let path = inspector.selected_path()?;
+            let item = layout.at_path(&path).filter(|item| item.visible)?;
+            Some(item.visible_window_bounds(item.bounds))
+        });
+        state.renderer.set_inspection_outline(outline);
+        let mut draw = || {
+            state
+                .renderer
+                .draw_window_prepared(
+                    scene,
+                    layout,
+                    target,
+                    state.window.scale_factor() as f32,
+                    &self.input,
+                    &self.stack_transitions,
+                )
+                .map(|_| ())
+        };
+        let render_sample = if profile.is_some() || self.frame_profiler.is_some() {
+            let mut result = Ok(());
+            let sample = xrack_runtime::update_profile::measure(|| result = draw());
+            result?;
+            sample
+        } else {
+            draw()?;
+            None
+        };
+        if animating {
+            self.animation_wake = match self.transition.next_frame(elapsed) {
+                Some(next) if next > elapsed => self.transition_epoch.checked_add(next),
+                Some(_) => {
+                    let mut fallback = None;
+                    state.request_animation_frame(&mut fallback);
+                    fallback
+                }
+                None => {
+                    self.transition = SceneTransition::default();
+                    None
+                }
+            };
+        }
+        #[cfg(not(target_os = "android"))]
+        state.window.pre_present_notify();
+        let feedback = profile.map(|inspector| inspector.presentation_feedback());
+        if let Some(frame) = frame {
+            state.renderer.queue.present(frame);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                state.mobile_presented_frame =
+                    Some((prepared.generation(), Rc::downgrade(prepared.scene())));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(frame) = metal_frame {
+            let cadence = state.renderer.presentation_cadence_feedback();
+            frame.present(
+                &state.renderer.device,
+                &state.renderer.queue,
+                (feedback, cadence),
+                self.frame_profiler
+                    .as_ref()
+                    .map(|profiler| profiler.actions.presented_frame(profiler.next_frame().1)),
+                self.profile_input_at,
+                self.timer_presentation.stamp(&self.base_scene),
+            )?;
+            if profile.is_none() && self.frame_profiler.is_none() {
+                self.profile_input_at = None;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = feedback;
+        let submitted_at = self.frame_profiler.is_some().then(Instant::now);
+        if let Some(inspector) = profile {
+            inspector.set_viewport_statistics(
+                state
+                    .renderer
+                    .viewport_statistics()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        if let Some(sample) = render_sample {
+            let micros = self
+                .profile_input_at
+                .take()
+                .map(|start| xrack_runtime::frame_profile::micros(start.elapsed()));
+            if let Some((profiler, submitted_at)) = self.frame_profiler.as_mut().zip(submitted_at) {
+                profiler.submit(
+                    xrack_runtime::frame_profile::Frame {
+                        revision: prepared.generation(),
+                        acquire_us,
+                        draw_us: sample.cpu_micros,
+                        submissions: sample.gpu_submissions,
+                        input_to_submit_us: micros,
+                        ..Default::default()
+                    },
+                    submitted_at,
+                );
+            }
+            if let Some(inspector) = profile {
+                inspector.push_render_sample(
+                    sample,
+                    micros,
+                    prepared.generation(),
+                    state.renderer.scene_changes(),
+                );
+            }
+        }
+        if self.loader_frame_scene.as_ptr() != Rc::as_ptr(self.frame.scene()) {
+            self.loader_frame_scene = Rc::downgrade(self.frame.scene());
+            if xrack_runtime::finish_loader_frame(self.frame.scene()) {
+                self.loader_redraw = true;
+                state.request_animation_frame(&mut self.animation_wake);
+            }
+        }
+        let completion = state.renderer.take_painted_combo_completion();
+        self.input
+            .set_painted_combo_completion(completion.filter(|_| state.window.has_focus()));
+        let canvas_updated = state.renderer.finish_canvas_frame(scene, layout);
+        if canvas_updated
+            || state.renderer.needs_redraw()
+            || self.stack_transitions.is_active()
+            || self.timers.has_frame_animations()
+            || (ran_frame_callbacks
+                && (self.component.scene_dirty()
+                    || state.frame.is_dirty()
+                    || self.input.has_pending_swipe_events()
+                    || !self.focus_requests.is_empty()
+                    || !self.scroll_requests.is_empty()))
+        {
+            state.request_animation_frame(&mut self.animation_wake);
+        }
+        if suboptimal {
+            state.configure_surface(drawable_size(&state.window))?;
+            self.relayout();
+        } else if pointer_changed {
+            self.publish_hover();
+        }
+        if animating && !self.transition.running(Duration::ZERO) {
+            self.update_accessibility();
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(state) = &mut self.state
+            && state
+                .ios_scroll_announcement
+                .as_ref()
+                .is_some_and(|scroll| scroll.ready(&self.stack_transitions))
+            && let Some(scroll) = state.ios_scroll_announcement.take()
+            && let Some(layout) = self.frame.layout()
+            && self
+                .input
+                .accessibility_target(self.frame.scene(), layout, &scroll.target.path)
+                .as_ref()
+                == Some(&scroll.target)
+        {
+            scroll.announce(self.frame.scene(), layout);
+        }
+        Ok(())
+    }
+}

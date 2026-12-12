@@ -1,0 +1,139 @@
+use super::*;
+
+impl Instance {
+    fn reload_root_values(&self) -> impl Iterator<Item = (&Member, &ValueType, Value)> {
+        self.definition()
+            .properties
+            .iter()
+            .filter(|(member, property)| {
+                member.owner == "root" && property.public && property.writable
+            })
+            .filter_map(|(member, property)| {
+                let binding = &self.0.values.get(member)?.value;
+                let value = binding.explicit_value().or_else(|| {
+                    // Model commands mutate the owned list without overriding its property.
+                    // An edited literal is state. Computed lists and aliases retain their bindings.
+                    let PropertySource::Initial(initial) = &property.source else {
+                        return None;
+                    };
+                    let value = binding.cached_value()?;
+                    let revision = match (initial.as_ref(), &value) {
+                        (Expression::RecordArray(..), Value::RecordList(rows)) => {
+                            rows.model().edit_stamp().1
+                        }
+                        (Expression::Array(_), Value::StringModel(rows)) => rows.edit_stamp().1,
+                        (Expression::IntArray(_), Value::IntModel(rows)) => rows.edit_stamp().1,
+                        (Expression::DateArray(_), Value::DateModel(rows)) => rows.edit_stamp().1,
+                        (Expression::Hit3DArray(_), Value::Hit3DList(rows)) => rows.edit_stamp().1,
+                        (
+                            Expression::PhysicsContact3DArray(_),
+                            Value::PhysicsContact3DList(rows),
+                        ) => rows.edit_stamp().1,
+                        (Expression::PhysicsHit3DArray(_), Value::PhysicsHit3DList(rows)) => {
+                            rows.edit_stamp().1
+                        }
+                        _ => return None,
+                    };
+                    (revision != 0).then_some(value)
+                })?;
+                Some((member, &property.ty, value))
+            })
+    }
+
+    fn restore_mesh_loaders(&self, previous: &Instance) {
+        let current = previous.0.mesh_loaders.borrow();
+        let restored = self
+            .definition()
+            .root
+            .mesh_loaders
+            .iter()
+            .filter_map(|loader| {
+                current
+                    .get(&loader.key)?
+                    .copy_completed()
+                    .map(|slot| (loader.key.clone(), slot))
+            });
+        self.0.mesh_loaders.borrow_mut().extend(restored);
+    }
+
+    /// Restore the interactions of the same component in the editor preview.
+    /// Properties added, removed or retyped in the editor use the new declaration.
+    #[doc(hidden)]
+    pub fn restore_preview_state(&self, previous: &Instance) -> Result<()> {
+        if self.0.name != previous.0.name {
+            return Ok(());
+        }
+        let properties = &self.definition().properties;
+        for (member, previous_type, value) in previous.reload_root_values() {
+            if let Some(property) = properties.get(member)
+                && property.public
+                && property.writable
+                && &property.ty == previous_type
+                && self
+                    .program()
+                    .validate_host_value(
+                        &property.ty,
+                        &value,
+                        format_args!("property {}", member.name),
+                    )
+                    .is_ok()
+            {
+                self.write(member, value)?;
+            }
+        }
+        self.restore_mesh_loaders(previous);
+        Ok(())
+    }
+
+    pub(crate) fn reloaded_instance(&self, program: &Program) -> Result<Instance> {
+        let next = program.create(&self.0.name)?;
+        let purity = |instance: &Instance| {
+            instance
+                .definition()
+                .callbacks
+                .iter()
+                .filter(|(member, _)| member.owner == "root")
+                .map(|(_, function)| function.pure)
+                .collect::<Vec<_>>()
+        };
+        if self.properties().ne(next.properties())
+            || self.callbacks().ne(next.callbacks())
+            || purity(self) != purity(&next)
+        {
+            return Err(Error::Invalid(format!(
+                "public interface of {} changed; rebuild the application",
+                self.0.name
+            )));
+        }
+        for (member, _, value) in self.reload_root_values() {
+            next.set(&member.name, value)?;
+        }
+        // Remember explicit starts and stops, including completion of a named
+        // one-shot timer. Untouched timers use the new declaration's bindings.
+        for key in self.0.timers.keys() {
+            let Some(timer) = self.definition().root.find_key(key) else {
+                continue;
+            };
+            if timer.id.is_empty() || !next.0.timers.contains_key(key) {
+                continue;
+            }
+            let running = Member::new(key, "running");
+            if let Some(value) = self
+                .0
+                .controls
+                .get(&running)
+                .and_then(Property::explicit_value)
+                && let Some(slot) = next.0.controls.get(&running)
+                && next
+                    .definition()
+                    .root
+                    .find_key(key)
+                    .is_some_and(|timer| !timer.links.contains_key("running"))
+            {
+                slot.set(value);
+            }
+        }
+        next.restore_mesh_loaders(self);
+        Ok(next)
+    }
+}

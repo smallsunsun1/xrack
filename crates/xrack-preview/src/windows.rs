@@ -29,6 +29,8 @@ pub(crate) struct Windows {
     root: PreviewScene,
     children: BTreeMap<u64, Child>,
     selected: Option<u64>,
+    paused: bool,
+    manual_steps: u64,
     measurements: BTreeMap<Option<u64>, SceneMeasurement>,
     dialog: Option<(Option<u64>, u64)>,
     clipboard: Option<(Option<u64>, u64)>,
@@ -41,10 +43,49 @@ impl Windows {
             root,
             children: BTreeMap::new(),
             selected: None,
+            paused: false,
+            manual_steps: 0,
             measurements: BTreeMap::new(),
             dialog: None,
             clipboard: None,
         }
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.paused
+    }
+
+    pub(crate) fn manual_steps(&self) -> u64 {
+        self.manual_steps
+    }
+
+    pub(crate) fn set_paused(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        self.manual_steps = 0;
+        self.root.set_simulation_paused(paused);
+        for child in self.children.values_mut() {
+            child.scene.set_simulation_paused(paused);
+        }
+    }
+
+    pub(crate) fn step(&mut self) -> bool {
+        if !self.paused || self.closed() {
+            return false;
+        }
+        let delta = std::iter::once(&self.root)
+            .chain(self.children.values().map(|child| &child.scene))
+            .filter_map(PreviewScene::next_game_step)
+            .min()
+            .unwrap_or(Duration::from_nanos(16_666_667));
+        self.manual_steps = self.manual_steps.saturating_add(1);
+        self.root.step_simulation(delta);
+        for child in self.children.values_mut() {
+            child.scene.step_simulation(delta);
+        }
+        true
     }
 
     pub(crate) fn closed(&self) -> bool {
@@ -176,6 +217,7 @@ impl Windows {
                         };
                         let mut scene = PreviewScene::new(component);
                         scene.set_window_active(false);
+                        scene.set_simulation_paused(self.paused);
                         entry.insert(Child {
                             registration: registration.clone(),
                             scene,

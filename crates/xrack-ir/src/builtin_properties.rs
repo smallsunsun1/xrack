@@ -138,9 +138,9 @@ const NAMES: &str = "
     reflection-faces-per-frame reflection-filter-passes-per-frame reflection-filter-texels-per-frame
     reflection-probes refresh-mode refreshing render-extension-revision render-extensions
     render-format render-mode render-models render-overrides render-scale render-stats-revision
-    renderer reorderable repeat report-hits reserve-scroll-bar-space resizable resizable-columns
+    renderer reorderable repeat report-hits request-revision reserve-scroll-bar-space resizable resizable-columns
     resizable-rows resize-border-width resizing restitution restore-focus return-key reversed
-    revision right role root-key rotation row row-count row-header-field row-header-text
+    revision right role root-key rotation route-path row row-count row-header-field row-header-text
     row-header-width row-height row-height-field row-key-field row-visible-field rowspan running
     safe-area-bottom safe-area-left safe-area-right safe-area-top
     scale scale-easing scale-mode scene-background scene-brightness scene-captures
@@ -206,18 +206,22 @@ mod tests {
 
     #[test]
     fn catalog_covers_the_compilers_builtin_property_spellings() {
-        // Collect spellings from both semantic sources. Check them with the
-        // compiler's property lookup, which excludes keywords and other strings.
-        let candidates: BTreeSet<_> = [
-            include_str!("semantic.rs"),
-            include_str!("../../xrack-syntax/src/builtins.rs"),
-        ]
-        .into_iter()
-        .flat_map(|source| {
-            source.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
-        })
-        .filter(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
-        .collect();
+        // Include every module so moving a property to a new file preserves coverage.
+        let directory =
+            std::env::var_os("XRACK_SEMANTIC_DIR").unwrap_or_else(|| "src/semantic".into());
+        let mut source = String::from(include_str!("semantic.rs"));
+        source.push_str(include_str!("../../xrack-syntax/src/builtins.rs"));
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "rs") {
+                source.push('\n');
+                source.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+        let candidates: BTreeSet<_> = source
+            .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+            .filter(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
+            .collect();
         let expected: BTreeSet<_> = candidates
             .into_iter()
             .filter(|name| {

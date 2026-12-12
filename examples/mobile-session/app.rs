@@ -76,7 +76,12 @@ fn save_state(ui: &RestorationConsumer) -> Result<Vec<u8>, String> {
 fn restore_state(ui: &mut RestorationConsumer, bytes: &[u8]) -> Result<(), String> {
     let state: Snapshot = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let routes: Vec<_> = state.routes.iter().map(String::as_str).collect();
-    if state.version != 1 || !matches!(routes.as_slice(), ["home"] | ["home", "details"]) {
+    if state.version != 1
+        || !matches!(
+            routes.as_slice(),
+            ["home"] | ["home", "details" | "history"] | ["home", "history", "details"]
+        )
+    {
         return Err("This snapshot has an unsupported version or page stack.".into());
     }
     ui.set_draft(state.draft);

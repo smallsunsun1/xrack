@@ -263,7 +263,9 @@ When the focus is inside one page, switch to another page restores the last focu
 
 `StackView` The direct sub-elements are static `StackPage` with ID. For example, the path `home := StackPage { ... }` is `"home"`. `initial-page` Sets the initial route, using the first page by default. The event processor can be called `navigation.push("details")`, `pop()`, `replace("summary")`, `pop-to("home")` or `reset("home")`. Navigator `xr.navigate` validates, triggers `changed(page, depth)` when successful. The same route has a position in the inn and the root page can be replaced `reset`. Rust can operate and read the navigator stacks through `navigate_stack(id, action)` and `stack_snapshot(id)`.
 
-`navigation.current-page`, `navigation.depth` and `navigation.can-go-back` are real-time states that can be read in binding and pure backsliding. Read `xr.stack_read` Saves it in MLIR, and the source semantic check will reject `initial-page` the initialisation ring formed by attribute or back. Read each before and after a navigation to capture the current bar state.
+`StackView` exposes four read-only properties in bindings and pure callbacks. `current-page` names the top page, `depth` counts pages, and `can-go-back` reports whether a pop can return to an earlier page. `route-path` returns a `[string]` snapshot of all route IDs from the root to the top. For example, `["home", "history", "details"]` and `["home", "details"]` have the same top page and different Back destinations.
+
+Read `navigation.route-path` in `changed` to save the committed path, then call `navigation.reset-to(saved-path)` when restoring a session. Editing a copy of the list leaves the stack intact. A rejected navigation keeps the previous path. The compiler lowers these reads to `xr.stack_read` and rejects cycles through `initial-page`. [Mobile session example](../examples/mobile-session/README.md)
 
 ### Adaptive list and detail
 

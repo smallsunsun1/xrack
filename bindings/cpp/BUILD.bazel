@@ -2,8 +2,17 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
 
+_RUNTIME_SRCS = [
+    "src/application_state_store.rs",
+    "src/browser_authorization.rs",
+    "src/embedded.rs",
+    "src/lib.rs",
+    "src/models.rs",
+    "src/values.rs",
+]
+
 _RUNTIME_DEPS = [
-    "//bindings/mobile:saved_state",
+    "//bindings:host",
     "//crates/xrack-interpreter:xrack_interpreter",
     "//crates/xrack-platform-winit:xrack_platform_winit",
     "//crates/xrack-runtime:xrack_runtime",
@@ -11,12 +20,7 @@ _RUNTIME_DEPS = [
 
 rust_static_library(
     name = "native",
-    srcs = [
-        "src/application_state_store.rs",
-        "src/browser_authorization.rs",
-        "src/embedded.rs",
-        "src/lib.rs",
-    ] + select({
+    srcs = _RUNTIME_SRCS + select({
         "@platforms//os:ios": ["src/ios_voice.rs"],
         "//conditions:default": [],
     }),
@@ -28,16 +32,15 @@ rust_static_library(
     }),
 )
 
-exports_files(["include/xrack/host.h"], visibility = ["//bindings/mobile:__pkg__"])
+filegroup(
+    name = "host_headers",
+    srcs = glob(["include/xrack/*.h"], allow_empty = False),
+    visibility = ["//bindings/mobile:__pkg__"],
+)
 
 rust_shared_library(
     name = "xrack_cpp_runtime",
-    srcs = [
-        "src/application_state_store.rs",
-        "src/browser_authorization.rs",
-        "src/embedded.rs",
-        "src/lib.rs",
-    ],
+    srcs = _RUNTIME_SRCS,
     edition = "2024",
     features = select({
         "@platforms//os:linux": ["-static_link_cpp_runtimes"],

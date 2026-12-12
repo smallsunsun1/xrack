@@ -1153,6 +1153,34 @@ impl Instance {
             })
     }
 
+    /// Inspect only materialized root properties. Reading a paused simulation
+    /// must never evaluate a lazy binding or call back into application code.
+    #[doc(hidden)]
+    pub fn cached_preview_values(&self, include_text: bool) -> Vec<(String, String)> {
+        self.properties()
+            .filter(|(_, kind, _)| {
+                matches!(
+                    kind,
+                    ValueType::Bool
+                        | ValueType::Int
+                        | ValueType::Float
+                        | ValueType::Length
+                        | ValueType::Point2D
+                        | ValueType::Point3D
+                        | ValueType::Vector2D
+                        | ValueType::Vector3D
+                        | ValueType::Quaternion3D
+                        | ValueType::Color
+                ) || (include_text && *kind == ValueType::String)
+            })
+            .filter_map(|(name, _, _)| {
+                let value = self.cached_property(&Member::root(name))?;
+                Some((name.to_owned(), debugger::describe(&value)))
+            })
+            .take(128)
+            .collect()
+    }
+
     pub fn callbacks(&self) -> impl Iterator<Item = (&str, &[ValueType], Option<ValueType>)> {
         self.definition()
             .callbacks

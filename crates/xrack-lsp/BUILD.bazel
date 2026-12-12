@@ -18,7 +18,7 @@ rust_binary(
         "src/server_events.rs",
         "src/stage.rs",
         "src/tests.rs",
-    ],
+    ] + glob(["src/tests/*.rs"]),
     edition = "2024",
     visibility = ["//tools:__pkg__"],
     deps = [

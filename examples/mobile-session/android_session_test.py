@@ -42,6 +42,8 @@ def verify(device: Device) -> None:
     device.find("Restoration home")
     device.find("Transient: 0")
     original_pid = device.call("shell", "pidof", PACKAGE)
+    device.tap("Order history")
+    device.find("Restoration history")
     device.tap("Prepare draft")
     device.find("Restoration details")
     device.find("Transient: 1")
@@ -63,6 +65,8 @@ def verify(device: Device) -> None:
     restored_pid = device.call("shell", "pidof", PACKAGE)
     if not restored_pid or restored_pid == original_pid:
         raise AssertionError("The restored activity must run in a new process")
+    device.call("shell", "input", "keyevent", "KEYCODE_BACK")
+    device.find("Restoration history")
     print(
         f"PASS native Android live resume and process restoration ({original_pid} → {restored_pid})"
     )

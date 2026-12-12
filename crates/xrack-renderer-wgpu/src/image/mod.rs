@@ -729,10 +729,7 @@ fn batch_source(
         bytes,
         size,
         edges,
-    } = image.pixels()?
-    else {
-        return None;
-    };
+    } = image.pixels()?;
     if format == ImageFormat::Svg
         || presentation.premultiply_alpha
         || edges.is_some() && !presentation.sprite

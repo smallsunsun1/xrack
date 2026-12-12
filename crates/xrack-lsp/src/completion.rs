@@ -3958,6 +3958,7 @@ fn qualified<'a>(
         }
     }
     if receiver.is_empty()
+        && matches!(index.scopes[scope].role, Role::Handler)
         && let Some(owner) = owner
         && matches!(
             index.scopes[owner].role,
@@ -3970,31 +3971,11 @@ fn qualified<'a>(
             }
         )
     {
-        for property in ["current-page", "depth", "can-go-back"] {
-            if let Some(ty) = builtin_property("StackView", property) {
-                items.add(property, PROPERTY, &ty.name());
-            }
-        }
-        if matches!(index.scopes[scope].role, Role::Handler) {
-            items.words(
-                "push pop replace pop-to reset push-pages reset-to",
-                FUNCTION,
-                "StackView navigation",
-            );
-        }
-    }
-    if receiver.is_empty()
-        && let Some(owner) = owner
-        && matches!(
-            index.scopes[owner].role,
-            Role::Element {
-                kind: "StackPage",
-                ..
-            }
-        )
-    {
-        items.add("active", PROPERTY, "read-only bool");
-        items.add("stack-index", PROPERTY, "read-only int");
+        items.words(
+            "push pop replace pop-to reset push-pages reset-to",
+            FUNCTION,
+            "StackView navigation",
+        );
     }
     let mut fields = receiver.into_iter().rev().peekable();
     let receiver_type = if let Some(owner) = owner {
@@ -4015,7 +3996,8 @@ fn qualified<'a>(
                     name.starts_with(prefix) || abbreviated_match(name, prefix, PROPERTY)
                 }) {
                     if let Some(ty) = builtin_read_only_property(kind, name) {
-                        items.add(name, PROPERTY, &format!("read-only {}", ty.name()));
+                        let detail = format!("read-only {}", completion_type_name(&ty));
+                        items.add(name, PROPERTY, &detail);
                     }
                 }
             }

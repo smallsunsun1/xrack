@@ -26891,8 +26891,23 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
         let reads = compiled_reads.clone();
         move |tag| path(&reads, tag)
     });
+    let check_path = |compiled: &expressions_ui::StackPathCommandParity, expected: &[&str]| {
+        let routes = compiled.get_routes();
+        assert_eq!(routes, expected);
+        assert_eq!(actual.get("routes").unwrap(), Value::StringList(routes));
+    };
+    check_path(&compiled, &["home"]);
     actual.invoke("append-path", &[]).unwrap();
     compiled.invoke_append_path();
+    check_path(&compiled, &["home", "detail", "review"]);
+    actual.invoke("capture-and-trim", &[]).unwrap();
+    compiled.invoke_capture_and_trim();
+    assert_eq!(compiled.get_captured(), ["detail", "review"]);
+    assert_eq!(
+        actual.get("captured").unwrap(),
+        Value::StringList(compiled.get_captured())
+    );
+    check_path(&compiled, &["home", "detail", "review"]);
     assert_eq!(
         actual.stack_snapshot("pages").unwrap().routes(),
         ["home", "detail", "review"]
@@ -26904,6 +26919,12 @@ fn stack_path_commands_sample_once_and_notify_in_lifecycle_order() {
 
     actual.invoke("replace-path", &[]).unwrap();
     compiled.invoke_replace_path();
+    check_path(&compiled, &["home"]);
+    assert_eq!(compiled.get_captured(), ["detail", "review"]);
+    assert_eq!(
+        actual.get("captured").unwrap(),
+        Value::StringList(compiled.get_captured())
+    );
     assert_eq!(actual.stack_snapshot("pages").unwrap().routes(), ["home"]);
     assert_eq!(compiled.stack_snapshot("pages").unwrap().routes(), ["home"]);
     let events = "-home;+review;review:3;-review;remove-review;remove-detail;+home;home:1;";

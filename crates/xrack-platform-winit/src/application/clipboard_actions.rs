@@ -1,0 +1,264 @@
+use super::*;
+
+impl<C: Component> Application<C> {
+    pub(super) fn request_clipboard(&mut self, shortcut: ClipboardShortcut) {
+        self.pending_clipboard = None;
+        self.input.break_text_edit_group();
+        let Some((operation, context)) =
+            clipboard::edit_request(&self.input, self.frame.scene(), &shortcut)
+        else {
+            return;
+        };
+        let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events) else {
+            return;
+        };
+        match clipboard.borrow_mut().request(events, operation) {
+            Ok(id) if !matches!(shortcut, ClipboardShortcut::Copy) => {
+                let context = if matches!(shortcut, ClipboardShortcut::Paste) {
+                    ClipboardContext::Paste(context)
+                } else {
+                    ClipboardContext::Cut(context)
+                };
+                self.pending_clipboard = Some(PendingClipboard::new(id, context));
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("XRack clipboard: {error}"),
+        }
+    }
+
+    fn clipboard_reply_ready(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        return self.ios_application_active && self.focus_active;
+        #[cfg(not(target_os = "ios"))]
+        true
+    }
+
+    pub(super) fn finish_clipboard(&mut self, reply: ClipboardReply) {
+        self.accept_clipboard_reply(reply, self.clipboard_reply_ready());
+    }
+
+    pub(crate) fn accept_clipboard_reply(&mut self, reply: ClipboardReply, ready: bool) {
+        let Some(request) = self
+            .pending_clipboard
+            .as_mut()
+            .filter(|request| request.id == reply.id)
+        else {
+            if let Err(error) = reply.result {
+                eprintln!("XRack clipboard: {error}");
+            }
+            return;
+        };
+        let result = match reply.result {
+            Ok(ClipboardValue::Text(text)) if !ready && !text.is_empty() => {
+                request.deferred_text = Some(text);
+                return;
+            }
+            Ok(result) => result,
+            Err(error) => {
+                self.pending_clipboard = None;
+                eprintln!("XRack clipboard: {error}");
+                return;
+            }
+        };
+        let Some(request) = self.pending_clipboard.take() else {
+            return;
+        };
+        if self.component.scene_dirty() {
+            self.refresh_scene();
+        }
+        match (request.context, result) {
+            (ClipboardContext::Paste(context), ClipboardValue::Text(text))
+                if !text.is_empty() && context.is_current(&self.input, self.frame.scene()) =>
+            {
+                self.edit_text_from(EditAction::Insert(&text), EditSource::Atomic);
+            }
+            (ClipboardContext::Cut(context), ClipboardValue::Written)
+                if context.is_current(&self.input, self.frame.scene()) =>
+            {
+                self.edit_text_from(EditAction::Delete, EditSource::Atomic);
+            }
+            (ClipboardContext::Table { destination, apply }, ClipboardValue::Text(text))
+                if !text.is_empty()
+                    && self.frame.layout().is_some_and(|layout| {
+                        self.input
+                            .table_paste_target(self.frame.scene(), layout)
+                            .as_ref()
+                            == Some(&destination)
+                    }) =>
+            {
+                if apply(&text) {
+                    self.refresh_scene();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn read_ios_clipboard(&mut self, id: u64) {
+        if !self
+            .pending_clipboard
+            .as_ref()
+            .is_some_and(|request| request.id == id)
+        {
+            return;
+        }
+        if !self.clipboard_reply_ready() {
+            self.pending_clipboard = None;
+            return;
+        }
+        let result = clipboard::perform_ios(clipboard::Operation::Read);
+        if let Some(events) = &self.events {
+            events.post(UserEvent::Clipboard(ClipboardReply { id, result }));
+        }
+    }
+
+    pub(crate) fn finish_deferred_paste(&mut self) {
+        if !self.clipboard_reply_ready() {
+            return;
+        }
+        if let Some(request) = &mut self.pending_clipboard
+            && let Some(text) = request.deferred_text.take()
+        {
+            let reply = ClipboardReply {
+                id: request.id,
+                result: Ok(ClipboardValue::Text(text)),
+            };
+            self.finish_clipboard(reply);
+        }
+    }
+
+    pub(super) fn table_clipboard_key(&mut self, event: &KeyEvent) -> bool {
+        if !(self.modifiers.control_key() || self.modifiers.super_key()) || self.modifiers.alt_key()
+        {
+            return false;
+        }
+        let Key::Character(key) = &event.logical_key else {
+            return false;
+        };
+        let pressed = event.state == ElementState::Pressed && !event.repeat;
+        let shift = self.modifiers.shift_key();
+        let undo_key = key.eq_ignore_ascii_case("z");
+        let redo_key = !shift && key.eq_ignore_ascii_case("y");
+        if undo_key || redo_key {
+            return self.table_history_key(pressed, shift || redo_key);
+        }
+        if shift {
+            return false;
+        }
+        if key.eq_ignore_ascii_case("v") {
+            return self.table_paste_key(pressed);
+        }
+        if !key.eq_ignore_ascii_case("c") {
+            return false;
+        }
+        let Some((path, columns)) = self
+            .frame
+            .layout()
+            .and_then(|layout| self.input.table_copy_target(self.frame.scene(), layout))
+        else {
+            return false;
+        };
+        if pressed {
+            self.pending_clipboard = None;
+            if let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events)
+                && let Some(text) =
+                    self.component
+                        .copy_table_at(self.frame.scene(), &path, &columns)
+                && let Err(error) = clipboard
+                    .borrow_mut()
+                    .request(events, clipboard::Operation::Write(text))
+            {
+                eprintln!("XRack clipboard: {error}");
+            }
+        }
+        true
+    }
+
+    fn table_history_key(&mut self, pressed: bool, redo: bool) -> bool {
+        let Some(path) = self.frame.layout().and_then(|layout| {
+            self.input
+                .table_edit_history_target(self.frame.scene(), layout)
+        }) else {
+            return false;
+        };
+        if pressed {
+            self.pending_clipboard = None;
+            if self
+                .component
+                .replay_table_edit_at(self.frame.scene(), path, redo)
+                || self.component.scene_dirty()
+            {
+                self.refresh_scene();
+            }
+        }
+        true
+    }
+
+    fn table_paste_key(&mut self, pressed: bool) -> bool {
+        let Some(destination) = self
+            .frame
+            .layout()
+            .and_then(|layout| self.input.table_paste_target(self.frame.scene(), layout))
+        else {
+            return false;
+        };
+        if pressed {
+            self.pending_clipboard = None;
+            if let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events)
+                && let Some(apply) = self.component.prepare_table_paste(
+                    self.frame.scene(),
+                    &destination.path,
+                    destination.row,
+                    destination.columns.clone(),
+                )
+            {
+                match clipboard
+                    .borrow_mut()
+                    .request(events, clipboard::Operation::Read)
+                {
+                    Ok(id) => {
+                        self.pending_clipboard = Some(PendingClipboard::new(
+                            id,
+                            ClipboardContext::Table { destination, apply },
+                        ));
+                    }
+                    Err(error) => eprintln!("XRack clipboard: {error}"),
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn text_shortcut(&mut self, key: &str, shift: bool, repeat: bool) -> bool {
+        let clipboard = if key.eq_ignore_ascii_case("c") {
+            Some(ClipboardShortcut::Copy)
+        } else if key.eq_ignore_ascii_case("x") {
+            Some(ClipboardShortcut::Cut)
+        } else if key.eq_ignore_ascii_case("v") {
+            Some(ClipboardShortcut::Paste)
+        } else {
+            None
+        };
+        if let Some(shortcut) = clipboard {
+            if !repeat {
+                self.request_clipboard(shortcut);
+            }
+            return true;
+        }
+        if key.eq_ignore_ascii_case("z") || key.eq_ignore_ascii_case("y") {
+            let redo = shift || key.eq_ignore_ascii_case("y");
+            if self.replay_text_edit(redo) {
+                self.refresh_scene();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn replay_text_edit(&mut self, redo: bool) -> bool {
+        self.pending_clipboard = None;
+        self.input
+            .replay_text_edit(&mut self.component, self.frame.scene(), redo)
+    }
+}

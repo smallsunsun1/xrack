@@ -3,7 +3,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 
 rust_library(
     name = "xrack_codegen",
-    srcs = glob(["src/*.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "xrack_codegen",
     crate_root = "src/lib.rs",

@@ -1,0 +1,510 @@
+use super::*;
+
+#[test]
+fn editor_insets_and_placeholder_colors_complete_with_correct_types() {
+    for kind in [
+        "TextInput",
+        "LineEdit",
+        "TextArea",
+        "SearchField",
+        "ComboBox",
+    ] {
+        let padded = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ padding-| }} }}"
+        ));
+        for side in ["left", "right", "top", "bottom"] {
+            let property = format!("padding-{side}");
+            assert!(
+                padded
+                    .iter()
+                    .any(|item| item["label"] == property && item["detail"] == "length"),
+                "{kind}: {padded:?}"
+            );
+        }
+        let ink = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ placeholder-text-c| }} }}"
+        ));
+        assert!(
+            ink.iter()
+                .any(|item| item["label"] == "placeholder-text-color" && item["detail"] == "color"),
+            "{kind}: {ink:?}"
+        );
+    }
+    let invalid =
+        complete_at("component App inherits Window { Rectangle { placeholder-text-c| } }");
+    assert!(
+        !invalid
+            .iter()
+            .any(|item| item["label"] == "placeholder-text-color")
+    );
+}
+
+#[test]
+fn password_presentation_is_typed_and_limited_to_single_line_editors() {
+    for (kind, available) in [
+        ("TextInput", true),
+        ("LineEdit", true),
+        ("ComboBox", true),
+        ("TextArea", false),
+        ("SearchField", false),
+        ("Rectangle", false),
+    ] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ password-| }} }}"
+        ));
+        for (property, ty) in [
+            ("password-character", "string"),
+            ("password-mask-delay", "int"),
+        ] {
+            assert_eq!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == property && item["detail"] == ty),
+                available,
+                "{kind} {property}: {items:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn single_line_text_editors_complete_the_string_input_mask() {
+    for (kind, available) in [
+        ("TextInput", true),
+        ("LineEdit", true),
+        ("TextArea", false),
+        ("ComboBox", true),
+    ] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ input-m| }} }}"
+        ));
+        assert_eq!(
+            items
+                .iter()
+                .any(|item| item["label"] == "input-mask" && item["detail"] == "string"),
+            available,
+            "{items:?}",
+        );
+    }
+}
+
+#[test]
+fn keyboard_assistance_completes_and_checks_editor_properties() {
+    for source in [
+        "component App inherits Window { TextArea { keyboard-capitalization: |",
+        "component App inherits Window { LineEdit { keyboard-capitalization: KeyboardCapitalization.|",
+    ] {
+        let values = complete_at(source);
+        for mode in ["auto", "none", "words", "sentences", "characters"] {
+            assert!(
+                values.iter().any(|item| item["label"] == mode),
+                "{values:?}"
+            );
+        }
+    }
+    let props = complete_at("component App inherits Window { SearchField { |");
+    for name in ["auto-correct", "spell-check"] {
+        assert!(
+            props
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == "bool"),
+            "{props:?}"
+        );
+    }
+    let source = "component App inherits Window { TextArea { keyboard-capitalization <- words; auto-correct <- false; spell-check <- true; } }";
+    let report = analysis::analyze(URI, source, None).diagnostics;
+    assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
+    let invalid = source.replace("TextArea", "Rectangle");
+    let report = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(report[URI].iter().any(|item| {
+        item["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("keyboard-capitalization"))
+    }));
+}
+
+#[test]
+fn keyboard_navigation_completes_only_on_text_editors() {
+    for (kind, available) in [
+        ("TextArea", true),
+        ("SearchField", true),
+        ("Rectangle", false),
+    ] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ keyboard-n|"
+        ));
+        assert_eq!(
+            items
+                .iter()
+                .any(|item| item["label"] == "keyboard-navigation" && item["detail"] == "bool"),
+            available,
+            "{items:?}"
+        );
+    }
+
+    let source = "component App inherits Window { TextArea { keyboard-navigation <- true; } }";
+    let report = analysis::analyze(URI, source, None).diagnostics;
+    assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
+    let invalid = source.replace("true", "3");
+    let report = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(!report[URI].is_empty());
+}
+
+#[test]
+fn return_key_hints_complete_with_or_without_enum_qualification() {
+    for source in [
+        "component App inherits Window { LineEdit { return-key: |",
+        "component App inherits Window { TextInput { return-key: ReturnKey.|",
+    ] {
+        let values = complete_at(source);
+        for mode in ["auto", "next", "done"] {
+            assert!(
+                values.iter().any(|item| item["label"] == mode),
+                "{values:?}"
+            );
+        }
+    }
+    let valid = "component App inherits Window { LineEdit { return-key <- ReturnKey.next; } }";
+    let report = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
+    let invalid = valid.replace("LineEdit", "TextArea");
+    let report = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(report[URI].iter().any(|item| {
+        item["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("return-key"))
+    }));
+}
+
+#[test]
+fn input_purpose_completion_and_diagnostics_follow_single_line_editors() {
+    let property = complete_at("component App inherits Window { LineEdit { input-pu|");
+    assert!(
+        property
+            .iter()
+            .any(|item| item["label"] == "input-purpose" && item["detail"] == "inputpurpose")
+    );
+    for source in [
+        "component App inherits Window { LineEdit { input-purpose: |",
+        "component App inherits Window { ComboBox { editable: true; input-purpose: InputPurpose.|",
+    ] {
+        let values = complete_at(source);
+        for purpose in [
+            "auto",
+            "username",
+            "current-password",
+            "new-password",
+            "one-time-code",
+            "email",
+            "tel",
+            "name",
+            "given-name",
+            "middle-name",
+            "family-name",
+            "street-address",
+            "address-line1",
+            "address-line2",
+            "address-city",
+            "address-region",
+            "postal-code",
+            "country-name",
+            "address-sublocality",
+        ] {
+            assert!(
+                values.iter().any(|item| item["label"] == purpose),
+                "{source}: {values:?}"
+            );
+        }
+    }
+    let valid = "component App inherits Window { LineEdit { input-type <- email; input-purpose <- email; } }";
+    let report = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
+    let invalid = valid
+        .replace("LineEdit", "TextArea")
+        .replace("input-type <- email;", "");
+    let report = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(report[URI].iter().any(|item| {
+        item["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("input-purpose"))
+    }));
+}
+
+#[test]
+fn contact_input_modes_complete_in_both_enum_forms() {
+    for source in [
+        "component App inherits Window { LineEdit { input-type: |",
+        "component App inherits Window { TextInput { input-type: InputType.|",
+        "component App inherits Window { ComboBox { editable: true; input-type: |",
+    ] {
+        let values = complete_at(source);
+        for mode in ["email", "url", "tel"] {
+            assert!(
+                values.iter().any(|item| item["label"] == mode),
+                "{source}: {values:?}"
+            );
+        }
+    }
+    let source = "component App inherits Window { LineEdit { input-type <- email; } TextInput { input-type <- InputType.url; } LineEdit { input-type <- tel; } }";
+    let report = analysis::analyze(URI, source, None).diagnostics;
+    assert!(report.get(URI).is_none_or(Vec::is_empty), "{report:?}");
+}
+
+#[test]
+fn input_validity_is_completed_as_a_read_only_enum() {
+    let property = complete_at(
+        "component App inherits Window { editor := LineEdit {} out property <InputValidity> status: editor.input-v| }",
+    );
+    assert!(property.iter().any(
+        |item| item["label"] == "input-validity" && item["detail"] == "read-only InputValidity"
+    ));
+    let values = complete_at(
+        "component App inherits Window { in property <InputValidity> status: InputValidity.| }",
+    );
+    for expected in ["invalid", "intermediate", "acceptable"] {
+        assert!(
+            values.iter().any(|item| item["label"] == expected),
+            "{values:?}"
+        );
+    }
+    let binding = complete_at("component App inherits Window { TextArea { input-v| } }");
+    assert!(!binding.iter().any(|item| item["label"] == "input-validity"));
+}
+
+#[test]
+fn pattern_validation_completes_the_binding_and_reports_bad_patterns() {
+    for kind in ["TextInput", "LineEdit", "TextArea", "TextEdit", "ComboBox"] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ input-pa| }} }}"
+        ));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "input-pattern" && item["detail"] == "string"),
+            "{kind}: {items:?}"
+        );
+    }
+    let source = r#"component App inherits Window { LineEdit { input-pattern <- "["; } }"#;
+    let report = analysis::analyze(URI, source, None).diagnostics;
+    assert!(report[URI].iter().any(|diagnostic| {
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("invalid input-pattern"))
+    }));
+}
+
+#[test]
+fn text_editing_commands_complete_with_typed_arguments() {
+    let prefix = "component App inherits Window { editor := LineEdit {} button := Button { clicked => { editor.";
+    let items = complete_at(&format!("{prefix}replace-t|"));
+    assert!(items.iter().any(|item| item["label"] == "replace-text"));
+    let line = format!("{prefix}replace-text(0, 3, ");
+    let signature = completion::signature_help(&line, (0, line.len()), None);
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "replace-text(start: int, end: int, text: string)"
+    );
+    let rich = complete_at(&format!("{prefix}replace-t|").replace("LineEdit", "StyledText"));
+    assert!(!rich.iter().any(|item| item["label"] == "replace-text"));
+}
+
+#[test]
+fn selection_colors_complete_as_colors_on_text_selection_controls() {
+    for (kind, supported) in [
+        ("LineEdit", true),
+        ("TextArea", true),
+        ("SearchField", true),
+        ("ComboBox", true),
+        ("StyledText", true),
+        ("Label", false),
+    ] {
+        for property in ["selection-color", "selected-text-color"] {
+            let items = complete_at(&format!(
+                "component App inherits Window {{ {kind} {{ {property}| }} }}"
+            ));
+            assert_eq!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == property && item["detail"] == "color"),
+                supported,
+                "{kind}.{property}: {items:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn styled_text_completes_read_only_selection_operations() {
+    let props = complete_at("component App inherits Window { StyledText { selecta| } }");
+    assert!(
+        props
+            .iter()
+            .any(|item| item["label"] == "selectable" && item["detail"] == "bool")
+    );
+    let methods = complete_at(
+        "component App inherits Window { doc := StyledText {} button := Button { clicked => { doc.|",
+    );
+    for expected in ["select-word", "copy", "selected-text"] {
+        assert!(
+            methods.iter().any(|item| item["label"] == expected),
+            "{expected}: {methods:?}"
+        );
+    }
+    assert!(
+        !methods
+            .iter()
+            .any(|item| item["label"] == "cut" || item["label"] == "paste")
+    );
+}
+
+#[test]
+fn persistent_selection_completes_on_text_editors() {
+    for (kind, supported) in [
+        ("TextArea", true),
+        ("LineEdit", true),
+        ("ComboBox", true),
+        ("Label", false),
+    ] {
+        let choices = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ persistent-sel| }} }}"
+        ));
+        assert_eq!(
+            choices
+                .iter()
+                .any(|item| item["label"] == "persistent-selection" && item["detail"] == "bool"),
+            supported
+        );
+    }
+}
+
+#[test]
+fn editors_offer_overwrite_and_select_word_with_signature() {
+    let properties = complete_at("component Demo inherits Window { TextArea { overwr| } }");
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "overwrite-mode" && item["detail"] == "bool")
+    );
+    let other = complete_at("component Demo inherits Window { Button { overwr| } }");
+    assert!(!other.iter().any(|item| item["label"] == "overwrite-mode"));
+    let line = "component Demo inherits Window { editor := TextEdit {} Button { clicked => { editor.select-w";
+    let items = complete_at(&format!("{line}|"));
+    assert!(items.iter().any(|item| item["label"] == "select-word"));
+    let call = format!("{line}ord(");
+    let help = completion::signature_help(&call, (0, call.len()), None);
+    assert_eq!(help["signatures"][0]["label"], "select-word()");
+}
+
+#[test]
+fn text_editors_complete_mouse_selection_modes() {
+    for kind in [
+        "TextInput",
+        "LineEdit",
+        "TextEdit",
+        "TextArea",
+        "SearchField",
+        "ComboBox",
+        "Button",
+    ] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ {kind} {{ mouse-sel| }} }}"
+        ));
+        assert_eq!(
+            items
+                .iter()
+                .any(|item| item["label"] == "mouse-selection-mode"),
+            kind != "Button",
+            "{kind}: {items:?}"
+        );
+    }
+    for qualifier in ["", "MouseSelectionMode."] {
+        let variants = complete_at(&format!(
+            "component App inherits Window {{ LineEdit {{ mouse-selection-mode: {qualifier}| }} }}"
+        ));
+        for variant in ["characters", "words", "caret"] {
+            assert!(
+                variants.iter().any(|item| item["label"] == variant),
+                "{variants:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_submission_completes_rules_and_read_only_status() {
+    let items = complete_at("component App inherits Window { entry := LineEdit { | } }");
+    for property in ["minimum-length", "submit-when"] {
+        assert!(
+            items.iter().any(|item| item["label"] == property),
+            "{items:?}"
+        );
+    }
+    assert!(!items.iter().any(|item| item["label"] == "acceptable-input"));
+
+    let items = complete_at(
+        "component App inherits Window { entry := LineEdit {} Button { enabled: entry.| } }",
+    );
+    let status = items
+        .iter()
+        .find(|item| item["label"] == "acceptable-input")
+        .unwrap();
+    assert!(
+        status["detail"]
+            .as_str()
+            .unwrap()
+            .contains("read-only bool")
+    );
+
+    let items = complete_at("component App inherits Window { Rectangle { | } }");
+    assert!(!items.iter().any(|item| item["label"] == "submit-when"));
+}
+
+#[test]
+fn single_line_editors_complete_numeric_validation_bindings() {
+    let items = complete_at("component App inherits Window { TextInput { | } }");
+    for (property, ty) in [
+        ("minimum-value", "float"),
+        ("maximum-value", "float"),
+        ("decimals", "int"),
+    ] {
+        let binding = items.iter().find(|item| item["label"] == property).unwrap();
+        assert_eq!(binding["detail"], ty);
+    }
+    let items = complete_at("component App inherits Window { TextArea { | } }");
+    assert!(
+        !items
+            .iter()
+            .any(|item| item["label"] == "minimum-value" || item["label"] == "decimals")
+    );
+}
+
+#[test]
+fn editor_selection_completions_offer_read_only_offsets_and_text() {
+    let items = complete_at(
+        "component App inherits Window { entry := LineEdit {} Text { text: entry.| } }",
+    );
+    for (property, ty) in [
+        ("cursor-offset", "int"),
+        ("selection-start-offset", "int"),
+        ("selection-end-offset", "int"),
+        ("selected-text", "string"),
+    ] {
+        let item = items.iter().find(|item| item["label"] == property).unwrap();
+        assert_eq!(item["detail"], format!("read-only {ty}"));
+    }
+    let items = complete_at("component App inherits Window { LineEdit { | } }");
+    assert!(!items.iter().any(|item| item["label"] == "selected-text"));
+}
+
+#[test]
+fn editor_command_availability_completes_as_read_only() {
+    let items = complete_at(
+        "component App inherits Window { entry := TextEdit {} Button { enabled: entry.| } }",
+    );
+    for property in ["can-undo", "can-redo", "can-copy", "can-cut"] {
+        let item = items.iter().find(|item| item["label"] == property).unwrap();
+        assert_eq!(item["detail"], "read-only bool");
+    }
+    let items = complete_at("component App inherits Window { TextEdit { | } }");
+    assert!(!items.iter().any(|item| item["label"] == "can-undo"));
+}

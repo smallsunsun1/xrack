@@ -10241,6 +10241,7 @@ fn stack_state_reads_are_typed_and_detect_initialization_cycles() {
     let source = r#"
         component App inherits Window {
             out property <int> level <- nav.depth;
+            out property <[string]> saved <- nav.route-path;
             pure callback route() -> string;
             route() => { nav.current-page }
             nav := StackView {
@@ -10258,9 +10259,22 @@ fn stack_state_reads_are_typed_and_detect_initialization_cycles() {
             .to_mlir()
             .matches("xr.stack_read")
             .count(),
-        3
+        4
     );
     assert!(compile(source, "stack-read.xr").is_ok());
+    let wrong_path = raw.replace("value = \"route-path\"", "value = \"depth\"");
+    assert!(
+        mlir::process(&wrong_path)
+            .unwrap_err()
+            .contains("typed StackView state property")
+    );
+    let write_path = source.replace("initial-page <- \"home\";", "route-path: [\"home\"];");
+    assert!(
+        compile(&write_path, "stack-read.xr")
+            .err()
+            .unwrap()
+            .contains("read-only")
+    );
     let invalid_type = raw.replace("value = \"depth\"", "value = \"current-page\"");
     assert!(
         mlir::process(&invalid_type)
@@ -10276,6 +10290,7 @@ fn stack_state_reads_are_typed_and_detect_initialization_cycles() {
     );
     for initializer in [
         "nav.current-page",
+        "Model.at(nav.route-path, 0, \"home\")",
         "root.route()",
         "nav.depth > 0 ? \"home\" : \"next\"",
     ] {

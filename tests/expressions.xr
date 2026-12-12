@@ -609,6 +609,13 @@ export component OverlayTransitionParity inherits Window {
 
 export component StackPathCommandParity inherits Window {
     out property <string> events: "";
+    out property <[string]> routes <- pages.route-path;
+    out property <[string]> captured: [];
+    callback capture-and-trim();
+    capture-and-trim => {
+        root.captured = pages.route-path;
+        Model.remove(root.captured, 0);
+    }
     pure callback path(int) -> [string];
     path(tag) => { ["detail", "review"] }
     callback append-path();

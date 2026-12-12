@@ -15,7 +15,7 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
-use values::{PythonValue, RecordModel, StringModel};
+use values::{PythonValue, RecordModel, StringModel, type_name};
 use xrack_interpreter::{
     HostValue, Program, ReloadableInstance, ValueType,
     live::{LiveComponent, LiveUi, PreparedUi, imported_sources, source_text},
@@ -323,22 +323,6 @@ impl PyComponent {
 
 fn runtime_error(error: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
-}
-
-fn type_name(ty: ValueType) -> String {
-    match ty {
-        ValueType::Bool => "bool".into(),
-        ValueType::Int => "int".into(),
-        ValueType::Float => "float".into(),
-        ValueType::String => "str".into(),
-        ValueType::StringList => "list[str]".into(),
-        ValueType::IntList => "list[int]".into(),
-        ValueType::DateList => "list[xrack.Date]".into(),
-        ValueType::Hit3DList => "list[xrack.Hit3D]".into(),
-        ValueType::Record(_) => "xrack.Record".into(),
-        ValueType::RecordList(_) => "xrack.RecordList".into(),
-        _ => format!("xrack.{ty:?}"),
-    }
 }
 
 fn packaged_ui_modules(py: Python<'_>) -> PyResult<PathBuf> {

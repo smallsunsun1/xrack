@@ -704,7 +704,10 @@ export component RestorationConsumer inherits Window {
     out property <string> page <- navigation.current-page;
     out property <string> link-result: "";
     callback restore-navigation();
-    restore-navigation => { navigation.reset-to(root.route-path); }
+    restore-navigation => {
+        navigation.reset-to(root.route-path);
+        root.route-path = navigation.route-path;
+    }
     callback open-home-from-link();
     open-home-from-link => {
         root.link-result = "Link saw draft: [" + root.draft + "]";
@@ -729,7 +732,7 @@ export component RestorationConsumer inherits Window {
     clear-draft := Button {
         x <- 236px; y <- 16px; width <- 108px; height <- 40px;
         text <- "Clear draft";
-        enabled <- root.draft != "" || Model.count(root.orders) > 0 || root.page == "details";
+        enabled <- root.draft != "" || Model.count(root.orders) > 0 || navigation.can-go-back;
         clicked => {
             root.draft = "";
             root.save-count += 1;
@@ -749,13 +752,31 @@ export component RestorationConsumer inherits Window {
         x <- 16px; y <- 190px; width <- 300px; height <- 102px;
         initial-page: "home";
         changed(page, depth) => {
-            root.route-path = page == "details" ? ["home", "details"] : ["home"];
+            root.route-path = navigation.route-path;
         }
         home := StackPage {
             Label { text <- "Restoration home"; }
+            history-button := Button {
+                y <- 34px; width <- 180px; height <- 44px;
+                text <- "Order history";
+                clicked => { navigation.push("history"); }
+            }
+        }
+        history := StackPage {
+            Label { text <- "Restoration history"; }
+            history-back := Button {
+                y <- 34px; width <- 180px; height <- 44px;
+                text <- "Back to home";
+                clicked => { navigation.pop(); }
+            }
         }
         details := StackPage {
             Label { text <- "Restoration details"; }
+            details-back := Button {
+                y <- 34px; width <- 180px; height <- 44px;
+                text <- "Back from details";
+                clicked => { navigation.pop(); }
+            }
         }
     }
     Label {

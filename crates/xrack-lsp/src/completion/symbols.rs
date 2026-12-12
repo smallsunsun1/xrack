@@ -1027,57 +1027,24 @@ impl<'a, 'w> Symbols<'a, 'w> {
             symbol.modifiers |= READONLY;
             return Some(symbol);
         }
-        if name == "count" && xrack_parser::builtins::navigation_group(kind)
-            || name == "active-index" && kind == "StackLayout"
-            || name == "current-index" && self.index.value_navigation.contains(&owner)
-        {
+        if name == "current-index" && self.index.value_navigation.contains(&owner) {
             let mut symbol = Symbol::builtin(Kind::Property, Some(Type::Int));
             symbol.modifiers |= READONLY;
             return Some(symbol);
         }
-        if let Some(ty) = xrack_ir::semantic::flick_motion_property(kind, name) {
-            let mut symbol = Symbol::builtin(Kind::Property, Some(ty));
-            symbol.modifiers |= READONLY;
-            return Some(symbol);
-        }
-        if let Some(ty) = (xrack_ir::semantic::focus_property(kind, name)
-            || xrack_ir::semantic::scroll_state_property(kind, name))
-        .then_some(Type::Bool)
-        .or_else(|| {
-            (xrack_ir::semantic::button_checked_property(kind, name)
-                || xrack_ir::semantic::radio_checked_property(kind, name)
-                || xrack_ir::semantic::navigation_active_property(kind, name))
-            .then_some(Type::Bool)
-        })
-        .or_else(|| xrack_ir::semantic::scroll_view_bar_metric(kind, name).then_some(Type::Length))
-        .or_else(|| xrack_ir::semantic::toggle_state_property(kind, name))
-        .or_else(|| xrack_ir::semantic::numeric_control_property(kind, name))
-        .or_else(|| xrack_ir::semantic::combo_popup_property(kind, name))
-        .or_else(|| {
-            (xrack_ir::semantic::range_position_property(kind, name)
-                || xrack_ir::semantic::scroll_visual_property(kind, name))
-            .then_some(Type::Float)
-        })
-        .or_else(|| {
-            (xrack_ir::semantic::view_count_property(kind, name)
-                || xrack_ir::semantic::list_selection_property(kind, name))
-            .then_some(Type::Int)
-        })
-        .or_else(|| xrack_ir::semantic::table_selection_property(kind, name))
-        .or_else(|| xrack_ir::semantic::text_selection_property(kind, name))
-        .or_else(|| xrack_ir::semantic::text_command_property(kind, name).then_some(Type::Bool))
-        .or_else(|| xrack_ir::semantic::media_object_read_type(kind, name))
-        .or_else(|| builtins::mesh_loader_output_type(kind, name))
-        .or_else(|| builtins::loader_output_type(kind, name))
-        .or_else(|| self.index.spatial_pose_property(kind, name))
-        .or_else(|| {
-            builtins::text_submission_editor(kind).then_some(())?;
-            match name {
-                "acceptable-input" => Some(Type::Bool),
-                "input-validity" => Some(Type::InputValidity),
-                _ => None,
-            }
-        }) {
+        if let Some(ty) = xrack_ir::semantic::builtin_read_only_property(kind, name)
+            .or_else(|| {
+                (xrack_ir::semantic::button_checked_property(kind, name)
+                    || xrack_ir::semantic::radio_checked_property(kind, name))
+                .then_some(Type::Bool)
+            })
+            .or_else(|| {
+                xrack_ir::semantic::scroll_view_bar_metric(kind, name).then_some(Type::Length)
+            })
+            .or_else(|| xrack_ir::semantic::toggle_state_property(kind, name))
+            .or_else(|| xrack_ir::semantic::numeric_control_property(kind, name))
+            .or_else(|| self.index.spatial_pose_property(kind, name))
+        {
             let mut symbol = Symbol::builtin(Kind::Property, Some(ty));
             symbol.modifiers |= READONLY;
             return Some(symbol);

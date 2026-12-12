@@ -5,6 +5,7 @@ use consumer_aot::{
     TextMenuConsumer, WorkspaceConsumer,
 };
 use std::rc::Rc;
+use xrack_host::state;
 use xrack_interpreter::{RecordRowEdit, load_mlir_file};
 use xrack_layout::FontScale;
 use xrack_platform_winit::{
@@ -297,10 +298,8 @@ fn mobile_visual_values_update_pixels_and_round_trip_in_saved_state()
         assert_ne!(&after.rgba[sample..sample + 4], &[255, 255, 255, 255]);
     }
 
-    let snapshot =
-        xrack_mobile_state::save(&interpreted, &["sample-color", "sample-width", "palette"])?;
-    let restored =
-        xrack_mobile_state::open(&program, "VisualValuesConsumer", Some(snapshot.as_bytes()))?;
+    let snapshot = state::save(&interpreted, &["sample-color", "sample-width", "palette"])?;
+    let restored = state::open(&program, "VisualValuesConsumer", Some(snapshot.as_bytes()))?;
     assert_eq!(restored.get("sample-color")?, Value::Color(color));
     assert_eq!(restored.get("sample-width")?, Value::Length(width));
     assert_eq!(restored.get("palette")?, palette);
@@ -1760,6 +1759,53 @@ fn native_back_dismisses_one_layer_and_honors_leave_guards_in_both_backends()
 }
 
 #[test]
+fn mobile_restoration_keeps_the_predecessor_of_the_same_detail_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::StackNavigation;
+
+    let program = load_mlir_file("bindings/mobile/consumer/assets/consumer.mlir")?;
+    let mut interpreted = program.create("RestorationConsumer")?;
+    let mut generated = RestorationConsumer::new();
+    for (route, previous) in [
+        (vec!["home", "details"], "home"),
+        (vec!["home", "history", "details"], "history"),
+    ] {
+        let path: Vec<String> = route.into_iter().map(str::to_owned).collect();
+        let reset = StackNavigation::ResetTo(&path);
+        assert!(interpreted.navigate_stack("navigation", reset)?);
+        assert!(generated.navigate_stack("navigation", reset));
+        assert_eq!(generated.get_route_path(), path);
+        assert_eq!(interpreted.get("route-path")?, Value::StringList(path));
+
+        let saved = state::save(&interpreted, &["route-path"])?;
+        let mut restored = state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
+        restored.invoke("restore-navigation", &[])?;
+        let mut restored_aot = RestorationConsumer::new();
+        restored_aot.set_route_path(generated.get_route_path());
+        restored_aot.invoke_restore_navigation();
+        assert!(restored.navigate_stack("navigation", StackNavigation::Pop)?);
+        assert!(restored_aot.navigate_stack("navigation", StackNavigation::Pop));
+        assert_eq!(restored.get("page")?, Value::String(previous.into()));
+        assert_eq!(restored_aot.get_page(), previous);
+        assert_eq!(
+            restored.get("route-path")?,
+            Value::StringList(restored_aot.get_route_path())
+        );
+    }
+    let stale = vec!["home".to_owned(), "deleted".to_owned()];
+    generated.set_route_path(stale.clone());
+    interpreted.set("route-path", Value::StringList(stale))?;
+    generated.invoke_restore_navigation();
+    interpreted.invoke("restore-navigation", &[])?;
+    assert_eq!(generated.get_route_path(), ["home", "history", "details"]);
+    assert_eq!(
+        interpreted.get("route-path")?,
+        Value::StringList(generated.get_route_path())
+    );
+    Ok(())
+}
+
+#[test]
 fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::Component;
@@ -1774,7 +1820,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     prepare(&mut source);
     prepare(&mut aot_source);
     let fields = ["draft", "save-count", "orders", "route-path"];
-    let saved = xrack_mobile_state::save(&source, &fields)?;
+    let saved = state::save(&source, &fields)?;
     source.set("draft", Value::String("changed after capture".into()))?;
     source.edit_record_rows("orders", RecordRowEdit::Remove(0))?;
 
@@ -1785,8 +1831,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     expected.set_route_path(aot_source.get_route_path());
     expected.invoke_restore_navigation();
 
-    let mut restored =
-        xrack_mobile_state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
+    let mut restored = state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
     restored.invoke("restore-navigation", &[])?;
     assert_eq!(restored.get("draft")?, Value::String(expected.get_draft()));
     assert_eq!(
@@ -1825,8 +1870,8 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     assert_eq!(stack.depth(), 2);
     assert_eq!(restored.get("page")?, Value::String("details".into()));
 
-    assert!(xrack_mobile_state::save(&restored, &["transient-count"]).is_err());
-    assert!(xrack_mobile_state::save(&restored, &["draft", "draft"]).is_err());
+    assert!(state::save(&restored, &["transient-count"]).is_err());
+    assert!(state::save(&restored, &["draft", "draft"]).is_err());
     let incorrect_type = saved.replace(
         r#""save-count":{"int":17}"#,
         r#""save-count":{"string":"17"}"#,
@@ -1843,7 +1888,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
         unknown_property.as_str(),
     ] {
         assert!(
-            xrack_mobile_state::open(
+            state::open(
                 &program,
                 "RestorationConsumer",
                 Some(incompatible.as_bytes())
@@ -1851,7 +1896,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
             .is_err()
         );
     }
-    assert!(xrack_mobile_state::open(&program, "BackConsumer", Some(saved.as_bytes())).is_err());
+    assert!(state::open(&program, "BackConsumer", Some(saved.as_bytes())).is_err());
 
     for ui in [&mut restored as &mut dyn Component, &mut expected] {
         let scene = ui.render();
@@ -1867,9 +1912,8 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     assert_eq!(expected.get_orders().len(), 0);
     assert_eq!(expected.get_route_path(), vec!["home".to_owned()]);
     assert_eq!(expected.get_transient_count(), 1);
-    let cleared = xrack_mobile_state::save(&restored, &fields)?;
-    let restored_clear =
-        xrack_mobile_state::open(&program, "RestorationConsumer", Some(cleared.as_bytes()))?;
+    let cleared = state::save(&restored, &fields)?;
+    let restored_clear = state::open(&program, "RestorationConsumer", Some(cleared.as_bytes()))?;
     restored_clear.invoke("restore-navigation", &[])?;
     assert_eq!(
         restored_clear.get("draft")?,
@@ -1886,8 +1930,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     let mut aot_link = RestorationConsumer::new();
     prepare(&mut aot_link);
     aot_link.invoke_open_home_from_link();
-    let interp_link =
-        xrack_mobile_state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
+    let interp_link = state::open(&program, "RestorationConsumer", Some(saved.as_bytes()))?;
     interp_link.invoke("restore-navigation", &[])?;
     interp_link.invoke("open-home-from-link", &[])?;
     assert_eq!(aot_link.get_link_result(), "Link saw draft: [草稿🚀]");
@@ -1899,7 +1942,7 @@ fn mobile_saved_state_restores_typed_properties_and_a_route_before_presentation(
     assert_eq!(aot_link.get_page(), "home");
     assert_eq!(interp_link.record_model("orders")?.model().len(), 1);
 
-    let defaults = xrack_mobile_state::open(&program, "RestorationConsumer", None)?;
+    let defaults = state::open(&program, "RestorationConsumer", None)?;
     assert_eq!(defaults.get("draft")?, Value::String(String::new()));
     assert_eq!(defaults.get("page")?, Value::String("home".into()));
     Ok(())
@@ -2137,7 +2180,7 @@ fn mobile_language_preferences_and_overrides_match_both_backends()
     let mut aot = LocalizedConsumer::new_with_locale(context.clone());
     let program = load_mlir_file("bindings/mobile/consumer/assets/xrack/ui.mlir")?;
     let interpreted =
-        xrack_mobile_state::open_with_locale(&program, "LocalizedConsumer", None, context.clone())?;
+        state::open_with_locale(&program, "LocalizedConsumer", None, context.clone())?;
     assert_eq!(aot.get_opening_locale(), "fr");
     assert_eq!(
         interpreted.get("opening-locale")?,

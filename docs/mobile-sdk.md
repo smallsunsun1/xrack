@@ -689,7 +689,23 @@ activity.requiredUserInfoKeys = [stateKey]
 scene.userActivity = activity
 ```
 
-To restore navigation, save `route-path` with the other properties, then call `navigation.reset-to(route-path)` on the new component before mounting the view. The SDK's `RestorationConsumer` example restores a draft, a record list, and a two-page stack. Run the Android host test with `--test_arg=--restoration`, or run `testSavedSceneRestoresDraftAndStackInANewProcess` in the generated iOS `XRackConsumer` project. Both tests restart the app with a saved draft, clear it, and restart again to verify the latest snapshot.
+Save the committed `StackView.route-path` in a writable component property alongside the draft. After restoring the properties, invoke `restore-navigation` before mounting the view. Read the path back after `reset-to` so a stale route from an earlier app version falls back to the actual stack.
+
+```xrack
+in-out property <[string]> route-path: ["home"];
+callback restore-navigation() => {
+    navigation.reset-to(root.route-path);
+    root.route-path = navigation.route-path;
+}
+navigation := StackView {
+    changed(page, depth) => { root.route-path = navigation.route-path; }
+    home := StackPage {}
+    history := StackPage {}
+    details := StackPage {}
+}
+```
+
+The SDK's `RestorationConsumer` example restores a draft, a record list, and the stack that led to the detail page. Run the Android host test with `--test_arg=--restoration`, or run `testSavedSceneRestoresDraftAndStackInANewProcess` in the generated iOS `XRackConsumer` project. Both tests restart the app with a saved draft, return from Details to History and Home, clear the draft and restart again. [Session restoration](../examples/mobile-session/README.md)
 
 When a link opens the host, apply the saved values and restore navigation before dispatching the route. In Android's `RestorationActivity` example, restore in `onCreate` before handling the initial Intent, and handle new links in `onNewIntent`. In the UIKit example, hold the route while waiting for scene restoration and dispatch it once the snapshot has been applied or the scene becomes active without one. Both examples use `xrack-sdk-restore://home` to read the recovered draft and select Home even if Details was the saved page. The Android `--restoration` test includes this case. Generate the SwiftPM consumer with `make_ios_consumer.py --restoration-links` and run `RestorationLinksUITests` to exercise the corresponding UIKit flow. [Android Activity.onNewIntent](https://developer.android.com/reference/android/app/Activity#onNewIntent(android.content.Intent)) · [UIKit scene restoration callback](https://developer.apple.com/documentation/uikit/uiscenedelegate/scene%28_%3Arestoreinteractionstatewith%3A%29)
 

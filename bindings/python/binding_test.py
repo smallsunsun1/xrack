@@ -104,6 +104,7 @@ class BindingTest(unittest.TestCase):
             import { SceneMeasure3D } from "xrack/ui/measure3d.xr";
             import { SceneMinimap3D } from "xrack/ui/minimap3d.xr";
             import { PdfView } from "xrack/ui/pdf.xr";
+            import { RemoteImage } from "xrack/ui/remote_image.xr";
 
             export component Dashboard inherits Window {
                 in-out property <float> online: 40;
@@ -134,6 +135,7 @@ class BindingTest(unittest.TestCase):
                 }
                 SceneMinimap3D {}
                 PdfView {}
+                RemoteImage {}
                 Surface3D {
                     series: [SurfaceSeries3D { id: "samples", name: "Samples", color: #2563eb,
                         columns: 2, points: [
@@ -2179,6 +2181,26 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(sample.draw_vertex_references, 0)
             self.assertEqual(sample.compute_dispatches, 0)
             self.assertEqual(sample.mesh_draws, 0)
+
+    def test_native_physics_list_types(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "physics-lists.xr"
+            path.write_text(
+                """
+                export component Reports inherits Window {
+                    in-out property <[physicscontact3d]> contacts;
+                    in-out property <[physicshit3d]> hits;
+                }
+                """,
+                encoding="utf-8",
+            )
+            ui = xrack.load_file(path).create("Reports")
+            types = {name: ty for name, ty, _ in ui._instance.properties()}
+            self.assertEqual(types["contacts"], "list[xrack.PhysicsContact3D]")
+            self.assertEqual(types["hits"], "list[xrack.PhysicsHit3D]")
+            for name in ("contacts", "hits"):
+                ui.set(name, [])
+                self.assertEqual(ui.get(name), [])
 
     def test_native_value_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

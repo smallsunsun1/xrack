@@ -147,6 +147,31 @@ select:disabled { opacity: .65; }
     font: 11px/1.5 var(--vscode-editor-font-family, monospace);
 }
 
+#simulation-summary {
+    font-variant-numeric: tabular-nums;
+}
+#simulation-values {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 6px 14px;
+    max-height: 18vh;
+    overflow: auto;
+    margin: 8px 0 0;
+}
+#simulation-values:empty { display: none; }
+#simulation-values div { min-width: 0; padding: 4px 6px; border-radius: 4px; }
+#simulation-values dt { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#simulation-values dd {
+    margin: 3px 0 0;
+    font: 12px/1.4 var(--vscode-editor-font-family, monospace);
+    color: var(--vscode-foreground);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#simulation-values .changed { background: var(--vscode-editor-wordHighlightBackground, var(--toolbar)); }
+#simulation-values .changed dd { color: var(--accent); }
+#step-simulation:disabled { opacity: .5; cursor: default; }
+
 .canvas {
     grid-row: 3;
     position: relative;

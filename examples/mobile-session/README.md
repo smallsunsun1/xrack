@@ -2,6 +2,8 @@
 
 This example reuses the SDK's `RestorationConsumer`. **Prepare draft** writes a draft with Chinese text and emoji, adds an order, and opens its detail page. **Clear draft** clears the draft and orders, returns to the home page, and increments the saved count. The snapshot contains the draft, saved count, orders, and page stack. The transient counter remains in the live process and starts from zero after restoration into a new process.
 
+Try **Prepare draft** directly from Home, then **Back from details**. Next, choose **Order history** before **Prepare draft**. Even after process recreation, Back returns to History on the second path. The page stores `navigation.route-path` when navigation commits and uses `reset-to` to restore it. [Shared UI](../../bindings/mobile/consumer/consumer.xr) · [StackView state](../../docs/controls.md#navigation)
+
 ## Android
 
 ```sh
