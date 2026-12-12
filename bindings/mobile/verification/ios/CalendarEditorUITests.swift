@@ -59,7 +59,8 @@ final class CalendarEditorUITests: XCTestCase {
             ).allElementsBoundByIndex
             XCTAssertEqual(dates.count, 2, app.debugDescription)
             let day = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2030, month: 6, day: 15)
-            let validLabels: [String] = [.medium, .long, .full].compactMap { style in
+            let styles: [DateFormatter.Style] = [.medium, .long, .full]
+            let validLabels = styles.compactMap { style in
                 let formatter = DateFormatter()
                 formatter.dateStyle = style
                 return day.date.map { formatter.string(from: $0) }
