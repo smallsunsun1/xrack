@@ -21,6 +21,6 @@ rust_test(
     size = "small",
     compile_data = ["//crates/xrack-syntax:src/builtins.rs"],
     crate = ":xrack_ir",
-    data = glob(["src/semantic/*.rs"]),
+    data = glob(["src/semantic/**/*.rs"]),
     env = {"XRACK_SEMANTIC_DIR": "crates/xrack-ir/src/semantic"},
 )

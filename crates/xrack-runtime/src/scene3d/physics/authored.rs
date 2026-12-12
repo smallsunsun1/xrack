@@ -8,7 +8,7 @@ use std::{
 
 use rapier3d::prelude::{
     ColliderBuilder, GenericJoint, GenericJointBuilder, Group, InteractionGroups,
-    InteractionTestMode, LockedAxes, Pose, RigidBodyBuilder, Rotation, Vector,
+    InteractionTestMode, Pose, RigidBodyBuilder, Rotation, Vector,
 };
 
 use super::{
@@ -21,13 +21,11 @@ use super::{
     joints::{JointKind, distance_coupling, set_distance_axis},
     scene_pose, sensor_collider, vector,
 };
-use crate::scene3d::hierarchy::CollisionShapeSpec;
-use crate::{
-    MountedItemId, Point3D, Quaternion3D, RecordList, RecordValue, Value, Vector3D,
-    scene3d::MeshAsset,
-};
+use crate::{MountedItemId, Point3D, Quaternion3D, Vector3D, scene3d::MeshAsset};
 
 mod group_motion;
+mod reconcile;
+mod records;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicsShapeSpec {
@@ -163,80 +161,6 @@ impl PhysicsBodySpec {
             && self.restitution == previous.restitution
     }
 
-    fn from_record(row: &RecordValue) -> Option<Self> {
-        let Value::String(id) = row.field("id")? else {
-            return None;
-        };
-        let Value::String(kind) = row.field("body-kind")? else {
-            return None;
-        };
-        let Value::Point3D(position) = row.field("position")? else {
-            return None;
-        };
-        let Value::RecordList(shapes) = row.field("shapes")? else {
-            return None;
-        };
-        let rotation = match row.field("rotation") {
-            Some(Value::Vector3D(value)) => *value,
-            None => Vector3D::default(),
-            _ => return None,
-        };
-        let orientation = match row.field("orientation") {
-            Some(Value::Quaternion3D(value)) => Some(*value),
-            None => None,
-            _ => return None,
-        };
-        let mask = |name, default| match row.field(name) {
-            Some(Value::Int(value)) => Some(*value),
-            None => Some(default),
-            _ => None,
-        };
-        let collision =
-            if row.field("collision-layer").is_some() || row.field("collision-mask").is_some() {
-                Some((
-                    mask("collision-layer", 1)?,
-                    mask("collision-mask", i64::from(u32::MAX))?,
-                ))
-            } else {
-                None
-            };
-        let axis_locks = if row.field("linear-axis-lock").is_some()
-            || row.field("angular-axis-lock").is_some()
-        {
-            Some((mask("linear-axis-lock", 0)?, mask("angular-axis-lock", 0)?))
-        } else {
-            None
-        };
-        let number = |name, default| match row.field(name) {
-            Some(Value::Float(value)) => Some(*value),
-            None => Some(default),
-            _ => None,
-        };
-        let (_, shapes) = shapes.model().inspect_rows(0, usize::MAX, |row| {
-            let shape = CollisionShapeSpec::from_record(row)?;
-            Some(PhysicsShapeSpec {
-                shape: shape.shape.to_owned(),
-                position: shape.position,
-                size: shape.size,
-                angles: shape.angles,
-                mesh: shape.mesh.to_owned(),
-            })
-        });
-        Some(Self {
-            id: id.clone(),
-            kind: kind.clone(),
-            position: *position,
-            rotation,
-            orientation,
-            collision,
-            axis_locks,
-            shapes: shapes.into_iter().collect::<Option<Vec<_>>>()?,
-            mass: number("mass", 1.0)?,
-            friction: number("friction", 0.5)?,
-            restitution: number("restitution", 0.0)?,
-        })
-    }
-
     fn prepare(
         &self,
         imported: &impl Fn(&str) -> Option<MeshAsset>,
@@ -287,39 +211,6 @@ impl PhysicsBodySpec {
 }
 
 impl PhysicsJointSpec {
-    fn from_record(row: &RecordValue) -> Option<Self> {
-        let string = |name| match row.field(name)? {
-            Value::String(value) => Some(value.clone()),
-            _ => None,
-        };
-        let point = |name| match row.field(name)? {
-            Value::Point3D(value) => Some(*value),
-            _ => None,
-        };
-        let rotation = |name| match row.field(name) {
-            Some(Value::Vector3D(value)) => Some(*value),
-            None => Some(Vector3D::default()),
-            _ => None,
-        };
-        let number = |name| match row.field(name) {
-            Some(Value::Float(value)) => Some(Some(*value)),
-            None => Some(None),
-            _ => None,
-        };
-        Some(Self {
-            id: string("id")?,
-            kind: string("joint-kind")?,
-            first: string("first")?,
-            second: string("second")?,
-            first_anchor: point("first-anchor")?,
-            second_anchor: point("second-anchor")?,
-            first_rotation: rotation("first-rotation")?,
-            second_rotation: rotation("second-rotation")?,
-            min: number("min")?,
-            max: number("max")?,
-        })
-    }
-
     fn prepare(&self, kind: JointKind, [first, second]: [Pose; 2]) -> Option<GenericJoint> {
         let a = scene_pose(self.first_anchor, self.first_rotation)?;
         let b = scene_pose(self.second_anchor, self.second_rotation)?;
@@ -555,30 +446,6 @@ impl Drop for OwnedPhysicsGroup {
 }
 
 impl PhysicsBodyScope {
-    pub(crate) fn sync_records(
-        &self,
-        world: &PhysicsWorld3D,
-        bodies: &RecordList,
-        group: &str,
-        imported: impl Fn(&str) -> Option<MeshAsset>,
-    ) -> bool {
-        body_specs(bodies).is_some_and(|bodies| self.sync(world, bodies, group, imported))
-    }
-
-    pub(crate) fn sync_scene_records(
-        &self,
-        world: &PhysicsWorld3D,
-        bodies: &RecordList,
-        joints: &RecordList,
-        group: &str,
-        imported: impl Fn(&str) -> Option<MeshAsset>,
-    ) -> bool {
-        let (Some(bodies), Some(joints)) = (body_specs(bodies), joint_specs(joints)) else {
-            return false;
-        };
-        self.reconcile(world, bodies, Some(joints), group, imported)
-    }
-
     pub(crate) fn sync(
         &self,
         world: &PhysicsWorld3D,
@@ -766,352 +633,16 @@ impl PhysicsWorld3D {
     ) -> Option<bool> {
         let placement = placement.unwrap_or(Pose::IDENTITY);
         self.update_selectively(|simulation| {
-            let mut seen = BTreeSet::new();
-            let mut prepared = Vec::new();
-            let mut relocated = Vec::new();
-            let mut updated_triggers = Vec::new();
-            let mut updated_inputs = Vec::new();
-            let mut updated_masses = Vec::new();
-            let mut updated_settings = Vec::new();
-            for spec in specs {
-                if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
-                    return None;
-                }
-                let groups = spec.collision_groups()?;
-                let locks = match spec.axis_locks {
-                    Some((linear, angular)) => axis_locks(linear, angular)?,
-                    None => LockedAxes::empty(),
-                };
-                let control = bindings
-                    .as_ref()
-                    .and_then(|bindings| bindings.controls.get(&spec.id));
-                let settings = bindings
-                    .as_ref()
-                    .and_then(|bindings| bindings.settings.get(&spec.id))
-                    .copied();
-                let authored_mass = control.and_then(BodyControl::mass);
-                let input = match control {
-                    Some(control @ BodyControl::Dynamic(_)) if spec.kind == "dynamic" => {
-                        Some(control.prepare(placement)?)
-                    }
-                    Some(control @ BodyControl::Kinematic(_)) if spec.kind == "kinematic" => {
-                        Some(control.prepare(placement)?)
-                    }
-                    Some(control @ BodyControl::Character(_)) if spec.kind == "character" => {
-                        Some(control.prepare(placement)?)
-                    }
-                    Some(_) => return None,
-                    None => None,
-                };
-                let meshes: BTreeMap<_, _> = spec
-                    .shapes
-                    .iter()
-                    .filter(|shape| {
-                        matches!(shape.shape.as_str(), "convex-mesh" | "mesh" | "heightfield")
-                    })
-                    .map(|shape| (shape.mesh.clone(), imported(&shape.mesh)))
-                    .collect();
-                if let Some(body) = simulation.authored_bodies.get(&spec.id) {
-                    if body.owner != owner {
-                        return None;
-                    }
-                    if &body.spec == spec
-                        && body.meshes == meshes
-                        && body.control.as_ref().and_then(BodyControl::dimensions)
-                            == control.and_then(BodyControl::dimensions)
-                    {
-                        if body.control.as_ref() != control {
-                            if let Some(input) = &input {
-                                input.validate_retained(simulation, body.handle)?;
-                            }
-                            if let Some(mass) = authored_mass
-                                && Some(mass) != body.control.as_ref().and_then(BodyControl::mass)
-                            {
-                                updated_masses.push((
-                                    body.handle,
-                                    simulation.prepare_authored_mass(body.handle, mass)?,
-                                ));
-                            }
-                            updated_inputs.push((
-                                spec.id.as_str(),
-                                body.handle,
-                                control.cloned(),
-                                input,
-                            ));
-                        }
-                        if body.settings != settings {
-                            let prepared = match settings {
-                                Some(settings) => Some(settings.prepare()?),
-                                None => None,
-                            };
-                            updated_settings.push((
-                                spec.id.as_str(),
-                                body.handle,
-                                settings,
-                                prepared,
-                            ));
-                        }
-                        if body.placement != placement {
-                            let delta = placement * body.placement.inverse();
-                            let handle = *simulation.bodies.get(&body.handle)?;
-                            let rigid = simulation.world.bodies.get(handle)?;
-                            let pose = delta * *rigid.position();
-                            if !pose.translation.is_finite() {
-                                return None;
-                            }
-                            relocated.push((spec.id.as_str(), body.handle, handle, delta, pose));
-                        }
-                        continue;
-                    }
-                    if matches!(owner, AuthoredOwner::Group(_))
-                        && body.meshes == meshes
-                        && spec.same_trigger_shape(&body.spec)
-                    {
-                        let pose = if spec.position != body.spec.position
-                            || spec.orientation != body.spec.orientation
-                            || spec.rotation != body.spec.rotation
-                        {
-                            Some(spec.pose()?)
-                        } else {
-                            None
-                        };
-                        let handle = *simulation.bodies.get(&body.handle)?;
-                        simulation.world.bodies.get(handle)?;
-                        let groups = (spec.collision != body.spec.collision).then_some(groups);
-                        updated_triggers.push((spec, body.handle, handle, pose, groups));
-                        continue;
-                    }
-                }
-                let (builder, mut colliders, character) = match control {
-                    Some(BodyControl::Character(control)) => {
-                        let (shape, character) = control.capsule()?;
-                        (
-                            RigidBodyBuilder::kinematic_position_based(),
-                            vec![shape],
-                            Some(character),
-                        )
-                    }
-                    _ => {
-                        let (builder, shapes) =
-                            spec.prepare(&|key| meshes.get(key).and_then(Clone::clone))?;
-                        (builder, shapes, None)
-                    }
-                };
-                let follows_default_density = match authored_mass {
-                    Some(mass) => {
-                        mass.configure_colliders(simulation.default_density, &mut colliders)?
-                    }
-                    None => false,
-                };
-                let prepared_settings = match settings {
-                    Some(settings) => Some(settings.prepare()?),
-                    None => None,
-                };
-                let pose = placement * spec.pose()?;
-                if !pose.translation.is_finite() {
-                    return None;
-                }
-                prepared.push(PreparedBody {
-                    spec: spec.clone(),
-                    meshes,
-                    pose,
-                    builder: builder.pose(pose).locked_axes(locks),
-                    colliders,
-                    groups,
-                    character,
-                    control: control.cloned(),
-                    input,
-                    settings,
-                    prepared_settings,
-                    follows_default_density,
-                });
-            }
-
-            let joints = match joints {
-                Some(joints) => simulation
-                    .prepare_authored_joints(joints, &seen, &prepared, &owner, placement)?,
-                None => JointChanges::default(),
-            };
-            // Check allocations and removals before the first edit.
-            let additions = prepared.len().checked_add(joints.add.len())?;
-            simulation
-                .next_id
-                .checked_add(i64::try_from(additions).ok()?)?;
-            let mut removed = Vec::new();
-            for (id, existing) in &simulation.authored_bodies {
-                if existing.owner == owner && !seen.contains(id.as_str()) {
-                    removed.push((id.clone(), existing.handle));
-                }
-            }
-            for handle in
-                removed
-                    .iter()
-                    .map(|(_, handle)| *handle)
-                    .chain(prepared.iter().filter_map(|body| {
-                        simulation
-                            .authored_bodies
-                            .get(&body.spec.id)
-                            .map(|body| body.handle)
-                    }))
-            {
-                let body = simulation.bodies.get(&handle)?;
-                simulation.world.bodies.get(*body)?;
-            }
-            let bodies_changed = !prepared.is_empty() || !removed.is_empty();
-            let joints_changed = !joints.add.is_empty() || !joints.remove.is_empty();
-            let mut inputs_changed = !updated_masses.is_empty();
-            let poses_changed = !relocated.is_empty()
-                || updated_triggers
-                    .iter()
-                    .any(|(_, _, _, pose, _)| pose.is_some());
-            for (spec, id, handle, pose, groups) in updated_triggers {
-                if let Some(pose) = pose {
-                    simulation.world.bodies[handle].set_position(pose, false);
-                    simulation.snap_pose_history(id, pose);
-                }
-                if let Some(groups) = groups {
-                    inputs_changed |= simulation.apply_collision_filter(id, groups)?;
-                }
-                let stored = &mut simulation.authored_bodies.get_mut(&spec.id)?.spec;
-                stored.position = spec.position;
-                stored.rotation = spec.rotation;
-                stored.orientation = spec.orientation;
-                stored.collision = spec.collision;
-            }
-            for (id, body, handle, delta, pose) in relocated {
-                let rigid = simulation.world.bodies.get_mut(handle)?;
-                let next = delta * *rigid.next_position();
-                let velocity = *rigid.vels();
-                rigid.set_position(pose, true);
-                if rigid.is_dynamic() {
-                    rigid.set_linvel(delta.rotation * velocity.linvel, true);
-                    rigid.set_angvel(delta.rotation * velocity.angvel, true);
-                    let locks = rigid.locked_axes();
-                    if !locks.is_empty() {
-                        install_axis_locks(rigid, locks);
-                    }
-                }
-                if rigid.is_kinematic() {
-                    rigid.set_next_kinematic_position(next);
-                }
-                if let Some(motion) = simulation.kinematic_motion.get_mut(&body) {
-                    motion.reframe(delta);
-                }
-                if let Some(character) = simulation.characters.get_mut(&body) {
-                    character.reframe(delta);
-                }
-                simulation.snap_pose_history(body, pose);
-                simulation.authored_bodies.get_mut(id)?.placement = placement;
-            }
-            if poses_changed {
-                simulation.invalidate_query_bvh();
-            }
-            for (body, mass) in updated_masses {
-                simulation.install_authored_mass(body, mass)?;
-            }
-            for (id, handle, control, input) in updated_inputs {
-                if let Some(input) = input {
-                    inputs_changed |= input.apply(simulation, handle)?;
-                }
-                simulation.authored_bodies.get_mut(id)?.control = control;
-            }
-            for (id, handle, settings, prepared) in updated_settings {
-                if let Some(prepared) = prepared {
-                    inputs_changed |= prepared.apply(simulation, handle)?;
-                }
-                simulation.authored_bodies.get_mut(id)?.settings = settings;
-            }
-            for name in joints.remove {
-                if let Some(handle) = simulation.authored_joints.get(&name)?.handle {
-                    simulation.remove_joint(handle)?;
-                } else {
-                    simulation.authored_joints.remove(&name);
-                }
-            }
-            for (id, handle) in removed {
-                simulation.remove_physics_body(handle)?;
-                simulation.authored_bodies.remove(&id);
-            }
-            for PreparedBody {
-                spec,
-                meshes,
-                builder,
-                colliders,
-                groups,
-                character,
-                control,
-                input,
-                settings,
-                prepared_settings,
-                follows_default_density,
-                ..
-            } in prepared
-            {
-                if let Some(existing) = simulation.authored_bodies.remove(&spec.id) {
-                    simulation.remove_physics_body(existing.handle)?;
-                }
-                let handle =
-                    simulation.insert_physics_body(builder, colliders, character, groups)?;
-                if follows_default_density {
-                    simulation.default_density_bodies.insert(handle);
-                }
-                if let Some(input) = input {
-                    input.apply(simulation, handle)?;
-                }
-                if let Some(prepared) = prepared_settings {
-                    prepared.apply(simulation, handle)?;
-                }
-                let id = spec.id.clone();
-                simulation.authored_bodies.insert(
-                    id,
-                    AuthoredBody {
-                        owner: owner.clone(),
-                        placement,
-                        handle,
-                        control,
-                        settings,
-                        spec,
-                        meshes,
-                    },
-                );
-            }
-            for joint in joints.add {
-                let [first, second] = joint.endpoints;
-                let endpoints = [
-                    *simulation.bodies.get(&first)?,
-                    *simulation.bodies.get(&second)?,
-                ];
-                let name = joint.spec.id.clone();
-                let handle = simulation.register_joint(
-                    endpoints,
-                    joint.kind,
-                    joint.data,
-                    Some(name.clone()),
-                )?;
-                simulation.authored_joints.insert(
-                    name,
-                    AuthoredJoint {
-                        owner: owner.clone(),
-                        handle: Some(handle),
-                        endpoints: joint.endpoints,
-                        spec: joint.spec,
-                    },
-                );
-            }
-            if let Some(bindings) = bindings {
-                for (id, listener) in bindings.listeners {
-                    if let Some(body) = simulation.authored_bodies.get(id) {
-                        if listener.observes_contacts() && body.spec.kind != "trigger" {
-                            simulation.contact_events.observe_declaratively(body.handle);
-                        }
-                        simulation.transitions.listen(body.handle, *listener);
-                    }
-                }
-            }
-            simulation.authored_changed |= bodies_changed;
-            simulation.authored_joints_changed |= joints_changed;
-            let changed = bodies_changed || joints_changed || poses_changed;
-            Some((changed, changed || inputs_changed))
+            let changes = reconcile::Changes::prepare(
+                simulation,
+                specs,
+                joints,
+                bindings.as_ref(),
+                &owner,
+                placement,
+                imported,
+            )?;
+            changes.apply(simulation, bindings, owner, placement)
         })
     }
 
@@ -1187,50 +718,6 @@ impl PhysicsWorld3D {
             None
         }
     }
-
-    #[doc(hidden)]
-    pub fn sync_body_records(
-        &self,
-        records: &RecordList,
-        group: Option<&str>,
-        imported: impl Fn(&str) -> Option<MeshAsset>,
-    ) -> bool {
-        body_specs(records).is_some_and(|specs| match group {
-            Some(group) => self.sync_bodies_in_group(specs, group, imported),
-            None => self.sync_bodies(specs, imported),
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn sync_scene_records(
-        &self,
-        bodies: &RecordList,
-        joints: &RecordList,
-        group: Option<&str>,
-        imported: impl Fn(&str) -> Option<MeshAsset>,
-    ) -> bool {
-        let (Some(bodies), Some(joints)) = (body_specs(bodies), joint_specs(joints)) else {
-            return false;
-        };
-        match group {
-            Some(group) => self.sync_scene_in_group(bodies, joints, group, imported),
-            None => self.sync_scene(bodies, joints, imported),
-        }
-    }
-}
-
-fn body_specs(records: &RecordList) -> Option<Vec<PhysicsBodySpec>> {
-    let (_, specs) = records
-        .model()
-        .inspect_rows(0, usize::MAX, PhysicsBodySpec::from_record);
-    specs.into_iter().collect()
-}
-
-fn joint_specs(records: &RecordList) -> Option<Vec<PhysicsJointSpec>> {
-    let (_, specs) = records
-        .model()
-        .inspect_rows(0, usize::MAX, PhysicsJointSpec::from_record);
-    specs.into_iter().collect()
 }
 
 #[cfg(test)]

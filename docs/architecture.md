@@ -25,6 +25,20 @@
 
 The native MLIR implementation lives in `mlir/`. `xrack-mlir` owns the module and context. References to operations and SSA values remain valid for the lifetime of the module.
 
+## Internal module boundaries
+
+A change to an element binding usually crosses three stages. The following entry points keep the order of those stages visible.
+
+| Stage | Where to make a change |
+| --- | --- |
+| Source validation | `xrack-ir/src/semantic/element.rs` sets up the element scope. The `element/` modules check handlers, links, templates, and scene records. |
+| MLIR verification | `mlir/verify/element.cc` verifies placement and visits members in declaration order. `element_bindings.cc` and `element_controls.cc` validate individual bindings. Counts and conflicting targets belong to the current element. |
+| Execution | `xrack-codegen/src/component.rs` assembles the Rust component. `expressions/` emits operations. The interpreter decodes the same operations in `xrack-interpreter/src/load/`, with one cache for shared expression values. |
+
+For editor support, `xrack-lsp/src/completion/imports.rs` owns the workspace and module lookup. The modules in `imports/` share token context and row parsing. Use the workspace when resolving another file so unsaved buffers take precedence.
+
+Scene and physics code stays in `xrack-runtime/src/scene3d/`. The hierarchy owns placement and inverse transforms. `physics/authored/records.rs` converts host records, then `physics/authored/reconcile.rs` validates a complete batch with shared access to the simulation before applying changes. The simulation queues transitions. `physics/transitions/routes.rs` resolves mounted listeners and releases the simulation borrow before calling application code.
+
 ## The Item interface for built-in controls
 
 `xrack-layout/src/item/mod.rs` Definition `Item`. Controls provide size, widget placement, drawing requests and special events by `measure`, `arrange`, `paint` and `event`. New built-in controls are registered `item/builtin.rs` by scene node `kind` and the required method is covered by the corresponding module. `item/combo_box.rs` contains an example of four methods used simultaneously. The default is achieved using a common absolute layout and generic drawings.

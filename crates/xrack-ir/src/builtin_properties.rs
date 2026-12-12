@@ -211,11 +211,16 @@ mod tests {
             std::env::var_os("XRACK_SEMANTIC_DIR").unwrap_or_else(|| "src/semantic".into());
         let mut source = String::from(include_str!("semantic.rs"));
         source.push_str(include_str!("../../xrack-syntax/src/builtins.rs"));
-        for entry in std::fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|extension| extension == "rs") {
-                source.push('\n');
-                source.push_str(&std::fs::read_to_string(path).unwrap());
+        let mut directories = vec![std::path::PathBuf::from(directory)];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    source.push('\n');
+                    source.push_str(&std::fs::read_to_string(path).unwrap());
+                }
             }
         }
         let candidates: BTreeSet<_> = source

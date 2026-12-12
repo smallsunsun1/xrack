@@ -2425,3 +2425,44 @@ fn changing_viewport_capture_names_and_display_controls_only_invalidates_paint()
         assert_eq!(binding.attribute("xr.update_effect"), Some("paint"));
     }
 }
+
+#[test]
+fn table_members_and_both_closest_point_overloads_survive_lowering() {
+    use mlir::OperationKind;
+    let module = raw(
+        r#"export struct Entry { label: string }
+export component Demo inherits Window {
+    in property <[Entry]> rows;
+    in property <scenemodel3d> objects;
+    in property <string> target;
+    in property <point3d> origin;
+    out property <hit3d> nearest <- root.target == ""
+        ? Scene3D.closest-point(root.objects, root.origin, 10.0)
+        : Scene3D.closest-point-on(root.objects, root.target, root.origin, 10.0);
+    StandardTableView {
+        width <- 200px;
+        model <- root.rows;
+        TableColumn { field <- "label"; }
+    }
+}"#,
+        "table-and-geometry.xr",
+    );
+    let check = |module: &Module| {
+        let component = module
+            .operations()
+            .find(|op| op.kind() == OperationKind::Component)
+            .unwrap();
+        let root = component
+            .children_of(OperationKind::Element)
+            .next()
+            .unwrap();
+        let table = root.children_of(OperationKind::Element).next().unwrap();
+        assert_eq!(table.item_kind(), Some(ItemKind::StandardTableView));
+        assert_eq!(member(table, "xr.bind", "model").operand_count(), 1);
+        let rust = codegen::generate(module).unwrap().to_string();
+        assert!(rust.contains("scene3d :: closest_point ("));
+        assert!(rust.contains("scene3d :: closest_point_on ("));
+    };
+    check(&module);
+    check(&module.optimize().unwrap());
+}

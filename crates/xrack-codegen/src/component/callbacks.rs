@@ -1,0 +1,188 @@
+//! Create child instances and connect their handlers to the component.
+
+use super::ComponentParts;
+use crate::{
+    Generator, Ident, OperationKind, OperationRef, TokenStream, callback_input_field,
+    callback_method, element_key, format_ident, host_ty, ident, instance_field, parameter_ident,
+    quote, rust_name, value_type,
+};
+impl<'a> Generator<'a> {
+    pub(super) fn declare_instances(
+        &self,
+        parts: &mut ComponentParts,
+        allocate: &Ident,
+    ) -> Result<TokenStream, String> {
+        let ComponentParts {
+            fields,
+            defaults,
+            once_initializers,
+            ..
+        } = parts;
+        let globals =
+            (!self.globals.is_empty()).then(|| quote!(__globals: __inputs.__globals.clone(),));
+        let mut instance_routes = TokenStream::new();
+        let locale = self
+            .with_locale
+            .then(|| quote!(__locale: __inputs.__locale.clone(),));
+        let appearance = self
+            .with_appearance
+            .then(|| quote!(__appearance: __inputs.__appearance.clone(),));
+        for (&key, &instance) in &self.instances {
+            let field = instance_field(key);
+            let component_name = instance.attr("component")?;
+            let component = ident(component_name);
+            let child_inputs = format_ident!("__Inputs_{}", rust_name(component_name));
+            let bindings = self.instance_inputs(instance, None, None)?;
+            fields.extend(quote!(#field: ::xrack_runtime::LoaderChild<#component>,));
+            defaults.extend(quote! {
+                #field: {
+                    let __xr_child_inputs = #child_inputs {
+                        #bindings
+                        #locale
+                        #appearance
+                        #globals
+                        ..::core::default::Default::default()
+                    };
+                    ::xrack_runtime::LoaderChild::new(move || #component::#allocate(__xr_child_inputs))
+                },
+            });
+            if self.initialize_once {
+                once_initializers.extend(quote!(self.__state.#field.__initialize_once();));
+            }
+            instance_routes.extend(quote!(#key => self.__state.#field.__dispatch(id, event),));
+        }
+
+        Ok(instance_routes)
+    }
+    pub(super) fn declare_callbacks(
+        &self,
+        parts: &mut ComponentParts,
+        component: OperationRef<'a>,
+    ) -> Result<(), String> {
+        let ComponentParts {
+            fields,
+            defaults,
+            methods,
+            input_fields,
+            ..
+        } = parts;
+        for &(instance, repeat) in &self.instance_handlers {
+            let owner = element_key(instance)?;
+            for callback in instance.children_of(OperationKind::Callback) {
+                methods.extend(self.callback_body(owner, callback, repeat)?);
+            }
+        }
+        for (owner, callback) in self.declared_callbacks(component) {
+            let name = callback.attr("name")?;
+            let callback_name = rust_name(name);
+            let input_field = callback_input_field(name);
+            let field = callback_method("callback_slot", owner, name);
+            let setter = callback_method("set_cb", owner, name);
+            let on = format_ident!("on_{callback_name}");
+            let invoke = format_ident!("invoke_{callback_name}");
+            let invoke_internal = callback_method("invoke_cb", owner, name);
+            let params = callback.parameters()?;
+            let types: Vec<_> = params.iter().map(|p| host_ty(&p.ty)).collect();
+            let args: Vec<_> = params.iter().map(|p| parameter_ident(&p.name)).collect();
+            let returns = self.callback_returns(callback)?;
+            let call_trait = Self::callback_trait(callback);
+            let pure = callback.attribute("pure") == Some("true");
+            let handle = quote!(::std::rc::Rc<dyn ::core::ops::Fn(#(#types),*) #returns>);
+            if owner == "root" {
+                let installed = if pure {
+                    quote!(callback)
+                } else {
+                    let arguments: Vec<_> = (0..params.len())
+                        .map(|index| format_ident!("__xr_arg_{index}"))
+                        .collect();
+                    quote!({
+                        let callback = ::xrack_runtime::EffectfulCallback::new(callback);
+                        move |#(#arguments),*| {
+                            callback.try_call(|handler| handler(#(#arguments),*))
+                                .unwrap_or_else(|error| ::core::panic!("{}", error))
+                        }
+                    })
+                };
+                input_fields.extend(quote!(#input_field: ::core::option::Option<#handle>,));
+                methods.extend(quote! {
+                    pub fn #on(&mut self, callback: impl #call_trait(#(#types),*) #returns + 'static) {
+                        self.#setter(::std::rc::Rc::new(#installed));
+                    }
+                    pub fn #invoke(&mut self #(, #args: #types)*) #returns {
+                        self.#invoke_internal(#(#args),*)
+                    }
+                });
+            }
+            let (invoke_body, install) = if callback.attribute("alias_owner").is_some() {
+                if callback.attribute("implementation") == Some("true") {
+                    methods.extend(self.callback_body(owner, callback, None)?);
+                }
+                let (target, name) = self
+                    .callback_graph
+                    .resolve(self.callback_graphs, (owner, name))?;
+                (
+                    self.callable_method(
+                        "invoke_cb",
+                        &quote!(self),
+                        target,
+                        name,
+                        &quote!(#(#args),*),
+                    ),
+                    self.callable_method("set_cb", &quote!(self), target, name, &quote!(callback)),
+                )
+            } else {
+                let forwarded = self
+                    .analysis
+                    .callback_forwards
+                    .get(&[(owner, name)][..])
+                    .map(|forward| self.forwarded_callback(forward))
+                    .transpose()?
+                    .flatten();
+                let incoming = match (owner == "root", forwarded) {
+                    (true, Some(forwarded)) => {
+                        quote!(__inputs.#input_field.take().or_else(|| #forwarded))
+                    }
+                    (true, None) => quote!(__inputs.#input_field.take()),
+                    (false, Some(forwarded)) => forwarded,
+                    (false, None) => quote!(::core::option::Option::None),
+                };
+                fields.extend(quote!(#field: ::xrack_runtime::CallbackSlot<#handle>,));
+                defaults.extend(quote!(#field: ::xrack_runtime::CallbackSlot::new(#incoming),));
+                let track = pure.then(|| quote!(self.__state.#field.track();));
+                let statements = self.statements(callback)?;
+                let mut fallback = self.callback_fallback(callback)?;
+                if pure
+                    && params.is_empty()
+                    && callback.cache_callback_default()
+                    && let Some(result) = callback.children_of(OperationKind::Return).next()
+                {
+                    let cache = callback_method("default_cache", owner, name);
+                    let ty = host_ty(&value_type(self.operand(result, 0)?)?);
+                    fields.extend(quote!(#cache: ::xrack_runtime::Property<#ty>,));
+                    defaults.extend(quote!(#cache: ::core::default::Default::default(),));
+                    fallback = quote!(self.__state.#cache.get(|| { #fallback }));
+                }
+                (
+                    quote! {
+                        #track
+                        #statements
+                        if let ::core::option::Option::Some(__callback) = self.__state.#field.get() {
+                            __callback(#(#args),*)
+                        } else { #fallback }
+                    },
+                    quote!(self.__state.#field.set(callback);),
+                )
+            };
+            let inline = callback
+                .inline_callback_default()
+                .then(|| quote!(#[inline(always)]));
+            methods.extend(quote! {
+                fn #setter(&self, callback: #handle) { #install }
+                #inline
+                fn #invoke_internal(&self #(, #args: #types)*) #returns { #invoke_body }
+            });
+        }
+
+        Ok(())
+    }
+}
