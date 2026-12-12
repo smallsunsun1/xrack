@@ -2612,6 +2612,49 @@ Set `ground-mask` for the supporting ground and `obstacle-mask` for capsule over
 
 Rebake and request a new path when obstacles or grid settings change. [Grid Courier](../examples/relay-outpost/grid-courier.xr) shows a door interrupting a link between two cells. Run `bazel run //examples/relay-outpost:play_grid_courier` to try it. [Stride Run](../examples/relay-outpost/stride-run.xr) shows how to convert a 3D ray or a 2D map tap into a destination, draw the same path twice and consume one waypoint at a time after physics has resolved the movement.
 
+#### Coordinated 3D traffic
+
+Use `Navigation3D.plan-traffic(points: [record], links: [record], starts: [int], goals: [int], horizon: int, spacing: float, budget?: int) -> [int]` for synchronized vehicles on a graph. This query uses the same conflict search as `Tiles2D.plan-traffic`. It also checks the closest approach of every pair during a slot, including moving past a parked actor. Two paths can cross between nodes on different levels when they maintain the requested separation.
+
+- Each point has a `position: point3d`. Each link has `from-node: int` and `to-node: int`. The optional `enabled` and `two-way` fields default to true. A wait and a traversal each take one slot. Distance and `penalty` do not change slot length. Subdivide longer links if vehicles need a speed limit.
+- `spacing` is a positive minimum center distance in world units. Account for the size of both vehicles. Actors move linearly and share the same clock. This model fits track layouts and synchronized pieces. Use character controllers and `CrowdSteering3D` for freely moving bodies with independent velocities.
+- Supply matching lists of 1–16 starts and goals. The graph accepts up to 65,536 points and 262,144 links. Each endpoint group must already meet the requested spacing. Choose a horizon of 1–64 slots. The default search budget is 200,000 with a maximum of 2,000,000 and a separate bound of 512 conflict branches.
+- The first result is `1` on success. The rest contains one row of `horizon + 1` node indices per actor, including the starting node and waits after arrival. Read actor `i` at slot `s` using `Model.at(schedule, 1 + i * (horizon + 1) + s, -1)`. A lone `0` means no solution fits the horizon, `-1` means the search reached a work limit, and `-2` means invalid input. A valid route can require a train at its goal to yield first.
+
+Import `CooperativeNavigation3D` from `xrack/ui/cooperative_navigation.xr` for an ID-based controller. It shares `CooperativeMotion` with `CooperativeGridMotion` and uses the same `GridTrafficRequest`, `GridTrafficGoal` and `GridPlanStatus` types.
+
+```xr
+import { NavigationPoint3D, NavigationLink3D } from "xrack/ui/game3d.xr";
+import { GridTrafficRequest, GridPlanStatus } from "xrack/ui/cooperative_grid.xr";
+import { CooperativeNavigation3D } from "xrack/ui/cooperative_navigation.xr";
+
+export component Crossing inherits Rectangle {
+    in property <[NavigationPoint3D]> points;
+    in property <[NavigationLink3D]> links;
+    in property <int> revision;
+    out property <point3d> first <- fleet.position("east");
+    out property <point3d> second <- fleet.position("south");
+    fleet := CooperativeNavigation3D {
+        points <- root.points; links <- root.links; revision <- root.revision;
+        spacing: 0.5; horizon: 12; ticks-per-slot: 15;
+    }
+    callback dispatch() -> bool => {
+        let placed = fleet.place([
+            GridTrafficRequest { id: "east", start: 0, goal: 1 },
+            GridTrafficRequest { id: "south", start: 2, goal: 3 },
+        ]);
+        placed && fleet.status == GridPlanStatus::Ready
+    }
+    callback advance() -> bool => { fleet.step() }
+}
+```
+
+Call `step() -> bool` once per game tick for the entire group. `place(requests)` reports roster acceptance. Check `status` for route availability. Read `position(id: string) -> point3d` to draw each actor, `pose(id)` for the current link and `node-at(id: string, offset: int) -> int` for a future reservation relative to the last committed slot. Unknown IDs return the zero point or index `-1`. `slot-committed(slot: int)` fires once after every actor has advanced together.
+
+Bind `revision` to the graph revision or call `replan()` after editing links. `reroute(goals)` changes destinations by ID. During a slot the group retains its current trajectory, shows `pending` and replans before entering the next slot. Use `reserved(node)` before removing a siding or closing a door. Keep occupied node indices and coordinates stable. When a rebake changes an occupied point, `needs-placement` reports that the group needs a new `place` call. `clear() -> bool` drops the group, pending orders and reservations, including a partially completed slot.
+
+Run `bazel run //examples/relay-outpost:play_switchline` or open [Switchline](../examples/relay-outpost/switchline.xr). Compare the first slot with the crossing at grade and with the bridge raised. Closing the siding cuts one physical link while leaving all eight sampled floor nodes intact. The crossing uses two additional authored nodes. [Automated playthrough](../examples/relay-outpost/switchline.xrtest)
+
 #### Live collision grids and crowd routes
 
 Use `DynamicNavigationGrid3D` from `xrack/ui/navigation_grid.xr` to share one ground grid across characters. It inherits the sampling and path settings of `NavigationGrid3D`. Assign the floor to group 0, doors and walls to group 1 and moving characters to group 2. The corresponding query masks are 1, 2 and 4. Keeping the characters outside the grid masks lets them pass each other without rebuilding the graph.
